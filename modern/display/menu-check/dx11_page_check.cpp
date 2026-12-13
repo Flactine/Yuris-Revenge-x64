@@ -19,6 +19,7 @@
 #include "srfcache.h"
 #include "game/gpu_page_art.h"
 #include "game/gpu_pause_art.h"
+#include "game/performance_hud.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -1040,6 +1041,27 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     Check(layer.Begin(device, page.size), "page shader");
     DSurface original(800, 600, true), scratch(800, 600, true);
     const Rect screen = original.Get_Rect();
+    {
+        using namespace YR::PerfHud;
+        Panel hud;
+        Frames times;
+        times.fps = 60;
+        scratch.Fill(0xffff);
+        const Rect view(0, 0, 632, 568);
+        hud.Format(Mode::Hardware, 60, times);
+        hud.UpdateLoad({2.5, 4.0, 7.5, 768ull * 1024 * 1024}, L"NVIDIA GeForce RTX 5060 Laptop GPU");
+        const Rect area = hud.Draw(scratch, view, 24);
+        const int shade = scratch.Get_Pixel(Point2D(area.X, area.Y));
+        Check(area.Width > 180 && area.X + area.Width < view.Width && area.Y + area.Height <= 544 &&
+              shade == 0x7bef && scratch.Get_Pixel(Point2D(area.X - 1, area.Y)) == 0xffff,
+              "process HUD fits models and applies 50 percent black inside its bounds");
+        hud.Format(Mode::Basic, 60, times);
+        const Rect basic = hud.Draw(scratch, view, 24);
+        Check(basic.Width < area.Width && basic.Height < area.Height, "HUD resizes after leaving hardware mode");
+        hud.Format(Mode::Hidden, 60, times);
+        Check(!hud.Draw(scratch, view, 24).Is_Valid(), "hidden HUD emits no background");
+        std::puts("PASS GAME.FNT hardware names, process HUD shade, layout and hide");
+    }
     auto palette = Load("MPLSU.PAL");
     for (auto& c : palette) c <<= 2;
     PaletteClass pal(palette.data());

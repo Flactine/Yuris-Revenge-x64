@@ -57,6 +57,7 @@ extern bool Debug_Map;
 #include "dsurface.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "bitfont.h"
+#include "rgb.h"
 #include "game/performance_hud.h"
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
@@ -79,19 +80,30 @@ static int Draw_Release_Note(const wchar_t *text)
 	return box.Height;
 }
 
-static void Draw_Performance_Hud(int bottomInset)
+Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottomInset) const
 {
-	using namespace YR::PerfHud;
-	const auto& panel = Read();
 	auto* font = BitFont::Instance;
-	if (!panel.rows || !font || !BitText::Instance || !TacticalMap) return;
+	if (!rows || !font || !BitText::Instance) return {0, 0, 0, 0};
 	const int step = font->field_1C + 2;
-	const int height = panel.rows * step;
-	const int width = MIN(180, TacticalRect.Width - 16);
-	const int top = TacticalRect.Height - bottomInset - height - 6;
-	if (top < 0 || width <= 0) return;
+	const int height = rows * step;
+	// Measure on a new reading, mode or font, never for each glyph on every frame.
+	if (!measured || face != font->InternalPTR || lineHeight != step) {
+		measured = 0;
+		for (int i = 0; i < rows; ++i) {
+			int w = 0, h = 0;
+			font->GetTextDimension(lines[i].text, &w, &h, 0);
+			measured = MAX(measured, w);
+		}
+		face = font->InternalPTR;
+		lineHeight = step;
+	}
+	const int width = MIN(measured + 2, view.Width - 20);
+	const int top = view.Height - bottomInset - height - 8;
+	if (top < 3 || width <= 2 || !measured) return {0, 0, 0, 0};
 
-	const int x = TacticalRect.X + 8, y = TacticalRect.Y + top;
+	const int x = view.X + 10, y = view.Y + top;
+	const Rect background(x - 5, y - 3, width + 10, height + 6);
+	destination.Fill_Rect_Trans(background, RGBClass(0, 0, 0), 50);
 	LTRBStruct bounds{x, y, x + width - 1, y + height - 1};
 	auto saved = font->Bounds;
 	const auto clip = font->SetClipMode(true);
@@ -100,14 +112,14 @@ static void Draw_Performance_Hud(int bottomInset)
 	const int origin = font->field_20;
 	font->SetBounds(&bounds);
 	font->SetShadowColor(0);
-	for (int i = 0; i < panel.rows; ++i) {
-		const auto& line = panel.lines[i];
+	for (int i = 0; i < rows; ++i) {
+		const auto& line = lines[i];
 		const auto pixel = line.level == Level::Normal ? DSurface::Build_Hicolor_Pixel(72, 255, 96)
 			: line.level == Level::Warning ? DSurface::Build_Hicolor_Pixel(255, 224, 32)
 			: line.level == Level::Critical ? DSurface::Build_Hicolor_Pixel(255, 64, 48)
 			: DSurface::Build_Hicolor_Pixel(208, 208, 208);
 		font->SetColor(static_cast<unsigned short>(pixel));
-		BitText::Instance->DrawShadow(font, CompositeSurface, line.text, x, y + i * step,
+		BitText::Instance->DrawShadow(font, &destination, line.text, x, y + i * step,
 			width - 1, step, 0, 0, 0);
 	}
 	font->Set_Tab_Origin(origin);
@@ -115,8 +127,7 @@ static void Draw_Performance_Hud(int bottomInset)
 	font->SetShadowColor(shadow);
 	font->SetClipMode(clip);
 	font->SetBounds(&saved);
-	// Restore even the last software-rendered glyphs after a hide or mode change.
-	TacticalMap->Register_Dirty_Area(Rect(8, top, width, height));
+	return background;
 }
 #endif
 #include "bench.hh"
@@ -318,8 +329,10 @@ void GScreenClass::Render(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int noteHeight = AresReleaseNote ? Draw_Release_Note(AresReleaseNote) : 0;
-	if (GameActive && ScenarioActive && TacticalActive && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden)
-		Draw_Performance_Hud(noteHeight);
+	if (GameActive && ScenarioActive && TacticalActive && TacticalMap && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden) {
+		const Rect panel = YR::PerfHud::Read().Draw(*CompositeSurface, TacticalRect, noteHeight);
+		if (panel.Is_Valid()) TacticalMap->Register_Dirty_Area(panel - TacticalRect.TopLeft);
+	}
 #endif
 	Session.Messages.Draw();
 

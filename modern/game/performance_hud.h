@@ -3,6 +3,9 @@
 
 #include <cstdint>
 
+class Surface;
+template<class T> class TRect;
+
 namespace YR::PerfHud {
 enum class Mode { Hidden, Basic, Lows, Hardware };
 enum class Level { Normal, Warning, Critical, Unknown };
@@ -35,6 +38,7 @@ struct Frames {
 
 struct Load {
     double cpu = -1, memory = -1, gpu = -1;
+    std::uint64_t workingSet = 0;
 };
 struct Counter {
     std::uint64_t busy = 0, total = 0;
@@ -42,15 +46,19 @@ struct Counter {
     double Update(std::uint64_t work, std::uint64_t time);
 };
 struct Line {
-    wchar_t text[40]{};
+    wchar_t text[176]{};
     Level level = Level::Unknown;
     void Set(const wchar_t* name, double value, Level severity, bool percent = false);
 };
 struct Panel {
     Line lines[6];
     int rows = 0;
+    TRect<int> Draw(Surface& destination, const TRect<int>& view, int bottomInset) const;
     void Format(Mode mode, double target, const Frames& frames);
-    void UpdateLoad(const Load& load);
+    void UpdateLoad(const Load& load, const wchar_t* adapter = L"");
+private:
+    mutable const void* face = nullptr;
+    mutable int measured = 0, lineHeight = 0;
 };
 Mode Current();
 void Cycle();

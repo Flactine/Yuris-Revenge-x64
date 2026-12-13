@@ -71,6 +71,12 @@ void Run(void (*check)(bool, const char *), HouseClass& owner)
     check(p.lines[3].level == Level::Normal && p.lines[4].level == Level::Warning &&
           p.lines[5].level == Level::Critical && wcsstr(p.lines[5].text, L"%"),
           "CPU memory and GPU each get independent percentage and severity");
+    p.UpdateLoad({2.5, 4.0, 7.5, 768ull * 1024 * 1024}, L"NVIDIA GeForce RTX 5060 Laptop GPU");
+    check(wcslen(p.lines[3].text) > 12 && wcsstr(p.lines[4].text, L"768.0 MiB") &&
+          wcsstr(p.lines[5].text, L"RTX 5060 Laptop GPU"), "CPU brand, process working set and active adapter fit the panel");
+    p.UpdateLoad({0, 0, 0}, L"AMD Radeon(TM) 610M");
+    check(wcsstr(p.lines[5].text, L"610M") && !wcsstr(p.lines[5].text, L"RTX") &&
+          !wcsstr(p.lines[4].text, L"MiB"), "adapter replacement and missing working set remove previous readings");
     p.UpdateLoad({});
     check(p.lines[5].level == Level::Unknown && wcsstr(p.lines[5].text, L"--"),
           "unavailable hardware does not retain a stale reading");

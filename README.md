@@ -72,7 +72,7 @@ To package a build with the matching x64 FFmpeg runtime, double-click `package_x
 
 Press the **~ key** below Esc without Shift during a match. The first press shows current and match-average FPS in the lower left. The second adds 1% Low, the third adds CPU, memory and GPU usage, and the fourth hides the display. Rebind `FPSCounter` under Development in the keyboard settings. Existing bindings take priority.
 
-CPU and memory usage are system-wide. GPU usage reflects the busiest engine on the game's adapter. Each metric turns yellow or red as load rises or performance drops. Green indicates normal operation. A gray `--` means the reading is unavailable or still warming up.
+The third view measures the game process only. CPU shows its share of total processor capacity. RAM shows its resident working set in MiB and as a percentage of physical memory. GPU shows the game's highest engine utilization on the active graphics adapter. The CPU and GPU rows include the hardware models. Each metric changes independently from green to yellow to red on a translucent black background. A gray `--` means the reading is unavailable or still warming up.
 
 ## Mod support
 

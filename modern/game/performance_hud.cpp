@@ -7,10 +7,13 @@
 #include <functional>
 #define NOMINMAX
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3dkmthk.h>
 #include <wrl/client.h>
 #include "display/game_display.h"
+
+const char* Get_CPU_Type_Name();
 
 namespace YR::PerfHud {
 bool Frames::Sample(std::int64_t now)
@@ -64,6 +67,7 @@ void Line::Set(const wchar_t* name, double value, Level severity, bool percent)
 
 void Panel::Format(Mode mode, double target, const Frames& frames)
 {
+    measured = 0;
     rows = Rows(mode);
     if (!rows) return;
     const auto rate = [&](int i, const wchar_t* name, double value) {
@@ -74,11 +78,27 @@ void Panel::Format(Mode mode, double target, const Frames& frames)
     if (rows >= 3) rate(2, L"1% Low", frames.Low());
 }
 
-void Panel::UpdateLoad(const Load& load)
+void Panel::UpdateLoad(const Load& load, const wchar_t* adapter)
 {
+    measured = 0;
     lines[3].Set(L"CPU", load.cpu, LoadLevel(load.cpu), true);
     lines[4].Set(L"RAM", load.memory, LoadLevel(load.memory), true);
     lines[5].Set(L"GPU", load.gpu, LoadLevel(load.gpu), true);
+    // CPUID brand is at most 48 ASCII characters. DXGI allows 128 wide characters.
+    auto append = [](Line& line, const wchar_t* model) {
+        if (!model || !*model) return;
+        wcscat_s(line.text, L"   ");
+        wcsncat_s(line.text, model, _TRUNCATE);
+    };
+    wchar_t processor[49]{};
+    swprintf_s(processor, L"%.48hs", Get_CPU_Type_Name());
+    append(lines[3], processor);
+    if (load.workingSet) {
+        wchar_t size[32]{};
+        swprintf_s(size, L"%.1f MiB", load.workingSet / 1048576.0);
+        append(lines[4], size);
+    }
+    append(lines[5], adapter);
 }
 
 namespace {
@@ -109,7 +129,8 @@ struct Hardware {
             std::fill_n(nodes, n, Counter{});
         }
         // Read only the active adapter's engines. Concurrent engines overlap in time.
-        stat.Type = D3DKMT_QUERYSTATISTICS_NODE;
+        stat.Type = D3DKMT_QUERYSTATISTICS_PROCESS_NODE;
+        stat.hProcess = GetCurrentProcess();
         // WDDM engine running times are in 100 ns ticks. SystemInformation
         // counts system-thread work, not elapsed time, and can stay at zero.
         using namespace std::chrono;
@@ -117,14 +138,13 @@ struct Hardware {
             steady_clock::now().time_since_epoch()).count();
         double busiest = -1;
         for (unsigned i = 0; i < nodeCount; ++i) {
-            stat.QueryNode.NodeId = i;
+            stat.QueryProcessNode.NodeId = i;
             if (query(&stat) < 0) {
                 nodes[i] = {};
                 continue;
             }
-            const auto& node = stat.QueryResult.NodeInformation;
-            busiest = std::max(busiest, nodes[i].Update(node.GlobalInformation.RunningTime.QuadPart,
-                                                        now));
+            const auto& node = stat.QueryResult.ProcessNodeInformation;
+            busiest = std::max(busiest, nodes[i].Update(node.RunningTime.QuadPart, now));
         }
         return busiest;
     }
@@ -132,21 +152,29 @@ struct Hardware {
     Load Sample(LUID id)
     {
         Load result;
-        FILETIME idle{}, kernel{}, user{};
-        if (GetSystemTimes(&idle, &kernel, &user)) {
+        const auto process = GetCurrentProcess();
+        FILETIME created{}, exited{}, kernel{}, user{};
+        const auto cores = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        if (cores && GetProcessTimes(process, &created, &exited, &kernel, &user)) {
             auto ticks = [](FILETIME t) { return (std::uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
-            auto total = ticks(kernel) + ticks(user);
-            result.cpu = cpu.Update(total - ticks(idle), total);
+            using namespace std::chrono;
+            const auto now = duration_cast<duration<std::uint64_t, std::ratio<1, 10000000>>>(
+                steady_clock::now().time_since_epoch()).count();
+            result.cpu = cpu.Update(ticks(kernel) + ticks(user), now * cores);
         } else cpu = {};
-        MEMORYSTATUSEX memory{};
-        memory.dwLength = sizeof memory;
-        if (GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys)
-            result.memory = 100.0 * (memory.ullTotalPhys - memory.ullAvailPhys) / memory.ullTotalPhys;
+        PROCESS_MEMORY_COUNTERS usage{};
+        if (GetProcessMemoryInfo(process, &usage, sizeof usage)) {
+            result.workingSet = usage.WorkingSetSize;
+            MEMORYSTATUSEX memory{};
+            memory.dwLength = sizeof memory;
+            if (GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys)
+                result.memory = 100.0 * result.workingSet / memory.ullTotalPhys;
+        }
         result.gpu = Gpu(id);
         return result;
     }
 };
-LUID ActiveAdapter()
+DXGI_ADAPTER_DESC ActiveAdapter()
 {
     using Microsoft::WRL::ComPtr;
     ID3D11Device* device;
@@ -156,7 +184,7 @@ LUID ActiveAdapter()
     DXGI_ADAPTER_DESC desc{};
     if (Display::Get_Game_D3D11_Device(device, context) &&
         SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&card)) &&
-        SUCCEEDED(card->GetDesc(&desc))) return desc.AdapterLuid;
+        SUCCEEDED(card->GetDesc(&desc))) return desc;
     return {};
 }
 
@@ -165,7 +193,7 @@ LUID ActiveAdapter()
 struct Sampler {
     Hardware hardware;
     Load result;
-    LUID id{};
+    DXGI_ADAPTER_DESC adapter{};
     bool reset = true, pending = false;
     std::atomic<bool> ready{false};
     PTP_WORK work = nullptr;
@@ -173,7 +201,7 @@ struct Sampler {
     static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK)
     {
         auto& self = *static_cast<Sampler*>(context);
-        self.result = self.hardware.Sample(self.id);
+        self.result = self.hardware.Sample(self.adapter.AdapterLuid);
         self.ready.store(true, std::memory_order_release);
     }
     ~Sampler()
@@ -188,7 +216,7 @@ struct Sampler {
         if (!pending || !ready.load(std::memory_order_acquire)) return false;
         pending = false;
         if (reset) return false;
-        output.UpdateLoad(result);
+        output.UpdateLoad(result, adapter.Description);
         return true;
     }
     void Submit()
@@ -198,7 +226,7 @@ struct Sampler {
         if (!work) return;
         if (reset) hardware = {};
         reset = false;
-        id = ActiveAdapter();
+        adapter = ActiveAdapter();
         pending = true;
         ready.store(false, std::memory_order_relaxed);
         SubmitThreadpoolWork(work);
