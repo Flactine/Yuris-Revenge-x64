@@ -11,9 +11,18 @@ MatchCloseState matchClose = MatchCloseState::Disabled;
 
 } // namespace
 
+void GameExit::Prepare_Thread()
+{
+    // Once per protected thread, not per frame. Keep enough emergency stack
+    // for the bounded text writer if ordinary game code exhausts its stack.
+    ULONG bytes = 32 * 1024;
+    SetThreadStackGuarantee(&bytes);
+}
+
 int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter report)
 {
     if (!report) return entry(argc, argv);
+    Prepare_Thread();
 
     __try {
         return entry(argc, argv);

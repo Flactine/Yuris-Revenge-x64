@@ -6,6 +6,26 @@
 
 namespace ExceptionReport {
 
-void Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception);
+// Diagnostic snapshots only. No game objects or persistent save fields are owned.
+struct GameContext {
+    bool available = false;
+    bool inMatch = false;
+    int frame = 0;
+    int session = -1;
+    unsigned seed = 0;
+    DWORD mainThread = 0;
+    wchar_t map[MAX_PATH]{};
+};
+
+struct SaveResult {
+    wchar_t archive[MAX_PATH]{};
+    DWORD archiveError = ERROR_SUCCESS;
+    DWORD latestError = ERROR_SUCCESS;
+};
+
+// Text is UTF-8 without BOM. Save writes a BOM to both disk copies.
+void Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
+            const GameContext* game = nullptr);
+SaveResult Save(const char* text, const wchar_t* directory = L".");
 
 } // namespace ExceptionReport

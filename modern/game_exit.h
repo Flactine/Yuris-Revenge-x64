@@ -8,6 +8,7 @@ namespace GameExit {
 using GameEntry = int (*)(int, char**);
 using ExceptionReporter = void (*)(EXCEPTION_POINTERS*);
 
+void Prepare_Thread();
 int Run(GameEntry entry, int argc, char** argv, ExceptionReporter report);
 [[noreturn]] void Abort(EXCEPTION_POINTERS* exception, ExceptionReporter report);
 [[noreturn]] void Terminate(UINT code);

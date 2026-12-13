@@ -43,6 +43,7 @@ bool MouseWorker::Stop(DWORD timeout)
 
 DWORD WINAPI MouseWorker::Run(void* parameter)
 {
+    GameExit::Prepare_Thread();
     auto& worker = *static_cast<MouseWorker*>(parameter);
     DWORD delay = 0;
     while (WaitForSingleObject(worker.stopEvent, delay) == WAIT_TIMEOUT) {

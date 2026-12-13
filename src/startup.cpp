@@ -878,7 +878,10 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	int retval = EXIT_FAILURE;
 	if (Parse_Command_Line(argc, argv)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!NoExceptionHandler) SetUnhandledExceptionFilter(Top_Level_Exception_Filter);
+		if (!NoExceptionHandler) {
+			GameExit::Prepare_Thread();
+			SetUnhandledExceptionFilter(Top_Level_Exception_Filter);
+		}
 #endif
 		HRESULT result;
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");

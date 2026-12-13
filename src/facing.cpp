@@ -180,6 +180,8 @@ int Exception_Dialog(void)
 #include "winstub.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "exception_report.h"
+#include "scenario.h"
+#include "session.h"
 #include <cstdio>
 #include <cstring>
 #else
@@ -191,26 +193,24 @@ const char * Get_CPU_Type_Name(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 {
-	ExceptionReport::Format(ExceptionText, sizeof(ExceptionText), e_info);
-
-	char build_date[128] = {};
-	char build_number[128] = {};
-	char build_name[128] = {};
-	Build_Date_String(build_date, sizeof(build_date));
-	Build_Number_String(build_number, sizeof(build_number));
-	Build_By_String(build_name, sizeof(build_name));
-
-	int cpu_type = 0;
-	bool mmx = false;
-	char vendor[13] = {};
-	Get_CPU_Type(cpu_type, mmx, vendor, sizeof(vendor));
-
-	const auto used = std::strlen(ExceptionText);
-	std::snprintf(ExceptionText + used, sizeof(ExceptionText) - used,
-		"\r\nVersion %s\r\nInternal Version %s\r\nRelease Build: %s by %s - %s\r\n"
-		"CPU %s, MMX %s, Vendor: %s\r\n",
-		Version_Name(), VerNum.Version_Name(), build_number, build_name, build_date,
-		Get_CPU_Type_Name(), mmx ? "Yes" : "No", vendor);
+	ExceptionReport::GameContext game;
+	// ReadProcessMemory gives a bounded best-effort snapshot on a worker
+	// fault too, without racing C++ loads against the game thread's writes.
+	game.available = ReadProcessMemory(GetCurrentProcess(), &ScenarioActive, &game.inMatch, sizeof(game.inMatch), nullptr) &&
+		ReadProcessMemory(GetCurrentProcess(), &Frame, &game.frame, sizeof(game.frame), nullptr) &&
+		ReadProcessMemory(GetCurrentProcess(), &Session.Type, &game.session, sizeof(game.session), nullptr) &&
+		ReadProcessMemory(GetCurrentProcess(), &Seed, &game.seed, sizeof(game.seed), nullptr);
+	game.mainThread = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(MainThread));
+	ScenarioClass *scenario = nullptr;
+	if (game.available && game.inMatch && ReadProcessMemory(GetCurrentProcess(), &Scen, &scenario, sizeof(scenario), nullptr) && scenario) {
+		char map[MAX_PATH] = {};
+		// A damaged scenario must not prevent the basic exception report.
+		if (ReadProcessMemory(GetCurrentProcess(), scenario->ScenarioName, map, sizeof(map), nullptr)) {
+			map[MAX_PATH - 1] = '\0';
+			if (!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, map, -1, game.map, MAX_PATH)) game.map[0] = L'\0';
+		}
+	}
+	ExceptionReport::Format(ExceptionText, sizeof(ExceptionText), e_info, &game);
 }
 #else
 typedef BOOL  (WINAPI *SymCleanupType) (HANDLE hProcess);
@@ -551,6 +551,9 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 #endif
 		Dump_Exception_Info(e_info);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ExceptionReport::Save(ExceptionText);
+#else
 		HANDLE debug_file;
 		DWORD	actual;
 		debug_file = CreateFile("except.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -558,6 +561,7 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 			WriteFile(debug_file, ExceptionText, lstrlen(ExceptionText), &actual, NULL);
 			CloseHandle (debug_file);
 		}
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

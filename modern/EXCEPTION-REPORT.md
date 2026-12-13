@@ -1,28 +1,33 @@
-# x64 exception reports
+# x64 异常退出报告
 
-The x64 exception handler writes the report to `except.txt` before terminating.
-It records the exception code and full instruction and access
-addresses, the general-purpose registers, and the instruction bytes when readable.
-It distinguishes read, write, and execute faults. Version, build, and CPU
-information are appended by the game.
+游戏在异常退出前生成中文报告。每次在游戏工作目录的 `Reports` 下新建独立文件，同时更新 `except.txt` 最近副本。独立文件名包含本机日期、毫秒、进程和线程编号，使用 `CREATE_NEW` 防止覆盖已有报告。目录不可写或最近副本被占用时，仍尝试保存另一份，文件末尾记录正文保存结果及 Windows 错误号。两处都不可写时无法保证留下文件。
 
-When system DbgHelp is available, the report walks up to 32 frames from a copy of
-the captured x64 context. The stack trace lists each address with its module and
-relative offset when known, and the function name when the symbol covers that
-address. The exception and register details are written into the report before
-symbol lookup. Stack-overflow records skip instruction reads and stack walking.
-[StackWalk64](https://learn.microsoft.com/windows/win32/api/dbghelp/nf-dbghelp-stackwalk64)
-[SymFromAddr](https://learn.microsoft.com/windows/win32/api/dbghelp/nf-dbghelp-symfromaddr)
+报告先显示普通玩家需要的信息，再保留开发者使用的原始现场。
 
-`yr_exception_report_check` triggers a controlled access violation above 4 GiB.
-It checks the fault address, instruction pointer, symbol, and caller frame.
-Its synthetic records also cover an unresolved address, execute faults, missing
-context, stack-overflow formatting, and output buffer bounds.
+1. 中文摘要解释已确认的现象，例如读取、写入或执行不可访问内存、除以零、栈空间耗尽。原因未确定时明确说明未知，不根据一个地址推断素材缺失、显卡故障或责任归属。
+2. 对局快照包含地图、游戏帧、种子、对局类型和主线程判断。由实际游戏入口按固定字段读取，不扫描游戏对象。工作线程发生故障时同样使用有界内存读取，字段之间不保证是原子快照。损坏的场景指针不能阻止基础报告，地图读取或编码转换失败时标为未取得。启动、菜单和退出阶段目前只区分未处于活动对局，具体操作没有追踪。
+3. 程序标识取正在运行的 EXE 的 PE 标识和可用的 CodeView PDB GUID、代次。PE 时间字段作为原始标识保存，不解释为发布日期。不再将原游戏的 2001 年构建常量当作现代引擎版本。标识用于查找对应构建，不能用于确定故障原因。
+4. 技术详情保留异常代码、完整 64 位异常地址和访问地址、读写执行方向、寄存器、可读指令字节及最多 32 层调用栈。可取得匹配符号时显示函数及源码行，否则保留模块偏移，并说明实际解析到多少函数和源码位置。符号查询再次异常时保留已写入缓冲的基础信息。
+5. 反馈说明要求提供报告全文和崩溃前操作。玩家无需逐项理解寄存器或机器指令。当前版本只生成文本，没有自动上传、压缩包、转储文件或独立报告窗口。
+
+磁盘文本统一为 **带 BOM 的 UTF-8**，使用 Windows 宽字符文件接口创建中文路径。符号初始化、函数名和源码路径也使用宽字符接口，再转换为 UTF-8。游戏原有地图名按 Windows 活动代码页转为 Unicode，不假设旧字符串已经是 UTF-8。新增中文格式器和回归显式使用 `/utf-8` 编译。固定 64 KiB 正文缓冲耗尽时，追加截断提示并退回完整 UTF-8 字符边界，避免半个汉字。
+
+正常游戏帧不记录日志、不扫描集合，也不增加堆分配或同步。报告在发生异常时读取固定字段，遍历至多 16 个 PE 调试目录记录以查找符号标识，展开至多 32 个栈帧。调试目录是多个独立记录，定位 CodeView 需要按目录读取，没有散列整份 EXE。文件名冲突至多重试 8 次，不枚举或清理历史报告。报告文件作为诊断历史保留，不属于运行期缓存。
+
+游戏启动时安装异常过滤器、进入受保护主入口以及鼠标工作线程入口请求 32 KiB 应急栈，不在轮询或游戏帧内重复调用。再次请求不会减少已有预留。栈溢出报告跳过指令读取、模块和符号查询，完成文本后以原异常码终止，不恢复游戏执行。[SetThreadStackGuarantee](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadstackguarantee) 预留请求可能失败，无法对任意线程或严重进程损坏保证完整报告。
+
+`yr_exception_report_check` 用实际的 4 GiB 以上访问违规检查读地址、指令地址和函数名，补测缺失上下文、未知异常、读写执行、栈溢出格式、中文地图名、逐字节截断、UTF-8 BOM、中文目录、独立报告不覆盖、目录不可用及文件占用。
 
 ```powershell
 cmake --preset v145-x64
-cmake --build --preset v145-x64
-ctest --preset v145-x64 -R yr_exception_report_check
+cmake --build --preset v145-x64 --target yr_exception_report_check yr_game_exit_check yr_window_lifecycle_check
+ctest --preset v145-x64 -R 'yr_exception_report_check|yr_game_exit_check|yr_window_lifecycle_check'
 ```
 
-See [game exit handling](GAME-EXIT.md) for the exit status and cleanup behavior.
+实际游戏入口专项链接匹配的 x64 Release 游戏对象和本轮核心库，在隐藏子进程中触发主线程、鼠标工作线程访问违规，两种线程的真实栈溢出，以及不可读取的场景指针。核对独立报告与最近副本、中文 UTF-8 正文、对局快照、原异常退出码，不启动地图或操作桌面。输出目录保留报告样例。
+
+```powershell
+./tools/test-exception-report-game.ps1 -BuildDirectory <匹配的游戏构建目录> -CoreDirectory <本轮核心库构建目录> -OutputDirectory <专项输出目录>
+```
+
+该脚本在 v145 x64 开发环境中运行，编译当前 `facing.cpp`、`startup.cpp` 和正式夹具后链接已有对象，不修改供体。异常退出与清理边界见 [GAME-EXIT.md](GAME-EXIT.md)。本轮没有修改底层 API、玩法或存档布局。

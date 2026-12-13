@@ -14,11 +14,17 @@ main window synchronously, revokes the map registration and runs the
 existing resource cleanup while OLE is active. The registered exit
 callback uses the same cleanup and can run after it has already completed.
 
-A fatal game or worker exception writes `except.txt` and terminates the
+A fatal game or worker exception writes a readable UTF-8 report under `Reports`
+and an `except.txt` latest copy, then terminates the
 process with the original exception code. Termination happens before
 unwinding the faulted game frames or invoking game shutdown callbacks.
 The x64 handler omits the in-game crash dialog and its message loop. A fault
 inside report generation still exits with the first exception code.
+Startup filter installation, the protected game entry and the mouse worker
+request a 32 KiB emergency stack before running protected code. This allows the bounded text reporter to run
+after a real stack overflow, without attempting to resume the faulted game.
+The request is best effort and happens at thread entry, outside frame and poll loops.
+See [the report format and regressions](EXCEPTION-REPORT.md).
 `NoExceptionHandler` leaves these exceptions to the debugger or Windows.
 [Windows SEH](https://learn.microsoft.com/en-us/cpp/cpp/structured-exception-handling-c-cpp?view=msvc-170)
 [TerminateProcess](https://learn.microsoft.com/en-us/windows/desktop/api/processthreadsapi/nf-processthreadsapi-terminateprocess)

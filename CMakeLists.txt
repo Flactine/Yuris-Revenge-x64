@@ -175,6 +175,9 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         src/movies.cpp
         src/msanim.cpp)
     target_link_libraries(yr_modern_core PRIVATE ole32)
+    # Keep the new Chinese report independent of the compiler's active code page.
+    set_source_files_properties(modern/exception_report.cpp modern/exception_report_check.cpp
+        PROPERTIES COMPILE_OPTIONS "/utf-8")
 endif()
 
 include(CTest)
