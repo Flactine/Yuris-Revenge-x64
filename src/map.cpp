@@ -1926,14 +1926,23 @@ static bool Read_Map_Pack(MapClass &map, Straw &input, int format)
     }
     std::vector<std::uint8_t> raw;
     if (!MapPack::Decode(packed.Bytes, format, raw)) return false;
+    // Resolve once on import. A map can reference tiles absent from the
+    // installed theater. Use the engine's clear-cell sentinel in that case.
+    const auto tileCount = static_cast<unsigned>(IsometricTileTypes.Count());
+    if (!tileCount || !IsometricTileTypes[TILE_CLEAR]) return false;
+    const auto setTile = [tileCount](CellClass &cell, IsometricTileType tile, unsigned char subTile) {
+        const auto id = IsometricTileTypeClass::Fixup_Tile_Type(tile);
+        const bool valid = static_cast<unsigned>(id) < tileCount && IsometricTileTypes[id];
+        cell.ITType = valid ? id : ISOTILE_NONE;
+        cell.SubTile = valid ? subTile : 0;
+    };
     if (format == 1) {
         constexpr int cells = 128 * 128;
         for (int i = 0; i < cells; ++i) {
             auto &cell = map[Cell(i % 128, i / 128)];
             // Version 1 stores the low tile word in three planar arrays.
             auto tile = static_cast<IsometricTileType>((static_cast<unsigned>(ISOTILE_NONE) & 0xffff0000u) | MapPack::Word(raw, i * 2));
-            cell.ITType = IsometricTileTypeClass::Fixup_Tile_Type(tile);
-            cell.SubTile = raw[cells * 2 + i];
+            setTile(cell, tile, raw[cells * 2 + i]);
             cell.Height = raw[cells * 3 + i];
         }
     } else {
@@ -1946,8 +1955,7 @@ static bool Read_Map_Pack(MapClass &map, Straw &input, int format)
             if (&cell == &InvalidCell) continue;
             IsometricTileType tile;
             std::memcpy(&tile, raw.data() + at + 4, sizeof(tile));
-            cell.ITType = IsometricTileTypeClass::Fixup_Tile_Type(tile);
-            cell.SubTile = raw[at + 8];
+            setTile(cell, tile, raw[at + 8]);
             cell.Height = raw[at + 9];
             if (format == 5) cell.IsIceGrowthAllowed = raw[at + 10] != 0;
         }

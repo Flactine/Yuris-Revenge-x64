@@ -9,6 +9,9 @@ static void SpawnConfigChecks()
 {
     using namespace YR::Spawn;
     char suffix[3]{};
+    char theater[16];
+    ResolveTheaterIni(theater, "TEMPERAT");
+    Check(!strcmp(theater, "TEMPERATMD.INI"), "standalone uses the original theater control file");
     Check(!ReadAssetSuffix(suffix) && !strcmp(Assets().rules, "RULESMD.INI") &&
         !strcmp(MissionFile("alternate.ini"), "alternate.ini"),
         "standalone startup ignores client assets and preserves the caller's mission file");

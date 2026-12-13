@@ -15,6 +15,7 @@ bool requested = false;
 bool failed = false;
 Config request;
 ClientAssets assets;
+char clientSuffix[3]{};
 
 void ResolveIni(char (&name)[16], const char (&suffix)[3])
 {
@@ -53,6 +54,7 @@ bool ReadAssetSuffix(char (&suffix)[3])
 void ResolveClientAssets(const char (&suffix)[3])
 {
     assets = {};
+    strcpy_s(clientSuffix, suffix);
     ResolveIni(assets.rules, suffix);
     ResolveIni(assets.art, suffix);
     ResolveIni(assets.ai, suffix);
@@ -61,6 +63,13 @@ void ResolveClientAssets(const char (&suffix)[3])
     ResolveIni(assets.sound, suffix);
     ResolveIni(assets.eva, suffix);
     ResolveIni(assets.theme, suffix);
+}
+
+void ResolveTheaterIni(char (&name)[16], const char* root)
+{
+    // Resolve only the active theater, after its archives have been mounted.
+    sprintf_s(name, "%sMD.INI", root);
+    if (clientSuffix[0]) ResolveIni(name, clientSuffix);
 }
 
 void Enable() { requested = true; }

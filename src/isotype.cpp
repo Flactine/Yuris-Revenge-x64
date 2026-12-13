@@ -43,6 +43,10 @@
 #include "vector.h"
 #include "zbuffer.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#endif
+
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
@@ -647,8 +651,13 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	}
 	IsometricTileTypeClass::Init_Drawers();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char ininame[16];
+	YR::Spawn::ResolveTheaterIni(ininame, Theaters[theater].Root);
+#else
 	char ininame[20];
 	sprintf(ininame, "%sMD.INI", Theaters[theater].Root);
+#endif
 	CCFileClass inifile(ininame);
 	ini.Load(inifile, false, false);
 
