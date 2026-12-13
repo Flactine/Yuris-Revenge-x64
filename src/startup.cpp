@@ -983,8 +983,13 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 		BOOL video_success = FALSE;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Create_Main_Window(instance, command_show, Debug_IngameModeChange ? 640 : Options.ShellWidth,
-			Debug_IngameModeChange ? 480 : Options.ShellHeight);
+		// The client never enters the shell. Center the HWND at the final size
+		// before ShowWindow; keep the logical movie/load surfaces independent.
+		const bool directWindow = YR::Spawn::Enabled() && WindowedMode &&
+			Options.ScreenWidth >= 640 && Options.ScreenHeight >= 480;
+		Create_Main_Window(instance, command_show,
+			directWindow ? Options.ScreenWidth : (Debug_IngameModeChange ? 640 : Options.ShellWidth),
+			directWindow ? Options.ScreenHeight : (Debug_IngameModeChange ? 480 : Options.ShellHeight));
 		if (!MainWindow) {
 			delete cfile;
 			return Finish_Startup(EXIT_FAILURE);

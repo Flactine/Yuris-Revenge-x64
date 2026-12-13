@@ -104,6 +104,18 @@ void Check_Pixel_Size(HINSTANCE instance, DWORD style)
         Require(WindowData::Resize_Centered(hwnd, size.cx, size.cy)
             && GetClientRect(hwnd, &client) && client.right == size.cx && client.bottom == size.cy,
             "the requested client size is in physical pixels");
+
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        RECT frame{};
+        Require(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)
+            && GetWindowRect(hwnd, &frame), "read centered window bounds");
+        const RECT work = monitor.rcWork;
+        const LONG dx = work.right - work.left - (frame.right - frame.left);
+        const LONG dy = work.bottom - work.top - (frame.bottom - frame.top);
+        Require(frame.left == work.left + (dx > 0 ? dx / 2 : 0)
+            && frame.top == work.top + (dy > 0 ? dy / 2 : 0),
+            "center the full frame after every size change, including menu to match");
     }
 }
 #endif
