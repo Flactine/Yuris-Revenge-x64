@@ -74,6 +74,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_paint_budget.h"
 #include "game_exit.h"
+#include "game/performance_hud.h"
 #endif
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
@@ -345,6 +346,7 @@ ret_addr:
 		Session.Resume();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::PerfHud::Reset();
 		GameExit::Set_Match_Close_Enabled(!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
 #endif
 		for (;;) {
@@ -358,6 +360,7 @@ ret_addr:
 			if (SpecialDialog == SDLG_NONE && GameExit::Begin_Window_Close_Confirmation()) {
 				SpecialDialog = SDLG_ABORT;
 			}
+			if (SpecialDialog != SDLG_NONE) YR::PerfHud::Pause();
 #endif
 			Ingame_Menu_Dialog();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

@@ -68,6 +68,12 @@ cmake --build --preset v145-x64 --target yr_game_x64
 
 在仓库根目录双击 `package_x64.cmd`，即可将已编译的主程序和配套的 x64 FFmpeg DLL 一起打包。[离线打包说明](modern/OFFLINE-PACKAGE.md)
 
+### 对局性能显示
+
+对局中按 Esc 下方的 **~ 键**（无需 Shift），左下角依次显示实时与本局平均 FPS、增加 1% Low、再增加 CPU、内存和 GPU 占用。第四次按键隐藏。可在键盘设置的“开发”分类中修改 `FPSCounter`。已有绑定优先。
+
+CPU 和内存显示整机使用率，GPU 显示游戏所用显卡最忙引擎的使用率。指标独立变色，绿、黄、红分别表示正常、偏高和严重。灰色 `--` 表示样本不足或读数不可用。[统计方法与阈值](modern/ARES-INTEGRATION.md#311-对局性能显示)
+
 ## MOD 支持
 
 升级前请查看 [MOD 迁移指南](modern/MOD-MIGRATION.md)，核对 AI 难度顺序等与 Ares 3.0p1 不同的 INI 写法。

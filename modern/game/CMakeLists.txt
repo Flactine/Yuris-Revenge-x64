@@ -23,6 +23,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     building_index.cpp
     ares_radar_jam.cpp
     frame_cost.cpp
+    performance_hud.cpp
     ares_defence.cpp
     ares_sw.cpp
     ares_triggers.cpp

@@ -99,6 +99,7 @@
 #include "ares_radar_jam_check.inc"
 #include "ares_tunnels_check.inc"
 #include "ares_debug_keys_check.inc"
+#include "performance_hud_check.inc"
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -976,6 +977,7 @@ int main()
     YR::Tests::RadarJam::Run(Check);
     YR::Tests::Tunnels::Run(Check);
     YR::Tests::DebugKeys::Run(Check);
+    YR::Tests::PerfHud::Run(Check, owner);
     YR::Tests::TemporaryReferences::Run(Check, owner);
     YR::Tests::DeployCursor::Run(Check, owner);
     Session.Type = GAME_NORMAL;

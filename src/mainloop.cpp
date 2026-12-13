@@ -65,6 +65,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "game/performance_hud.h"
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
 void Trace_Startup(char const * stage, HRESULT result);
@@ -469,6 +470,7 @@ bool Main_Loop(void)
 
 	while (!GameInFocus) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::PerfHud::Pause();
 		if (SpecialDialog == SDLG_NONE && GameExit::Has_Match_Close_Request()) {
 			DAT_00ABCD58 = false;
 			return false;
@@ -556,6 +558,9 @@ bool Main_Loop(void)
 			Release_Scenario();
 		}
 		if (Scen->HoldCount) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::PerfHud::Pause();
+#endif
 			Windows_Message_Handler();
 			Call_Back();
 			FUN_0053B560();
@@ -585,6 +590,11 @@ bool Main_Loop(void)
 			}
 			Update_Fogged_Objects();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Count game frames once, excluding extra network wait redraws and menu presents.
+			const bool netRate = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2;
+			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
+				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
+			YR::PerfHud::Tick(targetFps);
 			FrameCost::Timer render_cost(FrameCost::Render);
 #endif
 			Map.Render();

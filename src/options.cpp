@@ -612,6 +612,10 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 						CCINIClass ini;
 						ini.Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Persist an intentional unbind even if the default key is free.
+						ini.Put_Int("Hotkey", "FPSCounter", 0);
+#endif
 						for (int i = 0; i < HotkeyCommands.Count(); i++) {
 							CommandClass const * cmd = HotkeyCommands.Fetch_By_Position(i);
 							int key = HotkeyCommands.Fetch_ID_By_Position(i);

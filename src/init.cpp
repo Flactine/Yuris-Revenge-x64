@@ -2327,6 +2327,8 @@ void __fastcall FUN_007B2720(int value);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_debug_keys.h"
+#include "game/performance_command.h"
+static YR::PerfHud::Command *fpsCommand;
 #endif
 
 // FUNCTION: GAMEMD 0x0052F620
@@ -5021,6 +5023,8 @@ void Init_Commands(void)
 	// Keep the binding available even when the current map disables the action.
 	AllCommands.Add(new TogglePowerCommandClass);
 	AresDebug::Register();
+	fpsCommand = new YR::PerfHud::Command;
+	AllCommands.Add(fpsCommand);
 #endif
 
 	Init_Hotkeys();
@@ -5055,7 +5059,9 @@ bool Init_Hotkeys(void)
 			const char *entry = ini.Get_Entry("Hotkey", index);
 			int id = ini.Get_Int("Hotkey", entry, 0);
 			const CommandClass *command = NULL;
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!_stricmp(entry, "FPSCounter")) continue;
+#endif
 			for (int cindex = 0; cindex < AllCommands.Count(); cindex++) {
 				if (strcmp(AllCommands[cindex]->Get_Unique_Name(), entry) == 0) {
 					command = AllCommands[cindex];
@@ -5068,9 +5074,15 @@ bool Init_Hotkeys(void)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::PerfHud::Bind(fpsCommand, ini.Get_Int("Hotkey", "FPSCounter", KN_GRAVE));
+#endif
 		return(true);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::PerfHud::Bind(fpsCommand);
+#endif
 	DebugString("Unable to load KEYBOARDMD.INI\n");
 	return(false);
 }
