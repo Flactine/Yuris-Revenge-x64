@@ -3084,6 +3084,10 @@ void FUN_00606740(HWND dialog, bool value)
 	OwnerDraw::WinData *data = NULL;
 
 	if (OwnerDraw::Dialogs.getPointer(dialog, &data) && data != NULL) {
+#if defined(YR_X64_DX11)
+		if (data->skipDraw && !value && GetDlgCtrlID(dialog) == IDC_PREVIEW_FRAME)
+			InvalidateRect(dialog, nullptr, FALSE);
+#endif
 		data->skipDraw = value;
 #if defined(YR_X64_DX11)
 		if (value) YR::Display::Remove_Game_Menu_Item(dialog);

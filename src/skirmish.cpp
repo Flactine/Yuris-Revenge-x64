@@ -789,6 +789,12 @@ bool Skirmish_Mode_Dialog(void)
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
 #endif
 		OwnerDraw::Display_Dialog(dialog);
+#if defined(YR_X64_DX11)
+		// The returning lobby can finish initialization while its controls
+		// are still hidden. Give the live preview one paint after the handoff.
+		if (HWND frame = GetDlgItem(dialog, IDC_PREVIEW_FRAME))
+			InvalidateRect(frame, nullptr, FALSE);
+#endif
 		while (result != 0x617 && result != 0x5c0) {
 			if (UI::Updated() == 1) {
 				break;

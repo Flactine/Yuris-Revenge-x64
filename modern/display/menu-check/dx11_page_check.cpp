@@ -999,6 +999,15 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
     paint(skirmish, &map);
     panels = {};
     Check(!panels.Has_Preview(skirmish, frame1128, &map), "device replacement");
+    // The child can be the first paint after returning from a match. Reuse
+    // the decoded bitmap without keeping the previous dialog's GPU panel.
+    for (int pass = 0; pass < 2; ++pass) {
+        auto* commands = panels.Begin(skirmish, frame1128, PanelSlot::Preview, {420, 298, 637, 441}, &map);
+        Check(commands && Page_Bitmap(*commands, dest, map) && panels.Commit(device, gpu)
+            && panels.Has_Preview(skirmish, frame1128, &map), "restore skirmish bitmap after re-entry");
+        Check(panels.Remove(pass ? skirmish : frame1128) && !panels.Has_Preview(skirmish, frame1128, &map),
+            "retire preview on transition or dialog close");
+    }
     std::puts("PASS 258/1128 parent preview, 107/1128 child preview and invalidation");
 }
 

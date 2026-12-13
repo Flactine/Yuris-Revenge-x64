@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_page.h"
+#include "_surface.h"
 #include "display/menu_paint.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1855,9 +1856,16 @@ bool Paint_Scenario_Preview_Control(HWND control)
 		const HWND parent = GetParent(control);
 		if (parent != WS_Top_Window()) return false;
 		if (YR::Display::Has_Parent_Preview(parent, control, MultiplayerMapPreview)) return true;
-		// A software preview must not be hidden beneath the opaque shell.
-		if (type == 0xbc6 && MultiplayerMapPreview) YR::Display::Fail_Menu_Backdrop(parent);
-		return false;
+		// A transition, dialog replacement or device reset can drop the panel
+		// after the parent painted. A child-only paint must restore the current
+		// decoded map instead of painting the empty SS_BLACKRECT over it.
+		if (!MultiplayerMapPreview || !MultiplayerMapPreview->Get_Preview_Surface() ||
+			!AlternateSurface || !IsWindowVisible(control)) return false;
+		if (!IsWindowEnabled(parent)) return true;
+		MultiplayerMapPreview->Blit_Preview(parent);
+		if (!YR::Display::Has_Parent_Preview(parent, control, MultiplayerMapPreview))
+			YR::Display::Fail_Menu_Backdrop(parent);
+		return true;
 	}
 #endif
 	if (!DAT_00AC0D40 || GetParent(control) != DAT_00AC0D40 || !MultiplayerMapPreview) return false;
