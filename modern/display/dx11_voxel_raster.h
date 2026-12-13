@@ -20,6 +20,7 @@ struct VoxelShadowProjection;
 struct VoxelDepthTransform {
     std::uint16_t origin{}, stepX{}, stepY{}, stepZ{};
     bool enabled{};
+    bool operator==(const VoxelDepthTransform&) const = default;
 };
 
 struct VoxelProjectionInput {
@@ -66,6 +67,7 @@ struct VoxelLayerTransform {
     bool reverse;
     VoxelDepthTransform depth{};
     bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
+    bool operator==(const VoxelLayerTransform&) const = default;
 
     static VoxelLayerTransform From(const VoxelProjectionInput& layer)
     {
@@ -155,6 +157,7 @@ public:
         std::uint64_t uploads{};
         std::uint64_t uploadedBytes{};
         std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
+        std::uint64_t depthHits{};
     };
     ResidencyStats Get_Residency_Stats() const;
 #endif

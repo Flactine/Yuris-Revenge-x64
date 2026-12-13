@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
+#include "raster_program.h"
 #include "dx11_effect_line.h"
 #include "gpu_path_trace.h"
 #include "dx11_scene_effects.h"
@@ -35,6 +36,7 @@ constexpr UINT PixelsPerThread = 16;
 constexpr UINT GroupWidth = 8;
 constexpr UINT GroupHeight = 8;
 
+#ifndef YR_PRECOMPILED_RASTER
 constexpr char SpriteShader[] = R"(
 struct Command {
     int x;
@@ -519,7 +521,22 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         // planes. The signed Z shape still begins at its clipped origin.
         uint decodedX = x + uint(-remaining);
         uint keptBegin = max(firstX, x) + cut;
-        for (uint column = decodedX; column < end + cut;) {
+        uint column = decodedX;
+        // Skip opaque prefixes in aligned blocks. A zero byte starts a run:
+        // resume token decoding there, including runs crossing the clip edge.
+        [loop] while (column + 16u <= keptBegin && rleEnd - cursor >= 16u) {
+            if ((cursor & 3u) == 0u) {
+                uint4 chunk = spriteBytes.Load4(cursor);
+                if (!any((chunk - 0x01010101u) & ~chunk & 0x80808080u)) {
+                    column += 16u;
+                    cursor += 16u;
+                    continue;
+                }
+            }
+            if (ReadByte(cursor++) == 0u) column += ReadByte(cursor++);
+            else ++column;
+        }
+        for (; column < end + cut;) {
             if (cursor == rleEnd) {
                 return;
             }
@@ -647,6 +664,8 @@ void OrderedRLE() {
     }
 }
 )";
+
+#endif
 
 struct BatchConstants {
     unsigned width;
@@ -1477,7 +1496,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     return hasRadar == (input.radar != nullptr);
 }
 
-bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeShader** shader)
+} // namespace
+
+#ifndef YR_PRECOMPILED_RASTER
+bool CompileSpriteProgram(const char* entry, ID3DBlob** code)
 {
     std::string source;
     try {
@@ -1489,18 +1511,9 @@ bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeSh
     } catch (const std::bad_alloc&) {
         return false;
     }
-    ComPtr<ID3DBlob> bytecode, errors;
-    const auto hr = D3DCompile(source.data(), source.size(), "DX11 scene raster", nullptr, nullptr,
-        entry, "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS |
-            (!std::strcmp(entry, "Chrono") ? D3DCOMPILE_IEEE_STRICTNESS : 0), 0, &bytecode, &errors);
-#ifndef YR_MODERN_BUILD
-    if (FAILED(hr) && errors) std::fputs(static_cast<const char*>(errors->GetBufferPointer()), stderr);
-#endif
-    return SUCCEEDED(hr)
-        && SUCCEEDED(device.CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, shader));
+    return CompileRasterProgram(source, entry, code);
 }
-
-} // namespace
+#endif
 
 #ifndef YR_MODERN_BUILD
 void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept
@@ -1570,7 +1583,7 @@ struct Dx11SpriteRaster::State {
 
     bool Initialize(ID3D11Device& owner, ID3D11DeviceContext& context)
     {
-        if (!CreateSpriteShader(owner, "Rasterize", shader.GetAddressOf())) return false;
+        if (!CreateRasterProgram<false>(owner, "Rasterize", shader.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC constantDesc{};
         constantDesc.ByteWidth = sizeof(BatchConstants);
@@ -1593,7 +1606,7 @@ struct Dx11SpriteRaster::State {
         if (owner.Get() != device.Get() || desc.ViewDimension != D3D11_SRV_DIMENSION_BUFFER ||
             desc.Format != DXGI_FORMAT_UNKNOWN || desc.Buffer.NumElements < input.width * input.height ||
             input.source == sceneView.Get()) return false;
-        if (!chronoShader && !CreateSpriteShader(*device.Get(), "Chrono", &chronoShader)) return false;
+        if (!chronoShader && !CreateRasterProgram<false>(*device.Get(), "Chrono", &chronoShader)) return false;
         if (!chronoSine.buffer) {
             if (!chronoSine.Ensure(*device.Get(), UINT(input.sine.size()), sizeof(float))) return false;
             UploadBuffer(context, *chronoSine.buffer.Get(), 0, input.sine.data(), UINT(input.sine.size_bytes()));
@@ -1604,7 +1617,7 @@ struct Dx11SpriteRaster::State {
     bool EnsureWarpSnapshot(UINT pixels)
     {
         if (pixels <= warpCapacity) return true;
-        if (!warpShader && !CreateSpriteShader(*device.Get(), "CaptureWarp", warpShader.GetAddressOf())) return false;
+        if (!warpShader && !CreateRasterProgram<false>(*device.Get(), "CaptureWarp", warpShader.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC desc{};
         UINT capacity = NextCapacity(warpCapacity, pixels,
@@ -1857,10 +1870,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     batch.completedRevision = 0;
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&
-        !CreateSpriteShader(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
+        !CreateRasterProgram<false>(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
     if (chrono && !batch.EnsureChrono(context, input.chrono)) return nullptr;
     if (orderedRle && !batch.orderedRleShader &&
-        !CreateSpriteShader(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf())) return nullptr;
+        !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf())) return nullptr;
     const bool split = orderedRle || chrono || hasAA || warpPixels || initial.count != input.voxels.size();
     if (!batch.EnsureInputs(context, input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return nullptr;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_voxel_raster.h"
+#include "raster_program.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -41,6 +42,7 @@ ModelSample SampleModel(std::span<const std::uint8_t> bytes)
     return sample;
 }
 
+#ifndef YR_PRECOMPILED_RASTER
 constexpr char shader[] = R"(
 cbuffer Projection : register(b0) {
     uint xCount, yCount, zCount, byteCount;
@@ -73,57 +75,102 @@ uint SkipStep(uint count) {
     return (((stepZ >> 16) * count) << 16) | (((stepZ & 65535u) * count) & 65535u);
 }
 
-// UseBuffer's second write is unconditional, even when it lowers the
-// neighboring Z. The very next column can test that new value. Keep the
-// dependency chain in one invocation and bound each dispatch to 512 columns.
-[numthreads(1, 1, 1)]
-void ProjectDepth() {
-    uint firstLane = flags >> 8;
-    uint endLane = min(xCount * yCount, firstLane + 512u);
+// Each column writes its own masks. Row owners consume set bits in
+// column/run order. UseBuffer can lower a neighbor's Z, so a per-pixel
+// max is incorrect. A write at x=255 may cross rows: serialize only
+// that tile, retaining the same ordered GPU events.
+groupshared uint events[2048];
+groupshared uint rowBits[4096];
+groupshared uint lengths[64];
+groupshared uint crossesRow;
+
+void ApplyDepth(uint eventValue) {
+    uint pixel = eventValue >> 16;
+    uint address = slot * 65536u + pixel;
+    uint value = eventValue & 65535u;
+    if ((value >> 8) > (projected[address] >> 8)) {
+        projected[address] = value;
+        if (pixel < 65535u) projected[address + 1] = value;
+    }
+}
+
+void DecodeDepth(uint lane, uint firstWord, uint worker) {
     bool reverse = (flags & 1u) != 0;
     uint voxelBytes = (flags & 128u) ? 1u : 2u;
     uint3 delta = uint3(stepZ, stepZ >> 16, crop.w);
-    [loop] for (uint lane = firstLane; lane < endLane; ++lane) {
-        uint y = lane / xCount;
-        uint x = lane % xCount;
-        uint column = uint(startIndex + int(x) * strideX + int(y) * strideY);
-        int first = asint(Word(startTable + 4 * column));
-        int last = asint(Word(endTable + 4 * column));
-        if (first < 0 || last < first || uint(last) >= byteCount - columnData) continue;
-        uint cursor = columnData + uint(reverse ? last : first);
-        uint bytesLeft = uint(last - first + 1);
-        uint depthLeft = zCount;
-        uint3 pos = uint3(origin, origin >> 16, crop.x)
-            + x * uint3(stepX, stepX >> 16, crop.y) + y * uint3(stepY, stepY >> 16, crop.z);
-        [loop] while (bytesLeft >= 3 && depthLeft > 0) {
-            uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
-            uint runBytes = count * voxelBytes + 3;
-            if (runBytes > bytesLeft) break;
-            uint skip = Byte(packed, reverse ? cursor - runBytes + 1 : cursor);
-            if (skip + count > depthLeft || skip + count == 0) break;
-            if (!reverse) pos += delta * skip;
-            [loop] for (uint i = 0; i < count; ++i) {
-                uint3 xyz = (pos >> 8) & 255u;
-                uint pixel = xyz.y * 256u + xyz.x;
-                uint address = slot * 65536u + pixel;
-                if (xyz.z > (projected[address] >> 8)) {
-                    uint source = reverse ? cursor - (i + 1) * voxelBytes : cursor + 2 + i * voxelBytes;
-                    uint color = Byte(packed, source);
-                    if ((flags & 2u) != 0) {
-                        uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
-                        color = Byte(lightingTables, 256u + shade * 256u + color);
-                    }
-                    uint value = (xyz.z << 8) | color;
-                    projected[address] = value;
-                    if (pixel < 65535u) projected[address + 1] = value;
-                }
-                pos += delta;
+    uint stored = 0;
+    uint y = lane / xCount;
+    uint x = lane % xCount;
+    uint column = uint(startIndex + int(x) * strideX + int(y) * strideY);
+    int first = asint(Word(startTable + 4 * column));
+    int last = asint(Word(endTable + 4 * column));
+    if (first < 0 || last < first || uint(last) >= byteCount - columnData) return;
+    uint cursor = columnData + uint(reverse ? last : first);
+    uint bytesLeft = uint(last - first + 1);
+    uint depthLeft = zCount;
+    uint3 pos = uint3(origin, origin >> 16, crop.x)
+        + x * uint3(stepX, stepX >> 16, crop.y) + y * uint3(stepY, stepY >> 16, crop.z);
+    [loop] while (bytesLeft >= 3 && depthLeft > 0) {
+        uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
+        uint runBytes = count * voxelBytes + 3;
+        if (runBytes > bytesLeft) break;
+        uint skip = Byte(packed, reverse ? cursor - runBytes + 1 : cursor);
+        if (skip + count > depthLeft || skip + count == 0) break;
+        if (!reverse) pos += delta * skip;
+        [loop] for (uint i = 0; i < count; ++i) {
+            uint3 xyz = (pos >> 8) & 255u;
+            uint pixel = xyz.y * 256u + xyz.x;
+            uint source = reverse ? cursor - (i + 1) * voxelBytes : cursor + 2 + i * voxelBytes;
+            uint color = Byte(packed, source);
+            if ((flags & 2u) != 0) {
+                uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
+                color = Byte(lightingTables, 256u + shade * 256u + color);
             }
-            if (reverse) pos += delta * skip;
-            cursor = reverse ? cursor - runBytes : cursor + runBytes;
-            bytesLeft -= runBytes;
-            depthLeft -= skip + count;
+            events[firstWord * 32u + stored] = (pixel << 16) | (xyz.z << 8) | color;
+            uint word = firstWord + (stored >> 5);
+            rowBits[word * 64u + (xyz.y & 63u)] |= 1u << (stored & 31u);
+            if (xyz.x == 255u) InterlockedOr(crossesRow, 1u);
+            ++stored;
+            pos += delta;
         }
+        if (reverse) pos += delta * skip;
+        cursor = reverse ? cursor - runBytes : cursor + runBytes;
+        bytesLeft -= runBytes;
+        depthLeft -= skip + count;
+    }
+    lengths[worker] = stored;
+}
+
+[numthreads(64, 1, 1)]
+void ProjectDepth(uint worker : SV_GroupIndex) {
+    uint firstLane = flags >> 8;
+    uint endLane = min(xCount * yCount, firstLane + 512u);
+    uint words = (zCount + 31u) / 32u;
+    uint columns = 64u / words;
+    [loop] for (uint start = firstLane; start < endLane; start += columns) {
+        uint active = min(columns, endLane - start);
+        if (worker == 0u) crossesRow = 0u;
+        lengths[worker] = 0;
+        [loop] for (uint k = 0; k < active * words; ++k) rowBits[k * 64u + worker] = 0;
+        GroupMemoryBarrierWithGroupSync();
+        if (worker < active) DecodeDepth(start + worker, worker * words, worker);
+        GroupMemoryBarrierWithGroupSync();
+        if (crossesRow) {
+            if (worker == 0u) {
+                [loop] for (uint col = 0; col < active; ++col)
+                    [loop] for (uint j = 0; j < lengths[col]; ++j)
+                        ApplyDepth(events[col * words * 32u + j]);
+            }
+        } else {
+            [loop] for (uint word = 0; word < active * words; ++word) {
+                uint bits = rowBits[word * 64u + worker];
+                [loop] while (bits != 0u) {
+                    ApplyDepth(events[word * 32u + firstbitlow(bits)]);
+                    bits &= bits - 1u;
+                }
+            }
+        }
+        AllMemoryBarrierWithGroupSync();
     }
 }
 
@@ -202,6 +249,8 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
 }
 )";
 
+#endif
+
 struct Constants {
     std::uint32_t xCount, yCount, zCount, byteCount;
     std::uint32_t startTable, endTable, columnData, slot;
@@ -212,6 +261,7 @@ struct Constants {
 };
 static_assert(sizeof(Constants) == 80);
 
+#ifndef YR_PRECOMPILED_RASTER
 constexpr char composeShader[] = R"(
 struct Part {
     uint4 crop;
@@ -247,6 +297,8 @@ void Compose(uint3 thread : SV_DispatchThreadID) {
     outputImage[slot * 65536 + pixel.y * 256 + pixel.x] = (word >> ((latest % 4) * 8)) & 255u;
 }
 )";
+
+#endif
 
 struct CompositeConstants {
     struct Part {
@@ -288,6 +340,13 @@ unsigned LayerVolume(const VoxelProjectionInput& layer)
 }
 
 } // namespace
+
+#ifndef YR_PRECOMPILED_RASTER
+bool CompileVoxelProgram(const char* entry, ID3DBlob** code)
+{
+    return CompileRasterProgram(std::string_view(entry) == "Compose" ? composeShader : shader, entry, code);
+}
+#endif
 
 bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* layers)
 {
@@ -488,7 +547,22 @@ struct Dx11VoxelRaster::State {
         unsigned size;
         std::unique_ptr<const std::uint8_t[]> bytes;
         ComPtr<ID3D11ShaderResourceView> view;
+        std::uint64_t generation;
     };
+
+    // Only buffered projections cover the complete plane independent of
+    // crop. Save their Z and color together, before remap and composition.
+    struct Pose {
+        std::uint64_t model{}, lighting{};
+        VoxelLayerTransform first{};
+        std::array<VoxelLayerTransform, 2> extra{};
+        unsigned count{};
+    };
+    static constexpr unsigned PoseSlots = 32;
+    std::array<Pose, PoseSlots> poses{};
+    ComPtr<ID3D11Buffer> poseBuffer;
+    std::uint64_t nextModel{}, lightingVersion{};
+    bool triedPoseBuffer{};
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11ComputeShader> kernel;
@@ -513,15 +587,12 @@ struct Dx11VoxelRaster::State {
     std::uint64_t modelUploads = 0;
     std::uint64_t uploadedModelBytes = 0;
     std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
+    std::uint64_t depthHits{};
 #endif
 
     bool Initialize(ID3D11Device& owner)
     {
-        ComPtr<ID3DBlob> bytecode;
-        if (FAILED(D3DCompile(shader, sizeof(shader) - 1, "DX11 voxel projection", nullptr, nullptr,
-                "Project", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, bytecode.GetAddressOf(), nullptr))
-            || FAILED(owner.CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
-                nullptr, kernel.GetAddressOf()))) return false;
+        if (!CreateRasterProgram<true>(owner, "Project", kernel.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Constants);
@@ -587,7 +658,7 @@ struct Dx11VoxelRaster::State {
 #endif
             ComPtr<ID3D11ShaderResourceView> view;
             if (!MakeRawView(*buffer.Get(), aligned, view)) return nullptr;
-            models.push_front({sample, size, std::move(snapshot), std::move(view)});
+            models.push_front({sample, size, std::move(snapshot), std::move(view), ++nextModel});
         } catch (const std::bad_alloc&) {
             return nullptr;
         }
@@ -602,6 +673,7 @@ struct Dx11VoxelRaster::State {
             || std::memcmp(lightingData.data(), input.normalShades.data(), normalsSize) != 0;
         const bool paletteChanged = !lightingUploaded || std::memcmp(palette, input.palette.data(), paletteSize) != 0;
         if (!normalsChanged && !paletteChanged) return;
+        ++lightingVersion;
         if (normalsChanged) std::memcpy(lightingData.data(), input.normalShades.data(), normalsSize);
         if (paletteChanged) std::memcpy(palette, input.palette.data(), paletteSize);
         const D3D11_BOX changed{normalsChanged ? 0u : normalsSize, 0, 0, paletteChanged ? lightingBytes : normalsSize, 1, 1};
@@ -651,12 +723,8 @@ struct Dx11VoxelRaster::State {
     bool MakeScratch()
     {
         if (scratch) return true;
-        ComPtr<ID3DBlob> bytecode;
         ComPtr<ID3D11ComputeShader> kernel;
-        if (FAILED(D3DCompile(composeShader, sizeof(composeShader) - 1, "DX11 voxel composite", nullptr,
-                nullptr, "Compose", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, bytecode.GetAddressOf(), nullptr))
-            || FAILED(device->CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
-                nullptr, kernel.GetAddressOf()))) return false;
+        if (!CreateRasterProgram<true>(*device.Get(), "Compose", kernel.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(CompositeConstants);
@@ -670,19 +738,70 @@ struct Dx11VoxelRaster::State {
         return true;
     }
 
+    Pose* FindPose(const VoxelProjectionInput& input, std::span<const VoxelLayerTransform> extra, bool& hit)
+    {
+        if (extra.size() > poses.front().extra.size()) return nullptr;
+        if (!triedPoseBuffer) {
+            triedPoseBuffer = true;
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = PoseSlots * Pixels * sizeof(unsigned);
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            device->CreateBuffer(&desc, nullptr, &poseBuffer);
+        }
+        if (!poseBuffer) return nullptr;
+        // ModelView already verified the entire blob and moved it to the
+        // front. Generation numbers do not follow reused pointers on eviction.
+        const auto model = models.front().generation;
+        const auto light = input.lighting ? lightingVersion : 0;
+        const auto first = VoxelLayerTransform::From(input);
+        const unsigned hash = unsigned(model) ^ input.origin ^ (input.stepX * 31u + input.stepY);
+        auto& pose = poses[(hash * 2654435769u) >> 27];
+        hit = pose.model == model && pose.lighting == light && pose.first == first
+            && pose.count == extra.size() && std::ranges::equal(extra, std::span(pose.extra).first(pose.count));
+        if (!hit) {
+            pose.first = first;
+            pose.model = model;
+            pose.lighting = light;
+            pose.count = static_cast<unsigned>(extra.size());
+            std::ranges::copy(extra, pose.extra.begin());
+        }
+        return &pose;
+    }
+
+    void CopyPose(ID3D11DeviceContext& context, const Pose& pose, unsigned slot, bool composite, bool restore)
+    {
+        constexpr UINT bytes = Pixels * sizeof(unsigned);
+        const UINT stored = static_cast<UINT>(&pose - poses.data()) * bytes;
+        auto* target = composite ? scratch.Get() : output.Get();
+        ComPtr<ID3D11Resource> plane;
+        target->GetResource(&plane);
+        ID3D11UnorderedAccessView* none = nullptr;
+        context.CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+        const UINT begin = restore ? stored : slot * bytes;
+        const D3D11_BOX box{begin, 0, 0, begin + bytes, 1, 1};
+        if (restore) context.CopySubresourceRegion(plane.Get(), 0, slot * bytes, 0, 0, poseBuffer.Get(), 0, &box);
+        else context.CopySubresourceRegion(poseBuffer.Get(), 0, stored, 0, 0, plane.Get(), 0, &box);
+        context.CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+    }
+
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
         std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
     {
         if (input.depth.enabled && !depthKernel) {
-            ComPtr<ID3DBlob> bytecode;
-            if (FAILED(D3DCompile(shader, sizeof(shader) - 1, "DX11 voxel depth", nullptr, nullptr,
-                    "ProjectDepth", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, bytecode.GetAddressOf(), nullptr))
-                || FAILED(device->CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
-                    nullptr, depthKernel.GetAddressOf()))) return false;
+            if (!CreateRasterProgram<true>(*device.Get(), "ProjectDepth", depthKernel.GetAddressOf())) return false;
         }
         auto* model = ModelView(input.bytes);
         if (!model) return false;
         if (input.lighting) UpdateLighting(context, input);
+        bool hit = false;
+        auto* pose = input.depth.enabled ? FindPose(input, extra, hit) : nullptr;
+        if (hit) {
+            CopyPose(context, *pose, slot, crop != nullptr, true);
+#ifdef YR_DX11_VOXEL_CHECK
+            ++depthHits;
+#endif
+            return true;
+        }
         ID3D11ShaderResourceView* sources[] = {model, input.lighting ? lightingView.Get() : nullptr};
         const auto dispatch = [&](const auto& layer, unsigned orderBase) {
             Constants params{layer.xCount, layer.yCount, layer.zCount, static_cast<unsigned>(input.bytes.size()),
@@ -739,6 +858,7 @@ struct Dx11VoxelRaster::State {
             }
         }
         if (input.depth.enabled) context.CSSetShader(kernel.Get(), nullptr, 0);
+        if (pose) CopyPose(context, *pose, slot, crop != nullptr, false);
         ID3D11ShaderResourceView* noSources[2]{};
         context.CSSetShaderResources(0, 2, noSources);
         return true;
@@ -888,7 +1008,7 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
     if (!state) return {};
     return {static_cast<unsigned>(state->models.size()), state->modelBytes,
         state->modelUploads, state->uploadedModelBytes,
-        state->shadowProjections, state->shadowHits, state->contourReuses};
+        state->shadowProjections, state->shadowHits, state->contourReuses, state->depthHits};
 }
 #endif
 

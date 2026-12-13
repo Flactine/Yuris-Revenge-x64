@@ -67,6 +67,28 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     window_pixels.manifest
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
+
+# Compile the same SM5 programs as the standalone checks, once per build.
+# Keep the tool out of the shipped game directory and isolate configurations.
+add_executable(yr_build_raster_shaders EXCLUDE_FROM_ALL
+    ../display/build_raster_shaders.cpp
+    ../display/dx11_sprite_raster.cpp
+    ../display/dx11_voxel_raster.cpp)
+target_compile_features(yr_build_raster_shaders PRIVATE cxx_std_20)
+target_compile_definitions(yr_build_raster_shaders PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_build_raster_shaders PRIVATE d3d11 d3dcompiler)
+set_target_properties(yr_build_raster_shaders PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shader-tool")
+set(raster_dir "${CMAKE_CURRENT_BINARY_DIR}/raster/$<CONFIG>")
+set(raster_code "${raster_dir}/yr_raster_bytecode.h")
+add_custom_command(OUTPUT "${raster_code}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${raster_dir}"
+    COMMAND yr_build_raster_shaders "${raster_code}"
+    DEPENDS yr_build_raster_shaders
+    VERBATIM)
+target_sources(yr_game_x64 PRIVATE "${raster_code}")
+target_include_directories(yr_game_x64 PRIVATE "${raster_dir}")
+target_compile_definitions(yr_game_x64 PRIVATE YR_PRECOMPILED_RASTER)
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
 if(YR_GAME_DATA_DIR)
     if(NOT IS_DIRECTORY "${YR_GAME_DATA_DIR}")

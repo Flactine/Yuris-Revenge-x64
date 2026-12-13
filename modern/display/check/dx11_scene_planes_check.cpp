@@ -729,8 +729,52 @@ int CheckPublication(Device& owner)
 #include "dx11_ripple_check.inc"
 #include "dx11_chrono_check.inc"
 
+int CheckWideRle(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(544, 4, 0x4210);
+    scene.command = {5, 0, 513, 4, 0, 0, 256, 120, 0, SceneRasterMode::LitSprite, 1};
+    auto expected = scene;
+    expected.command.mode = SceneRasterMode::Solid; // CheckPixels uses the prepared planes verbatim.
+    std::array<SpriteRasterRow, 4> descriptors{};
+    std::array<unsigned, 4 * 320> stream{};
+    auto* data = reinterpret_cast<unsigned char*>(stream.data());
+    for (unsigned y = 0; y < scene.height; ++y) {
+        const unsigned start = y * 1280 + y;
+        const unsigned samples = start + 640;
+        unsigned end = start;
+        // The clipped lead finishes inside a transparent run. Later runs
+        // straddle both aligned source loads and destination block edges.
+        data[end++] = 0;
+        data[end++] = 7;
+        for (unsigned src = 0; src < 540; ++src) {
+            const unsigned x = src + 4;
+            data[samples + src] = src % 2 ? 0xf9 : 6;
+            if (src == 31 || src == 112 || src == 389) {
+                data[end++] = 0;
+                data[end++] = 21;
+                src += 20;
+                continue;
+            }
+            data[end++] = 1;
+            if (x < 11 || x >= 524) continue;
+            const unsigned dest = 5 + x - 11;
+            expected.color[y * scene.stride + dest] = Unlit;
+            expected.depth[y * scene.width + dest] = src % 2 ? 127 : 114;
+        }
+        descriptors[y] = {start, end - start, samples, 120, 3, 11};
+    }
+    auto input = scene.Native({1});
+    input.rows = descriptors;
+    input.bytes = stream;
+    auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+    if (!view) return Fail("wide RLE", "render failed");
+    return CheckPixels(owner, *view, expected, "wide RLE aligned skips, runs and signed Z");
+}
+
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
+    if (CheckWideRle(owner)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD

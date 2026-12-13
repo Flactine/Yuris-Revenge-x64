@@ -622,8 +622,94 @@ bool CheckBufferedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
     Dx11VoxelRaster raster;
     auto* view = raster.Project(device, context, {&input, 1});
     if (expected != replay || !view || !Compare(device, context, *view, {&expected, 1})) return false;
+    view = raster.Project(device, context, {&input, 1});
+    if (!view || !Compare(device, context, *view, {&expected, 1})
+        || raster.Get_Residency_Stats().depthHits != 1) return false;
+    // Same model and primary transform. A changed second layer must replace
+    // the cached plane, even when the first layer hashes to the same slot.
+    part.extra.data[0].origin = FixedXY(80 << 8, 70 << 8);
+    Replay_Voxel_Projection(input, replay);
+    view = raster.Project(device, context, {&input, 1});
+    if (replay == expected || !view || !Compare(device, context, *view, {&replay, 1})
+        || raster.Get_Residency_Stats().depthHits != 1) return false;
     part.extra.data[0].depth.enabled = false;
     return !Is_Valid_Voxel_Projection(input);
+}
+
+bool CheckDepthTiles(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    // Two bitsets per column, a partial tile, a dispatch boundary and rows
+    // with the same owner. Verify both bytes, including linear x=255 writes.
+    Fixture model{37, 17, 33, false, false};
+    for (unsigned col = 0; col < 37 * 17; ++col) {
+        if (col % 17 == 0) continue;
+        model.AddColumn(col, {0, 33, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+            17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 33});
+    }
+    auto input = model.View();
+    input.colorOnly = true;
+    input.origin = FixedXY(42 << 8, 249 << 8);
+    input.stepX = FixedXY(0xff00, 0);
+    input.stepY = FixedXY(0, 0x4000);
+    input.stepZ = FixedXY(0x80, 0x90);
+    input.depth = {0x200, 0x7d00, 0x243, 0x371, true};
+    Dx11VoxelRaster raster;
+    const auto check = [&] {
+        std::vector<unsigned> expected(Dx11VoxelRaster::Pixels);
+        for (unsigned col = 0; col < 37 * 17; ++col) {
+            if (col % 17 == 0) continue;
+            for (unsigned i = 0; i < 33; ++i) {
+                const auto x = ((input.origin >> 8) - col % 37 + i / 2) & 255;
+                const auto y = (249 + (col / 37) * 64 + ((i * 0x90) >> 8)) & 255;
+                const auto z = ((input.depth.origin + (col % 37) * 0x7d00 + (col / 37) * 0x243 + i * 0x371) >> 8) & 255;
+                const auto pixel = y * 256 + x;
+                if (z <= (expected[pixel] >> 8)) continue;
+                const auto color = input.reverse ? 33 - i : 1 + i;
+                expected[pixel] = (z << 8) | color;
+                if (pixel + 1 < expected.size()) expected[pixel + 1] = expected[pixel];
+            }
+        }
+        const std::array pair{input, input};
+        auto* view = raster.Project(device, context, pair);
+        return view && Check_Staging(device, context, *view, [&](std::span<const unsigned> actual) {
+            return actual.size() == expected.size() * 2
+                && std::ranges::equal(actual.first(expected.size()), expected)
+                && std::ranges::equal(actual.last(expected.size()), expected);
+        });
+    };
+    if (!check() || !check() || raster.Get_Residency_Stats().depthHits != 3) return false;
+    input.depth.origin = 0x8800;
+    if (!check()) return false;
+    input.origin = FixedXY(255 << 8, 249 << 8);
+    input.reverse = true;
+    if (!check() || raster.Get_Residency_Stats().depthHits != 5) return false;
+
+    Fixture lit{1, 1, 1, false, true};
+    lit.input.origin = FixedXY(9 << 8, 4 << 8);
+    lit.AddColumn(0, {0, 1, 7, 0, 1});
+    auto layer = lit.View();
+    layer.depth = {0x5500, 0, 0, 0, true};
+    std::array<unsigned char, 32 * 256> palette{};
+    std::array<unsigned char, 256> normals{};
+    layer.palette = palette;
+    layer.normalShades = normals;
+    const auto verify = [&](unsigned char value) {
+        Output expected{};
+        expected[4 * 256 + 9] = expected[4 * 256 + 10] = value;
+        auto* view = raster.Project(device, context, {&layer, 1});
+        return view && Compare(device, context, *view, {&expected, 1});
+    };
+    palette[7] = 1;
+    if (!verify(1) || !verify(1)) return false;
+    palette[7] = 2;
+    palette[256 + 7] = 3;
+    palette[256 + 8] = 4;
+    if (!verify(2)) return false;
+    normals[0] = 1;
+    if (!verify(3)) return false;
+    lit.data[layer.columnData + 2] = 8;
+    return verify(4);
 }
 
 bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -770,7 +856,7 @@ int main(int argc, char** argv)
         return 1;
     }
     if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
-    if (!CheckBufferedDepth(*device.Get(), *context.Get())) {
+    if (!CheckBufferedDepth(*device.Get(), *context.Get()) || !CheckDepthTiles(*device.Get(), *context.Get())) {
         std::fputs("Buffered neighbor write, dispatch or layer order mismatch\n", stderr);
         return 1;
     }
