@@ -21,6 +21,7 @@
 #if defined(YR_X64_DX11)
 #include "display/game_movie.h"
 #include "game/gpu_panel.h"
+extern Rect * DAT_00B0FC58;
 #endif
 
 CCToolTip * ToolTips;
@@ -127,6 +128,16 @@ bool CCToolTip::Update(ToolTipText * text)
 					position.y = position.y - text->TextHeight - 16;
 				}
 			}
+#if defined(YR_X64_DX11)
+			// Draw uses four pixels of vertical padding, layout uses three.
+			// Process runs on hover and again after Tab draws, so the first
+			// clean frame after the tooltip goes away also restores the bar.
+			if (trect == &TacticalRect && DAT_00B0FC58 &&
+				position.y < DAT_00B0FC58->Y + DAT_00B0FC58->Height &&
+				position.y + text->TextHeight + 1 > DAT_00B0FC58->Y) {
+				Map.Redraw_Tab();
+			}
+#endif
 		}
 		return(true);
 	}

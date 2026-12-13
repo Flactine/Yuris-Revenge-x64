@@ -416,7 +416,14 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 	}
 
 	if (TacticalActive) {
+#if defined(YR_X64_DX11)
+		// An unchanged command bar may exist only in the retained DX11
+		// frame. Only copy its rows from the composite when Tab drew them.
+		// A tooltip crossing the bar requests that draw during layout.
+		bool showing = surface != CompositeSurface && ToolTips != NULL && ToolTips->IsToolTipShowing();
+#else
 		bool showing = ToolTips != NULL && ToolTips->IsToolTipShowing();
+#endif
 		if (!Map.unknown_byte_5546 && Map.ScreenY == 0 && !showing) {
 			dest_rect.Height -= DAT_00B0FC58->Height;
 			src_rect.Height -= DAT_00B0FC58->Height;

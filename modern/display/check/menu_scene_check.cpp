@@ -6,10 +6,15 @@
 #include "always.h"
 #include "geometry.h"
 #include "globals.h"
+#include "_map.h"
+#include "_tooltip.h"
+#include "cctooltip.h"
 #include "goptions.h"
 #include "gscreen.h"
 #include "game/gpu_sprite_batch.cpp"
 #include "game/menu_blit.h"
+
+extern Rect* DAT_00B0FC58;
 
 namespace {
 using namespace YR::Display;
@@ -21,7 +26,7 @@ constexpr unsigned short Ground = 0x3165, Ink = 0xff80, Depth = 0x4321;
 const Rect Area(0, 0, Width, Height);
 using Pixels = std::array<unsigned short, Width * Height>;
 
-bool Check_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& expected)
+bool Check_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& expected, int depthHeight = Height)
 {
     Dx11SpriteRaster raster;
     SpriteLockScope inspect(VisibleSurface);
@@ -48,7 +53,8 @@ bool Check_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Pixels&
     const auto* actual = static_cast<const unsigned*>(mapped.pData);
     bool ok = true;
     for (unsigned i = 0; i < expected.size(); ++i) {
-        const unsigned packed = (unsigned(Depth) << 16) | expected[i];
+        const unsigned z = i < unsigned(depthHeight * Width) ? Depth : 0xffffu;
+        const unsigned packed = (z << 16) | expected[i];
         if (actual[i] == packed) continue;
         std::fprintf(stderr, "RGB565/Z (%u,%u) got %08x expected %08x\n", i % Width, i / Width, actual[i], packed);
         ok = false;
@@ -81,6 +87,73 @@ bool Publish_World(ID3D11Device& device, ID3D11DeviceContext& context, Pixels& e
     expected.fill(Ink);
     CHECK(published.commands.size() == 1 && published.alpha.empty());
     return Check_GPU(device, context, expected);
+}
+
+// Exercise the real tactical blit, including the decision to replace the
+// command strip. A tooltip can be visible without drawing into the strip.
+bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    struct Tip : CCToolTip {
+        ToolTip item;
+        Tip() : CCToolTip(nullptr) { CurrentToolTipInfo = {}; }
+        void Show(bool show) { CurrentToolTip = show ? &item : nullptr; }
+    } tip;
+    constexpr int top = Height - 8;
+    Rect strip(0, top, Width, Height - top);
+    const Rect map(0, 0, Width, top);
+    DSurface composite(Width, Height), visible(Width, Height);
+    ZBuffer z(map);
+    ABuffer alpha(map);
+    CHECK(z.Fill(Depth) && alpha.Fill(127) && composite.Fill(Ground) && visible.Fill(0));
+    CompositeSurface = &composite;
+    VisibleSurface = &visible;
+    DepthBuffer = &z;
+    AlphaBuffer = &alpha;
+    TacticalActive = true;
+    ToolTips = &tip;
+    DAT_00B0FC58 = &strip;
+    Map.ScreenX = Map.ScreenY = 0;
+    Options.IsSidebarOnRight = true;
+    const unsigned char raw[]{1, 1, 1, 1};
+    unsigned short colors[256]{0, Ink};
+    const auto paint = [&](bool bar, bool showing, unsigned short tile) {
+        Clear_Batch();
+        batch.frameActive = true;
+        Map.unknown_byte_5546 = bar;
+        tip.Show(showing);
+        CHECK(Try_Queue_Fill(composite, {2, 3, 1, 1}, tile));
+        if (bar) CHECK(Queue_Scene_Art(composite, {{4, top + 2, 4, 1}, raw, colors, 4, 0, 0,
+            SceneRasterMode::IndexedSprite, 0}));
+        Update_Visible_Surface(false, &composite);
+        batch.frameActive = false;
+        CHECK(published.worldCopy == (bar ? Area : map));
+        return true;
+    };
+    CHECK(paint(true, false, 0xf800));
+    CHECK(paint(false, false, 0x07e0) && published.bar);
+    CHECK(paint(false, true, 0x001f) && published.bar);
+    Pixels expected;
+    expected.fill(Ground);
+    expected[3 * Width + 2] = 0x001f;
+    std::fill_n(expected.begin() + (top + 2) * Width + 4, 4, Ink);
+    published.Prepare_Bar(false);
+    CHECK(Check_GPU(device, context, expected, top));
+    CHECK(paint(false, false, 0x0123) && published.bar);
+    CHECK(visible.Get_Pixel({4, top + 2}) == Ink && visible.Get_Pixel({2, 3}) == 0x0123);
+    // A genuinely redrawn strip must still replace the retained art.
+    colors[1] = 0x07e0;
+    CHECK(paint(true, true, 0x1234));
+    CHECK(paint(false, false, 0x4321) && published.bar);
+    CHECK(visible.Get_Pixel({4, top + 2}) == colors[1]);
+    tip.Show(false);
+    Clear_Batch();
+    TacticalActive = false;
+    ToolTips = nullptr;
+    DAT_00B0FC58 = nullptr;
+    VisibleSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return true;
 }
 
 bool Check_Exit(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -344,6 +417,7 @@ bool Check_Pause_Refresh(ID3D11Device& device, ID3D11DeviceContext& context)
 
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    CHECK(Check_Command_Strip(device, context));
     DSurface world(Width, Height), visible(Width, Height);
     ZBuffer depth(Area);
     ABuffer alpha(Area);
@@ -384,6 +458,6 @@ int main(int argc, char** argv)
     DestroyWindow(MainWindow);
     MainWindow = nullptr;
     if (!ok) return 1;
-    std::printf("PASS %s: exit and pause, full and partial copies, cancel, resume and CPU replay, RGB565/Z.\n", argv[1]);
+    std::printf("PASS %s: command bar under tooltips, exit and pause, full and partial copies, cancel, resume and CPU replay, RGB565/Z.\n", argv[1]);
     return 0;
 }

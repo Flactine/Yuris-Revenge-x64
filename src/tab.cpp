@@ -407,6 +407,12 @@ void TabClass::Draw_It(bool complete)
 	static Surface *drawn_on[4];
 	static int drawn_count;
 	bool redraw = complete || IsToRedraw;
+#if defined(YR_X64_DX11)
+	// A shake moves the composite blit. Draw the strip at the same
+	// offset whether or not its buttons happened to change this frame.
+	const bool shaking = ScreenX != 0 || ScreenY != 0;
+	redraw |= shaking;
+#endif
 	if (!redraw) {
 		for (int slot = 0; slot < 25; slot++) {
 			ShapeButtonClass *button = Get_Button(slot);
@@ -491,7 +497,12 @@ drawn:
 			else
 				CommandBarStatics::ButtonB.Draw_Me(1);
 			unknown_byte_5546 = true;
+#if defined(YR_X64_DX11)
+			// Restore the unshifted strip once the shake has ended.
+			IsToRedraw = shaking;
+#else
 			IsToRedraw = false;
+#endif
 			if (drawn_count < sizeof(drawn_on) / sizeof(drawn_on[0]))
 				drawn_count++;
 			for (int index = drawn_count - 2; index >= 0; index--)
