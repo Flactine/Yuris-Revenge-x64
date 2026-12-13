@@ -687,7 +687,12 @@ bool ObjectClass::Unlimbo(Coord const & coord, Dir256 )
 						}
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Building lights enter the map without an ObjectTypeClass.
+					if (objclass && objclass->UseLineTrail) {
+#else
 					if (Class_Of()->UseLineTrail) {
+#endif
 						LineTrailer = new LineTrail();
 						if (LineTrailer) {
 							RGBClass color = Rule->LineTrailColorOverride;

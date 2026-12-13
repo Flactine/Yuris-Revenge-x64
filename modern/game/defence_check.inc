@@ -145,6 +145,16 @@ static void DefenceChecks(RulesClass &rules)
         round.IsInvisible = false;
     }
     Map.Array[9 + 8 * MAP_CELL_H] = savedRight;
+    {
+        ++ScenarioInit;
+        BuildingLightClass spotlight(&b);
+        Check(!spotlight.Class_Of() && spotlight.IsDown && !spotlight.IsInLimbo &&
+            spotlight.IsSubmittedToLayer && !spotlight.LineTrailer,
+            "building spotlight enters during scenario load without type data or a line trail");
+        Check(spotlight.Limbo() && !spotlight.IsSubmittedToLayer,
+            "building spotlight leaves the logic layer on removal");
+        --ScenarioInit;
+    }
     GameActive = running;
     {
         BuildingLightClass light;
