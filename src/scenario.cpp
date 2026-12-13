@@ -414,6 +414,9 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresUI::Name missionTheme{};
+	// Only missions have a pre-load movie or a mission loading theme.
+	// Avoid parsing the entire client skirmish/network map twice.
+	if (!YR::Spawn::Enabled() || Session.Type == GAME_NORMAL)
 #endif
 	{
 		CCINIClass ini;

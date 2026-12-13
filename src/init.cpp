@@ -199,6 +199,9 @@ extern int VideoModeHeight;
 // FUNCTION: GAMEMD 0x0052B9B0
 void __fastcall FUN_0052B9B0(HWND dialog)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Enabled()) return;
+#endif
 	HWND control = GetDlgItem(dialog, 0x71A);
 	if (control) {
 		int x = (VideoModeWidth <= 800) ? 0 : (VideoModeWidth - 800) / 2;
@@ -344,10 +347,13 @@ int Init_Game(int, char *[])
 #endif
 	DebugStringNoPrefix(" ...OK\n");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!YR::Spawn::Enabled())
+	const bool showStartup = !YR::Spawn::Enabled();
+	if (showStartup)
 #endif
+	{
 		Play_Movie("EA_WWLOGO", THEME_NONE, 1, 1, 1, 0);
-	FUN_005312A0();
+		FUN_005312A0();
+	}
 #if defined(YR_X64_DX11)
 	struct StartupPageScope {
 		void Close() {
@@ -450,16 +456,21 @@ int Init_Game(int, char *[])
 		BuildingTypeClass *type = BuildingTypes[building];
 		type->Read_INI(*RuleINI);
 	}
-	while (AudioGetTime() < DAT_00A8F788) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Windows_Message_Handler();
-		Sleep(10);
+	if (showStartup)
 #endif
-	}
+	{
+		while (AudioGetTime() < DAT_00A8F788) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Windows_Message_Handler();
+			Sleep(10);
+#endif
+		}
 #if defined(YR_X64_DX11)
-	startupPage.Close();
+		startupPage.Close();
 #endif
-	FUN_0052CB50();
+		FUN_0052CB50();
+	}
 	Session.MaxPlayers = Rule->MaxPlayers;
 	GadgetClass::Set_Color_Scheme(DEFAULT_GADGET_SCHEME);
 	Session.GamesPlayed = 0;
