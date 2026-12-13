@@ -4,6 +4,8 @@
 
 #include <stdexcept>
 
+extern bool g_PlayingNetGame;
+
 namespace {
 void Require(bool ok, const char* message)
 {
@@ -13,14 +15,53 @@ void Require(bool ok, const char* message)
 unsigned changes;
 HWND changedControl;
 WORD changedId;
+HWND firstFrameWindow;
+unsigned firstFramePaints;
+bool firstFrameReady;
 LRESULT CALLBACK Parent(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    if (window == firstFrameWindow && message == WM_PAINT) {
+        ++firstFramePaints;
+        ValidateRect(window, nullptr);
+        return 0;
+    }
     if (message == WM_COMMAND && HIWORD(wparam) == CBN_SELCHANGE) {
         ++changes;
         changedControl = reinterpret_cast<HWND>(lparam);
         changedId = LOWORD(wparam);
     }
     return DefWindowProcA(window, message, wparam, lparam);
+}
+
+bool First_Frame_Callback()
+{
+    firstFrameReady = firstFramePaints != 0;
+    return true;
+}
+
+void Check_First_Frame(HWND parent)
+{
+    // Native exposure of an off-screen child is not a substitute for drawing
+    // the shared game frame before entering a nested map-selection wait.
+    firstFrameWindow = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        "ComboCheckParent", "", WS_POPUP, -32000, -32000, 32, 32,
+        parent, nullptr, ProgramInstance, nullptr);
+    Require(firstFrameWindow != nullptr, "create off-screen dialog");
+    OwnerDraw::SetUserData2(firstFrameWindow, 0);
+    g_Dialogs[0] = {firstFrameWindow, 107};
+    g_DialogCount = 1;
+    ++_dialog_count;
+    const bool previousNet = g_PlayingNetGame;
+    g_PlayingNetGame = true;
+    KeyboardClass keyboard;
+    Keyboard = &keyboard;
+    WS_Wait_Dialog(firstFrameWindow, First_Frame_Callback, false, false, true);
+    Keyboard = nullptr;
+    g_PlayingNetGame = previousNet;
+    Require(firstFrameReady && !IsWindow(firstFrameWindow),
+        "nested map-selection wait must paint its first frame before its first callback");
+    OwnerDraw::Dialogs.remove(firstFrameWindow);
+    firstFrameWindow = nullptr;
 }
 
 void Commands(HWND parent)
@@ -160,6 +201,44 @@ void Check_Combo(HWND parent, int id, int width, int y, int count)
     Require(SendMessage(combo, CB_GETCURSEL, 0, 0) == selected && changes == before + 1,
         "outside click preserves selection and sends no notification");
 
+    // Alt+Tab and recording overlays can take capture before returning to
+    // the game. The real parent dispatcher must stop blocking its siblings.
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    if (scrollbar) {
+        SetCapture(scrollbar);
+        Require(IsWindow(drop) && Find_Data(combo)->ComboBox.dropdown == drop,
+            "transferring capture to the dropdown scrollbar keeps the list open");
+        SendMessage(scrollbar, WM_LBUTTONUP, 0, MAKELPARAM(1, 1));
+        Require(IsWindow(drop) && GetCapture() == drop,
+            "scrollbar release returns capture without cancelling the dropdown");
+    }
+    SendMessage(drop, WM_TIMER, 0, 0);
+    Require(IsWindow(drop) && GetCapture() == drop, "a stale timer does not release or reclaim capture");
+    ReleaseCapture();
+    Require(!IsWindow(drop), "capture loss must close the modal dropdown before returning from a screen switch");
+    Closed(combo, drop, scrollbar);
+
+    HWND overlay = CreateWindowExA(0, "STATIC", "", WS_CHILD, 0, 0, 10, 10,
+        parent, nullptr, ProgramInstance, nullptr);
+    Require(overlay != nullptr, "create a replacement capture owner");
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    if (scrollbar) SetCapture(scrollbar);
+    SetCapture(overlay);
+    Closed(combo, drop, scrollbar);
+    Require(GetCapture() == overlay, "closing a displaced dropdown preserves the new capture owner");
+    ReleaseCapture();
+    DestroyWindow(overlay);
+
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    if (scrollbar) SetCapture(scrollbar);
+    SendMessage(drop, WM_CANCELMODE, 0, 0);
+    Closed(combo, drop, scrollbar);
+    Require(SendMessage(combo, CB_GETCURSEL, 0, 0) == selected && changes == before + 1,
+        "screen-switch cancellation does not select a row or notify the parent");
+
     drop = Open_Drop(combo);
     scrollbar = scroll(drop);
     const auto cached = OwnerDraw::CachedSurfaceCount;
@@ -197,6 +276,11 @@ void Check()
     Require(parent != nullptr, "create hidden parent");
     MainWindow = parent;
     OwnerDraw::SetUserData2(parent, 0);
+    auto native = reinterpret_cast<WNDPROC>(SetWindowLongPtr(parent, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(OwnerDraw::DefaultHandler)));
+    OwnerDraw::DialogProcs.add(parent, native);
+    WNDPROC dispatcher = OwnerDraw::SysListViewHandler;
+    OwnerDraw::SubclassProcs.add(parent, dispatcher);
     // Skirmish's player, faction, color, start position and team columns.
     for (const auto [id, width] : {std::pair{1291, 154}, {1697, 120}, {1698, 44}, {1699, 40}, {1901, 40}}) {
         for (int y : {60, 242}) {
@@ -204,6 +288,7 @@ void Check()
             Check_Combo(parent, id, width, y, 16);
         }
     }
+    Check_First_Frame(parent);
     DestroyWindow(parent);
     OwnerDraw::Dialogs.remove(parent);
     MainWindow = nullptr;
@@ -220,5 +305,7 @@ int main()
         return 1;
     }
     std::puts("PASS five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
-        "disabled controls, creation failure/retry and popup/owner destruction (20 hidden Win32 controls)");
+        "disabled controls, screen-switch capture loss, replacement capture, scrollbar handoff, cancellation, "
+        "creation failure/retry and popup/owner destruction through the real modal dispatcher (20 hidden Win32 controls), "
+        "and first-frame publication before the nested map-selection wait");
 }

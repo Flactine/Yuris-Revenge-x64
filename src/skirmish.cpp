@@ -65,6 +65,7 @@ void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
 // _$E103
 
 HWND SkirmishDialog;
+namespace OwnerDraw { void Display_Dialog(HWND window); }
 
 int __fastcall FUN_004E3320(int index);
 int __fastcall FUN_004E37D0(int index);
@@ -540,7 +541,9 @@ allied:
 				Session.Options.ScenarioIndex = old_scen;
 				Set_Scenario_Info_From_Index(old_scen);
 				Update_Network_Dialog_Preview(window);
+#if !defined(YR_X64_DX11)
 				ShowWindow(window, SW_SHOW);
+#endif
 				if (Session.Scenarios[Session.Options.ScenarioIndex]->Is_Random_Map()) {
 					delete MultiplayerMapPreview;
 					MultiplayerMapPreview = new MapPreviewClass;
@@ -558,7 +561,9 @@ allied:
 				FUN_004E5310(window);
 				FUN_004E5D60(window);
 				FUN_006ADDF0(window, old_scen, Session.Options.ScenarioIndex);
+#if !defined(YR_X64_DX11)
 				ShowWindow(window, SW_SHOW);
+#endif
 				if (Set_Scenario_Info_From_Index(Session.Options.ScenarioIndex)) {
 					FUN_005E2EF0(window, MultiplayerGameMode::Get(Session.Options.MPModeIndex));
 					Set_Skirmish_Dialog_Text(window);
@@ -581,6 +586,10 @@ allied:
 					Session.Options.MPModeIndex = old_mode;
 				}
 			}
+#if defined(YR_X64_DX11)
+			// Publish the restored lobby only after its map and preview agree.
+			OwnerDraw::Display_Dialog(window);
+#endif
 			break;
 		}
 
@@ -741,7 +750,6 @@ void FUN_0072CF40(void);
 void FUN_0072CF90(void);
 void __fastcall Darken_Surface(Surface * surface, bool flag);
 
-namespace OwnerDraw { void Display_Dialog(HWND window); }
 namespace UI {
 	HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param);
 	void __fastcall EndDialog(HWND window);

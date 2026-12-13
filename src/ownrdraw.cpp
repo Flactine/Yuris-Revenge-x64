@@ -8334,12 +8334,22 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		pass_on = false;
 		if (wparam == 0) {
 			if (data->ComboBox.dropdown != NULL) {
-				ReleaseCapture();
-				SendMessage(GetParent(window), OD_SETTOP, (WPARAM)data->ComboBox.dropdown, 0);
-
 				HWND dropdown_window = data->ComboBox.dropdown;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Capture may already belong to another control or application.
+				// Detach first because ReleaseCapture reenters the popup handler.
+				data->ComboBox.dropdown = NULL;
+				const auto* drop = Find_Data(dropdown_window);
+				const HWND capture = GetCapture();
+				if (capture == dropdown_window || (drop && capture && capture == drop->attachedWindow)) ReleaseCapture();
+#else
+				ReleaseCapture();
+				SendMessage(GetParent(window), OD_SETTOP, (WPARAM)dropdown_window, 0);
+#endif
+
 				DestroyWindow(dropdown_window);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				OwnerDraw::WinData *dropdown_data = Find_Data(dropdown_window);
 				if (dropdown_data != NULL && dropdown_data->cachedSurface != NULL) {
 					delete dropdown_data->cachedSurface;
@@ -8349,6 +8359,7 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 
 				OwnerDraw::Dialogs.remove(dropdown_window);
 				data->ComboBox.dropdown = NULL;
+#endif
 			}
 			break;
 		}
@@ -8912,6 +8923,17 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 		return 0;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (data->ownerWindow && data->ownerWindow == ComboDropActiveDropHwnd
+		&& (message == WM_CANCELMODE || (message == WM_CAPTURECHANGED
+			&& reinterpret_cast<HWND>(lparam) != data->ownerWindow
+			&& reinterpret_cast<HWND>(lparam) != window))) {
+		// A screen switch can take capture while the popup's scrollbar is
+		// being dragged, so the list itself receives no capture-change event.
+		SendMessage(data->ownerWindow, WM_CANCELMODE, 0, 0);
+		return 0;
+	}
+#endif
 	bool keep_parent_capture = false;
 	if (data->ScrollBar.keepCapture) {
 		keep_parent_capture = true;
@@ -9207,10 +9229,15 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 			up_pressed = 0;
 			down_pressed = 0;
 			KillTimer(window, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (keep_parent_capture) SetCapture(data->ownerWindow);
+			else ReleaseCapture();
+#else
 			ReleaseCapture();
 			if (keep_parent_capture) {
 				SetCapture(data->ownerWindow);
 			}
+#endif
 			scroll_code = SB_ENDSCROLL;
 			break;
 
@@ -9224,10 +9251,15 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 				message_result = 0;
 				dragging = 0;
 				KillTimer(window, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (keep_parent_capture) SetCapture(data->ownerWindow);
+				else ReleaseCapture();
+#else
 				ReleaseCapture();
 				if (keep_parent_capture) {
 					SetCapture(data->ownerWindow);
 				}
+#endif
 			}
 
 			POINT click;
@@ -12818,6 +12850,16 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (message == WM_CANCELMODE || message == WM_CAPTURECHANGED) {
+		const auto* drop = Find_Data(window);
+		const auto* owner = Find_Data(DAT_00AC48D0);
+		const HWND capture = reinterpret_cast<HWND>(lparam);
+		if (owner && owner->ComboBox.dropdown == window && (message == WM_CANCELMODE
+			|| (capture != window && (!drop || !capture || capture != drop->attachedWindow)))) {
+			SendMessage(DAT_00AC48D0, CB_SHOWDROPDOWN, FALSE, 0);
+		}
+		return 0;
+	}
 	if (message == WM_CREATE) {
 		const auto* create = reinterpret_cast<const CREATESTRUCTA*>(lparam);
 		DAT_00AC48D0 = static_cast<HWND>(create->lpCreateParams);
@@ -12905,13 +12947,26 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		char buffer[100];
 		sprintf(buffer, "Dropd=%p  Master=%p  Dlg=%p", window, DAT_00AC48D0, GetParent(DAT_00AC48D0));
 		DebugString(buffer);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetTimer(window, 0, 20, 0);
+#endif
 		return 0;
 	}
 	case 0x82:
 		OwnerDraw::ComboDropActiveDropHwnd = 0;
 		OwnerDraw::ComboDropActiveParentHwnd = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (master && master->ComboBox.dropdown == window) master->ComboBox.dropdown = NULL;
+		{
+			const HWND capture = GetCapture();
+			if (capture == window || (data && capture && capture == data->attachedWindow)) ReleaseCapture();
+		}
+		// A popup destroyed by cancellation or its parent must also leave
+		// DefaultHandler's modal input stack, even without a combo message.
+		SendMessage(GetParent(window), OD_SETTOP, (WPARAM)window, 0);
+#else
 		ReleaseCapture();
+#endif
 		KillTimer(window, 0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// The parent can destroy the popup without CB_SHOWDROPDOWN(FALSE).
@@ -12926,7 +12981,6 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 				--OwnerDraw::CachedSurfaceCount;
 			}
 		}
-		if (master && master->ComboBox.dropdown == window) master->ComboBox.dropdown = NULL;
 		DAT_00AC48D0 = NULL;
 		OwnerDraw::Dialogs.remove(window);
 		return DefWindowProcA(window, message, wparam, lparam);
@@ -12941,12 +12995,14 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		break;
 	}
 	case 0x113: {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		HWND capture = GetCapture();
 		if (capture == window) {
 			ReleaseCapture();
 			Sleep(0);
 			SetCapture(capture);
 		}
+#endif
 		break;
 	}
 	case 0x15b:
@@ -13027,10 +13083,6 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			}
 			SendMessageA(DAT_00AC48D0, 0x14e, clamped, 0);
 			int id = GetWindowLongA(DAT_00AC48D0, -12);
-			if (need_scrollbar) {
-				DestroyWindow(data->attachedWindow);
-			}
-			ReleaseCapture();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Closing the custom list retires its master reference. Keep the
 			// source HWND for the queued CBN_SELCHANGE delivered afterwards.
@@ -13038,15 +13090,21 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			SendMessageA(selected_combo, CB_SHOWDROPDOWN, FALSE, 0);
 			PostMessageA(parent, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)selected_combo);
 #else
+			if (need_scrollbar) {
+				DestroyWindow(data->attachedWindow);
+			}
+			ReleaseCapture();
 			SendMessageA(DAT_00AC48D0, 0x14f, 0, 0);
 			PostMessageA(parent, 0x111, (id & 0xffff) | 0x10000, (LPARAM)DAT_00AC48D0);
 #endif
 			return 0;
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (need_scrollbar) {
 			DestroyWindow(data->attachedWindow);
 		}
 		ReleaseCapture();
+#endif
 		SendMessageA(DAT_00AC48D0, 0x14f, 0, 0);
 		return 0;
 	}

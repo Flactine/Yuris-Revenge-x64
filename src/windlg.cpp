@@ -228,7 +228,13 @@ int WS_Wait_Dialog(HWND window, bool (*callback)(void), bool, bool place_on_top,
 	}
 
 	if (show) {
+#if defined(YR_X64_DX11)
+		// These dialogs draw into the shared DX11 frame, so native child
+		// exposure alone cannot publish their first complete appearance.
+		OwnerDraw::Display_Dialog(window);
+#else
 		ShowWindow(window, SW_SHOWNORMAL);
+#endif
 	}
 
 	while (true) {
