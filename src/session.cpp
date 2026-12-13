@@ -33,6 +33,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "houstype.h"
 #include "game/ares_slot_colors.h"
+#include "game/spawn.h"
 #include "scheme.h"
 #include <bit>
 #endif
@@ -1920,7 +1921,11 @@ void SessionClass::Resume(void)
 		if (DAT_0083ED20 == -1) {
 			DAT_0083ED20 = ::Options.GameSpeed;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Type == GAME_NORMAL && !YR::Spawn::Enabled()) {
+#else
 		if (Type == GAME_NORMAL) {
+#endif
 			::Options.GameSpeed = 2;
 		}
 		if (!Scen->IsInputLocked) {

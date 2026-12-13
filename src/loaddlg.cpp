@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "saveformat.h"
+#include "game/spawn_save.h"
 #endif
 #include "loaddlg.h"
 #include "campaign.h"
@@ -528,7 +529,11 @@ bool LoadOptionsClass::Dialog(void)
 							}
 
 							if (filename != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								bool exists = RawFileClass(YR::Spawn::SavePath(filename).c_str()).Is_Available();
+#else
 								bool exists = RawFileClass(filename).Is_Available() == true;
+#endif
 								if (exists && WWMessageBox().Process(StringTable::LoadString("TXT_CONFIRM_SAVE", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), StringTable::LoadString("TXT_YES", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), StringTable::LoadString("TXT_NO", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), NULL)) {
 									State = STATE_PENDING;
 								} else {
@@ -606,7 +611,11 @@ void LoadOptionsClass::Pick_Filename(char * file_name)
 	CCFileClass file;
 	do {
 		sprintf(file_name, "SAVE%04lX.%3s", rand(), Extension);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		file.Set_Name(YR::Spawn::SavePath(file_name).c_str());
+#else
 		file.Set_Name(file_name);
+#endif
 	} while (file.Is_Available() == true);
 }
 
@@ -653,7 +662,11 @@ void LoadOptionsClass::Fill_List(HWND window)
 	char buffer[128];
 	sprintf(buffer, "*.%3s", Extension);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HANDLE hFind = FindFirstFileA(YR::Spawn::SavePath(buffer).c_str(), &ff);
+#else
 	HANDLE hFind = FindFirstFile(buffer, &ff);
+#endif
 	fdata = NULL;
 
 	if (hFind != INVALID_HANDLE_VALUE) {
@@ -757,7 +770,11 @@ bool LoadOptionsClass::Files_Present(void)
 
 	sprintf(pattern, "*.%3s", Extension);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HANDLE hFind = FindFirstFileA(YR::Spawn::SavePath(pattern).c_str(), &find_data);
+#else
 	HANDLE hFind = FindFirstFile(pattern, &find_data);
+#endif
 
 	if (hFind != INVALID_HANDLE_VALUE) {
 		while (true) {
@@ -807,7 +824,11 @@ bool LoadOptionsClass::Load_File(const char * file_name)
 	TacticalActive = false;
 	Session.Pause();
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool loaded = Load_Game(YR::Spawn::SavePath(file_name).c_str());
+#else
 	bool loaded = Load_Game(file_name);
+#endif
 	while (Get_Mouse_State() < hidden) {
 		Show_Mouse();
 	}
@@ -839,10 +860,14 @@ bool LoadOptionsClass::Save_File(const char * file_name, const wchar_t * descr)
 // FUNCTION: GAMEMD 0x00559EB0
 bool LoadOptionsClass::Delete_File(const char * file_name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return DeleteFileA(YR::Spawn::SavePath(file_name).c_str()) != FALSE;
+#else
 	if (DeleteFile(file_name) == TRUE) {
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00559ED0
@@ -856,7 +881,16 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 
 		SaveVersionInfo savever;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Client-managed saves may be renamed. Never truncate a filename
+		// to a different save slot when populating the in-game dialog.
+		const char* leaf = ff->cFileName;
+		if (strlen(leaf) >= sizeof(fdata->Filename)) leaf = ff->cAlternateFileName;
+		if (!*leaf) return false;
+		bool ok = Get_Savefile_Info(YR::Spawn::SavePath(leaf).c_str(), &savever);
+#else
 		bool ok = Get_Savefile_Info(ff->cFileName, &savever);
+#endif
 		if (!ok) {
 			return(false);
 		}
@@ -877,7 +911,11 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 		fdata->Scenario = savever.Get_Scenario_Number();
 		fdata->Num = savever.Get_Campaign_Number();
 		fdata->Type = (GameType)savever.Get_Game_Type();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		strcpy_s(fdata->Filename, leaf);
+#else
 		strcpy(fdata->Filename, ff->cFileName);
+#endif
 		wcscpy(fdata->PlayerName, savever.Get_Player_House());
 		if (strlen(fdata->Filename) == 0) {
 			strcpy(fdata->Filename, ff->cAlternateFileName);

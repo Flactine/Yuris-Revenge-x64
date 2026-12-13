@@ -54,6 +54,25 @@ Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml)
 1. Make a separate copy of an installed *Yuri's Revenge* 1.001 game directory, including its MIX archives and other assets.
 2. Copy `gamemd_x64.exe` into that directory and launch it directly. The repository provides the engine source. Use your own installed game assets at runtime.
 
+### Launch offline games from CnCNet
+
+Place `gamemd_x64.exe` in a test installation. Edit the existing `[Settings]` in `Resources\ClientDefinitions.ini`. This example uses the WD launcher name. Keep any additional required assets and client checks for your installation.
+
+```ini
+[Settings]
+GameExecutableNames=gamemd_x64.exe
+GameLauncherExecutableName=
+ExtraCommandLineParams=
+RequiredFiles=gamemd_x64.exe
+CompatibilityCheckExecutables=WDLauncher.exe,gamemd_x64.exe
+```
+
+Restart the client. It writes `spawn.ini` and passes `-SPAWN` automatically. Run `.\gamemd_x64.exe -SPAWN` in the same directory to retest that request. The process exits after one game so the client can resume. Double-clicking the executable still opens the main menu.
+
+- Skirmishes support one local player or observer and up to seven AI opponents, with countries, colors, handicaps, teams, starts and common match settings. Native lobby-dependent cooperative and siege modes and unavailable modes fall back to Battle.
+- Campaign launches play one requested mission. Client launches save and load `Saved Games\*.SAV` in the current x64 save format. Standalone launches keep using the game directory.
+- This path runs without Syringe or 32-bit plugins. Network play, replay playback and client achievement reporting are unsupported. Keep your online installation separate.
+
 ### Optional Bink video playback
 
 Use the verified FFmpeg 8.1.4 win64 LGPL shared SDK to play Bink 1 movies. Point `FFmpeg_ROOT` at the extracted directory containing `include`, `lib`, and `bin`, then rebuild.

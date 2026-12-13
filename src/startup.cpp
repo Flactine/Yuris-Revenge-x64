@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/spawn.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -1139,7 +1140,11 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		mouse->Hide_Mouse();
 		CDFileClass::Set_CD_Drive(CDList.Get_First_CD_Drive());
 		Get_Performance_Profile();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Special.IsFromInstall = !YR::Spawn::Enabled() && RA2MDINI.Get_Bool("Intro", "Play", true);
+#else
 		Special.IsFromInstall = RA2MDINI.Get_Bool("Intro", "Play", true);
+#endif
 		WOLOptionsClass wolopt;
 		if (!wolopt.Is_Bit0_Clear() && !wolopt.Is_Bit2_Clear() && !wolopt.Is_Bit1_Clear()) {
 			Special.Bit3 = true;

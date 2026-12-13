@@ -939,6 +939,8 @@ static void CountriesChecks()
 #include "powers_check.inc"
 #include "sw_check.inc"
 #include "defence_check.inc"
+#include "spawn_config_check.inc"
+#include "spawn_load_check.inc"
 
 int main()
 {
@@ -951,6 +953,8 @@ int main()
     rules.MaximumQueuedObjects = 20;
     ScenarioClass scenario;
     Scen = &scenario;
+    SpawnConfigChecks();
+    SpawnLoadChecks();
     YR::Tests::TerrainImageOwnership::Run(Check);
     YR::Tests::AIReachability::Run(Check);
     PhobosTiberiumChecks();

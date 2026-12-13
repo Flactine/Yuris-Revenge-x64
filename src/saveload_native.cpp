@@ -35,6 +35,10 @@ bool Load_Game(const char *file_name)
 		if (FAILED(info.Load(storage)) || !SaveFormat::Accepts(info.Get_Version(), info.Get_Internal_Version())) {
 			return false;
 		}
+		// This entry point reads an offline scenario (Get_All(stream, false)).
+		// Reject renamed network saves before pausing or clearing the game.
+		const int type = info.Get_Game_Type();
+		if (!NativeSave::IsOffline(type)) return false;
 
 		IStreamPtr content;
 		if (FAILED(storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &content))) {
@@ -52,7 +56,7 @@ bool Load_Game(const char *file_name)
 
 		// The old scenario is only touched once all file and stream setup has succeeded.
 		SwizzleLoadScope swizzleScope;
-		NativeSave::BeginScenarioLoad(info.Get_Game_Type());
+		NativeSave::BeginScenarioLoad(type);
 		loaded = NativeSave::ReadScenario(stream);
 		const HRESULT unlinked = link->Unlink_Stream(nullptr);
 		loaded = loaded && SUCCEEDED(unlinked) && SUCCEEDED(Swizzler.Reset());

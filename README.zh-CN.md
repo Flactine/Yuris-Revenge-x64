@@ -54,6 +54,25 @@ cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 1. 将已安装的《尤里的复仇》1.001 游戏目录复制一份，保留原有 MIX 容器和其他资源。
 2. 把 `gamemd_x64.exe` 放进游戏副本并直接运行。仓库提供引擎源码，运行时使用你自己安装的游戏资源。
 
+### 从 CnCNet 客户端启动离线游戏
+
+在测试用游戏目录放入 `gamemd_x64.exe`。修改 `Resources\ClientDefinitions.ini` 已有的 `[Settings]`，以 WD 客户端为例，保留其他必需资源和客户端自己的文件检查。
+
+```ini
+[Settings]
+GameExecutableNames=gamemd_x64.exe
+GameLauncherExecutableName=
+ExtraCommandLineParams=
+RequiredFiles=gamemd_x64.exe
+CompatibilityCheckExecutables=WDLauncher.exe,gamemd_x64.exe
+```
+
+重启客户端后，它会写入 `spawn.ini` 并自动追加 `-SPAWN`。也可在同一目录执行 `.\gamemd_x64.exe -SPAWN` 复测这份配置。一局结束后进程退出，客户端恢复。直接双击仍进入游戏主菜单。
+
+- 遭遇战支持一名本地玩家或观察者，最多七个 AI。支持国家、颜色、难度、队伍、起点及常用开局选项。依赖原版大厅的合作、围攻及不可用模式回退到普通遭遇战。
+- 战役使用客户端指定的单个任务。客户端启动时，存档和读档使用 `Saved Games\*.SAV`，仅接受当前 x64 存档格式。直接启动仍使用游戏根目录。
+- 此入口不加载 Syringe 或 32 位插件。暂不支持联机、录像回放和客户端成就上报。请保留原客户端配置供联机使用。
+
 ### 可选的 Bink 动画支持
 
 若要播放 Bink 1 动画，使用已验证的 FFmpeg 8.1.4 win64 LGPL 共享库 SDK。将 `FFmpeg_ROOT` 指向解压后的目录，该目录应包含 `include`、`lib` 和 `bin`，然后重新编译。

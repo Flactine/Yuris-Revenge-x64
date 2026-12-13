@@ -14,6 +14,7 @@
 #include "persistence/save_file.h"
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
+#include "game/spawn_save.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -107,6 +108,9 @@
 #include "temporal.h"
 #include "disklaser.h"
 #include "radsite.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "multiplayer.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0067C480 SYMBOL
 // _$E2
@@ -281,7 +285,10 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	NativeSave::PendingFile pending;
-	if (FAILED(pending.Prepare(file_name))) return false;
+	const auto target = YR::Spawn::SavePath(file_name);
+	if (YR::Spawn::Enabled() && !CreateDirectoryA(YR::Spawn::SaveDirectory, nullptr) &&
+		GetLastError() != ERROR_ALREADY_EXISTS) return false;
+	if (FAILED(pending.Prepare(target.c_str()))) return false;
 	const wchar_t *name = pending.Path();
 #else
 	WCHAR name[64];
@@ -325,6 +332,14 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	info.Set_Play_Time(time);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(info.Save(storage))) return false;
+	// CnCNet's OLE reader uses this optional stream to recover custom mission
+	// resources before launching the save. It is outside the scenario graph.
+	if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->customMissionID && Session.Type == GAME_NORMAL) {
+		IStreamPtr mission;
+		if (FAILED(storage->CreateStream(L"CustomMissionID", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+			0, 0, &mission)) || FAILED(Write_Exact(mission, &spawn->customMissionID, sizeof(spawn->customMissionID))))
+			return false;
+	}
 #else
 	info.Save(storage);
 #endif
@@ -754,6 +769,7 @@ bool Get_All(IStream * stream, bool save_net);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void NativeSave::BeginScenarioLoad(int gameType)
 {
+	static_assert(GAME_NORMAL == NativeSave::Campaign && GAME_SKIRMISH == NativeSave::Skirmish);
 	ScenarioActive = false;
 	TacticalActive = false;
 	Session.Pause();
@@ -1220,6 +1236,13 @@ bool Get_All(IStream * stream, bool save_net)
 			FUN_004068E0("\t***** FAILED!\n");
 			return(false);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Direct launches never entered the lobby to bind the saved mode.
+		if (YR::Spawn::Enabled()) {
+			Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
+			if (!Session.MPGameMode) return false;
+		}
+#endif
 	}
 
 	if (FAILED(Static_Sounds_Load(stream))) {

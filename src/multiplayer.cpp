@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
 #include "geometry.h"
 #include "multiplayer.h"
 #include "ccini.h"
@@ -523,6 +526,10 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells(char unused)
 bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 {
 	DynamicVectorClass<Cell> cells = Build_Start_Waypoint_List(arg);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* spawn = YR::Spawn::Current();
+	const bool client_starts = spawn && spawn->mode == YR::Spawn::Mode::Skirmish;
+#endif
 	unsigned char used[16];
 	for (int slot = 0; slot < 16; slot++) {
 		if (Scen->HouseIndices[slot] == -1) {
@@ -535,6 +542,14 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 		HouseClass * house = Houses[i];
 		HouseTypeClass * type = house->Class;
 		if (!type->IsMultiplayPassive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Final assignment rebuilds the houses. Restore explicit starts even
+			// when several players shared one entry in HouseIndices during preview.
+			if (client_starts && house->StartingPoint >= 0) {
+				house->Set_Base_Spawn_Cell(cells[house->StartingPoint]);
+				continue;
+			}
+#endif
 			bool found = false;
 			int point = -1;
 			for (int j = 0; j < 16; j++) {

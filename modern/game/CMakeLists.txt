@@ -24,6 +24,10 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_radar_jam.cpp
     frame_cost.cpp
     performance_hud.cpp
+    spawn.cpp
+    spawn_config.cpp
+    spawn_skirmish.cpp
+    spawn_load.cpp
     ares_defence.cpp
     ares_sw.cpp
     ares_triggers.cpp

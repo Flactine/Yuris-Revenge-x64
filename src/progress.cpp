@@ -185,6 +185,11 @@ int ProgressScreenClass::Get_Side(void) const
 
 static inline bool Is_Spectator(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_SKIRMISH)
+		return unsigned(index) < unsigned(Session.Players.Count()) && Session.Players[index]
+			&& Session.Players[index]->Slot.SpectatorFlag == -1;
+#endif
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 		if (Session.Players[index]->Slot.SpectatorFlag == -1) {
 			return true;

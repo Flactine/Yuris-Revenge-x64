@@ -300,6 +300,9 @@ void CheckProductionLoad(const SaveFixture &file)
         "publish previous layout with an otherwise valid stream");
     Require(!Load_Game(file.name.c_str()) && early.active && !early.paused && !early.finished &&
         early.type == 0 && early.objectReads == 0, "reject previous layout before touching the active game");
+    Require(Save(file, SaveFormat::Version, SaveFormat::Layout, false, false, 4) == S_OK &&
+        !Load_Game(file.name.c_str()) && early.active && !early.paused && !early.finished &&
+        early.type == 0 && early.objectReads == 0, "reject a network save before offline deserialization");
     save();
     {
         IStoragePtr storage;

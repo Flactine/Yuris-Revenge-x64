@@ -317,6 +317,10 @@ inline void __fastcall FUN_00554280(wchar_t const * text, Surface * surface, Rec
 
 static inline bool Is_Observer(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_SKIRMISH)
+		return Session.Players.Count() && Session.Players[0] && Session.Players[0]->Slot.SpectatorFlag == -1;
+#endif
 	return (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.Players[0]->Slot.SpectatorFlag == -1;
 }
 

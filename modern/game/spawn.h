@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace YR::Spawn {
+enum class Mode { Skirmish, Mission, Load };
+struct Slot {
+    int country = -1, color = -1, start = -1, difficulty = -1;
+    unsigned allies = 0; // bit n refers to Multi(n+1)
+    bool spectator = false;
+};
+struct Config {
+    Mode mode = Mode::Skirmish;
+    char scenario[260] = "spawnmap.ini", saveGame[260]{};
+    char missionSection[260]{};
+    wchar_t name[64] = L"Player", mapName[128]{};
+    Slot slots[8]{};
+    std::uint32_t seed = 0;
+    int gameMode = 1, gameSpeed = 0, aiPlayers = 0, aiDifficulty = 1;
+    int credits = 10000, unitCount = 0, techLevel = 10;
+    int campaignID = -1, humanDifficulty = 1, computerDifficulty = 1, customMissionID = 0;
+    bool bases = true, bridgeDestroy = true, crates = false, shortGame = false;
+    bool superweapons = true, buildOffAlly = false, multiEngineer = false;
+    bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
+    bool specialHouseIsAlly = true, readMissionSection = false;
+};
+bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
+bool ReadConfig(Config& cfg, std::wstring& error);
+const wchar_t* StartError(const Config& config, int count);
+bool PrepareSkirmish(const Config& config);
+bool ValidateStarts();
+bool LoadSaved(const Config& config);
+bool Fail(const wchar_t* reason);
+bool Enabled();
+bool Failed();
+void Enable();
+const Config* Current();
+bool Prepare();
+const char* MissionFile(const char* fallback);
+const char* MissionSection(const char* scenario);
+}

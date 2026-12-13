@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "game/spawn.h"
 #endif
 #include "keyboard.h"
 #include "_keyboar.h"
@@ -83,10 +84,18 @@ void __fastcall Restate_Mission(ScenarioClass * scen)
 	CCFileClass file;
 	CCINIClass ini;
 	file.Close();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file.Set_Name(YR::Spawn::MissionFile(MissionININame));
+#else
 	file.Set_Name(MissionININame);
+#endif
 	if (file.Is_Available(0)) {
 		ini.Load(file, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char const * section = YR::Spawn::MissionSection(scen->ScenarioName);
+#else
 		char const * section = scen->ScenarioName;
+#endif
 		bool found;
 		if (BriefingKey == NULL) {
 			found = ini.Is_Present(section);

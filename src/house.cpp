@@ -3040,6 +3040,11 @@ void HouseClass::MPlayer_Defeated(void)
 		FUN_004068E0("MPlayer_Defeated() - All remaining players are allied\n");
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// An offline spectator starts with no units. Keep watching until the
+	// surviving AIs reduce to a single player or mutually allied team.
+	if (num_alive > 1 && Session.Type == GAME_SKIRMISH && PlayerPtr == DAT_00AC1198) return;
+#endif
 	if (num_alive == 1 || num_humans == 0) {
 		if (DAT_00824410) {
 			Map.Open_Thumb();

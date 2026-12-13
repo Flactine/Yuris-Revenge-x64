@@ -540,6 +540,8 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		bool Is_Ally(HousesType house) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		unsigned Allied_House_Mask() const { return (unsigned)HeapID < 32 ? Allies | (1u << HeapID) : 0; }
+		// Only during initial house assignment, before any objects need visibility updates.
+		void Add_Starting_Allies(unsigned mask) { Allies |= mask; Control.Allies |= mask; }
 		unsigned Spy_Mask() const { return unsigned(HeapID) < 32 ? 1u << HeapID : 0; }
 #endif
 		bool Is_Ally(HouseClass const * house) const;

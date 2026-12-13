@@ -16,6 +16,7 @@
 #include "dialog_data.h"
 #include "msgloop.h"
 #include "game/skirmish_seed.h"
+#include "game/spawn.h"
 #include <algorithm>
 #include <bit>
 #endif
@@ -341,7 +342,10 @@ int Init_Game(int, char *[])
 	Options.Load_Movie_List();
 #endif
 	DebugStringNoPrefix(" ...OK\n");
-	Play_Movie("EA_WWLOGO", THEME_NONE, 1, 1, 1, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Spawn::Enabled())
+#endif
+		Play_Movie("EA_WWLOGO", THEME_NONE, 1, 1, 1, 0);
 	FUN_005312A0();
 #if defined(YR_X64_DX11)
 	struct StartupPageScope {
@@ -1313,6 +1317,7 @@ bool Select_Game(bool )
 	bool process;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	std::optional<SkirmishSeedConfiguration> selected_skirmish_seed;
+	const auto* spawn = YR::Spawn::Current();
 	int returnMenu = 0x12;
 	{
 		CCINIClass settings;
@@ -1324,7 +1329,10 @@ bool Select_Game(bool )
 	}
 #endif
 
-	Theme.Play_Song(Theme.From_Name("INTRO"));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!spawn)
+#endif
+		Theme.Play_Song(Theme.From_Name("INTRO"));
 
 restart:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1376,6 +1384,18 @@ restart:
 		selection = 0x10;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (spawn) {
+		Game::ObserverMode = false;
+		Session.Suspended = 0;
+		if (!YR::Spawn::Prepare()) return false;
+		gameloaded = spawn->mode == YR::Spawn::Mode::Load;
+		if (spawn->mode == YR::Spawn::Mode::Mission) {
+			new (&Environment) EnvironmentClass;
+			selection = 8;
+		}
+	} else
+#endif
 	if (!Debug_Map) {
 
 		if (Session.Play && Session.RecordFile.Is_Available()) {
@@ -1808,7 +1828,9 @@ restart:
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	std::optional<std::uint32_t> skirmish_seed;
-	if (Session.Type == GAME_SKIRMISH && !gameloaded && !Session.LoadGame && !Session.Play) {
+	if (spawn) {
+		if (!gameloaded) skirmish_seed = spawn->seed;
+	} else if (Session.Type == GAME_SKIRMISH && !gameloaded && !Session.LoadGame && !Session.Play) {
 		const auto config = selected_skirmish_seed ? *selected_skirmish_seed : Read_Skirmish_Seed();
 		if (config.invalid) {
 			MessageBoxA(NULL, "YR_X64_SKIRMISH_SEED must be a decimal integer from 0 to 4294967295.",
@@ -1821,7 +1843,7 @@ restart:
 		Seed = std::bit_cast<int>(*skirmish_seed);
 		Scen->RandomNumber = *skirmish_seed;
 		NonCriticalRandomNumber = *skirmish_seed;
-	} else
+	} else if (!spawn)
 #endif
 	Init_Random();
 	Planning_Reset_State();
@@ -1848,6 +1870,16 @@ restart:
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (spawn) {
+			const bool mission = spawn->mode == YR::Spawn::Mode::Mission;
+			const auto id = spawn->campaignID;
+			const auto campaign = mission && id >= 0 && id < Campaigns.Count()
+				? static_cast<CampaignType>(id) : CAMPAIGN_NONE;
+			if (!Start_Scenario(spawn->scenario, mission, campaign))
+				return YR::Spawn::Fail(L"Unable to start the scenario specified in spawn.ini.");
+		} else
+#endif
 		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Session.Play) {
 			if (!Start_Scenario(Scen->ScenarioName, true, CAMPAIGN_NONE)) {
 				if (Debug_Map) {
@@ -2347,6 +2379,10 @@ bool Parse_Command_Line(int argc, char * argv[])
 		char * string = strupr(argv[index]);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (stricmp(string, "-SPAWN") == 0) {
+			YR::Spawn::Enable();
+			continue;
+		}
 		if (AresDebug::Parse(string)) continue;
 #endif
 		if (stricmp("-jabber", string) == 0) {

@@ -75,6 +75,7 @@
 #include "dialog_paint_budget.h"
 #include "game_exit.h"
 #include "game/performance_hud.h"
+#include "game/spawn.h"
 #endif
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
@@ -417,7 +418,7 @@ ret_addr:
 			MouseCursor->Show_Mouse();
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (exitApplication) break;
+		if (exitApplication || YR::Spawn::Enabled()) break;
 #endif
 	}
 
@@ -425,7 +426,7 @@ ret_addr:
 		MouseCursor->Release_Mouse();
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	return EXIT_SUCCESS;
+	return YR::Spawn::Failed() ? EXIT_FAILURE : EXIT_SUCCESS;
 #endif
 }
 

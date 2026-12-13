@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/spawn.h"
 #endif
 
 extern int WestwoodOnline_GameID;
@@ -747,10 +748,10 @@ bool Read_Scenario(char const * fname)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Session.Type == GAME_NORMAL) {
 			// Read before the first progress callback. The normal mission read happens later.
-			CCFileClass missionFile("MISSIONMD.INI");
+			CCFileClass missionFile(YR::Spawn::MissionFile("MISSIONMD.INI"));
 			CCINIClass mission;
 			if (missionFile.Is_Available() && mission.Load(missionFile, false))
-				mission.Get_String(fname, "LoadScreenText.Color", "", Progress.MissionColor, sizeof Progress.MissionColor);
+				mission.Get_String(YR::Spawn::MissionSection(fname), "LoadScreenText.Color", "", Progress.MissionColor, sizeof Progress.MissionColor);
 		}
 #endif
 
@@ -829,7 +830,10 @@ bool Read_Scenario(char const * fname)
 	if (!read_ok) {
 		DebugString("Error - Unable to read scenario: %s\n", name);
 		Set_Palette(GamePalette, 7, Call_Back);
-		WWMessageBox().Process(StringTable::LoadString("TXT_UNABLE_READ_SCENARIO", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x50d), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x50d), NULL, NULL, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!YR::Spawn::Enabled())
+#endif
+			WWMessageBox().Process(StringTable::LoadString("TXT_UNABLE_READ_SCENARIO", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x50d), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x50d), NULL, NULL, false);
 
 		ScenarioInit--;
 		Scen->IsReadingScenario = false;
@@ -1290,6 +1294,8 @@ void Do_Win(void)
 		if (
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			!CopyProtection::CheckProtectedData() ||
+#else
+			YR::Spawn::Enabled() ||
 #endif
 			Scen->IsOneTimeOnly) {
 			GameActive = false;
@@ -1694,6 +1700,9 @@ bool Read_Scenario_INI(char const * fname, bool)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Enabled() && !ini.Is_Present("Map", "Size")) return false;
+#endif
 	strcpy(Scen->ScenarioName, fname);
 
 	bool ok = Read_Scenario_INI(ini);
@@ -1751,6 +1760,10 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 
 	HouseClass * special_hptr = HouseClass::FindByCountryIndex(HouseTypeClass::From_Name("Special"));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* spawn = YR::Spawn::Current();
+	if (spawn && spawn->mode != YR::Spawn::Mode::Skirmish) spawn = nullptr;
+#endif
 	for (int i = 0; i < Houses.Count(); i++) {
 		Houses[i]->Base.House = Houses[i];
 
@@ -1775,7 +1788,11 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 			Houses[i]->Class->IsWallOwner = true;
 		}
 
-		if (Houses[i] != special_hptr) {
+		if (Houses[i] != special_hptr
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& (!spawn || spawn->specialHouseIsAlly)
+#endif
+		) {
 			Houses[i]->Make_Ally(special_hptr, false);
 			special_hptr->Make_Ally(Houses[i], false);
 		}
@@ -1819,6 +1836,10 @@ again:
 	if (Session.Type == GAME_NORMAL) {
 		Scen->Difficulty = (DiffType)Options.Difficulty;
 		Scen->CDifficulty = (DiffType)(DIFF_COUNT - 1 - Options.Difficulty);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Mission)
+			Scen->CDifficulty = static_cast<DiffType>(spawn->computerDifficulty);
+#endif
 		Scen->Special.IsFogOfWar = false;
 		Special.IsFogOfWar = false;
 	} else {
@@ -1836,10 +1857,20 @@ again:
 	CCFileClass cfile;
 
 	if (Session.Type == GAME_NORMAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The client can supply the complete mission as spawnmap.ini.
+		const auto* ext = strrchr(Scen->ScenarioName, '.');
+		if (!preview && !(YR::Spawn::Enabled() && ext && !_stricmp(ext, ".ini"))) {
+			char sidecar[_MAX_FNAME + 4]{};
+			_splitpath_s(Scen->ScenarioName, nullptr, 0, nullptr, 0, sidecar, _MAX_FNAME, nullptr, 0);
+			strcat_s(sidecar, ".INI");
+			cfile.Set_Name(sidecar);
+#else
 		if (!preview) {
 			_splitpath(Scen->ScenarioName, NULL, NULL, buffer, NULL);
 			strcat(buffer, ".INI");
 			cfile.Set_Name(buffer);
+#endif
 
 			if (cfile.Is_Available()) {
 				mini.Load(cfile, false);
@@ -1848,18 +1879,24 @@ again:
 			cfile.Close();
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const char* missionKey = YR::Spawn::MissionSection(Scen->ScenarioName);
+		cfile.Set_Name(YR::Spawn::MissionFile("MISSIONMD.INI"));
+#else
+		const char* missionKey = Scen->ScenarioName;
 		cfile.Set_Name("MISSIONMD.INI");
+#endif
 		if (cfile.Is_Available()) {
 			mini.Load(cfile, false);
 
 			Scen->Description[0] = L'\0';
-			if (mini.Is_Present(Scen->ScenarioName, "Name")) {
-				mini.Get_UnicodeString(Scen->ScenarioName, "Name", DAT_00887734, Scen->Description, ARRAY_SIZE(Scen->Description));
+			if (mini.Is_Present(missionKey, "Name")) {
+				mini.Get_UnicodeString(missionKey, "Name", DAT_00887734, Scen->Description, ARRAY_SIZE(Scen->Description));
 			}
 
 			Scen->BriefingText[0] = L'\0';
-			if (mini.Is_Present(Scen->ScenarioName, "Briefing")) {
-				mini.Get_String(Scen->ScenarioName, "Briefing", DAT_00889F64, Scen->BriefingCSF, sizeof(Scen->BriefingCSF));
+			if (mini.Is_Present(missionKey, "Briefing")) {
+				mini.Get_String(missionKey, "Briefing", DAT_00889F64, Scen->BriefingCSF, sizeof(Scen->BriefingCSF));
 				if (strlen(Scen->BriefingCSF) != 0) {
 					wcsncpy(Scen->BriefingText, StringTable::LoadString(Scen->BriefingCSF, NULL, "D:\\ra2mdpost\\Scenario.CPP", 0xc5f), ARRAY_SIZE(Scen->BriefingText));
 					Scen->BriefingText[ARRAY_SIZE(Scen->BriefingText) - 1] = L'\0';
@@ -1867,8 +1904,8 @@ again:
 			}
 
 			Scen->UIName[0] = '\0';
-			if (mini.Is_Present(Scen->ScenarioName, "UIName")) {
-				mini.Get_String(Scen->ScenarioName, "UIName", DAT_00889F64, Scen->UIName, sizeof(Scen->UIName));
+			if (mini.Is_Present(missionKey, "UIName")) {
+				mini.Get_String(missionKey, "UIName", DAT_00889F64, Scen->UIName, sizeof(Scen->UIName));
 				if (strlen(Scen->UIName) != 0) {
 					wcsncpy(Scen->Description, StringTable::LoadString(Scen->UIName, NULL, "D:\\ra2mdpost\\Scenario.CPP", 0xc6b), ARRAY_SIZE(Scen->Description));
 					Scen->Description[ARRAY_SIZE(Scen->Description) - 1] = L'\0';
@@ -1883,43 +1920,47 @@ again:
 			}
 
 			Scen->LSLoadMessage[0] = '\0';
-			if (mini.Is_Present(Scen->ScenarioName, "LSLoadMessage")) {
-				mini.Get_String(Scen->ScenarioName, "LSLoadMessage", DAT_00889F64, Scen->LSLoadMessage, sizeof(Scen->LSLoadMessage));
+			if (mini.Is_Present(missionKey, "LSLoadMessage")) {
+				mini.Get_String(missionKey, "LSLoadMessage", DAT_00889F64, Scen->LSLoadMessage, sizeof(Scen->LSLoadMessage));
 			}
 
 			Scen->LSBrief[0] = '\0';
-			if (mini.Is_Present(Scen->ScenarioName, "LSLoadBriefing")) {
-				mini.Get_String(Scen->ScenarioName, "LSLoadBriefing", DAT_00889F64, Scen->LSBrief, sizeof(Scen->LSBrief));
+			if (mini.Is_Present(missionKey, "LSLoadBriefing")) {
+				mini.Get_String(missionKey, "LSLoadBriefing", DAT_00889F64, Scen->LSBrief, sizeof(Scen->LSBrief));
 			}
 
-			if (mini.Is_Present(Scen->ScenarioName, "LS640BriefLocX")) {
-				Scen->LS640BriefLocX = mini.Get_Int(Scen->ScenarioName, "LS640BriefLocX", Scen->LS640BriefLocX);
+			if (mini.Is_Present(missionKey, "LS640BriefLocX")) {
+				Scen->LS640BriefLocX = mini.Get_Int(missionKey, "LS640BriefLocX", Scen->LS640BriefLocX);
 			}
-			if (mini.Is_Present(Scen->ScenarioName, "LS640BriefLocY")) {
-				Scen->LS640BriefLocY = mini.Get_Int(Scen->ScenarioName, "LS640BriefLocY", Scen->LS640BriefLocY);
+			if (mini.Is_Present(missionKey, "LS640BriefLocY")) {
+				Scen->LS640BriefLocY = mini.Get_Int(missionKey, "LS640BriefLocY", Scen->LS640BriefLocY);
 			}
-			if (mini.Is_Present(Scen->ScenarioName, "LS800BriefLocX")) {
-				Scen->LS800BriefLocX = mini.Get_Int(Scen->ScenarioName, "LS800BriefLocX", Scen->LS800BriefLocX);
+			if (mini.Is_Present(missionKey, "LS800BriefLocX")) {
+				Scen->LS800BriefLocX = mini.Get_Int(missionKey, "LS800BriefLocX", Scen->LS800BriefLocX);
 			}
-			if (mini.Is_Present(Scen->ScenarioName, "LS800BriefLocY")) {
-				Scen->LS800BriefLocY = mini.Get_Int(Scen->ScenarioName, "LS800BriefLocY", Scen->LS800BriefLocY);
+			if (mini.Is_Present(missionKey, "LS800BriefLocY")) {
+				Scen->LS800BriefLocY = mini.Get_Int(missionKey, "LS800BriefLocY", Scen->LS800BriefLocY);
 			}
 
 			Scen->LS640BkgdName[0] = '\0';
-			if (mini.Is_Present(Scen->ScenarioName, "LS640BkgdName")) {
-				mini.Get_String(Scen->ScenarioName, "LS640BkgdName", DAT_00889F64, Scen->LS640BkgdName, sizeof(Scen->LS640BkgdName));
+			if (mini.Is_Present(missionKey, "LS640BkgdName")) {
+				mini.Get_String(missionKey, "LS640BkgdName", DAT_00889F64, Scen->LS640BkgdName, sizeof(Scen->LS640BkgdName));
 			}
 
 			Scen->LS800BkgdName[0] = '\0';
-			if (mini.Is_Present(Scen->ScenarioName, "LS800BkgdName")) {
-				mini.Get_String(Scen->ScenarioName, "LS800BkgdName", DAT_00889F64, Scen->LS800BkgdName, sizeof(Scen->LS800BkgdName));
+			if (mini.Is_Present(missionKey, "LS800BkgdName")) {
+				mini.Get_String(missionKey, "LS800BkgdName", DAT_00889F64, Scen->LS800BkgdName, sizeof(Scen->LS800BkgdName));
 			}
 
 			Scen->LS800BkgdPal[0] = '\0';
-			if (mini.Is_Present(Scen->ScenarioName, "LS800BkgdPal")) {
-				mini.Get_String(Scen->ScenarioName, "LS800BkgdPal", DAT_00889F64, Scen->LS800BkgdPal, sizeof(Scen->LS800BkgdPal));
+			if (mini.Is_Present(missionKey, "LS800BkgdPal")) {
+				mini.Get_String(missionKey, "LS800BkgdPal", DAT_00889F64, Scen->LS800BkgdPal, sizeof(Scen->LS800BkgdPal));
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (const auto* spawn = YR::Spawn::Current(); spawn && !Scen->Description[0])
+			wcsncpy_s(Scen->Description, spawn->mapName, _TRUNCATE);
+#endif
 	}
 
 	int i;
@@ -1929,6 +1970,12 @@ again:
 
 	if (Session.Type != GAME_NORMAL) {
 		Scen->Read_Waypoints(ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!YR::Spawn::ValidateStarts()) {
+			--ScenarioInit;
+			return false;
+		}
+#endif
 		if (Scen->IsRandom) {
 			for (i = 0; i < ARRAY_SIZE(Scen->HouseHomeCells); i++) {
 				Cell cell = Scen->HouseHomeCells[i];
@@ -1999,6 +2046,12 @@ again:
 
 	if (Session.Type == GAME_NORMAL) {
 		HouseClass::Read_All(ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::Enabled() && !Houses.Count()) {
+			--ScenarioInit;
+			return false;
+		}
+#endif
 		ini.Get_String(BASIC, "Player", "Americans", buffer, sizeof(buffer));
 		int index = HouseClass::FindIndexByName(buffer);
 		if (index != -1 && index <= Houses.Count()) {
@@ -2052,6 +2105,10 @@ again:
 	if (Session.Type != GAME_NORMAL && !Session.Options.BridgeDestruction) {
 		Special.IsDestroyBridges = false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Enabled() && Session.Type == GAME_SKIRMISH)
+		Special.IsAllianceFixed = !Session.Options.AlliesAllowed;
+#endif
 	Special.Apply_To_Game();
 
 	Call_Back();
@@ -2305,6 +2362,12 @@ void Assign_Houses(void)
 		housep->Update_Laser_Color();
 		housep->StartingPoint = player->Get_Start();
 		housep->StartingAllies = player->Slot.Team;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Skirmish) {
+			housep->Add_Starting_Allies(spawn->slots[0].allies);
+			if (spawn->slots[0].allies) Scen->TeamsPresent = true;
+		}
+#endif
 
 		if (index == 0) {
 			PlayerPtr = housep;
@@ -2338,6 +2401,12 @@ void Assign_Houses(void)
 			housep->Update_Laser_Color();
 			housep->StartingPoint = Session.Options.AISlots.Starts[slot];
 			housep->StartingAllies = Session.Options.AISlots.Allies[slot];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Skirmish) {
+				housep->Add_Starting_Allies(spawn->slots[ai_count].allies);
+				if (spawn->slots[ai_count].allies) Scen->TeamsPresent = true;
+			}
+#endif
 			if (housep->StartingAllies != -1) {
 				Scen->TeamsPresent = true;
 			}
@@ -2387,6 +2456,10 @@ DynamicVectorClass<Cell> Build_Start_Waypoint_List(char official)
 	}
 
 	int look_for = MAX(num_waypts, Session.Players.Count() - spectators + Session.Options.AIPlayers);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Skirmish)
+		look_for = num_waypts; // Explicit starts may be shared.
+#endif
 
 	for (int waycount = 0; waycount < look_for; waycount++) {
 		if (Scen->Is_Valid_Waypoint(waycount)) {
@@ -3176,6 +3249,9 @@ bool ScenarioClass::Read_INI(CCINIClass & ini)
 	Width = ini.Get_Int(HEADER, "Width", Width);
 	Height = ini.Get_Int(HEADER, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(HEADER, "NumberStartingPoints", NumberStartingPoints);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (NumberStartingPoints > static_cast<int>(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = 0;
+#endif
 	NumCoopHumanStartSpots = ini.Get_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	char name[12];
 	for (i = 0; i < NumberStartingPoints; i++) {
@@ -3598,6 +3674,10 @@ void ScenarioClass::Read_Waypoints(CCINIClass const & ini)
 			Waypoint[i] = Cell(val % 1000, val / 1000);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (val < 0 || val % 1000 >= MAP_CELL_W || val / 1000 >= MAP_CELL_H)
+			Waypoint[i] = CELL_NONE;
+#endif
 		if (Is_Valid_Waypoint(i)) {
 			Map[Waypoint[i]].IsWaypoint = 1;
 		}
