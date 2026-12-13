@@ -528,7 +528,8 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 	DynamicVectorClass<Cell> cells = Build_Start_Waypoint_List(arg);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* spawn = YR::Spawn::Current();
-	const bool client_starts = spawn && spawn->mode == YR::Spawn::Mode::Skirmish;
+	const bool client_starts = spawn && (spawn->mode == YR::Spawn::Mode::Skirmish ||
+		spawn->mode == YR::Spawn::Mode::Network);
 #endif
 	unsigned char used[16];
 	for (int slot = 0; slot < 16; slot++) {

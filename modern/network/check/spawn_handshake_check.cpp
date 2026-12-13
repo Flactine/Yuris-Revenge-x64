@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../spawn_handshake.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+
+namespace {
+using namespace YR::Spawn;
+
+void Check(bool result, const char* step)
+{
+    if (!result) {
+        std::fprintf(stderr, "Spawn handshake failed: %s\n", step);
+        std::exit(1);
+    }
+}
+
+Config Room(int local, int count, int host)
+{
+    Config cfg;
+    cfg.mode = Mode::Network;
+    cfg.gameID = 0x12345678;
+    cfg.playerCount = count;
+    cfg.host = local == host;
+    cfg.aiPlayers = count < 8 ? 1 : 0;
+    for (int i = 0; i < count; ++i) {
+        const int house = (local + i) % count;
+        auto& peer = cfg.players[i];
+        peer.house = house;
+        peer.name[0] = wchar_t(0x4e00 + house);
+        peer.port = std::uint16_t(41100 + house);
+        auto& slot = cfg.slots[house];
+        slot.country = 7 - house;
+        slot.color = house;
+        slot.start = house;
+    }
+    if (cfg.aiPlayers) cfg.slots[count] = {3, 8, -1, 2, 1, false};
+    cfg.name[0] = cfg.players[0].name[0];
+    return cfg;
+}
+
+struct Message {
+    unsigned char bytes[64]{};
+    int size;
+    explicit Message(const Handshake& from) : size(from.Make(bytes, sizeof bytes))
+    {
+        Check(size == 40 && !std::memcmp(bytes, "YRH1", 4), "fixed wire size and prefix");
+    }
+};
+
+void TwoPlayers()
+{
+    Config alice = Room(0, 2, 1), bob = Room(1, 2, 1);
+    // Local address information and translated map titles may differ.
+    bob.players[1].port = 42345;
+    bob.mapName[0] = L'B';
+    Handshake guest(alice, 1, 2, 3), host(bob, 1, 2, 3);
+    Message first(guest);
+    Check(!guest.Complete() && guest.HostIndex() == -1 && host.HostIndex() == 0, "initial state");
+    Check(first.bytes[8] == 0x78 && first.bytes[11] == 0x12 && first.bytes[38] == 1, "little endian and own bit");
+    unsigned char scratch[65]{};
+    Check(!host.Make(nullptr, 40) && !host.Make(scratch, 39) && !scratch[0], "no partial output");
+    Check(!host.Accept(1, "GAME", 4) && !host.Accept(1, nullptr, 40) && !host.Accept(1, "YR", 2),
+        "pass ordinary game traffic through");
+    Check(host.Accept(1, first.bytes, first.size) && !host.Complete(), "one-way contact is insufficient");
+    const int length = host.Make(scratch + 1, 64);
+    Check(guest.Accept(1, scratch + 1, length) && guest.Complete() && guest.HostIndex() == 1,
+        "guest recognizes host at nonzero index from an unaligned packet");
+    Message final(guest);
+    Check(host.Accept(1, final.bytes, final.size) && host.Complete(), "host receives final confirmation");
+    Check(host.Accept(1, final.bytes, final.size) && host.Accept(1, first.bytes, first.size) &&
+        host.Complete() && !host.Failed(), "duplicate and out-of-order announcements");
+}
+
+void EightPlayers()
+{
+    std::optional<Handshake> peers[8];
+    for (int i = 0; i < 8; ++i) peers[i].emplace(Room(i, 8, 5), 1, 2, 3);
+    // Different local-first peer orders. Delay one confirmation until last.
+    for (int sender = 0; sender < 8; ++sender) {
+        const Message msg(*peers[sender]);
+        for (int receiver = 7; receiver >= 0; --receiver) {
+            if (receiver == sender) continue;
+            Check(peers[receiver]->Accept((sender + 8 - receiver) % 8, msg.bytes, msg.size),
+                "eight-player first contact");
+        }
+    }
+    Check(!peers[7]->Complete(), "all players seen without full acknowledgements");
+    for (int sender = 7; sender >= 0; --sender) {
+        const Message msg(*peers[sender]);
+        Check(msg.bytes[38] == 0xff, "every house accounted for");
+        for (int receiver = 0; receiver < 8; ++receiver) {
+            if (receiver == sender || (receiver == 7 && sender == 0)) continue;
+            peers[receiver]->Accept((sender + 8 - receiver) % 8, msg.bytes, msg.size);
+        }
+    }
+    Check(!peers[7]->Complete(), "one missing confirmation still blocks completion");
+    const Message last(*peers[0]);
+    peers[7]->Accept(1, last.bytes, last.size);
+    for (int i = 0; i < 8; ++i) {
+        Check(peers[i]->Complete() && peers[i]->HostIndex() == (5 + 8 - i) % 8,
+            "all eight peers agree on the same host house");
+    }
+}
+
+void NegativeCases()
+{
+    const Config guest = Room(0, 2, 1), host = Room(1, 2, 1);
+    Handshake local(guest, 1, 2, 3);
+    Message stale(Handshake(host, 1, 2, 3));
+    stale.bytes[8] ^= 1;
+    Check(local.Accept(1, stale.bytes, stale.size) && local.Accept(1, stale.bytes, stale.size - 1) &&
+        !local.Failed() && !local.Complete() && local.HostIndex() == -1, "ignore old game ID");
+    stale.bytes[8] ^= 1;
+    Check(local.Accept(0, stale.bytes, stale.size) && local.Accept(8, stale.bytes, stale.size) &&
+        local.HostIndex() == -1 && !local.Failed(), "ignore self and unknown peer");
+    stale.bytes[4] ^= 1;
+    Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Complete(),
+        "consume and reject another engine version");
+    stale.bytes[4] ^= 1;
+    Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Make(stale.bytes, 64),
+        "failure cannot be cleared by a later packet");
+    auto rejects = [&](Handshake other) {
+        Handshake receiver(guest, 1, 2, 3);
+        Message packet(other);
+        return receiver.Accept(1, packet.bytes, packet.size) && receiver.Failed() && !receiver.Complete();
+    };
+    Check(rejects(Handshake(host, 1, 2, 3, 1234)), "different map with the same file name");
+    Handshake waiting(host, 1, 2, 3, 1234), mismatch(guest, 1, 2, 3);
+    Message hello(waiting);
+    Check(!waiting.MakeDecline(hello.bytes, 64) && mismatch.Accept(1, hello.bytes, hello.size) &&
+        mismatch.Failed() && mismatch.MakeDecline(hello.bytes, 64) == hello.size &&
+        waiting.Accept(1, hello.bytes, hello.size) && waiting.Failed() &&
+        !waiting.MakeDecline(hello.bytes, 64), "map mismatch notifies sender without a reply cycle");
+    Check(rejects(Handshake(host, 0, 2, 3)) && rejects(Handshake(host, 1, 0, 3)) &&
+        rejects(Handshake(host, 1, 2, 0)), "rules, AI or art differ");
+    auto changed = [&](auto mutate) {
+        Config altered = host;
+        mutate(altered);
+        return rejects(Handshake(altered, 1, 2, 3));
+    };
+    Check(changed([](Config& c) { ++c.seed; }) && changed([](Config& c) { ++c.maxAhead; }) &&
+        changed([](Config& c) { c.players[1].name[0] = L'X'; }) &&
+        changed([](Config& c) { c.slots[0].allies = 2; }) &&
+        changed([](Config& c) { ++c.slots[1].start; }) &&
+        changed([](Config& c) { --c.slots[2].difficulty; }) &&
+        changed([](Config& c) { c.shortGame = true; }), "seed, timing, name, house or match settings differ");
+    Check(changed([](Config& c) { c.host = false; }), "no host");
+    Handshake duplicateHost(Room(0, 2, 0), 1, 2, 3);
+    Check(duplicateHost.Accept(1, stale.bytes, stale.size) && duplicateHost.Failed(), "two hosts");
+    Handshake truncated(guest, 1, 2, 3);
+    Check(truncated.Accept(1, stale.bytes, stale.size - 1) && truncated.Failed(), "truncated current game packet");
+    auto bad = host;
+    bad.players[0].house = bad.players[1].house;
+    Check(Handshake(bad, 1, 2, 3).Failed(), "duplicate house in local configuration");
+    Handshake wrongPeer(Room(0, 8, 5), 1, 2, 3);
+    const Message other(Handshake(Room(2, 8, 5), 1, 2, 3));
+    Check(wrongPeer.Accept(1, other.bytes, other.size) && wrongPeer.Failed(), "house must match sender");
+}
+}
+
+int main()
+{
+    TwoPlayers();
+    EightPlayers();
+    NegativeCases();
+    std::puts("PASS x64 spawn handshake: two and eight players, confirmations and mismatches");
+}

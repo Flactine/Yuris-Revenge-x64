@@ -2,6 +2,8 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 
 #include "spawn.h"
+#include "ares_slot_colors.h"
+#include <bit>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -66,11 +68,11 @@ struct Reader {
     }
 
     template<size_t N>
-    void Text(const char* key, wchar_t (&value)[N]) const
+    void Text(const char* key, wchar_t (&value)[N], const char* section = "Settings") const
     {
-        const auto* text = Get(key);
+        const auto* text = Get(key, section);
         if (text && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, value, int(N)))
-            Invalid("Settings", key);
+            Invalid(section, key);
     }
 };
 
@@ -100,33 +102,133 @@ bool SafePath(std::string_view path, bool save)
         !_stricmp(ext, ".ini") || !_stricmp(ext, ".map") || !_stricmp(ext, ".yrm") || !_stricmp(ext, ".mpr");
 }
 
+// Parse only dotted-decimal IPv4 literals. The client supplies the endpoint,
+// so reading spawn.ini requires neither Winsock initialization nor DNS.
+bool ReadAddress(const char* text, char (&ip)[16], bool allowZero)
+{
+    if (!text) return false;
+    const char* end = text + strlen(text);
+    if (end - text >= sizeof ip) return false;
+    const char* p = text;
+    for (int i = 0; i < 4; ++i) {
+        unsigned octet;
+        const auto part = std::from_chars(p, end, octet);
+        if (part.ec != std::errc{} || octet > 255 || (*p == '0' && part.ptr - p != 1)) return false;
+        if (!i && (octet >= 224 || (!octet && !(allowZero && !strcmp(text, "0.0.0.0"))))) return false;
+        if (i == 3 ? part.ptr != end : part.ptr == end || *part.ptr != '.') return false;
+        p = part.ptr + (i != 3);
+    }
+    strcpy_s(ip, text);
+    return true;
+}
+
+bool ReadNetwork(const Reader& read, Config& cfg)
+{
+    auto reject = [&](const wchar_t* message) { read.error = message; return false; };
+    if (!read.Get("Host") || !read.Get("GameID") || !read.Get("Seed"))
+        return reject(L"Network matches require Host, GameID and Seed in [Settings].");
+    read.Flag("Host", cfg.host);
+    read.Number("GameID", cfg.gameID, 0, UINT32_MAX);
+    read.Number("Protocol", cfg.protocol, 0, INT_MAX);
+    // Timing events enforce at least three send intervals. FrameInfo.Delay
+    // carries that many frames in a single byte.
+    read.Number("FrameSendRate", cfg.frameSendRate, 1, UINT8_MAX / 3);
+    cfg.maxAhead = -1;
+    read.Number("MaxAhead", cfg.maxAhead, -1, UINT8_MAX);
+    if (cfg.maxAhead == -1) cfg.maxAhead = cfg.frameSendRate * 6;
+    if (!cfg.maxAhead || cfg.maxAhead > UINT8_MAX) read.Invalid("Settings", "MaxAhead");
+    if (!read.error.empty()) return false;
+    if (cfg.protocol != 2)
+        return reject(L"Network matches require Protocol=2 on all x64 players.");
+    if (read.ini.Is_Present("Tunnel")) {
+        read.Number("Port", cfg.tunnelPort, 1, UINT16_MAX, "Tunnel");
+        if (!cfg.tunnelPort || !ReadAddress(read.Get("Ip", "Tunnel"), cfg.tunnelIp, false))
+            return reject(L"Expected an IPv4 address and port in [Tunnel].");
+    }
+
+    // The game always puts the local peer first. MultiN uses the rank of
+    // the color instead. Compute ranks without sorting or moving peers.
+    static_assert(AresUI::SlotColors::Limit <= 32);
+    unsigned colors = 0;
+    int countries[8], colorIDs[8];
+    for (int i = 0; i < cfg.playerCount; ++i) {
+        auto& peer = cfg.players[i];
+        char section[16] = "Settings";
+        if (i) sprintf_s(section, "Other%d", i);
+        read.Text("Name", peer.name, section);
+        read.Number("Port", peer.port, 1, UINT16_MAX, section);
+        countries[i] = colorIDs[i] = -1;
+        read.Number("Side", countries[i], 0, INT_MAX, section);
+        read.Number("Color", colorIDs[i], 0, AresUI::SlotColors::Limit - 1, section);
+        bool observer = false;
+        read.Flag("IsSpectator", observer, section);
+        if (observer) return reject(L"Network observers are not supported.");
+        if (!peer.name[0]) read.Invalid(section, "Name");
+        if (!peer.port) read.Invalid(section, "Port");
+        if (countries[i] < 0) read.Invalid(section, "Side");
+        if (colorIDs[i] < 0) read.Invalid(section, "Color");
+        if (i && !ReadAddress(read.Get("Ip", section), peer.ip, cfg.tunnelPort != 0))
+            read.Invalid(section, "Ip");
+        if (!read.error.empty()) return false;
+        const unsigned bit = 1u << colorIDs[i];
+        if (colors & bit) return reject(L"Each network player must have a different color.");
+        colors |= bit;
+        // At startup only, at most 28 comparisons. A hash index for this
+        // fixed roster would allocate more than the names and addresses.
+        for (int j = 0; j < i; ++j) {
+            const auto& other = cfg.players[j];
+            if (!_wcsicmp(peer.name, other.name)) return reject(L"Duplicate network player name.");
+            if (peer.port == other.port && (cfg.tunnelPort || !strcmp(peer.ip, other.ip)))
+                return reject(L"Duplicate network endpoint or tunnel player ID.");
+        }
+    }
+    for (int i = 0; i < cfg.playerCount; ++i) {
+        const int house = std::popcount(colors & ((1u << colorIDs[i]) - 1));
+        cfg.players[i].house = house;
+        cfg.slots[house].color = colorIDs[i];
+        cfg.slots[house].country = countries[i];
+    }
+    wcscpy_s(cfg.name, cfg.players[0].name);
+    return true;
+}
+
 void ReadSlots(const Reader& read, Config& cfg)
 {
     static constexpr const char* keys[] = {"HouseAllyOne", "HouseAllyTwo", "HouseAllyThree", "HouseAllyFour",
         "HouseAllyFive", "HouseAllySix", "HouseAllySeven", "HouseAllyEight"};
-    // Only slots actually present in this offline request. Extra HouseColors
+    // Only slots actually present in this request. Extra HouseColors
     // entries can be Neutral and Special, not additional computer players.
-    for (int i = 0; i <= cfg.aiPlayers; ++i) {
+    const int count = cfg.playerCount + cfg.aiPlayers;
+    const bool network = cfg.mode == Mode::Network;
+    unsigned usedColors = 0;
+    for (int i = 0; i < count; ++i) {
         char key[16], group[32];
         sprintf_s(key, "Multi%d", i + 1);
         auto& slot = cfg.slots[i];
-        if (i) {
+        if (i >= cfg.playerCount) {
             read.Number(key, slot.country, -1, INT_MAX, "HouseCountries");
             read.Number(key, slot.color, -1, INT_MAX, "HouseColors");
             read.Number(key, slot.difficulty, -1, 2, "HouseHandicaps");
             read.Number(key, slot.difficulty, -1, 2, "HandicapDifficulty");
             if (slot.difficulty < 0) slot.difficulty = cfg.aiDifficulty;
         }
+        if (network) {
+            if (slot.country < 0) read.Invalid("HouseCountries", key);
+            if (unsigned(slot.color) >= AresUI::SlotColors::Limit || (usedColors & (1u << slot.color)))
+                read.Invalid("HouseColors", key);
+            if (!read.error.empty()) return;
+            usedColors |= 1u << slot.color;
+        }
         read.Number(key, slot.start, -2, 7, "SpawnLocations");
         if (slot.start < 0) slot.start = -1;
         read.Flag(key, slot.spectator, "IsSpectator");
-        if (i && slot.spectator) read.Invalid("IsSpectator", key);
+        if ((network || i) && slot.spectator) read.Invalid("IsSpectator", key);
         sprintf_s(group, "%s_Alliances", key);
         if (!read.ini.Is_Present(group)) continue;
         // HouseAllyOne may be absent even when HouseAllyTwo is present.
         for (const char* ally : keys) {
             int index = -1;
-            read.Number(ally, index, -1, cfg.aiPlayers, group);
+            read.Number(ally, index, -1, count - 1, group);
             if (index >= 0 && index != i) slot.allies |= 1u << index;
         }
     }
@@ -152,17 +254,22 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     read.Flag("LoadSaveGame", load);
     read.Flag("IsSinglePlayer", mission);
     if (!error.empty()) return false;
-    if (read.Get("ReplayFile")) return reject(L"Replay playback is not supported by the offline x64 launcher.");
-    if (force || humans != 1 || ini.Is_Present("Tunnel") || read.Get("Host") || read.Get("GameID"))
-        return reject(L"Network matches are not supported by the offline x64 launcher.");
-    for (int i = 1; i <= 7; ++i) {
+    if (read.Get("ReplayFile")) return reject(L"Replay playback is not supported by the x64 launcher.");
+    const bool network = humans > 1;
+    if (network && (load || mission))
+        return reject(L"Only new multiplayer matches are supported, without missions or saved games.");
+    if (!network && (force || ini.Is_Present("Tunnel") || read.Get("Host") || read.Get("GameID")))
+        return reject(L"Network matches require at least two human players.");
+    for (int i = 1; i <= 8; ++i) {
         char other[16];
         sprintf_s(other, "Other%d", i);
-        if (ini.Is_Present(other)) return reject(L"spawn.ini contains a remote player. Offline games only.");
+        if (ini.Is_Present(other) != (i < humans))
+            return reject(L"Expected consecutive [OtherN] sections matching PlayerCount.");
     }
 
     Config cfg;
-    cfg.mode = load ? Mode::Load : mission ? Mode::Mission : Mode::Skirmish;
+    cfg.playerCount = humans;
+    cfg.mode = network ? Mode::Network : load ? Mode::Load : mission ? Mode::Mission : Mode::Skirmish;
     // On load the client may emit a dummy spawnmap.ini. Never start it.
     if (load) {
         const auto* file = read.Get("SaveGameName");
@@ -175,12 +282,14 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
             return reject(L"Expected a relative map filename in [Settings] Scenario.");
         strcpy_s(cfg.scenario, file);
     }
-    read.Text("Name", cfg.name);
+    if (!network) {
+        read.Text("Name", cfg.name);
+        read.Number("Side", cfg.slots[0].country, -1, INT_MAX);
+        read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
+    }
     read.Text("UIMapName", cfg.mapName);
     read.Number("GameSpeed", cfg.gameSpeed, 0, 6);
     read.Number("Seed", cfg.seed, INT32_MIN, UINT32_MAX);
-    read.Number("Side", cfg.slots[0].country, -1, INT_MAX);
-    read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
     read.Number("CampaignID", cfg.campaignID, -1, INT_MAX);
     read.Number("CustomMissionID", cfg.customMissionID, INT_MIN, INT_MAX);
     read.Number("DifficultyModeHuman", cfg.humanDifficulty, 0, 2);
@@ -188,14 +297,14 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     read.Flag("ReadMissionSection", cfg.readMissionSection);
     read.Flag("BuildOffAlly", cfg.buildOffAlly);
     read.Flag("SpecialHouseIsAlly", cfg.specialHouseIsAlly);
-    if (cfg.mode == Mode::Skirmish) {
+    if (cfg.mode == Mode::Skirmish || network) {
         read.Number("GameMode", cfg.gameMode, 0, INT_MAX);
-        read.Number("AIPlayers", cfg.aiPlayers, 0, 7);
+        read.Number("AIPlayers", cfg.aiPlayers, 0, 8 - humans);
         read.Number("AIDifficulty", cfg.aiDifficulty, 0, 2);
         read.Number("Credits", cfg.credits, 0, INT_MAX);
         read.Number("UnitCount", cfg.unitCount, 0, 255);
         read.Number("TechLevel", cfg.techLevel, 0, INT_MAX);
-        read.Flag("IsSpectator", cfg.slots[0].spectator);
+        if (!network) read.Flag("IsSpectator", cfg.slots[0].spectator);
         read.Flag("Bases", cfg.bases);
         read.Flag("BridgeDestroy", cfg.bridgeDestroy);
         read.Flag("Crates", cfg.crates);
@@ -207,8 +316,9 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Flag("FogOfWar", cfg.fogOfWar);
         read.Flag("MCVRedeploy", cfg.mcvRedeploy);
         if (!error.empty()) return false;
+        if (network && !ReadNetwork(read, cfg)) return false;
         ReadSlots(read, cfg);
-        if (cfg.slots[0].spectator && !cfg.aiPlayers)
+        if (!network && cfg.slots[0].spectator && !cfg.aiPlayers)
             return reject(L"An offline observer needs at least one computer player.");
     }
     if (!error.empty()) return false;

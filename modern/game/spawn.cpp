@@ -10,6 +10,7 @@
 #include <windows.h>
 
 namespace YR::Spawn {
+bool StartNetwork(const Config& config);
 namespace {
 bool requested = false;
 bool failed = false;
@@ -114,6 +115,7 @@ bool Prepare()
     Scen->Set_Scenario_Name(request.scenario);
     Options.GameSpeed = Session.Options.GameSpeed = request.gameSpeed;
     if (request.mode == Mode::Skirmish) return PrepareSkirmish(request);
+    if (request.mode == Mode::Network) return PrepareSkirmish(request) && StartNetwork(request);
 
     Session.Options.Goodies = true;
     Session.Options.BuildOffAlly = request.buildOffAlly;

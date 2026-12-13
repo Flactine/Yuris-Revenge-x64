@@ -54,7 +54,7 @@ Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml)
 1. Make a separate copy of an installed *Yuri's Revenge* 1.001 game directory, including its MIX archives and other assets.
 2. Copy `gamemd_x64.exe` into that directory and launch it directly. The repository provides the engine source. Use your own installed game assets at runtime.
 
-### Launch offline games from CnCNet
+### Launch games from CnCNet
 
 Place `gamemd_x64.exe` in a test installation. Edit the existing `[Settings]` in `Resources\ClientDefinitions.ini`. This example uses the WD launcher name. Keep any additional required assets and client checks for your installation.
 
@@ -71,7 +71,8 @@ Restart the client. It writes `spawn.ini` and passes `-SPAWN` automatically. Run
 
 - Skirmishes support one local player or observer and up to seven AI opponents, with countries, colors, handicaps, teams, starts and common match settings. Native lobby-dependent cooperative and siege modes and unavailable modes fall back to Battle.
 - Campaign launches play one requested mission. Client launches save and load `Saved Games\*.SAV` in the current x64 save format. Standalone launches keep using the game directory.
-- This path runs without Syringe or 32-bit plugins. Network play, replay playback and client achievement reporting are unsupported. Keep your online installation separate.
+- New multiplayer games require the same x64 build, map and rules on every machine. Use `Protocol=2`, a shared seed and game ID, and assigned countries and colors. The launcher can specify direct IPv4 endpoints or a tunnel. Two local clients have been tested. Separate machines and public servers still need verification.
+- This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, multiplayer saves, online observers, replay playback and client achievement reporting are unsupported.
 
 ### Optional Bink video playback
 

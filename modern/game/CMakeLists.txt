@@ -26,6 +26,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     performance_hud.cpp
     spawn.cpp
     spawn_config.cpp
+    spawn_network.cpp
     spawn_skirmish.cpp
     spawn_load.cpp
     ares_defence.cpp

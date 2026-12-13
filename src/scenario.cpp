@@ -903,6 +903,11 @@ bool Read_Scenario(char const * fname)
 		manager->FUN_00554370();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!all_loaded && Session.Type == GAME_IPX && YR::Spawn::Enabled())
+		return YR::Spawn::Fail(L"Not all multiplayer clients completed map loading.");
+#endif
+
 	for (int house = Houses.Count() - 1; house >= 0; house--) {
 		Houses[house]->FUN_0050D610();
 	}
@@ -1736,6 +1741,15 @@ static void Remove_AI_Players(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static const YR::Spawn::Config* SpawnRoster()
+{
+	const auto* spawn = YR::Spawn::Current();
+	return spawn && (spawn->mode == YR::Spawn::Mode::Skirmish ||
+		spawn->mode == YR::Spawn::Mode::Network) ? spawn : nullptr;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00686890
 void Multiplayer_Last_Minute_Fixups(bool official)
 {
@@ -1772,8 +1786,7 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 	HouseClass * special_hptr = HouseClass::FindByCountryIndex(HouseTypeClass::From_Name("Special"));
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const auto* spawn = YR::Spawn::Current();
-	if (spawn && spawn->mode != YR::Spawn::Mode::Skirmish) spawn = nullptr;
+	const auto* spawn = SpawnRoster();
 #endif
 	for (int i = 0; i < Houses.Count(); i++) {
 		Houses[i]->Base.House = Houses[i];
@@ -2117,7 +2130,8 @@ again:
 		Special.IsDestroyBridges = false;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (YR::Spawn::Enabled() && Session.Type == GAME_SKIRMISH)
+	if ((YR::Spawn::Enabled() && Session.Type == GAME_SKIRMISH) ||
+		(Session.Type == GAME_IPX && SpawnRoster()))
 		Special.IsAllianceFixed = !Session.Options.AlliesAllowed;
 #endif
 	Special.Apply_To_Game();
@@ -2329,6 +2343,9 @@ void Assign_Houses(void)
 {
 	int i;
 	int count = Session.Players.Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* spawn = SpawnRoster();
+#endif
 
 	for (i = 0; i < count; i++) {
 		if (Session.Players[i]->Player.House == -3) {
@@ -2374,9 +2391,11 @@ void Assign_Houses(void)
 		housep->StartingPoint = player->Get_Start();
 		housep->StartingAllies = player->Slot.Team;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Skirmish) {
-			housep->Add_Starting_Allies(spawn->slots[0].allies);
-			if (spawn->slots[0].allies) Scen->TeamsPresent = true;
+		if (spawn) {
+			// i is the color-ordered MultiN position. index is local-first.
+			const unsigned allies = spawn->slots[i].allies;
+			housep->Add_Starting_Allies(allies);
+			if (allies) Scen->TeamsPresent = true;
 		}
 #endif
 
@@ -2413,9 +2432,10 @@ void Assign_Houses(void)
 			housep->StartingPoint = Session.Options.AISlots.Starts[slot];
 			housep->StartingAllies = Session.Options.AISlots.Allies[slot];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Skirmish) {
-				housep->Add_Starting_Allies(spawn->slots[ai_count].allies);
-				if (spawn->slots[ai_count].allies) Scen->TeamsPresent = true;
+			if (spawn) {
+				const unsigned allies = spawn->slots[count + ai_count - 1].allies;
+				housep->Add_Starting_Allies(allies);
+				if (allies) Scen->TeamsPresent = true;
 			}
 #endif
 			if (housep->StartingAllies != -1) {
@@ -2468,7 +2488,7 @@ DynamicVectorClass<Cell> Build_Start_Waypoint_List(char official)
 
 	int look_for = MAX(num_waypts, Session.Players.Count() - spectators + Session.Options.AIPlayers);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->mode == YR::Spawn::Mode::Skirmish)
+	if (SpawnRoster())
 		look_for = num_waypts; // Explicit starts may be shared.
 #endif
 

@@ -69,7 +69,7 @@ static void SpawnConfigChecks()
     };
     Check(rejected("PlayerCount=2") && rejected("[Other1]\nName=second") && rejected("ForceMultiplayer=True") &&
         rejected("[Tunnel]\nPort=5000") && rejected("ReplayFile=x.yrpl"),
-        "spawn refuses network and playback requests before launching an offline scenario");
+        "spawn refuses incomplete network and playback requests before launching an offline scenario");
     Check(rejected("AIPlayers=8") && rejected("Seed=4294967296") && rejected("GameSpeed=1x") &&
         rejected("IsSpectator=yes") && rejected("AIPlayers=1\n[IsSpectator]\nMulti2=yes") &&
         rejected("AIPlayers=1\n[SpawnLocations]\nMulti2=8") && rejected("[Multi1_Alliances]\nHouseAllyOne=7") &&
@@ -81,4 +81,81 @@ static void SpawnConfigChecks()
     Check(parse("[Settings]\nScenario=spawnmap.ini\n") && error.empty() && cfg.mode == Mode::Skirmish &&
         !cfg.saveGame[0] && !cfg.missionSection[0] && !cfg.aiPlayers && cfg.gameMode == 1,
         "spawn defaults missing AI count to zero and starts fresh on a subsequent valid request");
+
+    // Each human gets a different local-first file for the same three houses.
+    const std::string room = "[Settings]\nScenario=spawnmap.ini\nPlayerCount=2\nGameID=42\nSeed=0\n"
+        "Protocol=2\nFrameSendRate=7\nAIPlayers=1\nCredits=16000\n";
+    const std::string first = "Name=Pear\nColor=9\nSide=3\nPort=41100\n";
+    const std::string second = "Name=Plum\nColor=2\nSide=5\nPort=41101\n";
+    const std::string peer = "[Other1]\nIp=127.0.0.1\n";
+    const std::string houses = "[HouseCountries]\nMulti3=1\n[HouseHandicaps]\nMulti3=2\n"
+        "[HouseColors]\nMulti3=0\nMulti4=7\n[SpawnLocations]\nMulti1=2\nMulti2=0\nMulti3=0\n"
+        "[Multi1_Alliances]\nHouseAllyOne=2\n[Multi3_Alliances]\nHouseAllyTwo=0\n";
+    const auto direct = room + "Host=True\n" + first + peer + second + houses;
+    Check(parse(direct) && cfg.mode == Mode::Network && cfg.host && cfg.seed == 0 && cfg.gameID == 42 &&
+        cfg.playerCount == 2 && cfg.aiPlayers == 1 && cfg.protocol == 2 && cfg.frameSendRate == 7 &&
+        cfg.maxAhead == 42 && cfg.credits == 16000 && !cfg.tunnelPort && !cfg.tunnelIp[0] &&
+        cfg.players[0].port == 41100 && cfg.players[1].port == 41101 && cfg.players[0].house == 1 &&
+        cfg.players[1].house == 0 && !strcmp(cfg.players[1].ip, "127.0.0.1") &&
+        !wcscmp(cfg.name, L"Pear") && !wcscmp(cfg.players[1].name, L"Plum") &&
+        cfg.slots[0].country == 5 && cfg.slots[0].color == 2 && cfg.slots[0].start == 2 &&
+        cfg.slots[1].country == 3 && cfg.slots[1].color == 9 && !cfg.slots[1].start &&
+        cfg.slots[2].difficulty == 2 && cfg.slots[2].country == 1 && !cfg.slots[2].color &&
+        cfg.slots[0].allies == 4 && cfg.slots[2].allies == 1 && cfg.slots[3].color == -1,
+        "spawn network keeps local-first peers separate from color-ordered houses, AI and alliances");
+    Check(parse(room + "Host=False\n" + second + peer + first + houses) && !cfg.host &&
+        cfg.players[0].house == 0 && cfg.players[1].house == 1 && cfg.players[0].port == 41101 &&
+        cfg.slots[0].country == 5 && cfg.slots[0].start == 2 && cfg.slots[1].country == 3 &&
+        cfg.slots[0].allies == 4 && cfg.slots[2].allies == 1,
+        "spawn network guest resolves the same houses even with the local and remote players reversed");
+    const std::string relay = "[Settings]\nScenario=spawnmap.ini\nPlayerCount=2\nGameID=9\nSeed=-1\n"
+        "Host=No\nName=Oak\nPort=65535\nSide=1\nColor=0\nMaxAhead=5\n"
+        "[Tunnel]\nIp=127.0.0.1\nPort=41105\n[Other1]\nIp=0.0.0.0\nName=Elm\nPort=7\nSide=0\nColor=1\n";
+    Check(parse(relay) && cfg.protocol == 2 && cfg.frameSendRate == 4 && cfg.maxAhead == 5 &&
+        cfg.seed == UINT32_MAX && cfg.players[0].port == 65535 && cfg.players[1].port == 7 &&
+        !strcmp(cfg.tunnelIp, "127.0.0.1") && cfg.tunnelPort == 41105 &&
+        !strcmp(cfg.players[1].ip, "0.0.0.0") && cfg.slots[1].start == -1 && !cfg.slots[0].allies,
+        "spawn network distinguishes the local tunnel bridge from the two player IDs");
+    const std::string full = "[Settings]\nScenario=spawnmap.ini\nPlayerCount=8\nGameID=16\nHost=true\n"
+        "Seed=7\nName=P0\nSide=0\nColor=7\nPort=41102\nMaxAhead=-1\n"
+        "[Other1]\nName=P1\nSide=1\nColor=6\nIp=127.0.0.1\nPort=41103\n"
+        "[Other2]\nName=P2\nSide=2\nColor=5\nIp=127.0.0.1\nPort=41104\n"
+        "[Other3]\nName=P3\nSide=3\nColor=4\nIp=127.0.0.2\nPort=41104\n"
+        "[Other4]\nName=P4\nSide=4\nColor=3\nIp=127.0.0.3\nPort=41104\n"
+        "[Other5]\nName=P5\nSide=5\nColor=2\nIp=127.0.0.4\nPort=41104\n"
+        "[Other6]\nName=P6\nSide=6\nColor=1\nIp=127.0.0.5\nPort=41104\n"
+        "[Other7]\nName=P7\nSide=7\nColor=0\nIp=127.0.0.6\nPort=41104\n";
+    Check(parse(full) && cfg.playerCount == 8 && cfg.players[0].house == 7 && cfg.players[7].house == 0 &&
+        cfg.slots[0].country == 7 && cfg.maxAhead == 24 && !cfg.tunnelPort && !cfg.tunnelIp[0],
+        "spawn network accepts eight players, distinct ports at one IP and the same port at distinct IPs");
+
+    auto invalid = [&](std::string sample, const char* from, const char* to) {
+        const auto pos = sample.find(from);
+        if (pos == std::string::npos) return false;
+        sample.replace(pos, strlen(from), to);
+        return !parse(sample) && !error.empty();
+    };
+    Check(invalid(direct, "Protocol=2", "Protocol=0") && invalid(direct, "Protocol=2", "Protocol=1") &&
+        invalid(direct, "FrameSendRate=7", "FrameSendRate=0") && invalid(direct, "Seed=0", "Seed=0\nMaxAhead=256") &&
+        invalid(direct, "Seed=0", "") && invalid(direct, "Host=True", "") && invalid(direct, "GameID=42", "") &&
+        invalid(direct, "Host=True", "Host=Yes\nIsSinglePlayer=1") &&
+        invalid(direct, "Host=True", "Host=Yes\nLoadSaveGame=Yes\nSaveGameName=game.SAV"),
+        "spawn network rejects unsupported timing, incomplete game metadata, missions and saved games");
+    Check(invalid(direct, "Other1", "Other2") && invalid(direct, "PlayerCount=2", "PlayerCount=3") &&
+        invalid(direct, "AIPlayers=1", "AIPlayers=7") && invalid(full, "127.0.0.2", "127.0.0.1") &&
+        invalid(direct, "Name=Plum", "Name=PEAR") && invalid(direct, "Name=Plum", "Name=12345678901234567890") &&
+        invalid(direct, "Color=9", "Color=2") && invalid(direct, "Color=9", "Color=0") &&
+        invalid(direct, "Color=2", "Color=-1") && invalid(direct, "Side=5", "") &&
+        invalid(direct, "Side=5", "Side=5\nIsSpectator=True") &&
+        invalid(direct, "HouseAllyTwo=0", "HouseAllyTwo=3") && invalid(direct, "Multi1=2", "Multi1=8"),
+        "spawn network rejects missing, conflicting, out-of-range and unsupported player data");
+    Check(invalid(direct, "127.0.0.1", "0.0.0.0") && invalid(direct, "127.0.0.1", "127.0.0.256") &&
+        invalid(direct, "127.0.0.1", "127.1") && invalid(direct, "127.0.0.1", "127.0.0.1:123") &&
+        invalid(direct, "Port=41101", "Port=0") && invalid(direct, "Port=41100", "Port=65536") &&
+        invalid(relay, "Port=41105", "") && invalid(relay, "Ip=127.0.0.1", "Ip=0.0.0.0") &&
+        invalid(relay, "Port=7", "Port=65535") && cfg.playerCount == 8 && cfg.players[0].house == 7,
+        "spawn network rejects invalid endpoints and duplicate tunnel IDs without replacing a valid request");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\n") && cfg.mode == Mode::Skirmish &&
+        cfg.playerCount == 1 && !cfg.players[1].name[0] && cfg.players[0].house == -1 && !cfg.host,
+        "spawn network settings and peers do not leak into the next offline request");
 }

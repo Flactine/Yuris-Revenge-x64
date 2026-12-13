@@ -5,7 +5,13 @@
 #include <string_view>
 
 namespace YR::Spawn {
-enum class Mode { Skirmish, Mission, Load };
+enum class Mode { Skirmish, Mission, Load, Network };
+struct Peer {
+    wchar_t name[20]{}; // Includes the terminator, as in NodeNameType::Name.
+    char ip[16]{};
+    std::uint16_t port = 0; // Direct UDP port, or player ID if tunnelPort is set.
+    int house = -1; // Zero-based index into Config::slots.
+};
 struct Slot {
     int country = -1, color = -1, start = -1, difficulty = -1;
     unsigned allies = 0; // bit n refers to Multi(n+1)
@@ -16,7 +22,14 @@ struct Config {
     char scenario[260] = "spawnmap.ini", saveGame[260]{};
     char missionSection[260]{};
     wchar_t name[64] = L"Player", mapName[128]{};
-    Slot slots[8]{};
+    Slot slots[8]{}; // MultiN order: humans by color, then computers.
+    Peer players[8]{}; // Network only: local player, then Other1 to Other7.
+    int playerCount = 1;
+    bool host = false;
+    std::uint32_t gameID = 0;
+    int protocol = 2, frameSendRate = 4, maxAhead = 24;
+    char tunnelIp[16]{};
+    std::uint16_t tunnelPort = 0;
     std::uint32_t seed = 0;
     int gameMode = 1, gameSpeed = 0, aiPlayers = 0, aiDifficulty = 1;
     int credits = 10000, unitCount = 0, techLevel = 10;

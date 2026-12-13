@@ -1968,7 +1968,15 @@ restart:
 	FUN_004068E0("IsTSpread = %d\n", Special.IsTSpread);
 
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && !Session.Play) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool connected = Session.Create_Connections() != 0;
+		if (spawn && spawn->mode == YR::Spawn::Mode::Network &&
+			(!connected || Ipx.Num_Connections() != spawn->playerCount - 1)) {
+			return YR::Spawn::Fail(L"Could not connect every player specified in spawn.ini.");
+		}
+#else
 		Session.Create_Connections();
+#endif
 
 		if (Session.Type == GAME_IPX) {
 			Ipx.Set_Timing(MAX(TIMER_SECOND / 4, Ipx.Global_Response_Time() + 2), (unsigned int) -1, 10 * TIMER_SECOND, true);

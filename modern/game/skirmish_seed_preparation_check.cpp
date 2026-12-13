@@ -4,15 +4,23 @@
 #include "always.h"
 #include "geometry.h"
 #include "_rand.h"
+#include "_rules.h"
+#include "ccini.h"
 #include "globals.h"
+#include "houstype.h"
 #include "mplayer.h"
+#include "multiplayer.h"
+#include "rules.h"
 #include "scenario.h"
 #include "session.h"
 #include "skirmish_seed.h"
+#include "spawn.h"
 
 #include <array>
 #include <cstdio>
 #include <cstring>
+
+DynamicVectorClass<MultiplayerGameMode*>& Game_Modes();
 
 namespace {
 
@@ -94,6 +102,68 @@ bool CheckPreparedSlots(const Preparation& result)
     return true;
 }
 
+bool NetworkPreparation(bool guest)
+{
+    using namespace YR::Spawn;
+    // The country destructors still refer to Rule when detaching.
+    struct RestoreRules {
+        RulesClass* rules = Rule;
+        CCINIClass* ini = RuleINI;
+        ~RestoreRules() { Rule = rules; RuleINI = ini; }
+    } restore;
+    RulesClass rules;
+    Rule = &rules;
+    CCINIClass ini;
+    RuleINI = &ini;
+    HouseTypeClass first("SideA"), second("SideB"), neutral("Neutral"), special("Special");
+    MultiplayerGameMode mode(L"Battle", L"", "fixture.ini", "", true, 1);
+    Game_Modes().Add(&mode);
+    Config cfg;
+    cfg.mode = Mode::Network;
+    cfg.playerCount = 2;
+    cfg.aiPlayers = 1;
+    cfg.host = !guest;
+    cfg.players[guest ? 1 : 0] = {L"Host", {}, 41100, 1};
+    cfg.players[guest ? 0 : 1] = {L"Guest", {}, 41101, 0};
+    wcscpy_s(cfg.name, cfg.players[0].name);
+    cfg.slots[0] = {0, 2, 1, -1, 4};
+    cfg.slots[1] = {1, 6, 1};
+    cfg.slots[2] = {0, 0, -1, 2, 1};
+    Session.MasterPlayerID = 7;
+    wcscpy_s(Session.MasterPlayerName, L"Previous");
+    wcscpy_s(Session.GameName, L"Previous");
+    const auto before = ObserveRandom();
+    bool ok = Check(PrepareSkirmish(cfg) && Session.Type == GAME_IPX && Session.NumPlayers == 2
+        && Session.Players.Count() == 2 && Session.Options.AIPlayers == 1
+        && Session.House == (guest ? 0 : 1) && Session.PrefColor == (guest ? 2 : 6)
+        && Session.MasterPlayerID == -1 && !Session.MasterPlayerName[0] && !Session.GameName[0]
+        && ObserveRandom() == before, "network preparation replaces the offline roster without a random draw");
+    for (int i = 0; ok && i < 2; ++i) {
+        auto* player = Session.Players[i];
+        const int house = cfg.players[i].house;
+        NetNumType net, zero{};
+        NetNodeType node, expected{};
+        expected[3] = static_cast<unsigned char>(house + 1);
+        player->Address.Get_Address(net, node);
+        ok = Check(!wcscmp(player->Name, cfg.players[i].name) && player->Player.ID == house
+            && player->Get_Country() == house && player->Get_Color() == cfg.slots[house].color
+            && player->Get_Start() == 1 && player->Get_Team() == -1
+            && !std::memcmp(net, zero, sizeof net) && !std::memcmp(node, expected, sizeof node),
+            "network peers are local-first with the same house, color and virtual address on both ends");
+    }
+    const auto& ai = Session.Options.AISlots;
+    ok = ok && Check(ReadAI(ai, 2) == Slot{2, 0, 0, Random, Inactive}
+        && ai.Countries[0] == Inactive && ai.Countries[1] == Inactive && ai.Countries[7] == Inactive,
+        "network AI follows every human and clears stale offline choices");
+    ok = ok && Check(!StartError(cfg, 2) && StartError(cfg, 1), "two humans may share a start");
+    cfg.slots[1].start = 0;
+    ok = ok && Check(StartError(cfg, 2) && !StartError(cfg, 3),
+        "network starts reserve space for a random AI after both human slots");
+    Session.MPGameMode = nullptr;
+    Game_Modes().Delete(&mode);
+    return ok;
+}
+
 bool Run(bool reopen)
 {
     static ScenarioClass scenario;
@@ -170,7 +240,7 @@ bool Run(bool reopen)
         for (const int value : slot) std::printf(" %d", value);
     }
     std::printf("\n");
-    return true;
+    return NetworkPreparation(reopen);
 }
 
 } // namespace

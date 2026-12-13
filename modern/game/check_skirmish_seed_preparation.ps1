@@ -16,7 +16,7 @@ if (!(Test-Path -LiteralPath $core)) { throw 'Build the full x64 game in Release
 
 $fixture = Join-Path $output 'skirmish_seed_preparation_check.obj'
 & cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
-    "/I$build/legacy-headers" "/Fo$fixture" (Join-Path $PSScriptRoot 'skirmish_seed_preparation_check.cpp')
+    "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'skirmish_seed_preparation_check.cpp')
 if ($LASTEXITCODE) { throw 'Skirmish seed regression compilation failed.' }
 
 $objects = Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj'

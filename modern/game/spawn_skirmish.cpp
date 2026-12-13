@@ -10,6 +10,7 @@
 #include "globals.h"
 #include "houstype.h"
 #include "init.h"
+#include "mplayer.h"
 #include "multiplayer.h"
 #include "rules.h"
 #include "session.h"
@@ -25,12 +26,61 @@ constexpr int LobbyChoice(int value)
 {
     return value < 0 ? -2 : value;
 }
+
+bool PrepareNetworkPlayers(const Config& config, const AISlotsType& ai)
+{
+    // Create_Connections skips Players[0]. Keep the local-first order here
+    // and use the already computed MultiN index for gameplay and routing.
+    // Each of the 2..8 peers needs its own session node once per launch.
+    Clear_Vector(&Session.Players);
+    for (int i = 0; i < config.playerCount; ++i) {
+        const auto& peer = config.players[i];
+        const auto& slot = config.slots[peer.house];
+        auto* player = new NodeNameType{};
+        if (!player || !Session.Players.Add(player)) {
+            delete player;
+            Clear_Vector(&Session.Players);
+            return Fail(L"Could not create the network player list.");
+        }
+        wcscpy_s(player->Name, peer.name);
+        NetNumType net{};
+        NetNodeType node{};
+        node[3] = static_cast<unsigned char>(peer.house + 1);
+        player->Address.Set_Address(net, node, 0);
+        player->Slot = {};
+        player->Set_Country(slot.country);
+        player->Set_Color(slot.color);
+        player->Set_Start(LobbyChoice(slot.start));
+        player->Set_Team(-1); // Explicit alliance masks are applied in Assign_Houses.
+        player->Slot.HouseIndex = peer.house;
+        player->Slot.Time = -1;
+    }
+
+    const auto* local = Session.Players[0];
+    Session.Type = GAME_IPX;
+    Session.Options.AISlots = ai;
+    Session.FUN_0069B760(local->Slot.Country, false);
+    Session.Set_Color(local->Slot.ColorIdx, false);
+    Session.Start = local->Slot.Start;
+    Session.InitialStart = local->Slot.InitialStart;
+    Session.Team = -1;
+    Session.MasterPlayerID = -1;
+    // The handshake resolves the host. Other1 is only the first remote peer.
+    Session.MasterPlayerName[0] = 0;
+    Session.GameName[0] = 0;
+    Game::ObserverMode = 0;
+    return true;
+}
 }
 
 bool PrepareSkirmish(const Config& config)
 {
-    const auto& local = config.slots[0];
-    if (unsigned(config.aiPlayers) >= 8 || (local.spectator && !config.aiPlayers))
+    const bool network = config.mode == Mode::Network;
+    const int humans = network ? config.playerCount : 1;
+    if (network && (humans < 2 || humans > 8))
+        return Fail(L"A network match requires two to eight human players.");
+    if (unsigned(config.aiPlayers) > unsigned(8 - humans) ||
+        (!network && config.slots[0].spectator && !config.aiPlayers))
         return Fail(L"Invalid number of AI players for this skirmish.");
 
     // Native cooperative and siege modes require a lobby map index and/or
@@ -55,17 +105,20 @@ bool PrepareSkirmish(const Config& config)
         return Fail(L"The rules must define Neutral and Special countries.");
 
     auto ai = SkirmishSeed::EmptyAISlots();
-    for (int i = 0; i <= config.aiPlayers; ++i) {
+    for (int i = 0; i < humans + config.aiPlayers; ++i) {
         const auto& slot = config.slots[i];
         if (slot.spectator) {
-            if (i) return Fail(L"Only the local skirmish player can be an observer.");
+            if (network || i) return Fail(L"Only the local skirmish player can be an observer.");
             continue;
         }
+        if (network && (slot.country < 0 || slot.color < 0 ||
+            (i < humans && unsigned(config.players[i].house) >= unsigned(humans))))
+            return Fail(L"Invalid network player slot.");
         if (slot.country >= HouseTypes.Count() || (slot.country >= 0 && HouseTypes[slot.country]->IsMultiplayPassive))
             return Fail(L"A requested country is unavailable or passive.");
         if (slot.color >= 0 && !AresUI::PlayerColors.Valid(slot.color))
             return Fail(L"A requested player color is unavailable.");
-        if (i != 0) {
+        if (i >= humans) {
             ai.Countries[i] = LobbyChoice(slot.country);
             ai.Colors[i] = LobbyChoice(slot.color);
             ai.Starts[i] = LobbyChoice(slot.start);
@@ -75,7 +128,7 @@ bool PrepareSkirmish(const Config& config)
 
     Session.MPGameMode = mode;
     Session.Suspended = 0;
-    Session.NumPlayers = 1;
+    Session.NumPlayers = humans;
     Session.ScenarioIsOfficial = false;
     Session.ScenarioDigest[0] = 0;
     Session.ScenarioFileLength = CCFileClass(config.scenario).Size();
@@ -110,6 +163,8 @@ bool PrepareSkirmish(const Config& config)
     constexpr int limit = sizeof(Session.Handle) < 20 ? sizeof(Session.Handle) : 20;
     if (!WideCharToMultiByte(CP_ACP, 0, config.name, -1, Session.Handle, limit, nullptr, nullptr))
         strcpy_s(Session.Handle, "Player");
+    if (network) return PrepareNetworkPlayers(config, ai);
+    const auto& local = config.slots[0];
     SkirmishSeed::PrepareSlots(ai, local.spectator ? -3 : LobbyChoice(local.country),
         local.spectator ? AresUI::PlayerColors.Count : LobbyChoice(local.color),
         local.spectator ? -2 : LobbyChoice(local.start), -1, config.seed);
@@ -129,7 +184,8 @@ const wchar_t* StartError(const Config& config, int count)
     // free point, otherwise the engine's distance picker has no valid result.
     unsigned occupied = 0;
     int required = 0;
-    for (int i = 0; i <= config.aiPlayers; ++i) {
+    const int humans = config.mode == Mode::Network ? config.playerCount : 1;
+    for (int i = 0; i < humans + config.aiPlayers; ++i) {
         const auto& slot = config.slots[i];
         if (slot.spectator) continue;
         if (slot.start < 0) {
@@ -150,7 +206,7 @@ const wchar_t* StartError(const Config& config, int count)
 bool ValidateStarts()
 {
     const auto* config = Current();
-    if (!config || config->mode != Mode::Skirmish) return true;
+    if (!config || (config->mode != Mode::Skirmish && config->mode != Mode::Network)) return true;
     int count = 0;
     while (count < 8 && Scen->Is_Valid_Waypoint(count)) ++count;
     if (const auto* error = StartError(*config, count)) return Fail(error);
