@@ -418,6 +418,9 @@ char const * Armor_Name(ArmorType armor)
 ThreatType WeaponTypeClass::Allowed_Threats(void) const
 {
 	ThreatType threat = THREAT_NORMAL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Bullet) return threat;
+#endif
 	if (Bullet->IsAntiAircraft) {
 		threat = ThreatType(threat | THREAT_AIR);
 	}

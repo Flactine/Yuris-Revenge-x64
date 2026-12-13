@@ -1078,11 +1078,44 @@ void RulesClass::Initialize(CCINIClass & ini)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <unordered_set>
+#include <string>
+
+// A reference can first appear in a later map or game mode. Register the
+// declarations before Objects reads their definitions from this INI layer.
+template<class T>
+static void Register_Listed_Types(CCINIClass const &ini, char const *section, DynamicVectorClass<T *> const &types)
+{
+	auto *list = ini.Find_Section(section);
+	if (!list) return;
+
+	// Once per explicit list, seed a temporary index from existing IDs. Calling
+	// Find_Or_Make for each declaration would rescan the entire growing vector.
+	std::unordered_set<std::string> known;
+	known.reserve(types.Count() + ini.Entry_Count(section));
+	auto remember = [&](char const *name) {
+		char key[25];
+		strncpy_s(key, name, _TRUNCATE);
+		_strlwr_s(key);
+		return known.emplace(key).second;
+	};
+	for (int i = 0; i < types.Count(); ++i) remember(types[i]->Name());
+	for (auto *entry = list->EntryList.First(); entry && entry->Is_Valid(); entry = entry->Next()) {
+		auto *name = entry->Value;
+		if (!name || !*name || !_stricmp(name, "none") || !_stricmp(name, "<none>")) continue;
+		if (remember(name)) new T(name);
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00668BF0
 bool RulesClass::Addition(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresNamedCursor::ReadAll(*this, ini);
+	Register_Listed_Types(ini, "WeaponTypes", Weapons);
+	Register_Listed_Types(ini, "Projectiles", BulletTypes);
 #endif
 	Color_Schemes(ini);
 	Read_ColorAdd(ini);

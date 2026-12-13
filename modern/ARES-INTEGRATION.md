@@ -324,6 +324,7 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 | 其他方面的功能增强 | 结论与入口 |
 | --- | --- |
 | += 快速注册 | 已接入。src/ini.cpp 为每项分配独立键，继承后追加、二次合并都保留顺序。 |
+| 显式类型注册 | src/rules.cpp 在各层规则解析对象之前，按声明顺序注册 `[WeaponTypes]` 和 `[Projectiles]`。仅在存在相应列表时，读取一次已有类型名并用临时索引去重，避免每条声明重复搜索整个类型表。用 MO 的 AHAMARTIA.MAP 确认仅在地图中被建筑引用的 FauxDomAttach 已从主规则初始化。 |
 | 可拆分的规则文件 | 已接入。src/ccini.cpp 的 Load_Includes 先读主文件，按深度优先处理子文件。后读的同名键覆盖前值。src/init.cpp、rules.cpp、skirmish.cpp 接入规则、美术、界面配置。 |
 | 继承 | 已接入。src/ini.cpp 遇到 `[Child] : [Parent]` 时复制此前已读的父节，再应用子节内容。允许多级继承。后定义或后来修改的父节不会回填。 |
 | CSF 功能增强 | 已接入。game/ares_csf.h、src/uicmnds2.cpp 处理 stringtable00 至 99、语言过滤、NOSTR: 和 20000 项限制。 |
