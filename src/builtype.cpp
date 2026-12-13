@@ -248,7 +248,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	ExtraLight(0),
 	IsCanTogglePower(true),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	IsPowerProvider(false),
+	IsPowerProvider(false), Tunnel{}, HasEntranceLimit(false),
 #endif
 	HasSpotlight(false),
 	IsTemple(false),
@@ -1590,6 +1590,7 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(IsCanTogglePower);
 	crc(IsPowerProvider);
+	crc(Tunnel.ID); crc(Tunnel.MaxSize);
 #endif
 	crc(IsPowered);
 	crc(IsUnsellable);

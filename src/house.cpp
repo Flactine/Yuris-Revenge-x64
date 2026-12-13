@@ -23,6 +23,7 @@ extern float DAT_007E2AC8;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/ares_radar_jam.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -290,7 +291,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PermanentPlans(AresRequirements::NativePlans(type)),
 	StolenTechs(0),
 	SpyVeterancy(0), PermanentRadar(0), RadarSources{},
-	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), TogglePowerCountdown(-1), Degrades(-1),
+	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), TogglePowerCountdown(-1), DebugControl{}, Degrades(-1),
 #endif
 	BarracksInfiltrated(false),
 	WarFactoryInfiltrated(false),
@@ -851,6 +852,7 @@ HouseClass::~HouseClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildingIndex::Forget(this);
+	AresRadarJam::Forget(this);
 #endif
 	int index;
 
@@ -5232,6 +5234,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::FindConnectionPoint(REFIID riid, IConnecti
 void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresRadarJam::Remove(techno);
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Remove(static_cast<BuildingClass *>(techno));
 #endif
 	if (techno->Techno_Type_Class()->ResourceGatherer) {
@@ -5340,6 +5343,8 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Synchronize(static_cast<BuildingClass *>(techno));
+	if (techno->Fetch_RTTI() == RTTI_BUILDING || techno->Techno_Type_Class()->RadarJamRadius > 0)
+		AresRadarJam::Synchronize(*techno);
 #endif
 	if (techno->Techno_Type_Class()->ResourceGatherer) {
 		CountResourceGatherers++;
@@ -5427,6 +5432,12 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(int(SpyVeterancy)); crc(int(PermanentRadar)); crc(RadarSpied);
 	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings); crc(int(Degrades));
 	crc(TogglePowerCountdown);
+	crc(DebugControl.Active);
+	if (DebugControl.Active) {
+		crc(DebugControl.Human); crc(DebugControl.Player); crc(DebugControl.Started);
+		crc(DebugControl.Alerted); crc(DebugControl.Triggers); crc(DebugControl.BaseBuilding);
+		crc(DebugControl.Level); crc(DebugControl.ControlLevel); crc(int(DebugControl.Difficulty));
+	}
 	if (UnscoredTypes.Count()) crc(&UnscoredTypes[0], int(UnscoredTypes.Count() * sizeof(int)));
 	crc(ReversedTypes.Count());
 	for (int i = 0; i < ReversedTypes.Count(); ++i) crc(static_cast<int>(ReversedTypes[i]));
@@ -7611,7 +7622,8 @@ void HouseClass::Recalc_Radar_Availability(void)
 					BuildingClass * b = Buildings[i];
 					if (b && b->IsOn && b->Class->IsRadar && !b->IsInLimbo && b->IsDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (lowPower && !b->BatteryOnline) continue;
+						if ((lowPower && !b->BatteryOnline) || b->EMPLockRemaining || b->IsBeingWarpedOut() ||
+							AresRadarJam::Jammed(b)) continue;
 #endif
 						if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 						if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
@@ -7641,7 +7653,7 @@ void HouseClass::Recalc_Spy_Satellite(void)
 		BuildingClass * b = Buildings[i];
 		if (b && b->Class->SpySat && !b->IsInLimbo && b->IsDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!b->IsOn || b->EMPLockRemaining) continue;
+			if (!b->IsOn || b->EMPLockRemaining || b->IsBeingWarpedOut() || AresRadarJam::Jammed(b)) continue;
 #endif
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 			if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {

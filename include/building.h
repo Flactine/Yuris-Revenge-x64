@@ -317,6 +317,12 @@ class BuildingClass : public TechnoClass
 		void EmptyBunker(void);
 		TechnoTypeClass const * FUN_00459840(void) const;
 		bool IsAbsorbAllowed(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CargoClass const &Passenger_Cargo() const;
+		CargoClass &Passenger_Cargo();
+		bool Accepts_Passenger(RadioClass *from) const;
+		void Absorb_Passenger(FootClass *passenger);
+#endif
 		bool FUN_004598D0(void) const;
 		bool FUN_00459CA0(void) const;
 		void Update_Radar_Spied(void);

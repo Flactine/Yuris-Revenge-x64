@@ -39,8 +39,15 @@ class ObjectTypeClass : public AbstractTypeClass
 		VoxelDataStruct SpawnAltVoxel;
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Transient render data sized to TurretCount, rebuilt from the VXL/HVA files.
+		VoxelDataStruct *ChargerTurrets = nullptr;
+		VoxelDataStruct *ChargerBarrels = nullptr;
+		int ChargerCount = 0;
+#else
 		VoxelDataStruct ChargerTurrets[18];
 		VoxelDataStruct ChargerBarrels[18];
+#endif
 
 		bool NoSpawnAlt;
 

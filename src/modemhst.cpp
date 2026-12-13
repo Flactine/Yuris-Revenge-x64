@@ -361,6 +361,14 @@ void ModemHost::InitDialog(void)
 	handle = GetDlgItem(_Dialog, IDC_MODEM_YOURCOLOR);
 	if (handle) {
 		ComboBox_ResetContent(handle);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SendMessage(handle, 0x4dd, 0, 1);
+		for (int i = 0; i < AresUI::PlayerColors.Count; ++i) {
+			OwnerDraw::Append_Wide_Combo_Item(handle, L" ");
+			SendMessage(handle, OD_SETCOLOR, i, PlayerColorTable[i]);
+		}
+		Session.PrefColor = AresUI::PlayerColors.Valid(Session.Color) ? Session.Color : 0;
+#else
 		OwnerDraw::Append_Wide_Combo_Item(handle, StringTable::LoadString("TXT_GOLD", NULL, "D:\\ra2mdpost\\ModemHst.cpp", 0x197));
 		OwnerDraw::Append_Wide_Combo_Item(handle, StringTable::LoadString("TXT_RED", NULL, "D:\\ra2mdpost\\ModemHst.cpp", 0x198));
 		OwnerDraw::Append_Wide_Combo_Item(handle, StringTable::LoadString("TXT_BLUE", NULL, "D:\\ra2mdpost\\ModemHst.cpp", 0x199));
@@ -375,6 +383,7 @@ void ModemHost::InitDialog(void)
 		}
 
 		Session.PrefColor = Session.Color;
+#endif
 		ComboBox_SetCurSel(handle, Session.PrefColor);
 	}
 	DebugString("Color: %d\n", Session.PrefColor);
@@ -723,7 +732,11 @@ void ModemHost::SetColor(void)
 			Session.PrefColor = color;
 			Transmit = true;
 			Changed = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SendMessage(handle, OD_SETCOLOR, color, PlayerColorTable[color]);
+#else
 			SendMessage(handle, OD_SETCOLOR, 0, (color >= 0 && color < MAX_PLAYERS ? PlayerColorTable[color] : ColorMe));
+#endif
 		}
 	}
 }
@@ -759,7 +772,11 @@ void ModemHost::SetOther(const wchar_t * name, int color, int house)
 		if (handle) {
 			swprintf(buf, L"%s [%s]", name, HouseTypes[house]->UIName);
 			SendMessage(handle, 0x4b2, 0, (LPARAM)buf);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SendMessage(handle, OD_SETCOLOR, 0, (AresUI::PlayerColors.Valid(color) ? PlayerColorTable[color] : ColorMe));
+#else
 			SendMessage(handle, OD_SETCOLOR, 0, (color >= 0 && color < MAX_PLAYERS ? PlayerColorTable[color] : ColorMe));
+#endif
 		}
 
 		VocClass::PlayGlobal(Rule->OptionsChanged, 1.0f, 0x2000);
@@ -1309,7 +1326,11 @@ void ModemHost::DrawMessage(const wchar_t * name, int color, const wchar_t * mes
 	if (message != NULL) {
 		HWND handle = GetDlgItem(_Dialog, 0x53f);
 		if (handle) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			COLORREF c = (AresUI::PlayerColors.Valid(color) ? PlayerColorTable[color] : ColorMe);
+#else
 			COLORREF c = (color >= 0 && color < MAX_PLAYERS ? PlayerColorTable[color] : ColorMe);
+#endif
 			swprintf(buf, L"[%s] %s", name, message);
 			_DrawMessage(c, buf, handle);
 		}

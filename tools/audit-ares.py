@@ -19,6 +19,11 @@ EXAMPLES = {
     ("new/evatypes", "cabal"): "EVATypes",
 }
 GENERATED = [
+    ("new/gunner", "WeaponTurretIndexX", "src/techtype.cpp", "WeaponTurretIndex%d"),
+    ("new/gunner", "WeaponUINameX", "src/techtype.cpp", "WeaponUIName%d"),
+    ("ui-features/customizabledropdowncolors", r"SlotX\.DisplayColor", "modern/game/ares_slot_colors.h", "%s.DisplayColor"),
+    ("ui-features/customizabledropdowncolors", r"SlotX\.ColorScheme", "modern/game/ares_slot_colors.h", 'text("ColorScheme"'),
+    ("ui-features/customizabledropdowncolors", r"SlotX\.Tooltip", "modern/game/ares_slot_colors.h", 'text("Tooltip"'),
     ("new/survivors", r"Survivor\.Side#", "src/techtype.cpp", "Survivor.Side%d"),
     ("ui-features/userinterfacecolors", r"Color\.X\.Text", "modern/game/ares_ui_colors.h", '"Color.List.Text"'),
     ("ui-features/userinterfacecolors", r"Color\.X\.Selection", "modern/game/ares_ui_colors.h", '"Color.List.Selection"'),

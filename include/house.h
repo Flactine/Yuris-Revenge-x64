@@ -240,6 +240,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		TypeList<unsigned> ReversedTypes;
 		int AuxiliaryPower, KeepAliveCount, KeepAliveBuildings;
 		int TogglePowerCountdown;
+		struct {
+			bool Active, Human, Player, Started, Alerted, Triggers, BaseBuilding;
+			int Level, ControlLevel;
+			DiffType Difficulty;
+		} DebugControl;
 		void Update_Power_AI();
 		signed char Degrades;
 		bool Can_Degrade() const;

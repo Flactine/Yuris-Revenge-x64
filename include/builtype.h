@@ -182,6 +182,16 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool IsCanTogglePower;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool IsPowerProvider;
+		// Network identity and limits survive raw type serialization. The temporary
+		// rules registry is not consulted during gameplay or load recovery.
+		struct TunnelSettings {
+			int ID;
+			double MaxSize, OldLimit;
+			int OldPassengers;
+			PipScaleType OldScale;
+			bool OldUnit, OldInfantry, OldCapture, OldImmune;
+		} Tunnel;
+		bool HasEntranceLimit;
 #endif
 
 		bool HasSpotlight;

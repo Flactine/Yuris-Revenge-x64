@@ -94,6 +94,11 @@
 #include "ares_power_overlay_check.inc"
 #include "ares_power_ai_check.inc"
 #include "ares_toggle_power_check.inc"
+#include "ares_slot_colors_check.inc"
+#include "ares_gunner_check.inc"
+#include "ares_radar_jam_check.inc"
+#include "ares_tunnels_check.inc"
+#include "ares_debug_keys_check.inc"
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -966,6 +971,11 @@ int main()
     YR::Tests::PowerOverlayCheck::Run(Check, owner, rules);
     YR::Tests::PowerAI::Run(Check);
     YR::Tests::PowerSwitch::Run(Check);
+    YR::Tests::SlotColors::Run(Check);
+    YR::Tests::Gunner::Run(Check);
+    YR::Tests::RadarJam::Run(Check);
+    YR::Tests::Tunnels::Run(Check);
+    YR::Tests::DebugKeys::Run(Check);
     YR::Tests::TemporaryReferences::Run(Check, owner);
     YR::Tests::DeployCursor::Run(Check, owner);
     Session.Type = GAME_NORMAL;

@@ -23,6 +23,7 @@
 #include "builtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_powers.h"
+#include "game/ares_tunnels.h"
 #endif
 #include "bullettype.h"
 #include "ccfile.h"
@@ -136,7 +137,7 @@ RulesClass::RulesClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AllowBypassBuildLimit{},
 	AllowParallelAIQueues(true),
-	TogglePowerAllowed(false),
+	TogglePowerAllowed(false), DebugKeysEnabled(true),
 	TogglePowerDelay(45),
 	IQTogglePower(-1),
 #endif
@@ -979,6 +980,8 @@ void RulesClass::Initialize(CCINIClass & ini)
 	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
 	AllowParallelAIQueues = true;
 	TogglePowerAllowed = false;
+	DebugKeysEnabled = true;
+	AresTunnels::Reset();
 	TogglePowerDelay = 45;
 	IQTogglePower = -1;
 #endif
@@ -1739,6 +1742,7 @@ bool RulesClass::General(CCINIClass const & ini)
 	const int deployFacing = ini.Get_Int("General", "DeployDir", DeployDir >> 5);
 	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
+	DebugKeysEnabled = ini.Get_Bool("GlobalControls", "DebugKeysEnabled", DebugKeysEnabled);
 	TogglePowerAllowed = ini.Get_Bool("General", "TogglePowerAllowed", TogglePowerAllowed);
 	TogglePowerDelay = ini.Get_Int("General", "TogglePowerDelay", TogglePowerDelay);
 	ReturnStructures = ini.Get_Bool("General", "ReturnStructures", ReturnStructures);
@@ -3691,6 +3695,7 @@ bool RulesClass::Objects(CCINIClass & ini)
 	defaultFirestorm(4, "FSGRND", FirestormGroundAnim);
 	defaultFirestorm(8, "FSAIR", FirestormAirAnim);
 	for (int i = 0; i < ::Sides.Count(); ++i) ::Sides[i]->Read_Defaults(ini);
+	AresTunnels::Read(ini);
 #endif
 	for (int house = HOUSE_FIRST; house < HouseTypes.Count(); house++) {
 		HouseTypes[house]->Read_INI(ini);
@@ -3703,7 +3708,13 @@ bool RulesClass::Objects(CCINIClass & ini)
 	}
 	int bindex;
 	for (bindex = 0; bindex < BuildingTypes.Count(); bindex++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresTunnels::Restore(*BuildingTypes[bindex]);
+#endif
 		BuildingTypes[bindex]->Read_INI(ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresTunnels::Configure(*BuildingTypes[bindex], ini);
+#endif
 	}
 	for (int aindex = 0; aindex < AircraftTypes.Count(); aindex++) {
 		AircraftTypes[aindex]->Read_INI(ini);

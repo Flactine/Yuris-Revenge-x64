@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/ares_ui_colors.h"
+#include "game/ares_slot_colors.h"
 #include "game/ares_csf.h"
 #endif
 #include "init.h"
@@ -1319,6 +1320,7 @@ bool Select_Game(bool )
 		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
 		frontEnd.Read(settings);
 		AresUI::DialogColors.Read(settings);
+		AresUI::PlayerColors.Read(settings);
 	}
 #endif
 
@@ -2323,6 +2325,10 @@ void __fastcall FUN_00734F50(int value);
 void __fastcall FUN_00734F80(int value);
 void __fastcall FUN_007B2720(int value);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_debug_keys.h"
+#endif
+
 // FUNCTION: GAMEMD 0x0052F620
 bool Parse_Command_Line(int argc, char * argv[])
 {
@@ -2330,6 +2336,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 	Debug_Map = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresDebug::AllowControl = AresDebug::Logging = false;
 	// A normal launch can use the desktop format through window presentation.
 	WindowedMode = true;
 #endif
@@ -2337,6 +2344,9 @@ bool Parse_Command_Line(int argc, char * argv[])
 	for (int index = 1; index < argc; index++) {
 		char * string = strupr(argv[index]);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (AresDebug::Parse(string)) continue;
+#endif
 		if (stricmp("-jabber", string) == 0) {
 			FUN_00734F50(1);
 			continue;
@@ -5010,6 +5020,7 @@ void Init_Commands(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Keep the binding available even when the current map disables the action.
 	AllCommands.Add(new TogglePowerCommandClass);
+	AresDebug::Register();
 #endif
 
 	Init_Hotkeys();

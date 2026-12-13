@@ -21,6 +21,7 @@ list(REMOVE_ITEM game_sources
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
     building_index.cpp
+    ares_radar_jam.cpp
     frame_cost.cpp
     ares_defence.cpp
     ares_sw.cpp

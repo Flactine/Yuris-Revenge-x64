@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ares_tunnels.h"
+
+namespace YR::Tests::Tunnels {
+void Run(void (*check)(bool, const char *))
+{
+    using namespace AresTunnels;
+    Reset();
+    CCINIClass ini, overlay;
+    ini.Put_String("TunnelTypes", "0", "Shared");
+    ini.Put_String("TunnelTypes", "1", "Separate");
+    ini.Put_String("Shared", "MaxSize", "2.5");
+    ini.Put_Int("Shared", "Passengers", 2);
+    ini.Put_String("TNORTH", "Tunnel", "shared");
+    ini.Put_String("TSOUTH", "Tunnel", "Shared");
+    ini.Put_String("TOTHER", "Tunnel", "Separate");
+    HouseTypeClass country("THOUSE");
+    HouseClass owner(&country), enemy(&country);
+    BuildingTypeClass a("TNORTH"), b("TSOUTH"), c("TOTHER");
+    a.MaxStrength = b.MaxStrength = c.MaxStrength = 100;
+    a.SizeLimit = 3;
+    b.SizeLimit = 1;
+    Read(ini);
+    for (auto *type : { &a, &b, &c }) Configure(*type, ini);
+    check(a.Tunnel.ID && a.Tunnel.ID == b.Tunnel.ID && c.Tunnel.ID != a.Tunnel.ID &&
+        a.Tunnel.MaxSize == 2.5 && a.MaxPassengers == 2 && !a.IsCaptureable && a.ImmuneToPsionics,
+        "TunnelTypes uses case-insensitive names across entrance types and keeps fractional MaxSize");
+    check(!c.MaxPassengers && c.Tunnel.MaxSize == 0 && a.Max_Pips() == 2,
+        "unconfigured network has no seats and each configured seat has one pip");
+    overlay.Put_Int("Shared", "Passengers", 1);
+    Read(overlay);
+    for (auto *type : { &a, &b }) { Restore(*type); Configure(*type, overlay); }
+    check(a.MaxPassengers == 1 && b.MaxPassengers == 1 && b.SizeLimit == 1 && a.Tunnel.MaxSize == 2.5,
+        "map overrides network capacity without repeating TunnelTypes or changing entrance limits");
+    BuildingClass north(&a, &owner), south(&b, &owner), other(&c, &owner), rival(&a, &enemy);
+    for (auto *site : { &north, &south, &other, &rival }) {
+        site->IsActive = site->IsDown = true;
+        site->IsInLimbo = false;
+        site->Strength = 100;
+        site->CurrentMission = MISSION_GUARD;
+        BuildingIndex::Synchronize(site);
+    }
+    UnitTypeClass car("TCAR");
+    struct Passenger final : UnitClass {
+        Passenger(UnitTypeClass &type, HouseClass &owner) { Class = &type; House = &owner; }
+        ~Passenger() override { Class = nullptr; House = nullptr; }
+        bool Limbo() override { IsInLimbo = true; return true; }
+    } passenger(car, owner);
+    car.Size = 2.6;
+    check(!north.Accepts_Passenger(&passenger), "network size limit blocks oversized vehicles");
+    car.Size = 2.5;
+    check(north.Accepts_Passenger(&passenger) && !south.Accepts_Passenger(&passenger) &&
+        !rival.Accepts_Passenger(&passenger), "size equality is allowed but smaller entrances and enemies reject entry");
+    north.Absorb_Passenger(&passenger);
+    car.Size = 1;
+    check(south.Passenger_Cargo().Attached_Object() == &passenger && !south.Accepts_Passenger(&passenger) &&
+        !other.Passenger_Cargo().How_Many() && !rival.Passenger_Cargo().How_Many(),
+        "shared cargo capacity and contents are isolated by network and house");
+    BuildingIndex::Clear();
+    BuildingIndex::Synchronize(&south);
+    BuildingIndex::Synchronize(&north);
+    auto *host = BuildingIndex::TunnelHost(north);
+    auto *last = host == &north ? &south : &north;
+    check(host && host->Cargo.How_Many() == 1 && last->Cargo.How_Many() == 0,
+        "reverse-order rebuild reuses one serialized passenger chain");
+    if (host) host->Kill_Cargo(nullptr);
+    check(host && !host->Cargo.Is_Something_Attached() && last->Pip_Count() == 1,
+        "explosion at one entrance passes cargo and pips to the surviving building");
+    check(last->Passenger_Cargo().Detach_Object() == &passenger && !last->Cargo.How_Many(),
+        "removing the host preserves occupants and allows ejection through another entrance");
+    for (auto *site : { &north, &south, &other, &rival }) {
+        BuildingIndex::Remove(site);
+        site->IsDown = false;
+        site->IsInLimbo = true;
+    }
+    overlay.Put_String("TNORTH", "Tunnel", "none");
+    Restore(a);
+    Configure(a, overlay);
+    check(!a.Tunnel.ID && !a.UnitAbsorb && !a.InfantryAbsorb && a.SizeLimit == 3, "removing Tunnel restores native entrance flags");
+    overlay.Put_String("TNORTH", "Tunnel", "Shared");
+    a.SizeLimit = 0;
+    Configure(a, overlay);
+    check(a.SizeLimit == 2.5, "omitted entrance limit uses the network threshold");
+    Restore(a);
+    overlay.Put_Int("TNORTH", "SizeLimit", 0);
+    Configure(a, overlay);
+    check(a.SizeLimit == 0, "explicit zero entrance limit is not replaced by MaxSize");
+    Reset();
+}
+}

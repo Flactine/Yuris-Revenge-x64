@@ -13,6 +13,7 @@
 #include "building.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/ares_radar_jam.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_emp.h"
 #include "game/ares_sensors.h"
@@ -525,7 +526,13 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			BASECLASS::Receive_Message(from, message, param);
 			if (!House->Is_Ally(from)) return(RADIO_STATIC);
 			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION || (!ScenarioInit && !HasFreeLink((TechnoClass *)from) && !Class->UnitAbsorb && !Class->InfantryAbsorb)) return(RADIO_NEGATIVE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (from->Techno_Type_Class()->MZone != MZONE_AMPHIBIOUS &&
+				(!Class->Tunnel.ID || (from->Techno_Type_Class()->MZone != MZONE_AMPHIBIOUS_DESTROYER &&
+				from->Techno_Type_Class()->MZone != MZONE_AMPHIBIOUS_CRUSHER))) {
+#else
 			if (((TechnoClass *)from)->Techno_Type_Class()->MZone != 5) {
+#endif
 				if ((Techno_Type_Class()->Naval && !((TechnoClass *)from)->Techno_Type_Class()->Naval) || (!Techno_Type_Class()->Naval && ((TechnoClass *)from)->Techno_Type_Class()->Naval)) {
 					return(RADIO_NEGATIVE);
 				}
@@ -538,7 +545,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 				}
 				if (((TechnoClass *)from)->CaptureManager != NULL && ((TechnoClass *)from)->CaptureManager->IsControllingSomething()) return(RADIO_NEGATIVE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!Class->Has_Room(Cargo, from->Techno_Type_Class())) return RADIO_NEGATIVE;
+				if (!Accepts_Passenger(from)) return RADIO_NEGATIVE;
 				goto roger;
 #else
 				if (Cargo.How_Many() + 1 <= Class->MaxPassengers && ((TechnoClass *)from)->Techno_Type_Class()->Size <= Class->SizeLimit) {
@@ -589,7 +596,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			}
 			if (IsAbsorbAllowed()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!from || !Class->Has_Room(Cargo, from->Techno_Type_Class())) return RADIO_NEGATIVE;
+				if (!Accepts_Passenger(from)) return RADIO_NEGATIVE;
 #endif
 				goto roger;
 			}
@@ -620,7 +627,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 
 		case RADIO_DOCKING: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (IsAbsorbAllowed() && (!from || !Class->Has_Room(Cargo, from->Techno_Type_Class()))) return RADIO_NEGATIVE;
+			if (IsAbsorbAllowed() && (!Accepts_Passenger(from))) return RADIO_NEGATIVE;
 #endif
 			BASECLASS::Receive_Message(from, message, param);
 
@@ -1638,6 +1645,7 @@ void BuildingClass::AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->RadarJamRadius > 0) AresRadarJam::Synchronize(*this);
 	if (Class->IsSensorArray || Class->DetectDisguise) {
 		const bool online = powered && IsPoweredOn && !Deactivated && !IsBeingWarpedOut() && !IsInLimbo;
 		if (Class->IsSensorArray && SensorActive != online) {
@@ -2147,7 +2155,11 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		if (Class->Grinding) {
 			House->Grinders.Add(this);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsAbsorbAllowed() && !Class->Tunnel.ID) {
+#else
 		if (IsAbsorbAllowed()) {
+#endif
 			House->Absorbers.Add(this);
 		}
 		if (Class->Bunker) {
@@ -2329,6 +2341,9 @@ void BuildingClass::Do_Destruction(TechnoClass * last_contact, TechnoClass * sou
 	if (forced) {
 		IsSurvivorless = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Tunnel.ID) Kill_Cargo(source); // Only the final entrance still owns occupants.
+#endif
 	Drop_Debris(WhomToRepay);
 	Kill_Cargo(source);
 }
@@ -2602,6 +2617,9 @@ void BuildingClass::Drop_Debris(AbstractClass * source)
 	if (WhomToRepay != NULL) odds -= 1;
 	if (IsCaptured) odds += 6;
 	int count = How_Many_Survivors();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Tunnel.ID && Cargo.Is_Something_Attached()) Kill_Cargo(As_Techno(source));
+#endif
 
 	if (IsAbsorbAllowed() && Cargo.How_Many() > 0) {
 		FootClass * passenger = Cargo.Detach_Object();
@@ -3979,7 +3997,11 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 				goto none;
 			}
 			action = ACTION_SELF;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if ((IsAbsorbAllowed() && Passenger_Cargo().How_Many() > 0) || GetOccupantCount() > 0) {
+#else
 		} else if ((IsAbsorbAllowed() && Cargo.How_Many() > 0) || GetOccupantCount() > 0) {
+#endif
 			action = ACTION_SELF;
 		} else if (Class->ToBuild == RTTI_NONE) {
 			action = ACTION_NONE;
@@ -4297,6 +4319,7 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 {
 	if (newowner != House) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->Tunnel.ID) return false;
 		BeforeRaid = -1;
 #endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
@@ -4856,12 +4879,15 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					++num_cells;
 				}
 				Cell origin = PositionCell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Class->Tunnel.ID) BuildingIndex::Remove(this);
+#endif
 				if ((Class->UnitAbsorb || Class->InfantryAbsorb) && Cargo.How_Many() > 0) {
 					FootClass * passenger = Cargo.Detach_Object();
 					do {
 						if (passenger != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							if (Class->CustomFoundation && *list == REFRESH_EOL) list = Occupy_List();
+							if ((Class->Tunnel.ID || Class->CustomFoundation) && *list == REFRESH_EOL) list = Occupy_List();
 #endif
 							Cell exit_cell = origin + *list++;
 							Coord exit = Coord(exit_cell) + Coord(0, 36, 0);
@@ -4874,8 +4900,23 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 							passenger->IsOnBridge = IsOnBridge;
 							Coord position = PositionCoord;
 							position.Z = Get_Cell_Ptr()->Center_Coord().Z;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (Class->Tunnel.ID) {
+								const auto spot = Map.Nearby_Location(exit_cell, passenger->Techno_Type_Class()->Speed);
+								if (spot != CELL_NONE) {
+									position = Map[spot].Center_Coord();
+									if (passenger->RTTI == RTTI_INFANTRY) position = Map.Closest_Free_Spot(position);
+								}
+							}
+#endif
 							if (!IsSurvivorless && passenger->Unlimbo(position, PrimaryFacing.Current().As_Dir256())) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (Class->Tunnel.ID && Class->LeaveTransportSound >= 0)
+									VocClass::PlayIndexAtPos(Class->LeaveTransportSound, PositionCoord, 0);
+								if ((!Class->Tunnel.ID || passenger->RTTI == RTTI_INFANTRY) && !passenger->CountedAsOwnedSpecial) {
+#else
 								if (!passenger->CountedAsOwnedSpecial) {
+#endif
 									++passenger->House->CurInfantry;
 									passenger->CountedAsOwnedSpecial = true;
 								}
@@ -6090,8 +6131,13 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 		FUN_00457DE0(false, false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsAbsorbAllowed() && Passenger_Cargo().How_Many() > 0) {
+		FootClass * passenger = Passenger_Cargo().Detach_Object();
+#else
 	if (IsAbsorbAllowed() && Cargo.How_Many() > 0) {
 		FootClass * passenger = Cargo.Detach_Object();
+#endif
 		if (passenger != NULL) {
 			DirType opposite = PrimaryFacing.Current().Right_180();
 			bool prefer_far = true;
@@ -6124,8 +6170,15 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 				placed = passenger->Unlimbo(position, DirType(facing).As_Dir256());
 				--ScenarioInit;
 				if (placed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Class->Tunnel.ID && Class->LeaveTransportSound >= 0)
+						VocClass::PlayIndexAtPos(Class->LeaveTransportSound, PositionCoord, 0);
+					if (Class->InfantryAbsorb && (!Class->Tunnel.ID || passenger->RTTI == RTTI_INFANTRY)) {
+						if (!Class->Tunnel.ID) VocClass::PlayAt(Rule->LeaveBioReactorSound, Center_Coord(), NULL);
+#else
 					if (Class->InfantryAbsorb) {
 						VocClass::PlayAt(Rule->LeaveBioReactorSound, Center_Coord(), NULL);
+#endif
 						if (passenger->House->IsHuman) {
 							passenger->ShouldEnterAbsorber = false;
 						}
@@ -6148,7 +6201,11 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 				break;
 			}
 			if (!placed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Passenger_Cargo().Attach(passenger);
+#else
 				Cargo.Attach(passenger);
+#endif
 				passenger->Hidden();
 			}
 		}
@@ -10697,6 +10754,42 @@ int BuildingClass::Anti_Infantry(void) const
 }
 
 // FUNCTION: GAMEMD 0x004598A0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+CargoClass const &BuildingClass::Passenger_Cargo() const
+{
+	if (Class->Tunnel.ID) {
+		if (auto *host = BuildingIndex::TunnelHost(*this)) return host->Cargo;
+	}
+	return Cargo;
+}
+
+CargoClass &BuildingClass::Passenger_Cargo()
+{
+	return const_cast<CargoClass &>(static_cast<BuildingClass const *>(this)->Passenger_Cargo());
+}
+
+bool BuildingClass::Accepts_Passenger(RadioClass *from) const
+{
+	if (!from) return false;
+	auto *type = from->Techno_Type_Class();
+	if (!Class->Tunnel.ID) return Class->Has_Room(Cargo, type);
+	if (!type || !IsOn || Strength <= 0 || IsInLimbo || !House || !House->Is_Ally(from) ||
+		Get_Mission() == MISSION_CONSTRUCTION || Get_Mission() == MISSION_DECONSTRUCTION ||
+		BState == BSTATE_CONSTRUCTION || IsBeingWarpedOut() || IsWarpingIn() ||
+		(from->Fetch_RTTI() != RTTI_INFANTRY && from->Fetch_RTTI() != RTTI_UNIT) ||
+		!(type->Size <= Class->Tunnel.MaxSize)) return false;
+	auto *host = BuildingIndex::TunnelHost(*this);
+	return host && Class->Has_Room(host->Cargo, type);
+}
+
+void BuildingClass::Absorb_Passenger(FootClass *passenger)
+{
+	Passenger_Cargo().Attach(passenger);
+	if (Class->Tunnel.ID && Class->EnterTransportSound >= 0)
+		VocClass::PlayIndexAtPos(Class->EnterTransportSound, PositionCoord, 0);
+}
+#endif
+
 bool BuildingClass::IsAbsorbAllowed(void) const
 {
 	return(Class->UnitAbsorb || Class->InfantryAbsorb);

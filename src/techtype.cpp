@@ -315,6 +315,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	Gunner(false),
 	HasTurretTooltips(false),
 	TurretCount(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponCount(0), GunnerModes(nullptr),
+#endif
 	IsChargeTurret(false),
 	ClearAllWeapons(false),
 	IsTypeImmune(false),
@@ -346,6 +349,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsDoubleOwned(false),
 	IsInvisible(false),
 	IsRadarVisible(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RadarJamRadius(0),
+#endif
 	IsLeader(false),
 	IsScanner(false),
 	IsNominal(false),
@@ -461,14 +467,14 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	DebrisMaximums.Clear();
 	Dock.Clear();
 
-	for (i = 0; i < MAX_WEAPONS; i++) {
+	for (i = 0; i < INLINE_WEAPONS; i++) {
 		Weapons[i].Weapon = NULL;
 		Weapons[i].BarrelLength = 0;
 		Weapons[i].BarrelThickness = 0;
 		Weapons[i].FireFLH = Point3D(0, 0, 0);
 		Weapons[i].TurretLocked = false;
 	}
-	for (i = 0; i < MAX_WEAPONS; i++) {
+	for (i = 0; i < INLINE_WEAPONS; i++) {
 		EliteWeapons[i].Weapon = NULL;
 		EliteWeapons[i].BarrelLength = 0;
 		EliteWeapons[i].BarrelThickness = 0;
@@ -483,9 +489,11 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 		WeaponStage[i] = 0;
 		EliteStage[i] = 0;
 	}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (i = 0; i < MAX_WEAPONS; i++) {
 		TurretWeapon[i] = -1;
 	}
+#endif
 
 	AbstractTypePtrTracker.Add(this);
 	TechnoTypes.Add(this);
@@ -549,6 +557,9 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x00711AE0
 TechnoTypeClass::~TechnoTypeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete[] GunnerModes;
+#endif
 	if (CameoAllocated && CameoData != NULL) {
 		delete (char *)CameoData;
 		CameoData = NULL;
@@ -805,6 +816,122 @@ void __cdecl FUN_004068E0(char const * format, ...);
 void Exit_Process(int);
 bool FUN_00717AE0(VoxelLibrary * library);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Trace_Startup(char const *stage, HRESULT result);
+
+// Ares 3.0p1 new/gunner. IFVMode and the legacy *TurretWeapon values are
+// zero based. Only the numeric suffixes on Weapon* keys start at one.
+void TechnoTypeClass::Read_Gunner_Modes(CCINIClass const &ini)
+{
+	const char *section = IniName;
+	auto warning = [&](const char *key, int value, const char *reason) {
+		char message[192];
+		sprintf_s(message, "[%s] %s=%d %s", section, key, value, reason);
+		Trace_Startup(message, E_INVALIDARG);
+		OutputDebugStringA(message);
+		OutputDebugStringA("\n");
+	};
+	auto count = [&](const char *key, int fallback) {
+		const int n = ini.Get_Int(section, key, fallback);
+		if (n >= 0 && n <= MAX_WEAPONS) return n;
+		warning(key, n, "outside 0..127");
+		return n < 0 ? 0 : int(MAX_WEAPONS);
+	};
+	Gunner = ini.Get_Bool(section, "Gunner", Gunner);
+	TurretCount = count("TurretCount", TurretCount);
+	const int size = count("WeaponCount", WeaponCount);
+	if (size != WeaponCount || (size && !GunnerModes)) {
+		auto *next = size ? new GunnerMode[size] : nullptr;
+		if (GunnerModes && size) {
+			const int common = size < WeaponCount ? size : WeaponCount;
+			for (int i = 0; i < common; ++i) next[i] = GunnerModes[i];
+		}
+		delete[] GunnerModes;
+		GunnerModes = next;
+		WeaponCount = size;
+	}
+	if (!Gunner || Fetch_RTTI() != RTTI_UNITTYPE) {
+		// A map can disable Gunner and lower the turret count in the same layer.
+		for (int i = 0; i < WeaponCount; ++i)
+			if (GunnerModes[i].Turret >= TurretCount) GunnerModes[i].Turret = -1;
+		return;
+	}
+	auto assign = [&](int slot, int turret, const char *key) {
+		if (turret < -1 || turret >= TurretCount) {
+			warning(key, turret, "is not a valid turret");
+		} else {
+			Set_Turret_Weapon(turret, slot);
+		}
+	};
+	// Read the original mappings first. A map that only overrides an unrelated
+	// setting must not reapply defaults or write to a negative slot.
+	static constexpr const char *legacy[] = {
+		"Normal", "Repair", "MachineGun", "Flak", "Pistol", "Sniper", "Shock", "Explode",
+		"BrainBlast", "RadCannon", "Chrono", "TerroristExplode", "Cow", "Initiate", "Virus",
+		"YuriPrime", "Guardian"
+	};
+	char key[48];
+	for (int i = 0; i < int(sizeof(legacy) / sizeof(legacy[0])); ++i) {
+		sprintf(key, "%sTurretWeapon", legacy[i]);
+		const int slot = ini.Get_Int(section, key, -1);
+		if (slot == -1) continue;
+		if (unsigned(slot) >= unsigned(WeaponCount)) {
+			warning(key, slot, "is not a valid weapon");
+			continue;
+		}
+		sprintf(key, "%sTurretIndex", legacy[i]);
+		assign(slot, ini.Get_Int(section, key, i < 4 ? i : 0), key);
+	}
+	for (int i = 0; i < WeaponCount; ++i) {
+		auto &mode = GunnerModes[i];
+		if (mode.Turret >= TurretCount) mode.Turret = -1;
+		sprintf(key, "WeaponTurretIndex%d", i + 1);
+		if (ini.Is_Present(section, key)) assign(i, ini.Get_Int(section, key, mode.Turret), key);
+		sprintf(key, "WeaponUIName%d", i + 1);
+		if (ini.Is_Present(section, key)) {
+			char label[33]{};
+			ini.Get_String(section, key, "", label, sizeof(label));
+			if (!stricmp(label, "none") || !stricmp(label, "<none>")) label[0] = 0;
+			if (strlen(label) >= sizeof(mode.Label)) {
+				warning(key, int(strlen(label)), "exceeds the CSF label length limit");
+			} else {
+				memset(mode.Label, 0, sizeof(mode.Label));
+				strcpy(mode.Label, label);
+			}
+		}
+	}
+}
+
+HRESULT TechnoTypeClass::Load_Gunner_Modes(IStream *stream)
+{
+	if (unsigned(WeaponCount) > MAX_WEAPONS || unsigned(TurretCount) > MAX_WEAPONS) return STG_E_INVALIDHEADER;
+	if (!WeaponCount) return S_OK;
+	auto *next = new GunnerMode[WeaponCount];
+	auto hr = Read_Exact(stream, next, ULONG(sizeof(GunnerMode) * WeaponCount));
+	if (FAILED(hr)) { delete[] next; return hr; }
+	for (int i = 0; i < WeaponCount; ++i) {
+		if (next[i].Label[31] || next[i].Turret < -1 || next[i].Turret >= TurretCount) {
+			delete[] next;
+			return STG_E_INVALIDHEADER;
+		}
+	}
+	delete[] GunnerModes;
+	GunnerModes = next;
+	for (int i = INLINE_WEAPONS; i < WeaponCount; ++i) {
+		Swizzle_Pointer(&GunnerModes[i].Normal.Weapon);
+		Swizzle_Pointer(&GunnerModes[i].Elite.Weapon);
+	}
+	return S_OK;
+}
+
+HRESULT TechnoTypeClass::Save_Gunner_Modes(IStream *stream) const
+{
+	if (unsigned(WeaponCount) > MAX_WEAPONS || unsigned(TurretCount) > MAX_WEAPONS ||
+		(WeaponCount && !GunnerModes)) return STG_E_INVALIDHEADER;
+	return WeaponCount ? Write_Exact(stream, GunnerModes, ULONG(sizeof(GunnerMode) * WeaponCount)) : S_OK;
+}
+#endif
+
 static inline int Read_Sound(CCINIClass const & ini, char const * section, char const * key, int fallback)
 {
 	char sound[128];
@@ -883,8 +1010,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DebrisAnims = TGet_TypeList<AnimTypeClass>(ini, IniName, "DebrisAnims", DebrisAnims);
 
 		HasTurretTooltips = ini.Get_Bool(IniName, "HasTurretTooltips", HasTurretTooltips);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Read_Gunner_Modes(ini);
+#else
 		TurretCount = ini.Get_Int(IniName, "TurretCount", TurretCount);
 		WeaponCount = ini.Get_Int(IniName, "WeaponCount", WeaponCount);
+#endif
 		IsChargeTurret = ini.Get_Bool(IniName, "IsChargeTurret", IsChargeTurret);
 		ClearAllWeapons = ini.Get_Bool(IniName, "ClearAllWeapons", ClearAllWeapons);
 		if (TurretCount > 0) {
@@ -892,8 +1023,15 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 				char key[12], elite[16];
 				sprintf(key, "Weapon%d", index + 1);
 				sprintf(elite, "EliteWeapon%d", index + 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto &normalData = index < INLINE_WEAPONS ? Weapons[index] : GunnerModes[index].Normal;
+				auto &eliteData = index < INLINE_WEAPONS ? EliteWeapons[index] : GunnerModes[index].Elite;
+				normalData.Weapon = TGet_Class(ini, IniName, key, normalData.Weapon);
+				eliteData.Weapon = TGet_Class(ini, IniName, elite, eliteData.Weapon);
+#else
 				Weapons[index].Weapon = TGet_Class(ini, IniName, key, Weapons[index].Weapon);
 				EliteWeapons[index].Weapon = TGet_Class(ini, IniName, elite, EliteWeapons[index].Weapon);
+#endif
 			}
 		} else if (!ClearAllWeapons) {
 			Weapons[0].Weapon = TGet_Class(ini, IniName, "Primary", Weapons[0].Weapon);
@@ -1257,11 +1395,17 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		PromotionFlash[1] = ini.Get_Int(IniName, "Promote.VeteranFlash", PromotionFlash[1]);
 #endif
 		IsCrew = ini.Get_Bool(IniName, "Crewed", IsCrew);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		Gunner = ini.Get_Bool(IniName, "Gunner", Gunner);
+#endif
 		Naval = ini.Get_Bool(IniName, "Naval", Naval);
 		IsRepairable = ini.Get_Bool(IniName, "Repairable", IsRepairable);
 		IsInvisible = ini.Get_Bool(IniName, "Invisible", IsInvisible);
 		IsRadarVisible = ini.Get_Bool(IniName, "RadarVisible", IsRadarVisible);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		RadarJamRadius = ini.Get_Int(IniName, "RadarJamRadius", RadarJamRadius);
+		if (RadarJamRadius < 0) RadarJamRadius = 0;
+#endif
 		IsSelfHealing = ini.Get_Bool(IniName, "SelfHealing", IsSelfHealing);
 		IsNoAutoFire = ini.Get_Bool(IniName, "NoAutoFire", IsNoAutoFire);
 		ROT = ini.Get_Int(IniName, "ROT", ROT);
@@ -1444,24 +1588,31 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 				char prefix[32], key[128];
 				sprintf(prefix, "Weapon%d", index + 1);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto &normalData = index < INLINE_WEAPONS ? Weapons[index] : GunnerModes[index].Normal;
+				auto &eliteData = index < INLINE_WEAPONS ? EliteWeapons[index] : GunnerModes[index].Elite;
+#else
+				YRWeaponDataStruct &normalData = Weapons[index];
+				YRWeaponDataStruct &eliteData = EliteWeapons[index];
+#endif
 				sprintf(key, "%sFLH", prefix);
-				Weapons[index].FireFLH = ArtINI.Get_Point(GraphicName, key, Weapons[index].FireFLH);
+				normalData.FireFLH = ArtINI.Get_Point(GraphicName, key, normalData.FireFLH);
 				sprintf(key, "%sBarrelLength", prefix);
-				Weapons[index].BarrelLength = ArtINI.Get_Int(GraphicName, key, Weapons[index].BarrelLength);
+				normalData.BarrelLength = ArtINI.Get_Int(GraphicName, key, normalData.BarrelLength);
 				sprintf(key, "%sBarrelThickness", prefix);
-				Weapons[index].BarrelThickness = ArtINI.Get_Int(GraphicName, key, Weapons[index].BarrelThickness);
+				normalData.BarrelThickness = ArtINI.Get_Int(GraphicName, key, normalData.BarrelThickness);
 				sprintf(key, "%sTurretLocked", prefix);
-				Weapons[index].TurretLocked = ArtINI.Get_Bool(GraphicName, key, Weapons[index].TurretLocked);
+				normalData.TurretLocked = ArtINI.Get_Bool(GraphicName, key, normalData.TurretLocked);
 				sprintf(prefix, "EliteWeapon%d", index + 1);
 
 				sprintf(key, "%sFLH", prefix);
-				EliteWeapons[index].FireFLH = ArtINI.Get_Point(GraphicName, key, Weapons[index].FireFLH);
+				eliteData.FireFLH = ArtINI.Get_Point(GraphicName, key, normalData.FireFLH);
 				sprintf(key, "%sBarrelLength", prefix);
-				EliteWeapons[index].BarrelLength = ArtINI.Get_Int(GraphicName, key, Weapons[index].BarrelLength);
+				eliteData.BarrelLength = ArtINI.Get_Int(GraphicName, key, normalData.BarrelLength);
 				sprintf(key, "%sBarrelThickness", prefix);
-				EliteWeapons[index].BarrelThickness = ArtINI.Get_Int(GraphicName, key, Weapons[index].BarrelThickness);
+				eliteData.BarrelThickness = ArtINI.Get_Int(GraphicName, key, normalData.BarrelThickness);
 				sprintf(key, "%sTurretLocked", prefix);
-				EliteWeapons[index].TurretLocked = ArtINI.Get_Bool(GraphicName, key, Weapons[index].TurretLocked);
+				eliteData.TurretLocked = ArtINI.Get_Bool(GraphicName, key, normalData.TurretLocked);
 			}
 		} else {
 			Weapons[0].FireFLH = ArtINI.Get_Point(GraphicName, "PrimaryFireFLH", Weapons[0].FireFLH);
@@ -1610,6 +1761,8 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	Passengers.Allowed.Words.Clear();
 	Passengers.Disallowed.Words.Clear();
 	Operators.Words.Clear(); PoweredBy.Words.Clear();
+	delete[] GunnerModes;
+	GunnerModes = nullptr;
 	SurvivorBySide.Clear();
 	DamageSmoke.Clear(); DamageSparks.Clear(); DamageParticleSystems.Clear(); DestroyParticleSystems.Clear();
 #endif
@@ -1634,6 +1787,11 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		new (&Passengers) AresPayload::Boarding();
 		new (&Operators) AresFactories::Mask();
 		new (&PoweredBy) AresFactories::Mask();
+		// A truncated gunner table can fail before Product::Load initializes its lists.
+		new (&ProductionRules.BuiltAt) AresFactories::Mask();
+		new (&ProductionRules.ClonedAt) AresFactories::Mask();
+		GunnerModes = nullptr;
+		if (FAILED(result = Load_Gunner_Modes(stream))) return result;
 		if (FAILED(result = ProductionRules.Load(stream))) return result;
 		if (FAILED(result = InitialPayload.Load(stream))) return result;
 		if (FAILED(result = Passengers.Load(stream))) return result;
@@ -1713,10 +1871,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		for (i = 0; i < DebrisAnims.Count(); i++) {
 			Swizzle_Pointer(&DebrisAnims[i]);
 		}
-		for (i = 0; i < MAX_WEAPONS; i++) {
+		for (i = 0; i < INLINE_WEAPONS; i++) {
 			Swizzle_Pointer(&Weapons[i].Weapon);
 		}
-		for (i = 0; i < MAX_WEAPONS; i++) {
+		for (i = 0; i < INLINE_WEAPONS; i++) {
 			Swizzle_Pointer(&EliteWeapons[i].Weapon);
 		}
 		for (i = 0; i < DamageParticleSystems.Count(); i++) {
@@ -1764,6 +1922,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Save_Gunner_Modes(stream))) return result;
 		if (FAILED(result = ProductionRules.Save(stream))) return result;
 		if (FAILED(result = InitialPayload.Save(stream))) return result;
 		if (FAILED(result = Passengers.Save(stream))) return result;
@@ -1962,6 +2121,18 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Healing.Limit, sizeof(Healing.Limit));
 	crc(GroupAs, int(strlen(GroupAs)));
 	Operators.CRC(crc); PoweredBy.CRC(crc);
+	crc(IFVMode); crc(Gunner); crc(TurretCount); crc(WeaponCount);
+	if (GunnerModes) {
+		for (int i = 0; i < WeaponCount; ++i) {
+			auto const &mode = GunnerModes[i];
+			crc(mode.Turret);
+			crc(mode.Label, sizeof(mode.Label));
+			auto normal = GetWeapon(i)->Weapon;
+			auto elite = i < INLINE_WEAPONS ? EliteWeapons[i].Weapon : mode.Elite.Weapon;
+			crc(normal ? normal->Fetch_ID() : -1);
+			crc(elite ? elite->Fetch_ID() : -1);
+		}
+	}
 	crc(AnyOperator); crc(CanDrive); crc(CanBeDriven);
 	crc(HijackerAllowed); crc(HijackerOneTime); crc(HijackerBreakMindControl);
 	crc(HijackerKillPilots); crc(HijackerEnterSound); crc(HijackerLeaveSound);
@@ -2012,6 +2183,9 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(IsDoubleOwned);
 	crc(IsInvisible);
 	crc(IsRadarVisible);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(RadarJamRadius);
+#endif
 	crc(IsLeader);
 	crc(IsScanner);
 	crc(IsNominal);
@@ -2053,12 +2227,20 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x007177C0
 YRWeaponDataStruct const * TechnoTypeClass::GetWeapon(int index) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(index) >= INLINE_WEAPONS)
+		return GunnerModes && unsigned(index) < unsigned(WeaponCount) ? &GunnerModes[index].Normal : nullptr;
+#endif
 	return(&Weapons[index]);
 }
 
 // FUNCTION: GAMEMD 0x007177E0
 YRWeaponDataStruct * TechnoTypeClass::GetEliteWeapon(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(index) >= INLINE_WEAPONS)
+		return GunnerModes && unsigned(index) < unsigned(WeaponCount) ? &GunnerModes[index].Elite : nullptr;
+#endif
 	return(&EliteWeapons[index]);
 }
 
@@ -2096,13 +2278,24 @@ bool TechnoTypeClass::HasMultipleTurrets(void) const
 // FUNCTION: GAMEMD 0x00717890
 void TechnoTypeClass::Set_Turret_Weapon(int index, int weapon)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GunnerModes && unsigned(weapon) < unsigned(WeaponCount) && index >= -1 && index < TurretCount)
+		GunnerModes[weapon].Turret = index;
+#else
 	TurretWeapon[weapon] = index;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007178B0
 int TechnoTypeClass::Get_Turret_Weapon(int weapon) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GunnerModes || unsigned(weapon) >= unsigned(WeaponCount)) return -1;
+	const int turret = GunnerModes[weapon].Turret;
+	return unsigned(turret) < unsigned(TurretCount) ? turret : -1;
+#else
 	return(TurretWeapon[weapon]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007178C0

@@ -14,6 +14,7 @@ extern int WestwoodOnline_GameID;
 #include "scenario.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/ares_radar_jam.h"
 #include "game/frame_cost.h"
 void Clear_Anim_Attachments();
 #endif
@@ -1016,6 +1017,7 @@ void Post_Load_Game(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildingIndex::Rebuild();
+	AresRadarJam::Rebuild();
 #endif
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
@@ -1048,6 +1050,7 @@ void Clear_Scenario(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Flush();
 	BuildingIndex::Clear();
+	AresRadarJam::Clear();
 	AresBounty::Clear();
 #endif
 	int index;

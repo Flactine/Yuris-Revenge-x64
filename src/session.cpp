@@ -32,6 +32,9 @@
 #include "scenario.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "houstype.h"
+#include "game/ares_slot_colors.h"
+#include "scheme.h"
+#include <bit>
 #endif
 #include "special.h"
 #include "wonline.h"
@@ -46,9 +49,11 @@
 
 MultiplayerGameMode * First_Game_Mode(void);
 extern CCINIClass RA2MDINI;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 signed char PlayerColorToColorSchemeLUT[9] = {
 	3, 11, 21, 29, 13, 25, 17, 15, 5,
 };
+#endif
 extern char DAT_00889F64[];
 void __fastcall FUN_00735060(wchar_t * dest, char const * source, int length);
 char * __fastcall FUN_007350C0(wchar_t const * text);
@@ -1266,6 +1271,20 @@ void SessionClass::Trap_Object(void)
 // FUNCTION: GAMEMD 0x0069A310
 int SessionClass::Color_Index_To_Scheme(int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto &colors = AresUI::PlayerColors;
+	auto &entry = colors.Valid(id) ? colors.Slots[id] : colors.Observer;
+	if (entry.Revision != AresUI::SchemeRevision) {
+		// Request the shaded scheme itself. An unshaded twin is not
+		// guaranteed to occupy the preceding index in a custom registry.
+		int index = Fetch_Scheme_Index_By_Name(entry.Scheme, 53);
+		if (index < 0) index = Fetch_Scheme_Index_By_Name("LightGrey", 53);
+		if (index < 0) index = ColorSchemes.Count() > 5 ? 5 : 0;
+		entry.SchemeIndex = index;
+		entry.Revision = AresUI::SchemeRevision;
+	}
+	return entry.SchemeIndex;
+#else
 	if (id == -2) {
 		id = 8;
 	}
@@ -1273,6 +1292,7 @@ int SessionClass::Color_Index_To_Scheme(int id)
 		return PlayerColorToColorSchemeLUT[id];
 	}
 	return id;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0069A340
@@ -1708,6 +1728,9 @@ bool SessionClass::Is_Color_Used(int color) const
 	if (color == -2) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!AresUI::PlayerColors.Valid(color)) return true;
+#endif
 	for (int index = 0; index < Players.Count(); index++) {
 		if (Players[index]->Get_Color_Or_Random() == color) {
 			return true;
@@ -1734,11 +1757,31 @@ int SessionClass::FUN_0069B670(void)
 // FUNCTION: GAMEMD 0x0069B690
 int SessionClass::Random_Color(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Snapshot the session once per random assignment. Its pending human and
+	// AI choices can differ from the lobby, particularly during replay.
+	const int count = AresUI::PlayerColors.Count;
+	unsigned available = (1u << count) - 1;
+	auto reserve = [&](int id) {
+		if (unsigned(id) < unsigned(count)) available &= ~(1u << id);
+	};
+	for (int i = 0; i < Players.Count(); ++i)
+		if (Players[i]) reserve(Players[i]->Get_Color_Or_Random());
+	for (int i = 0; i < 8; ++i) reserve(Options.AISlots.Colors[i]);
+	if (!available) return 0;
+	if (!Scen || Scen->RandomNumber.unknown_00) return std::countr_zero(available);
+	// Keep the game's draw sequence and never pick the observer.
+	for (;;) {
+		int color = Scen->RandomNumber(0, count - 1);
+		if (available & (1u << color)) return color;
+	}
+#else
 	int color;
 	do {
 		color = Scen->RandomNumber(0, 7);
 	} while (Is_Color_Used(color));
 	return color;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0069B700
@@ -1786,11 +1829,15 @@ void SessionClass::Set_Color(int color, bool random)
 {
 	if (color == -2) {
 		if (random) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Color = Random_Color();
+#else
 			int pick;
 			do {
 				pick = Scen->RandomNumber(0, 7);
 			} while (Is_Color_Used(pick));
 			Color = pick;
+#endif
 		} else {
 			Color = 0;
 		}
@@ -1835,7 +1882,11 @@ void SessionClass::FUN_0069B8C0(void)
 			}
 		} else {
 			player->Set_Country(-3);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			player->Set_Color(AresUI::PlayerColors.Count);
+#else
 			player->Set_Color(8);
+#endif
 		}
 		if (i == 0) {
 			Session.PrefColor = player->Slot.ColorIdx;

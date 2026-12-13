@@ -349,6 +349,7 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 		_makepath(filename, NULL, NULL, AltImageFile, ".SHP");
 		AltImage = FileSystem::LoadFile(filename, false);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (*this == "FV") {
 			int index = ini.Get_Int(Name(), "NormalTurretIndex", 0);
 			Set_Turret_Weapon(index, ini.Get_Int(Name(), "NormalTurretWeapon", -1));
@@ -385,6 +386,7 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 			index = ini.Get_Int(Name(), "GuardianTurretIndex", 0);
 			Set_Turret_Weapon(index, ini.Get_Int(Name(), "GuardianTurretWeapon", -1));
 		}
+#endif
 		return(true);
 	}
 	return(false);

@@ -1178,7 +1178,11 @@ int __fastcall Assign_House_And_Color(Wstring const & who, int country, int colo
 				SendMessage(GetDlgItem(dialog, item), 0x4F1, 0, 1);
 				combo = FUN_004E41D0(index);
 				FUN_004E4770(dialog, combo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FUN_004E49A0(dialog, combo, AresUI::PlayerColors.Count);
+#else
 				FUN_004E49A0(dialog, combo, 8);
+#endif
 			}
 		} else if (selection == -3) {
 			FUN_004E3A00(dialog, combo);
@@ -14397,7 +14401,11 @@ STDMETHODIMP CChatEventSink::OnPrivateGameOptions(HRESULT result, User * user, L
 						SendMessage(GetDlgItem(window, observer_control), 0x4F1, 0, 1);
 						int control = FUN_004E41D0(DAT_008316A4);
 						FUN_004E4770(window, control);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						FUN_004E49A0(window, control, AresUI::PlayerColors.Count);
+#else
 						FUN_004E49A0(window, control, 8);
+#endif
 						index = DAT_008316A4;
 						PumpGameopts(true, false);
 						Draw_Player_List(0, false);

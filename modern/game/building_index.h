@@ -16,6 +16,7 @@ struct Candidate {
     std::uint64_t Token = 0;
     explicit operator bool() const { return Building != nullptr; }
 };
+BuildingClass* TunnelHost(BuildingClass const& entrance);
 void Synchronize(BuildingClass* building);
 void RegisterSources(TechnoTypeClass const& unit);
 bool HasPower(HouseClass const* owner, TechnoTypeClass const& unit);

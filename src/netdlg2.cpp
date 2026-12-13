@@ -603,7 +603,11 @@ int __fastcall Net2SetHouseAndColor(char * who, int house, int color, int start,
 			SendMessage(GetDlgItem(dialog, box), 0x4f1, 0, 1);
 			id = FUN_004E41D0(offset);
 			FUN_004E4770(dialog, id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FUN_004E49A0(dialog, id, AresUI::PlayerColors.Count);
+#else
 			FUN_004E49A0(dialog, id, 8);
+#endif
 		}
 	} else if (random) {
 		FUN_004E3A00(dialog, id);

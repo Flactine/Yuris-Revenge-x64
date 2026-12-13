@@ -13,6 +13,9 @@
 #include "multiplayer.h"
 #include "session.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_slot_colors.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x004E3110 SYMBOL
 // _$E5
@@ -396,6 +399,26 @@ int __fastcall FUN_004E4230(int id)
 // FUNCTION: GAMEMD 0x004E42A0
 wchar_t const * __fastcall FUN_004E42A0(int color)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *label = AresUI::PlayerColors.Tooltip(color);
+	return label ? StringTable::LoadString(label, nullptr, __FILE__, __LINE__) : nullptr;
+}
+
+void Init_Color_Entries(void)
+{
+	AresUI::LobbyColors = {};
+}
+
+int __fastcall Combo_Color(int id)
+{
+	return AresUI::LobbyColors.Selected(FUN_004E4230(id));
+}
+
+bool __fastcall FUN_004E4580(int index)
+{
+	return index != -2 && (!AresUI::PlayerColors.Valid(index) || AresUI::LobbyColors.Taken(index));
+}
+#else
 	if (color == -2) return StringTable::LoadString("STT:PlayerColorRandom", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x1c1);
 	if (color == 0) return StringTable::LoadString("STT:PlayerColorGold", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x1c3);
 	if (color == 1) return StringTable::LoadString("STT:PlayerColorRed", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x1c5);
@@ -446,6 +469,7 @@ bool __fastcall FUN_004E4580(int index)
 {
 	return DAT_008B4038[index].Owner != -1;
 }
+#endif
 
 // FUNCTION: GAMEMD 0x004E45A0
 void __fastcall FUN_004E45A0(HWND dialog, int id)
@@ -460,11 +484,21 @@ void __fastcall FUN_004E45A0(HWND dialog, int id)
 	SendMessage(item, 0x498, index, -1);
 	int owner = FUN_004E4230(id);
 	int selected = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Build only rows available to this player. The row index changes as
+	// other players choose colors, so always store the slot ID.
+	for (int i = 0; i < AresUI::PlayerColors.Count; ++i) {
+		bool mine = AresUI::LobbyColors.Selected(owner) == i;
+		if (mine || !AresUI::LobbyColors.Taken(i)) {
+			index = SendMessage(item, 0x4c2, 0, (LPARAM)L" ");
+			SendMessage(item, 0x498, index, AresUI::PlayerColors[i]);
+#else
 	for (int i = 0; i < 8; i++) {
 		bool mine = DAT_008B4038[i].Owner == owner;
 		if (mine || DAT_008B4038[i].Owner == -1) {
 			index = SendMessage(item, 0x4c2, 0, (LPARAM)"ab");
 			SendMessage(item, 0x498, index, DAT_008B4038[i].Value);
+#endif
 			SendMessage(item, CB_SETITEMDATA, index, i);
 			if (mine) {
 				selected = index;
@@ -487,9 +521,15 @@ void __fastcall FUN_004E4770(HWND dialog, int id)
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
 	SendMessage(item, 0x4dd, 0, 1);
 	SendMessage(item, 0x4de, 0, 9);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int index = SendMessage(item, 0x4c2, 0, (LPARAM)L" ");
+	SendMessage(item, CB_SETITEMDATA, index, AresUI::PlayerColors.Count);
+	SendMessage(item, 0x498, index, AresUI::PlayerColors.Observer.Display);
+#else
 	int index = SendMessage(item, 0x4c2, 0, (LPARAM)StringTable::LoadString("GUI:RandomAsSymbols", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x237));
 	SendMessage(item, CB_SETITEMDATA, index, -2);
 	SendMessage(item, 0x498, index, -1);
+#endif
 	SendMessage(item, CB_SETCURSEL, 0, 0);
 	SendMessage(item, 0x4f1, 0, 1);
 	if (!was_hidden) {
@@ -502,7 +542,13 @@ void __fastcall FUN_004E4820(HWND dialog)
 {
 	for (int i = 0; i < 8; i++) {
 		int id = FUN_004E41D0(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *slot = Session.Slots[i];
+		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && slot &&
+			(slot == LobbyObserverEntry || slot->Slot.SpectatorFlag == -1)) {
+#else
 		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && (Session.Slots[i] == LobbyObserverEntry || Session.Slots[i]->Slot.SpectatorFlag == -1)) {
+#endif
 			FUN_004E4770(dialog, id);
 		} else {
 			FUN_004E45A0(dialog, id);
@@ -521,8 +567,14 @@ void __fastcall Select_Player_Color(HWND dialog, int side)
 	}
 	int id = FUN_004E41D0(side);
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *slot = Session.Slots[side];
+		if (slot && (slot == LobbyObserverEntry || slot->Slot.SpectatorFlag == -1)) {
+			wanted = AresUI::PlayerColors.Count;
+#else
 		if (Session.Slots[side] == LobbyObserverEntry && Session.Slots[side]->Slot.SpectatorFlag == -1) {
 			wanted = 8;
+#endif
 		}
 	}
 	FUN_004E49A0(dialog, id, wanted);
@@ -531,6 +583,9 @@ void __fastcall Select_Player_Color(HWND dialog, int side)
 // FUNCTION: GAMEMD 0x004E49A0
 void __fastcall FUN_004E49A0(HWND dialog, int id, int wanted)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresUI::LobbyColors.Assign(FUN_004E4230(id), wanted);
+#else
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	int owned = Combo_Color(id);
@@ -551,12 +606,20 @@ void __fastcall FUN_004E49A0(HWND dialog, int id, int wanted)
 	if (!was_hidden) {
 		ShowWindow(item, SW_SHOW);
 	}
+#endif
 	FUN_004E4820(dialog);
 }
 
 // FUNCTION: GAMEMD 0x004E4C20
 void __fastcall FUN_004E4C20(HWND dialog, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int index = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
+	if (index == CB_ERR) return;
+	int data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, index, 0);
+	if (data == CB_ERR) return;
+	AresUI::LobbyColors.Assign(FUN_004E4230(id), data);
+#else
 	int owned = Combo_Color(id);
 	if (owned != -1) {
 		DAT_008B4038[owned].Owner = -1;
@@ -567,6 +630,7 @@ void __fastcall FUN_004E4C20(HWND dialog, int id)
 	if (data != -2) {
 		DAT_008B4038[data].Owner = color;
 	}
+#endif
 	FUN_004E4820(dialog);
 }
 

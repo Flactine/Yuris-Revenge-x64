@@ -66,6 +66,7 @@ IChat * g_pChat;
 INetUtil * g_pNetUtil;
 IDownload * g_pDownload;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 COLORREF PlayerColorTable[9] = {
     RGB(221, 226, 13),
     RGB(255, 25, 25),
@@ -77,6 +78,7 @@ COLORREF PlayerColorTable[9] = {
     RGB(255, 154, 235),
     RGB(96, 96, 96),
 };
+#endif
 
 const COLORREF ColorSystem = RGB(255, 255, 255) | 0xFF000000;
 const COLORREF ColorMe = RGB(255, 255, 64);
@@ -1090,7 +1092,11 @@ bool DecodePubGameopt(char * options, char * name)
 						SendMessage(GetDlgItem(dialog, Slot_Control_Id(DAT_008316A4)), 0x4f1, 0, 1);
 						int combo = FUN_004E41D0(DAT_008316A4);
 						FUN_004E4770(dialog, combo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						FUN_004E49A0(dialog, combo, AresUI::PlayerColors.Count);
+#else
 						FUN_004E49A0(dialog, combo, 8);
+#endif
 					} else {
 						int id = FUN_004E37D0(DAT_008316A4);
 						FUN_004E3A00(dialog, id);
@@ -1205,7 +1211,11 @@ bool DecodePubGameopt(char * options, char * name)
 						SendMessage(GetDlgItem(dialog, Slot_Control_Id(slot)), 0x4f1, 0, 1);
 						int combo = FUN_004E41D0(slot);
 						FUN_004E4770(dialog, combo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						FUN_004E49A0(dialog, combo, AresUI::PlayerColors.Count);
+#else
 						FUN_004E49A0(dialog, combo, 8);
+#endif
 						FUN_004E5260(dialog, FUN_004E4E60(slot));
 						FUN_004E5CB0(dialog, FUN_004E5940(slot));
 					} else {
@@ -3124,7 +3134,11 @@ void __fastcall Set_Slot_Names(wchar_t * list)
 				SendMessage(GetDlgItem(dialog, id), 0x4f1, 0, 1);
 				int combo = FUN_004E41D0(i);
 				FUN_004E4770(dialog, combo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FUN_004E49A0(dialog, combo, AresUI::PlayerColors.Count);
+#else
 				FUN_004E49A0(dialog, combo, 8);
+#endif
 			}
 		} else {
 			HWND dialog = WS_Find_Dialog(0xc2);
@@ -4522,7 +4536,11 @@ void __fastcall Change_Scenario_Slots(HWND dialog, int sel, int scenario)
 		SendMessage(GetDlgItem(dialog, 0x411), 0x4f1, 0, 1);
 		id = FUN_004E41D0(0);
 		FUN_004E4770(dialog, id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FUN_004E49A0(dialog, id, AresUI::PlayerColors.Count);
+#else
 		FUN_004E49A0(dialog, id, 8);
+#endif
 	}
 	if (delta > 0) {
 		FUN_005EBEC0(dialog, DAT_00AC11CC + DAT_00831700, delta);
@@ -4684,7 +4702,11 @@ void __fastcall FUN_005EC9F0(HWND dialog, int id, NodeNameType * node, int mode)
 		SendMessage(GetDlgItem(dialog, Slot_Control_Id(slot)), 0x4f1, 0, 1);
 		int color = FUN_004E41D0(slot);
 		FUN_004E4770(dialog, color);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FUN_004E49A0(dialog, color, AresUI::PlayerColors.Count);
+#else
 		FUN_004E49A0(dialog, color, 8);
+#endif
 		int start = FUN_004E4E60(slot);
 		FUN_004E5260(dialog, start);
 		int team = FUN_004E5940(slot);

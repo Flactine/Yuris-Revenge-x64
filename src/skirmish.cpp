@@ -8,6 +8,7 @@
 #include "../modern/dialog_data.h"
 #include "../modern/game/skirmish_map_selection.h"
 #include "../modern/game/skirmish_seed.h"
+#include "game/ares_slot_colors.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "resources/resource_ids.h"
@@ -760,6 +761,7 @@ bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed)
 			ui.Load_Includes("UIMD.INI");
 			context.allowMultiEngineer = ui.Get_Bool("UISettings", "AllowMultiEngineer", false);
 		}
+		AresUI::PlayerColors.Read(ui);
 	}
 	int& result = context.result;
 #else

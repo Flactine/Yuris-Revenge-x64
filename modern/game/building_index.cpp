@@ -25,7 +25,7 @@ struct Record {
     AresRequirements::Provider Plans;
     bool Academy = false, Cloner = false, Forwarder = false;
     int FactorySlot = -1;
-    int Source = -1;
+    int Source = -1, Tunnel = 0;
     bool FirestormWall = false;
     std::uint64_t Token = 0;
 };
@@ -36,6 +36,7 @@ struct OwnerState {
     std::uint64_t PowerRevision = 0;
     std::vector<unsigned> SourceCounts, OnlineSources;
     std::vector<Supply> SupplyByUnit;
+    std::unordered_map<int, std::map<int, BuildingClass*>> Tunnels;
     std::unordered_map<TechnoTypeClass const*, unsigned> Boons;
     std::array<std::map<std::uint64_t, BuildingClass*>, 8> Factories;
     std::map<std::uint64_t, BuildingClass*> Academies, Cloners;
@@ -101,6 +102,25 @@ void Adjust(OwnerState& state, Record const& record, bool add)
 
 std::map<int, BuildingClass*> const& Forwarders() { return State().Forwarders; }
 
+// The lowest live ID owns the one serialized Cargo chain. Moving the head
+// and count together avoids re-limboing occupants or reversing their order.
+static void MoveCargo(BuildingClass* from, BuildingClass* to)
+{
+    if (from != to && from->Cargo.Is_Something_Attached() && !to->Cargo.Is_Something_Attached()) {
+        to->Cargo = from->Cargo;
+        from->Cargo = CargoClass();
+    }
+}
+BuildingClass* TunnelHost(BuildingClass const& entrance)
+{
+    auto& owners = State().Owners;
+    auto found = owners.find(entrance.House);
+    if (found == owners.end()) return nullptr;
+    auto& networks = found->second.Tunnels;
+    auto it = networks.find(entrance.Class->Tunnel.ID);
+    return it == networks.end() ? nullptr : it->second.begin()->second;
+}
+
 void Remove(BuildingClass const* building)
 {
     auto& index = State();
@@ -109,6 +129,17 @@ void Remove(BuildingClass const* building)
     if (record->second.Forwarder) index.Forwarders.erase(building->Fetch_ID());
     auto owner = index.Owners.find(record->second.Owner);
     if (owner != index.Owners.end()) {
+        if (int id = record->second.Tunnel) {
+            auto& networks = owner->second.Tunnels;
+            auto it = networks.find(id);
+            if (it != networks.end()) {
+                auto& entries = it->second;
+                auto* previous = entries.begin()->second;
+                entries.erase(building->Fetch_ID());
+                if (entries.empty()) networks.erase(it);
+                else MoveCargo(previous, entries.begin()->second);
+            }
+        }
         Adjust(owner->second, record->second, false);
         if (record->second.FactorySlot >= 0) owner->second.Factories[record->second.FactorySlot].erase(record->second.Token);
         if (record->second.Academy) owner->second.Academies.erase(record->second.Token);
@@ -128,6 +159,8 @@ void Synchronize(BuildingClass* building)
     }
     Record next;
     next.Owner = building->House;
+    if (building->Class->Tunnel.ID && building->Strength > 0 && building->Get_Mission() != MISSION_DECONSTRUCTION)
+        next.Tunnel = building->Class->Tunnel.ID;
     if (building->Class->IsPowerProvider && building->WasOnline && building->IsOn &&
         building->IsPoweredOn && building->IsDown && building->Strength > 0 &&
         unsigned(building->Class->HeapID) < unsigned(BuildingTypes.Count()))
@@ -147,10 +180,10 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (!next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
-    if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
+    if (previous != index.Buildings.end() && previous->second.Owner == next.Owner && previous->second.Tunnel == next.Tunnel &&
         previous->second.Academy == next.Academy && previous->second.Cloner == next.Cloner &&
         previous->second.FirestormWall == next.FirestormWall &&
         previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
@@ -168,6 +201,14 @@ void Synchronize(BuildingClass* building)
     Remove(building);
     auto& owner = index.Owners[next.Owner];
     Adjust(owner, next, true);
+    if (next.Tunnel) {
+        auto& entries = owner.Tunnels[next.Tunnel];
+        auto* old = entries.empty() ? building : entries.begin()->second;
+        entries.emplace(building->Fetch_ID(), building);
+        auto* first = entries.begin()->second;
+        MoveCargo(old, first);
+        MoveCargo(building, first); // Restored occupants may register after an empty entrance.
+    }
     if (next.FirestormWall || next.FactorySlot >= 0 || next.Academy || next.Cloner) next.Token = ++index.Sequence;
     if (next.FirestormWall) owner.Walls.emplace(next.Token, building);
     if (next.Academy) owner.Academies.emplace(next.Token, building);

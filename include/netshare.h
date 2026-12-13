@@ -56,7 +56,12 @@ void LBRestoreSelections(HWND win, Dictionary<WideWstring,bool> & lbdict);
 
 char * CalcRandomMapDigest(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_slot_colors.h"
+inline auto const& PlayerColorTable = AresUI::PlayerColors;
+#else
 extern COLORREF PlayerColorTable[9];
+#endif
 
 extern const COLORREF ColorSystem;
 extern const COLORREF ColorUser;

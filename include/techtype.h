@@ -88,7 +88,11 @@ class TechnoTypeClass : public ObjectTypeClass
 	public:
 
 		enum {
-			MAX_WEAPONS = 18
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			MAX_WEAPONS = 127, INLINE_WEAPONS = 18
+#else
+			MAX_WEAPONS = 18, INLINE_WEAPONS = MAX_WEAPONS
+#endif
 		};
 
 		int WalkRate;
@@ -442,12 +446,26 @@ class TechnoTypeClass : public ObjectTypeClass
 		int TurretCount;
 		int WeaponCount;
 		bool IsChargeTurret;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep the common weapon data inline. Only types using numbered modes
+		// allocate a mapping, and only indices past the inline bank use its pair.
+		struct GunnerMode {
+			int Turret = -1;
+			char Label[32]{};
+			YRWeaponDataStruct Normal{}, Elite{};
+		};
+		GunnerMode *GunnerModes; // Preserved by the post-load NoInit constructor.
+		void Read_Gunner_Modes(CCINIClass const &ini);
+		HRESULT Load_Gunner_Modes(IStream *stream);
+		HRESULT Save_Gunner_Modes(IStream *stream) const;
+#else
 		int TurretWeapon[MAX_WEAPONS];
+#endif
 		TPoint3D<int> AlternativeFLH[5];
 
-		YRWeaponDataStruct Weapons[MAX_WEAPONS];
+		YRWeaponDataStruct Weapons[INLINE_WEAPONS];
 		bool ClearAllWeapons;
-		YRWeaponDataStruct EliteWeapons[MAX_WEAPONS];
+		YRWeaponDataStruct EliteWeapons[INLINE_WEAPONS];
 
 		bool IsTypeImmune;
 
@@ -501,6 +519,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsInvisible;
 
 		bool IsRadarVisible;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int RadarJamRadius;
+#endif
 
 		bool IsLeader;
 

@@ -231,6 +231,9 @@ void TemporalClass::AI(void)
 					building->KillOccupants(NULL);
 				}
 				if (!ScenarioInit) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (building->Class->Tunnel.ID) building->Kill_Cargo(Owner);
+#endif
 					while (building->Cargo.Is_Something_Attached()) {
 						delete building->Cargo.Detach_Object();
 					}

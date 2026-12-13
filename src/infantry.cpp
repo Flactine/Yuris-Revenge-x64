@@ -1040,6 +1040,9 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						MindControlledBy->CaptureManager->FreeUnit(this);
 					}
 					if (((BuildingClass *)techno)->Class->InfantryAbsorb) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!static_cast<BuildingClass *>(techno)->Class->Tunnel.ID)
+#endif
 						VocClass::PlayAt(Rule->EnterBioReactorSound, Center_Coord(), 0);
 						Absorbed = true;
 					}
@@ -1053,7 +1056,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					} else if (((BuildingClass *)techno)->Class->ExtraPower > 0) {
 						techno->House->RecalcPower = true;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					static_cast<BuildingClass *>(techno)->Absorb_Passenger(this);
+#else
 					techno->Cargo.Attach(this);
+#endif
 					AbortMotion();
 					return;
 				}

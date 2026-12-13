@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
 #include "game/spysat_cells.h"
+#include "game/ares_radar_jam.h"
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
 #endif
@@ -107,6 +108,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "tiberium.h"
 #include "game/ares_power_overlay.h"
+#include "game/building_index.h"
 #include "game/ares_ore.h"
 #endif
 #include "temporal.h"
@@ -882,6 +884,7 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 TechnoClass::~TechnoClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresRadarJam::Remove(this);
 	if (Effects.Head) Effects.Clear();
 #endif
 	if (PlanningToken != NULL) {
@@ -2771,7 +2774,9 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 void TechnoClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Effects.Head || Techno_Type_Class()->Effect.Duration) Effects.Tick(*this);
+	const auto *activeType = Techno_Type_Class();
+	if (activeType->RadarJamRadius > 0 && RTTI != RTTI_BUILDING) AresRadarJam::Synchronize(*this);
+	if (Effects.Head || activeType->Effect.Duration) Effects.Tick(*this);
 #endif
 	if (IsMouseHovering) {
 		IsMouseHovering = false;
@@ -7784,6 +7789,10 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00707CB0
 void TechnoClass::Kill_Cargo(TechnoClass * source)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI == RTTI_BUILDING && As_Building(this)->Class && As_Building(this)->Class->Tunnel.ID)
+		BuildingIndex::Remove(As_Building(this));
+#endif
 	while (Cargo.Is_Something_Attached()) {
 		Cargo.Attached_Object()->Remove_From_Team();
 		FootClass * foot = Cargo.Detach_Object();
@@ -8245,6 +8254,10 @@ int TechnoClass::Pip_Count(void) const
 			break;
 
 		case PIPSCALE_PASSENGERS:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (RTTI == RTTI_BUILDING && As_Building(this)->Class->Tunnel.ID)
+				return As_Building(this)->Passenger_Cargo().How_Many();
+#endif
 			current = Cargo.How_Many();
 			maximum = Techno_Type_Class()->Max_Pips();
 			break;
@@ -8756,7 +8769,7 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		const bool absorb = building && As_Building(this)->IsAbsorbAllowed();
 		// Cargo is LIFO. Fill from the end so that a single walk also gives us the occupied count.
 		int used = 0;
-		auto *passenger = Cargo.Attached_Object();
+		auto *passenger = (absorb ? As_Building(this)->Passenger_Cargo() : Cargo).Attached_Object();
 		while (passenger && used < pips) {
 			const auto kind = passenger->Fetch_RTTI();
 			const int pip = kind == RTTI_INFANTRY ? static_cast<InfantryClass const *>(passenger)->Class->Pip
@@ -9537,6 +9550,7 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	crc(BountyAwarded);
 	crc(DriverKilled); crc(SurvivorsDone);
 	crc(OperatorDeactivated); crc(PowerDeactivated);
+	if (TClass && TClass->Gunner) { crc(CurrentWeaponNumber); crc(CurrentTurretNumber); }
 	if (Effects.Head) Effects.CRC(crc);
 #endif
 	crc(Group);
@@ -10243,7 +10257,11 @@ bool TechnoClass::Has_Turret_Weapons(void) const
 void TechnoClass::Set_Current_Weapon(int which)
 {
 	if (!Techno_Type_Class()->IsChargeTurret) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (which >= 0 && which < Techno_Type_Class()->WeaponCount) {
+#else
 		if (which >= 0 && which < 18) {
+#endif
 			CurrentTurretNumber = Techno_Type_Class()->Get_Turret_Weapon(which);
 			CurrentWeaponNumber = which;
 		} else {

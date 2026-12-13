@@ -154,7 +154,7 @@ class RulesClass
 		// Uses the alignment gap in x64 layout 3. Indexed by AI difficulty, not handicap.
 		unsigned char AllowBypassBuildLimit[DIFF_COUNT];
 		bool AllowParallelAIQueues;
-		bool TogglePowerAllowed;
+		bool TogglePowerAllowed, DebugKeysEnabled;
 		int TogglePowerDelay;
 		int IQTogglePower;
 #endif

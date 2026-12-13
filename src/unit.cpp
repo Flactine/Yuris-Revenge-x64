@@ -1879,7 +1879,11 @@ void UnitClass::Per_Cell_Process(PCPType why)
 					MindControlledBy->CaptureManager->FreeUnit(this);
 				}
 				Limbo();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				building->Absorb_Passenger(this);
+#else
 				building->Cargo.Attach(this);
+#endif
 				Hidden();
 				if (building->Class->ExtraPower > 0) {
 					building->House->RecalcPower = true;
@@ -2371,6 +2375,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		tkey |= (turretframe & 0xff) << 16;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// An unmapped mode (-1) has no turret. The render type may also differ
+	// from Class when disguised, so use the loaded model count as the bound.
+	if (Has_Turret_Weapons() && !Class->IsGattling &&
+		unsigned(FUN_0070DCF0()) >= unsigned(drawclass->ChargerCount)) {
+		// Preserve the hull and all subsequent compositing.
+	} else
+#endif
 	if (!drawclass->IsTurretEquipped && (!Has_Turret_Weapons() || !FUN_0070DCE0())) {
 		voxl = &drawclass->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
@@ -5843,10 +5855,17 @@ void UnitClass::ReceiveGunner(FootClass * gunner)
 		TemporalImUsing = temporal;
 		temporal->Owner = this;
 		gunner->TemporalImUsing = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Set_Current_Weapon(gunner->Techno_Type_Class()->IFVMode);
+		if (rearming && GetTurretWeapon() && GetTurretWeapon()->Weapon) {
+			BurstIndex++;
+			Arm = Rearm_Delay(CurrentWeaponNumber);
+#else
 		Set_Current_Weapon(7);
 		if (rearming) {
 			BurstIndex++;
 			Arm = Rearm_Delay(7);
+#endif
 		}
 	}
 	Set_Current_Weapon(gunner->Techno_Type_Class()->IFVMode);
@@ -6049,6 +6068,12 @@ wchar_t const * UnitClass::Full_Name(void) const
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Gunner && Class->GunnerModes && unsigned(CurrentWeaponNumber) < unsigned(Class->WeaponCount)) {
+		const char *label = Class->GunnerModes[CurrentWeaponNumber].Label;
+		if (*label) return StringTable::LoadString(label, nullptr, __FILE__, __LINE__);
+	}
+#endif
 	if (Has_Turret_Weapons() && FUN_0070DC50()) {
 		wchar_t const * tip = NULL;
 		FootClass * passenger = Cargo.Attached_Object();
@@ -6071,7 +6096,11 @@ wchar_t const * UnitClass::Full_Name(void) const
 		if (tip == NULL) {
 			tip = StringTable::LoadString("Tip:Rocket", NULL, "D:\\ra2mdpost\\Unit.CPP", 0x2cbe);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		_snwprintf_s((wchar_t *)ToolTipText, _countof(ToolTipText), _TRUNCATE, L"%ls %ls", tip, Class->UIName);
+#else
 		swprintf((wchar_t *)ToolTipText, L"%s %s", tip, Class->UIName);
+#endif
 		return(ToolTipText);
 	}
 

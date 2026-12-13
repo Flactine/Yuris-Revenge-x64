@@ -336,6 +336,9 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 // FUNCTION: GAMEMD 0x005F7A90
 bool ObjectTypeClass::Fetch_Charger_Turret(char const * graphic, int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(index) >= unsigned(ChargerCount)) return false;
+#endif
 	char buffer[256];
 	char name[260];
 
@@ -396,6 +399,9 @@ bool ObjectTypeClass::Fetch_Charger_Turret(char const * graphic, int index)
 // FUNCTION: GAMEMD 0x005F7DB0
 bool ObjectTypeClass::Fetch_Charger_Barrel(char const * graphic, int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(index) >= unsigned(ChargerCount)) return false;
+#endif
 	char buffer[256];
 	char name[260];
 
@@ -436,6 +442,10 @@ bool ObjectTypeClass::Fetch_Charger_Barrel(char const * graphic, int index)
 	}
 	delete ChargerBarrels[index].VoxLib;
 	delete ChargerBarrels[index].MotLib;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ChargerBarrels[index].VoxLib = nullptr;
+	ChargerBarrels[index].MotLib = nullptr;
+#endif
 	return(false);
 }
 
@@ -447,7 +457,11 @@ void ObjectTypeClass::Free_Voxels(void)
 	delete SpawnAltVoxel.MotLib;
 	SpawnAltVoxel.VoxLib = nullptr;
 	SpawnAltVoxel.MotLib = nullptr;
-#endif
+	delete[] ChargerTurrets;
+	delete[] ChargerBarrels;
+	ChargerTurrets = ChargerBarrels = nullptr;
+	ChargerCount = 0;
+#else
 	for (int index = 0; index < 18; index++) {
 		if (ChargerTurrets[index].VoxLib != NULL) {
 			delete ChargerTurrets[index].VoxLib;
@@ -466,6 +480,7 @@ void ObjectTypeClass::Free_Voxels(void)
 			ChargerBarrels[index].MotLib = NULL;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F8110
@@ -502,6 +517,15 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	UnitTypeClass * utype = (UnitTypeClass *)this;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete[] ChargerTurrets;
+	delete[] ChargerBarrels;
+	ChargerTurrets = ChargerBarrels = nullptr;
+	ChargerCount = 0;
+	if (RTTI == RTTI_UNITTYPE && ttype->IsTurretEquipped && ttype->HasMultipleTurrets() && !ttype->IsGattling) {
+		ChargerCount = ttype->TurretCount;
+		ChargerTurrets = new VoxelDataStruct[ChargerCount];
+		ChargerBarrels = new VoxelDataStruct[ChargerCount];
+	}
 	// The optional WO pair is independent of TUR/BARL, including multi-turret units.
 	if (RTTI == RTTI_UNITTYPE && NoSpawnAlt) {
 		SpawnAltIndex.Clear();
@@ -949,12 +973,17 @@ HRESULT STDMETHODCALLTYPE ObjectTypeClass::Load(IStream * stream)
 		AuxVoxel2.VoxLib = NULL;
 		AuxVoxel2.MotLib = NULL;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ChargerTurrets = ChargerBarrels = nullptr;
+		ChargerCount = 0;
+#else
 		for (int index = 0; index < 18; index++) {
 			ChargerTurrets[index].VoxLib = NULL;
 			ChargerTurrets[index].MotLib = NULL;
 			ChargerBarrels[index].VoxLib = NULL;
 			ChargerBarrels[index].MotLib = NULL;
 		}
+#endif
 
 		if (*AlphaGraphicName != NULL) {
 			_makepath(filename, NULL, NULL, AlphaGraphicName, ".SHP");

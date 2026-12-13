@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "scheme.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_slot_colors.h"
+#endif
 #include "_surface.h"
 #include "fastmath.h"
 #include "lightcon.h"
@@ -116,6 +119,9 @@ ColorScheme::ColorScheme(void) :
 	IntensityLevels(1)
 {
 	ColorSchemes.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	++AresUI::SchemeRevision;
+#endif
 	ID = ColorSchemes.Count();
 }
 
@@ -140,6 +146,9 @@ ColorScheme::ColorScheme(char const * name, HSVClass & hsv, const PaletteClass &
 
 	if (add_to_array) {
 		ColorSchemes.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		++AresUI::SchemeRevision;
+#endif
 		ID = ColorSchemes.Count();
 	}
 }
@@ -168,7 +177,11 @@ ColorScheme::~ColorScheme(void)
 	}
 	Converter = NULL;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ColorSchemes.Delete(this)) ++AresUI::SchemeRevision;
+#else
 	ColorSchemes.Delete(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0068C960
@@ -212,6 +225,9 @@ ColorScheme * Fetch_Scheme_By_Name(char const * name, int intensity_levels)
 int Fetch_Scheme_Index_By_Name(char const * name, int intensity_levels)
 {
 	for (int i = 0; i < ColorSchemes.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!ColorSchemes[i] || !ColorSchemes[i]->Name) continue;
+#endif
 		if (stricmp(name, ColorSchemes[i]->Name) == 0 && ColorSchemes[i]->IntensityLevels == intensity_levels) {
 			return(i);
 		}

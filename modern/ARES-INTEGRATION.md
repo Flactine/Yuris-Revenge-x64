@@ -341,13 +341,13 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 | 战役载入界面 | 已接入。src/scenario.cpp 在进度界面前读取 MISSIONMD.INI 的 LoadScreenText.Color，src/progress.cpp 处理阵营回退，保留 LoadingTheme。 |
 | 随机地图生成器 | 部分。src/mapgen.cpp 和 game/ares_rmg.h 读取 Urban 的建筑、载具和步兵列表，本地遭遇战可选，默认关闭。群岛、沙漠、桥梁与预览尚待实机比对。 |
 | 自定义菜单 | 已接入。game/ares_ui.cpp 和 src/init.cpp 处理九项菜单动作。 |
-| 命令行参数 | 部分。src/init.cpp 有 -CD 等入口，尚未确认 -NOLOGO、-LOG、-LOG-CSF、-STRICT、-AI-CONTROL 和 -AFFINITY:N 的完整行为。 |
+| 命令行参数 | 部分。已有 -CD，3.10 接入 -AI-CONTROL 和调试导出使用的 -LOG。全局日志、-NOLOGO、-LOG-CSF、-STRICT 和 -AFFINITY:N 的完整行为仍待确认。 |
 | 自定义战役按钮 | 已接入。src/campaign.cpp 和 init.cpp 按最多四个图片槽处理战役、图像、色盘、副标题和提示。第三、四槽不再强制转为列表。 |
-| 可定制的玩家颜色 | 未接入。src/gdlgsupp.cpp 仍用八个颜色和观察者，缺少 Colors 的 SlotX 配置。 |
+| 可定制的玩家颜色 | 已接入。玩家颜色、观察者与随机分配见 3.10。 |
 | 用户界面颜色 | 已接入。game/ares_ui_colors.h 和 src/ownrdraw.cpp 处理控件及观察者颜色，DX11 和回退路径共用编辑框文字色。禁用按钮默认色见迁移指南。 |
 | 图形 / 曲面的绘制 | 按项目要求排除 Ares 的 DirectX.Force。独立的 DX11 工作不计入此项。 |
 | 内部错误与调试 | 部分。src/facing.cpp 有 except.txt，game/frame_trace_capture.cpp 提供逐帧诊断，尚未覆盖 Ares 全部转储与日志选项。 |
-| 键盘命令（热键） | 部分。建筑电力切换见 3.9。尚缺 DebugKeysEnabled、地图快照、类型和 AI 基地计划导出、AI 接管等操作。 |
+| 键盘命令（热键） | 建筑电力切换见 3.9。调试命令、日志和离线 AI 接管见 3.10。 |
 | MOD 信息 | 未接入。VersionInfo 的 Name 和 Version 仍需接入日志和存档元数据，不能用引擎布局版本代替。 |
 | 发布说明 | 已接入。src/uicmnds2.cpp 和 gscreen.cpp 从附加字符串表取 TXT_RELEASE_NOTE，左下角黑底红字，清空或卸载时失效。 |
 
@@ -377,6 +377,28 @@ VS 2026 v145 x64 RelWithDebInfo 构建通过，合并 DX11 至 6024f412 后通�
 - 布局更新至 `0x6400001D`，拒绝旧档。VS 2026 v145 x64 Release 构建通过，43 项 CTest、1207 条原生检查及固定种子 AI 检查通过。专项覆盖命令、光标、同步事件、标记、AI 调度、载具停机和恢复、供电来源切换及序列化。实机画面、整局存读档和双客户端同步待验收。
 
 3.8 清单中已接入 `TogglePowerAllowed`、`TogglePowerDelay` 和 `PoweredBy`。其余八项待核查，分别为 TunnelTypes 下的 MaxSize、WeaponTurretIndexX、WeaponUINameX、RadarJamRadius、SlotX.DisplayColor、SlotX.ColorScheme、SlotX.Tooltip、DebugKeysEnabled。该清单只统计键名。
+
+### 3.10 剩余八个标签与运行路径核查
+
+对照本地 Ares 3.0p1 的 tunnels、gunner、radarjammers、customizabledropdowncolors、keyboardcommandshotkeys 和 commandlinearguments，参考 Antares 792ead30 核查调用位置。
+
+- 建筑隧道按所属方和 `TunnelTypes` 网络共享乘员。网络的 `Passengers` 按人数计，`MaxSize` 限制单个乘员尺寸，入口还遵守显式的 `SizeLimit`。出入复用吸收和释放路径。入口移除时剩余入口接管乘员，最后一个入口依出售或销毁路径处理乘员。
+- `Gunner=yes` 支持 `WeaponTurretIndexX` 和 `WeaponUINameX`。配置编号从 1 起，`IFVMode` 从 0 起。覆盖旧映射、精英模式、界面名称和扩展表读写。上限见 [MOD 迁移指南](MOD-MIGRATION.md)。
+- `RadarJamRadius` 按格计算三维距离，针对敌方雷达和间谍卫星。维护多个干扰源的重叠关系，处理所属方、联盟、断电和位置变化。
+- `uimd.ini` 的 `[Colors]` 支持 8 至 16 个玩家色位和观察者。接入 `SlotX.DisplayColor`、`SlotX.ColorScheme`、`SlotX.Tooltip`，包括大厅选择、随机分配和对局颜色映射。
+- `[GlobalControls]DebugKeysEnabled` 默认开启，控制地图快照、类型及 AI 触发权重导出、AI 基地计划导出和 AI 接管。两个导出命令用 `-LOG` 或日志热键开启 debug.log 输出。只有带 `-AI-CONTROL` 启动才注册接管命令，限制为非观察、非回放的离线战役或遭遇战。
+
+性能与生命周期
+
+- 隧道只在配置加载时解析声明列表，运行期索引按所属方和网络分组。移交乘员直接转移链头和计数，逐人释放时必须为各乘员确定落点。读档复用建筑索引重建。乘员模式按编号查询，扩展表按配置分配，加载、校验和存取时处理声明范围，避免切换模式时逐项查找。
+- 雷达接收端按横坐标索引。移动时只检查新旧范围候选，静止且状态不变时跳过。新接收端需核对活跃干扰源，各源半径不同，按全图格子搜索成本更高。引用恢复后只重建一次派生关系，避免逐帧全局扫描。
+- 颜色配置和下拉框生成最多处理 16 个色位，配色按版本缓存。随机分配时一次记录已占用色位，避免按候选色重复检查所有玩家。调试导出只在显式触发时读取所需对象，完整导出需要逐项写出数据。
+
+核查与验证
+
+复跑 `tools/audit-ares.py`，读取 237 页说明及曙光之战 11 个散装 INI。811 个不同键名中，763 个同名命中、43 个动态组合、4 个示例、1 个按范围排除的 `DirectX.Force`，未定位数为 0。统计只覆盖键名，命令行参数、无标签行为及实机效果仍需独立验收。
+
+VS 2026 v145 x64 Release 构建通过，43 项 CTest、1261 条原生检查及固定种子 AI 检查通过。存档布局升至 `0x6400001E`，拒绝旧版和未知版本。尚待游戏内跨入口操作、完整战役存读档、双客户端同步和同场景性能实测。
 
 ### 4. 连续验收
 
