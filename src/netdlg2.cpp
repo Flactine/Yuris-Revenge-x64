@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "../modern/network/lan_ready.h"
 #include "../modern/network/protocol.h"
 #else
 int Channel_Version(void);
@@ -762,6 +763,9 @@ bool Net2Remote_Connect(void)
 	_netresponse = 0;
 	JoinState = JOIN_NOTHING;
 	Net2IsGameListActive = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool start_failed = false;
+#endif
 
 	for (;;) {
 		while (_netresponse == 0) {
@@ -923,6 +927,12 @@ bool Net2Remote_Connect(void)
 				UI::RegisterWindow(game_list_dialog, IDD_MPLAYER_GAME_LIST);
 				ShowWindow(game_list_dialog, SW_SHOWNORMAL);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (start_failed) {
+				start_failed = false;
+				PMessagePrintf(ColorSystem, StringTable::LoadString("TXT_SYSTEM_NOT_RESPONDING", NULL, __FILE__, __LINE__));
+			}
+#endif
 		}
 
 		if (_netresponse == 0x6cd) {
@@ -1054,6 +1064,10 @@ bool Net2Remote_Connect(void)
 		}
 
 		if (_netresponse == 1 && WS_Top_Window_ID() == IDD_MPLAYER_GUEST) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool new_game = JoinState == JOIN_GAME_START;
+			const unsigned announced = Session.MaxAhead;
+#endif
 			while (WS_Destroy_Dialog(NULL, 0) == true) {}
 			FUN_0072CF90();
 
@@ -1075,11 +1089,17 @@ bool Net2Remote_Connect(void)
 			Session.LatencyFudge = 0;
 			Session.PrecalcMaxAhead = 0;
 			Session.PrecalcDesiredFrameRate = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Session.MaxAhead = LanReady::GuestMaxAhead(new_game, announced,
+				Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP ? Session.FrameSendRate : 1,
+				NETWORK_MIN_MAX_AHEAD, [] { return Ipx.Global_Response_Time(); });
+#else
 			if (Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
 				Session.MaxAhead = MAX(((((Ipx.Global_Response_Time() / 8) + (Session.FrameSendRate - 1)) / Session.FrameSendRate) * Session.FrameSendRate), NETWORK_MIN_MAX_AHEAD * Session.FrameSendRate);
 			} else {
 				Session.MaxAhead = MAX(((int)Ipx.Global_Response_Time() / 8), NETWORK_MIN_MAX_AHEAD);
 			}
+#endif
 			Session.NetOpen = false;
 			Session.Write_MultiPlayer_Settings();
 			return(true);
@@ -1200,7 +1220,13 @@ bool Net2Remote_Connect(void)
 				MultiplayerMapPreview = NULL;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// PregameSetup selects this protocol. Use it for the delay calculation
+			// now, but defer changes to gameplay state until all guests answer.
+			Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
+#else
 			PregameSetup();
+#endif
 
 			Session.FrameSendRate = 5;
 			Session.LatencyFudge = 0;
@@ -1218,6 +1244,46 @@ bool Net2Remote_Connect(void)
 			memset(&gpacket, 0, sizeof(gpacket));
 			gpacket.Command = NET_GO;
 			gpacket.ResponseTime.OneWay = Session.MaxAhead;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Call_Back services transport ACKs. Only a reply from every guest
+			// confirms the game, even when the transport send queue is empty.
+			CDTimerClass<SystemTimerClass> response_timer = TIMER_SECOND * 10;
+			const auto requests = LanReady::Confirm<MAX_PLAYERS>(Session.Players, Session.GAddress,
+				[&](IPXAddressClass &address) {
+					return Ipx.Send_Global_Message(&gpacket, sizeof(gpacket), 1, &address);
+				},
+				[&]() {
+					Call_Back();
+					if (!response_timer) return LanReady::Reply::Timeout;
+					if (!Ipx.Get_Global_Message(&Session.GPacket, &Session.GPacketlen, &Session.GAddress, &Session.GProductID) ||
+						Session.GProductID != IPXGlobalConnClass::COMMAND_AND_CONQUER4 ||
+						Session.GPacketlen < int(sizeof(Session.GPacket.Command))) return LanReady::Reply::Ignore;
+					switch (Session.GPacket.Command) {
+						case NET_REQ_SCENARIO: return LanReady::Reply::RequestMap;
+						case NET_READY_TO_GO: return LanReady::Reply::Ready;
+						case NET_SIGN_OFF:
+						case NET_NO_SCENARIO: return LanReady::Reply::Left;
+						default: return LanReady::Reply::Ignore;
+					}
+				});
+			if (!requests) {
+				// Reuse the host's sign-off and lobby reconstruction on the next pass.
+				// Retire pending room traffic before sign-off so a delayed GO
+				// cannot be retried into the next room. Only on failed starts,
+				// up to seven guests, using the existing per-address queue purge.
+				for (int guest = 1; guest < Session.Players.Count() && Ipx.Global_Num_Send(); ++guest) {
+					Ipx.Global_Channel_Op_40(&Session.Players[guest]->Address, 0);
+				}
+				Net2GameStarted = false;
+				start_failed = true;
+				_netresponse = IDCANCEL;
+				Session.RequestCount = 0;
+				Ipx.Set_Timing(TIMER_SECOND / 2, (unsigned int)-1, 10 * TIMER_SECOND);
+				continue;
+			}
+			PregameSetup();
+			const bool send_scenario = *requests != 0;
+#else
 			for (i = 1; i < Session.Players.Count(); i++) {
 				Ipx.Send_Global_Message(&gpacket, sizeof(gpacket), 1, &(Session.Players[i]->Address));
 			}
@@ -1258,6 +1324,7 @@ bool Net2Remote_Connect(void)
 					}
 				}
 			} while (num_responses < Session.Players.Count() - 1 && response_timer);
+#endif
 
 			WS_Destroy_Dialog(NULL, 0);
 			FUN_0072CF90();
@@ -1267,7 +1334,11 @@ bool Net2Remote_Connect(void)
 				memset(Session.ScenarioRequests, 0, sizeof(Session.ScenarioRequests));
 				Session.RequestCount = 0;
 				for (i = 1; i < Session.Players.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (*requests & (1u << i)) {
+#else
 					if (responses[i] == NET_REQ_SCENARIO) {
+#endif
 						Session.ScenarioRequests[Session.RequestCount++] = i;
 					}
 				}
@@ -1300,10 +1371,28 @@ bool Net2ReadyToGo(int load_game)
 
 		memset(&packet, 0, sizeof(packet));
 		packet.Command = NET_READY_TO_GO;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!load_game) {
+			// Call_Back pumps Windows notifications and services reliable sends.
+			// NetOpen keeps the in-game callback from consuming lobby replies.
+			CDTimerClass<SystemTimerClass> timeout = TIMER_SECOND * 10;
+			if (!LanReady::SendReady(Ipx, packet, Session.HostAddress, [&]() {
+				Call_Back();
+				return timeout.Value() > 0;
+			})) {
+				Ipx.Global_Channel_Op_40(&Session.HostAddress, 0);
+				Ipx.Set_Timing(TIMER_SECOND / 2, (unsigned int)-1, 10 * TIMER_SECOND);
+				return false;
+			}
+		} else {
+#endif
 		Ipx.Send_Global_Message(&packet, sizeof(packet), 1, &Session.HostAddress);
 		while (Ipx.Global_Num_Send() > 0 && Ipx.Service() != 0) {
 			Call_Back();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+#endif
 	} else {
 		DebugString("Failed to find local scenario, file name is %d\n", Session.ScenarioFileName);
 

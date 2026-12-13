@@ -68,4 +68,8 @@ target_compile_definitions(yr_lan_session_replay PRIVATE WIN32 YR_MODERN_BUILD N
 target_include_directories(yr_lan_session_replay PRIVATE "${headers}" "${repo}/modern")
 target_link_libraries(yr_lan_session_replay PRIVATE winmm)
 add_test(NAME lan_session_replay COMMAND yr_lan_session_replay)
+
+add_executable(yr_lan_ready_check lan_ready_check.cpp)
+target_compile_features(yr_lan_ready_check PRIVATE cxx_std_20)
+add_test(NAME lan_ready COMMAND yr_lan_ready_check)
 set_tests_properties(lan_session_replay PROPERTIES TIMEOUT 15)
