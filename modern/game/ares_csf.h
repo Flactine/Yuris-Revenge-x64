@@ -70,7 +70,7 @@ public:
         return found == Entries.end() ? nullptr : &found->second;
     }
 
-    bool Merge(std::span<const unsigned char> bytes, bool base) {
+    bool Merge(std::span<const unsigned char> bytes, bool base, bool missingOnly = false) {
         static_assert(sizeof(wchar_t) == 2 && sizeof(CSFHeader) == 24);
         auto read = [&](void *dest, size_t size) {
             if (size > bytes.size()) return false;
@@ -83,7 +83,7 @@ public:
             header.NumLabels < 1 || header.NumLabels > Limit ||
             header.NumValues < 1 || header.NumValues > Limit) return false;
         const int language = header.CSFVersion < 2 ? int(CSF_US) : int(header.Language);
-        if (!base && (header.CSFVersion < 2 || (language != -1 && language != Language))) return false;
+        if (!base && (header.CSFVersion < 2 || (!missingOnly && language != -1 && language != Language))) return false;
 
         // Stage the current file so a bad last record cannot partially override
         // an earlier table. Each record participates once in parsing and once
@@ -115,6 +115,9 @@ public:
                 }
             }
             const Key key(name);
+            // A localized loose patch may cover only a few labels of the
+            // client archive. Never replace even an intentionally empty label.
+            if (missingOnly && Entries.contains(key)) continue;
             auto [slot, fresh] = pending.try_emplace(key);
             if (!fresh) values -= slot->second.Count;
             else if (!base) {

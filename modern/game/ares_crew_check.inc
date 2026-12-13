@@ -43,9 +43,13 @@ static void CrewStrings()
         table.Find("Name:Base") && table.Find("Name:Base")->Text == L"New" && table.Find("Name:Base")->Extra.empty() &&
         table.Find("Name:Second") && table.Find("Name:Second")->Text == L"\u4e2d\u6587",
         "case-insensitive overrides remove stale extras and neutral CSFs retain Unicode");
+    Check(table.Merge(foreign, false, true) && table.Find("Name:Base")->Text == L"New" &&
+        table.Merge(make(CSF_GERMAN, "Name:Third", L"Drei"), false, true) &&
+        table.Find("Name:Third")->Text == L"Drei" && table.Language == CSF_US && table.Values == 3,
+        "shadowed client CSFs supply only missing labels without changing language or inflating counts");
     const int tooMany = AresCSF::Table::Limit + 1;
     memcpy(base.data() + 8, &tooMany, sizeof(tooMany));
-    Check(!table.Merge(base, false) && table.Count() == 2, "CSF rejects more than 20000 labels before allocation");
+    Check(!table.Merge(base, false) && table.Count() == 3, "CSF rejects more than 20000 labels before allocation");
     auto note = make(CSF_US, "TXT_RELEASE_NOTE", L"Beta");
     Check(table.Merge(note, true) && !table.HasReleaseNote && table.Merge(note, false) && table.HasReleaseNote,
         "release notes only activate in a supplementary string table");

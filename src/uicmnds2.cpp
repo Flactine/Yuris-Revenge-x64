@@ -33,6 +33,9 @@ class StringTable
 		static wchar_t const * LoadString(char const * label, char ** extra, char const * file, int line);
 		static int __fastcall LoadFile(char const * filename);
 		static int __fastcall ReadFile(char const * filename);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static int ReadTable(char const *name, bool archiveFallback);
+#endif
 		static CSFLanguage const * __fastcall GetLanguage(CSFLanguages language);
 		static char const * __fastcall GetLanguageName(CSFLanguages language);
 		static void Unload(void);
@@ -113,6 +116,8 @@ void __cdecl FUN_004068E0(char const * format, ...);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_csf.h"
+#include "game/spawn.h"
+#include "rawfile.h"
 const wchar_t *AresReleaseNote = nullptr;
 #include <memory>
 
@@ -143,14 +148,21 @@ const wchar_t *AresCSF::CommandText(const char *label, const wchar_t *english, c
 
 int __fastcall StringTable::ReadFile(char const *name)
 {
+	return ReadTable(name, false);
+}
+
+int StringTable::ReadTable(char const *name, bool archiveFallback)
+{
 	CCFileClass input(name);
-	if (!input.Is_Available() || !input.Open()) return 0;
+	if (archiveFallback) {
+		if (!input.Open_Mix_Entry(name)) return 0;
+	} else if (!input.Is_Available() || !input.Open()) return 0;
 	const int size = input.Size();
 	if (size < int(sizeof(CSFHeader))) return 0;
 	std::unique_ptr<unsigned char[]> buffer(new unsigned char[size]);
 	if (input.Read(buffer.get(), size) != size) return 0;
 	auto &table = Current_Text().Table;
-	if (!table.Merge({buffer.get(), size_t(size)}, !IsLoaded)) return 0;
+	if (!table.Merge({buffer.get(), size_t(size)}, !IsLoaded, archiveFallback)) return 0;
 	AresReleaseNote = table.HasReleaseNote ? table.Find("TXT_RELEASE_NOTE")->Text.c_str() : nullptr;
 	LabelCount = table.Count();
 	ValueCount = table.Values;
@@ -175,10 +187,20 @@ int __fastcall StringTable::LoadFile(char const *filename)
 	IsLoaded = 1;
 	// Loose files and MIX entries share the CCFileClass lookup. Ares 3.0p1
 	// assigns priority by number, including sparse tables and neutral files.
+	int patches[100], patchCount = 0;
+	char name[32];
+	const bool client = YR::Spawn::Enabled();
 	for (int index = 0; index < 100; ++index) {
-		char name[32];
 		sprintf_s(name, "stringtable%02d.csf", index);
-		ReadFile(name);
+		if (ReadFile(name) && client && RawFileClass(name).Is_Available())
+			patches[patchCount++] = index;
+	}
+	// Only revisit loose patches accepted at startup (at most 100). Resolve
+	// shadowed MIX labels highest-number-first so local translations win
+	// without retaining a second table or adding lookups to LoadString.
+	while (patchCount) {
+		sprintf_s(name, "stringtable%02d.csf", patches[--patchCount]);
+		ReadTable(name, true);
 	}
 	Session.Load_Call_Wait_Strings();
 	RandomMapGen.SeedData.Reload_Description();

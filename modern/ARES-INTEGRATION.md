@@ -327,7 +327,7 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 | 显式类型注册 | src/rules.cpp 在各层规则解析对象之前，按声明顺序注册 `[WeaponTypes]` 和 `[Projectiles]`。仅在存在相应列表时，读取一次已有类型名并用临时索引去重，避免每条声明重复搜索整个类型表。用 MO 的 AHAMARTIA.MAP 确认仅在地图中被建筑引用的 FauxDomAttach 已从主规则初始化。 |
 | 可拆分的规则文件 | 已接入。src/ccini.cpp 的 Load_Includes 先读主文件，按深度优先处理子文件。后读的同名键覆盖前值。src/init.cpp、rules.cpp、skirmish.cpp 接入规则、美术、界面配置。 |
 | 继承 | 已接入。src/ini.cpp 遇到 `[Child] : [Parent]` 时复制此前已读的父节，再应用子节内容。允许多级继承。后定义或后来修改的父节不会回填。 |
-| CSF 功能增强 | 已接入。game/ares_csf.h、src/uicmnds2.cpp 处理 stringtable00 至 99、语言过滤、NOSTR: 和 20000 项限制。 |
+| CSF 功能增强 | game/ares_csf.h、src/uicmnds2.cpp 处理 stringtable00 至 99、语言过滤、NOSTR: 和 20000 项限制。额外的 `-SPAWN` 兼容逻辑仅在加载时按编号倒序检查已接受的散装补丁所遮蔽的同名 MIX 表（最多 100 份）。允许跨语言补齐缺项，保留已有翻译及空字符串，不在文本查询时访问文件。 |
 | 标签长度 | 部分。include/ini.h 的行缓冲和 CCINI 中阵营、建筑类型列表按 512 字节处理，需给终止符留空间。仍要逐个核对有私有缓冲的列表调用。 |
 | MIX 载入规则 | 已接入。src/startup.cpp 先挂载扩展包，再挂载 LANGMD.MIX，同名文件先挂载者优先。 |
 | 分散音频文件 | 已接入。src/wpaudio/audbag.cpp 可从游戏目录和 MIX 读取独立 WAV。 |
