@@ -106,6 +106,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "techtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "tiberium.h"
+#include "game/ares_power_overlay.h"
 #include "game/ares_ore.h"
 #endif
 #include "temporal.h"
@@ -298,7 +299,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BountyAwarded(false),
 	DriverKilled(false), SurvivorsDone(false),
-	OperatorDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
+	OperatorDeactivated(false), PowerDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
 #endif
 	IsSinking(false),
 	WasSinkingAlready(false),
@@ -1380,24 +1381,35 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		}
 	}
 
-	if (this != NULL && RTTI == RTTI_BUILDING && ((BuildingClass const *)((RTTI == RTTI_BUILDING) ? this : NULL))->IsRepairing
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& !IsBeingWarpedOut() && (Session.MultiplayerObserver ||
-			(House && PlayerPtr && (House->Is_Ally(PlayerPtr) || (Rule->EnemyWrench && Cloak != CLOAKED))))
+	if (RTTI == RTTI_BUILDING && MouseDrawer) {
+		const auto markers = YR::PowerOverlay::Select(*static_cast<BuildingClass const *>(this),
+			PlayerPtr, Session.MultiplayerObserver, *Rule);
+		if ((markers.wrench || markers.power) && !Map[Get_Cell()].Is_Shrouded()) {
+			Point2D pixel;
+			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
+			markers.Draw(pixel, Frame, Options.Normalize_Delay(14) / 4,
+				[&](ShapeSet const *shape, int frame, Point2D pos) {
+#if defined(YR_X64_DX11)
+					Draw_Unit_Marker(*MouseDrawer, shape, frame, pos, cliprect, SHAPE_ALPHA);
+#else
+					Draw_Shape(*LogicalSurface, *MouseDrawer, shape, frame, pos, cliprect,
+						ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
 #endif
-	) {
+				});
+		}
+	}
+#else
+	if (this != NULL && RTTI == RTTI_BUILDING && ((BuildingClass const *)((RTTI == RTTI_BUILDING) ? this : NULL))->IsRepairing) {
 		if (!Map[Get_Cell()].Is_Shrouded()) {
 			Point2D pixel;
 			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
 			int frame = Options.Normalize_Delay(14) / 4;
 			if (frame < 2) frame = 2;
-#if defined(YR_X64_DX11)
-			Draw_Unit_Marker(*MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), pixel, cliprect, SHAPE_ALPHA);
-#else
 			Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), pixel, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
-#endif
 		}
 	}
+#endif
 
 	if (!IsDisguisedAs(PlayerPtr) && Visual_Character() != VISUAL_HIDDEN) {
 		DrawVeterancyPips(point, cliprect);
@@ -9524,7 +9536,7 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(BountyAwarded);
 	crc(DriverKilled); crc(SurvivorsDone);
-	crc(OperatorDeactivated);
+	crc(OperatorDeactivated); crc(PowerDeactivated);
 	if (Effects.Head) Effects.CRC(crc);
 #endif
 	crc(Group);
@@ -11242,10 +11254,17 @@ void TechnoClass::Reactivate()
 	}
 	if (EMPLockRemaining) {
 		// A powered-unit center may return before the EMP expires.
-		if (Deactivated && Techno_Type_Class()->PoweredUnit) EMPDeactivated = true;
+		if (Deactivated && Techno_Type_Class()->Needs_Power_Center()) EMPDeactivated = true;
 		return;
 	}
-	OperatorDeactivated = false;
+	if (RTTI == RTTI_UNIT) {
+		auto *type = Techno_Type_Class();
+		if (type && type->PoweredBy.Any() && (!House || !House->GainedPoweredCenter(type))) {
+			if (Deactivated) PowerDeactivated = true;
+			return;
+		}
+	}
+	OperatorDeactivated = PowerDeactivated = false;
 #endif
 	Guard();
 	if (this != NULL && (AbstractFlags & 4)) {

@@ -309,6 +309,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	LastRenderCoord(COORD_NONE),
 	LastRenderOffset(Point2D(0, 0)),
 	IsOn(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RestorePowerAfterTemporal(false),
+#endif
 	IsOverpowered(false),
 	RegisteredAsPoweredUnitSource(false),
 	SupportingPrisms(0),
@@ -1662,6 +1665,9 @@ void BuildingClass::AI(void)
 		}
 		FUN_004549B0();
 		WasOnline = powered;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
+#endif
 	} else if (Class->WorkingSound != -1 || Class->NotWorkingSound != -1) {
 		FUN_00750D40(Get_Coord(), &Audio8);
 	}
@@ -6422,7 +6428,15 @@ int BuildingClass::Power_Output(void) const
 // FUNCTION: GAMEMD 0x0044E880
 int BuildingClass::Power_Drain(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return IsOn && !IsBeingWarpedOut() ? Online_Drain() : 0;
+}
+
+int BuildingClass::Online_Drain() const
+{
+#else
 	if (!IsBeingWarpedOut() && IsOn) {
+#endif
 		int drain = Class->Drain;
 		if (HasExtraPowerDrain) {
 			drain += Class->ExtraDrain;
@@ -6435,8 +6449,10 @@ int BuildingClass::Power_Drain(void) const
 			}
 		}
 		return(drain);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	}
 	return(0);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0044E8F0
@@ -7757,7 +7773,14 @@ void BuildingClass::Set_Anim_Translucency(int translucency)
 // FUNCTION: GAMEMD 0x004521C0
 void BuildingClass::DisableTemporal(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Several temporal sources can disable the same building before one restore.
+	RestorePowerAfterTemporal |= IsOn;
+#endif
 	IsOn = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
+#endif
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		AnimClass * anim = Anims[i];
 		if (anim != NULL) {
@@ -7772,7 +7795,13 @@ void BuildingClass::DisableTemporal(void)
 // FUNCTION: GAMEMD 0x00452210
 void BuildingClass::EnableTemporal(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsOn = RestorePowerAfterTemporal;
+	RestorePowerAfterTemporal = false;
+	if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
+#else
 	IsOn = true;
+#endif
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		AnimClass * anim = Anims[i];
 		if (anim != NULL) {
@@ -7835,10 +7864,11 @@ void BuildingClass::Turn_Off(void)
 void BuildingClass::Power_On(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (EMPLockRemaining) return;
+	if (!IsOn || EMPLockRemaining) return;
 #endif
 	IsPoweredOn = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
 	if (Class->IsSensorArray) SensorArrayActivate(CELL_NONE);
 	if (Class->DetectDisguise) DisguiseDetectorActivate(CELL_NONE);
 #endif
@@ -7860,6 +7890,7 @@ void BuildingClass::Power_Off(void)
 {
 	IsPoweredOn = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
 	if (House && House->FirestormDefenseActivated) AresFirestorm::Offline(*this);
 	AresPrism::Cancel(*this);
 	if (SensorActive) SensorArrayDeactivate(CELL_NONE);
@@ -8716,6 +8747,9 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(LaserFenceFrame);
 	crc(FirestormWallFrame);
 	crc(IsOn);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(RestorePowerAfterTemporal);
+#endif
 	crc(IsPoweredOn);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(SensorActive); crc(DisguiseDetectorActive);
@@ -9119,7 +9153,11 @@ void BuildingClass::Cloaking_AI(bool fast)
 // FUNCTION: GAMEMD 0x004555D0
 bool BuildingClass::IsPowerOnline(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsOn && ((Rule && Rule->TogglePowerAllowed) || Overpowerers.Count() < 2)) goto off;
+#else
 	if (!IsOn && Overpowerers.Count() < 2) goto off;
+#endif
 	if ((int)EMPLockRemaining > 0) goto off;
 	if (Strength == 0) goto off;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

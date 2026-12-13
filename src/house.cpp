@@ -102,6 +102,7 @@ extern float DAT_007E2AC8;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ai_build_queue.h"
 #include "game/team_production.h"
+#include "game/ares_toggle_power.h"
 #endif
 
 extern DynamicVectorClass<FootClass *> Feet;
@@ -289,7 +290,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PermanentPlans(AresRequirements::NativePlans(type)),
 	StolenTechs(0),
 	SpyVeterancy(0), PermanentRadar(0), RadarSources{},
-	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), Degrades(-1),
+	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), TogglePowerCountdown(-1), Degrades(-1),
 #endif
 	BarracksInfiltrated(false),
 	WarFactoryInfiltrated(false),
@@ -1379,10 +1380,14 @@ void HouseClass::AI()
 		RadarBlackoutTimer = CDTimerClass<FrameTimerClass>(0);
 		RecalcRadar = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RecalcPower || TogglePowerCountdown >= 0) Update_Power_AI();
+#else
 	if (RecalcPower) {
 		Recalc_Power_Drain();
 		RecalcRadar = true;
 	}
+#endif
 	if (RecalcRadar) {
 		if (Session.MultiplayerObserver == 0)
 			Recalc_Radar_Availability();
@@ -1491,6 +1496,9 @@ void HouseClass::AI()
 #endif
 	}
 	if (PlayerPtr == this) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!CurBuildings && Map.IsPowerMode) Map.Power_Mode_Control(0);
+#endif
 		if (!CurBuildings && Map.IsSellMode)
 			Map.Sell_Mode_Control(0);
 		if (PlayerPtr == this) {
@@ -5240,7 +5248,11 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 		if (bptr->RegisteredAsPoweredUnitSource) {
 			As_Building(techno)->RegisteredAsPoweredUnitSource = false;
 			UnitTypeClass const * powered = techno->Techno_Type_Class()->PowersUnit;
-			if (--PoweredUnitCenters == 0 && powered != NULL) {
+			if (--PoweredUnitCenters == 0 && powered != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !powered->PoweredBy.Any()
+#endif
+			) {
 				bool found = false;
 				for (int index = Technos.Count() - 1; index >= 0; index--) {
 					TechnoClass * other = Technos[index];
@@ -5414,6 +5426,7 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(static_cast<int>(StolenTechs));
 	crc(int(SpyVeterancy)); crc(int(PermanentRadar)); crc(RadarSpied);
 	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings); crc(int(Degrades));
+	crc(TogglePowerCountdown);
 	if (UnscoredTypes.Count()) crc(&UnscoredTypes[0], int(UnscoredTypes.Count() * sizeof(int)));
 	crc(ReversedTypes.Count());
 	for (int i = 0; i < ReversedTypes.Count(); ++i) crc(static_cast<int>(ReversedTypes[i]));
@@ -7422,6 +7435,77 @@ void HouseClass::AI_Build_Wall(void)
 	Base.BaseAreaRect = Base.LastBaseAreaRect;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+bool Can_Manage_Power(HouseClass const &house)
+{
+	return Rule && Rule->TogglePowerAllowed && house.Class && Rule->TogglePowerDelay >= 0 && Rule->IQTogglePower >= 0 &&
+		house.IQ >= Rule->IQTogglePower && !house.Is_Human_Player() && !house.IsDefeated &&
+		!house.Class->IsMultiplayPassive && !house.PowerBlackoutTimer.Value();
+}
+
+bool Supplies_Super(BuildingTypeClass const *type)
+{
+	return type && (type->SuperWeapon != SUPER_NONE || type->SuperWeapon2 != SUPER_NONE ||
+		type->ExtraSupers.Count());
+}
+
+int Power_Priority(BuildingClass const &site)
+{
+	if (Supplies_Super(site.Class) || Supplies_Super(site.Upgrades[0]) ||
+		Supplies_Super(site.Upgrades[1]) || Supplies_Super(site.Upgrades[2])) return 0;
+	return site.Class->IsBaseDefense ? 2 : 1;
+}
+}
+
+// Ares 3.0p1 new/buildings/togglepower. Only a pending grid imbalance can
+// trigger a house-local selection, never the passage of time on a stable grid.
+void HouseClass::Update_Power_AI()
+{
+	if (TogglePowerCountdown > 0) --TogglePowerCountdown;
+	if (RecalcPower) Recalc_Power_Drain();
+	if (TogglePowerCountdown != 0) return;
+	TogglePowerCountdown = -1;
+	if (!Can_Manage_Power(*this) || IsBeingDrained || Power == Drain) return;
+
+	const bool shutdown = Power < Drain;
+	long long margin = (long long)Power - Drain;
+	// Registration order breaks ties deterministically. No global lookup, sort
+	// or pointers kept across callbacks. Recheck slots in case a factory changed.
+	struct Candidate { int slot, id; };
+	std::vector<Candidate> groups[3];
+	for (int i = 0; i < Buildings.Count(); ++i) {
+		auto site = Buildings[i];
+		if (!site || site->House != this || site->IsOn != shutdown || !YR::TogglePower::Eligible(*site)) continue;
+		const int cost = site->Online_Drain();
+		if (cost <= 0 || (shutdown ? cost <= site->Power_Output() : cost > margin)) continue;
+		const int priority = Power_Priority(*site);
+		groups[shutdown ? priority : 2 - priority].push_back({i, site->Fetch_ID()});
+	}
+	for (auto const &group : groups) {
+		for (auto candidate : group) {
+			if (candidate.slot >= Buildings.Count()) continue;
+			auto site = Buildings[candidate.slot];
+			if (!site || site->Fetch_ID() != candidate.id || site->House != this ||
+				site->IsOn != shutdown || !YR::TogglePower::Eligible(*site)) continue;
+			const int cost = site->Online_Drain();
+			if (shutdown) {
+				const int generated = site->Power_Output();
+				if (cost <= generated) continue;
+				site->Turn_Off();
+				margin += cost - generated;
+				if (margin >= 0) break;
+			} else if (cost > 0 && cost <= margin) {
+				site->Turn_On();
+				margin -= cost;
+			}
+		}
+		if (shutdown ? margin >= 0 : margin == 0) break;
+	}
+	if (RecalcPower) Recalc_Power_Drain();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00508C30
 void HouseClass::Recalc_Power_Drain(void)
 {
@@ -7429,6 +7513,9 @@ void HouseClass::Recalc_Power_Drain(void)
 	bool drained = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	long long output = 0;
+	bool managePower = Can_Manage_Power(*this);
+	bool canReduce = false;
+	long long cheapest = 2147483648LL;
 #endif
 
 	RecalcPower = false;
@@ -7443,8 +7530,17 @@ void HouseClass::Recalc_Power_Drain(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const int generated = b->Power_Output();
 			output += generated;
-			Drain += b->Power_Drain();
+			const int used = b->Power_Drain();
+			Drain += used;
+			if (managePower && b->Class->IsCanTogglePower) {
+				if (used > generated) canReduce = true;
+				if (!b->IsOn) {
+					const int cost = b->Online_Drain();
+					if (cost > 0 && cost < cheapest) cheapest = cost;
+				}
+			}
 			if (generated > 0 && b->DrainingMe) {
+				managePower = false; // Also exclude Ares local drain without forcing the grid off.
 				auto const *source = b->DrainingMe->Techno_Type_Class();
 				if (source->DrainLocal || b->Class->DrainLocal) {
 					output -= b->Class->Limit_Drain(source->Limit_Drain(generated));
@@ -7474,6 +7570,15 @@ void HouseClass::Recalc_Power_Drain(void)
 		Power = 0;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Preserve the current deadline across frequent power updates. No retry
+	// until a grid change if no building can be switched or restored.
+	if (!managePower || !(Power < Drain ? canReduce : (long long)Power - Drain >= cheapest)) {
+		TogglePowerCountdown = -1;
+	} else if (TogglePowerCountdown < 0) {
+		TogglePowerCountdown = Rule->TogglePowerDelay;
+	}
+#endif
 	Adjust_House_Power(this);
 	Recalc_House_Factories(this);
 
@@ -7536,7 +7641,7 @@ void HouseClass::Recalc_Spy_Satellite(void)
 		BuildingClass * b = Buildings[i];
 		if (b && b->Class->SpySat && !b->IsInLimbo && b->IsDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (b->EMPLockRemaining) continue;
+			if (!b->IsOn || b->EMPLockRemaining) continue;
 #endif
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 			if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
@@ -8181,6 +8286,9 @@ void HouseClass::AI_Takeover(void)
 	IsHuman = false;
 	IsPlayerControl = false;
 	IQ = Rule->MaxIQ;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Rule->TogglePowerAllowed) RecalcPower = true;
+#endif
 
 	IniName = TStringID<HOUSE_NAME_MAX>("Computer");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -9626,6 +9734,9 @@ void HouseClass::FUN_0050E010(UnitTypeClass * type)
 {
 	PoweredUnitCenters++;
 	if (PoweredUnitCenters == 1 && type) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (type->PoweredBy.Any()) return;
+#endif
 		bool found = false;
 		for (int index = Technos.Count() - 1; index >= 0; index--) {
 			TechnoClass * techno = Technos[index];
@@ -9645,6 +9756,9 @@ void HouseClass::LostPoweredCenter(UnitTypeClass * type)
 {
 	PoweredUnitCenters--;
 	if (PoweredUnitCenters == 0 && type) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (type->PoweredBy.Any()) return;
+#endif
 		bool found = false;
 		for (int index = Technos.Count() - 1; index >= 0; index--) {
 			TechnoClass * techno = Technos[index];
@@ -9660,8 +9774,11 @@ void HouseClass::LostPoweredCenter(UnitTypeClass * type)
 }
 
 // FUNCTION: GAMEMD 0x0050E1B0
-bool HouseClass::GainedPoweredCenter(TechnoTypeClass const *)
+bool HouseClass::GainedPoweredCenter(TechnoTypeClass const *type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type && type->PoweredBy.Any()) return BuildingIndex::HasPower(this, *type);
+#endif
 	return(PoweredUnitCenters > 0);
 }
 

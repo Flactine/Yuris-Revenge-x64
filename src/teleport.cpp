@@ -245,7 +245,11 @@ void TeleportLocomotionClass::Check_Landing(Coord to)
 	if (LinkedTo->Techno_Type_Class()->Speed == SPEED_HOVER) {
 #endif
 		powered = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (LinkedTo->Techno_Type_Class()->Needs_Power_Center()) {
+#else
 		if (LinkedTo->Techno_Type_Class()->PoweredUnit) {
+#endif
 			if (!LinkedTo->House->GainedPoweredCenter(LinkedTo->Techno_Type_Class())) {
 				powered = false;
 			}

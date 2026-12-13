@@ -247,6 +247,9 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	DrawRect(RECT_NONE),
 	ExtraLight(0),
 	IsCanTogglePower(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsPowerProvider(false),
+#endif
 	HasSpotlight(false),
 	IsTemple(false),
 	IsPlug(false),
@@ -1583,6 +1586,10 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCaptureable);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(HasSaboteurImmunity); crc(ImmuneToSaboteurs);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(IsCanTogglePower);
+	crc(IsPowerProvider);
 #endif
 	crc(IsPowered);
 	crc(IsUnsellable);

@@ -38,6 +38,9 @@
 #include "techtype.h"
 #include "unit.h"
 #include "unittype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_toggle_power.h"
+#endif
 
 extern int WestwoodOnline_Tournament;
 
@@ -374,6 +377,9 @@ void EventClass::Execute(void)
 	TechnoClass * techno = NULL;
 	BuildingClass * building = NULL;
 	AnimClass * anim = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((Type == POWERON || Type == POWEROFF) && unsigned(ID) >= unsigned(Houses.Count())) return;
+#endif
 	HouseClass * house = Houses[ID];
 	HouseClass * hptr = NULL;
 	wchar_t const * str = NULL;
@@ -390,6 +396,17 @@ void EventClass::Execute(void)
 			Planning_Execute(this);
 			break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case POWERON:
+		case POWEROFF:
+			building = Data.Target.Whom.As_Building();
+			if (YR::TogglePower::CanToggle(house, building) && building->IsOn != (Type == POWERON)) {
+				Planning_Clear_Techno(building, NULL);
+				if (Type == POWERON) building->Turn_On();
+				else building->Turn_Off();
+			}
+			break;
+#else
 		case POWERON:
 			building = Data.Target.Whom.As_Building();
 			Planning_Clear_Techno(building, NULL);
@@ -406,6 +423,7 @@ void EventClass::Execute(void)
 			}
 			break;
 
+#endif
 		case ARCHIVE:
 			techno = Data.NavCom.Whom.As_Techno();
 			Planning_Clear_Techno(techno, NULL);

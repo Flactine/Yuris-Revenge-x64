@@ -386,7 +386,8 @@ void UnitClass::AI(void)
 	if (Class && Class->IsHunterSeeker && AresPowers::SeekerAI(*this)) return;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class && (OperatorDeactivated || Class->AnyOperator || Class->Operators.Any())) AresOperator::Update(*this);
+	if (Class && (OperatorDeactivated || PowerDeactivated || Class->AnyOperator ||
+		Class->Operators.Any() || Class->PoweredBy.Any())) AresOperator::Update(*this);
 #endif
 	if (IsDeactivated()) {
 		Coord coord = PositionCoord;
@@ -1789,6 +1790,11 @@ void UnitClass::Per_Cell_Process(PCPType why)
 		if (Class->SmallVisceroid && Rule->LargeVisceroid && AresOre::Merge(*this)) return;
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->PoweredBy.Any()) {
+			AresOperator::Update(*this);
+		} else
+#endif
 		if (Class->PoweredUnit && !House->GainedPoweredCenter(Class) && Get_Cell_Ptr()->Cell_Building() == NULL) {
 			Deactivate();
 		}

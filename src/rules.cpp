@@ -136,6 +136,9 @@ RulesClass::RulesClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AllowBypassBuildLimit{},
 	AllowParallelAIQueues(true),
+	TogglePowerAllowed(false),
+	TogglePowerDelay(45),
+	IQTogglePower(-1),
 #endif
 	TunnelSpeed(1.0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -975,6 +978,9 @@ void RulesClass::Initialize(CCINIClass & ini)
 	ArmorTypes.Clear();
 	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
 	AllowParallelAIQueues = true;
+	TogglePowerAllowed = false;
+	TogglePowerDelay = 45;
+	IQTogglePower = -1;
 #endif
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
@@ -1733,6 +1739,8 @@ bool RulesClass::General(CCINIClass const & ini)
 	const int deployFacing = ini.Get_Int("General", "DeployDir", DeployDir >> 5);
 	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
+	TogglePowerAllowed = ini.Get_Bool("General", "TogglePowerAllowed", TogglePowerAllowed);
+	TogglePowerDelay = ini.Get_Int("General", "TogglePowerDelay", TogglePowerDelay);
 	ReturnStructures = ini.Get_Bool("General", "ReturnStructures", ReturnStructures);
 	EnemyWrench = ini.Get_Bool("General", "EnemyWrench", EnemyWrench);
 	DegradeEnabled = ini.Get_Bool("General", "Degrade.Enabled", DegradeEnabled);
@@ -2666,6 +2674,9 @@ bool RulesClass::IQ(CCINIClass const & ini)
 {
 	static char const * IQCONTROL = "IQ";
 	if (ini.Is_Present(IQCONTROL)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IQTogglePower = ini.Get_Int(IQCONTROL, "TogglePower", IQTogglePower);
+#endif
 		MaxIQ = ini.Get_Int(IQCONTROL, "MaxIQLevels", MaxIQ);
 		IQSuperWeapons = ini.Get_Int(IQCONTROL, "SuperWeapons", IQSuperWeapons);
 		IQProduction = ini.Get_Int(IQCONTROL, "Production", IQProduction);

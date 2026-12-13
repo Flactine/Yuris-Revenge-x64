@@ -1831,6 +1831,9 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 						if (Session.Play && DoList[j].Type == EventClass::EXIT) {
 							hptr->IsHuman = false;
 							hptr->IQ = Rule->MaxIQ;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (Rule->TogglePowerAllowed) hptr->RecalcPower = true;
+#endif
 							HouseClass::Computer_Paranoid();
 							hptr->IniName = TStringID<HOUSE_NAME_MAX>("Computer");
 #line 5672 "D:\\ra2mdpost\\Queue.CPP"

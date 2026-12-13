@@ -209,7 +209,10 @@ void Restore(TechnoClass& target)
     target.EMPDeactivated = target.EMPWasHarvesting = false;
     if (!stopped || !target.Deactivated || target.DriverKilled || !target.House) return;
     auto* type = target.Techno_Type_Class();
-    if (type->PoweredUnit && !target.House->GainedPoweredCenter(type)) return;
+    if (type->Needs_Power_Center() && !target.House->GainedPoweredCenter(type)) {
+        if (type->PoweredBy.Any()) target.PowerDeactivated = true;
+        return;
+    }
     if (target.Fetch_RTTI() == RTTI_UNIT && !AresOperator::Operated(target)) {
         target.OperatorDeactivated = true;
         return;

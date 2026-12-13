@@ -180,6 +180,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		short ExtraLight;
 
 		bool IsCanTogglePower;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool IsPowerProvider;
+#endif
 
 		bool HasSpotlight;
 

@@ -5,6 +5,7 @@ static void PhobosLightSaveChecks()
     auto *building = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
     BuildingTypeClass type("PHOBOSLIGHTSAVE");
     building->Class = &type;
+    building->IsOn = true;
     LightSourceClass original, restored;
     const int lights = LightSources.Count();
     building->LightSource = &original;

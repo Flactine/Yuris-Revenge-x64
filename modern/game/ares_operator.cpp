@@ -58,18 +58,21 @@ void Update(UnitClass &unit)
 {
     if (!unit.Class || unit.IsInLimbo || !unit.IsActive || unit.Strength <= 0 || !unit.House ||
         unit.DriverKilled || unit.EMPLockRemaining || unit.CurrentMission == MISSION_UNLOAD) return;
-    if (!Operated(unit)) {
+    const bool noPower = unit.Class->PoweredBy.Any() && !unit.House->GainedPoweredCenter(unit.Class);
+    if (noPower || !Operated(unit)) {
         if (!unit.Deactivated && unit.Locomotion != nullptr) {
             // A factory or service depot can still be moving this unit off its exit cell.
             if (unit.IsTethered || unit.BunkerLinkedItem || unit.IsBeingWarpedOut()) return;
             unit.Deactivate();
-            unit.OperatorDeactivated = unit.Deactivated;
+            if (noPower) unit.PowerDeactivated = unit.Deactivated;
+            else unit.OperatorDeactivated = unit.Deactivated;
         }
         return;
     }
-    if (unit.OperatorDeactivated && (!unit.Class->PoweredUnit || unit.House->GainedPoweredCenter(unit.Class))) {
+    if ((unit.PowerDeactivated || unit.OperatorDeactivated) &&
+        (unit.Class->PoweredBy.Any() || !unit.Class->PoweredUnit || unit.House->GainedPoweredCenter(unit.Class))) {
         if (unit.Deactivated && unit.Locomotion != nullptr) unit.Reactivate();
-        if (!unit.Deactivated) unit.OperatorDeactivated = false;
+        if (!unit.Deactivated) unit.OperatorDeactivated = unit.PowerDeactivated = false;
     }
 }
 

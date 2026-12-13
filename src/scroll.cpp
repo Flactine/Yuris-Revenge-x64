@@ -32,6 +32,10 @@
 #include "geometry.h"
 #include "waypoint.h"
 #include "special.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "session.h"
+#include "game/ares_toggle_power.h"
+#endif
 
 #include <math.h>
 
@@ -201,6 +205,10 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		return result;
 	}
 	AresSW::ResetHover();
+	if (Map.IsPowerMode && !Map.PendingObject) {
+		return YR::TogglePower::CanClick(PlayerPtr, object, Session.MultiplayerObserver)
+			? ACTION_TOGGLE_POWER : ACTION_NO_TOGGLE_POWER;
+	}
 #endif
 	ActionType action = ACTION_NONE;
 	bool visible;
@@ -249,6 +257,7 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 			}
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Map.IsPowerMode) {
 			action = ACTION_NO_TOGGLE_POWER;
 			if (object != NULL && object->Owner_HouseClass() != NULL && object->Owner_HouseClass()->Is_Player_Control() && object->RTTI == RTTI_BUILDING && object->CanBeSelected() && !object->IsStrange()) {
@@ -258,7 +267,7 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 				}
 			}
 		}
-
+#endif
 		waypoint = PlayerPtr->Waypoint_At(cell);
 		if (Map.IsWaypointMode) {
 			bool shiftdown = Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2);

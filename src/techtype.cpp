@@ -24,6 +24,9 @@
 #endif
 #include "building.h"
 #include "builtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/building_index.h"
+#endif
 #include "bullet.h"
 #include "bullettype.h"
 #include "cell.h"
@@ -495,7 +498,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	ProductionRules(x),
 	Defence(x),
 	InitialPayload(x), Passengers(x), SurvivorBySide(x),
-	Operators(x),
+	Operators(x), PoweredBy(x),
 #endif
 	VeteranAbilities(x),
 	EliteAbilities(x),
@@ -1102,6 +1105,11 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 			if (AnyOperator || !_stricmp(op, "none")) Operators.Words.Clear();
 			else Operators.Read(ini, IniName, "Operator", true);
 		}
+		if (Fetch_RTTI() == RTTI_UNITTYPE && ini.Is_Present(IniName, "PoweredBy")) {
+			PoweredBy.Words.Clear();
+			PoweredBy.Read(ini, IniName, "PoweredBy", false);
+			BuildingIndex::RegisterSources(*this);
+		}
 		Conversion.Read(ini, *this);
 		TurretROT = ini.Get_Int(IniName, "TurretROT", TurretROT);
 		if (TurretROT < 0 || TurretROT > 127) TurretROT = -1;
@@ -1601,7 +1609,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	InitialPayload.Counts.Clear();
 	Passengers.Allowed.Words.Clear();
 	Passengers.Disallowed.Words.Clear();
-	Operators.Words.Clear();
+	Operators.Words.Clear(); PoweredBy.Words.Clear();
 	SurvivorBySide.Clear();
 	DamageSmoke.Clear(); DamageSparks.Clear(); DamageParticleSystems.Clear(); DestroyParticleSystems.Clear();
 #endif
@@ -1625,10 +1633,12 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		Insignia.Reload();
 		new (&Passengers) AresPayload::Boarding();
 		new (&Operators) AresFactories::Mask();
+		new (&PoweredBy) AresFactories::Mask();
 		if (FAILED(result = ProductionRules.Load(stream))) return result;
 		if (FAILED(result = InitialPayload.Load(stream))) return result;
 		if (FAILED(result = Passengers.Load(stream))) return result;
 		if (FAILED(result = Operators.Words.Load(stream))) return result;
+		if (FAILED(result = PoweredBy.Words.Load(stream))) return result;
 		if (FAILED(result = SurvivorBySide.Load(stream))) return result;
 		for (int side = 0; side < SurvivorBySide.Count(); ++side) Swizzle_Pointer(&SurvivorBySide[side]);
 #endif
@@ -1758,6 +1768,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 		if (FAILED(result = InitialPayload.Save(stream))) return result;
 		if (FAILED(result = Passengers.Save(stream))) return result;
 		if (FAILED(result = Operators.Words.Save(stream))) return result;
+		if (FAILED(result = PoweredBy.Words.Save(stream))) return result;
 		if (FAILED(result = SurvivorBySide.Save(stream))) return result;
 #endif
 		Dock.Save(stream);
@@ -1950,7 +1961,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Healing.Amount, sizeof(Healing.Amount));
 	crc(Healing.Limit, sizeof(Healing.Limit));
 	crc(GroupAs, int(strlen(GroupAs)));
-	Operators.CRC(crc);
+	Operators.CRC(crc); PoweredBy.CRC(crc);
 	crc(AnyOperator); crc(CanDrive); crc(CanBeDriven);
 	crc(HijackerAllowed); crc(HijackerOneTime); crc(HijackerBreakMindControl);
 	crc(HijackerKillPilots); crc(HijackerEnterSound); crc(HijackerLeaveSound);
@@ -2239,6 +2250,13 @@ void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 		if (Passengers.Disallowed.Any()) Passengers.Disallowed.DetachType(*target);
 	}
 	if (all && target && Operators.Any()) Operators.DetachType(*target);
+	if (all && target && PoweredBy.Any() && target->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+		const int id = static_cast<BuildingTypeClass const *>(target)->HeapID;
+		if (PoweredBy.Contains(id)) {
+			PoweredBy.Detach(id);
+			BuildingIndex::RegisterSources(*this);
+		}
+	}
 	if (all && target && SurvivorBySide.Count() && target->Fetch_RTTI() == RTTI_INFANTRYTYPE) {
 		for (int i = 0; i < SurvivorBySide.Count(); ++i)
 			if (SurvivorBySide[i] == target) SurvivorBySide[i] = nullptr;

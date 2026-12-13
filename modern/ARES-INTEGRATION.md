@@ -347,7 +347,7 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 | 用户界面颜色 | 已接入。game/ares_ui_colors.h 和 src/ownrdraw.cpp 处理控件及观察者颜色，DX11 和回退路径共用编辑框文字色。禁用按钮默认色见迁移指南。 |
 | 图形 / 曲面的绘制 | 按项目要求排除 Ares 的 DirectX.Force。独立的 DX11 工作不计入此项。 |
 | 内部错误与调试 | 部分。src/facing.cpp 有 except.txt，game/frame_trace_capture.cpp 提供逐帧诊断，尚未覆盖 Ares 全部转储与日志选项。 |
-| 键盘命令（热键） | 部分。尚缺 DebugKeysEnabled、地图快照、类型和 AI 基地计划导出、AI 接管及建筑电力切换等操作。 |
+| 键盘命令（热键） | 部分。建筑电力切换见 3.9。尚缺 DebugKeysEnabled、地图快照、类型和 AI 基地计划导出、AI 接管等操作。 |
 | MOD 信息 | 未接入。VersionInfo 的 Name 和 Version 仍需接入日志和存档元数据，不能用引擎布局版本代替。 |
 | 发布说明 | 已接入。src/uicmnds2.cpp 和 gscreen.cpp 从附加字符串表取 TXT_RELEASE_NOTE，左下角黑底红字，清空或卸载时失效。 |
 
@@ -365,6 +365,18 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 VS 2026 v145 x64 RelWithDebInfo 构建通过，合并 DX11 至 6024f412 后通过 42 项 CTest、1055 条原生检查及固定种子 AI 检查。布局更新到 `0x6400001B`，拒绝 1A 和其他旧档。用曙光之战散装配置只读加载到规则 5963 节、美术 3699 节，核对 PUMACGunE、CGBLOC02 取值。正式回归使用独立夹具检查子节覆盖、跨文件继承、列表追加、末行、嵌套顺序和循环引用。实机交互、同场景性能、存读档及双客户端逐帧同步仍待验收。
 
 复跑 3.7.5 的核查脚本。237 页中的 811 个键名有 757 个同名字符串、38 个动态组合入口、4 个示例、1 个明确排除项及 11 个待核查项。待核查的是 TogglePowerAllowed、TogglePowerDelay、TunnelTypes 下的 MaxSize、WeaponTurretIndexX、WeaponUINameX、PoweredBy、RadarJamRadius、SlotX.DisplayColor、SlotX.ColorScheme、SlotX.Tooltip、DebugKeysEnabled。命中名称不保证功能完整，命令、文件装载和界面交互仍以运行路径与实测为准。
+
+### 3.9 建筑电力切换与载具供电
+
+依据 Ares 3.0p1 的 `new/buildings/togglepower`、`new/newpoweredunitlogic`、`new/mousecursors` 和 `ui-features/keyboardcommandshotkeys` 核对。
+
+- `[General] TogglePowerAllowed=yes` 启用建筑供电切换，默认关闭。界面类命令 `TogglePower` 可自行绑定。目标须是己方可切换的耗电建筑或 `Powered=yes` 建筑，建筑可用 `TogglePower=no` 排除。光标支持 `TogglePower` 与 `NoTogglePower`。点击沿用同步事件，执行时按发送方重新校验。断电标记与维修扳手错开，EMP 和时空效果结束时保留手动断电状态。
+- `[IQ] TogglePower` 为 AI 智商下限，默认 -1 禁用。`[General] TogglePowerDelay` 默认 45 帧，按手册负值禁用，0 立即处理。缺电时依次关闭超武建筑、普通建筑和防御建筑，恢复时优先级相反。吸电和临时停电期间不调度。复用电网重算判断是否计时，仅到期时访问本方建筑，按登记顺序分三组，避免稳定时逐帧扫描。
+- 载具 `PoweredBy` 列出的任一己方建筑类型在线即可供电。配置列表优先，未配置时保留原有供电逻辑。建筑上下线、易主及移除时更新本方计数与位集。每个阵营按载具类型缓存结果，供电来源或规则有变化时才重新求交，避免每辆车搜索建筑。恢复供电仍需满足乘员和 EMP 条件。
+- AI 仅在调度到期时为符合条件的本方建筑暂存槽位和 ID，操作前复核。持续维护排序表还需跟踪任务、升级、耗电和临时失效，且恢复时仍要逐项判断剩余电量。规则读取时按已配置的位登记来源，运行时仅在缓存失效后的首次查询比较双方位集共有的字，避免为每种供电变化维护全部受影响的载具类型。
+- 布局更新至 `0x6400001D`，拒绝旧档。VS 2026 v145 x64 Release 构建通过，43 项 CTest、1207 条原生检查及固定种子 AI 检查通过。专项覆盖命令、光标、同步事件、标记、AI 调度、载具停机和恢复、供电来源切换及序列化。实机画面、整局存读档和双客户端同步待验收。
+
+3.8 清单中已接入 `TogglePowerAllowed`、`TogglePowerDelay` 和 `PoweredBy`。其余八项待核查，分别为 TunnelTypes 下的 MaxSize、WeaponTurretIndexX、WeaponUINameX、RadarJamRadius、SlotX.DisplayColor、SlotX.ColorScheme、SlotX.Tooltip、DebugKeysEnabled。该清单只统计键名。
 
 ### 4. 连续验收
 

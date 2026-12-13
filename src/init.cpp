@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/ares_ui_colors.h"
+#include "game/ares_csf.h"
 #endif
 #include "init.h"
 #include "firewall.h"
@@ -4254,6 +4255,32 @@ class ToggleRepairCommandClass : public CommandClass
 		}
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class TogglePowerCommandClass final : public CommandClass
+{
+	public:
+		char const * Get_Unique_Name() const override { return "TogglePower"; }
+		wchar_t const * Get_Display_Name() const override
+		{
+			return AresCSF::CommandText("TXT_TOGGLE_POWER", L"Toggle Power", L"\u5207\u6362\u5efa\u7b51\u4f9b\u7535");
+		}
+		wchar_t const * Get_Category() const override
+		{
+			return StringTable::LoadString("TXT_INTERFACE", nullptr, __FILE__, __LINE__);
+		}
+		wchar_t const * Get_Description() const override
+		{
+			return AresCSF::CommandText("TXT_TOGGLE_POWER_DESC",
+				L"Click one of your buildings to switch its power off or on.",
+				L"\u70b9\u51fb\u5df1\u65b9\u5efa\u7b51\uff0c\u5173\u95ed\u6216\u6062\u590d\u4f9b\u7535\u3002");
+		}
+		void Execute(int) const override
+		{
+			if (Rule && Rule->TogglePowerAllowed) Map.Power_Mode_Control(-1);
+		}
+};
+#endif
+
 class ToggleSellCommandClass : public CommandClass
 {
 	public:
@@ -4980,6 +5007,10 @@ void Init_Commands(void)
 
 	const CommandClass * delcmd = new DeleteCommandClass;
 	AllCommands.Add(delcmd);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the binding available even when the current map disables the action.
+	AllCommands.Add(new TogglePowerCommandClass);
+#endif
 
 	Init_Hotkeys();
 

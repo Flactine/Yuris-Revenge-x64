@@ -88,6 +88,12 @@
 #include "phobos_ai_check.inc"
 #include "phobos_detach_check.inc"
 #include "phobos_deploy_cursor_check.inc"
+#include "event.h"
+#include "game/ares_toggle_power.h"
+#include "ares_power_command_check.inc"
+#include "ares_power_overlay_check.inc"
+#include "ares_power_ai_check.inc"
+#include "ares_toggle_power_check.inc"
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -956,6 +962,10 @@ int main()
     AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");
     HouseClass owner(&country);
     owner.Credits = 10000;
+    YR::Tests::PowerCommand::Run(Check, owner);
+    YR::Tests::PowerOverlayCheck::Run(Check, owner, rules);
+    YR::Tests::PowerAI::Run(Check);
+    YR::Tests::PowerSwitch::Run(Check);
     YR::Tests::TemporaryReferences::Run(Check, owner);
     YR::Tests::DeployCursor::Run(Check, owner);
     Session.Type = GAME_NORMAL;

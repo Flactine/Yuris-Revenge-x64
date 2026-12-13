@@ -17,6 +17,8 @@ struct Candidate {
     explicit operator bool() const { return Building != nullptr; }
 };
 void Synchronize(BuildingClass* building);
+void RegisterSources(TechnoTypeClass const& unit);
+bool HasPower(HouseClass const* owner, TechnoTypeClass const& unit);
 void Remove(BuildingClass const* building);
 void Forget(HouseClass const* owner);
 void Clear();

@@ -10,6 +10,8 @@
 #include <unordered_map>
 
 namespace AresCSF {
+const wchar_t *CommandText(const char *label, const wchar_t *english, const wchar_t *chinese);
+
 // The executable uses only the first value of each CSF label. Validate
 // additional values and count them against the limit without retaining them.
 struct Entry {

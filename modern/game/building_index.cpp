@@ -10,6 +10,7 @@
 #include "house.h"
 #include "globals.h"
 #include <array>
+#include <bit>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,12 +25,17 @@ struct Record {
     AresRequirements::Provider Plans;
     bool Academy = false, Cloner = false, Forwarder = false;
     int FactorySlot = -1;
+    int Source = -1;
     bool FirestormWall = false;
     std::uint64_t Token = 0;
 };
 struct OwnerState {
     AresRequirements::OwnerPlans Plans;
     std::vector<unsigned> Upgrades;
+    struct Supply { std::uint64_t Revision = 0; bool Online = false; };
+    std::uint64_t PowerRevision = 0;
+    std::vector<unsigned> SourceCounts, OnlineSources;
+    std::vector<Supply> SupplyByUnit;
     std::unordered_map<TechnoTypeClass const*, unsigned> Boons;
     std::array<std::map<std::uint64_t, BuildingClass*>, 8> Factories;
     std::map<std::uint64_t, BuildingClass*> Academies, Cloners;
@@ -40,7 +46,7 @@ struct Index {
     std::map<int, BuildingClass*> Forwarders;
     std::unordered_map<BuildingClass const*, Record> Buildings;
     std::unordered_map<HouseClass const*, OwnerState> Owners;
-    std::uint64_t Sequence = 0;
+    std::uint64_t Sequence = 0, Revision = 1, PowerConfig = 1;
 };
 Index& State() { static Index state; return state; }
 int FactorySlot(RTTIType type, bool naval)
@@ -57,6 +63,18 @@ int FactorySlot(RTTIType type, bool naval)
 }
 void Adjust(OwnerState& state, Record const& record, bool add)
 {
+    if (record.Source >= 0) {
+        const auto id = unsigned(record.Source);
+        if (state.SourceCounts.size() <= id) {
+            state.SourceCounts.resize(id + 1);
+            state.OnlineSources.resize(id / 32 + 1);
+        }
+        auto& count = state.SourceCounts[id];
+        if (add ? ++count == 1 : --count == 0) {
+            state.OnlineSources[id / 32] ^= 1u << (id % 32);
+            state.PowerRevision = ++State().Revision;
+        }
+    }
     if (record.Boon) {
         if (add) ++state.Boons[record.Boon];
         else if (auto it = state.Boons.find(record.Boon); it != state.Boons.end() && !--it->second)
@@ -110,6 +128,10 @@ void Synchronize(BuildingClass* building)
     }
     Record next;
     next.Owner = building->House;
+    if (building->Class->IsPowerProvider && building->WasOnline && building->IsOn &&
+        building->IsPoweredOn && building->IsDown && building->Strength > 0 &&
+        unsigned(building->Class->HeapID) < unsigned(BuildingTypes.Count()))
+        next.Source = building->Class->HeapID;
     if (building->Class->SecretLab) next.Boon = building->FUN_00459840();
     next.FactorySlot = FactorySlot(building->Class->ToBuild, building->Class->Naval);
     next.Plans = AresRequirements::Source(*building, next.FactorySlot);
@@ -125,7 +147,7 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (!next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
     if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
@@ -133,10 +155,11 @@ void Synchronize(BuildingClass* building)
         previous->second.FirestormWall == next.FirestormWall &&
         previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
         if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans &&
-            previous->second.Boon == next.Boon) return;
+            previous->second.Source == next.Source && previous->second.Boon == next.Boon) return;
         auto& owner = index.Owners.at(next.Owner);
         Adjust(owner, previous->second, false);
         Adjust(owner, next, true);
+        previous->second.Source = next.Source;
         previous->second.Upgrades = next.Upgrades;
         previous->second.Boon = next.Boon;
         previous->second.Plans = next.Plans;
@@ -162,6 +185,46 @@ unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval)
     const int slot = FactorySlot(type, naval);
     auto found = State().Owners.find(owner);
     return found == State().Owners.end() || slot < 0 ? 0u : found->second.Plans.Countries(slot);
+}
+
+void RegisterSources(TechnoTypeClass const& unit)
+{
+    // Only mark referenced types while parsing rules. A later map override can
+    // leave an unused provider marked, but only the current mask grants power.
+    State().PowerConfig = ++State().Revision;
+    auto const& mask = unit.PoweredBy.Words;
+    for (int word = 0; word < mask.Count(); ++word) {
+        for (unsigned bits = mask[word]; bits; bits &= bits - 1) {
+            const int id = word * 32 + std::countr_zero(bits);
+            if (id < BuildingTypes.Count() && BuildingTypes[id]) BuildingTypes[id]->IsPowerProvider = true;
+        }
+    }
+}
+
+bool HasPower(HouseClass const* owner, TechnoTypeClass const& unit)
+{
+    auto& index = State();
+    auto found = index.Owners.find(owner);
+    if (found == index.Owners.end()) return false;
+    auto& state = found->second;
+    const auto id = unsigned(unit.Fetch_Heap_ID());
+    if (id >= unsigned(UnitTypes.Count())) return false;
+    if (state.SupplyByUnit.size() <= id) state.SupplyByUnit.resize(id + 1);
+    auto& cached = state.SupplyByUnit[id];
+    // Changes in another house do not invalidate this owner's answers.
+    const auto revision = (std::max)(state.PowerRevision, index.PowerConfig);
+    if (cached.Revision != revision) {
+        cached = {revision, false};
+        auto const& mask = unit.PoweredBy.Words;
+        const int words = (std::min)(mask.Count(), int(state.OnlineSources.size()));
+        for (int i = 0; i < words; ++i) {
+            if (mask[i] & state.OnlineSources[i]) {
+                cached.Online = true;
+                break;
+            }
+        }
+    }
+    return cached.Online;
 }
 
 bool HasBoon(HouseClass const* owner, TechnoTypeClass const* type)

@@ -91,6 +91,9 @@ class BuildingClass : public TechnoClass
 		Point2D LastRenderOffset;
 
 		bool IsOn;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool RestorePowerAfterTemporal;
+#endif
 		bool IsOverpowered;
 		bool RegisteredAsPoweredUnitSource;
 
@@ -230,6 +233,9 @@ class BuildingClass : public TechnoClass
 		void DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect) const;
 		int Power_Output(void) const;
 		int Power_Drain(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Online_Drain() const;
+#endif
 		Cell Check_Point(CheckPointType cp) const;
 		bool Is_Powered_On(void) const;
 		int Tinted_Brightness(int cellbrightness);

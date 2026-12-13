@@ -286,7 +286,8 @@ class TechnoTypeClass : public ObjectTypeClass
 		char GroupAs[31];
 		AresActionCursors Cursors;
 		char const *Selection_Group() const { return GroupAs[0] ? GroupAs : Name(); }
-		AresFactories::Mask Operators;
+		AresFactories::Mask Operators, PoweredBy;
+		bool Needs_Power_Center() const { return PoweredUnit || PoweredBy.Any(); }
 		int HijackerEnterSound, HijackerLeaveSound, HijackerKillPilots;
 		bool HijackerAllowed, HijackerOneTime, HijackerBreakMindControl;
 		bool CanDrive, CanBeDriven, AnyOperator;

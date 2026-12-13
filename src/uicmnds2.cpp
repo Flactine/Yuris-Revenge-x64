@@ -133,6 +133,14 @@ LocalizedText &Current_Text()
 }
 }
 
+const wchar_t *AresCSF::CommandText(const char *label, const wchar_t *english, const wchar_t *chinese)
+{
+	// Stock CSF files need not contain the additional Ares command labels.
+	auto &table = Current_Text().Table;
+	if (auto *entry = table.Find(label)) return entry->Text.c_str();
+	return table.Language == CSF_CHINESE ? chinese : english;
+}
+
 int __fastcall StringTable::ReadFile(char const *name)
 {
 	CCFileClass input(name);

@@ -264,7 +264,7 @@ class TechnoClass : public RadioClass
 		bool DriverKilled;
 		bool SurvivorsDone;
 		void Credit_Kill_Experience(TechnoClass &killer, int points) const;
-		bool OperatorDeactivated;
+		bool OperatorDeactivated, PowerDeactivated;
 		AresEffects::List Effects;
 #endif
 

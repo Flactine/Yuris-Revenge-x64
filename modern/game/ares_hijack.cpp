@@ -125,7 +125,8 @@ bool Enter(InfantryClass &driver, TechnoClass &vehicle)
     }
     if (restart && vehicle.Deactivated && (!passenger || IsOperator(target, type))) {
         if (vehicle.IsUnderEMP()) vehicle.EMPDeactivated = true;
-        else if (!target.PoweredUnit || vehicle.House->GainedPoweredCenter(&target)) vehicle.Reactivate();
+        else if (!target.Needs_Power_Center() || vehicle.House->GainedPoweredCenter(&target)) vehicle.Reactivate();
+        else if (target.PoweredBy.Any()) vehicle.PowerDeactivated = true;
     }
     vehicle.QueueMission(vehicle.House->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT, true);
     return true;

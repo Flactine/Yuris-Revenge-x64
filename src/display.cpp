@@ -71,6 +71,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "super.h"
 #include "game/ares_sw.h"
+#include "game/ares_toggle_power.h"
 #endif
 #include "surface.h"
 #include "tactical.h"
@@ -1368,6 +1369,17 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (action == ACTION_TOGGLE_POWER || action == ACTION_NO_TOGGLE_POWER) {
+		const bool allowed = !shadow && action == ACTION_TOGGLE_POWER;
+		const int id = allowed ? AresNamedCursor::TogglePower : AresNamedCursor::NoTogglePower;
+		// The TS MouseType enum numbers differ from the YR Power and Disallowed slots.
+		if (!MouseClass::Use_Custom(AresNamedCursor::At(id), wsmall)) {
+			const int stock = allowed ? 55 : int(MOUSE_DISALLOWED);
+			if (!MouseClass::Use_Custom(MouseClass::Stock_Cursor(stock), wsmall))
+				Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+		}
+		return;
+	}
 	if (unsigned(IsTargettingMode) < unsigned(SuperWeaponTypes.Count())) {
 		auto const &type = *SuperWeaponTypes[IsTargettingMode];
 		bool blocked = action == ACTION_NO_FORCE_SHIELD;
@@ -1484,12 +1496,6 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 			break;
 		case ACTION_TOTE:
 			if (named(AresNamedCursor::Tote)) return;
-			break;
-		case ACTION_TOGGLE_POWER:
-			if (named(AresNamedCursor::TogglePower)) return;
-			break;
-		case ACTION_NO_TOGGLE_POWER:
-			if (named(AresNamedCursor::NoTogglePower)) return;
 			break;
 		case ACTION_HEAL:
 			if (named(hover && (hover->Organic || hover->Fetch_RTTI() == RTTI_INFANTRYTYPE)
@@ -1910,6 +1916,21 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		return;
 	}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Power clicks are house commands. Never dispatch them as orders to a
+	// group selected by hotkey after entering the mode.
+	if (action == ACTION_TOGGLE_POWER || action == ACTION_NO_TOGGLE_POWER) {
+		if (IsPowerMode && action == ACTION_TOGGLE_POWER &&
+			YR::TogglePower::CanClick(PlayerPtr, object, Session.MultiplayerObserver)) {
+			auto *site = static_cast<BuildingClass *>(object);
+			OutList.Add(EventClass(PlayerPtr->HeapID, site->IsOn ? EventClass::POWEROFF : EventClass::POWERON,
+				TargetClass(site)));
+		}
+		IsTentative = false;
+		FUN_00731CF0();
+		return;
+	}
+#endif
 	int empty_band = 0;
 	if (IsRubberBand) {
 		TacticalMap->IsToRedraw = true;
@@ -1999,6 +2020,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		Active_Click(object, cell, action);
 		TechnoClass::Reset_Action_Line_Timer();
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (action == ACTION_TOGGLE_POWER && object->RTTI == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)object;
 			if (building->IsOn) {
@@ -2006,7 +2028,9 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			} else {
 				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::POWERON, TargetClass(building)));
 			}
-		} else if (action == ACTION_PLACE_BEACON) {
+		} else
+#endif
+		if (action == ACTION_PLACE_BEACON) {
 			if (!Session.MultiplayerObserver) {
 				BeaconManager.PlaceBeacon(PlayerPtr->HeapID, cell.As_Coord(Map[cell].Height * LEVEL_LEPTON_H));
 			}
@@ -2227,6 +2251,11 @@ void DisplayClass::Power_Mode_Control(int control)
 			break;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (mode && (!Rule || !Rule->TogglePowerAllowed || !PlayerPtr ||
+		PlayerPtr->IsDefeated || Session.MultiplayerObserver)) return;
+	if (mode && !PendingObject) IsTargettingMode = SUPER_NONE;
+#endif
 	if (mode != IsPowerMode && !PendingObject) {
 		Set_Default_Mouse(MOUSE_NORMAL, false);
 		IsRepairMode = false;
