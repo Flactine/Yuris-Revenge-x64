@@ -31,6 +31,9 @@ $blit = Join-Path $output 'blit.obj'
 $replaced = @('tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj')
 $extra = @()
 $updated = @('modern/display/dx11_sprite_raster')
+if ($Fixture -eq 'battlefield_anim_check') {
+    $updated += 'src/building'
+}
 if ($Fixture -eq 'dx11_scene_planes_check') {
     $updated += 'modern/game/gpu_shroud'
 }

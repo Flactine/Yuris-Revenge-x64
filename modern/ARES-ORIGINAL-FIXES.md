@@ -48,7 +48,7 @@
 | [Robot Tank Sounds On Loading Screen](https://ares-developers.github.io/Ares-docs/bugfixes/type1/soundsplayingwhenloading.html) | 已实现 | TechnoClass::Deactivate，只在 ScenarioActive 时播放断电声 |
 | [Spying on Allied Buildings](https://ares-developers.github.io/Ares-docs/bugfixes/type1/spyingalliedbuildings.html) | 已实现 | BuildingClass::Infiltrate，拒绝同属方和盟友 |
 | [Super Weapon Option Affected Campaigns](https://ares-developers.github.io/Ares-docs/bugfixes/type1/superweaponoption.html) | 已实现 | HouseClass 的超武检查，战役不受遭遇战开关影响 |
-| [Tech Structures and Animations](https://ares-developers.github.io/Ares-docs/bugfixes/type1/techstructuresneedsengineer.html) | 已实现 | BuildingClass::PlayAnim，NeedsEngineer 且尚未占领时不启动 Active 动画及其受损替代 |
+| [Tech Structures and Animations](https://ares-developers.github.io/Ares-docs/bugfixes/type1/techstructuresneedsengineer.html) | 已实现 | BuildingClass::PlayAnim，NeedsEngineer 且尚未占领时保留受电力控制的动画图像并停止推进，受损替代保持停用，工程师占领后沿原上电流程恢复。Powered=no 的图层保留原配置行为 |
 | [Temporal Warheads and Potential Occupation Targets](https://ares-developers.github.io/Ares-docs/bugfixes/type1/temporalwarheadsandpotentialoccupationtargets.html) | 已实现 | FootClass::Detach，完整失效时强制清除占领目标；仅临时隐藏仍保留活动的占领目标 |
 | [Temporal Warheads Earn Experience By Killing Friendly Units](https://ares-developers.github.io/Ares-docs/bugfixes/type1/temporalwarheadsearnexperiencebykillingfriendlyunits.html) | 已实现 | TemporalClass::AI，统一销毁登记中的友军过滤 |
 | [Temporal Warheads Gain Double Experience](https://ares-developers.github.io/Ares-docs/bugfixes/type1/temporalwarheadsgaindoubleexperience.html) | 已实现 | TemporalClass::AI，移除重复经验发放 |

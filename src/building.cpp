@@ -7641,9 +7641,6 @@ void BuildingClass::Set_Anim_Coords(void)
 // FUNCTION: GAMEMD 0x00451890
 void BuildingClass::PlayAnim(char const * name, BAnimType anim, bool damaged, bool garrisoned, int delay)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class->NeedsEngineer && !HasEngineer && anim >= BANIM_ACTIVE_ONE && anim <= BANIM_ACTIVE_FOUR) return;
-#endif
 	Set_Anim_Damage_State(damaged);
 
 	AnimType animtype = AnimTypeClass::From_Name(name);
@@ -7670,7 +7667,14 @@ void BuildingClass::PlayAnim(char const * name, BAnimType anim, bool damaged, bo
 
 		Anims[anim] = animptr;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Offline technology keeps its current artwork. Disable advances,
+		// including replacement damage art, until the engineer powers it on.
+		if (Class->AnimData[anim].Powered && ((Class->NeedsEngineer && !HasEngineer) ||
+			(!(IsPoweredOn && IsPowerOnline()) && Class->IsPowered))) {
+#else
 		if (!(IsPoweredOn && IsPowerOnline()) && Class->IsPowered && Class->AnimData[anim].Powered) {
+#endif
 			animptr->Disable();
 		}
 

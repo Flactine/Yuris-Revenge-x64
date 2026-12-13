@@ -9,6 +9,8 @@
 #include "_rules.h"
 #include "_tactica.h"
 #include "anim.h"
+#include "building.h"
+#include "builtype.h"
 #include "convert.h"
 #include "display.h"
 #include "dsurface.h"
@@ -244,6 +246,110 @@ bool Compare(const ScenePixels& expected, const ScenePixels& actual)
     }
     return true;
 }
+
+// These entry points need a building's animation slots, without creating a
+// complete house or submitting the fixture building to a live map.
+class TechBuilding : public BuildingClass {
+public:
+    explicit TechBuilding(NoInitClass const& init) : BuildingClass(init) {}
+    Coord Render_Coord() const override { return Coord(640, 640, 0); }
+};
+
+bool Check_Tech_Animation(ID3D11Device& device, ID3D11DeviceContext& context, Scene& scene)
+{
+    BuildingTypeClass type("TECHFIXTURE");
+    type.NeedsEngineer = true;
+    Animation normal("TECHNORMAL", 1, 0, false), damaged("TECHDAMAGED", 2, 0, false);
+    normal.shape.Add_Shadow();
+    damaged.shape.Add_Shadow();
+    for (auto* art : {&normal.type, &damaged.type}) {
+        art->End = art->LoopEnd = 2;
+        art->MiddleFrameIndex = -1;
+        art->Rate = 1;
+        art->Normalized = false;
+        art->ShouldUseCellDrawer = false;
+    }
+    auto storage = std::make_unique<unsigned char[]>(sizeof(TechBuilding));
+    auto& building = *new (storage.get()) TechBuilding(NoInitClass());
+    building.Class = &type;
+    building.IsOn = true;
+    building.Strength = 100;
+    std::strcpy(type.AnimData[BANIM_ACTIVE_ONE].Anim, "TECHNORMAL");
+    std::strcpy(type.AnimData[BANIM_ACTIVE_ONE].AnimDamaged, "TECHDAMAGED");
+    const auto frameBefore = Frame;
+    const auto render = [&](AnimClass& anim, ScenePixels& picture) {
+        // The constructor deliberately cannot enter the inactive fixture map.
+        // Draw through the production tactical layer using its real SHP data.
+        anim.PositionCoord = building.Render_Coord();
+        anim.IsInLimbo = false;
+        ScenePixels cpu{}, replay{};
+        if (!scene.Draw(device, context, {&anim}, false, {}, cpu, false) ||
+            !scene.Draw(device, context, {&anim}, true, {{false}}, picture, false) || !Compare(cpu, picture) ||
+            !scene.Draw(device, context, {&anim}, true, {{false}}, replay, true) || !Compare(cpu, replay)) return false;
+        DisplayClass::Layer[LAYER_GROUND].Clear();
+        return true;
+    };
+    const auto run = [&]() {
+        building.PlayAnim("TECHNORMAL", BANIM_ACTIVE_ONE, false, false, 0);
+        auto* anim = building.Anims[BANIM_ACTIVE_ONE];
+        if (!Require(anim && anim->PowerOff && !anim->Invisible,
+                "uncaptured tech must create visible, stopped animation art")) return false;
+        ScenePixels first{}, paused{}, hurt{}, restored{};
+        if (!render(*anim, first)) return false;
+        anim->SkipProcessOnce = false;
+        Frame += 10;
+        anim->AI();
+        if (!Require(anim->Animation.Fetch_Stage() == 0, "uncaptured animation advanced") ||
+            !render(*anim, paused) || !Compare(first, paused)) return false;
+        Release_Sprite_Device();
+        if (!render(*anim, restored) || !Compare(first, restored)) return false;
+        building.PlayNthAnim(BANIM_ACTIVE_ONE, true, false, 0);
+        anim = building.Anims[BANIM_ACTIVE_ONE];
+        if (!Require(anim && anim->Type == &damaged.type && anim->PowerOff,
+                "damaged replacement must remain visible and stopped") ||
+            !render(*anim, hurt) || !Require(hurt != first, "damage art did not replace normal art")) return false;
+        anim->SkipProcessOnce = false;
+        Frame += 10;
+        anim->AI();
+        if (!Require(anim->Animation.Fetch_Stage() == 0, "damaged uncaptured animation restarted")) return false;
+        building.HasEngineer = true;
+        building.Power_On();
+        if (!Require(building.Anims[BANIM_ACTIVE_ONE] == anim && !anim->PowerOff,
+                "capture must resume the existing attachment")) return false;
+        Frame += 10;
+        anim->AI();
+        if (!Require(anim->Animation.Fetch_Stage() == 1, "captured attachment did not advance")) return false;
+        building.HasEngineer = false;
+        building.Power_Off();
+        building.PlayNthAnim(BANIM_ACTIVE_ONE, false, false, 0);
+        anim = building.Anims[BANIM_ACTIVE_ONE];
+        if (!Require(anim && anim->Type == &normal.type && anim->PowerOff,
+                "repair replacement must preserve stopped state")) return false;
+        type.AnimData[BANIM_ACTIVE_TWO].Powered = false;
+        building.PlayAnim("TECHNORMAL", BANIM_ACTIVE_TWO, false, false, 0);
+        auto* flag = building.Anims[BANIM_ACTIVE_TWO];
+        if (!Require(flag && !flag->PowerOff, "unpowered artwork must retain its configured behavior")) return false;
+        type.NeedsEngineer = false;
+        building.PlayAnim("TECHNORMAL", BANIM_ACTIVE_THREE, false, false, 0);
+        auto* ordinary = building.Anims[BANIM_ACTIVE_THREE];
+        if (!Require(ordinary && !ordinary->PowerOff, "ordinary building must not require an engineer")) return false;
+        type.IsPowered = true;
+        building.PlayAnim("TECHNORMAL", BANIM_ACTIVE_THREE, false, false, 0);
+        ordinary = building.Anims[BANIM_ACTIVE_THREE];
+        return Require(ordinary && ordinary->PowerOff, "ordinary power loss must still stop powered art");
+    };
+    const bool ok = run();
+    DisplayClass::Layer[LAYER_GROUND].Clear();
+    for (const auto slot : {BANIM_ACTIVE_ONE, BANIM_ACTIVE_TWO, BANIM_ACTIVE_THREE}) {
+        auto* anim = std::exchange(building.Anims[slot], nullptr);
+        delete anim;
+    }
+    // No ordinary building lifetime began. Its zeroed fixture storage has no
+    // registered building, owner, extensions or other allocated members.
+    Frame = frameBefore;
+    if (ok) std::puts("PASS: uncaptured tech art, stopped damage/repair replacements, capture resume, GPU and replay.");
+    return ok;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -273,6 +379,8 @@ int main(int argc, char** argv)
     palette[3] = RGBClass(100, 10, 250);
     ConvertClass drawer(palette, palette, *scene.target, 5, false);
     AnimDrawer = &drawer;
+
+    if (!Check_Tech_Animation(*device.Get(), *context.Get(), scene)) return 1;
 
     Animation first("FIRST", 1, 0, true);
     first.type.Flat = true;
