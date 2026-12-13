@@ -1830,12 +1830,26 @@ restart:
 							Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
 
 							if (PacketTransport == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								// Keep the LAN lobby and its per-machine address identity.
+								// Only the underlying datagrams change from IPX to IPv4.
+								PacketTransport = new UDPInterfaceClass;
+								const bool initialized = PacketTransport->Init() && Net2Init_Network();
+								if (initialized) {
+									Darken_Surface(NULL, true);
+								} else {
+									WWMessageBox().Process(L"Could not open the LAN UDP socket. Check the network settings and try again.",
+										StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
+								}
+								if (initialized && Net2Remote_Connect()) {
+#else
 								PacketTransport = new IPXInterfaceClass;
 								PacketTransport->Init();
 
 								Darken_Surface(NULL, true);
 
 								if (Net2Init_Network() && Net2Remote_Connect()) {
+#endif
 									process = false;
 								} else {
 									Session.Type = GAME_NORMAL;

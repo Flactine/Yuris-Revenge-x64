@@ -62,6 +62,14 @@ public:
     int IncomingUsed() const { return InBuffersUsed; }
     int OutgoingUsed() const { return OutBuffersUsed; }
     int IncomingCount() const { return InBuffers.Count(); }
+    bool HasLanDiscovery() const
+    {
+        // Keep the real discovery packet queued, never broadcast it on the host LAN.
+        const unsigned char broadcast[]{255, 255, 255, 255};
+        return OutBuffers.Count() == 1 && OutBuffers[0]->IsBroadcast &&
+            !std::memcmp(OutBuffers[0]->Address + 4, broadcast, sizeof(broadcast)) &&
+            OutBuffers[0]->SrcPort == port && AlternateSocket == INVALID_SOCKET;
+    }
     int AlternatePosition() const { return AltOutBufferArrayPos; }
     void SeedBroadcastCRC() { for (auto &buffer : StaticOutBuffers) buffer.CRC = 0xdeadbeef; }
     void Poll()
@@ -188,6 +196,35 @@ int main(int argc, char **argv)
         Check(Read(*second, first->port) == payload, "actual asynchronous read notification");
         first->Stop_Listening(); second->Stop_Listening();
         Listening[0] = Listening[1] = nullptr;
+    } else if (mode == "native") {
+        NetworkFixtureSession.Type = GAME_IPX;
+        IPXProtocol = 1;
+        const auto channel = htons(first->port);
+        first->Close();
+        Check(first->Open_Socket(channel) && first->Get_Port() == first->port, "open LAN manager channel");
+        auto duplicate = std::make_unique<Endpoint>();
+        Check(!duplicate->Open_Socket(channel), "busy LAN channel rejected");
+        BOOL broadcast = FALSE;
+        int length = sizeof(broadcast);
+        Check(getsockopt(first->Handle(), SOL_SOCKET, SO_BROADCAST, reinterpret_cast<char *>(&broadcast),
+                         &length) == 0 && broadcast, "LAN discovery enabled");
+        Check(first->Start_Listening(), "native LAN listener");
+        first->Stop_Listening();
+        first->Close_Socket();
+        Check(first->Open_Socket(channel), "LAN reopens after returning to menu");
+        first->Broadcast(payload.data(), payload.size(), false);
+        Check(first->HasLanDiscovery(), "one limited broadcast on the selected channel after reentry");
+        first->Discard_Out_Buffers();
+
+        // Substitute a local peer for the broadcast destination. A matching
+        // Internet router alias must have no effect in a LAN session.
+        NetworkFixtureSession.PacketRouterAddressTranslate = Loopback();
+        Send(*first, *second, payload, true);
+        Check(Read(*second, first->port) == payload, "direct LAN discovery preserves the peer");
+        Send(*second, *first, payload);
+        Check(Read(*first, second->port) == payload, "direct LAN reply");
+        first->Close();
+        Check(duplicate->Open_Socket(channel), "failed listener can retry after release");
     } else if (mode == "openfailure") {
         auto unopened = std::make_unique<Endpoint>();
         Check(!unopened->Start_Listening(), "invalid primary socket cannot start listening");

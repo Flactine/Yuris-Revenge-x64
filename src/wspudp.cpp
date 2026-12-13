@@ -74,7 +74,11 @@ UDPInterfaceClass::~UDPInterfaceClass (void)
 	Clear_Broadcast_Addresses();
 
 	while ( LocalAddresses.Count() ) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] LocalAddresses[0];
+#else
 		delete LocalAddresses[0];
+#endif
 		LocalAddresses.Delete_Index(0);
 	}
 
@@ -85,7 +89,11 @@ UDPInterfaceClass::~UDPInterfaceClass (void)
 void UDPInterfaceClass::Clear_Broadcast_Addresses(void)
 {
 	while ( BroadcastAddresses.Count() ) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] BroadcastAddresses[0];
+#else
 		delete BroadcastAddresses[0];
+#endif
 		BroadcastAddresses.Delete_Index(0);
 	}
 }
@@ -255,7 +263,11 @@ bool UDPInterfaceClass::Init_Ports (void)
 }
 
 // FUNCTION: GAMEMD 0x007B3450
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool UDPInterfaceClass::Open_Socket ( SOCKET socket_number )
+#else
 bool UDPInterfaceClass::Open_Socket ( SOCKET )
+#endif
 {
 	LINGER ling;
 	struct sockaddr_in addr;
@@ -265,7 +277,12 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!OpenSocket((unsigned short) UDPListenPort)) return(false);
+	// The LAN manager passes its configured socket in network byte order.
+	// Peers on different machines use the same UDP port for discovery and play.
+	const bool lan = Session.Type == GAME_IPX;
+	const unsigned short listen_port = lan ? ntohs(static_cast<unsigned short>(socket_number))
+	                                       : static_cast<unsigned short>(UDPListenPort);
+	if (!listen_port || !OpenSocket(listen_port)) return(false);
 #else
 	OpenSocket((unsigned short) UDPListenPort);
 #endif
@@ -274,9 +291,16 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 
 	char hostname[128];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Get_Host_Name(hostname, sizeof(hostname))) {
+		Close_Socket();
+		return false;
+	}
+#else
 	if (gethostname(hostname, 128) != 0) {
 		DebugString("Host name is '%s'\n", hostname);
 	}
+#endif
 
 	DebugString("About to call gethostbyname\n");
 
@@ -284,10 +308,18 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 
 	if (host_info == NULL) {
 		DebugString("gethostbyname failed! Error code %d\n", LAST_ERROR);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Close_Socket();
+		return false;
+#endif
 	}
 
 	while ( LocalAddresses.Count() ) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] LocalAddresses[0];
+#else
 		delete LocalAddresses[0];
+#endif
 		LocalAddresses.Delete_Index(0);
 	}
 
@@ -305,6 +337,19 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 		LocalAddresses.Add (a);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (lan) {
+		const BOOL enabled = TRUE;
+		if (setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char *>(&enabled),
+		               sizeof(enabled)) == SOCKET_ERROR) {
+			Close_Socket();
+			return false;
+		}
+		Clear_Broadcast_Addresses();
+		Set_Broadcast_Address("255.255.255.255", listen_port);
+		return true; // LAN has no Internet packet router or alternate socket.
+	}
+#endif
 	DebugString("About to open alternate UDP socket\n");
 
 	AlternateSocket = socket(AF_INET, SOCK_DGRAM, 0);
@@ -601,6 +646,12 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT wParam, LONG lPa
 					addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 				}
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Session.Type == GAME_IPX) {
+					// Never translate the LAN broadcast into a router loopback.
+					addr.sin_port = htons(packet->SrcPort ? packet->SrcPort : Port);
+				} else {
+#endif
 				if (packet->SrcPort) {
 					addr.sin_port = htons(packet->SrcPort);
 				} else {
@@ -611,6 +662,9 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT wParam, LONG lPa
 					addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 					addr.sin_port = htons((unsigned short)DAT_00841F3C);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				}
+#endif
 			}
 
 			{

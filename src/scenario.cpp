@@ -127,6 +127,9 @@ void Clear_Anim_Attachments();
 #include "wincomm.h"
 #include "wonline.h"
 #include "wspipx.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "wspudp.h"
+#endif
 #include "wsproto.h"
 #include "bench.hh"
 #include <stddef.h>
@@ -1356,7 +1359,11 @@ void Do_Win(void)
 				delete PacketTransport;
 			}
 			PacketTransport = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			PacketTransport = new UDPInterfaceClass;
+#else
 			PacketTransport = new IPXInterfaceClass;
+#endif
 		}
 
 		PacketTransport->Init();
@@ -1532,7 +1539,11 @@ void Do_Lose(void)
 					delete PacketTransport;
 				}
 				PacketTransport = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				PacketTransport = new UDPInterfaceClass;
+#else
 				PacketTransport = new IPXInterfaceClass;
+#endif
 			}
 
 			PacketTransport->Init();
