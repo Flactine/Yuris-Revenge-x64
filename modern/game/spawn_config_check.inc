@@ -2,11 +2,21 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 
 #include "game/spawn.h"
+#include "game/client_assets.h"
 #include <string_view>
 
 static void SpawnConfigChecks()
 {
     using namespace YR::Spawn;
+    char suffix[3]{};
+    Check(!ReadAssetSuffix(suffix) && !strcmp(Assets().rules, "RULESMD.INI") &&
+        !strcmp(MissionFile("alternate.ini"), "alternate.ini"),
+        "standalone startup ignores client assets and preserves the caller's mission file");
+    Check(ParseAssetSuffix("ra2Mo.ini", suffix) && !strcmp(suffix, "MO") &&
+        !ParseAssetSuffix("RA2MD.ini", suffix) && !ParseAssetSuffix("RA2.ini", suffix) &&
+        !ParseAssetSuffix("RA2*.ini", suffix) && !ParseAssetSuffix("RA2??.ini", suffix) &&
+        !ParseAssetSuffix("RA2MO.bak", suffix) && !ParseAssetSuffix("..\\RA2MO.ini", suffix),
+        "spawn accepts only two-letter custom client asset suffixes");
     Config cfg;
     std::wstring error;
     auto parse = [&](std::string_view bytes) { return ParseConfig(bytes, cfg, error); };

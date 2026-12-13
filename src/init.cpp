@@ -17,6 +17,7 @@
 #include "msgloop.h"
 #include "game/skirmish_seed.h"
 #include "game/spawn.h"
+#include "game/client_assets.h"
 #include <algorithm>
 #include <bit>
 #endif
@@ -376,7 +377,11 @@ int Init_Game(int, char *[])
 	LogicalSurface = HiddenSurface;
 
 	FUN_004068E0("Reading SOUNDMD.INI\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass voc_file(YR::Spawn::Assets().sound);
+#else
 	CCFileClass voc_file("SOUNDMD.INI");
+#endif
 	if (!voc_file.Is_Available()) {
 		FUN_004068E0("Failed to find SOUNDMD.INI!\n");
 		return -1;
@@ -390,7 +395,11 @@ int Init_Game(int, char *[])
 	FUN_007510D0(voc_ini);
 
 	FUN_004068E0("Reading EVAMD.INI\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass eva_file(YR::Spawn::Assets().eva);
+#else
 	CCFileClass eva_file("EVAMD.INI");
+#endif
 	if (!eva_file.Is_Available()) {
 		FUN_004068E0("Failed to find EVAMD.INI!\n");
 		return -1;
@@ -404,7 +413,11 @@ int Init_Game(int, char *[])
 	FUN_00753000(eva_ini);
 
 	FUN_004068E0("Reading THEMEMD.INI\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass theme_file(YR::Spawn::Assets().theme);
+#else
 	CCFileClass theme_file("THEMEMD.INI");
+#endif
 	if (!theme_file.Is_Available()) {
 		FUN_004068E0("Failed to find THEMEMD.INI!\n");
 		return -1;
@@ -492,7 +505,12 @@ void Init_Campaigns(void)
 {
 	bool found = false;
 	WIN32_FIND_DATA fd;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HANDLE handle = _stricmp(YR::Spawn::Assets().battle, "BATTLEMD.INI")
+		? INVALID_HANDLE_VALUE : FindFirstFile("BATTLEMD*.INI", &fd);
+#else
 	HANDLE handle = FindFirstFile("BATTLEMD*.INI", &fd);
+#endif
 
 	while (handle != INVALID_HANDLE_VALUE) {
 		if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
@@ -523,7 +541,11 @@ void Init_Campaigns(void)
 	}
 
 	if (!found) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CCFileClass file(YR::Spawn::Assets().battle);
+#else
 		CCFileClass file("BATTLEMD.INI");
+#endif
 		CCINIClass * ini = new CCINIClass;
 
 		if (ini != NULL) {
@@ -543,7 +565,12 @@ bool Init_Rules(void)
 
 	bool found = false;
 	WIN32_FIND_DATA fd;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HANDLE handle = _stricmp(YR::Spawn::Assets().rules, "RULESMD.INI")
+		? INVALID_HANDLE_VALUE : FindFirstFile("RULEMD*.INI", &fd);
+#else
 	HANDLE handle = FindFirstFile("RULEMD*.INI", &fd);
+#endif
 
 	while (handle != INVALID_HANDLE_VALUE) {
 		if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
@@ -577,11 +604,15 @@ bool Init_Rules(void)
 	}
 
 	if (!found) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CCFileClass file(YR::Spawn::Assets().rules);
+#else
 		CCFileClass file("RULESMD.INI");
+#endif
 		CCINIClass * rule = new CCINIClass;
 		rule->Load(file, false, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		rule->Load_Includes("RULESMD.INI");
+		rule->Load_Includes(YR::Spawn::Assets().rules);
 #endif
 		Rules.Add_Head(rule);
 	}
@@ -590,14 +621,18 @@ bool Init_Rules(void)
 		return false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass art_file(YR::Spawn::Assets().art);
+#else
 	CCFileClass art_file("ARTMD.INI");
+#endif
 	if (!ArtINI.Load(art_file, false, false)) {
 		FUN_004068E0("Failed to load ARTMD.INI!\n");
 		return false;
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ArtINI.Load_Includes("ARTMD.INI");
+	ArtINI.Load_Includes(YR::Spawn::Assets().art);
 #endif
 	if (Rules.Count() == 1) {
 		RuleINI = Rules[0];
@@ -649,7 +684,11 @@ bool Init_Rules(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass ai_file(YR::Spawn::Assets().ai);
+#else
 	CCFileClass ai_file("AIMD.INI");
+#endif
 	AIINI.Load(ai_file, true, false);
 
 	return true;
@@ -2688,18 +2727,40 @@ MFCD * DAT_00884E54;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void Load_Modern_Expansion_Mixfiles()
 {
-	int index;
-	char name[64];
-	MFCD * expand;
-	for (index = 99; index >= 0; index--) {
-		sprintf(name, "EXPANDMD%02d.MIX", index);
-		if (RawFileClass(name).Is_Available()) {
-			expand = new MFCD(name, &FastKey);
-			if (expand != NULL) {
-				ExpandMix.Add(expand);
-				DebugStringNoPrefix(" %s", name);
+	auto mount = [](const char* name) {
+		auto* expand = new MFCD(name, &FastKey);
+		ExpandMix.Add(expand);
+		DebugStringNoPrefix(" %s", name);
+	};
+	char name[32];
+	char suffix[3];
+	if (YR::Spawn::ReadAssetSuffix(suffix)) {
+		// MIX lookup takes the first match. Mount client patches before MD,
+		// highest number first, regardless of filesystem enumeration order.
+		sprintf_s(name, "EXPAND%s??.MIX", suffix);
+		WIN32_FIND_DATAA entry{};
+		HANDLE handle = FindFirstFileA(name, &entry);
+		if (handle != INVALID_HANDLE_VALUE) {
+			bool present[100]{};
+			do {
+				const char* file = entry.cFileName;
+				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || strlen(file) != 14 ||
+					_strnicmp(file, name, 8) || _stricmp(file + 10, ".MIX")) continue;
+				const unsigned tens = file[8] - '0', ones = file[9] - '0';
+				if (tens < 10 && ones < 10) present[tens * 10 + ones] = true;
+			} while (FindNextFileA(handle, &entry));
+			FindClose(handle);
+			for (int index = 99; index >= 0; --index) {
+				if (!present[index]) continue;
+				sprintf_s(name, "EXPAND%s%02d.MIX", suffix, index);
+				mount(name);
 			}
 		}
+		YR::Spawn::ResolveClientAssets(suffix);
+	}
+	for (int index = 99; index >= 0; --index) {
+		sprintf_s(name, "EXPANDMD%02d.MIX", index);
+		if (RawFileClass(name).Is_Available()) mount(name);
 	}
 }
 #endif

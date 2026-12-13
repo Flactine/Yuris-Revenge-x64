@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn.h"
+#include "game/client_assets.h"
 #include "ccfile.h"
 #include "geometry.h"
 #include "scenario.h"
@@ -13,6 +14,53 @@ namespace {
 bool requested = false;
 bool failed = false;
 Config request;
+ClientAssets assets;
+
+void ResolveIni(char (&name)[16], const char (&suffix)[3])
+{
+    char candidate[16];
+    strcpy_s(candidate, name);
+    memcpy(candidate + strlen(candidate) - strlen("MD.INI"), suffix, 2);
+    if (CCFileClass(candidate).Is_Available()) strcpy_s(name, candidate);
+}
+}
+
+const ClientAssets& Assets() { return assets; }
+
+bool ParseAssetSuffix(const char* settings, char (&suffix)[3])
+{
+    if (!settings || strlen(settings) != 9 || _strnicmp(settings, "RA2", 3)
+        || _stricmp(settings + 5, ".ini") || !_strnicmp(settings + 3, "MD", 2))
+        return false;
+    const auto letter = [](char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : int(c); };
+    const int a = letter(settings[3]), b = letter(settings[4]);
+    if (a < 'A' || a > 'Z' || b < 'A' || b > 'Z') return false;
+    suffix[0] = static_cast<char>(a);
+    suffix[1] = static_cast<char>(b);
+    suffix[2] = 0;
+    return true;
+}
+
+bool ReadAssetSuffix(char (&suffix)[3])
+{
+    if (!Enabled()) return false;
+    char settings[64]{};
+    GetPrivateProfileStringA("Settings", "SettingsFile", "", settings, sizeof settings,
+        ".\\Resources\\ClientDefinitions.ini");
+    return ParseAssetSuffix(settings, suffix);
+}
+
+void ResolveClientAssets(const char (&suffix)[3])
+{
+    assets = {};
+    ResolveIni(assets.rules, suffix);
+    ResolveIni(assets.art, suffix);
+    ResolveIni(assets.ai, suffix);
+    ResolveIni(assets.battle, suffix);
+    ResolveIni(assets.mission, suffix);
+    ResolveIni(assets.sound, suffix);
+    ResolveIni(assets.eva, suffix);
+    ResolveIni(assets.theme, suffix);
 }
 
 void Enable() { requested = true; }
@@ -32,7 +80,8 @@ bool Fail(const wchar_t* reason)
 
 const char* MissionFile(const char* fallback)
 {
-    return requested && request.readMissionSection ? "spawn.ini" : fallback;
+    if (!requested) return fallback;
+    return request.readMissionSection ? "spawn.ini" : assets.mission;
 }
 
 const char* MissionSection(const char* scenario)
@@ -47,8 +96,12 @@ bool Prepare()
     Session.LoadGame = false;
     Session.Type = request.mode == Mode::Skirmish ? GAME_SKIRMISH : GAME_NORMAL;
     if (request.mode == Mode::Load) return LoadSaved(request);
-    if (strlen(request.scenario) < 5 || !CCFileClass(request.scenario).Is_Available())
-        return Fail(L"Cannot find the scenario specified by spawn.ini in the game directory or loaded MIX files.");
+    if (strlen(request.scenario) < 5 || !CCFileClass(request.scenario).Is_Available()) {
+        wchar_t message[384]{};
+        swprintf_s(message, L"Cannot find the spawn.ini scenario '%hs' in the game directory or loaded MIX files.",
+            request.scenario);
+        return Fail(message);
+    }
     Scen->Set_Scenario_Name(request.scenario);
     Options.GameSpeed = Session.Options.GameSpeed = request.gameSpeed;
     if (request.mode == Mode::Skirmish) return PrepareSkirmish(request);

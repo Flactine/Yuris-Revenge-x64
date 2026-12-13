@@ -8,6 +8,7 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/client_assets.h"
 #include <climits>
 #include <cmath>
 #endif
@@ -3836,10 +3837,14 @@ int RulesClass::Get_AI_Unique_ID(void)
 void RulesClass::Load_Art_INI(void)
 {
 	ArtINI.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass art(YR::Spawn::Assets().art);
+#else
 	CCFileClass art("ARTMD.INI");
+#endif
 	ArtINI.Load(art, false, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ArtINI.Load_Includes("ARTMD.INI");
+	ArtINI.Load_Includes(YR::Spawn::Assets().art);
 #endif
 }
 
