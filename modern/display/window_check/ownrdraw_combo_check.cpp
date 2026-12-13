@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exercise the production handlers with hidden Win32 controls.
+#include "../../../src/ownrdraw.cpp"
+
+#include <stdexcept>
+
+namespace {
+void Require(bool ok, const char* message)
+{
+    if (!ok) throw std::runtime_error(message);
+}
+
+unsigned changes;
+HWND changedControl;
+WORD changedId;
+LRESULT CALLBACK Parent(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_COMMAND && HIWORD(wparam) == CBN_SELCHANGE) {
+        ++changes;
+        changedControl = reinterpret_cast<HWND>(lparam);
+        changedId = LOWORD(wparam);
+    }
+    return DefWindowProcA(window, message, wparam, lparam);
+}
+
+void Commands(HWND parent)
+{
+    MSG posted{};
+    while (PeekMessage(&posted, parent, WM_COMMAND, WM_COMMAND, PM_REMOVE)) DispatchMessage(&posted);
+}
+
+void Click(HWND combo, int x, int y, bool sends = true, UINT message = WM_LBUTTONDOWN)
+{
+    // A real mouse press goes to the capture owner even over the combo.
+    HWND target = GetCapture();
+    if (target && target == Find_Data(combo)->ComboBox.dropdown) {
+        POINT point{x, y};
+        MapWindowPoints(combo, target, &point, 1);
+        SendMessage(target, message, MK_LBUTTON, MAKELPARAM(point.x, point.y));
+        SendMessage(target, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+        return;
+    }
+    SendMessage(combo, message, MK_LBUTTON, MAKELPARAM(x, y));
+    SendMessage(combo, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+    MSG posted{};
+    const bool queued = PeekMessage(&posted, combo, CB_SHOWDROPDOWN, CB_SHOWDROPDOWN, PM_REMOVE);
+    if (queued != sends) {
+        RECT client{}; GetClientRect(combo, &client);
+        std::fprintf(stderr, "click id=%d (%d,%d) queued=%d expected=%d style=%08lx client=%ldx%ld handler=%p data=%p\n",
+            GetDlgCtrlID(combo), x, y, queued, sends, GetWindowLong(combo, GWL_STYLE), client.right, client.bottom,
+            reinterpret_cast<void*>(GetWindowLongPtr(combo, GWLP_WNDPROC)), Find_Data(combo));
+    }
+    Require(queued == sends, "only valid enabled clicks post a toggle");
+    if (queued) DispatchMessage(&posted);
+}
+
+HWND Open_Drop(HWND combo)
+{
+    Require(SendMessage(combo, CB_GETDROPPEDSTATE, 0, 0) == FALSE, "initially closed");
+    Click(combo, 1, 1);
+    HWND drop = Find_Data(combo)->ComboBox.dropdown;
+    RECT bounds{};
+    Require(IsWindow(drop) && GetClientRect(drop, &bounds) && !IsRectEmpty(&bounds), "create visible rows");
+    Require(SendMessage(combo, CB_GETDROPPEDSTATE, 0, 0) == TRUE, "report custom open state");
+    Require(OwnerDraw::ComboDropActiveDropHwnd == drop
+        && OwnerDraw::ComboDropActiveParentHwnd == GetParent(combo), "publish dropdown occlusion");
+    Require(SendMessage(drop, 0x4ea, 0, 0) == reinterpret_cast<LRESULT>(combo), "dropdown master");
+    Require(GetCapture() == drop, "dropdown captures input");
+    return drop;
+}
+
+void Closed(HWND combo, HWND drop, HWND scrollbar)
+{
+    Require(!IsWindow(drop) && !Find_Data(drop), "retire dropdown and its record");
+    Require(!scrollbar || (!IsWindow(scrollbar) && !Find_Data(scrollbar)), "retire sibling scrollbar");
+    if (OwnerDraw::ComboDropActiveDropHwnd || OwnerDraw::ComboDropActiveParentHwnd || DAT_00AC48D0 || GetCapture() == drop)
+        std::fprintf(stderr, "close id=%d drop=%p scroll=%p active=%p parent=%p master=%p capture=%p\n",
+            GetDlgCtrlID(combo), drop, scrollbar, OwnerDraw::ComboDropActiveDropHwnd,
+            OwnerDraw::ComboDropActiveParentHwnd, DAT_00AC48D0, GetCapture());
+    Require(!OwnerDraw::ComboDropActiveDropHwnd && !OwnerDraw::ComboDropActiveParentHwnd
+        && !DAT_00AC48D0 && GetCapture() != drop, "clear capture and popup references");
+    Require(SendMessage(combo, CB_GETDROPPEDSTATE, 0, 0) == FALSE, "report custom closed state");
+}
+
+void Check_Combo(HWND parent, int id, int width, int y, int count)
+{
+    HWND combo = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST
+        | CBS_HASSTRINGS | CBS_OWNERDRAWFIXED | WS_VSCROLL,
+        100, y, width, 240, parent, reinterpret_cast<HMENU>(INT_PTR(id)), ProgramInstance, nullptr);
+    Require(combo != nullptr, "create combo");
+    OwnerDraw::SetUserData2(combo, 0);
+    auto native = reinterpret_cast<WNDPROC>(SetWindowLongPtr(combo, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(OwnerDraw::DefaultHandler)));
+    OwnerDraw::DialogProcs.add(combo, native);
+    WNDPROC handler = OwnerDraw::ComboBoxHandler;
+    OwnerDraw::SubclassProcs.add(combo, handler);
+    SendMessage(combo, OD_SUBCLASSED, 0, 0);
+    for (int i = 0; i < count; ++i) {
+        Require(SendMessage(combo, 0x4c2, 0, reinterpret_cast<LPARAM>(L"Choice")) == i, "populate combo");
+        SendMessage(combo, CB_SETITEMDATA, i, (1ll << 40) + i);
+    }
+    SendMessage(combo, CB_SETCURSEL, 0, 0);
+    if (id == 1291 && y == 60 && count == 3) {
+        WNDCLASSA dropClass{};
+        Require(GetClassInfoA(ProgramInstance, "ComboDropWin", &dropClass)
+            && UnregisterClassA("ComboDropWin", ProgramInstance), "force popup creation failure");
+        const auto cached = OwnerDraw::CachedSurfaceCount;
+        Require(!SendMessage(combo, CB_SHOWDROPDOWN, TRUE, 0)
+            && !Find_Data(combo)->ComboBox.dropdown && !Find_Data(nullptr)
+            && !OwnerDraw::ComboDropActiveDropHwnd && OwnerDraw::CachedSurfaceCount == cached,
+            "failed creation leaves no window, null record or backing image");
+        Require(RegisterClassA(&dropClass) != 0, "restore popup class for retry");
+    }
+    if (count > 4) SendMessage(combo, 0x4de, 0, 4);
+    RECT client{};
+    GetClientRect(combo, &client);
+    const auto scroll = [](HWND drop) {
+        HWND result = Find_Data(drop)->attachedWindow;
+        return reinterpret_cast<UINT_PTR>(result) > 1 ? result : nullptr;
+    };
+
+    Click(combo, -1, 1, false);
+    Click(combo, 1, -1, false);
+    Click(combo, client.right, 1, false);
+    EnableWindow(combo, FALSE);
+    Click(combo, 1, 1, false);
+    EnableWindow(combo, TRUE);
+
+    // Both ends of a field toggle the same custom state.
+    HWND drop = Open_Drop(combo), scrollbar = scroll(drop);
+    Require((count > 4) == !!scrollbar, "only long lists create a scrollbar");
+    Click(combo, client.right - 1, 1);
+    Closed(combo, drop, scrollbar);
+    Click(combo, client.right - 1, 1, true, WM_LBUTTONDBLCLK);
+    drop = Find_Data(combo)->ComboBox.dropdown;
+    Require(IsWindow(drop) && SendMessage(combo, CB_GETDROPPEDSTATE, 0, 0), "arrow double click opens");
+    scrollbar = scroll(drop);
+    Click(combo, 1, 1);
+    Closed(combo, drop, scrollbar);
+
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    const int height = int(SendMessage(combo, CB_GETITEMHEIGHT, 0, 0));
+    if (scrollbar) SendMessage(drop, LB_SETTOPINDEX, count, 0);
+    const int selected = int(SendMessage(drop, LB_GETTOPINDEX, 0, 0)) + 1;
+    Commands(parent);
+    const auto before = changes;
+    SendMessage(drop, WM_MOUSEMOVE, 0, MAKELPARAM(1, height + 1));
+    SendMessage(drop, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(1, height + 1));
+    Require(SendMessage(combo, CB_GETCURSEL, 0, 0) == selected, "choose hovered row");
+    Require(SendMessage(combo, CB_GETITEMDATA, selected, 0) == (1ll << 40) + selected, "preserve item data");
+    Commands(parent);
+    Require(changes == before + 1 && changedControl == combo && changedId == id, "notify correct parent control");
+    Closed(combo, drop, scrollbar);
+
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    SendMessage(drop, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(-1, -1));
+    Closed(combo, drop, scrollbar);
+    Require(SendMessage(combo, CB_GETCURSEL, 0, 0) == selected && changes == before + 1,
+        "outside click preserves selection and sends no notification");
+
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    const auto cached = OwnerDraw::CachedSurfaceCount;
+    Find_Data(drop)->cachedSurface = new BSurface(1, 1, 2);
+    ++OwnerDraw::CachedSurfaceCount;
+    DestroyWindow(drop);
+    Closed(combo, drop, scrollbar);
+    Require(OwnerDraw::CachedSurfaceCount == cached, "free cached dropdown background on direct destruction");
+    drop = Open_Drop(combo);
+    scrollbar = scroll(drop);
+    DestroyWindow(combo);
+    Require(!IsWindow(drop) && !IsWindow(scrollbar) && !Find_Data(combo) && !Find_Data(drop)
+        && !DAT_00AC48D0, "destroy open owner without stale popup");
+}
+
+void Check()
+{
+    ProgramInstance = GetModuleHandle(nullptr);
+    BitFont font("combo-check-missing.fnt");
+    font.field_1C = 16;
+    BitFont::Instance = &font;
+    OwnerDraw::Initialize();
+    // The hidden fixture never paints or loads interface art.
+    PCXInitialized = 1;
+    RulesClass rules;
+    Rule = &rules;
+    UI::RegisterComboDropAndNewEditClasses();
+    WNDCLASSA klass{};
+    klass.lpfnWndProc = Parent;
+    klass.hInstance = ProgramInstance;
+    klass.lpszClassName = "ComboCheckParent";
+    Require(RegisterClassA(&klass) != 0, "register parent");
+    HWND parent = CreateWindowExA(WS_EX_NOACTIVATE, klass.lpszClassName, "", WS_POPUP,
+        137, 91, 800, 600, nullptr, nullptr, ProgramInstance, nullptr);
+    Require(parent != nullptr, "create hidden parent");
+    MainWindow = parent;
+    OwnerDraw::SetUserData2(parent, 0);
+    // Skirmish's player, faction, color, start position and team columns.
+    for (const auto [id, width] : {std::pair{1291, 154}, {1697, 120}, {1698, 44}, {1699, 40}, {1901, 40}}) {
+        for (int y : {60, 242}) {
+            Check_Combo(parent, id, width, y, 3);
+            Check_Combo(parent, id, width, y, 16);
+        }
+    }
+    DestroyWindow(parent);
+    OwnerDraw::Dialogs.remove(parent);
+    MainWindow = nullptr;
+    BitFont::Instance = nullptr;
+    Rule = nullptr;
+}
+}
+
+int main()
+{
+    try { Check(); }
+    catch (const std::exception& error) {
+        std::fprintf(stderr, "FAIL %s\n", error.what());
+        return 1;
+    }
+    std::puts("PASS five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
+        "disabled controls, creation failure/retry and popup/owner destruction (20 hidden Win32 controls)");
+}

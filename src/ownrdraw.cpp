@@ -8293,6 +8293,15 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		pass_on = false;
 		break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	case CB_GETDROPPEDSTATE:
+		// The native combo never opens its list. The custom window owns
+		// both the visible rows and capture, so it is the authoritative state.
+		result = data->ComboBox.dropdown != NULL;
+		pass_on = false;
+		break;
+#endif
+
 	case CB_SETCURSEL: {
 		data->ComboBox.reservedF8[0] = wparam;
 		if (wparam != CB_ERR) {
@@ -8398,6 +8407,13 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			ProgramInstance,
 			window);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!dropdown_window) {
+			result = FALSE;
+			break;
+		}
+#endif
+
 		OwnerDraw::WinData *dropdown_data = NULL;
 		if (!OwnerDraw::Dialogs.getPointer(dropdown_window, &dropdown_data)) {
 			OwnerDraw::WinData tmp;
@@ -8435,6 +8451,23 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		const POINTS point = MAKEPOINTS(lparam);
+		const POINT client_point{point.x, point.y};
+		const LONG style = GetWindowLong(window, GWL_STYLE);
+		// Dropdown-list fields have no editable part. Their text and arrow
+		// are one hit target, including the narrow color/position/team fields.
+		if (!(style & WS_DISABLED) && PtInRect(&client_rect, client_point)
+			&& ((style & 3) == CBS_DROPDOWNLIST || point.x >= client_rect.right - 20)) {
+			VocClass::PlayGlobal(Rule->GUIComboOpenSound, 1.0f, 0x2000);
+			PostMessage(window, CB_SHOWDROPDOWN, !data->ComboBox.dropdown, 0);
+		}
+		result = 0;
+		pass_on = false;
+		break;
+	}
+#else
 		VocClass::PlayGlobal(Rule->GUIComboOpenSound, 1.0f, 0x2000);
 		if ((unsigned short)LOWORD(lparam) > client_rect.right - 20) {
 			BOOL show = (SendMessage(window, CB_GETDROPPEDSTATE, 0, 0) != 1);
@@ -8443,6 +8476,7 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		result = 0;
 		pass_on = false;
 		break;
+#endif
 
 	case 0x4DA:
 	case 0x4DB: {
@@ -12779,6 +12813,12 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 // FUNCTION: GAMEMD 0x0060D540
 LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (message == WM_CREATE) {
+		const auto* create = reinterpret_cast<const CREATESTRUCTA*>(lparam);
+		DAT_00AC48D0 = static_cast<HWND>(create->lpCreateParams);
+	}
+#endif
 #if defined(YR_X64_DX11)
 	Remove_Menu_Item_On_Window_Change(window, message, wparam, lparam);
 	if (message == WM_NCDESTROY) YR::Display::Remove_Game_Menu_Item(window);
@@ -12805,8 +12845,17 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		OwnerDraw::Dialogs.getPointer(parent, &parent_data);
 		Get_Display_Rect(parent, &parent_rect);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// ReleaseCapture and DestroyWindow reenter this procedure. Publish the
+	// active popup once, instead of restoring it during teardown callbacks.
+	if (message == WM_CREATE) {
+		OwnerDraw::ComboDropActiveParentHwnd = parent;
+		OwnerDraw::ComboDropActiveDropHwnd = window;
+	}
+#else
 	OwnerDraw::ComboDropActiveParentHwnd = parent;
 	OwnerDraw::ComboDropActiveDropHwnd = window;
+#endif
 	OwnerDraw::WinData *data = 0;
 	OwnerDraw::Dialogs.getPointer(window, &data);
 	if (data == 0) {
@@ -12860,7 +12909,26 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		OwnerDraw::ComboDropActiveParentHwnd = 0;
 		ReleaseCapture();
 		KillTimer(window, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The parent can destroy the popup without CB_SHOWDROPDOWN(FALSE).
+		// Retire its sibling scrollbar, backing image and owning combo here.
+		if (data) {
+			HWND scrollbar = data->attachedWindow;
+			data->attachedWindow = NULL;
+			if (reinterpret_cast<UINT_PTR>(scrollbar) > 1 && IsWindow(scrollbar)) DestroyWindow(scrollbar);
+			if (data->cachedSurface) {
+				delete data->cachedSurface;
+				data->cachedSurface = NULL;
+				--OwnerDraw::CachedSurfaceCount;
+			}
+		}
+		if (master && master->ComboBox.dropdown == window) master->ComboBox.dropdown = NULL;
+		DAT_00AC48D0 = NULL;
+		OwnerDraw::Dialogs.remove(window);
+		return DefWindowProcA(window, message, wparam, lparam);
+#else
 		break;
+#endif
 	case 0x115: {
 		int top = SendMessageA(data->attachedWindow, 0xe1, 0, 0);
 		if (top != SendMessageA(window, 0x15b, 0, 0)) {
@@ -12959,8 +13027,16 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 				DestroyWindow(data->attachedWindow);
 			}
 			ReleaseCapture();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Closing the custom list retires its master reference. Keep the
+			// source HWND for the queued CBN_SELCHANGE delivered afterwards.
+			HWND selected_combo = DAT_00AC48D0;
+			SendMessageA(selected_combo, CB_SHOWDROPDOWN, FALSE, 0);
+			PostMessageA(parent, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)selected_combo);
+#else
 			SendMessageA(DAT_00AC48D0, 0x14f, 0, 0);
 			PostMessageA(parent, 0x111, (id & 0xffff) | 0x10000, (LPARAM)DAT_00AC48D0);
+#endif
 			return 0;
 		}
 		if (need_scrollbar) {
