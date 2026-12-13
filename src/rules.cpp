@@ -138,6 +138,7 @@ RulesClass::RulesClass(void) :
 	AllowBypassBuildLimit{},
 	AllowParallelAIQueues(true),
 	TogglePowerAllowed(false), DebugKeysEnabled(true),
+	FixDestroyableCliffs(true), FixCratesOnLoad(true),
 	TogglePowerDelay(45),
 	IQTogglePower(-1),
 #endif
@@ -981,6 +982,8 @@ void RulesClass::Initialize(CCINIClass & ini)
 	AllowParallelAIQueues = true;
 	TogglePowerAllowed = false;
 	DebugKeysEnabled = true;
+	FixDestroyableCliffs = true;
+	FixCratesOnLoad = true;
 	AresTunnels::Reset();
 	TogglePowerDelay = 45;
 	IQTogglePower = -1;
@@ -1743,6 +1746,8 @@ bool RulesClass::General(CCINIClass const & ini)
 	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
 	DebugKeysEnabled = ini.Get_Bool("GlobalControls", "DebugKeysEnabled", DebugKeysEnabled);
+	FixDestroyableCliffs = ini.Get_Bool("General", "Ares.FixDestroyableCliffs", FixDestroyableCliffs);
+	FixCratesOnLoad = ini.Get_Bool("General", "Ares.FixCratesOnLoad", FixCratesOnLoad);
 	TogglePowerAllowed = ini.Get_Bool("General", "TogglePowerAllowed", TogglePowerAllowed);
 	TogglePowerDelay = ini.Get_Int("General", "TogglePowerDelay", TogglePowerDelay);
 	ReturnStructures = ini.Get_Bool("General", "ReturnStructures", ReturnStructures);

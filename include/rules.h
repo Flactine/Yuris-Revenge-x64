@@ -155,6 +155,7 @@ class RulesClass
 		unsigned char AllowBypassBuildLimit[DIFF_COUNT];
 		bool AllowParallelAIQueues;
 		bool TogglePowerAllowed, DebugKeysEnabled;
+		bool FixDestroyableCliffs, FixCratesOnLoad;
 		int TogglePowerDelay;
 		int IQTogglePower;
 #endif

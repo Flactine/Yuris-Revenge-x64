@@ -3171,12 +3171,15 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		Swizzle_Pointer(&RadSite);
 		Swizzle_Pointer(&Rubble);
 
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Match the two original overlay IDs exactly. Type pointers are not swizzled yet.
+		if (!Rule->FixCratesOnLoad && (Overlay == 0xb3 || Overlay == 0xf2)) {
+#else
 		if (Overlay == 0xb3 || Overlay == 0xf2) {
+#endif
 			Overlay = OVERLAY_NONE;
 			OverlayData = 0;
 		}
-#endif
 
 		result = S_OK;
 	}

@@ -2,6 +2,73 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "game/cell_spread.h"
 #include "combat.h"
+#include "isotype.h"
+
+// Run with an empty center cell on the sparse map below.
+static void MissionFixChecks(RulesClass& rules, CellClass& center, WarheadTypeClass& wh, HouseClass& owner)
+{
+    Check(rules.FixDestroyableCliffs && rules.FixCratesOnLoad, "both mission fixes default to Ares behavior");
+    auto cellRoundTrip = [&](int overlay, bool keep) {
+        CellClass saved, restored;
+        saved.CellID = Cell(1, 0);
+        saved.Overlay = static_cast<OverlayType>(overlay);
+        saved.OverlayData = 7;
+        auto* previous = Map.Array[1];
+        Map.Array[1] = nullptr;
+        IStream* stream = nullptr;
+        const bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+            SUCCEEDED(saved.Save(stream, FALSE)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+            SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset()) && Map.Array[1] == &restored &&
+            restored.Overlay == (keep ? saved.Overlay : OVERLAY_NONE) && restored.OverlayData == (keep ? 7 : 0);
+        Map.Array[1] = previous;
+        if (stream) stream->Release();
+        if (!ok) Swizzler.Discard();
+        return ok;
+    };
+    CCINIClass base, mission, overrideLayer;
+    base.Put_String("General", "Ares.FixDestroyableCliffs", "no");
+    rules.General(base);
+    Check(!rules.FixDestroyableCliffs && rules.FixCratesOnLoad && cellRoundTrip(0xb3, true) &&
+        cellRoundTrip(0xf2, true), "disabling ordinary cliff hits preserves both saved crate overlays and contents");
+
+    const auto oldTile = center.ITType;
+    const auto oldChance = rules.CollapseChance;
+    const auto oldRandom = Scen->RandomNumber;
+    center.ITType = IsometricTileTypeClass::DestroyableCliffs;
+    rules.CollapseChance = 0; // exercise the roll without loading theater artwork
+    auto expected = oldRandom;
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(center.Is_Tile_Destroyable_Cliff() && Scen->RandomNumber.Diagnostic_State_Hash() == expected.Diagnostic_State_Hash(),
+        "vanilla ordinary hit skips the collapse roll entirely");
+    mission.Put_String("General", "Ares.FixCratesOnLoad", "no");
+    rules.General(mission);
+    Check(!rules.FixDestroyableCliffs && !rules.FixCratesOnLoad && cellRoundTrip(0xb3, false) &&
+        cellRoundTrip(0xf2, false) && cellRoundTrip(0xb4, true), "legacy load clears only original crate IDs and retains the earlier cliff rule");
+    // The shared fixture references pad aircraft and other types outside
+    // this stream. Round-trip a self-contained rules image with both layers.
+    RulesClass savedRules, restored;
+    savedRules.General(base);
+    savedRules.General(mission);
+    IStream* stream = nullptr;
+    const bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(savedRules.Save(stream)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset());
+    Check(loaded && !restored.FixCratesOnLoad && !restored.FixDestroyableCliffs,
+        "saved mission compatibility settings override fresh rules before map load");
+    if (stream) stream->Release();
+    if (!loaded) Swizzler.Discard();
+    overrideLayer.Put_String("General", "Ares.FixDestroyableCliffs", "yes");
+    rules.General(overrideLayer);
+    expected(0, 99);
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(rules.FixDestroyableCliffs && !rules.FixCratesOnLoad &&
+        Scen->RandomNumber.Diagnostic_State_Hash() == expected.Diagnostic_State_Hash(),
+        "map can restore the ordinary cliff roll without enabling crate persistence");
+    Scen->RandomNumber = oldRandom;
+    rules.CollapseChance = oldChance;
+    center.ITType = oldTile;
+    rules.FixCratesOnLoad = true;
+}
 
 static void AreaChecks(RulesClass& rules)
 {
@@ -93,6 +160,7 @@ static void AreaChecks(RulesClass& rules)
     farTile.CellID = Cell(12, 0);
     Map.Array[0] = &center;
     Map.Array[12] = &farTile;
+    MissionFixChecks(rules, center, wh, owner);
     b.IsInLimbo = false;
     b.IsDown = b.IsActive = true;
     b.Strength = 150;

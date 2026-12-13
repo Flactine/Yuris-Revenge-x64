@@ -474,7 +474,8 @@ int __fastcall Explosion_Damage(
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Map[cell].Is_Tile_Destroyable_Cliff() && Percent_Chance(Rule->CollapseChance)) {
+	// The original wave and particle paths have their own collapse rolls.
+	if (Rule->FixDestroyableCliffs && Map[cell].Is_Tile_Destroyable_Cliff() && Percent_Chance(Rule->CollapseChance)) {
 		Map.Collapse_Cliff(&Map[cell]);
 	}
 #endif

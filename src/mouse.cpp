@@ -314,10 +314,12 @@ HRESULT MouseClass::Load(IStream * stream)
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        // NoInit still default-constructs the Crates array, resetting every Location.
-        // Preserve the saved value objects across vtable/container reconstruction.
-        CrateClass loaded_crates[ARRAY_SIZE(Crates)];
-        for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) loaded_crates[crate] = Crates[crate];
+		// NoInit resets crate locations. Keep that behavior when the mission
+		// requests the original overlay removal, so no invisible timers remain.
+		CrateClass loaded_crates[ARRAY_SIZE(Crates)];
+		if (Rule->FixCratesOnLoad) {
+			for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) loaded_crates[crate] = Crates[crate];
+		}
 #endif
 		new (this) MouseClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -327,7 +329,9 @@ HRESULT MouseClass::Load(IStream * stream)
 			Frame = 0;
 			IsSmall = false;
 		}
-        for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) Crates[crate] = loaded_crates[crate];
+		if (Rule->FixCratesOnLoad) {
+			for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) Crates[crate] = loaded_crates[crate];
+		}
 #endif
 
 		for (i = 0; i < SidebarClass::STRIPS; i++) {
