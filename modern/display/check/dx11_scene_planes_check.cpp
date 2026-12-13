@@ -248,6 +248,64 @@ int CheckColorClear(Device& owner)
     return 0;
 }
 
+int CheckPauseFooter(Device& owner, Device& replacement)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x3510);
+    constexpr ScenePlaneRect world{0, 0, 16, 9}, footer{0, 9, 16, 11};
+    // The primary is padded. The pause page has a different pitch, including
+    // the sidebar to the right of the two retained rows.
+    std::fill(scene.depth.begin(), scene.depth.end(), 0xffffu);
+    for (unsigned y = 0; y < world.bottom; ++y)
+        std::fill_n(scene.color.data() + y * scene.stride, world.right, 0x39e7);
+    auto primary = scene.color;
+    std::array<unsigned short, 19 * 11> pause{};
+    for (unsigned y = footer.top; y < footer.bottom; ++y)
+        for (unsigned x = 0; x < footer.right; ++x)
+            scene.color[y * scene.stride + x] = pause[y * scene.width + x] = static_cast<unsigned short>(0xe000 + y * 19 + x);
+    auto input = scene.Native({1});
+    auto& planes = input.planes;
+    planes.color = primary.data();
+    planes.depth = {};
+    planes.world = world;
+    planes.pausePixels = pause.data();
+    planes.pauseArea = footer;
+    const auto full = scene.PlaneBytes();
+    if (CheckRender(raster, owner, scene, input, {12, 64, 54, full}, "pause footer after world clear")
+        || CheckRender(raster, owner, scene, input, {}, "reuse retained pause footer")) return 1;
+
+    planes.changes = {2, 1, {15, 9, 17, 11}};
+    pause[10 * 19 + 15] = scene.color[10 * scene.stride + 15] = 0x7723;
+    primary[9 * scene.stride + 16] = scene.color[9 * scene.stride + 16] = 0x1234;
+    if (CheckRender(raster, owner, scene, input, {4, 4}, "edit across footer and sidebar")) return 1;
+    ScenePlanePatches patches;
+    patches.SetSize(scene.width, scene.height);
+    planes.changes = {3, 2};
+    patches.Add(planes.changes.color, {0, 0, 1, 1});
+    patches.Add(planes.changes.color, {15, 10, 16, 11});
+    primary[0] = scene.color[0] = 0x0821;
+    pause[10 * 19 + 15] = scene.color[10 * scene.stride + 15] = 0x9923;
+    if (CheckRender(raster, owner, scene, input, {2, 2}, "sparse world and footer edits")
+        || CheckRender(raster, replacement, scene, input, {342, 12, 64, full}, "restore footer on new device")) return 1;
+    planes.changes = {4, 3};
+    if (CheckRender(raster, replacement, scene, input, {}, "unchanged footer after recovery")) return 1;
+
+    const auto rejected = [&](ScenePlaneRect area, ScenePlaneRect kept = {}) {
+        planes.pauseArea = area;
+        planes.keepColor = kept;
+        uploadCount = 0;
+        return !raster.Render(*replacement.device.Get(), *replacement.context.Get(), input) && !uploadCount;
+    };
+    if (!rejected({0, 9, 20, 11}) || !rejected({0, 8, 16, 11}) || !rejected(footer, footer))
+        return Fail("invalid pause footer", "accepted an out-of-bounds or overlapping source");
+    planes.pausePixels = nullptr;
+    if (!rejected(footer)) return Fail("pause footer", "accepted a missing page");
+    planes.pauseArea = {};
+    planes.changes = {5, 4, footer};
+    scene.color = primary;
+    return CheckRender(raster, replacement, scene, input, {64}, "return footer to primary");
+}
+
 int CheckAlphaSwitch(Device& owner)
 {
     struct Mask : NativeAlphaSource {
@@ -751,6 +809,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
     if (CheckRender(raster, replacement, resized, resizedInput, {full, full, full}, "replacement device")
         || CheckAllocations(3, "replacement device")
         || CheckRender(raster, replacement, resized, resizedInput, {}, "reuse after device replacement")) return 1;
+    if (CheckPauseFooter(owner, replacement)) return 1;
     std::puts("Native scene residency passed pixel, upload, switch, and recovery checks.");
     return 0;
 }

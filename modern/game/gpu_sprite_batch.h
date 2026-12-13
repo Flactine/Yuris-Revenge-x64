@@ -36,6 +36,12 @@ public:
     SpriteLockScope& operator=(const SpriteLockScope&) = delete;
 
     bool Covers(const Surface* surface) const;
+    // A failed preparation cannot authorize this or any nested pixel lock.
+    void Require_Access(const Surface* surface)
+    {
+        if (first == surface) first = nullptr;
+        if (second == surface) second = nullptr;
+    }
 
 private:
     const SpriteLockScope* parent;
@@ -252,7 +258,7 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,
     const Rect& sourceBounds);
 void Flush_Sprite_Batch();
-void Flush_Before_Surface_Access(const Surface* surface);
+bool Flush_Before_Surface_Access(const Surface* surface);
 enum class PixelAccess { Read, Write };
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access);
 

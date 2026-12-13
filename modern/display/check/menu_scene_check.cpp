@@ -130,6 +130,7 @@ bool Check_Pause(ID3D11Device& device, ID3D11DeviceContext& context)
         const auto damage = Copy_Menu_Frame(*VisibleSurface, menu, false, area, area);
         expected.fill(0);
         expected.back() = Ground;
+        CHECK(!pauseBase.menu && !pauseBase.remaining.Is_Valid());
         CHECK(damage.edges == UINT64_MAX && !std::memcmp(escaped, expected.data(), sizeof(expected)));
         CHECK(published.commands.empty() && published.alpha.empty() && Check_CPU(expected));
         CHECK(!menu.Is_Locked() && !VisibleSurface->Is_Locked());
@@ -149,6 +150,123 @@ bool Check_Pause(ID3D11Device& device, ID3D11DeviceContext& context)
     escaped[0] = 0xdead;
     CHECK(VisibleSurface->Get_Pixel({0, 0}) == 0xdead);
     AlternateSurface = nullptr;
+    return true;
+}
+
+enum class Resume { Full, BottomBand, SidebarOnly, Edit, Borrowed, PartialMenu, Destroy, Timeout, Blit };
+
+bool Check_Resume(ID3D11Device& device, ID3D11DeviceContext& context, Resume mode)
+{
+    constexpr int panel = 13, world = Width - panel;
+    constexpr unsigned short control = 0x07e0, highlight = 0x001f;
+    DSurface visible(Width, Height), menu(Width, Height), sidebar(panel, Height);
+    VisibleSurface = &visible;
+    AlternateSurface = &menu;
+    SidebarSurface = &sidebar;
+    visible.Set_As_Window_Surface();
+    CHECK(sidebar.Fill(control) && sidebar.Put_Pixel({panel - 1, Height - 1}, highlight));
+    Pixels expected;
+    const auto cycle = [&](bool left, int rows, unsigned short page, bool again) {
+        const int x = left ? panel : 0, side = left ? 0 : world;
+        const Rect strip(side, 0, panel, Height);
+        CHECK(menu.Fill(page) && menu.Put_Pixel({x, Height - 1}, highlight));
+        CHECK(Publish_World(device, context, expected) && !pixelBorrows.Exposed(&visible));
+        if (mode == Resume::PartialMenu) {
+            // An initial child paint still needs the scene outside its bounds.
+            const Rect part(6, 3, 13, 7);
+            Copy_Menu_Frame(visible, menu, false, part, part);
+            CHECK(!pauseBase.menu && !pauseBase.remaining.Is_Valid());
+            for (int y = part.Y; y < part.Y + part.Height; ++y)
+                std::fill_n(expected.data() + y * Width + part.X, part.Width, page);
+            return Check_CPU(expected);
+        }
+        auto damage = FrameDamage::Full();
+        CHECK(Try_Replace_Menu_Backdrop(visible, menu, Area, &damage));
+        CHECK(pauseBase.menu && pauseBase.spare && !pauseBase.remaining.Is_Valid());
+        CHECK(published.commands.empty() && !visible.Is_Locked() && !menu.Is_Locked());
+        if (mode == Resume::Destroy) return true;
+
+        expected.fill(page);
+        expected[(Height - 1) * Width + x] = highlight;
+        const void* alias = nullptr;
+        if (mode == Resume::Borrowed) {
+            alias = visible.Lock();
+            CHECK(alias && !std::memcmp(alias, expected.data(), sizeof(expected)) && visible.Unlock());
+        }
+        batch.frameActive = true;
+        {
+            const SpriteLockScope lock(&visible, &sidebar);
+            copyingSidebarHud = true;
+            const bool copied = Copy_Visible_Rows(&visible, strip, &sidebar, sidebar.Get_Rect());
+            copyingSidebarHud = false;
+            CHECK(copied);
+        }
+        if (!alias) {
+            CHECK(!pauseBase.menu && pauseBase.remaining == Rect(x, 0, world, Height));
+        }
+        if (rows) {
+            const SpriteLockScope lock(&visible, CompositeSurface);
+            CHECK(Copy_Visible_Rows(&visible, Rect(x, 0, world, rows), CompositeSurface,
+                Rect(0, 0, world, rows), true));
+            if (!alias && rows < Height) {
+                CHECK(pauseBase.remaining == Rect(x, rows, world, Height - rows));
+            } else CHECK(!pauseBase.remaining.Is_Valid());
+        }
+        batch.frameActive = false;
+
+        // Compare the whole odd-pitch frame, including both sides of each seam.
+        for (int y = 0; y < Height; ++y) {
+            auto* line = expected.data() + y * Width;
+            std::fill_n(line + side, panel, control);
+            if (y < rows) std::fill_n(line + x, world, Ground);
+        }
+        expected[(Height - 1) * Width + side + panel - 1] = highlight;
+        if (mode == Resume::Timeout) {
+            // An unsignalled wait must not expose either incomplete buffer.
+            const auto blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            CHECK(blocked);
+            const auto previous = DAT_00B78168;
+            DAT_00B78168 = blocked;
+            const Rect edit(x + 2, rows + 1, 1, 1), sample(0, 0, 1, 1);
+            bool copied;
+            {
+                SpriteCopyScope outer(&visible, edit, &sidebar, sample);
+                copied = visible.Blit_From(edit, sidebar, sample);
+            }
+            const auto* denied = visible.Lock();
+            DAT_00B78168 = previous;
+            CloseHandle(blocked);
+            CHECK(!copied);
+            CHECK(!denied && !visible.Is_Locked() && pauseBase.remaining.Is_Valid());
+        }
+        if (mode == Resume::Blit) {
+            const Rect edit(x + 2, rows + 1, 1, 1);
+            CHECK(visible.Blit_From(edit, sidebar, Rect(0, 0, 1, 1)));
+            expected[(rows + 1) * Width + x + 2] = control;
+        }
+        if (mode == Resume::Edit) {
+            // A bounded write inside the saved strip must survive a later raw read.
+            CHECK(visible.Put_Pixel({x + 1, rows}, Ink));
+            expected[rows * Width + x + 1] = Ink;
+        }
+        if (again) {
+            // Inspect the completed first frame without leaking a pointer.
+            const SpriteLockScope inspect(&visible);
+            return Check_CPU(expected);
+        }
+        const auto* pixels = visible.Lock();
+        CHECK(pixels && (!alias || pixels == alias));
+        CHECK(!std::memcmp(pixels, expected.data(), sizeof(expected)) && visible.Unlock());
+        CHECK(!pauseBase.remaining.Is_Valid() && pixelBorrows.Exposed(&visible));
+        return true;
+    };
+    if (mode == Resume::Full) CHECK(cycle(false, Height, 0xf800, true));
+    const bool left = mode == Resume::Full || mode == Resume::SidebarOnly;
+    const int rows = mode == Resume::SidebarOnly ? 0 : mode == Resume::Full ? Height : Height - 4;
+    CHECK(cycle(left, rows, 0x780f, false));
+    Clear_Batch();
+    SidebarSurface = nullptr;
+    AlternateSurface = VisibleSurface = nullptr;
     return true;
 }
 
@@ -233,6 +351,11 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
     CompositeSurface = &world;
+    for (auto mode : {Resume::Full, Resume::BottomBand, Resume::SidebarOnly, Resume::Edit,
+            Resume::Borrowed, Resume::PartialMenu, Resume::Destroy, Resume::Timeout, Resume::Blit}) {
+        CHECK(Check_Resume(device, context, mode));
+        CHECK(!pauseBase.menu && !pauseBase.spare && !pauseBase.remaining.Is_Valid());
+    }
     VisibleSurface = &visible;
     visible.Set_As_Window_Surface();
     Options.IsSidebarOnRight = true;

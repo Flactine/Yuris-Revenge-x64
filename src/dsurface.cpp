@@ -872,7 +872,7 @@ void * DSurface::Lock(Point2D point) const
 
 	if (MemoryPixels) {
 #if defined(YR_X64_DX11)
-		YR::Display::Flush_Before_Surface_Access(this);
+		if (!YR::Display::Flush_Before_Surface_Access(this)) return nullptr;
 #endif
 		BASECLASS::Lock();
 		return MemoryPixels.get() + static_cast<std::size_t>(point.Y) * Width + point.X;

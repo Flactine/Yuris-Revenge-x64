@@ -11,6 +11,9 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <memory>
+#if defined(YR_X64_DX11)
+namespace YR::Display { struct PauseStorage; }
+#endif
 #endif
 
 enum DSurfaceColorMode {
@@ -170,6 +173,9 @@ class DSurface : public XSurface
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		DSurface(int width, int height, std::unique_ptr<unsigned short[]> pixels);
+#if defined(YR_X64_DX11)
+		friend struct YR::Display::PauseStorage;
+#endif
 		std::unique_ptr<unsigned short[]> MemoryPixels;
 		bool Read_Surface_Description();
 		void Invalidate_Window(Rect const *area = nullptr) const;

@@ -257,6 +257,69 @@ void Outside_View(const Rect& area, const Rect& view, Visit visit)
 
 #include "game/gpu_terrain_color.inc"
 
+} // namespace
+
+// The visible DSurface and the mouse keep their identity. Only an opaque
+// pause page can displace the tactical allocation. No outstanding Lock
+// address may refer to the allocation being parked.
+struct PauseStorage {
+    std::atomic<DSurface*> owner{};
+    std::unique_ptr<unsigned short[]> spare;
+    bool menu{};
+    Rect remaining{0, 0, 0, 0};
+
+    void Reset()
+    {
+        owner = nullptr;
+        spare.reset();
+        menu = false;
+        remaining = {0, 0, 0, 0};
+    }
+
+    unsigned short* Open(DSurface& target)
+    {
+        const auto count = std::size_t(target.Get_Width()) * target.Get_Height();
+        if (owner != &target) {
+            if (owner || count > 4096u * 2160u) return nullptr;
+            Reset();
+            spare.reset(new (std::nothrow) unsigned short[count]);
+            if (!spare) return nullptr;
+            owner = &target;
+        }
+        if (!menu) target.MemoryPixels.swap(spare);
+        menu = true;
+        remaining = {0, 0, 0, 0};
+        Trace_Gpu_Path("pause_base", "park", 1, count);
+        return target.MemoryPixels.get();
+    }
+
+    // The first full-height sidebar blit is followed by the tactical
+    // blit. Until then, the other side of the screen is still the menu.
+    void Resume(DSurface& target, const Rect& panel)
+    {
+        target.MemoryPixels.swap(spare);
+        menu = false;
+        remaining = {panel.X ? 0 : panel.Width, 0, target.Get_Width() - panel.Width, panel.Height};
+        Trace_Gpu_Path("pause_base", "resume", 1, std::size_t(remaining.Width) * remaining.Height);
+    }
+
+    // A real pixel reader or a nonrectangular replacement needs linear
+    // storage. Ordinary presentations can consume the two planes directly.
+    void Resolve()
+    {
+        if (!remaining.Is_Valid()) return;
+        auto* target = owner.load(std::memory_order_relaxed);
+        if (!target || target != VisibleSurface) return;
+        const int width = target->Get_Width();
+        ColorRows{target->MemoryPixels.get(), width}.Copy(remaining, {spare.get(), width}, remaining.Top_Left());
+        Trace_Gpu_Path("pause_base", "resolve", 1, std::size_t(remaining.Width) * remaining.Height);
+        remaining = {0, 0, 0, 0};
+    }
+};
+
+namespace {
+PauseStorage pauseBase;
+
 // The last successful tactical copy established identical CPU pixels. Keep
 // only subsequent CPU damage to either surface. Deferred draws do not change
 // either base until Replay. Unknown borrows abandon the equality guarantee.
@@ -1493,6 +1556,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     } catch (const std::bad_alloc&) {
         return false;
     }
+    if (&published == &YR::Display::published) pauseBase.Resolve();
     published.window.Restore({pixels, pitch});
     Trace_Gpu_Path("replay_published", reason, published.commands.size(), 0, 0, access);
     published.shroud.Replay(published.alpha, published.width);
@@ -1830,9 +1894,9 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
 }
 
 template<class Row>
-void Materialize(const Surface* surface, const Coverage<Row>* region, const char* caller, bool transfer = false)
+bool Materialize(const Surface* surface, const Coverage<Row>* region, const char* caller, bool transfer = false)
 {
-    if (!surface || !Scene_Enabled()) return;
+    if (!surface || !Scene_Enabled()) return true;
     auto& base = batch.base;
     if (!transfer && base.deferred && base.Tracks(surface) && Hits_Hud(region, base.copiedView)) {
         if (region) {
@@ -1842,7 +1906,10 @@ void Materialize(const Surface* surface, const Coverage<Row>* region, const char
     }
     if (surface == VisibleSurface) {
         const SpritePresentScope guard(surface);
+        // Do not hand out either half of a split primary on lock timeout.
+        if (!guard && surface == pauseBase.owner.load(std::memory_order_relaxed)) return false;
         if (guard) {
+            if (surface == pauseBase.owner && Hits_Hud(region, pauseBase.remaining)) pauseBase.Resolve();
             if (surface == sidebarCopy.target) {
                 if (region) {
                     const auto& r = region->bounds;
@@ -1869,12 +1936,13 @@ void Materialize(const Surface* surface, const Coverage<Row>* region, const char
         }
     }
     if (selected) Replay_Selected(selected, region ? "region" : "unbounded");
+    return true;
 }
 
-void Materialize(const Surface* surface, const Rect* region, const char* caller)
+bool Materialize(const Surface* surface, const Rect* region, const char* caller)
 {
     const auto coverage = Rect_Coverage(region ? *region : Rect(0, 0, 0, 0));
-    Materialize(surface, region ? &coverage : nullptr, caller);
+    return Materialize(surface, region ? &coverage : nullptr, caller);
 }
 
 // A scanline fits within one revolution. The two rings can wrap at
@@ -2648,6 +2716,8 @@ SpriteFrameScope::~SpriteFrameScope()
 {
     if (!active) return;
     if (radarSource.lines) radarSource.sealed = true;
+    if (pauseBase.remaining.Is_Valid() && (published.surface != pauseBase.owner || published.commands.empty()))
+        pauseBase.Resolve();
     if (sidebarCopy.pending) Materialize_Sidebar_Copy();
     batch.frameActive = false;
     if (mutex) ReleaseMutex(mutex);
@@ -2686,7 +2756,10 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
         // deferred transfers. Both operands must have linear storage.
         if (batch.base.deferred && (batch.base.Tracks(dest) || batch.base.Tracks(source)))
             batch.base.deferred.Restore();
-        if (dest == VisibleSurface || source == VisibleSurface) published.Restore_Color();
+        if (dest == VisibleSurface || source == VisibleSurface) {
+            pauseBase.Resolve();
+            published.Restore_Color();
+        }
         tileClear.Damage(dest, destRect);
         compositeClear.Damage(dest, destRect);
         batch.sidebar.Damage(dest, destRect);
@@ -2694,10 +2767,12 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
         return;
     }
     Damage_Terrain_Base(dest, destRect);
-    if (source) Materialize(source, sourceRect, "SpriteAccessScope.source");
-    Materialize(dest, &destRect, !source ? "SpriteAccessScope.draw" :
+    // If a bounded borrow failed, the actual DSurface lock must retry
+    // under the mutex instead of relying on a successful access scope.
+    if (source && !Materialize(source, sourceRect, "SpriteAccessScope.source")) locks.Require_Access(source);
+    if (!Materialize(dest, &destRect, !source ? "SpriteAccessScope.draw" :
         source == SidebarSurface ? "SpriteAccessScope.sidebar" :
-        source == CompositeSurface ? "SpriteAccessScope.composite" : "SpriteAccessScope.blit");
+        source == CompositeSurface ? "SpriteAccessScope.composite" : "SpriteAccessScope.blit")) locks.Require_Access(dest);
 }
 
 TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diamond)
@@ -2706,7 +2781,7 @@ TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diam
     const auto& r = diamond.bounds;
     Damage_Terrain_Base(dest, {r.x, r.y, r.width, r.height});
     const Coverage<TerrainDiamondRow> coverage{diamond.bounds, diamond.rows.data()};
-    Materialize(dest, &coverage, "TerrainAccessScope");
+    if (!Materialize(dest, &coverage, "TerrainAccessScope")) locks.Require_Access(dest);
 }
 
 static bool Clip_Pan_Row(SpriteRasterRow& row, SceneRasterMode mode, unsigned left, unsigned width)
@@ -2892,10 +2967,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         }
     } else {
         const auto area = Rect_Coverage(destRect);
-        Materialize(dest, &area, "SpriteCopyScope.destination", tracksCopies);
+        if (!Materialize(dest, &area, "SpriteCopyScope.destination", tracksCopies)) locks.Require_Access(dest);
     }
     if (!tracksCopies) {
-        Materialize(source, &sourceRect, "SpriteCopyScope.source");
+        if (!Materialize(source, &sourceRect, "SpriteCopyScope.source")) locks.Require_Access(source);
         return;
     }
     // A packed one-to-one replacement contains every source command,
@@ -3251,6 +3326,31 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
     if (in) {
         const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
+        if (dest == pauseBase.owner.load(std::memory_order_relaxed)) {
+            // Both private locks have succeeded. Neither pointer has escaped.
+            // Only a complete edge panel leaves a single rectangular remainder.
+            if (pauseBase.menu && !world && track && !published.surface && !destRect.Y && destRect.Height == dest->Get_Height()
+                && (!destRect.X || destRect.X + destRect.Width == dest->Get_Width())) {
+                out = pauseBase.spare.get() + destRect.X;
+                pauseBase.Resume(*static_cast<DSurface*>(dest), destRect);
+            } else if (pauseBase.menu) {
+                pauseBase.menu = false;
+            }
+            auto& rest = pauseBase.remaining;
+            if (rest.Is_Valid() && rest.Is_Overlapping(destRect)) {
+                if (world && !retained && !pan && destRect.X == rest.X && destRect.Width == rest.Width
+                    && destRect.Y <= rest.Y) {
+                    // Even equal RGB565 words supersede the menu texture.
+                    const auto covered = Intersect(destRect, rest);
+                    published.colorPatches.Add(published.changes.color, Color_Box(covered));
+                    rest.Y += covered.Height;
+                    rest.Height -= covered.Height;
+                    Trace_Gpu_Path("pause_base", "uncovered", 1, std::size_t(rest.Width) * rest.Height);
+                } else {
+                    pauseBase.Resolve();
+                }
+            }
+        }
         const bool shifted = pan && Pan_Visible_Base(dest, destRect, out, toPitch, retained, moved);
         if (rolling && pan) {
             const auto offset = destRect.Top_Left() - sourceRect.Top_Left();
@@ -3509,6 +3609,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
 {
     if (!VisibleSurface || published.commands.empty() || published.surface != VisibleSurface ||
         frame.width != published.width || frame.height != published.height) {
+        if (VisibleSurface == pauseBase.owner) pauseBase.Resolve();
         published.uploaded = false;
         return false;
     }
@@ -3530,13 +3631,15 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         }
         auto* mask = published.shroud.Source();
         const auto color = published.window.Input(frame, changes.color);
+        const bool hasPause = pauseBase.remaining.Is_Valid() && pauseBase.owner == VisibleSurface;
         const auto submit = [&]() {
             const SpriteRasterInput input{published.width, published.height, {}, {},
                 published.commands, published.rows, published.bytes, published.tables,
                 published.projections,
                 {color.pixels, color.pitch, published.depth,
                     mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
-                    published.depthContent, published.World_Rect(), published.prefix, published.Kept_Color()},
+                    published.depthContent, published.World_Rect(), published.prefix, published.Kept_Color(),
+                    hasPause ? pauseBase.spare.get() : nullptr, hasPause ? Color_Box(pauseBase.remaining) : ScenePlaneRect{}},
                 published.commands.size() > published.hudStart ? sidebarCopy.Radar() : nullptr,
                 published.chrono ? published.chrono->Resolve(presenter) : ChronoView{}};
             return presenter.Submit_Sprite_Scene(input);
@@ -3661,6 +3764,14 @@ void Forget_Sprite_Surface(const Surface* surface)
     }
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
     const SpritePresentScope guard(surface);
+    // A presentation can still be reading the parked pixels. On timeout
+    // revoke just the identity and retire the storage under the mutex later.
+    auto* paused = pauseBase.owner.load(std::memory_order_relaxed);
+    if (guard) {
+        if (paused == surface || (!paused && pauseBase.spare)) pauseBase.Reset();
+    } else if (paused && paused == surface) {
+        pauseBase.owner.compare_exchange_strong(paused, nullptr, std::memory_order_relaxed);
+    }
     if (radarSource.surface == surface) radarSource = {};
     if (sidebarPips && sidebarPips->target == surface) {
         sidebarInput = nullptr;
@@ -3742,21 +3853,21 @@ static bool Requires_Access(const Surface* surface)
     return !lockScope || !lockScope->Covers(surface);
 }
 
-static void Resolve_Unbounded_Access(const Surface* surface)
+static bool Resolve_Unbounded_Access(const Surface* surface)
 {
     if (batch.base.Tracks(surface)) {
         batch.base.deferred.Restore();
         batch.base.tile = nullptr;
     }
     if (surfaceWork) ++surfaceWork->lock.calls;
-    Materialize(surface, nullptr, "DSurface.Lock");
+    return Materialize(surface, nullptr, "DSurface.Lock");
 }
 
-void Flush_Before_Surface_Access(const Surface* surface)
+bool Flush_Before_Surface_Access(const Surface* surface)
 {
-    if (!Requires_Access(surface)) return;
+    if (!Requires_Access(surface)) return true;
     pixelBorrows.Expose(surface);
-    Resolve_Unbounded_Access(surface);
+    return Resolve_Unbounded_Access(surface);
 }
 
 bool Lock_Menu_Frame_Surface(const Surface& surface)
@@ -3767,7 +3878,7 @@ bool Lock_Menu_Frame_Surface(const Surface& surface)
     if (typeid(surface) != typeid(DSurface) || surface.Is_Direct_Draw() || !Requires_Access(&surface))
         return surface.Lock() != nullptr;
     if (!surface.Can_Lock()) return false;
-    Resolve_Unbounded_Access(&surface);
+    if (!Resolve_Unbounded_Access(&surface)) return false;
     const SpriteLockScope suppress(&surface);
     return surface.Lock() != nullptr;
 }
@@ -3804,7 +3915,7 @@ bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rec
         return true;
     }
     if (published.surface != &target || published.commands.empty()) return false;
-    Resolve_Unbounded_Access(&source);
+    if (!Resolve_Unbounded_Access(&source)) return false;
     const SpriteLockScope suppress(&target, &source);
     const auto* in = source.Lock();
     if (!in) return false;
@@ -3812,6 +3923,11 @@ bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rec
     if (!out) {
         source.Unlock();
         return false;
+    }
+    if (pauseDamage && &source == AlternateSurface && !pixelBorrows.Exposed(&target)) {
+        if (auto* page = pauseBase.Open(static_cast<DSurface&>(target))) out = page;
+    } else if (&target == pauseBase.owner) {
+        pauseBase.Reset();
     }
     // Comparing against the raw primary would miss differences hidden by
     // GPU draws. Write every pixel and invalidate the entire window instead.
@@ -3841,7 +3957,7 @@ void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAcces
     // Get_Pixel returns a value. Replay records any real writes to both
     // backing surfaces, including predecessors outside the requested pixel.
     if (access == PixelAccess::Write) Damage_Terrain_Base(&surface, area);
-    Materialize(&surface, &area, "XSurface.pixel");
+    if (!Materialize(&surface, &area, "XSurface.pixel")) return nullptr;
     return surface.Lock(point);
 }
 

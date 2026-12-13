@@ -243,6 +243,11 @@ struct NativeScenePlanes {
     // RGB565 already drawn in the previous completed output. A retained
     // command bar never substitutes for this frame's depth or lighting.
     ScenePlaneRect keepColor{};
+    // During resume the uncovered footer still belongs to the pause page.
+    // Borrow its full, tightly packed RGB565 image only through Render.
+    // The color damage includes changes to this placement and its contents.
+    const unsigned short* pausePixels{};
+    ScenePlaneRect pauseArea{};
 };
 
 struct ChronoView {

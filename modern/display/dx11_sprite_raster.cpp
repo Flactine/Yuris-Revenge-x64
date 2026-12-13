@@ -763,6 +763,13 @@ UINT SceneArea(ScenePlaneRect rect)
     return (rect.right - rect.left) * (rect.bottom - rect.top);
 }
 
+ScenePlaneRect SceneIntersection(ScenePlaneRect a, ScenePlaneRect b)
+{
+    const ScenePlaneRect box{(std::max)(a.left, b.left), (std::max)(a.top, b.top),
+        (std::min)(a.right, b.right), (std::min)(a.bottom, b.bottom)};
+    return box.left < box.right && box.top < box.bottom ? box : ScenePlaneRect{};
+}
+
 struct ScenePlane {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> view;
@@ -865,6 +872,25 @@ struct ScenePlane {
         restore(damage);
     }
 
+    void UploadColor(ID3D11DeviceContext& context, const NativeScenePlanes& planes, ScenePlaneRect box)
+    {
+        const auto pitch = static_cast<UINT>(planes.pitch);
+        if (planes.pausePixels) {
+            const auto part = SceneIntersection(box, planes.pauseArea);
+            if (part.right) {
+                // Source the intersection directly from the packed page. No
+                // CPU stitching or duplicate upload of the covered pixels.
+                Upload(context, planes.color, pitch, {box.left, box.top, box.right, part.top});
+                Upload(context, planes.color, pitch, {box.left, part.bottom, box.right, box.bottom});
+                Upload(context, planes.color, pitch, {box.left, part.top, part.left, part.bottom});
+                Upload(context, planes.color, pitch, {part.right, part.top, box.right, part.bottom});
+                Upload(context, planes.pausePixels, width * sizeof(unsigned short), part);
+                return;
+            }
+        }
+        Upload(context, planes.color, pitch, box);
+    }
+
     void RestoreColor(ID3D11DeviceContext& context, ID3D11DeviceContext1* clearContext,
         const NativeScenePlanes& planes, ScenePlaneRect damage)
     {
@@ -896,14 +922,14 @@ struct ScenePlane {
                 context.ClearRenderTargetView(target.Get(), color);
                 // Outside the world, preserve the exact visible surface with
                 // at most four disjoint strips (empty boxes don't issue calls).
-                Upload(context, planes.color, pitch, {0, 0, width, world.top});
-                Upload(context, planes.color, pitch, {0, world.bottom, width, height});
-                Upload(context, planes.color, pitch, {0, world.top, world.left, world.bottom});
-                Upload(context, planes.color, pitch, {world.right, world.top, width, world.bottom});
+                UploadColor(context, planes, {0, 0, width, world.top});
+                UploadColor(context, planes, {0, world.bottom, width, height});
+                UploadColor(context, planes, {0, world.top, world.left, world.bottom});
+                UploadColor(context, planes, {world.right, world.top, width, world.bottom});
                 return;
             }
         }
-        Upload(context, planes.color, pitch, damage);
+        UploadColor(context, planes, damage);
     }
 };
 
@@ -1182,6 +1208,12 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     const auto& stream = planes.terrain;
     if (!IsValidSceneRect(planes.keepColor, input.width, input.height) ||
         (planes.keepColor.Area() && (!planes.color || !planes.changes.previousRevision))) return false;
+    if (planes.pausePixels || planes.pauseArea != ScenePlaneRect{}) {
+        const auto area = planes.pauseArea;
+        if (!planes.pausePixels || !planes.color || !IsValidSceneRect(area, input.width, input.height) ||
+            !area.Area() || SceneIntersection(area, planes.world).right ||
+            SceneIntersection(area, planes.keepColor).right) return false;
+    }
     if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
         (stream.id && !planes.color)) return false;
     if (planes.color) {
@@ -1717,7 +1749,7 @@ struct Dx11SpriteRaster::State {
         if (!same) {
             const auto& color = changes.color;
             if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
-                    baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), box);
+                    baseColor.UploadColor(context, planes, box);
                 })) {
                 baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
             }
