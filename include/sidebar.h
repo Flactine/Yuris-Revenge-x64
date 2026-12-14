@@ -123,6 +123,9 @@ class SidebarClass : public PowerClass
 					void Set_Owner(StripClass & strip, int index); bool Is_Hover_Live(void);
 					virtual void OnMouseEnter(void) override;
 					virtual void OnMouseLeave(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					virtual bool Uses_Sidebar_Space(void) const override {return true;}
+#endif
 
 					StripClass * Strip;
 					int Index;

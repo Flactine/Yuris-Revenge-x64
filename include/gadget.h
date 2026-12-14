@@ -60,6 +60,12 @@ class GadgetClass : public LinkClass
 		virtual void Set_Position(int x, int y);
 		virtual void Set_Size(int w, int h);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A control inside the sidebar is laid out in the sidebar's own
+		// coordinates, which a scaled sidebar maps from the screen.
+		virtual bool Uses_Sidebar_Space(void) const {return false;}
+#endif
+
 		void Set_Flags(unsigned flags) { Flags = flags; }
 
 		bool Is_Enabled(void) const;

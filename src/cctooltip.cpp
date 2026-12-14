@@ -21,6 +21,11 @@
 #if defined(YR_X64_DX11)
 #include "display/game_movie.h"
 #include "game/gpu_panel.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/sidebar_scale.h"
+#endif
+#if defined(YR_X64_DX11)
 extern Rect * DAT_00B0FC58;
 #endif
 
@@ -64,6 +69,20 @@ bool CCToolTip::Update(ToolTipText * text)
 		BitFont *font = BitFont::Instance;
 		Rect *trect;
 		POINT &position = text->Pos;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A sidebar tooltip lives in the sidebar's own layout and is drawn on
+		// its surface, so a scaled sidebar positions it in that layout.
+		Rect sidebar_design;
+		if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
+			int designX, designY;
+			YR::Display::Sidebar_Screen_To_Design(position.x, position.y, designX, designY);
+			position.x = designX;
+			position.y = designY;
+			sidebar_design.Set(0, 0, YR::Display::SidebarDesignWidth,
+				YR::Display::Sidebar_Virtual_Height(VisibleRect.Height));
+			trect = &sidebar_design;
+		} else
+#endif
 		if (Options.IsSidebarOnRight == true) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (position.x < TacticalRect.X + TacticalRect.Width) {
@@ -149,6 +168,11 @@ bool CCToolTip::Update(ToolTipText * text)
 void CCToolTip::Reset(const ToolTipText * text)
 {
 	bool redraw = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
+		redraw = true;
+	} else
+#endif
 	if (Options.IsSidebarOnRight == true) {
 		if (text->Pos.x >= TacticalRect.X + TacticalRect.Width) {
 			redraw = true;
@@ -186,6 +210,13 @@ void CCToolTip::Draw(ToolTipText const * text)
 	Rect drawrect;
 	Point2D point(text->Pos.x, text->Pos.y);
 	Surface * surface = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A scaled sidebar has already converted the tooltip into its own layout.
+	if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
+		surface = SidebarSurface;
+		Map.IsToBlitSidebar = true;
+	} else
+#endif
 	if (Options.IsSidebarOnRight == true) {
 		int offset = TacticalRect.X + TacticalRect.Width;
 		if (point.X + text->TextWidth <= offset) {

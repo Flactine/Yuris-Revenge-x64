@@ -64,6 +64,9 @@ class OptionsClass {
 		bool StretchMovies;
 		bool AllowHiResModes;
 		bool AllowVRAMSidebar;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int SidebarScale;
+#endif
 		float SoundVolume;
 		float VoiceVolume;
 		float ScoreVolume;

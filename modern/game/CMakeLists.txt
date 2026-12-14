@@ -24,6 +24,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_radar_jam.cpp
     frame_cost.cpp
     performance_hud.cpp
+    sidebar_scale.cpp
     spawn.cpp
     spawn_config.cpp
     spawn_network.cpp
@@ -120,7 +121,7 @@ if(BUILD_TESTING)
     target_link_libraries(yr_map_pack_check PRIVATE yr_modern_core)
     target_compile_features(yr_map_pack_check PRIVATE cxx_std_20)
     add_test(NAME yr_map_pack_check COMMAND yr_map_pack_check)
-    foreach(check IN ITEMS light_grid ground_redraw anim_attachment team_production performance)
+    foreach(check IN ITEMS light_grid ground_redraw anim_attachment team_production performance sidebar_scale)
         add_executable(yr_${check}_check ${check}_check.cpp)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
         add_test(NAME yr_${check}_check COMMAND yr_${check}_check)

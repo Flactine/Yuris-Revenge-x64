@@ -59,6 +59,7 @@ extern bool Debug_Map;
 #include "bitfont.h"
 #include "rgb.h"
 #include "game/performance_hud.h"
+#include "game/sidebar_scale.h"
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
 int __fastcall DrawWideText(Surface *, wchar_t const *, LTRBStruct *, BitFont *, unsigned, int, int, int, int, int);
@@ -435,7 +436,12 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 	}
 
 	if (!Options.IsSidebarOnRight && !Debug_Map) {
-		dest_rect.X += MAX(MIN(SidebarSurface->Get_Width(), VisibleRect.Width - dest_rect.Width), 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int sidebar_width = YR::Display::Sidebar_Screen_Width();
+#else
+		const int sidebar_width = SidebarSurface->Get_Width();
+#endif
+		dest_rect.X += MAX(MIN(sidebar_width, VisibleRect.Width - dest_rect.Width), 0);
 	}
 
 	{

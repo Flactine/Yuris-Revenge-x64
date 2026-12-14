@@ -471,6 +471,9 @@ void PowerClass::Reposition_Sidebar(void)
 		ToolTip tt;
 		tt.ID = GADGET_POWER;
 		tt.Text = TXT_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		tt.OnSidebar = true;
+#endif
 		int x = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (AresUI::Style(Scen->PlayerSideIndex) == 0) {

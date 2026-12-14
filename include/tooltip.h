@@ -13,9 +13,17 @@
 class ToolTip
 {
 public:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ToolTip(void) : ID(0), Region(0, 0, 0, 0), Text(0), Flag(false), OnSidebar(false) {}
+#else
 	ToolTip(void) : ID(0), Region(0, 0, 0, 0), Text(0), Flag(false) {}
+#endif
 	~ToolTip(void){}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ToolTip(ToolTip const &that) : ID(that.ID), Region(that.Region), Text(that.Text), Flag(that.Flag), OnSidebar(that.OnSidebar) {}
+#else
 	ToolTip(ToolTip const &that) : ID(that.ID), Region(that.Region), Text(that.Text), Flag(that.Flag) {}
+#endif
 	ToolTip(NoInitClass const &) {}
 
 	unsigned ID;
@@ -29,6 +37,12 @@ public:
 #endif
 
 	bool Flag;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The region is measured in the sidebar's original layout, which a scaled
+	// sidebar maps from the screen like its controls.
+	bool OnSidebar;
+#endif
 };
 
 struct ToolTipText
@@ -37,6 +51,9 @@ struct ToolTipText
 	int TextWidth;
 	int TextHeight;
 	wchar_t Text[256];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool OnSidebar;
+#endif
 };
 
 class ToolTipManager

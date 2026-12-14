@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/sidebar_scale.h"
 #endif
 #include "ftimer.h"
 #include "rect.h"
@@ -1039,25 +1040,35 @@ void SidebarClass::Blit_Sidebar(bool complete)
 		ClientToScreen(MainWindow, &scrnpt);
 #endif
 
+		// The surface holds the original layout. Its destination is the whole
+		// scaled strip, so every part (radar, cameos, money) grows together.
+		const int left = scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.X + TacticalRect.Width : 0);
+		const int top = scrnpt.y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int screen_height = VisibleRect.Height;
+		const int screen_width = YR::Display::Sidebar_Screen_Width();
+		const auto scaled = [](int design) { return YR::Display::Sidebar_To_Screen(design); };
+#else
+		const int screen_height = SidebarSurface->Get_Height();
+		const int screen_width = SidebarRect.Width;
+		const auto scaled = [](int design) { return design; };
+#endif
+		const auto blit = [&](Rect const & dest, Rect const & source) {
+#if defined(YR_X64_DX11)
+			Blit_Sidebar_Pixels(dest, source);
+#else
+			VisibleSurface->Blit_From(dest, *SidebarSurface, source, false, true);
+#endif
+		};
+		const Rect credits_source(0, 0, SidebarRect.Width, 16);
+		const Rect credits_dest(left, top, screen_width, scaled(16));
+
 		if (!IsToBlitSidebar && !complete) {
 			IsToBlitSidebar = false;
 			if (Map.LastDrawRect == RECT_NONE) {
 				if (IsToRedrawCredits) {
 					MouseCursor->Draw_Mouse(SidebarSurface, true);
-#if defined(YR_X64_DX11)
-					Blit_Sidebar_Pixels(
-						Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16),
-						Rect(0, 0, SidebarRect.Width, 16)
-					);
-#else
-					VisibleSurface->Blit_From(
-						Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16),
-						*SidebarSurface,
-						Rect(0, 0, SidebarRect.Width, 16),
-						false,
-						true
-					);
-#endif
+					blit(credits_dest, credits_source);
 					IsToRedrawCredits = false;
 					SidebarClass::IsToEraseSidebarMouse = true;
 				}
@@ -1071,31 +1082,23 @@ void SidebarClass::Blit_Sidebar(bool complete)
 		MouseCursor->Draw_Mouse(SidebarSurface, true);
 		if (Map.LastDrawRect == RECT_NONE && !complete) {
 			if (IsToRedrawCredits) {
-#if defined(YR_X64_DX11)
-				Blit_Sidebar_Pixels(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16), Rect(0, 0, SidebarRect.Width, 16));
-#else
-				VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16), *SidebarSurface, Rect(0, 0, SidebarRect.Width, 16), false, true);
-#endif
+				blit(credits_dest, credits_source);
 				IsToRedrawCredits = false;
 			}
-#if defined(YR_X64_DX11)
-			Blit_Sidebar_Pixels(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height));
-#else
-			VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), *SidebarSurface, Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height), false, true);
-#endif
+			blit(
+				Rect(left, top + scaled(SidebarRect.Y), screen_width, screen_height - scaled(SidebarRect.Y)),
+				Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y)
+			);
 		} else if (IsToBlitSidebar) {
 			Rect sb_rect = SidebarSurface->Get_Rect();
-#if defined(YR_X64_DX11)
-			Blit_Sidebar_Pixels(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, sb_rect.Width, sb_rect.Height), Rect(0, 0, sb_rect.Width, sb_rect.Height));
-#else
-			VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, sb_rect.Width, sb_rect.Height), *SidebarSurface, Rect(0, 0, sb_rect.Width, sb_rect.Height), false, true);
-#endif
+			blit(Rect(left, top, screen_width, screen_height), Rect(0, 0, sb_rect.Width, sb_rect.Height));
 		} else {
-#if defined(YR_X64_DX11)
-			Blit_Sidebar_Pixels(Rect(scrnpt.x + Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), Map.LastDrawRect);
-#else
-			VisibleSurface->Blit_From(Rect(scrnpt.x + Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), *SidebarSurface, Map.LastDrawRect, false, true);
-#endif
+			Rect const & source = Map.LastDrawRect;
+			const int x1 = left + scaled(source.X);
+			const int y1 = top + scaled(source.Y);
+			const int x2 = left + scaled(source.X + source.Width);
+			const int y2 = top + scaled(source.Y + source.Height);
+			blit(Rect(x1, y1, x2 - x1, y2 - y1), source);
 		}
 		SidebarClass::IsToEraseSidebarMouse = true;
 	}
@@ -2995,12 +2998,23 @@ void SidebarClass::Reposition_Sidebar(void)
 	Background.Flag_To_Redraw();
 	int x = 0;
 	int y = RadarButton.Y + RadarButton.Height;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The background only catches the mouse, so it stays in screen pixels.
+	if (Options.IsSidebarOnRight) {
+		Background.Set_Position(TacticalRect.X + TacticalRect.Width, YR::Display::Sidebar_To_Screen(y));
+	} else {
+		Background.Set_Position(x, YR::Display::Sidebar_To_Screen(y));
+	}
+	Background.Set_Size(YR::Display::Sidebar_Screen_Width(),
+		VisibleRect.Height - YR::Display::Sidebar_To_Screen(y));
+#else
 	if (Options.IsSidebarOnRight) {
 		Background.Set_Position(TacticalRect.X + TacticalRect.Width, y);
 	} else {
 		Background.Set_Position(x, y);
 	}
 	Background.Set_Size(SidebarSurface->Get_Width(), SidebarSurface->Get_Height() - y);
+#endif
 	Repair.Set_Position(DAT_00B0B4DC, DAT_00B0B4E0);
 	Repair.Flag_To_Redraw();
 	Repair.DrawOffset.X = -SidebarRect.X;
@@ -3037,6 +3051,9 @@ void SidebarClass::Reposition_Sidebar(void)
 	}
 	if (ToolTips) {
 		ToolTip tooltip;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		tooltip.OnSidebar = true;
+#endif
 		for (int tab = 0; tab < STRIPS; tab++) {
 			tooltip.ID = 203 + tab;
 			tooltip.Text = 0;
@@ -3341,19 +3358,44 @@ extern int DAT_00B0B514;
 // FUNCTION: GAMEMD 0x006A5130
 void SidebarClass::FUN_006A5130(bool full)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The sidebar keeps its original layout; a scaled one only changes the
+	// screen-space anchor and the height available for cameo rows.
+	const bool scaled = !YR::Display::Sidebar_Scale_Native();
+	const int virtual_height = YR::Display::Sidebar_Virtual_Height(VisibleRect.Height);
+#endif
 	if (!full) {
 		if (Options.IsSidebarOnRight) {
 			SidebarRect.X = TacticalRect.X + TacticalRect.Width;
 			SidebarRect.Y = 158;
 			SidebarRect.Width = SidebarWidth;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SidebarRect.Height = scaled
+				? virtual_height - 158
+				: TacticalRect.Y + TacticalRect.Height + DAT_007F5BFC - 158;
+#else
 			SidebarRect.Height = TacticalRect.Y + TacticalRect.Height + DAT_007F5BFC - 158;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if (scaled) {
+			SidebarRect.X = VisibleRect.Width;
+			SidebarRect.Y = 158;
+			SidebarRect.Width = SidebarWidth;
+			SidebarRect.Height = virtual_height - 158;
+#endif
 		}
 	} else {
 		Rect bounds = FUN_0072AD90();
 		SidebarRect.X = bounds.X + bounds.Width;
 		SidebarRect.Y = 158;
 		SidebarRect.Width = SidebarWidth;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SidebarRect.Height = scaled
+			? virtual_height - 158
+			: bounds.Y + DAT_007F5BFC + bounds.Height - 158;
+#else
 		SidebarRect.Height = bounds.Y + DAT_007F5BFC + bounds.Height - 158;
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

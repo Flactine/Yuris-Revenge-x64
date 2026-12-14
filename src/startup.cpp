@@ -9,6 +9,7 @@
 #include "game/ares_ui.h"
 #include "game/spawn.h"
 #include "game/client_assets.h"
+#include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -622,6 +623,10 @@ static void Read_Setup_Options(RawFileClass *config_file)
 	Debug_IngameModeChange = RA2MDINI.Get_Bool("Video", "AllowModeToggle", false);
 	Options.ScreenWidth = RA2MDINI.Get_Int("Video", "ScreenWidth", Options.ScreenWidth);
 	Options.ScreenHeight = RA2MDINI.Get_Int("Video", "ScreenHeight", Options.ScreenHeight);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The sidebar surface is allocated before the full options load.
+	Options.SidebarScale = RA2MDINI.Get_Int("Video", "SidebarScale", Options.SidebarScale);
+#endif
 	int socket = RA2MDINI.Get_Int("Network", "Socket", 0);
 	if (socket > 0) {
 		socket += 0x4000;
@@ -1131,10 +1136,18 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			Game::bDirect3DIsUseable = false;
 		}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Display::Apply_Sidebar_Scale(Options.SidebarScale, VisibleRect.Width, VisibleRect.Height);
+		const int sidebar_screen_width = YR::Display::Sidebar_Screen_Width();
+		const int sidebar_virtual_height = YR::Display::Sidebar_Virtual_Height(VisibleRect.Height);
+#else
+		const int sidebar_screen_width = SidebarWidth;
+		const int sidebar_virtual_height = VisibleRect.Height;
+#endif
 		Allocate_Surfaces(VisibleRect,
-			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
-			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
-			Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
+			Rect(0, 0, VisibleRect.Width - sidebar_screen_width, VisibleRect.Height),
+			Rect(0, 0, VisibleRect.Width - sidebar_screen_width, VisibleRect.Height),
+			Rect(0, 0, SidebarWidth, sidebar_virtual_height), false);
 #if !defined(YR_X64_DX11)
 		if (DirectDrawWrap::DoSmth && (result = FUN_004C16A0()) != DD_OK) {
 			FUN_004C19B0();

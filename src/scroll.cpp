@@ -35,6 +35,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "session.h"
 #include "game/ares_toggle_power.h"
+#include "game/sidebar_scale.h"
 #endif
 
 #include <math.h>
@@ -353,7 +354,11 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 		Point2D p = TacticalRect.Top_Left() + point;
 		int x = p.X;
 		int y = p.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int w = (CompositeSurface->Get_Width() + YR::Display::Sidebar_Screen_Width()) - 1;
+#else
 		int w = (CompositeSurface->Get_Width() + SidebarSurface->Get_Width()) - 1;
+#endif
 		int h = CompositeSurface->Get_Height() - 1;
 
 		bool at_screen_edge = (y <= 0 || x <= 0 || x >= w || y >= h);

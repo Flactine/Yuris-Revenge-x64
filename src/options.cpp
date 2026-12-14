@@ -72,8 +72,10 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 #include "movieunlock.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_movies.h"
+#include "game/sidebar_scale.h"
 #include "diskid.hh"
 #include "ccini.h"
+#include "_rect.h"
 #endif
 
 extern CCINIClass RA2MDINI;
@@ -145,6 +147,9 @@ OptionsClass::OptionsClass(void) :
 	LastUnlockedSovMovie(-1),
 	LastUnlockedAllMovie(-1),
 	AllowVRAMSidebar(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SidebarScale(100),
+#endif
 	ScrollMethod(0),
 	DetailLevel(2),
 	StretchMovies(0),
@@ -292,6 +297,13 @@ void OptionsClass::Load_Settings(void)
 
 	AllowVRAMSidebar = RA2MDINI.Get_Bool("Video", "AllowVRAMSidebar", AllowVRAMSidebar);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SidebarScale = RA2MDINI.Get_Int("Video", "SidebarScale", SidebarScale);
+	DebugString("Sidebar Scale is %d%%\n", SidebarScale);
+	// The surfaces already exist, so fit the scale to the visible screen.
+	YR::Display::Apply_Sidebar_Scale(SidebarScale, VisibleRect.Width, VisibleRect.Height);
+#endif
+
 	Set_Sound_Volume(RA2MDINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);
 	Set_Voice_Volume(RA2MDINI.Get_Float("Audio", "VoiceVolume", VoiceVolume), false);
 	Set_Score_Volume(RA2MDINI.Get_Float("Audio", "ScoreVolume", ScoreVolume), false);
@@ -363,6 +375,9 @@ void OptionsClass::Save_Settings(void)
 	RA2MDINI.Put_Int("Video", "ScreenWidth", ScreenWidth);
 	RA2MDINI.Put_Int("Video", "ScreenHeight", ScreenHeight);
 	RA2MDINI.Put_Bool("Video", "StretchMovies", StretchMovies);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RA2MDINI.Put_Int("Video", "SidebarScale", SidebarScale);
+#endif
 	RA2MDINI.Put_Float("Audio", "SoundVolume", SoundVolume);
 	RA2MDINI.Put_Float("Audio", "VoiceVolume", VoiceVolume);
 	RA2MDINI.Put_Float("Audio", "ScoreVolume", ScoreVolume);

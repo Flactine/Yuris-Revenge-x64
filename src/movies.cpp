@@ -23,6 +23,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "display/game_vqa_frame.h"
+#include "game/sidebar_scale.h"
 #endif
 
 VQHandle * CurrentVQ;
@@ -282,7 +283,10 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 		}
 
 #if defined(YR_X64_DX11)
-		const bool radar = !fullscreen && surface && surface == SidebarSurface;
+		// A scaled sidebar is composited from its surface, so its movie decodes
+		// into that surface instead of a separately placed GPU layer.
+		const bool radar = !fullscreen && surface && surface == SidebarSurface &&
+			YR::Display::Sidebar_Scale_Native();
 		const bool buffered = (fullscreen || radar) && !Get_Option(OPTION_NO_BUFFER)
 			&& DSurface::Get_Primary_Color_Mode() == COLORMODE_565;
 		if (buffered && radar) callback = Movie_Blit_Radar_Vqa;

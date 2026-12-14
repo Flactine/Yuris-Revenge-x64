@@ -57,6 +57,13 @@ ShapeButtonClass::~ShapeButtonClass(void)
 	ClearShape();
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool ShapeButtonClass::Uses_Sidebar_Space(void) const
+{
+	return DrawOnSidebar;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0069DE00
 void ShapeButtonClass::Set_Shape(ShapeSet const * data, int override_width, int override_height)
 {
