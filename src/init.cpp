@@ -274,9 +274,17 @@ static bool Use_Local_Expansion_Mixfiles()
 
 	// MIX readers can request media during bootstrap. Recognize a local
 	// installation before the first reader asks for the expansion disc.
-	for (const char *name : {"RA2.MIX", "RA2MD.MIX", "MAPSMD03.MIX", "MULTIMD.MIX", "MOVMD03.MIX"}) {
+	const auto& assets = YR::Spawn::Assets();
+	for (const char *name : {"RA2.MIX", "RA2MD.MIX", assets.maps, assets.multi, assets.movies}) {
 		RawFileClass archive(name);
-		if (!archive.Open() || archive.Size() <= 0) return false;
+		if (!archive.Open() || archive.Size() <= 0) {
+			if (YR::Spawn::Enabled()) {
+				wchar_t message[256];
+				swprintf_s(message, L"Missing or empty local game archive: %hs. Check the client MIX files and SettingsFile.", name);
+				YR::Spawn::Fail(message);
+			}
+			return false;
+		}
 	}
 
 	CD::Override_Swap(true);
@@ -304,6 +312,7 @@ int Init_Game(int, char *[])
 	FUN_004068E0("Init Game\n");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool local_mixfiles = Use_Local_Expansion_Mixfiles();
+	if (YR::Spawn::Failed()) return 1;
 	Trace_Startup(local_mixfiles ? "Using local expansion MIX files" : "Using existing expansion media search", S_OK);
 #endif
 	Scen = new ScenarioClass;
@@ -2934,7 +2943,11 @@ bool Init_Secondary_Mixfiles(void)
 	cd = CD::Get_Current_Disk(60) + 1;
 #endif
 	if (CD::Is_Override_Swap() == true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		strcpy_s(name, YR::Spawn::Assets().mapsPattern);
+#else
 		strcpy(name, "MAPSMD*.MIX");
+#endif
 		if (CDFileClass::Find_First_File(name) == true) {
 			DebugStringNoPrefix(" %s", name);
 			DAT_00884E60 = new MFCD(name, &FastKey);
@@ -2975,6 +2988,18 @@ bool Init_Secondary_Mixfiles(void)
 	}
 	if (DAT_00884E60 == NULL) return false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto& assets = YR::Spawn::Assets();
+	if (CCFileClass(assets.multi).Is_Available()) {
+		DAT_00884DD8 = new MFCD(assets.multi, &FastKey);
+	}
+	DebugStringNoPrefix(" %s", assets.multi);
+	if (DAT_00884DD8 == NULL) return false;
+
+	if (CCFileClass(assets.music).Is_Available()) {
+		FUN_004068E0("     Initializing %s\n", assets.music);
+		ScoresMix = new MFCD(assets.music, &FastKey);
+#else
 	if (CCFileClass("MULTIMD.MIX").Is_Available()) {
 		DAT_00884DD8 = new MFCD("MULTIMD.MIX", &FastKey);
 	}
@@ -2984,6 +3009,7 @@ bool Init_Secondary_Mixfiles(void)
 	if (CCFileClass("THEMEMD.MIX").Is_Available()) {
 		FUN_004068E0("     Initializing ThemesMD.MIX\n");
 		ScoresMix = new MFCD("THEMEMD.MIX", &FastKey);
+#endif
 	} else if (CCFileClass("THEME.MIX").Is_Available()) {
 		FUN_004068E0("     Initializing Themes.MIX\n");
 		ScoresMix = new MFCD("THEME.MIX", &FastKey);
@@ -3012,6 +3038,9 @@ bool Init_Secondary_Mixfiles(void)
 		if (RawFileClass("MIXFILES\\MOVMD03.MIX").Is_Available()) {
 			strcpy(name, "MIXFILES\\MOVMD*.MIX");
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (assets.moviesPattern[0]) strcpy_s(name, assets.moviesPattern);
+#endif
 		if (CDFileClass::Find_First_File(name) == true) {
 			DebugStringNoPrefix(" %s", name);
 			DAT_00884E2C = new MFCD(name, &FastKey);

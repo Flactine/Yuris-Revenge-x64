@@ -2,7 +2,7 @@
 #pragma once
 
 namespace YR::Spawn {
-// Only the expansion INIs that can follow the client's RA2xx.ini suffix.
+// Expansion INIs and local media that follow the client's RA2xx.ini suffix.
 // UI, game modes, base archives and arbitrary CCFileClass requests stay untouched.
 struct ClientAssets {
     char rules[16] = "RULESMD.INI";
@@ -13,11 +13,18 @@ struct ClientAssets {
     char sound[16] = "SOUNDMD.INI";
     char eva[16] = "EVAMD.INI";
     char theme[16] = "THEMEMD.INI";
+    char maps[16] = "MAPSMD03.MIX";
+    char mapsPattern[16] = "MAPSMD*.MIX";
+    char movies[16] = "MOVMD03.MIX";
+    char moviesPattern[16]{};
+    char multi[16] = "MULTIMD.MIX";
+    char music[16] = "THEMEMD.MIX";
 };
 
 const ClientAssets& Assets();
 bool ParseAssetSuffix(const char* settings, char (&suffix)[3]);
 bool ReadAssetSuffix(char (&suffix)[3]);
+void ReadClientResolution(int& width, int& height);
 void ResolveClientAssets(const char (&suffix)[3]);
 void ResolveTheaterIni(char (&name)[16], const char* root);
 }

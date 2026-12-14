@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
+#include "game/client_assets.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -886,6 +887,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		HRESULT result;
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
 		Read_Setup_Options(cfile);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Spawn::ReadClientResolution(Options.ScreenWidth, Options.ScreenHeight);
+#endif
 		Keyboard = new KeyboardClass();
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {
 			swprintf(buffer, START_TEXT("TXT_CRITICALLY_LOW", 0x78b), INIT_FREE_DISK_SPACE / (1024 * 1024));

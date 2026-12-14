@@ -18,6 +18,17 @@ Config request;
 ClientAssets assets;
 char clientSuffix[3]{};
 
+// Only loose, nonempty archives qualify for the local installation check.
+void ResolveMedia(char (&name)[16], const char* root, const char (&suffix)[3], char* pattern = nullptr)
+{
+    char candidate[16];
+    sprintf_s(candidate, "%s%s%s.MIX", root, suffix, pattern ? "03" : "");
+    RawFileClass file(candidate);
+    if (!file.Open() || file.Size() <= 0) return;
+    strcpy_s(name, candidate);
+    if (pattern) sprintf_s(pattern, 16, "%s%s*.MIX", root, suffix);
+}
+
 void ResolveIni(char (&name)[16], const char (&suffix)[3])
 {
     char candidate[16];
@@ -52,6 +63,20 @@ bool ReadAssetSuffix(char (&suffix)[3])
     return ParseAssetSuffix(settings, suffix);
 }
 
+void ReadClientResolution(int& width, int& height)
+{
+    char suffix[3];
+    if (!ReadAssetSuffix(suffix)) return;
+    char path[16];
+    sprintf_s(path, ".\\RA2%s.INI", suffix);
+    const UINT w = GetPrivateProfileIntA("Video", "ScreenWidth", 0, path);
+    const UINT h = GetPrivateProfileIntA("Video", "ScreenHeight", 0, path);
+    if (w >= 640 && h >= 480 && w <= 8192 && h <= 8192) {
+        width = static_cast<int>(w);
+        height = static_cast<int>(h);
+    }
+}
+
 void ResolveClientAssets(const char (&suffix)[3])
 {
     assets = {};
@@ -64,6 +89,10 @@ void ResolveClientAssets(const char (&suffix)[3])
     ResolveIni(assets.sound, suffix);
     ResolveIni(assets.eva, suffix);
     ResolveIni(assets.theme, suffix);
+    ResolveMedia(assets.maps, "MAPS", suffix, assets.mapsPattern);
+    ResolveMedia(assets.movies, "MOV", suffix, assets.moviesPattern);
+    ResolveMedia(assets.multi, "MULTI", suffix);
+    ResolveMedia(assets.music, "THEME", suffix);
 }
 
 void ResolveTheaterIni(char (&name)[16], const char* root)

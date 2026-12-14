@@ -9,6 +9,13 @@ static void SpawnConfigChecks()
 {
     using namespace YR::Spawn;
     char suffix[3]{};
+    int width = 1280, height = 720;
+    ReadClientResolution(width, height);
+    const auto& media = Assets();
+    Check(width == 1280 && height == 720 && !strcmp(media.maps, "MAPSMD03.MIX") &&
+        !strcmp(media.mapsPattern, "MAPSMD*.MIX") && !strcmp(media.multi, "MULTIMD.MIX") &&
+        !strcmp(media.movies, "MOVMD03.MIX") && !media.moviesPattern[0] &&
+        !strcmp(media.music, "THEMEMD.MIX"), "standalone retains the selected resolution and MD archives");
     char theater[16];
     ResolveTheaterIni(theater, "TEMPERAT");
     Check(!strcmp(theater, "TEMPERATMD.INI"), "standalone uses the original theater control file");

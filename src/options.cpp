@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "game/spawn.h"
 #endif
 #include "audattr.h"
 #include "geometry.h"
@@ -266,8 +267,14 @@ void OptionsClass::Load_Settings(void)
 	ToolTips = RA2MDINI.Get_Bool("Options", "ToolTips", ToolTips);
 	DebugString("ToolTips are %s\n", ToolTips == true ? "ON" : "OFF");
 
-	ScreenWidth = RA2MDINI.Get_Int("Video", "ScreenWidth", ScreenWidth);
-	ScreenHeight = RA2MDINI.Get_Int("Video", "ScreenHeight", ScreenHeight);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A client launch has already resolved its display size before creating the window.
+	if (!YR::Spawn::Enabled())
+#endif
+	{
+		ScreenWidth = RA2MDINI.Get_Int("Video", "ScreenWidth", ScreenWidth);
+		ScreenHeight = RA2MDINI.Get_Int("Video", "ScreenHeight", ScreenHeight);
+	}
 	DebugString("Resolution = %d X %d\n", ScreenWidth, ScreenHeight);
 
 	StretchMovies = RA2MDINI.Get_Bool("Video", "StretchMovies", StretchMovies);
