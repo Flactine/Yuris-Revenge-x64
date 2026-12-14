@@ -25,6 +25,11 @@ struct BattleCamera {
         return width > 0 && height > 0 && Pitch() + sidebar <= 8192 && Rows() <= 8192 &&
             std::int64_t(Pitch() + sidebar) * Rows() <= 16 * 1024 * 1024;
     }
+    constexpr int MinimumZoom(int sidebar) const noexcept
+    {
+        if (Make(left, screenWidth, screenHeight, 50).Fits(sidebar)) return 50;
+        return Make(left, screenWidth, screenHeight, 75).Fits(sidebar) ? 75 : 100;
+    }
     constexpr bool Contains(int x, int y) const noexcept
     {
         return x >= left && x < left + screenWidth && y >= 0 && y < screenHeight;
@@ -58,7 +63,7 @@ struct BattleZoomRequest {
         if (target >= plane) widenAt = 0;
         else if (!widenAt) widenAt = ms + 40;
     }
-    void Queue(int px, int py, int delta, bool reset) noexcept
+    void Queue(int px, int py, int delta, bool reset, int minimum = 50) noexcept
     {
         x = px;
         y = py;
@@ -68,8 +73,11 @@ struct BattleZoomRequest {
             return;
         }
         wheel += delta;
-        target = std::clamp(target + 25 * (wheel / 120), 50, 200);
+        // Clamp each wheel message, before the burst is combined. Overscroll
+        // at either limit must not consume the first notch back.
+        target = std::clamp(target + 25 * (wheel / 120), minimum, 200);
         wheel %= 120;
+        if ((target == minimum && wheel < 0) || (target == 200 && wheel > 0)) wheel = 0;
     }
 };
 

@@ -109,12 +109,11 @@ void PrepareWiderView(std::int64_t remaining)
     const auto old = Current();
     const int bar = VisibleRect.Width - old.screenWidth;
     if (request.target >= 100) return;
-    auto next = BattleCamera::Make(old.left, old.screenWidth, old.screenHeight, 50);
+    const int minimum = old.MinimumZoom(bar);
     // Give a second notch half the existing burst window to arrive before
     // preparing an intermediate size. At the widest level start immediately.
-    if (request.target == 75 && next.Fits(bar) && remaining > 20) return;
-    if (request.target == 75 || !next.Fits(bar))
-        next = BattleCamera::Make(old.left, old.screenWidth, old.screenHeight, 75);
+    if (request.target > minimum && remaining > 20) return;
+    const auto next = BattleCamera::Make(old.left, old.screenWidth, old.screenHeight, request.target);
     if (old.percent <= next.percent || !next.Fits(bar)) return;
     if (!preparing.Matches(next, bar))
         preparing = {{}, request.target, next.left, next.width, next.height, bar};
@@ -298,7 +297,8 @@ bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset) noexcept
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || UserInputLocked ||
         Debug_Map || SpecialDialog != SDLG_NONE || TacticalMap->ZoomFactor != 1.0 || !Battlefield_Contains(x, y))
         return false;
-    request.Queue(x, y, wheelDelta, reset);
+    const auto current = Current();
+    request.Queue(x, y, wheelDelta, reset, current.MinimumZoom(VisibleRect.Width - current.screenWidth));
     request.Coalesce(camera.percent, NowMs());
     return true;
 }

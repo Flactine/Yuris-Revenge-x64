@@ -30,6 +30,20 @@ int main()
     Require(q.target == 200);
     q.Queue(10, 10, 0, true);
     Require(q.target == 100 && !q.wheel);
+    const int minimum = BattleCamera::Make(0, 3588, 2128, 100).MinimumZoom(252);
+    Require(minimum == 75 && BattleCamera::Make(0, 1752, 1048, 100).MinimumZoom(168) == 50);
+    Require(BattleCamera::Make(0, 4952, 2848, 100).MinimumZoom(168) == 100);
+    q.Queue(0, 0, -240, false, minimum);
+    Require(q.target == 75);
+    q.Queue(0, 0, -180, false, minimum);
+    q.Coalesce(75, 2000);
+    Require(!q.widenAt && !q.wheel);
+    q.Queue(0, 0, 120, false, minimum);
+    Require(q.target == 100);
+    q.Queue(0, 0, 480, false, minimum);
+    q.Queue(0, 0, 60, false, minimum);
+    q.Queue(0, 0, -120, false, minimum);
+    Require(q.target == 175 && !q.wheel);
     for (int sidebar : {168, 252, 336}) {
         for (int left : {0, sidebar}) {
             for (int w : {800, 1365, 1920, 2560, 3840}) {
