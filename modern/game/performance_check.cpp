@@ -4,6 +4,8 @@
 #include "path_edges.h"
 #include "shroud_changes.h"
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 #include <algorithm>
 #include <windows.h>
@@ -15,7 +17,49 @@ struct Edges : std::vector<unsigned> {
     void Insert(int index, unsigned edge) { insert(begin() + index, edge); }
 };
 struct XY { int X, Y; };
-int main() {
+static int LocalCapture() {
+    using namespace FrameCost;
+    namespace fs = std::filesystem;
+    const auto cwd = fs::current_path();
+    const auto root = fs::temp_directory_path() / ("yr-cost-" + std::to_string(GetCurrentProcessId()));
+    CHECK(fs::create_directory(root));
+    fs::current_path(root);
+    CHECK(fs::create_directory("YR-Performance"));
+    std::ofstream("YR-Performance/capture.ini") << "[Performance]\nFrameCost=1\n";
+    SetEnvironmentVariableW(L"YR_X64_FRAME_COST", nullptr);
+    Begin(0);
+    CHECK(active);
+    Finish();
+    WIN32_FIND_DATAW entry{};
+    HANDLE search = FindFirstFileW(L"YR-Performance\\frame-cost-*.csv", &entry);
+    CHECK(search != INVALID_HANDLE_VALUE);
+    FindClose(search);
+    const auto output = root / "YR-Performance" / entry.cFileName;
+    CHECK(fs::file_size(output) > 0);
+    fs::current_path(cwd);
+    for (unsigned f = 1; f < 600; ++f) { Begin(f); Finish(); }
+    const auto first = fs::file_size(output);
+    for (unsigned f = 600; f < 2400; ++f) { Begin(f); Finish(); }
+    CHECK(fs::file_size(output) > first);
+    Begin(2400);
+    Finish();
+    Flush();
+    Flush();
+    std::ifstream in(output);
+    const std::string csv{std::istreambuf_iterator<char>(in), {}};
+    in.close();
+    CHECK(std::count(csv.begin(), csv.end(), '\n') == 8);
+    CHECK(csv.find(",1,ordinary,work,525,") != std::string::npos);
+    CHECK(csv.find(",2,interval120,work,15,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,work,1,") != std::string::npos);
+    fs::remove(output);
+    fs::remove(root / "YR-Performance/capture.ini");
+    fs::remove(root / "YR-Performance");
+    fs::remove(root);
+    return 0;
+}
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--local") return LocalCapture();
     using namespace FrameCost;
     CHECK(Group(0) == 2 && Group(8) == 1 && Group(119) == 0 && Group(120) == 2);
     Distribution d;
