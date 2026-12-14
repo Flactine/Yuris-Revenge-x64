@@ -282,6 +282,34 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(composite.Get_Pixel(point) == pixel);
         return true;
     };
+    // The 4784 x 2816 battlefield produced 15215 terrain commands. Their
+    // unshared rows alone exceeded the retained stream's 262144-row limit.
+    const auto diamond = Prepare_Terrain_Diamond(40, view.Y, {0, view.Y, view.Width, view.Height});
+    std::array<unsigned char, TerrainDiamondBytes> art{}, z{};
+    art.fill(1);
+    z.fill(7);
+    const unsigned short light[256]{}, colors565[256]{0, 0x1234, 0x4321};
+    auto captureTile = [&](unsigned short* pixels, int x, int baseZ, bool shifted = false) {
+        auto shape = diamond;
+        shape.bounds.x = x;
+        if (shifted) ++shape.rows.back().firstColumn;
+        const TerrainDraw cmd{&tile, pixels + x, tile.Stride(), art.data(), z.data(),
+            reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({x, 0})), view.Width,
+            reinterpret_cast<unsigned short*>(Shroud_Offset(alpha, {x, 0}, 60, 29, true)),
+            view.Width, baseZ, light, colors565, 256};
+        return Try_Queue_Terrain(cmd, shape);
+    };
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture);
+        for (int i = 0; i < 15215; ++i) CHECK(captureTile(pixels, 40, i));
+        CHECK(tile.Unlock());
+        batch.terrain.Save(batch, &tile, &composite, view);
+        CHECK(batch.pending.size() == 15215 && batch.terrain.tile == &tile && batch.rows.size() == TerrainDiamondRows);
+    }
     CHECK(start() && visible.Fill(0x4321));
     {
         TerrainBatchScope terrain(&tile);
@@ -293,7 +321,14 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         const TerrainDraw cmd{&tile, pixels, tile.Stride(), indices, nullptr, nullptr, 0,
             reinterpret_cast<unsigned short*>(Shroud_Offset(alpha, {0, 0}, 3, 2, true)),
             view.Width, 0, shades, palette, 256};
-        CHECK(Try_Queue_Terrain_Extra(cmd, {0, view.Y, 3, 2}, 3) && tile.Unlock());
+        CHECK(Try_Queue_Terrain_Extra(cmd, {0, view.Y, 3, 2}, 3));
+        CHECK(captureTile(pixels, 40, 100) && captureTile(pixels, 105, 200));
+        CHECK(batch.pending[1].command.firstRow == batch.pending[2].command.firstRow);
+        z.back() = 9;
+        CHECK(captureTile(pixels, 170, 300));
+        art.front() = 2;
+        CHECK(captureTile(pixels, 235, 400) && captureTile(pixels, 300, 500, true));
+        CHECK(batch.rows.size() == 2 + 4 * TerrainDiamondRows && tile.Unlock());
     }
     CHECK(draw(0, 0));
     const Rect world(0, 0, 632, 600);
@@ -307,12 +342,26 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     const unsigned colors[]{0xfffff800u, 0xffff0000u, 0xffff07e0u, 0xffff07e0u, 0xfffff800u, 0xffff07e0u};
     std::copy_n(colors, 3, &expected[16 * 800]);
     std::copy_n(colors + 3, 3, &expected[17 * 800]);
+    for (int i = 0; i < 5; ++i) {
+        for (int y = 0; y < TerrainDiamondRows; ++y) {
+            const auto row = diamond.rows[y];
+            const auto x = 40 + 65 * i + row.firstColumn + (i == 4 && y == TerrainDiamondRows - 1);
+            for (unsigned k = 0; k < row.pixelCount; ++k) {
+                const auto offset = row.sourceOffset + k;
+                const unsigned depthValue = 100 * (i + 1) + (i >= 2 && offset == TerrainDiamondBytes - 1 ? 9 : 7);
+                expected[(view.Y + y) * 800 + x + k] = (depthValue << 16) | (i >= 3 && !offset ? 0x4321 : 0x1234);
+            }
+        }
+    }
     Dx11SpriteRaster raster;
-    CHECK(published.terrain == 1 && Compare_GPU(raster, device, context, expected, true));
+    CHECK(published.terrain == 6 && Compare_GPU(raster, device, context, expected, true));
     Release_Sprite_Device();
     Dx11SpriteRaster rebuilt;
     CHECK(Compare_GPU(rebuilt, device, context, expected, true));
     CHECK(visible.Get_Pixel({1, 17}) == 0xf800 && composite.Get_Pixel({2, 16}) == 0x07e0);
+    CHECK(visible.Get_Pixel({68, view.Y}) == 0x1234 && composite.Get_Pixel({263, view.Y}) == 0x4321);
+    CHECK(composite.Get_Pixel({133, view.Y}) == 0x1234 &&
+        *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({133, 0})) == 207);
     CHECK(start() && tile.Put_Pixel(point, 0x07e0) && draw(1, 0x07e0));
     CHECK(start(true) && draw(1, 0));
     auto* alias = static_cast<unsigned short*>(tile.Lock(point));

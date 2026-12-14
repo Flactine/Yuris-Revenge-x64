@@ -60,7 +60,8 @@ struct TerrainHistory {
         // Dirty passes append spans, even when an older span is retired by
         // replay. Bound that storage and periodically replace it with a fresh
         // full draw. Static frames incur neither growth nor periodic rebuilds.
-        if (stream.rows.size() > (1u << 18) || stream.bytes.size() > (1u << 21) ||
+        // Shared diamond rows no longer implicitly bound the command count.
+        if (stream.pending.size() > (1u << 18) || stream.rows.size() > (1u << 18) || stream.bytes.size() > (1u << 21) ||
             stream.tables.size() > (1u << 22) || stream.lookups.size() > 512 ||
             (rows != stream.rows.size() && ++extensions > 128)) {
             tile = nullptr;

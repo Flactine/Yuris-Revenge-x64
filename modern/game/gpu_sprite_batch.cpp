@@ -4037,6 +4037,25 @@ bool Is_Sprite_Capture_Active(const Surface* surface)
     return batch.surface && batch.surface == surface && !batch.capturing;
 }
 
+// A full TMP tile can occur thousands of times at different positions and
+// heights. Both the shader and replay take baseZ from the command. Check the
+// spans they actually read, including both stream offsets. The hint may have
+// survived a pan, failed append, stream reset or an unrelated map.
+static bool Same_Diamond_Rows(unsigned first, const TerrainDiamond& diamond,
+    unsigned indices, unsigned depth)
+{
+    if (first >= batch.rows.size() || batch.rows.size() - first < TerrainDiamondRows) return false;
+    for (unsigned y = 0; y < TerrainDiamondRows; ++y) {
+        const auto& row = diamond.rows[y];
+        const auto& saved = batch.rows[first + y];
+        if (saved.firstColumn != row.firstColumn || saved.pixelCount != row.pixelCount || saved.rleSize != row.pixelCount ||
+            saved.rleOffset != indices + row.sourceOffset ||
+            saved.depthOffset != (depth == SpriteRasterRow::FlatDepth ? depth : depth + row.sourceOffset))
+            return false;
+    }
+    return true;
+}
+
 static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const TerrainDiamond* diamond,
     int imageStride)
 {
@@ -4098,25 +4117,37 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
     BatchAppend append;
     try {
         const unsigned diamondIndices = diamond ? Store_Diamond(draw.indices) : 0;
-        const unsigned diamondDepth = diamond && draw.zShape ? Store_Diamond(draw.zShape) : 0;
-        for (int y = 0; y < area.Height; ++y) {
-            const auto row = rowAt(y);
-            const auto rowOffset = static_cast<std::size_t>(y) * imageStride;
-            const auto indices = diamond ? diamondIndices + row.sourceOffset
-                : Store_Bytes(draw.indices + rowOffset, row.pixelCount);
-            unsigned depth = SpriteRasterRow::FlatDepth;
-            if (draw.zShape) {
-                depth = diamond ? diamondDepth + row.sourceOffset : Store_Bytes(draw.zShape + rowOffset, row.pixelCount);
+        const unsigned diamondDepth = diamond && draw.zShape ? Store_Diamond(draw.zShape) : SpriteRasterRow::FlatDepth;
+        unsigned first = append.firstRow;
+        // Never let a transient foreground draw refer back to the saved
+        // background rows. Begin_Terrain_Frame retires that suffix by row.
+        if (diamond && !batch.terrain.tile && draw.dest == TileSurface &&
+            area.Width == TerrainDiamondWidth && area.Height == TerrainDiamondRows) {
+            static thread_local unsigned hints[4096]{};
+            auto& hint = hints[((diamondIndices ^ (diamondDepth * 31u)) * 2654435769u) >> 20];
+            if (Same_Diamond_Rows(hint - 1, *diamond, diamondIndices, diamondDepth)) first = hint - 1;
+            else hint = first + 1;
+        }
+        if (first == append.firstRow) {
+            for (int y = 0; y < area.Height; ++y) {
+                const auto row = rowAt(y);
+                const auto rowOffset = static_cast<std::size_t>(y) * imageStride;
+                const auto indices = diamond ? diamondIndices + row.sourceOffset
+                    : Store_Bytes(draw.indices + rowOffset, row.pixelCount);
+                unsigned depth = SpriteRasterRow::FlatDepth;
+                if (draw.zShape) {
+                    depth = diamond ? diamondDepth + row.sourceOffset : Store_Bytes(draw.zShape + rowOffset, row.pixelCount);
+                }
+                batch.rows.push_back({indices, row.pixelCount, depth, draw.baseZ, 0,
+                    row.firstColumn, row.pixelCount});
             }
-            batch.rows.push_back({indices, row.pixelCount, depth, draw.baseZ, 0,
-                row.firstColumn, row.pixelCount});
         }
         const unsigned shade = Store_Table(draw.shadeTable, 256);
         const unsigned palette = Store_Table(draw.palette, draw.paletteSize);
         const auto mode = diamond ? (draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain)
             : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
         const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
-            append.firstRow, shade, palette, draw.baseZ, 0, mode, draw.zShape ? 1u : 0u};
+            first, shade, palette, draw.baseZ, 0, mode, draw.zShape ? 1u : 0u};
         batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
             draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
