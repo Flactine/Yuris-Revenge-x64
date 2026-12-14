@@ -10,6 +10,7 @@
 #include "point.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
+#include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
 #undef LoadString
@@ -231,11 +232,26 @@ bool ToolTipManager::Find(unsigned id, ToolTip * tooltip)
 // FUNCTION: GAMEMD 0x00724A30
 ToolTip const * ToolTipManager::Find_From_Pos(Point2D &xy)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int designX = xy.X;
+	int designY = xy.Y;
+	bool converted = false;
+#endif
 	for (int i = 0; i < ToolTips.Count(); i++) {
 		Rect const & region = ToolTips[i]->Region;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (xy.X >= region.X && xy.X < region.X + region.Width &&
-			xy.Y >= region.Y && xy.Y < region.Y + region.Height) {
+		int x = xy.X;
+		int y = xy.Y;
+		if (ToolTips[i]->OnSidebar) {
+			if (!converted) {
+				YR::Display::Sidebar_Screen_To_Design(xy.X, xy.Y, designX, designY);
+				converted = true;
+			}
+			x = designX;
+			y = designY;
+		}
+		if (x >= region.X && x < region.X + region.Width &&
+			y >= region.Y && y < region.Y + region.Height) {
 #else
 		if (xy.X >= region.X &&
 			xy.X <= region.X + region.Width &&
@@ -262,6 +278,9 @@ void ToolTipManager::Reset(const ToolTipText *text)
 	CurrentToolTipInfo.Pos.y = 0;
 	CurrentToolTipInfo.TextWidth = 0;
 	CurrentToolTipInfo.TextHeight = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CurrentToolTipInfo.OnSidebar = false;
+#endif
 	CurrentToolTip = NULL;
 }
 
@@ -286,6 +305,9 @@ bool ToolTipManager::Process(void)
 
 			CurrentToolTipInfo.Pos.x = LastMousePos.x;
 			CurrentToolTipInfo.Pos.y = LastMousePos.y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			CurrentToolTipInfo.OnSidebar = cur->OnSidebar;
+#endif
 
 			ToolTipText & txt = CurrentToolTipInfo;
 
@@ -294,6 +316,9 @@ bool ToolTipManager::Process(void)
 				txt.Pos.y = 0;
 				txt.TextWidth = 0;
 				txt.TextHeight = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				txt.OnSidebar = false;
+#endif
 				CurrentToolTip = NULL;
 			}
 
@@ -302,6 +327,9 @@ bool ToolTipManager::Process(void)
 			CurrentToolTipInfo.Pos.y = 0;
 			CurrentToolTipInfo.TextWidth = 0;
 			CurrentToolTipInfo.TextHeight = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			CurrentToolTipInfo.OnSidebar = false;
+#endif
 			CurrentToolTip = NULL;
 		}
 	}

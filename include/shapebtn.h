@@ -20,6 +20,9 @@ class ShapeButtonClass : public ToggleClass
 		virtual ~ShapeButtonClass(void) override;
 		virtual int Draw_Me(int forced=false) override;
 		virtual void Set_Shape(ShapeSet const * data, int override_width = 0, int override_height = 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual bool Uses_Sidebar_Space(void) const override;
+#endif
 		ShapeSet const * Get_Shape_Data(void) {return(ShapeData);};
 		void SetLoadedStatus(bool loaded);
 		void ClearShape(void);

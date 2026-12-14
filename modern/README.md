@@ -106,4 +106,17 @@ The `yr_game_x64` target links the standalone engine at
 `build/v145-x64/modern/game/Release/gamemd_x64.exe`. Use a separate copy of
 your installed Yuri's Revenge game directory to run it.
 
-See the [x64 migration checklist](MIGRATION.md) for current work items.
+## Sidebar scale
+
+`RA2MD.INI` `[Video] SidebarScale=<100..200>` enlarges the in-match sidebar. The
+sidebar surface keeps the original 168-pixel layout and the finished surface is
+composited at the chosen percentage, so every part scales together without a
+second drawing path. Only screen-space boundaries convert: the battlefield and
+command bar take the remaining width, sidebar controls map the mouse back into
+the original layout, and `yr_sidebar_scale_check` covers the mapping and the
+fit that keeps two cameo rows on short screens. A non-original scale turns off
+the deferred GPU sidebar HUD and the GPU radar panel so their software result
+is what the scaled copy shows; the scaled copy itself uses the existing
+DSurface scaled blit. [Running the game](../README.md#sidebar-scale)
+
+The x64 migration checklist is in [MIGRATION.md](MIGRATION.md).

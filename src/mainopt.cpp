@@ -14,6 +14,9 @@
 #include <memory>
 #include <utility>
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/sidebar_scale.h"
+#endif
 #include "windlg.h"
 
 #include "mainopt.h"
@@ -778,8 +781,23 @@ bool Change_Display_Mode(int width, int height)
 #if defined(YR_X64_DX11)
 	const HWND window = MainWindow;
 	RECT old_window{};
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int previous_sidebar_scale = YR::Display::Sidebar_Scale_Percent();
+	YR::Display::Apply_Sidebar_Scale(Options.SidebarScale, width, height);
+	const int sidebar_gap = YR::Display::Sidebar_Screen_Width();
+	const int sidebar_height = YR::Display::Sidebar_Virtual_Height(height);
+#else
 	const int sidebar_gap = VisibleRect.Width - Get_Title_Screen_Area().Width;
-	if (width <= sidebar_gap || height <= 32 || !GetWindowRect(window, &old_window)) return false;
+	const int sidebar_height = height;
+#endif
+	// A failed mode change leaves the old surfaces and their layout in place.
+	const auto fail_mode = [&] {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Display::Set_Sidebar_Scale_Percent(previous_sidebar_scale);
+#endif
+		return false;
+	};
+	if (width <= sidebar_gap || height <= 32 || !GetWindowRect(window, &old_window)) return fail_mode();
 
 	// Allocate every surface before changing the window, visible dimensions, or
 	// the mouse's RGB565 target. An allocation failure leaves the old mode live.
@@ -789,20 +807,20 @@ bool Change_Display_Mode(int width, int height)
 	auto alternate = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, height));
 	auto composite = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(play_width, height));
 	auto tile = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(play_width, height));
-	auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(SidebarWidth, height));
-	if (!primary || !hidden || !alternate || !composite || !tile || !sidebar) return false;
+	auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(SidebarWidth, sidebar_height));
+	if (!primary || !hidden || !alternate || !composite || !tile || !sidebar) return fail_mode();
 
 	Hide_Mouse();
 	if (!WindowData::Resize_Centered(window, width, height)) {
 		Show_Mouse();
-		return false;
+		return fail_mode();
 	}
 	if (!Set_Video_Mode(window, width, height, 16) || !Replace_Window_Surface(primary.get())) {
 		Set_Video_Mode(window, oldsize.X, oldsize.Y, 16);
 		SetWindowPos(window, nullptr, old_window.left, old_window.top,
 			old_window.right - old_window.left, old_window.bottom - old_window.top, SWP_NOACTIVATE | SWP_NOZORDER);
 		Show_Mouse();
-		return false;
+		return fail_mode();
 	}
 	primary.release();
 	VisibleRect = Rect(0, 0, width, height);

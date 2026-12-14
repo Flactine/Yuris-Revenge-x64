@@ -18,6 +18,7 @@
 #include "game/skirmish_seed.h"
 #include "game/spawn.h"
 #include "game/client_assets.h"
+#include "game/sidebar_scale.h"
 #include <algorithm>
 #include <bit>
 #endif
@@ -5303,7 +5304,12 @@ bool Allocate_Surfaces(const Rect & hidden_rect, const Rect & composite_rect, co
 	}
 
 	bool tile_in_system = !Game::bVideoBackBuffer;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The scaled compositor needs both surfaces in memory for the scaled blit.
+	bool sidebar_in_system = !Options.AllowVRAMSidebar || !YR::Display::Sidebar_Scale_Native();
+#else
 	bool sidebar_in_system = !Options.AllowVRAMSidebar;
+#endif
 
 	if (hidden_first && hidden_rect.Is_Valid()) {
 		HiddenSurface = new DSurface(hidden_rect.Width, hidden_rect.Height, false, false);

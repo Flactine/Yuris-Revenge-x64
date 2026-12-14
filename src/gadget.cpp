@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "gadget.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/sidebar_scale.h"
+#endif
 #include "_keyboar.h"
 #include "globals.h"
 #include "goptions.h"
@@ -83,9 +86,19 @@ int GadgetClass::Clicked_On(KeyNumType & key, unsigned flags, int mousex, int mo
 {
 	flags &= Flags;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int hitx = mousex;
+	int hity = mousey;
+	if (Uses_Sidebar_Space()) {
+		YR::Display::Sidebar_Screen_To_Design(mousex, mousey, hitx, hity);
+	}
+#else
+	const int hitx = mousex;
+	const int hity = mousey;
+#endif
 	if (this == StuckOn ||
 		(flags & KEYBOARD) ||
-		(flags && (unsigned)(mousex - X) < (unsigned)Width  && (unsigned)(mousey - Y) < (unsigned)Height)) {
+		(flags && (unsigned)(hitx - X) < (unsigned)Width  && (unsigned)(hity - Y) < (unsigned)Height)) {
 
 		return(Action(flags, key, modifier));
 	}
@@ -199,10 +212,30 @@ GadgetClass *GadgetClass::Extract_Gadget_At(int x, int y)
 	GadgetClass *gadget = this;
 	Rect best(0, 0, WideScreenThreshold, DAT_007F5BF4);
 	GadgetClass *result = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int designX = x;
+	int designY = y;
+	bool converted = false;
+#endif
 	while (gadget) {
 		if (!gadget->IsDisabled) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int hitX = x;
+			int hitY = y;
+			if (gadget->Uses_Sidebar_Space()) {
+				if (!converted) {
+					YR::Display::Sidebar_Screen_To_Design(x, y, designX, designY);
+					converted = true;
+				}
+				hitX = designX;
+				hitY = designY;
+			}
+#else
+			const int hitX = x;
+			const int hitY = y;
+#endif
 			Rect current(gadget->X, gadget->Y, gadget->Width, gadget->Height);
-			if (current.Is_Point_Within(Point2D(x, y)) && current.Width * current.Height <= best.Width * best.Height) {
+			if (current.Is_Point_Within(Point2D(hitX, hitY)) && current.Width * current.Height <= best.Width * best.Height) {
 				best = current;
 				result = gadget;
 			}

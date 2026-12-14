@@ -94,6 +94,17 @@ Press the **~ key** below Esc without Shift during a match. The first press show
 
 The third view measures the game process only. CPU shows its share of total processor capacity. RAM shows its resident working set in MiB and as a percentage of physical memory. GPU shows the game's highest engine utilization on the active graphics adapter. The CPU and GPU rows include the hardware models. Each metric changes independently from green to yellow to red on a translucent black background. A gray `--` means the reading is unavailable or still warming up.
 
+### Sidebar scale
+
+The match sidebar can be enlarged like VERA20K's sidebar size option. Add a percentage to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
+
+```ini
+[Video]
+SidebarScale=150
+```
+
+`100` is the original 168-pixel sidebar and the default; `200` is twice that size, and any whole percentage from 100 to 200 is accepted. The sidebar keeps its original layout and is composited at that percentage, so the radar, cameos, money and buttons grow together while the battlefield and command bar take the remaining width. On a screen too short for two cameo rows the client lowers the size automatically. The value is read at startup, so restart the game after editing it. While a paused dialog is open, its backdrop still draws the original-size sidebar artwork.
+
 ## Mod support
 
 See the [mod migration guide (Chinese)](modern/MOD-MIGRATION.md) for INI differences from Ares 3.0p1, including AI difficulty ordering.

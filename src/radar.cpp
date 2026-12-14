@@ -60,6 +60,9 @@
 #include "game/ares_ui.h"
 #include "scenario.h"
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/sidebar_scale.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00652660 SYMBOL
 // _$E2
@@ -549,6 +552,25 @@ void RadarClass::AI(KeyNumType & input, Point2D const & xy)
 {
 	BASECLASS::AI(input, xy);
 
+	// The sidebar anchor is where its controls are laid out from; a scaled
+	// sidebar maps the mouse back into that layout.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Point2D design = xy;
+	YR::Display::Sidebar_Screen_To_Design(xy.X, xy.Y, design.X, design.Y);
+	int offset = SidebarRect.X;
+
+	Rect r1 = BriefingButtonRect;
+	r1.X += offset;
+	if (r1.Is_Point_Within(design)) {
+		Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
+	}
+
+	Rect r2 = OptionsButtonRect;
+	r2.X += offset;
+	if (r2.Is_Point_Within(design)) {
+		Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
+	}
+#else
 	int offset = Options.IsSidebarOnRight ? TacticalRect.Width : 0;
 
 	Rect r1 = BriefingButtonRect;
@@ -562,6 +584,7 @@ void RadarClass::AI(KeyNumType & input, Point2D const & xy)
 	if (r2.Is_Point_Within(xy)) {
 		Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 	}
+#endif
 
 	if (input == 0x80F2) {
 		if (Session.Type != GAME_NORMAL && !((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode && Session.MPGameMode->vt_entry_08() && Session.MPGameMode->vt_entry_04())) {
@@ -607,7 +630,14 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 		x = Get_Mouse_X();
 		y = Get_Mouse_Y();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int designX, designY;
+	YR::Display::Sidebar_Screen_To_Design(x, y, designX, designY);
+	x = designX - SidebarRect.X;
+	y = designY;
+#else
 	x -= Options.IsSidebarOnRight ? TacticalRect.Width : 0;
+#endif
 	if (x < Map.RadarRect.X || x >= Map.RadarRect.X + Map.RadarRect.Width ||
 	    y < Map.RadarRect.Y || y >= Map.RadarRect.Y + Map.RadarRect.Height) {
 		Map.Override_Mouse_Shape(MOUSE_NORMAL);
@@ -886,7 +916,13 @@ void RadarClass::Reposition_Sidebar(void)
 {
 	BASECLASS::Reposition_Sidebar();
 
+	// The sidebar anchor is where its controls are laid out from; it matches
+	// the battlefield edge on the right and the off-screen anchor on the left.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int offset = SidebarRect.X;
+#else
 	int offset = Options.IsSidebarOnRight ? TacticalRect.Width : 0;
+#endif
 
 	RadarStatics::DAT_00B04978.DrawOffset.X = -offset;
 	RadarStatics::DAT_00B04978.Set_Position(BriefingButtonRect.X + offset, BriefingButtonRect.Y);
@@ -900,6 +936,9 @@ void RadarClass::Reposition_Sidebar(void)
 	RadarButton.Flag_To_Redraw();
 
 	ToolTip tip;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tip.OnSidebar = true;
+#endif
 	tip.ID = 242;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	tip.Text = Session.Type == GAME_NORMAL ? "Tip:BriefingButton" : "Tip:DiplomacyButton";
@@ -1096,7 +1135,9 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 	int surf_bottom = MIN((int)scaled_bottom + 1, surface_height);
 #if defined(YR_X64_DX11)
 	const Rect patch(surf_left, surf_top, surf_right - surf_left, surf_bottom - surf_top);
-	if (MainWindow && YR::Display::Radar_Enabled() &&
+	// A scaled sidebar draws the radar on its surface, so keep the radar's
+	// pixels in software instead of a separately composited GPU layer.
+	if (MainWindow && YR::Display::Radar_Enabled() && YR::Display::Sidebar_Scale_Native() &&
 		YR::Display::radarCapture.Sample(*BackgroundSurface, BackgroundColors, RadarCellWidth, RadarCellHeight,
 			patch, zoom_scale, fill_in)) {
 		if (!PixelFlags) PixelFlags = new unsigned char[surface_width * surface_height / 8 + 1]();

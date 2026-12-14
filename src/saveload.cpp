@@ -15,6 +15,7 @@
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
 #include "game/spawn_save.h"
+#include "game/sidebar_scale.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -871,9 +872,15 @@ bool Get_All(IStream * stream, bool save_net)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::Apply_Sidebar_Scale(Options.SidebarScale, VisibleRect.Width, VisibleRect.Height);
+	const int sidebar_virtual_height = YR::Display::Sidebar_Virtual_Height(VisibleRect.Height);
+#else
+	const int sidebar_virtual_height = VisibleRect.Height;
+#endif
 	Rect temp = Get_Title_Screen_Area();
 
-	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
+	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, SidebarWidth, sidebar_virtual_height), false);
 
 	Map.Set_View_Dimensions(temp);
 

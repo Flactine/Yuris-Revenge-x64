@@ -9,6 +9,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -281,10 +282,15 @@ Rect __fastcall Get_Title_Screen_Area(void)
 	Rect rect = VisibleRect;
 	rect.X = 0;
 	rect.Y = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int sidebar = YR::Display::Sidebar_Screen_Width();
+#else
+	const int sidebar = 168;
+#endif
 	if (!Options.IsSidebarOnRight && !Debug_Map) {
-		rect.X = 168;
+		rect.X = sidebar;
 	}
-	rect.Width -= 168;
+	rect.Width -= sidebar;
 	rect.Height -= 32;
 	return rect;
 }
@@ -297,10 +303,15 @@ Rect __fastcall FUN_0072AD90(void)
 	r.X = 0;
 	r.Y = 0;
 	r.Height = Options.ScreenHeight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int sidebar = YR::Display::Sidebar_Screen_Width();
+#else
+	const int sidebar = 0xa8;
+#endif
 	if (!Options.IsSidebarOnRight && !Debug_Map) {
-		r.X = 0xa8;
+		r.X = sidebar;
 	}
-	r.Width -= 0xa8;
+	r.Width -= sidebar;
 	r.Height -= 0x20;
 	return r;
 }
