@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/sidebar_scale.h"
@@ -1053,7 +1056,12 @@ void SidebarClass::Blit_Sidebar(bool complete)
 
 		// The surface holds the original layout. Its destination is the whole
 		// scaled strip, so every part (radar, cameos, money) grows together.
+#if defined(YR_X64_DX11)
+		const int left = scrnpt.x + (Options.IsSidebarOnRight
+			? TacticalRect.X + MAX(TacticalRect.Width, YR::Display::Battlefield_Screen_Width()) : 0);
+#else
 		const int left = scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.X + TacticalRect.Width : 0);
+#endif
 		const int top = scrnpt.y;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const int screen_height = VisibleRect.Height;
@@ -3012,7 +3020,7 @@ void SidebarClass::Reposition_Sidebar(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// The background only catches the mouse, so it stays in screen pixels.
 	if (Options.IsSidebarOnRight) {
-		Background.Set_Position(TacticalRect.X + TacticalRect.Width, YR::Display::Sidebar_To_Screen(y));
+		Background.Set_Position(TacticalRect.X + YR::Display::Battlefield_Screen_Width(), YR::Display::Sidebar_To_Screen(y));
 	} else {
 		Background.Set_Position(x, YR::Display::Sidebar_To_Screen(y));
 	}
@@ -3377,13 +3385,17 @@ void SidebarClass::FUN_006A5130(bool full)
 #endif
 	if (!full) {
 		if (Options.IsSidebarOnRight) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SidebarRect.X = TacticalRect.X + YR::Display::Battlefield_Screen_Width();
+#else
 			SidebarRect.X = TacticalRect.X + TacticalRect.Width;
+#endif
 			SidebarRect.Y = 158;
 			SidebarRect.Width = SidebarWidth;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			SidebarRect.Height = scaled
 				? virtual_height - 158
-				: TacticalRect.Y + TacticalRect.Height + DAT_007F5BFC - 158;
+				: TacticalRect.Y + YR::Display::Battlefield_Screen_Height() + DAT_007F5BFC - 158;
 #else
 			SidebarRect.Height = TacticalRect.Y + TacticalRect.Height + DAT_007F5BFC - 158;
 #endif

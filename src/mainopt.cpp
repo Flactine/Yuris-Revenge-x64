@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "conquer.h"
@@ -767,6 +770,9 @@ namespace OwnerDraw {
 // FUNCTION: GAMEMD 0x00560BF0
 bool Change_Display_Mode(int width, int height)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Battlefield_Zoom();
+#endif
 	DebugString("About to set video mode\n");
 
 	Point2D oldsize(VideoModeWidth, VideoModeHeight);

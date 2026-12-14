@@ -124,6 +124,21 @@ struct Fixture {
         return published.commands.size() == count;
     }
 
+    bool Discard_Replaced_View()
+    {
+        if (!Reset(false, Height)) return false;
+        batch.frameActive = true;
+        if (!Fill(Screen, 0xff00, true) || batch.pending.empty()) return false;
+        batch.frameActive = false;
+        Discard_Battlefield_Frame();
+        if (!batch.pending.empty() || batch.terrain.tile || batch.base.tile) return false;
+        const auto* pixels = static_cast<const unsigned short*>(target->Lock());
+        if (!pixels) return false;
+        const bool unchanged = *pixels == 0x3186;
+        target->Unlock();
+        return unchanged;
+    }
+
     bool Check_Shared(ID3D11Device& device, ID3D11DeviceContext& context, const RleFramePixels& expected)
     {
         RleFramePixels actual{};
@@ -1047,6 +1062,7 @@ int main(int argc, char** argv)
 
     {
         Fixture<1441> large;
+        if (!Require(large.Discard_Replaced_View(), "camera change replayed a retired view")) return 1;
         for (bool self : {false, true}) {
             if (!Require(large.Large_Ordered(*device.Get(), *context.Get(), self),
                     self ? "large shared stream failed" : "large shared depth failed")) return 1;

@@ -57,6 +57,7 @@
 #include "coord.h"
 #include "geometry.h"
 #if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
 #include "game/gpu_hud_shape.h"
 #include "game/gpu_radar.h"
 #include "game/gpu_radar_overlays.h"
@@ -333,7 +334,14 @@ void RadarClass::Init_For_House(void)
 		OptionsButtonRect.X = RadX + 86;
 	}
 	OptionsButtonRect.Y = BriefingButtonRect.Y;
+#if defined(YR_X64_DX11)
+	// House art may change after the sidebar was anchored. The hit area is
+	// the design-space radar panel, with the actual map checked in Action().
+	RadarButton.Set_Position(SidebarRect.X + RadHeight, RadOffX);
+	RadarButton.Set_Size(RadIHeight, RadPWidth);
+#else
 	RadarButton.X = RadHeight;
+#endif
 
 	BriefingButtonShape = FileSystem::LoadWholeFileEx(BriefingButtonShapeName, IsBriefingButtonShapeLoaded);
 	OptionsButtonShape = FileSystem::LoadWholeFileEx(OptionsButtonShapeName, IsOptionsButtonShapeLoaded);
@@ -753,6 +761,12 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 		}
 		if ((flags & LEFTPRESS) || (flags & RIGHTPRESS)) {
 			if (cell != Cell(0, 0)) {
+#if defined(YR_X64_DX11)
+				// The camera clamps the projected center in world pixels.
+				// Do not pre-shift a valid clicked cell using a second,
+				// rounded view size that may exceed the whole map.
+				if (!YR::Display::Battlefield_Active()) {
+#endif
 				const int tactical_tile_width = 60;
 				const int tactical_tile_height = 30;
 				int side_edge = Map.PlayRect.Width - (TacticalRect.Width / tactical_tile_width + 2) / 2 - 1;
@@ -781,6 +795,9 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 					cell.X -= adjust;
 					cell.Y -= adjust;
 				}
+#if defined(YR_X64_DX11)
+				}
+#endif
 				Coord coord = Map[cell].Cell_Coord();
 				TacticalMap->Set_Tactical_Position(coord);
 				Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
@@ -936,6 +953,9 @@ void RadarClass::Reposition_Sidebar(void)
 	RadarStatics::DAT_00B04910.Flag_To_Redraw();
 
 	RadarButton.Set_Position(RadHeight + offset, RadOffX);
+#if defined(YR_X64_DX11)
+	RadarButton.Set_Size(RadIHeight, RadPWidth);
+#endif
 	RadarButton.Flag_To_Redraw();
 
 	ToolTip tip;
@@ -2035,13 +2055,26 @@ void RadarClass::Render_Radar(void)
 	Rect prev_rect = LastDrawRect;
 	bool is_tactical = Is_Radar_Tactical();
 
-	Cell center = Map[TacticalMap->Pixel_To_Cell(Point2D(TacticalRect.X + TacticalRect.Width / 2, TacticalRect.Y + TacticalRect.Height / 2))].Fetch_CellID();
+	Rect view = TacticalRect;
+#if defined(YR_X64_DX11)
+	const auto crop = YR::Display::Battlefield_View();
+	view = Rect(TacticalRect.X + crop.x, TacticalRect.Y + crop.y, crop.width, crop.height);
+#endif
+	Cell center = Map[TacticalMap->Pixel_To_Cell(Point2D(view.X + view.Width / 2, view.Y + view.Height / 2))].Fetch_CellID();
 
 	RadarViewRect = Cell_To_Radar_Pixel(center);
-	RadarViewRect.Width = ((2 * TacticalRect.Width) / (60 / ZoomFactor) + 1.0f);
-	RadarViewRect.Height = ((2 * TacticalRect.Height) / (30 / ZoomFactor));
-	RadarViewRect -= Point2D(TacticalRect.Width / (60 / ZoomFactor), (2 * TacticalRect.Height) / (30 / ZoomFactor) * 0.5f);
+	RadarViewRect.Width = ((2 * view.Width) / (60 / ZoomFactor) + 1.0f);
+	RadarViewRect.Height = ((2 * view.Height) / (30 / ZoomFactor));
+	RadarViewRect -= Point2D(view.Width / (60 / ZoomFactor), (2 * view.Height) / (30 / ZoomFactor) * 0.5f);
 
+#if defined(YR_X64_DX11)
+	// Both the outline and the next frame's edge repair must stay in bounds
+	// even if only one axis fits completely inside the battlefield view.
+	if (RadarViewRect.Width >= RadarRect.Width) {
+		RadarViewRect.Width = RadarRect.Width;
+		RadarViewRect.X = RadarRect.X;
+	} else
+#endif
 	if (RadarViewRect.X < RadarRect.X) {
 		RadarViewRect.X = RadarRect.X;
 	} else {
@@ -2050,6 +2083,12 @@ void RadarClass::Render_Radar(void)
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (RadarViewRect.Height >= RadarRect.Height) {
+		RadarViewRect.Height = RadarRect.Height;
+		RadarViewRect.Y = RadarRect.Y;
+	} else
+#endif
 	if (RadarViewRect.Y < RadarRect.Y) {
 		RadarViewRect.Y = RadarRect.Y;
 	} else {

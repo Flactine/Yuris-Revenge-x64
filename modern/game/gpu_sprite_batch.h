@@ -108,6 +108,9 @@ void Note_Terrain_Clear(const Surface& surface, unsigned short color) noexcept;
 void Set_Scene_Pan(int dx, int dy) noexcept;
 bool Begin_Terrain_Frame(const Rect& view, bool full);
 void Invalidate_Terrain_Frame() noexcept;
+// Only between frames, after committing replacement of the primary and both
+// world surfaces with their matching depth/alpha rings.
+void Discard_Battlefield_Frame() noexcept;
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect);
 struct Rgb565FrameView;
 struct VoxelProjectionInput;

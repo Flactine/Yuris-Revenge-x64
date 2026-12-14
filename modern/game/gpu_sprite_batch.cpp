@@ -3061,6 +3061,14 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     return false;
 }
 
+void Discard_Battlefield_Frame() noexcept
+{
+    // Like a full terrain redraw, all pending world draws lose both of their
+    // destinations. Do not replay them into planes which are about to retire.
+    // Sidebar art and radar are independent of these planes.
+    Clear_Batch();
+}
+
 void Invalidate_Terrain_Frame() noexcept
 {
     batch.base.deferred.Restore();

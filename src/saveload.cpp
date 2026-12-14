@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #include "ftimer.h"
 #include "rect.h"
 #include "saveload.h"
@@ -770,6 +773,9 @@ bool Get_All(IStream * stream, bool save_net);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void NativeSave::BeginScenarioLoad(int gameType)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Battlefield_Zoom();
+#endif
 	static_assert(GAME_NORMAL == NativeSave::Campaign && GAME_SKIRMISH == NativeSave::Skirmish);
 	ScenarioActive = false;
 	TacticalActive = false;

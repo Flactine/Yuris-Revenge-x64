@@ -37,6 +37,10 @@
 #include "game/ares_toggle_power.h"
 #include "game/sidebar_scale.h"
 #endif
+#if defined(YR_X64_DX11)
+#include "display/window_viewport.h"
+#include "game/battlefield_camera.h"
+#endif
 
 #include <math.h>
 
@@ -121,8 +125,21 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 		return(false);
 	}
 
-	cell = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Cell(point + TacticalRect.Top_Left()) : CELL_NONE;
-	coord = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Coord(point + TacticalRect.Top_Left()) : COORD_NONE;
+	// All callers pass physical positions relative to the tactical button.
+	// Cell lookup needs absolute pixels, object picking uses local pixels.
+	Point2D pixel = point + TacticalRect.Top_Left();
+	Point2D local = point;
+	Point2D ground = pixel;
+#if defined(YR_X64_DX11)
+	if (!YR::Display::Battlefield_Contains(pixel.X, pixel.Y)) return false;
+	if (YR::Display::Battlefield_Active()) {
+		YR::Display::Battlefield_To_Render(pixel.X, pixel.Y);
+		local = pixel - TacticalRect.Top_Left();
+	}
+	ground = local;
+#endif
+	cell = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Cell(pixel) : CELL_NONE;
+	coord = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Coord(ground) : COORD_NONE;
 
 	if (TacticalMap != NULL && Map.In_Radar(coord)) {
 		Coord coord_height_adjusted = Coord(cell, Map.Get_Height_GL(Coord(cell)));
@@ -140,7 +157,7 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 		}
 
 		if (!shadow && !fog) {
-			object = TacticalMap->Get_Selectable_Object(point);
+			object = TacticalMap->Get_Selectable_Object(local);
 
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
 			if (techno != NULL) {
@@ -354,12 +371,17 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 		Point2D p = TacticalRect.Top_Left() + point;
 		int x = p.X;
 		int y = p.Y;
+#if defined(YR_X64_DX11)
+		const int w = VisibleRect.Width - 1;
+		const int h = VisibleRect.Height - 1;
+#else
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int w = (CompositeSurface->Get_Width() + YR::Display::Sidebar_Screen_Width()) - 1;
 #else
 		int w = (CompositeSurface->Get_Width() + SidebarSurface->Get_Width()) - 1;
 #endif
 		int h = CompositeSurface->Get_Height() - 1;
+#endif
 
 		bool at_screen_edge = (y <= 0 || x <= 0 || x >= w || y >= h);
 
@@ -565,8 +587,32 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			point.Y = pts.y - TacticalRect.Y;
 
 			if (!Planning_Left_Up(point) && IsMouseDown) {
-				Resolve_Point(point, cell, coord, object, fog, shadow);
-				Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
+#if defined(YR_X64_DX11)
+				const bool zoomed = YR::Display::Battlefield_Active();
+				if (zoomed && IsRubberBand) Map.Mouse_Left_Held(point);
+				if (zoomed && !YR::Display::Battlefield_Contains(pts.x, pts.y)) {
+					// A captured drag may end over the sidebar. Finish its box,
+					// but never issue a map command through the interface.
+					if (IsRubberBand) {
+						Map.Mouse_Left_Release(COORD_NONE, CELL_NONE, nullptr, ACTION_NONE);
+					} else {
+						BASECLASS::Abort_Drag_Select();
+					}
+				} else
+#endif
+				{
+#if defined(YR_X64_DX11)
+					if (!Resolve_Point(point, cell, coord, object, fog, shadow) && !IsRubberBand) {
+						BASECLASS::Abort_Drag_Select();
+						IsMouseDown = false;
+						ReleaseCapture();
+						break;
+					}
+#else
+					Resolve_Point(point, cell, coord, object, fog, shadow);
+#endif
+					Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
+				}
 				IsMouseDown = false;
 				ReleaseCapture();
 			}
@@ -615,6 +661,27 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			}
 			break;
 	}
+}
+
+static void Recenter_Scroll_Cursor(Point2D const & press)
+{
+	POINT pt{press.X + TacticalRect.X, press.Y + TacticalRect.Y};
+#if defined(YR_X64_DX11)
+	// RightPressPoint stays in the unzoomed interface. Reverse only the
+	// client viewport transform when warping a captured drag back to it.
+	RECT client{};
+	if (!GetClientRect(MainWindow, &client)) return;
+	const auto viewport = WindowPresentation::Fit_Viewport(
+		{client.right, client.bottom}, {VisibleRect.Width, VisibleRect.Height});
+	if (IsRectEmpty(&viewport)) return;
+	pt.x = viewport.left + YR::Display::BattleCamera::Sample(pt.x, viewport.right - viewport.left, VisibleRect.Width);
+	pt.y = viewport.top + YR::Display::BattleCamera::Sample(pt.y, viewport.bottom - viewport.top, VisibleRect.Height);
+	if (ClientToScreen(MainWindow, &pt)) SetCursorPos(pt.x, pt.y);
+#else
+	POINT origin = {0, 0};
+	ClientToScreen(MainWindow, &origin);
+	SetCursorPos(pt.x + origin.x, pt.y + origin.y);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00693440
@@ -715,11 +782,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
-						POINT pt;
-						pt.x = 0;
-						pt.y = 0;
-						ClientToScreen(MainWindow, &pt);
-						SetCursorPos(RightPressPoint.X + pt.x + TacticalRect.X, RightPressPoint.Y + pt.y + TacticalRect.Y);
+						Recenter_Scroll_Cursor(RightPressPoint);
 					}
 					break;
 
@@ -729,11 +792,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
-						POINT pt;
-						pt.x = 0;
-						pt.y = 0;
-						ClientToScreen(MainWindow, &pt);
-						SetCursorPos(RightPressPoint.X + pt.x + TacticalRect.X, RightPressPoint.Y + pt.y + TacticalRect.Y);
+						Recenter_Scroll_Cursor(RightPressPoint);
 					}
 					break;
 			}

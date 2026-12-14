@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #include "conquer.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -158,6 +161,12 @@ void Ingame_Menu_Dialog(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const DialogPaintBudget::Scope paintBudget(true);
+#endif
+#if defined(YR_X64_DX11)
+		if (YR::Display::Battlefield_Active()) {
+			YR::Display::Reset_Battlefield_Zoom(true);
+			Map.Render();
+		}
 #endif
 		Pause_Scenario();
 		MouseCursor->Release_Mouse();
@@ -375,6 +384,9 @@ ret_addr:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const bool exitApplication = GameExit::Is_Application_Exit_Queued();
 		GameExit::Set_Match_Close_Enabled(false);
+#endif
+#if defined(YR_X64_DX11)
+		YR::Display::Reset_Battlefield_Zoom();
 #endif
 		Reload_Art_Set();
 		Session.Pause();

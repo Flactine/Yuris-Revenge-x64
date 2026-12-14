@@ -92,16 +92,16 @@ void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area)
 	Unblock_Mouse();
 }
 #else
-bool Replace_Window_Surface(DSurface *surface)
+static bool Exchange_Primary(DSurface *surface, Surface *&old_surface, bool replaceWorld)
 {
-	Surface *old_surface;
 	{
 		const WindowPresentation::FrameMutex mouse(DAT_00B78168, 10000);
 		if (!mouse) return false;
 
-		old_surface = VisibleSurface;
 		// The HWND thread can reacquire the mouse mutex during a nested message.
-		if (old_surface && old_surface->Is_Locked()) return false;
+		if (VisibleSurface && VisibleSurface->Is_Locked()) return false;
+		old_surface = VisibleSurface;
+		if (replaceWorld) YR::Display::Discard_Battlefield_Frame();
 		VisibleSurface = surface;
 		YR::Display::Forget_Sprite_Surface(old_surface);
 		surface->Set_As_Window_Surface();
@@ -113,6 +113,18 @@ bool Replace_Window_Surface(DSurface *surface)
 			_Mouse->Calc_Confining_Rect();
 		}
 	}
+	return true;
+}
+
+bool Exchange_Window_Surface(DSurface *surface, Surface *&old_surface)
+{
+	return Exchange_Primary(surface, old_surface, true);
+}
+
+bool Replace_Window_Surface(DSurface *surface)
+{
+	Surface *old_surface;
+	if (!Exchange_Primary(surface, old_surface, false)) return false;
 	delete old_surface;
 	return true;
 }

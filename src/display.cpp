@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
 #include "game/map_pack.h"
@@ -281,16 +284,23 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 
 	Map.Reposition_Sidebar();
 
-	TacButton.X = TacticalRect.X;
-	TacButton.Y = TacticalRect.Y;
-	TacButton.Width = TacticalRect.Width;
-	TacButton.Height = TacticalRect.Height;
+	Rect button = TacticalRect;
+#if defined(YR_X64_DX11)
+	if (YR::Display::Battlefield_Active()) {
+		button = Rect(YR::Display::Battlefield_Screen_Left(), 0,
+			YR::Display::Battlefield_Screen_Width(), YR::Display::Battlefield_Screen_Height());
+	}
+#endif
+	TacButton.X = button.X;
+	TacButton.Y = button.Y;
+	TacButton.Width = button.Width;
+	TacButton.Height = button.Height;
 
 	if (ToolTips != NULL) {
 		ToolTip tooltip;
 		tooltip.ID = 500;
 		tooltip.Text = TXT_NONE;
-		tooltip.Region = TacticalRect;
+		tooltip.Region = button;
 		ToolTips->Remove(500);
 		ToolTips->Add(&tooltip);
 	}
@@ -484,6 +494,14 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 	if (pos == CELL_NONE) {
 		Point2D const & current = MouseCursor->Get_Mouse_Point();
 		Rect bounds = TacticalRect;
+#if defined(YR_X64_DX11)
+		if (YR::Display::Battlefield_Active()) {
+			if (!YR::Display::Battlefield_Contains(current.X, current.Y)) return ZoneCell;
+			Point2D pixel = current;
+			YR::Display::Battlefield_To_Render(pixel.X, pixel.Y);
+			pos = TacticalMap->Pixel_To_Cell(pixel);
+		} else
+#endif
 		if (bounds.Is_Point_Within(current)) {
 			result = Map.Click_Cell_Calc(Get_Mouse_Point());
 			if (result != CELL_NONE) {
@@ -1249,7 +1267,9 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 
 	Coord coord;
 	Cell cell;
+#if !defined(YR_X64_DX11)
 	TacticalMap->Pixel_To_Coord(pixel);
+#endif
 
 	pixel -= TacticalRect.Top_Left();
 
@@ -1853,6 +1873,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		if (PendingObject->RTTI == RTTI_BUILDINGTYPE) {
 			ProximityCheck = Passes_Proximity_Check(PendingObject, PendingHouse, CursorSize,
 				cell + ZoneOffset);
+#if defined(YR_X64_DX11)
+			// The camera (or pointer) may have moved since the last hover.
+			// Validate both placement conditions against the released footprint.
+			ShroudCheck = Passes_Shroud_Check(PendingObject, PendingHouse, CursorSize, cell + ZoneOffset);
+#endif
 		}
 		if (PendingObject->RTTI == RTTI_BUILDINGTYPE && object && object->RTTI == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)object;
@@ -2087,10 +2112,35 @@ void DisplayClass::Mouse_Left_Press(Point2D const & point)
 	}
 }
 
+#if defined(YR_X64_DX11)
+// Measure the drag threshold in physical pixels. Map endpoints only when
+// handing a rectangle to Tactical, which tracks selectable objects in pixels
+// relative to the rendered map.
+static Point2D Selection_Pixel(Point2D point)
+{
+	point += TacticalRect.Top_Left();
+	YR::Display::Battlefield_To_Render(point.X, point.Y);
+	point -= TacticalRect.Top_Left();
+	point.X = std::clamp(point.X, 0, TacticalRect.Width - 1);
+	point.Y = std::clamp(point.Y, 0, TacticalRect.Height - 1);
+	return point;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004AC380
 void DisplayClass::Mouse_Left_Held(Point2D const & point)
 {
 	if (IsRubberBand && !IsWaypointMode && !PlaceBeaconMode) {
+#if defined(YR_X64_DX11)
+		if (YR::Display::Battlefield_Active()) {
+			const Point2D end = Selection_Pixel(point);
+			if (end != TacticalMap->RubberBandEnd) {
+				TacticalMap->IsToRedraw = true;
+				TacticalMap->Modify_Rubber_Band(end);
+			}
+			return;
+		}
+#endif
 		Rect rect = TacticalRect;
 		Point2D npoint = point;
 		int x = npoint.X;
@@ -2112,6 +2162,12 @@ void DisplayClass::Mouse_Left_Held(Point2D const & point)
 				IsTentative = false;
 				if (!IsWaypointMode && !PlaceBeaconMode) {
 					TacticalMap->IsToRedraw = true;
+#if defined(YR_X64_DX11)
+					if (YR::Display::Battlefield_Active()) {
+						TacticalMap->Start_Rubber_Band(Selection_Pixel(Point2D(Band.BandX, Band.BandY)));
+						TacticalMap->Modify_Rubber_Band(Selection_Pixel(point));
+					} else
+#endif
 					TacticalMap->Start_Rubber_Band((Point2D &)Band);
 					Map.Override_Mouse_Shape(MOUSE_NORMAL);
 				}
@@ -3087,6 +3143,9 @@ char const * DisplayClass::Help_Text(int id)
 	int by = TacticalRect.Y;
 	Point2D const & mp = MouseCursor->Get_Mouse_Point();
 	Point2D point(mp.X - bx, mp.Y - by);
+#if defined(YR_X64_DX11)
+	if (YR::Display::Battlefield_Active() && !YR::Display::Battlefield_Contains(mp.X, mp.Y)) return NULL;
+#endif
 	Map.Resolve_Point(point, cell, coord, object, fog, shadow);
 
 	if (DAT_00A8F7D8) {

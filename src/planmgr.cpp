@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #include "_surface.h"
 #include <string.h>
 #include "geometry.h"
@@ -42,6 +45,29 @@ void __fastcall FUN_0063AD30(PlanningNodeClass * node);
 void __fastcall Planning_Connect_Selection(void);
 
 extern Rect __fastcall Get_Title_Screen_Area(void);
+
+static Rect Planning_Clip()
+{
+#if defined(YR_X64_DX11)
+	if (YR::Display::Battlefield_Active()) return TacticalRect;
+#endif
+	return Get_Title_Screen_Area();
+}
+
+// Planning node rectangles are in absolute render coordinates. The scroll
+// handler supplies positions relative to the tactical button.
+static bool Planning_Pointer(Point2D& point, bool relative)
+{
+#if defined(YR_X64_DX11)
+	if (YR::Display::Battlefield_Active()) {
+		if (relative) point += TacticalRect.Top_Left();
+		if (!YR::Display::Battlefield_Contains(point.X, point.Y)) return false;
+		YR::Display::Battlefield_To_Render(point.X, point.Y);
+	}
+#endif
+	return true;
+}
+
 Coord __fastcall Planning_Event_Coord(EventClass const & event);
 void __fastcall FUN_00652230(EventClass * event);
 extern ConvertClass * MouseDrawer;
@@ -920,7 +946,7 @@ void __fastcall FUN_00638A20(PlanningNodeClass * node);
 // FUNCTION: GAMEMD 0x00635350
 void PlanningNodeClass::Draw_Lead_Box(int color)
 {
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect const & rect = Lead_Rect();
 	CompositeSurface->Draw_Rect(clip, rect, color);
 	if (clip.Is_Overlapping(rect)) {
@@ -932,7 +958,7 @@ void PlanningNodeClass::Draw_Lead_Box(int color)
 void PlanningNodeClass::Fill_Lead_Box(int color)
 {
 	Rect rect;
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	rect = Lead_Rect();
 	Shrink_Rect(rect);
 	CompositeSurface->Fill_Rect(clip, rect, color);
@@ -941,7 +967,7 @@ void PlanningNodeClass::Fill_Lead_Box(int color)
 // FUNCTION: GAMEMD 0x00635560
 void PlanningNodeClass::Frame_Lead_Box(int color)
 {
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect = Lead_Box_Rect();
 	for (int i = 0; i < 3; i++) {
 		CompositeSurface->Draw_Rect(clip, rect, color);
@@ -952,7 +978,7 @@ void PlanningNodeClass::Frame_Lead_Box(int color)
 // FUNCTION: GAMEMD 0x00635680
 void PlanningNodeClass::Frame_Lead_Box_Outer(int color)
 {
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect = Lead_Box_Rect2();
 	for (int i = 0; i < 3; i++) {
 		CompositeSurface->Draw_Rect(clip, rect, color);
@@ -2060,7 +2086,9 @@ void __fastcall Planning_Hover(void)
 	if (!DAT_00AC4CB0) {
 		int x = MouseCursor->Get_Mouse_X();
 		int y = MouseCursor->Get_Mouse_Y();
-		PlanningNodeClass * node = Find_Node_At(PlanningNodeClass::Unknown2, Point2D(x, y));
+		Point2D mouse(x, y);
+		PlanningNodeClass * node = Planning_Pointer(mouse, false)
+			? Find_Node_At(PlanningNodeClass::Unknown2, mouse) : NULL;
 		if (node != DAT_00AC4CCC) {
 			DAT_00AC4C3C = 0;
 			if (node) {
@@ -2597,7 +2625,7 @@ void __fastcall Planning_Refuse_Command(int kind)
 // FUNCTION: GAMEMD 0x0063A5A0
 bool __fastcall Planning_Left_Press(Point2D xy)
 {
-	if (!Planning_Active()) return false;
+	if (!Planning_Active() || !Planning_Pointer(xy, true)) return false;
 
 	PlanningNodeClass * selected = FUN_0063AD40();
 	PlanningNodeClass * hit = Hover_Node_At(xy);
@@ -2626,15 +2654,15 @@ bool __fastcall Planning_Left_Press(Point2D xy)
 bool __stdcall Planning_Left_Up(Point2D point)
 {
 	if (!Planning_Active()) return false;
-
+	const bool inside = Planning_Pointer(point, true);
 	PlanningNodeClass * selected = FUN_0063AD40();
-	PlanningNodeClass * hit = Hover_Node_At(point);
+	PlanningNodeClass * hit = inside ? Hover_Node_At(point) : NULL;
 
 	if (hit && hit == selected) {
 		Map.Set_Default_Mouse(MOUSE_NORMAL, true);
 		Planning_Connect_Selection();
 	} else {
-		PlanningNodeClass * node = Find_Node_At(PlanningNodeClass::Unknown1, point);
+		PlanningNodeClass * node = inside ? Find_Node_At(PlanningNodeClass::Unknown1, point) : NULL;
 		if (node && Planning_Selection_Node_State(node) != -1) return true;
 		FUN_0063AD30(NULL);
 	}
@@ -2671,7 +2699,8 @@ bool __stdcall Planning_Mouse_Move(int x, int y)
 		return false;
 	}
 	PlanningNodeClass * sel = DAT_00AC4C38;
-	PlanningNodeClass * hit = Planning_Node_At(Point2D(x, y));
+	Point2D mouse(x, y);
+	PlanningNodeClass * hit = Planning_Pointer(mouse, true) ? Planning_Node_At(mouse) : NULL;
 	if (sel == NULL) {
 		if (hit == NULL) {
 			return false;
@@ -3169,7 +3198,7 @@ void __fastcall Planning_Draw_Filled_Node(PlanningNodeClass * node)
 void __fastcall Planning_Fill_Node(PlanningNodeClass * node)
 {
 	int color = node->Node_Color();
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect = Planning_Centered_Rect(node->Lead_Pixel(), 8);
 	Shrink_Rect(rect);
 	CompositeSurface->Fill_Rect(clip, rect, color);
@@ -3249,7 +3278,7 @@ int PlanningNodeClass::Lead_Color(void)
 // FUNCTION: GAMEMD 0x0063D400
 void __fastcall Planning_Draw_Dot(Point2D p, int color)
 {
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect = Planning_Centered_Rect(p, 6);
 	CompositeSurface->Draw_Rect(clip, rect, color);
 }
@@ -3257,7 +3286,7 @@ void __fastcall Planning_Draw_Dot(Point2D p, int color)
 // FUNCTION: GAMEMD 0x0063D480
 void __fastcall Planning_Fill_Dot(Point2D p, int color)
 {
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect = Planning_Centered_Rect(p, 6);
 	Planning_Inflate(&rect, -1);
 	CompositeSurface->Fill_Rect(clip, rect, color);
@@ -3302,7 +3331,7 @@ void __fastcall Planning_Draw_Midpoint(Point2D a, Point2D b, int color)
 	}
 	int x = (a.X + b.X) / 2 - 10;
 	int y = (a.Y + b.Y) / 2 - 10;
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect(x, y, 0x15, 0x15);
 	CompositeSurface->Draw_Rect(clip, rect, color);
 }
@@ -3321,7 +3350,7 @@ void __fastcall Planning_Draw_Midpoint_Shape(Point2D a, Point2D b, int outline, 
 	int cx = (b.X + a.X) / 2;
 	int cy = (a.Y + b.Y) / 2;
 	Point2D tl(cx - 10, cy - 10);
-	Rect clip = Get_Title_Screen_Area();
+	Rect clip = Planning_Clip();
 	Rect rect(tl.X + 1, tl.Y + 1, 19, 19);
 	CompositeSurface->Draw_Rect(clip, rect, outline);
 	Shrink_Rect(rect);

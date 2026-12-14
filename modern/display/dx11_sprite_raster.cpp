@@ -32,7 +32,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr UINT PixelsPerThread = 16;
+constexpr UINT BinWidth = 16;
+constexpr UINT FineSpan = 4;
+static_assert(BinWidth % FineSpan == 0);
 constexpr UINT GroupWidth = 8;
 constexpr UINT GroupHeight = 8;
 
@@ -326,13 +328,12 @@ void CaptureWarp(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) 
     warpSnapshot[thread.y * columns + thread.x] = sceneForWarp[offset];
 }
 
-[numthreads(8, 8, 1)]
-void Rasterize(uint3 thread : SV_DispatchThreadID) {
+void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
-    uint firstX = thread.x * 16u;
+    uint firstX = thread.x * spanWidth;
     if (firstX >= width || thread.y >= height) return;
 
-    uint lastX = min(firstX + 16u, width);
+    uint lastX = min(firstX + spanWidth, width);
     uint scanline = thread.y * width;
     // Each thread owns its entire span, even when its command bin is empty.
     // Restore the new frame under moving sprites before any depth tests.
@@ -349,7 +350,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             colorDepth[scanline + column] = color | (depth << 16);
         }
     }
-    const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
+    // Subdivide pixel ownership, never the ordered list of draws per pixel.
+    const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x / (16u / spanWidth)];
     uint begin = 0u;
     if (commandBegin != 0u) {
         uint end = bin.y;
@@ -563,6 +565,12 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         }
     }
 }
+
+[numthreads(8, 8, 1)]
+void Rasterize(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 16u); }
+
+[numthreads(8, 8, 1)]
+void RasterizeFine(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u); }
 )";
 
 constexpr char OrderedRleShader[] = R"(
@@ -743,6 +751,7 @@ thread_local void (*nativeSceneUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local void (*terrainStreamUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local bool (*nativeSceneAllocationCheck)() noexcept = nullptr;
 thread_local HRESULT (*bufferAllocationCheck)(UINT bytes) noexcept = nullptr;
+thread_local void (*spanCheck)(UINT pixels) noexcept = nullptr;
 #endif
 
 // Optional growth must never be the reason a valid scene falls back.
@@ -1139,9 +1148,40 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
     return range;
 }
 
+struct RasterWork {
+    RECT bounds{};
+    std::uint64_t direct{}, longRuns{};
+
+    void Include(const SpriteRasterCommand& c, bool initializeScene)
+    {
+        const auto area = unsigned(c.width * c.height);
+        if (Is_Terrain(c.mode) || c.voxelSlot != SpriteRasterCommand::NoVoxel ||
+            c.mode == SceneRasterMode::IndexedSprite) direct += area;
+        else if (c.width >= 128 && (c.mode == SceneRasterMode::LitSprite ||
+            c.mode == SceneRasterMode::ShadowSprite || Is_Blend(c.mode))) longRuns += area;
+
+        // The initial native dispatch always restores the entire target.
+        if (initializeScene) return;
+        if (!bounds.right) bounds = {c.x, c.y, c.x + c.width, c.y + c.height};
+        else {
+            bounds.left = (std::min)(bounds.left, LONG(c.x));
+            bounds.top = (std::min)(bounds.top, LONG(c.y));
+            bounds.right = (std::max)(bounds.right, LONG(c.x + c.width));
+            bounds.bottom = (std::max)(bounds.bottom, LONG(c.y + c.height));
+        }
+    }
+
+    bool Fine(const RECT& area) const
+    {
+        // Four workers amortize command lookup when random-access sources
+        // cover the dispatch. Prefer long spans for sparse and RLE-heavy work.
+        return direct > longRuns * 4 && direct >= unsigned((area.right - area.left) * (area.bottom - area.top)) / 2;
+    }
+};
+
 struct ScenePass {
     UINT command;
-    RECT precedingCoverage;
+    RasterWork preceding;
     ProjectionRange projections{}; // Empty for snapshot, antialias and transition passes.
 };
 
@@ -1151,18 +1191,18 @@ RECT CommandRect(const SpriteRasterCommand& command)
 }
 
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<unsigned>& indices, std::vector<ScenePass>* passes, RECT& trailingCoverage, ProjectionRange range)
+    std::vector<unsigned>& indices, std::vector<ScenePass>* passes, RasterWork& trailing, ProjectionRange range)
 {
-    const auto across = RoundUpGroups(input.width, PixelsPerThread);
+    const auto across = RoundUpGroups(input.width, BinWidth);
     const auto down = RoundUpGroups(input.height, GroupHeight);
     bins.assign(static_cast<std::size_t>(across) * down, {});
     auto visit = [&](const SpriteRasterCommand& command, auto apply) {
         // Dedicated dispatches need no rectangular bin entries.
         if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono
             || command.Ordered_RLE()) return;
-        const auto x = static_cast<unsigned>(command.x) / PixelsPerThread;
+        const auto x = static_cast<unsigned>(command.x) / BinWidth;
         const auto y = static_cast<unsigned>(command.y) / GroupHeight;
-        const auto right = static_cast<unsigned>(command.x + command.width - 1) / PixelsPerThread;
+        const auto right = static_cast<unsigned>(command.x + command.width - 1) / BinWidth;
         const auto bottom = static_cast<unsigned>(command.y + command.height - 1) / GroupHeight;
         for (auto row = y; row <= bottom; ++row) {
             for (auto col = x; col <= right; ++col) apply(bins[row * across + col]);
@@ -1179,34 +1219,26 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
         bin.count = 0;
     }
     indices.resize(count);
-    const RECT empty{static_cast<LONG>(input.width), static_cast<LONG>(input.height), 0, 0};
-    if (passes) {
-        passes->clear();
-        trailingCoverage = empty;
-    }
+    trailing = {};
+    if (passes) passes->clear();
     // Every bin traverses commands in original draw order.
     for (unsigned i = 0; i < input.commands.size(); ++i) {
         const auto& command = input.commands[i];
         visit(command, [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
-        if (!passes) continue;
         // Record the dispatch boundaries in the existing ordered command walk.
-        if (command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
+        if (passes && command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
             range = NextProjections(input.voxels, command.voxelSlot);
             if (!range.count) return false;
-            passes->push_back({i, trailingCoverage, range});
-            trailingCoverage = empty;
+            passes->push_back({i, trailing, range});
+            trailing = {};
         }
-        if (command.Ordered_RLE() || Is_Warp(command.mode) || Is_Scene_Effect(command.mode) ||
-            command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono) {
-            passes->push_back({i, trailingCoverage});
-            trailingCoverage = empty;
+        if (passes && (command.Ordered_RLE() || Is_Warp(command.mode) || Is_Scene_Effect(command.mode) ||
+            command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono)) {
+            passes->push_back({i, trailing});
+            trailing = {};
             continue;
         }
-        const auto bounds = CommandRect(command);
-        trailingCoverage.left = (std::min)(trailingCoverage.left, bounds.left);
-        trailingCoverage.top = (std::min)(trailingCoverage.top, bounds.top);
-        trailingCoverage.right = (std::max)(trailingCoverage.right, bounds.right);
-        trailingCoverage.bottom = (std::max)(trailingCoverage.bottom, bounds.bottom);
+        trailing.Include(command, input.planes.color && (!passes || passes->empty()));
     }
     return true;
 }
@@ -1516,6 +1548,11 @@ bool CompileSpriteProgram(const char* entry, ID3DBlob** code)
 #endif
 
 #ifndef YR_MODERN_BUILD
+void Set_Raster_Span_Check(void (*observe)(UINT) noexcept) noexcept
+{
+    spanCheck = observe;
+}
+
 void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept
 {
     bufferAllocationCheck = allocate;
@@ -1544,6 +1581,8 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ComputeShader> chronoShader;
     InputBuffer chronoSine;
     ComPtr<ID3D11ComputeShader> shader;
+    ComPtr<ID3D11ComputeShader> fineShader;
+    bool triedFineShader = false;
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11ComputeShader> antialiasShader;
     ComPtr<ID3D11ComputeShader> orderedRleShader;
@@ -1551,7 +1590,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
     std::vector<ScenePass> passes;
-    RECT trailingCoverage{};
+    RasterWork trailing{};
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
@@ -1691,7 +1730,7 @@ struct Dx11SpriteRaster::State {
     {
         try {
             if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
-                    split ? &passes : nullptr, trailingCoverage, range)) return false;
+                    split ? &passes : nullptr, trailing, range)) return false;
         } catch (const std::bad_alloc&) {
             return false;
         }
@@ -1908,7 +1947,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     }
 
     BatchConstants constants{input.width, input.height,
-        RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
+        RoundUpGroups(input.width, BinWidth), static_cast<UINT>(input.bytes.size_bytes()),
         static_cast<UINT>(input.tables.size()),
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor};
@@ -1925,7 +1964,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,
         chrono ? input.chrono.source : nullptr, chrono ? batch.chronoSine.srv.Get() : nullptr,
     };
-    context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
     context.CSSetShaderResources(0, ARRAYSIZE(views), views);
     context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
@@ -1933,32 +1971,42 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     ID3D11UnorderedAccessView* nullUav = nullptr;
     ID3D11ShaderResourceView* nullView = nullptr;
     const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
-    const auto dispatch = [&](UINT first, UINT last, const RECT& coverage) {
+    const auto dispatch = [&](UINT first, UINT last, const RasterWork& work) {
         if (first == last && !constants.initializeScene) return;
-        const RECT& area = constants.initializeScene ? full : coverage;
-        constexpr UINT GroupPixels = GroupWidth * PixelsPerThread;
-        const UINT groupX = area.left / GroupPixels;
+        const RECT& area = constants.initializeScene ? full : work.bounds;
+        const bool fine = work.Fine(area);
+        if (fine && !batch.triedFineShader) {
+            batch.triedFineShader = true;
+            CreateRasterProgram<false>(device, "RasterizeFine", batch.fineShader.GetAddressOf());
+        }
+        const bool useFine = fine && batch.fineShader;
+#ifndef YR_MODERN_BUILD
+        if (spanCheck) spanCheck(useFine ? FineSpan : BinWidth);
+#endif
+        context.CSSetShader(useFine ? batch.fineShader.Get() : batch.shader.Get(), nullptr, 0);
+        const UINT groupPixels = GroupWidth * (useFine ? FineSpan : BinWidth);
+        const UINT groupX = area.left / groupPixels;
         const UINT groupY = area.top / GroupHeight;
         constants.commandBegin = first;
         constants.commandEnd = last;
         constants.threadOrigin[0] = groupX * GroupWidth;
         constants.threadOrigin[1] = groupY * GroupHeight;
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
-        context.Dispatch(RoundUpGroups(area.right, GroupPixels) - groupX,
+        context.Dispatch(RoundUpGroups(area.right, groupPixels) - groupX,
             RoundUpGroups(area.bottom, GroupHeight) - groupY, 1);
         constants.initializeScene = 0;
     };
     const auto count = static_cast<UINT>(input.commands.size());
     bool complete = true;
     if (!split) {
-        dispatch(0, count, full);
+        dispatch(0, count, batch.trailing);
     } else {
         UINT first = 0;
         auto cut = breaks.begin();
         for (const auto& pass : batch.passes) {
             const UINT i = pass.command;
             const auto& command = input.commands[i];
-            dispatch(first, i, pass.precedingCoverage);
+            dispatch(first, i, pass.preceding);
             if (pass.projections.count) {
                 // Retain the scene UAV contents, unbind the old atlas before
                 // projecting into it and restore the scene bindings Project uses.
@@ -1970,7 +2018,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                     break;
                 }
                 constants.voxelBase = pass.projections.first;
-                context.CSSetShader(batch.shader.Get(), nullptr, 0);
                 context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
                 context.CSSetShaderResources(0, 2, views);
                 context.CSSetShaderResources(7, 1, views + 7);
@@ -2007,7 +2054,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                     context.Dispatch(1, 1, 1);
                 }
                 if (command.Cropped_RLE() || carry) context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
-                context.CSSetShader(batch.shader.Get(), nullptr, 0);
                 first = i + 1;
                 continue;
             }
@@ -2019,7 +2065,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                 context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                 context.CSSetShader(batch.antialiasShader.Get(), nullptr, 0);
                 context.Dispatch(doubled ? 1u : RoundUpGroups(slope.leadSkip, 64), 1, 1);
-                context.CSSetShader(batch.shader.Get(), nullptr, 0);
                 first = i + 1;
                 continue;
             }
@@ -2028,7 +2073,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                 context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                 context.CSSetShader(batch.chronoShader.Get(), nullptr, 0);
                 context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
-                context.CSSetShader(batch.shader.Get(), nullptr, 0);
                 first = i + 1;
                 continue;
             }
@@ -2046,12 +2090,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
             context.CSSetShaderResources(12, 1, &nullView);
             context.CSSetShaderResources(11, 1, batch.warpInput.GetAddressOf());
             context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
-            context.CSSetShader(batch.shader.Get(), nullptr, 0);
-            dispatch(i, i + 1, CommandRect(command));
+            dispatch(i, i + 1, RasterWork{CommandRect(command)});
             context.CSSetShaderResources(11, 1, &nullView);
             first = i + 1;
         }
-        if (complete) dispatch(first, count, batch.trailingCoverage);
+        if (complete) dispatch(first, count, batch.trailing);
     }
 
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};

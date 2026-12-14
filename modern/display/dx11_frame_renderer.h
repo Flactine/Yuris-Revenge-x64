@@ -2,6 +2,7 @@
 #pragma once
 
 #include "dx11_presenter.h"
+#include "battle_presentation.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -14,12 +15,24 @@ public:
     HRESULT Upload(ID3D11Device& device, ID3D11DeviceContext& context, Rgb565FrameView frame,
         FrameDamage damage = FrameDamage::Full(), UINT* uploadedPixels = nullptr);
     void Invalidate_Base() noexcept { sourceAddress = 0; }
-    bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height) const;
+    bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height,
+        const BattlePresentation& layout = {}) const;
     bool Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
-        UINT sceneWidth, UINT sceneHeight) const;
+        UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout = {}) const;
+    HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
+        UINT clientWidth, UINT clientHeight);
 
 private:
+    struct HudTexture {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+        UINT width{}, height{};
+        std::uint64_t revision{};
+        HRESULT Update(ID3D11Device& device, ID3D11DeviceContext& context, const BattleHud::Layer& layer);
+    };
+    HudTexture hudTextures[BattleHud::Capacity];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> hudShader;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;

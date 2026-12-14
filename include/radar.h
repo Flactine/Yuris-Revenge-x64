@@ -166,6 +166,9 @@ class RadarClass: public DisplayClass
 		class RTacticalClass : public GadgetClass {
 			public:
 				RTacticalClass(void) : GadgetClass(0,0,0,0,LEFTPRESS|LEFTRELEASE|LEFTHELD|LEFTUP|RIGHTPRESS|RIGHTUP,true) {};
+#if defined(YR_X64_DX11)
+				bool Uses_Sidebar_Space() const override { return true; }
+#endif
 
 			protected:
 				virtual int Action(unsigned flags, KeyNumType & key, int modifier) override;

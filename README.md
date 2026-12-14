@@ -95,6 +95,12 @@ Press the **~ key** below Esc without Shift during a match. The first press show
 
 The third view measures the game process only. CPU shows its share of total processor capacity. RAM shows its resident working set in MiB and as a percentage of physical memory. GPU shows the game's highest engine utilization on the active graphics adapter. The CPU and GPU rows include the hardware models. Each metric changes independently from green to yellow to red on a translucent black background. A gray `--` means the reading is unavailable or still warming up.
 
+### Battlefield zoom
+
+In an x64 match, roll the wheel up over the battlefield to zoom in or down to zoom out. Each notch changes zoom by 25 percentage points between 50% and 200%. Double-click the middle mouse button to return to 100%. The camera keeps the map position under the pointer fixed where map boundaries permit.
+
+The view changes smoothly. The sidebar keeps its own scale and wheel controls, and the bottom command bar stays the same size. Zoom resumes after a pause or scripted camera sequence. Loading a save resets it to 100%. The render buffer budget limits how far you can zoom out at high resolutions. At 3840×2160 the widest view is typically 75%.
+
 ### Sidebar scale
 
 The match sidebar can be enlarged like VERA20K's sidebar size option. Add a percentage to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:

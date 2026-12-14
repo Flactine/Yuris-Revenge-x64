@@ -2,6 +2,7 @@
 #include "../dx11_frame_renderer.h"
 #include "../device_recovery.h"
 #include "../dx11_sprite_raster.h"
+#include "../window_viewport.h"
 #include "../../spotlight_brighten.h"
 #include <dxgi1_6.h>
 
@@ -18,6 +19,7 @@
 #endif
 
 namespace YR::Display {
+void Set_Raster_Span_Check(void (*observe)(UINT) noexcept) noexcept;
 void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept;
 void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept;
 }
@@ -34,7 +36,8 @@ int Fail(const char* message, HRESULT result = E_FAIL)
 }
 
 int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context,
-    UINT width, UINT height, const std::uint32_t* expected, ID3D11ShaderResourceView* scene = nullptr)
+    UINT width, UINT height, const std::uint32_t* expected, ID3D11ShaderResourceView* scene = nullptr,
+    const BattlePresentation& layout = {})
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
@@ -49,9 +52,13 @@ int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceC
     ComPtr<ID3D11RenderTargetView> view;
     result = device.CreateRenderTargetView(rendered.Get(), nullptr, view.GetAddressOf());
     if (FAILED(result)) return Fail("Create render target view", result);
-    const bool drawn = scene ? renderer.Draw_Sprite_Scene(context, *view.Get(), width, height, *scene, width, height)
-                             : renderer.Draw(context, *view.Get(), width, height);
+    const bool drawn = scene ? renderer.Draw_Sprite_Scene(context, *view.Get(), width, height, *scene,
+                                    layout.source.cx ? layout.source.cx : width,
+                                    layout.source.cy ? layout.source.cy : height, layout)
+                             : renderer.Draw(context, *view.Get(), width, height, layout);
     if (!drawn) return Fail("Draw retained RGB565 frame");
+    if (battleHud.mask && FAILED(renderer.Draw_Battle_Hud(device, context, *view.Get(), width, height)))
+        return Fail("Draw battle HUD");
 
     desc.BindFlags = 0;
     desc.Usage = D3D11_USAGE_STAGING;
@@ -315,6 +322,76 @@ int Compare_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context,
     }
     context.Unmap(staging.Get(), 0);
     return code;
+}
+
+int Check_Raster_Spans(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    // Odd viewport, unaligned origins, and a snapshot dependency between two
+    // direct-access batches. The last pass starts outside the first GPU group.
+    constexpr unsigned w = 291, h = 29;
+    constexpr auto flat = SpriteRasterRow::FlatDepth;
+    std::vector<unsigned short> base(w * h, 0x1111);
+    std::vector<unsigned> expected(w * h);
+    std::array<unsigned, 512> palette{};
+    palette[257] = 0xf800;
+    palette[258] = 0x07e0;
+    palette[259] = 0x001f;
+    std::array<unsigned, 256> bytes{};
+    bytes.fill(0x01010101);
+    std::fill_n(bytes.begin() + 80, 32, 0x02020202);
+    std::fill_n(bytes.begin() + 128, 64, 0x03030303);
+    std::array<SpriteRasterRow, 5 * h> rows{};
+    for (unsigned y = 0; y < h; ++y) {
+        rows[y] = {0, w, flat, 220};
+        rows[h + y] = {320, 93, flat, 70};
+        rows[2 * h + y] = {512, 171, flat, 50, 0, 3};
+        rows[3 * h + y] = {512, 157, flat, 120};
+        rows[4 * h + y] = {0, w, flat, 90};
+    }
+    using M = SceneRasterMode;
+    const std::array commands{
+        SpriteRasterCommand{0, 0, w, h, 0, 0, 256, 220, 0, M::IndexedSprite, 0},
+        SpriteRasterCommand{61, 3, 93, 21, h, 0, 256, 70, 0, M::LitSprite, 1},
+        SpriteRasterCommand{37, 5, 171, 17, 2 * h, 0, 256, 50, 0x7bef, M::Warp50, 0},
+        SpriteRasterCommand{134, 11, 157, 18, 3 * h, 0, 256, 120, 0, M::IndexedSprite, 0},
+        SpriteRasterCommand{0, 0, w, h, 4 * h, 0, 256, 90, 0, M::LitSprite, 1},
+    };
+    NativeScenePlanes planes{};
+    planes.color = base.data();
+    planes.pitch = w * sizeof(unsigned short);
+    planes.changes.revision = 1;
+    SpriteRasterInput input{w, h, {}, {}, std::span(commands).first(4), rows, bytes, palette, {}, planes};
+    Dx11SpriteRaster raster;
+    const auto green = [](unsigned x, unsigned y) { return x >= 61 && x < 154 && y >= 3 && y < 24; };
+    for (unsigned y = 0; y < h; ++y) {
+        for (unsigned x = 0; x < w; ++x) {
+            const bool occluded = green(x, y);
+            unsigned color = occluded ? 0x07e0 : 0xf800;
+            if (x >= 37 && x < 208 && y >= 5 && y < 22)
+                color = (green(x + 3, y) ? 0x03e0 : 0x7800) + 0x000f;
+            if (x >= 134 && y >= 11 && !occluded) color = 0x001f;
+            expected[y * w + x] = ((occluded ? 70u : 65535u) << 16) | color;
+        }
+    }
+    static unsigned spans;
+    spans = 0;
+    Set_Raster_Span_Check([](UINT pixels) noexcept { spans = (spans << 8) | pixels; });
+    auto* view = raster.Render(device, context, input);
+    Set_Raster_Span_Check(nullptr);
+    if (!view || spans != 0x041004 || Compare_Scene_Increment(device, context, *view, input, expected))
+        return Fail("Fine/coarse/fine dispatch, overlapping colors and depth");
+
+    // Reuse the same device, buffers and native base. A wide RLE-only frame
+    // must revert to the original span and overwrite the previous depth.
+    input.commands = std::span(commands).last(1);
+    std::fill(expected.begin(), expected.end(), (90u << 16) | 0xf800);
+    spans = 0;
+    Set_Raster_Span_Check([](UINT pixels) noexcept { spans = pixels; });
+    view = raster.Render(device, context, input);
+    Set_Raster_Span_Check(nullptr);
+    if (!view || spans != 16 || Compare_Scene_Increment(device, context, *view, input, expected))
+        return Fail("Wide RLE after a mixed frame");
+    return 0;
 }
 
 int Check_Native_Scene_Planes(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -778,8 +855,106 @@ int CheckLargePitch(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11Dev
     return CompareDraw(renderer, device, context, 1, 2, expected.data());
 }
 
+int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace WindowPresentation;
+    // A partly padded canvas, a wider battlefield, both sidebar positions,
+    // and a client whose aspect differs from the physical HUD.
+    constexpr SIZE logical{17, 11}, client{31, 24};
+    const RECT viewport = Fit_Viewport(client, logical);
+    constexpr unsigned short key = 0xf81f;
+    for (const LONG left : {0L, 4L}) for (const SIZE world : {SIZE{7, 5}, SIZE{23, 17}}) {
+        const SIZE source{4 + (std::max)(13L, world.cx), 2 + (std::max)(9L, world.cy)};
+        const RECT dest{left, 0, left + 13, 9};
+        const BattlePresentation layout{source, logical, {left, 0, left + world.cx, world.cy}, dest};
+        Set_Battle_Presentation(layout);
+        if (!battlePresentation.Matches(source.cx, source.cy) || battlePresentation.Matches(source.cx + 1, source.cy))
+            return Fail("Battle source dimensions");
+        std::vector<unsigned short> pixels(source.cx * source.cy);
+        std::vector<unsigned> packed(pixels.size());
+        for (unsigned i = 0; i < pixels.size(); ++i) {
+            pixels[i] = static_cast<unsigned short>(i * 191u);
+            packed[i] = (32767u << 16) | pixels[i];
+        }
+        if (FAILED(renderer.Upload(device, context, {pixels.data(), UINT(source.cx), UINT(source.cy),
+            source.cx * sizeof(unsigned short)}))) return Fail("Upload battle source");
+        ComPtr<ID3D11ShaderResourceView> scene;
+        if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = UINT(packed.size() * sizeof(unsigned));
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = sizeof(unsigned);
+            D3D11_SUBRESOURCE_DATA data{packed.data()};
+            ComPtr<ID3D11Buffer> buffer;
+            if (FAILED(device.CreateBuffer(&desc, &data, buffer.GetAddressOf())) ||
+                FAILED(device.CreateShaderResourceView(buffer.Get(), nullptr, scene.GetAddressOf())))
+                return Fail("Create packed battle source");
+        }
+        std::array<unsigned short, 8> lower{0xf800, key, 0x07e0, 0, key, 0x001f, 0xf800, 0};
+        const std::array<unsigned short, 4> upper{0xffff, key, key, 0xffff};
+        Set_Battle_Hud(lower.data(), 8, {11, 8, 14, 10}, 0);
+        Set_Battle_Hud(upper.data(), 4, {12, 8, 14, 10}, 3);
+        std::array<unsigned, client.cx * client.cy> expected{};
+        for (unsigned phase = 0; phase < 4; ++phase) {
+            if (phase == 1) {
+                lower[0] = 0x001f;
+                Set_Battle_Hud(lower.data(), 8, {11, 8, 14, 10});
+                Set_Battle_Hud(upper.data(), 1, {12, 8, 14, 10}, 3); // invalid pitch removes a layer
+            }
+            if (phase == 2) {
+                Clear_Battle_Hud();
+                battlePresentation.outside = {2, 3};
+            }
+            if (phase == 3) battlePresentation.crop = {2, 1, world.cx - 1, world.cy - 1};
+            for (LONG y = 0; y < client.cy; ++y) for (LONG x = 0; x < client.cx; ++x) {
+                auto& pixel = expected[y * client.cx + x];
+                const auto hit = Map_Viewport_Point(viewport, logical, {x, y});
+                if (!hit.inside) { pixel = 0xff000000; continue; }
+                const auto p = hit.logical;
+                POINT src = p;
+                if (PtInRect(&dest, p)) {
+                    src = Map_Viewport_Point(dest, world, p).logical;
+                    if (phase == 3) {
+                        src = Map_Viewport_Point(dest, {world.cx - 3, world.cy - 2}, p).logical;
+                        src.x += 2;
+                        src.y++;
+                    }
+                    if (phase >= 2 && (src.x < 1 || src.x >= world.cx - 1 || src.y < 1 || src.y >= world.cy - 2)) {
+                        pixel = 0xff000000;
+                        continue;
+                    }
+                    src.x += left;
+                } else if (p.x >= dest.right) src.x += source.cx - logical.cx;
+                else if (p.x >= left) src.y += world.cy - 9;
+                unsigned c = pixels[src.y * source.cx + src.x];
+                if (phase < 2 && p.x >= 11 && p.x < 14 && p.y >= 8 && p.y < 10) {
+                    const auto under = lower[(p.y - 8) * 4 + p.x - 11];
+                    if (under != key) c = under;
+                    if (!phase && p.x >= 12 && upper[(p.y - 8) * 2 + p.x - 12] != key) c = 0xffff;
+                }
+                const unsigned r = c >> 11, g = (c >> 5) & 63u, b = c & 31u;
+                pixel = 0xff000000 | ((r * 8 + r / 4) << 16) | ((g * 4 + g / 16) << 8) | (b * 8 + b / 4);
+            }
+            if (CompareDraw(renderer, device, context, client.cx, client.cy, expected.data(), nullptr, battlePresentation)
+                || (scene && CompareDraw(renderer, device, context, client.cx, client.cy, expected.data(),
+                    scene.Get(), battlePresentation))) return Fail("Battle viewport, HUD, or input mismatch");
+        }
+        Set_Battle_Hud(lower.data(), 8, {11, 8, 14, 10});
+        auto invalid = layout;
+        invalid.crop = {0, 1, world.cx + 1, world.cy};
+        Set_Battle_Presentation(invalid);
+        if (battlePresentation.Matches(source.cx, source.cy)) return Fail("Out-of-bounds zoom crop");
+        Set_Battle_Presentation();
+        if (battleHud.mask || battlePresentation.Matches(source.cx, source.cy)) return Fail("Clear battle layout");
+    }
+    std::puts("Battle zoom, sidebar, bar, keyed HUD and mouse sampling passed.");
+    return 0;
+}
+
 int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    if (CheckBattlePresentation(renderer, device, context)) return 1;
     constexpr std::uint32_t black = 0xff000000;
     constexpr std::uint32_t red = 0xffff0000;
     constexpr std::uint32_t green = 0xff00ff00;
@@ -939,6 +1114,7 @@ int main(int argc, char** argv)
     if (FAILED(result)) return Fail("Initialize frame renderer", result);
     if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
         (Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())
+            || Check_Raster_Spans(*device.Get(), *context.Get())
             || Check_Spotlight(*device.Get(), *context.Get())
             || Check_Native_Scene_Planes(*device.Get(), *context.Get())
             || Check_Scene_Increment(*device.Get(), *context.Get(), warp))) return 1;

@@ -26,6 +26,7 @@
 #include "_convert.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
+#include "game/battlefield_camera.h"
 #endif
 
 #include <cmath>
@@ -460,24 +461,28 @@ drawn:
 			YR::Display::SidebarPanelScope bar(YR::Display::SidebarPanelScope::CommandBar);
 #endif
 			Rect view = LogicalSurface->Get_Rect();
+			int bar_offset = 0;
+#if defined(YR_X64_DX11)
+			bar_offset = YR::Display::Battlefield_Bar_Offset();
+#endif
 			Point2D where(0, 0);
 			where.X = DAT_00B0FC58->X;
-			where.Y = DAT_00B0FC58->Y;
+			where.Y = DAT_00B0FC58->Y + bar_offset;
 			Rect narrow = view;
 			narrow.Width = DAT_00B0FC58->Width;
 			Surface *surface = LogicalSurface;
 			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FA3C, 0, where, narrow);
 			if (ThumbActive) {
 				where.X = DAT_00B0FC60->X;
-				where.Y = DAT_00B0FC60->Y;
+				where.Y = DAT_00B0FC60->Y + bar_offset;
 			} else {
 				where.X = DAT_00B0FC64->X;
-				where.Y = DAT_00B0FC64->Y;
+				where.Y = DAT_00B0FC64->Y + bar_offset;
 			}
 			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FA90, 0, where, view);
 			if (ThumbActive) {
 				where.X = DAT_00B0FC68->X;
-				where.Y = DAT_00B0FC58->Y;
+				where.Y = DAT_00B0FC58->Y + bar_offset;
 				for (int tile = 0; tile < DAT_00B0F9E4; tile++) {
 					Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FAA8, 0, where, view);
 					where.X += DAT_00B0FC68->Width;
@@ -526,6 +531,9 @@ void TabClass::AI(KeyNumType & input, Point2D const & xy)
 	}
 
 	Rect area(DAT_00B0FC58->X, DAT_00B0FC58->Y, TacticalRect.Width, DAT_007F5BFC - 2);
+#if defined(YR_X64_DX11)
+	area.Width = YR::Display::Battlefield_Screen_Width();
+#endif
 	if (area.Is_Point_Within(xy)) {
 		Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 	}

@@ -5,6 +5,7 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <utility>
 
@@ -14,12 +15,22 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr char FrameShader[] = R"(
+#ifdef SPRITE_SCENE
+StructuredBuffer<uint> packedScene : register(t0);
+#else
 Texture2D<float> frame : register(t0);
+#endif
 cbuffer FrameViewport : register(b0) {
     uint2 frameSize;
     uint2 viewportOrigin;
     uint2 viewportSize;
-    uint2 padding;
+    uint2 logicalSize;
+    uint2 worldOrigin;
+    uint2 worldSize;
+    uint2 sourceWorldSize;
+    uint2 outside;
+    uint2 cropOrigin;
+    uint2 cropSize;
 };
 struct Vertex {
     float4 position : SV_POSITION;
@@ -35,31 +46,36 @@ float4 PS(Vertex input) : SV_TARGET {
     // Match the exact pixel-center mapping used by UI cutouts and sprite
     // scenes. Hardware point samplers round differently near texel edges.
     uint2 pixel = uint2(input.position.xy) - viewportOrigin;
-    if (any(frameSize != viewportSize))
-        pixel = ((pixel * 2u + 1u) * frameSize) / (viewportSize * 2u);
+    if (any(logicalSize != viewportSize))
+        pixel = ((pixel * 2u + 1u) * logicalSize) / (viewportSize * 2u);
+#ifdef HUD_LAYER
+    pixel -= worldOrigin;
+    if (any(pixel >= worldSize)) discard;
     uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
-    uint red = color >> 11;
-    uint green = (color >> 5) & 63u;
-    uint blue = color & 31u;
-    uint3 rgb = uint3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
-        (blue << 3) | (blue >> 2));
-    return float4(float3(rgb) / 255.0f, 1.0f);
-}
-)";
-
-constexpr char SpriteSceneShader[] = R"(
-StructuredBuffer<uint> packedScene : register(t0);
-cbuffer SceneViewport : register(b0) {
-    uint2 sceneSize;
-    uint2 viewportOrigin;
-    uint2 viewportSize;
-    uint2 padding;
-};
-
-float4 PS(float4 position : SV_POSITION) : SV_TARGET {
-    uint2 clientPixel = uint2(position.xy) - viewportOrigin;
-    uint2 scenePixel = ((clientPixel * 2u + 1u) * sceneSize) / (viewportSize * 2u);
-    uint color = packedScene[scenePixel.y * sceneSize.x + scenePixel.x];
+    if (color == 0xf81fu) discard;
+#else
+    // Match both integer steps of pointer picking, including letterboxing.
+    // The bottom bar and either sidebar are translated, never zoomed.
+    [branch] if (worldSize.x != 0u) {
+        uint2 p = pixel - worldOrigin;
+        if (p.x < worldSize.x && pixel.y >= worldOrigin.y) {
+            if (p.y < worldSize.y) {
+                uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (worldSize * 2u);
+                if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
+                pixel = worldOrigin + source;
+            }
+            else
+                pixel.y = worldOrigin.y + sourceWorldSize.y + (p.y - worldSize.y);
+        } else if (pixel.x >= worldOrigin.x + worldSize.x) {
+            pixel.x += max(sourceWorldSize.x, worldSize.x) - worldSize.x;
+        }
+    }
+#ifdef SPRITE_SCENE
+    uint color = packedScene[pixel.y * frameSize.x + pixel.x];
+#else
+    uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
+#endif
+#endif
     uint red = (color >> 11) & 31u;
     uint green = (color >> 5) & 63u;
     uint blue = color & 31u;
@@ -76,10 +92,15 @@ struct SceneViewportConstants {
     UINT top;
     UINT width;
     UINT height;
-    UINT padding[2];
+    UINT logicalWidth, logicalHeight;
+    UINT worldX, worldY;
+    UINT worldWidth, worldHeight;
+    UINT sourceWorldWidth, sourceWorldHeight;
+    UINT outsideX, outsideY;
+    UINT cropX, cropY, cropWidth, cropHeight;
 };
 
-static_assert(sizeof(SceneViewportConstants) == 32);
+static_assert(sizeof(SceneViewportConstants) == 80);
 
 HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** shader)
 {
@@ -101,8 +122,34 @@ D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourc
 }
 
 void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
-    const D3D11_VIEWPORT& viewport, ID3D11VertexShader* vertex)
+    UINT clientWidth, UINT clientHeight, UINT width, UINT height, const BattlePresentation& layout,
+    ID3D11Buffer* dimensions, ID3D11VertexShader* vertex)
 {
+    const bool battle = layout.Matches(width, height);
+    const UINT logicalWidth = battle ? UINT(layout.logical.cx) : width;
+    const UINT logicalHeight = battle ? UINT(layout.logical.cy) : height;
+    const auto viewport = FitViewport(clientWidth, clientHeight, logicalWidth, logicalHeight);
+    SceneViewportConstants constants{width, height,
+        UINT(viewport.TopLeftX), UINT(viewport.TopLeftY), UINT(viewport.Width), UINT(viewport.Height),
+        logicalWidth, logicalHeight};
+    if (battle) {
+        const auto& d = layout.logicalWorld;
+        const auto& s = layout.sourceWorld;
+        constants.worldX = d.left;
+        constants.worldY = d.top;
+        constants.worldWidth = d.right - d.left;
+        constants.worldHeight = d.bottom - d.top;
+        constants.sourceWorldWidth = s.right - s.left;
+        constants.sourceWorldHeight = s.bottom - s.top;
+        constants.outsideX = layout.outside.cx;
+        constants.outsideY = layout.outside.cy;
+        const auto& crop = layout.crop;
+        constants.cropX = crop.left;
+        constants.cropY = crop.top;
+        constants.cropWidth = crop.right ? crop.right - crop.left : constants.sourceWorldWidth;
+        constants.cropHeight = crop.bottom ? crop.bottom - crop.top : constants.sourceWorldHeight;
+    }
+    context.UpdateSubresource(dimensions, 0, nullptr, &constants, 0, 0);
     constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
     context.ClearRenderTargetView(&target, black);
     ID3D11RenderTargetView* output = &target;
@@ -130,6 +177,15 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
         nullptr, pixelShader.GetAddressOf());
     if (FAILED(result)) return result;
 
+    constexpr D3D_SHADER_MACRO hudDefines[] = {{"HUD_LAYER", "1"}, {nullptr, nullptr}};
+    result = D3DCompile(FrameShader, sizeof(FrameShader) - 1, "DX11 battle HUD",
+        hudDefines, nullptr, "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        pixel.ReleaseAndGetAddressOf(), nullptr);
+    if (FAILED(result)) return result;
+    result = device.CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(),
+        nullptr, hudShader.GetAddressOf());
+    if (FAILED(result)) return result;
+
     D3D11_BUFFER_DESC viewportDesc{};
     viewportDesc.ByteWidth = sizeof(SceneViewportConstants);
     viewportDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -142,8 +198,9 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
         ComPtr<ID3DBlob> spriteCode;
         ComPtr<ID3D11PixelShader> spriteShader;
-        if (SUCCEEDED(D3DCompile(SpriteSceneShader, sizeof(SpriteSceneShader) - 1, "DX11 sprite scene",
-                nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        constexpr D3D_SHADER_MACRO spriteDefines[] = {{"SPRITE_SCENE", "1"}, {nullptr, nullptr}};
+        if (SUCCEEDED(D3DCompile(FrameShader, sizeof(FrameShader) - 1, "DX11 sprite scene",
+                spriteDefines, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
                 spriteCode.GetAddressOf(), nullptr))
             && SUCCEEDED(device.CreatePixelShader(spriteCode->GetBufferPointer(),
                 spriteCode->GetBufferSize(), nullptr, spriteShader.GetAddressOf()))) {
@@ -250,18 +307,11 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
 }
 
 bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
-    UINT width, UINT height) const
+    UINT width, UINT height, const BattlePresentation& layout) const
 {
     if (!frameView || !width || !height) return false;
 
-    const auto viewport = FitViewport(width, height, frameWidth, frameHeight);
-    const SceneViewportConstants constants{
-        frameWidth, frameHeight,
-        static_cast<UINT>(viewport.TopLeftX), static_cast<UINT>(viewport.TopLeftY),
-        static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height), {},
-    };
-    context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
-    PrepareDraw(context, target, viewport, vertexShader.Get());
+    PrepareDraw(context, target, width, height, frameWidth, frameHeight, layout, spriteDimensions.Get(), vertexShader.Get());
     context.PSSetShader(pixelShader.Get(), nullptr, 0);
     auto* input = frameView.Get();
     context.PSSetShaderResources(0, 1, &input);
@@ -274,19 +324,12 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
 
 bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
-    UINT sceneWidth, UINT sceneHeight) const
+    UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout) const
 {
     if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
         || !sceneWidth || !sceneHeight) return false;
 
-    const auto viewport = FitViewport(clientWidth, clientHeight, sceneWidth, sceneHeight);
-    const SceneViewportConstants constants{
-        sceneWidth, sceneHeight,
-        static_cast<UINT>(viewport.TopLeftX), static_cast<UINT>(viewport.TopLeftY),
-        static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height), {},
-    };
-    context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
-    PrepareDraw(context, target, viewport, vertexShader.Get());
+    PrepareDraw(context, target, clientWidth, clientHeight, sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get());
     context.PSSetShader(spritePixelShader.Get(), nullptr, 0);
     context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
     auto* input = &pixels;
@@ -299,6 +342,83 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     ID3D11Buffer* nullBuffer = nullptr;
     context.PSSetConstantBuffers(0, 1, &nullBuffer);
     return true;
+}
+
+HRESULT Dx11FrameRenderer::HudTexture::Update(ID3D11Device& device, ID3D11DeviceContext& context,
+    const BattleHud::Layer& layer)
+{
+    if (revision == layer.revision) return S_OK;
+    const RECT& rect = layer.bounds;
+    const UINT w = rect.right - rect.left, h = rect.bottom - rect.top;
+    if (w > width || h > height) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = (std::max)(width, (w + 63u) & ~63u);
+        desc.Height = (std::max)(height, (h + 15u) & ~15u);
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R16_UNORM;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> next;
+        HRESULT result = device.CreateTexture2D(&desc, nullptr, next.GetAddressOf());
+        if (FAILED(result)) return result;
+        ComPtr<ID3D11ShaderResourceView> nextView;
+        result = device.CreateShaderResourceView(next.Get(), nullptr, nextView.GetAddressOf());
+        if (FAILED(result)) return result;
+        texture = std::move(next);
+        view = std::move(nextView);
+        width = desc.Width;
+        height = desc.Height;
+    }
+    const D3D11_BOX box{0, 0, 0, w, h, 1};
+    context.UpdateSubresource(texture.Get(), 0, &box, layer.data, layer.pitch, 0);
+    revision = layer.revision;
+    return S_OK;
+}
+
+HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context,
+    ID3D11RenderTargetView& target, UINT clientWidth, UINT clientHeight)
+{
+    if (!battleHud.mask || !clientWidth || !clientHeight) return S_FALSE;
+    const SIZE logical = battlePresentation.logical;
+    const auto fit = FitViewport(clientWidth, clientHeight, logical.cx, logical.cy);
+    SceneViewportConstants constants{0, 0, UINT(fit.TopLeftX), UINT(fit.TopLeftY),
+        UINT(fit.Width), UINT(fit.Height), UINT(logical.cx), UINT(logical.cy)};
+    ID3D11RenderTargetView* output = &target;
+    context.OMSetRenderTargets(1, &output, nullptr);
+    context.OMSetBlendState(nullptr, nullptr, ~0u);
+    context.RSSetState(nullptr);
+    context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context.VSSetShader(vertexShader.Get(), nullptr, 0);
+    context.PSSetShader(hudShader.Get(), nullptr, 0);
+    context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
+    HRESULT status = S_OK;
+    // Visit only published layers in painter order. Cursor-only redraws
+    // reuse each texture. No full-screen layer or CPU resampling is needed.
+    for (unsigned mask = battleHud.mask; mask; mask &= mask - 1) {
+        const unsigned index = std::countr_zero(mask);
+        const auto& layer = battleHud.layers[index];
+        auto& cache = hudTextures[index];
+        status = cache.Update(device, context, layer);
+        if (FAILED(status)) break;
+        const auto& r = layer.bounds;
+        constants.worldX = r.left;
+        constants.worldY = r.top;
+        constants.worldWidth = r.right - r.left;
+        constants.worldHeight = r.bottom - r.top;
+        context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
+        const UINT x = r.left * constants.width / logical.cx;
+        const UINT y = r.top * constants.height / logical.cy;
+        const UINT endX = (r.right * constants.width + logical.cx - 1) / logical.cx;
+        const UINT endY = (r.bottom * constants.height + logical.cy - 1) / logical.cy;
+        const D3D11_VIEWPORT clip{fit.TopLeftX + x, fit.TopLeftY + y, float(endX - x), float(endY - y), 0, 1};
+        context.RSSetViewports(1, &clip);
+        context.PSSetShaderResources(0, 1, cache.view.GetAddressOf());
+        context.Draw(3, 0);
+    }
+    ID3D11ShaderResourceView* nullView = nullptr;
+    context.PSSetShaderResources(0, 1, &nullView);
+    ID3D11Buffer* nullBuffer = nullptr;
+    context.PSSetConstantBuffers(0, 1, &nullBuffer);
+    return status;
 }
 
 } // namespace YR::Display

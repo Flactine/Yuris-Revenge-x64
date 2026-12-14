@@ -2,6 +2,7 @@
 #include "game_display.h"
 
 #include "dx11_presenter.h"
+#include "battle_presentation.h"
 #include "device_recovery.h"
 #include "gpu_path_trace.h"
 #include "dx11_menu_layer.h"
@@ -165,7 +166,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
-            logical = {frame.width, frame.height};
+            // Host::On_Paint publishes this exact size for mouse mapping.
+            // Only the raster source grows when zooming out.
+            const bool battle = battlePresentation.Matches(rgb565.width, rgb565.height);
+            logical = battle ? battlePresentation.logical : SIZE{frame.width, frame.height};
             const bool pageFits = !screen.owner && !screen.vqa
                 && gamePage.size.cx == logical.cx && gamePage.size.cy == logical.cy;
             const auto damage = baseDirty.Take_For_Paint(gamePage.visible, pageFits);
@@ -212,6 +216,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         && game.radar.Draw(*renderContext, client, logical) && !game.radar.traced) {
                         Trace_Startup("DX11 radar movie", S_OK);
                         game.radar.traced = true;
+                    }
+                }
+                if (battle && battleHud.mask && !page && !screen.active) {
+                    const HRESULT hud = game.presenter.Draw_Battle_Hud();
+                    if (Device_Lost(hud)) {
+                        result = hud;
+                        return;
                     }
                 }
                 if (screen.active) {
@@ -515,7 +526,9 @@ void Cover_Radar_Movie(int x, int y, int width, int height) noexcept
 
 void Copy_Radar_Movie(int x, int y, int width, int height, int dx, int dy) noexcept
 {
-    if (!IsRectEmpty(&display.radar.bounds)) display.radar.Publish({x, y, x + width, y + height}, {dx, dy});
+    if (IsRectEmpty(&display.radar.bounds)) return;
+    if (dx >= battlePresentation.sourceWorld.right) dx -= battlePresentation.Right_Sidebar_Offset();
+    display.radar.Publish({x, y, x + width, y + height}, {dx, dy});
 }
 
 bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y)
@@ -903,6 +916,7 @@ bool Show_Game_Page()
 
 void Stop_Game_Display() noexcept
 {
+    Set_Battle_Presentation();
     if (display.window) {
         KillTimer(display.window, presentTimer);
         WindowPresentation::GameWindow.Detach(display.window);

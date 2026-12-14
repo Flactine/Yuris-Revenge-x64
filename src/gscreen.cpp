@@ -55,6 +55,10 @@ extern bool Debug_Map;
 #include "surface.h"
 #include "tactical.h"
 #include "dsurface.h"
+#if defined(YR_X64_DX11)
+#include "display/battle_presentation.h"
+#include "game/battlefield_camera.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "bitfont.h"
 #include "rgb.h"
@@ -65,19 +69,22 @@ namespace OwnerDraw {
 int __fastcall DrawWideText(Surface *, wchar_t const *, LTRBStruct *, BitFont *, unsigned, int, int, int, int, int);
 }
 
-static int Draw_Release_Note(const wchar_t *text)
+static int Draw_Release_Note(const wchar_t *text, Surface& target, const Rect& view)
 {
 	auto font = BitFont::Instance;
-	if (!font || TacticalRect.Width <= 8 || TacticalRect.Height <= 8) return 0;
+	if (!font || view.Width <= 8 || view.Height <= 8) return 0;
 	int w = 0, h = 0;
-	font->GetTextDimension(text, &w, &h, TacticalRect.Width - 8);
+	font->GetTextDimension(text, &w, &h, view.Width - 8);
 	if (w <= 0 || h <= 0) return 0;
-	w = MIN(w, TacticalRect.Width - 8);
-	h = MIN(h, TacticalRect.Height - 8);
-	Rect box(TacticalRect.X, TacticalRect.Y + TacticalRect.Height - h - 4, w + 4, h + 4);
-	CompositeSurface->Fill_Rect(TacticalRect, box, 0);
+	w = MIN(w, view.Width - 8);
+	h = MIN(h, view.Height - 8);
+	Rect box(view.X, view.Y + view.Height - h - 4, w + 4, h + 4);
+	target.Fill_Rect(view, box, 0);
 	LTRBStruct area{box.X + 2, box.Y + 2, box.X + 2 + w, box.Y + 2 + h};
-	OwnerDraw::DrawWideText(CompositeSurface, text, &area, font, 0xff, 0, 0xc, 0, 0, 0);
+	OwnerDraw::DrawWideText(&target, text, &area, font, 0xff, 0, 0xc, 0, 0, 0);
+#if defined(YR_X64_DX11)
+	YR::Display::Publish_Battle_Hud(box.X, box.Y, box.Width, box.Height, 0);
+#endif
 	return box.Height;
 }
 
@@ -104,6 +111,10 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 
 	const int x = view.X + 10, y = view.Y + top;
 	const Rect background(x - 5, y - 3, width + 10, height + 6);
+#if defined(YR_X64_DX11)
+	if (&destination == YR::Display::Battle_Hud_Surface()) destination.Fill_Rect(background, 0);
+	else
+#endif
 	destination.Fill_Rect_Trans(background, RGBClass(0, 0, 0), 50);
 	LTRBStruct bounds{x, y, x + width - 1, y + height - 1};
 	auto saved = font->Bounds;
@@ -290,6 +301,7 @@ void GScreenClass::Render(void)
 {
 #if defined(YR_X64_DX11)
 	const bool drawTactical = !FUN_0053BAE0();
+	if (YR::Display::Battlefield_Active()) YR::Display::Clear_Battle_Hud();
 	// The nested chrono capture draws the new world without presenting it.
 	// Transition frames still need the ordered scene queue for later UI draws.
 	// Transition frames skip the pan pass that retires the previous foreground.
@@ -329,9 +341,22 @@ void GScreenClass::Render(void)
 	if (Buttons) Buttons->Draw_All(false);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const int noteHeight = AresReleaseNote ? Draw_Release_Note(AresReleaseNote) : 0;
+	Surface* hud = CompositeSurface;
+	Rect view = TacticalRect;
+#if defined(YR_X64_DX11)
+	if (auto* overlay = YR::Display::Battle_Hud_Surface()) {
+		hud = overlay;
+		view.Width = YR::Display::Battlefield_Screen_Width();
+		view.Height = YR::Display::Battlefield_Screen_Height();
+	}
+#endif
+	const int noteHeight = AresReleaseNote ? Draw_Release_Note(AresReleaseNote, *hud, view) : 0;
 	if (GameActive && ScenarioActive && TacticalActive && TacticalMap && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden) {
-		const Rect panel = YR::PerfHud::Read().Draw(*CompositeSurface, TacticalRect, noteHeight);
+		const Rect panel = YR::PerfHud::Read().Draw(*hud, view, noteHeight);
+#if defined(YR_X64_DX11)
+		if (hud != CompositeSurface) YR::Display::Publish_Battle_Hud(panel.X, panel.Y, panel.Width, panel.Height, 1);
+		else
+#endif
 		if (panel.Is_Valid()) TacticalMap->Register_Dirty_Area(panel - TacticalRect.TopLeft);
 	}
 #endif

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <windows.h>
+#include <cstdint>
+
+namespace YR::Display {
+
+// The logical HUD stays at its native size. The command bar follows the
+// source world's last row and the right sidebar follows the wider world.
+struct BattlePresentation {
+    SIZE source{};
+    SIZE logical{};
+    RECT sourceWorld{};
+    RECT logicalWorld{};
+    // Total overflow per axis when the centered view is larger than the map.
+    SIZE outside{};
+    // Local source rectangle sampled during a zoom. Empty means the full world.
+    RECT crop{};
+
+    bool Matches(UINT width, UINT height) const noexcept
+    {
+        return source.cx > 0 && source.cy > 0 && UINT(source.cx) == width && UINT(source.cy) == height;
+    }
+
+    LONG Right_Sidebar_Offset() const noexcept
+    {
+        return sourceWorld.right > logicalWorld.right ? sourceWorld.right - logicalWorld.right : 0;
+    }
+};
+
+// Published and consumed on the window thread. Retained redraws use the
+// same transform, but stale dimensions cannot remap another surface.
+inline thread_local BattlePresentation battlePresentation{};
+
+struct BattleHud {
+    struct Layer {
+        const unsigned short* data;
+        UINT pitch;
+        RECT bounds;
+        std::uint64_t revision;
+    };
+    static constexpr unsigned Capacity = 4;
+    Layer layers[Capacity]{};
+    unsigned mask{};
+};
+inline thread_local BattleHud battleHud{};
+
+inline void Clear_Battle_Hud() noexcept
+{
+    battleHud = {};
+}
+
+// Caller retains each RGB565 rectangle until replaced or cleared. Re-publish
+// after changing content, even if the storage was reused.
+inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT bounds, unsigned slot = 0) noexcept
+{
+    if (slot >= BattleHud::Capacity) return;
+    if (!data || bounds.left < 0 || bounds.top < 0 || bounds.right <= bounds.left ||
+        bounds.bottom <= bounds.top || bounds.right > battlePresentation.logical.cx ||
+        bounds.bottom > battlePresentation.logical.cy || pitchBytes / 2 < bounds.right - bounds.left) {
+        battleHud.layers[slot] = {};
+        battleHud.mask &= ~(1u << slot);
+        return;
+    }
+    static thread_local std::uint64_t revision = 0;
+    battleHud.layers[slot] = {data, UINT(pitchBytes), bounds, ++revision};
+    battleHud.mask |= 1u << slot;
+}
+
+inline void Set_Battle_Presentation(const BattlePresentation& layout = {}) noexcept
+{
+    Clear_Battle_Hud();
+    const auto& s = layout.sourceWorld;
+    const auto& d = layout.logicalWorld;
+    const auto& c = layout.crop;
+    const bool validCrop = (!c.left && !c.top && !c.right && !c.bottom) ||
+        (c.left >= 0 && c.top >= 0 && c.right > c.left && c.bottom > c.top &&
+            c.right <= s.right - s.left && c.bottom <= s.bottom - s.top);
+    const bool valid = validCrop && s.left == d.left && s.top == d.top && d.left >= 0 && d.top >= 0 &&
+        d.right > d.left && d.bottom > d.top && s.right > s.left && s.bottom > s.top &&
+        d.right <= layout.logical.cx && d.bottom <= layout.logical.cy &&
+        layout.logical.cx <= layout.source.cx && layout.logical.cy <= layout.source.cy &&
+        s.right <= layout.source.cx - (layout.logical.cx - d.right) &&
+        s.bottom <= layout.source.cy - (layout.logical.cy - d.bottom);
+    battlePresentation = valid ? layout : BattlePresentation{};
+}
+
+} // namespace YR::Display

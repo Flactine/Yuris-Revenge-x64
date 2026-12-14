@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #include "mainloop.h"
 #include "_bench.h"
 #include "_command.h"
@@ -266,6 +269,9 @@ bool __fastcall Main_Loop_End(void)
 #endif
 
 	if (PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) {
+#if defined(YR_X64_DX11)
+		YR::Display::Reset_Battlefield_Zoom();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Flush();
 #endif
@@ -597,6 +603,9 @@ bool Main_Loop(void)
 			YR::PerfHud::Tick(targetFps);
 			FrameCost::Timer render_cost(FrameCost::Render);
 #endif
+#if defined(YR_X64_DX11)
+			YR::Display::Apply_Battlefield_Zoom();
+#endif
 			Map.Render();
 		}
 	}
@@ -767,6 +776,9 @@ void Sync_Delay(void)
 					Map.Input(input, x, y);
 					Keyboard_Process(input);
 					TacticalMap->AI();
+#if defined(YR_X64_DX11)
+					YR::Display::Apply_Battlefield_Zoom();
+#endif
 					Map.Render();
 				} else {
 					Sleep(0);

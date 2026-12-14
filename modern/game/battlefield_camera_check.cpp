@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "battlefield_camera.h"
+#include <cstdio>
+#include <cstdlib>
+
+using namespace YR::Display;
+
+static void Require(bool condition)
+{
+    if (!condition) std::abort();
+}
+
+int main()
+{
+    BattleZoomRequest q;
+    q.Queue(20, 31, -60, false);
+    Require(q.target == 100 && q.wheel == -60);
+    q.Queue(21, 36, -60, false);
+    Require(q.target == 75 && q.wheel == 0 && q.x == 21 && q.y == 36);
+    q.Coalesce(100, 1000);
+    Require(q.widenAt == 1040);
+    q.Queue(0, 0, -720, false);
+    Require(q.target == 50);
+    q.Coalesce(100, 1020);
+    q.Coalesce(100, 1045);
+    Require(q.widenAt == 1040);
+    q.Coalesce(50, 1046);
+    Require(!q.widenAt);
+    q.Queue(0, 0, 1440, false);
+    Require(q.target == 200);
+    q.Queue(10, 10, 0, true);
+    Require(q.target == 100 && !q.wheel);
+    for (int sidebar : {168, 252, 336}) {
+        for (int left : {0, sidebar}) {
+            for (int w : {800, 1365, 1920, 2560, 3840}) {
+                int height = (w * 9 / 16) - 32;
+                for (int zoom = 50; zoom <= 200; zoom += 25) {
+                    auto c = BattleCamera::Make(left, w - sidebar, height, zoom);
+                    Require(c.Contains(left, 0) && c.Contains(left + c.screenWidth - 1, height - 1));
+                    Require(!c.Contains(left - 1, 0) && !c.Contains(left + c.screenWidth, 0));
+                    Require(!c.Contains(left, height) && !c.Contains(left, -1));
+                    Require(c.Pitch() >= c.width && c.Pitch() >= c.screenWidth);
+                    Require(c.Rows() >= c.height + c.Bar && c.Rows() >= height + c.Bar);
+                    Require(c.X(left - 1) < 0 && c.Y(-1) < 0);
+                    for (int i = 0; i < c.screenWidth; ++i)
+                        Require(c.X(left + i) == int((i + 0.5) * c.width / c.screenWidth));
+                    for (int next = 50; next <= 200; next += 25) {
+                        auto n = BattleCamera::Make(left, w - sidebar, height, next);
+                        for (int x : {left, left + 19, left + c.screenWidth / 2, left + c.screenWidth - 1}) {
+                            int origin = c.CenterX(1200, x, n) - n.width / 2;
+                            Require(origin + n.X(x) == 1200 + c.X(x));
+                            Require(n.CenterX(origin, x, c) == 1200 + c.width / 2);
+                        }
+                        for (int y : {0, 23, height / 2, height - 1})
+                            Require(c.CenterY(-100, y, n) - n.height / 2 + n.Y(y) == -100 + c.Y(y));
+                    }
+                }
+            }
+        }
+    }
+    Require(BattleCamera::Make(0, 1752, 1048, 50).Fits(168));
+    const auto plane = BattleCamera::Make(168, 1752, 1048, 50);
+    const BattleView full{0, 0, plane.width, plane.height};
+    const BattleView detail{581, 395, 876, 524};
+    int prior = full.width;
+    for (int ms = 0; ms <= BattleView::Duration; ++ms) {
+        const auto v = full.Towards(detail, ms);
+        const auto reverse = detail.Towards(full, BattleView::Duration - ms);
+        Require(v.x == reverse.x && v.y == reverse.y && v.width == reverse.width && v.height == reverse.height);
+        Require(v.width <= prior && v.width >= detail.width && v.height >= detail.height);
+        Require(v.x >= 0 && v.x + v.width <= full.width && v.y >= 0 && v.y + v.height <= full.height);
+        Require(v.X(plane.left + 317, plane) == v.x + int(317.5 * v.width / plane.screenWidth));
+        Require(v.Y(801, plane) == v.y + int(801.5 * v.height / plane.screenHeight));
+        prior = v.width;
+    }
+    Require(prior == detail.width);
+    Require(!BattleCamera::Make(0, 3672, 2128, 50).Fits(168));
+    std::puts("Battle camera: input, bar, sidebar, anchor, texture centers and allocation bounds passed.");
+}

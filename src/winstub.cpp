@@ -45,6 +45,7 @@
 #include "display/game_cursor_clip.h"
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
+#include "game/battlefield_camera.h"
 #include "game/gpu_sprite_batch.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -196,6 +197,50 @@ void Trace_Startup(char const *stage, HRESULT result);
 
 static WindowPresentation::GameCursorClip GameCursor;
 
+// The main window deliberately has no CS_DBLCLKS: changing it would also
+// reroute every second left or right press. Only track the middle button.
+static struct {
+	POINT position{};
+	DWORD time{};
+	bool pending{};
+} MiddleClick;
+
+static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM position)
+{
+	const bool wheel = message == WM_MOUSEWHEEL;
+	const POINTS client = MAKEPOINTS(position);
+	POINT screen{client.x, client.y};
+	const bool previous = MiddleClick.pending;
+	MiddleClick.pending = false;
+	if (hwnd != MainWindow || !GameActive || !ScenarioActive || !TacticalActive) return false;
+	if (!GameInFocus || SpecialDialog || WS_Top_Window() || Map.Is_Scrolling() ||
+		(keys & (MK_LBUTTON | MK_RBUTTON)) || Game::IsMoviePlaying()) return wheel;
+
+	// WM_MOUSEWHEEL has screen coordinates, button presses have client
+	// coordinates. Resolve window scaling and reject black bars first.
+	if (!wheel && !ClientToScreen(hwnd, &screen)) return false;
+	POINT logical = screen;
+	if (!WindowPresentation::GameWindow.Map_Hover_Point(hwnd, logical)) return wheel;
+	if (!YR::Display::Battlefield_Contains(logical.x, logical.y)) {
+		// Only pass a battlefield wheel event on to the sidebar over its strip.
+		return wheel && logical.x >= YR::Display::Battlefield_Screen_Left() &&
+			logical.x < YR::Display::Battlefield_Screen_Left() + YR::Display::Battlefield_Screen_Width();
+	}
+	if (wheel) {
+		return YR::Display::Battlefield_Zoom_Input(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys), false);
+	}
+
+	const DWORD time = static_cast<DWORD>(GetMessageTime());
+	if (message == WM_MBUTTONDBLCLK || (previous && time - MiddleClick.time <= GetDoubleClickTime() &&
+		abs(screen.x - MiddleClick.position.x) * 2 <= GetSystemMetrics(SM_CXDOUBLECLK) &&
+		abs(screen.y - MiddleClick.position.y) * 2 <= GetSystemMetrics(SM_CYDOUBLECLK))) {
+		YR::Display::Battlefield_Zoom_Input(logical.x, logical.y, 0, true);
+	} else {
+		MiddleClick = {screen, time, true};
+	}
+	return false; // Preserve existing middle-button bindings.
+}
+
 void WindowPresentation::Update_Game_Cursor_Clip(HWND window, bool captured, bool refresh)
 {
 	if (!window || window != MainWindow) return;
@@ -307,6 +352,16 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	}
 
 	switch (message) {
+#if defined(YR_X64_DX11)
+		case WM_MBUTTONDOWN:
+		case WM_MBUTTONDBLCLK:
+			Battlefield_Gesture(hwnd, message, wParam, lParam);
+			break;
+
+		case WM_KILLFOCUS:
+			MiddleClick.pending = false;
+			break;
+#endif
 		case WM_SHOWWINDOW:
 			return(0);
 
@@ -494,6 +549,9 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			return(On_WM_MOVING(hwnd, wParam, lParam));
 
 		case WM_MOUSEWHEEL:
+#if defined(YR_X64_DX11)
+			if (Battlefield_Gesture(hwnd, message, wParam, lParam)) return 0;
+#endif
 			if (!_MouseWheel) {
 				_MouseWheel = true;
 				if (GET_WHEEL_DELTA_WPARAM(wParam) < 0) {

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #include "msglist.h"
 #include "_keyboar.h"
 #include "_rules.h"
@@ -600,6 +603,18 @@ key_done:
 void MessageListClass::Draw(void)
 {
 	wchar_t txt[2] = {0,0};
+#if defined(YR_X64_DX11)
+	Surface* previous = LogicalSurface;
+	Surface* overlay = (IsEdit || MessageList) && previous == CompositeSurface
+		? YR::Display::Battle_Hud_Surface() : nullptr;
+	Rect region;
+	if (overlay) {
+		region.Set(YR::Display::Battlefield_Screen_Left(), MessagePos.MessageY,
+			YR::Display::Battlefield_Screen_Width(), (MaxMessages + 1) * Height + 8);
+		overlay->Fill_Rect(region, 0xf81f);
+		LogicalSurface = overlay;
+	}
+#endif
 
 	if (IsEdit) {
 		Hide_Mouse();
@@ -626,6 +641,12 @@ void MessageListClass::Draw(void)
 	if (MessageList) {
 		MessageList->Draw_All();
 	}
+#if defined(YR_X64_DX11)
+	if (overlay) {
+		LogicalSurface = previous;
+		YR::Display::Publish_Battle_Hud(region.X, region.Y, region.Width, region.Height, 2);
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005D4AA0

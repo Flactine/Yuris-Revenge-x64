@@ -84,9 +84,11 @@
 #include "shroud_blit.h"
 #endif
 #if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
+#include <vector>
 #endif
 #include <wchar.h>
 
@@ -142,6 +144,38 @@ Point2D Lerp(Point2D const & a, Point2D const & b, float t);
 DynamicVectorClass<DirtyAreaStruct> Tactical::DirtyAreas;
 
 Tactical::Selectable Tactical::SelectableObjects[Tactical::MAX_SELECTABLE_OBJECTS];
+
+#if defined(YR_X64_DX11)
+// The inline list fills up on large views. Only grow on a new high-water
+// mark, with a map-sized upper bound. SelectableCount is the live prefix,
+// reset at each draw and on load. None of the extra storage is serialized.
+static std::vector<Tactical::Selectable> extraSelectables;
+static bool selectableGrowthFailed;
+
+static bool Grow_Selectable_List(int index)
+{
+	if (index >= MAP_CELL_TOTAL || selectableGrowthFailed) return false;
+	// Double from a power of two so the final growth also fits within
+	// the bound without a tiny resize rounding the allocation past it.
+	const int next = (std::min)((std::max)(index * 2, 1024), MAP_CELL_TOTAL);
+	try {
+		extraSelectables.resize(next - Tactical::MAX_SELECTABLE_OBJECTS);
+	} catch (const std::bad_alloc &) {
+		selectableGrowthFailed = true;
+		return false;
+	}
+	return true;
+}
+#endif
+
+static inline Tactical::Selectable & Selectable_At(int index)
+{
+#if defined(YR_X64_DX11)
+	if (index >= Tactical::MAX_SELECTABLE_OBJECTS)
+		return extraSelectables[index - Tactical::MAX_SELECTABLE_OBJECTS];
+#endif
+	return Tactical::SelectableObjects[index];
+}
 
 DynamicVectorClass<ShadowControlClass *> Tactical::ShadowControls;
 
@@ -228,6 +262,9 @@ Tactical::Tactical(const NoInitClass &x) :
 // FUNCTION: GAMEMD 0x006D1E80
 Tactical::~Tactical(void)
 {
+#if defined(YR_X64_DX11)
+	extraSelectables = std::vector<Selectable>();
+#endif
 	TacticalMap = NULL;
 }
 
@@ -920,7 +957,11 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	static int timeshift = 7;
 
 	SelectableCount = 0;
+#if defined(YR_X64_DX11)
+	selectableGrowthFailed = false;
+#else
 	bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);
+#endif
 
 	int xoffset = LastTacPixelX - TacPixelX;
 	int yoffset = LastTacPixelY - TacPixelY;
@@ -955,6 +996,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		bool render = fullredraw;
 		bool moved = true;
 		if (!render) {
+#if defined(YR_X64_DX11)
+			const bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);
+#endif
 			if (IsFirstRender) {
 				render = has_selectable_buildings;
 			} else if (has_selectable_buildings) {
@@ -1421,7 +1465,12 @@ void Tactical::Draw_Placement(bool drawtrans)
 	Cell dims;
 	if (Map.PendingObject != NULL) {
 		Point2D mouse = MouseCursor->Get_Mouse_Point();
+#if defined(YR_X64_DX11)
+		if (YR::Display::Battlefield_Active() ? !YR::Display::Battlefield_Contains(mouse.X, mouse.Y)
+				: !TacticalRect.Is_Point_Within(mouse)) {
+#else
 		if (!TacticalRect.Is_Point_Within(mouse)) {
+#endif
 			return;
 		}
 
@@ -1960,6 +2009,11 @@ CellClass * Tactical::Find_Bridge_Owner_Cell(Cell const & cell)
 void Tactical::Draw_Overlays(Rect const & area)
 {
 	Point2D leptons = Pixel_To_Lepton(area.Top_Left() + Point2D(TacPixelX, TacPixelY) - TacticalRect.Top_Left());
+#if defined(YR_X64_DX11)
+	// Keep the same signed scan origin as Draw_Tiles. Clamping one component
+	// shifts the whole isometric band when the view extends beyond the map.
+	Cell base(leptons.X / CELL_LEPTON_W, leptons.Y / CELL_LEPTON_H);
+#else
 	Coord lepton(leptons.X, leptons.Y, 0);
 	if (lepton.Y < 0) {
 		lepton.Y = 0;
@@ -1970,6 +2024,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 
 	Cell origin = Map[lepton].Fetch_CellID();
 	Cell base = origin;
+#endif
 
 	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 20;
 	int xcount = area.Width / ISO_TILE_PIXEL_W + 4;
@@ -2033,6 +2088,9 @@ void Tactical::Draw_Overlays(Rect const & area)
 void Tactical::Draw_Shroud(Rect const & area)
 {
 	Coord lepton(Pixel_To_Lepton(area.Top_Left() + Point2D(TacPixelX, TacPixelY) - TacticalRect.Top_Left()), 0);
+#if defined(YR_X64_DX11)
+	Cell base = lepton.As_Cell();
+#else
 	if (lepton.Y < 0) {
 		lepton.Y = 0;
 	}
@@ -2041,6 +2099,7 @@ void Tactical::Draw_Shroud(Rect const & area)
 	}
 
 	Cell base = Map[lepton].Fetch_CellID();
+#endif
 
 	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 17;
 	int xcount = area.Width / ISO_TILE_PIXEL_W + 4;
@@ -2235,11 +2294,15 @@ void Tactical::Draw_Tile_Shadows(Rect const & area, Rect const & cliprect)
 {
 	Coord lepton(Pixel_To_Lepton(area.Top_Left() + Point2D(TacPixelX, TacPixelY) - TacticalRect.Top_Left()), 0);
 	Cell base = lepton.As_Cell();
+#if !defined(YR_X64_DX11)
 	base.X -= 2;
 	Cell cell = base;
 
 	lepton = Coord(Pixel_To_Lepton(area.Top_Left() + Point2D(TacPixelX, TacPixelY) - TacticalRect.Top_Left()), 0);
 	base = Map[lepton].Fetch_CellID();
+#else
+	Cell cell;
+#endif
 	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 20;
 	int xcount = area.Width / ISO_TILE_PIXEL_W + 7;
 	base.X -= 2;
@@ -2449,6 +2512,13 @@ bool Tactical::Clamp_To_Tactical_Rect(Point2D & pixel)
 
 	int ymin = TacticalRect.Height / 2 + (30 >> 1) * (Map.PlayRect.Width + 2 * Map.LocalRect.Y - 5);
 	int ymax = ymin + 30 * (2 * Map.LocalRect.Height + 9) / 2 - TacticalRect.Height;
+
+#if defined(YR_X64_DX11)
+	// With a wider or taller view the limits cross. Pin only that axis to
+	// the map midpoint so repeated scrolls cannot alternate between edges.
+	if (xmin > xmax) xmin = xmax = xmin + (xmax - xmin) / 2;
+	if (ymin > ymax) ymin = ymax = ymin + (ymax - ymin) / 2;
+#endif
 
 	bool clamped = false;
 
@@ -2846,6 +2916,14 @@ void Tactical::Add_Buildings_To_Selectable(Rect rect)
 // FUNCTION: GAMEMD 0x006D9EF0
 bool Tactical::Add_To_Selectables(ObjectClass * object, Point2D point)
 {
+#if defined(YR_X64_DX11)
+	if (point.X < -32 || point.X > TacticalRect.Width + 32 || point.Y < -32 || point.Y > TacticalRect.Height + 32)
+		return false;
+	if (SelectableCount >= MAX_SELECTABLE_OBJECTS + int(extraSelectables.size()) &&
+			!Grow_Selectable_List(SelectableCount)) return false;
+	Selectable_At(SelectableCount++) = {object, point + Point2D(TacPixelX, TacPixelY)};
+	return true;
+#else
 	if (SelectableCount != MAX_SELECTABLE_OBJECTS) {
 		if (point.X >= -32 && point.X <= TacticalRect.Width + 32 && point.Y >= -32 && point.Y <= TacticalRect.Height + 32) {
 			SelectableObjects[SelectableCount].Object = object;
@@ -2855,6 +2933,7 @@ bool Tactical::Add_To_Selectables(ObjectClass * object, Point2D point)
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D9F80
@@ -2869,6 +2948,13 @@ void Tactical::Start_Rubber_Band(Point2D const & point)
 // FUNCTION: GAMEMD 0x006D9FC0
 void Tactical::Modify_Rubber_Band(Point2D const & point)
 {
+#if defined(YR_X64_DX11)
+	// At 200%, several physical pixels can map to the old (0,0) sentinel.
+	if (Map.IsRubberBand && YR::Display::Battlefield_Active()) {
+		RubberBandEnd = point;
+		return;
+	}
+#endif
 	if (RubberBandStart != Point2D(0, 0)) {
 		RubberBandEnd = point;
 	}
@@ -2877,7 +2963,12 @@ void Tactical::Modify_Rubber_Band(Point2D const & point)
 // FUNCTION: GAMEMD 0x006D9FF0
 void Tactical::Select_Rubber_Band(void (*select_callback)(ObjectClass * object))
 {
+#if defined(YR_X64_DX11)
+	if (RubberBandStart != Point2D(0, 0) ||
+		(Map.IsRubberBand && !Map.IsWaypointMode && !Map.PlaceBeaconMode && YR::Display::Battlefield_Active())) {
+#else
 	if (RubberBandStart != Point2D(0, 0)) {
+#endif
 
 		Point2D start = RubberBandStart;
 		Point2D end = RubberBandEnd;
@@ -2910,8 +3001,9 @@ int Tactical::Rubber_Band_Contains_Selectable(void)
 	Rect rect(start, end.X - start.X + 1, end.Y - start.Y + 1);
 	if (rect.Is_Valid()) {
 		for (int index = 0; index < SelectableCount; index++) {
-			if (SelectableObjects[index].Object != NULL && SelectableObjects[index].Object->IsActive) {
-				Point2D pos = SelectableObjects[index].Position - Point2D(TacPixelX, TacPixelY);
+			Selectable const & sel = Selectable_At(index);
+			if (sel.Object != NULL && sel.Object->IsActive) {
+				Point2D pos = sel.Position - Point2D(TacPixelX, TacPixelY);
 				if (rect.Is_Point_Within(pos)) {
 					return(true);
 				}
@@ -2931,7 +3023,12 @@ void Tactical::End_Rubber_Band(void)
 // FUNCTION: GAMEMD 0x006DA180
 void Tactical::Draw_Rubber_Band(void)
 {
+#if defined(YR_X64_DX11)
+	if (RubberBandStart != Point2D(0, 0) ||
+		(Map.IsRubberBand && !Map.IsWaypointMode && !Map.PlaceBeaconMode && YR::Display::Battlefield_Active())) {
+#else
 	if (RubberBandStart != Point2D(0, 0)) {
+#endif
 
 		Point2D start = RubberBandStart;
 		Point2D end = RubberBandEnd;
@@ -3005,7 +3102,7 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 	int pixely = point.Y + TacPixelY;
 
 	for (int index = 0; index < SelectableCount; index++) {
-		Selectable & sel = SelectableObjects[index];
+		Selectable & sel = Selectable_At(index);
 		ObjectClass * obj = sel.Object;
 
 		if (obj != NULL) {
@@ -3050,8 +3147,12 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 // FUNCTION: GAMEMD 0x006DA560
 void Tactical::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_X64_DX11)
+	for (int index = 0; index < SelectableCount; index++) {
+#else
 	for (int index = 0; index < MAX_SELECTABLE_OBJECTS; index++) {
-		Selectable & sel = SelectableObjects[index];
+#endif
+		Selectable & sel = Selectable_At(index);
 		if (sel.Object == (ObjectClass *)target) {
 			sel.Object = NULL;
 		}
@@ -3076,13 +3177,14 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 	if (rect.Is_Valid()) {
 
 		for (int index = 0; index < SelectableCount; index++) {
-			ObjectClass * obj = SelectableObjects[index].Object;
+			Selectable const & sel = Selectable_At(index);
+			ObjectClass * obj = sel.Object;
 
 			if (obj == NULL || !obj->IsActive) {
 				continue;
 			}
 
-			Point2D pos = SelectableObjects[index].Position - Point2D(TacPixelX, TacPixelY);
+			Point2D pos = sel.Position - Point2D(TacPixelX, TacPixelY);
 
 			if (!rect.Is_Point_Within(pos)) {
 				continue;
@@ -3180,6 +3282,13 @@ void Tactical::Flag_Cell(CellClass & cell)
 			if (CellRedrawCount < 799) {
 				CellRedraw[CellRedrawCount] = &cell;
 				CellRedrawCount++;
+#if defined(YR_X64_DX11)
+			} else {
+				// A single complete view redraw supersedes this list and
+				// suppresses further dirty-cell collection until it is drawn.
+				CellRedrawCount = 0;
+				Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+#endif
 			}
 			cell.VisibilityChanged = false;
 			IsToRedraw = true;
@@ -3190,9 +3299,13 @@ void Tactical::Flag_Cell(CellClass & cell)
 // FUNCTION: GAMEMD 0x006DA980
 void Tactical::Reset_Dirty_Rectangles(void)
 {
+#if defined(YR_X64_DX11)
+	DirtyAreas.Reset_Active();
+#else
 	while (DirtyAreas.Count() > 0) {
 		DirtyAreas.Delete_Index(0);
 	}
+#endif
 }
 
 
@@ -3606,7 +3719,10 @@ int Tactical::Selectable_Count(void)
 // FUNCTION: GAMEMD 0x006DC430
 ObjectClass * Tactical::Selectable_Object(int index)
 {
-	return(SelectableObjects[index].Object);
+#if defined(YR_X64_DX11)
+	if (index < 0 || index >= SelectableCount) return nullptr;
+#endif
+	return(Selectable_At(index).Object);
 }
 
 // FUNCTION: GAMEMD 0x006DC450

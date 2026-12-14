@@ -26,6 +26,7 @@
 #include "game/sidebar_scale.h"
 #endif
 #if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
 extern Rect * DAT_00B0FC58;
 #endif
 
@@ -68,6 +69,10 @@ bool CCToolTip::Update(ToolTipText * text)
 	if (Get_Mouse_State() >= 0) {
 		BitFont *font = BitFont::Instance;
 		Rect *trect;
+#if defined(YR_X64_DX11)
+		Rect screen(YR::Display::Battlefield_Screen_Left(), 0,
+			YR::Display::Battlefield_Screen_Width(), YR::Display::Battlefield_Screen_Height());
+#endif
 		POINT &position = text->Pos;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A sidebar tooltip lives in the sidebar's own layout and is drawn on
@@ -85,7 +90,11 @@ bool CCToolTip::Update(ToolTipText * text)
 #endif
 		if (Options.IsSidebarOnRight == true) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+			if (position.x < screen.X + screen.Width) {
+#else
 			if (position.x < TacticalRect.X + TacticalRect.Width) {
+#endif
 #else
 			if (position.x <= TacticalRect.X + TacticalRect.Width) {
 #endif
@@ -108,6 +117,9 @@ bool CCToolTip::Update(ToolTipText * text)
 		}
 
 		if (trect) {
+#if defined(YR_X64_DX11)
+			if (trect == &TacticalRect && YR::Display::Battlefield_Active()) trect = &screen;
+#endif
 			int width;
 			int height;
 			font->GetTextDimension(text->Text, &width, &height, trect->Width);
@@ -174,7 +186,11 @@ void CCToolTip::Reset(const ToolTipText * text)
 	} else
 #endif
 	if (Options.IsSidebarOnRight == true) {
+#if defined(YR_X64_DX11)
+		if (text->Pos.x >= TacticalRect.X + YR::Display::Battlefield_Screen_Width()) {
+#else
 		if (text->Pos.x >= TacticalRect.X + TacticalRect.Width) {
+#endif
 			redraw = true;
 		}
 	} else {
@@ -219,6 +235,9 @@ void CCToolTip::Draw(ToolTipText const * text)
 #endif
 	if (Options.IsSidebarOnRight == true) {
 		int offset = TacticalRect.X + TacticalRect.Width;
+#if defined(YR_X64_DX11)
+		offset = TacticalRect.X + YR::Display::Battlefield_Screen_Width();
+#endif
 		if (point.X + text->TextWidth <= offset) {
 			surface = CompositeSurface;
 		} else if (UseSidebarSurface == true && point.X >= offset) {
@@ -241,6 +260,10 @@ void CCToolTip::Draw(ToolTipText const * text)
 		}
 	}
 	if (surface) {
+#if defined(YR_X64_DX11)
+		if (surface == CompositeSurface && YR::Display::Battlefield_Active())
+			surface = YR::Display::Battle_Hud_Surface();
+#endif
 		LTRBStruct bounds;
 		bounds.Right = bounds.Left = point.X;
 		bounds.Bottom = bounds.Top = point.Y;
@@ -272,6 +295,10 @@ void CCToolTip::Draw(ToolTipText const * text)
 		font->SetColor(color);
 		BitText::Instance->DrawText(font, surface, text->Text, bounds.Left + 4, bounds.Top + 2,
 			bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, 0, 0, 0);
+#if defined(YR_X64_DX11)
+		if (surface == YR::Display::Battle_Hud_Surface())
+			YR::Display::Publish_Battle_Hud(drawrect.X, drawrect.Y, drawrect.Width, drawrect.Height, 3);
+#endif
 	}
 }
 

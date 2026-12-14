@@ -208,6 +208,13 @@ HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
         {static_cast<LONG>(state->bufferWidth), static_cast<LONG>(state->bufferHeight)}, logical, cursor);
 }
 
+HRESULT Dx11Presenter::Draw_Battle_Hud()
+{
+    if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
+    return state->renderer.Draw_Battle_Hud(*state->device.Get(), *state->context.Get(), *state->target.Get(),
+        state->bufferWidth, state->bufferHeight);
+}
+
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
 {
     return state && state->scene;
@@ -269,11 +276,12 @@ HRESULT Dx11Presenter::Redraw()
     }
     if (state->scene) {
         if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
-                state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight)) {
+                state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight,
+                battlePresentation)) {
             return E_FAIL;
         }
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
-                   state->bufferWidth, state->bufferHeight)) {
+                   state->bufferWidth, state->bufferHeight, battlePresentation)) {
         return S_FALSE;
     }
     if (deferredPresent) {

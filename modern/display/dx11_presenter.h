@@ -55,6 +55,7 @@ public:
     HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
     HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
+    HRESULT Draw_Battle_Hud();
     bool Retains_Sprite_Scene() const noexcept;
     bool Uses_Warp() const noexcept;
     static HRESULT Probe_Hardware() noexcept;

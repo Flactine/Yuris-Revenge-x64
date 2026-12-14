@@ -28,7 +28,7 @@ int wmain(int argc, wchar_t** argv)
         out << "\n};\nreturn data;\n}\n";
         return out.good();
     };
-    for (const auto* name : {"Rasterize", "CaptureWarp", "OrderedRLE", "Chrono", "RasterAntialias"})
+    for (const auto* name : {"Rasterize", "RasterizeFine", "CaptureWarp", "OrderedRLE", "Chrono", "RasterAntialias"})
         if (!emit(name, CompileSpriteProgram)) return 1;
     for (const auto* name : {"Project", "ProjectDepth", "Compose"})
         if (!emit(name, CompileVoxelProgram)) return 1;

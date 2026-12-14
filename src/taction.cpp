@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "scheme.h"
@@ -1623,6 +1626,9 @@ bool TActionClass::TAction_CENTER_ON_BASE(HouseClass * , ObjectClass * , Trigger
 // FUNCTION: GAMEMD 0x006E2860
 bool TActionClass::TAction_ZOOM_IN(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Battlefield_Zoom(true);
+#endif
 	TacticalMap->ZoomFactor = Rule->ZoomInFactor;
 	UserInputLocked = true;
 	Keyboard->Clear();
