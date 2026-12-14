@@ -85,8 +85,7 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 
 #if defined(YR_X64_DX11)
 	// Capture before Prep_For_Blit requests CPU access to overlapping draws.
-	if (YR::Display::Is_Sprite_Capture_Active(&dest) && source.Bytes_Per_Pixel() == 1
-		&& typeid(blitter) == typeid(BlitTransXlatAlphaZRead<unsigned short>)) {
+	if (YR::Display::Is_Sprite_Capture_Active(&dest) && source.Bytes_Per_Pixel() == 1) {
 		Rect clippedDest = ddrect;
 		Rect clippedSource = ssrect;
 		if (XSurface::Clip_Software_Copy(clippedDest, dcliprect, dest.Get_Rect(), clippedSource, scliprect, source.Get_Rect())
@@ -372,9 +371,31 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	const YR::Display::VoxelProjectionInput* projection, const Surface* indices, const Blitter* blitter,
 	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
 {
-	const auto* lit = dynamic_cast<const BlitTransXlatAlphaZRead<unsigned short>*>(blitter);
-	if (!lit || !DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != sizeof(unsigned short)
+	using YR::Display::SceneRasterMode;
+	if (!blitter || !DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != sizeof(unsigned short)
 		|| !YR::Display::Is_Sprite_Capture_Active(&dest) || !source.Is_Valid()) return false;
+
+	YR::Display::SpriteDraw draw{};
+	const auto& type = typeid(*blitter);
+	auto match = [&]<template<class> class Blit>(SceneRasterMode mode) {
+		using Format = Blit<unsigned short>;
+		if (type != typeid(Format)) return false;
+		const auto& format = static_cast<const Format&>(*blitter);
+		draw.mode = mode;
+		if constexpr (requires { format.Gpu_Palette(); }) {
+			draw.shadeTable = format.Gpu_Alpha_Table(alpha);
+			draw.palette = format.Gpu_Palette();
+			draw.paletteSize = format.Gpu_Palette_Size();
+		}
+		if constexpr (requires { format.Gpu_Mask(); }) draw.tint = format.Gpu_Mask();
+		else draw.tint = tint;
+		return true;
+	};
+	if (!match.operator()<BlitTransXlatAlphaZRead>(projection ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite)
+		&& (projection || (!match.operator()<BlitTransDarkenZRead>(SceneRasterMode::ShadowSprite)
+			&& !match.operator()<BlitTransLucent25AlphaZRead>(SceneRasterMode::Blend25)
+			&& !match.operator()<BlitTransLucent50AlphaZRead>(SceneRasterMode::Blend50)
+			&& !match.operator()<BlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75)))) return false;
 
 	const Point2D origin = clip.Top_Left() + point;
 	const Rect area(origin, source.Width, source.Height);
@@ -392,7 +413,6 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	const Point2D zPoint(origin.X, origin.Y - zBounds.Y);
 	const Point2D aPoint(origin.X, origin.Y - aBounds.Y);
 	const auto& grad = ZGradients[zgrad];
-	YR::Display::SpriteDraw draw{};
 	draw.dest = &dest;
 	draw.destPixels = pixels;
 	draw.pitch = dest.Stride();
@@ -405,10 +425,6 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	draw.alpha = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
 		*AlphaBuffer, aPoint, draw.width, draw.height, true));
 	draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
-	draw.shadeTable = lit->Gpu_Alpha_Table(alpha);
-	draw.palette = lit->Gpu_Palette();
-	draw.paletteSize = lit->Gpu_Palette_Size();
-	draw.tint = tint;
 	draw.zStepDenominator = grad.StepDenominator;
 	draw.zStepNumerator = grad.StepNumerator;
 	draw.zWrapIncrement = grad.WrapIncrement;
@@ -432,11 +448,16 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	if (projection) {
 		queued = YR::Display::Try_Queue_Voxel(draw, *projection, source);
 	} else if (indices) {
-		draw.mode = YR::Display::SceneRasterMode::IndexedSprite;
 		draw.encoded = static_cast<const unsigned char*>(indices->Lock(source.Top_Left()));
 		if (draw.encoded) {
 			draw.indexStride = indices->Stride();
-			queued = YR::Display::Try_Queue_Sprite(draw);
+			// A BSurface can wrap the destination's storage. Keep live reads
+			// on the original path, including reads of earlier queued writes.
+			const auto first = reinterpret_cast<std::uintptr_t>(pixels) - origin.Y * draw.pitch - 2 * origin.X;
+			const auto data = reinterpret_cast<std::uintptr_t>(draw.encoded);
+			if (draw.indexStride >= draw.width && (data >= first + std::size_t(draw.pitch) * dest.Get_Height()
+				|| (data < first && first - data >= std::size_t(draw.indexStride) * (draw.height - 1) + draw.width)))
+				queued = YR::Display::Try_Queue_Sprite(draw);
 			indices->Unlock();
 		}
 	}

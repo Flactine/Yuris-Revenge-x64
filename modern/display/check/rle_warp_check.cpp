@@ -147,6 +147,39 @@ struct Fixture {
             && Read_CPU(*target, actual) && Compare(expected, actual);
     }
 
+    bool Raw_Effects(ID3D11Device& device, ID3D11DeviceContext& context, const unsigned short* palette)
+    {
+        BlitTransDarkenZRead<unsigned short> shadow(HalfMask);
+        BlitTransLucent25AlphaZRead<unsigned short> light(palette, 2, QuarterMask);
+        BlitTransLucent50AlphaZRead<unsigned short> half(palette, 2, HalfMask);
+        BlitTransLucent75AlphaZRead<unsigned short> dark(palette, 2, QuarterMask);
+        const Blitter* effects[]{&shadow, &light, &half, &dark};
+        RleFramePixels expected{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height)) return false;
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            // Reuse the source between overlapping draws, including clipped
+            // zero indices, occluded pixels and both ends of the depth ring.
+            auto pixels = encoded;
+            BSurface raw(ShapeWidth, ShapeHeight, 1, pixels.data());
+            if (!Fill(Screen, 0x6753, capture)) return false;
+            for (int i = 0; i < 4; ++i) {
+                pixels[2][5] = 21 + i;
+                const auto pos = i & 1 ? RightEdge : LeftClipped;
+                if (!Bit_Blit(*target, Screen, pos, raw, Shape, Shape, *effects[i],
+                        IncomingDepth - depth.Get_Scroll_Delta((std::max)(0, pos.Y)),
+                        ZGRAD_GROUND, 1000, 0x1234, 0)) return false;
+            }
+            pixels.fill({});
+            if (capture) {
+                if (!Require(batch.pending.size() == 5, "raw effect replayed prior draws") ||
+                    !Publish_Shared(5) || !Check_Shared(device, context, expected)) return false;
+            } else if (!Read_CPU(*target, expected)) return false;
+        }
+        return true;
+    }
+
     bool Shared(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
         bool self, bool overlap)
     {
@@ -1094,6 +1127,8 @@ int main(int argc, char** argv)
         palette[i] = i * 1979u;
         palette[256 + i] = 0xffffu ^ (i * 1979u);
     }
+    if (!Require(fixture.Raw_Effects(*device.Get(), *context.Get(), palette.data()),
+            "raw shadow and blend capture failed")) return 1;
     RLEBlitTransLucent25AlphaZReadWarp<unsigned short> lit25(palette.data(), 2, QuarterMask);
     RLEBlitTransLucent50AlphaZReadWarp<unsigned short> lit50(palette.data(), 2, HalfMask);
     RLEBlitTransLucent75AlphaZReadWarp<unsigned short> lit75(palette.data(), 2, QuarterMask);

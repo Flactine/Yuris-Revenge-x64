@@ -1236,39 +1236,6 @@ void TechnoClass::Per_Cell_Process(PCPType why)
 }
 
 #if defined(YR_X64_DX11)
-// The shadow shader accepts RLE only. For a flashing uncompressed self-heal
-// icon, encode just its clipped source indices once per submission. This
-// avoids a CPU read/modify/write of the scene and needs no persistent cache.
-static bool Queue_Raw_Marker_Shadow(YR::Display::SpriteDraw draw)
-{
-	// A zero index needs two bytes. Keep small icons on the stack and
-	// reserve the larger scratch buffer only for oversized custom artwork.
-	unsigned char local[2 * 32 * (32 + 1)];
-	const size_t capacity = size_t(draw.height) * (2 * draw.width + 2);
-	std::unique_ptr<unsigned char[]> large;
-	if (capacity > sizeof(local)) {
-		large.reset(new (std::nothrow) unsigned char[capacity]);
-		if (!large) return false;
-	}
-	auto * rows = large ? large.get() : local;
-	auto * out = rows;
-	for (int y = 0; y < draw.height; ++y) {
-		const auto * source = draw.encoded + y * draw.indexStride;
-		auto * row = out;
-		out += 2;
-		for (int x = 0; x < draw.width; ++x) {
-			*out++ = source[x];
-			if (!source[x]) *out++ = 1;
-		}
-		if (out - row > 0xffff) return false;
-		row[0] = static_cast<unsigned char>(out - row);
-		row[1] = static_cast<unsigned char>((out - row) >> 8);
-	}
-	draw.encoded = rows;
-	draw.indexStride = 0;
-	return YR::Display::Try_Queue_Sprite(draw);
-}
-
 static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet const * shape,
 	int frame, Point2D const & point, Rect const & window, ShapeFlags_Type effect)
 {
@@ -1344,8 +1311,7 @@ static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet
 	draw.alpha = reinterpret_cast<unsigned short *>(Shroud_Offset(*AlphaBuffer, {area.X, area.Y - ab.Y},
 		area.Width, area.Height, true));
 	draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
-	const bool queued = effect == SHAPE_DARKEN && draw.indexStride
-		? Queue_Raw_Marker_Shadow(draw) : Try_Queue_Sprite(draw);
+	const bool queued = Try_Queue_Sprite(draw);
 	target.Unlock();
 	if (queued) convert.Set_Remap(nullptr);
 	return queued;

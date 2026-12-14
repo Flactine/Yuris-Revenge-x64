@@ -50,12 +50,45 @@ struct Planes {
     std::unique_ptr<Surface> tile;
     std::unique_ptr<ZBuffer> depth;
     std::unique_ptr<ABuffer> alpha;
+
+    // Tactical::Render swaps tile and composite on a pan. Both must fit
+    // the native button strip even when the rendered world is narrower.
+    bool Prepare(const BattleCamera& next, int sidebar, bool staged)
+    {
+        const Rect view(next.left, 0, next.width, next.height);
+        if (!primary) {
+            primary.reset(DSurface::Create_Memory_Surface(next.Pitch() + sidebar, next.Rows()));
+            if (!primary) return false;
+            depth = std::make_unique<ZBuffer>(view);
+            if (staged) return true;
+        }
+        const int pitch = next.Pitch() + next.left, rows = next.height + next.Bar;
+        if (!composite) {
+            composite.reset(DSurface::Create_Memory_Surface(pitch, rows));
+            if (!composite) return false;
+            alpha = std::make_unique<ABuffer>(view);
+            if (staged) return true;
+        }
+        if (!tile) tile.reset(DSurface::Create_Memory_Surface(pitch, rows));
+        return bool(tile);
+    }
 };
 
 // Keep the native planes for allocation-free recovery before dialogs, scripts
 // and scenario teardown. Other sizes live only while active or being prepared.
 Planes native;
 std::unique_ptr<BSurface> hud;
+
+struct Preparation {
+    Planes planes;
+    int requestZoom{}, left{}, width{}, height{}, sidebar{};
+
+    bool Matches(const BattleCamera& next, int bar) const
+    {
+        return next.left == left && next.width == width && next.height == height && bar == sidebar;
+    }
+};
+Preparation preparing;
 
 void UpdateMargins()
 {
@@ -69,6 +102,27 @@ BattleCamera Current()
 {
     return camera.percent != 100 ? camera :
         BattleCamera::Make(TacticalRect.X, TacticalRect.Width, TacticalRect.Height, 100);
+}
+
+void PrepareWiderView(std::int64_t remaining)
+{
+    const auto old = Current();
+    const int bar = VisibleRect.Width - old.screenWidth;
+    if (request.target >= 100) return;
+    auto next = BattleCamera::Make(old.left, old.screenWidth, old.screenHeight, 50);
+    // Give a second notch half the existing burst window to arrive before
+    // preparing an intermediate size. At the widest level start immediately.
+    if (request.target == 75 && next.Fits(bar) && remaining > 20) return;
+    if (request.target == 75 || !next.Fits(bar))
+        next = BattleCamera::Make(old.left, old.screenWidth, old.screenHeight, 75);
+    if (old.percent <= next.percent || !next.Fits(bar)) return;
+    if (!preparing.Matches(next, bar))
+        preparing = {{}, request.target, next.left, next.width, next.height, bar};
+    try {
+        if (preparing.planes.Prepare(next, bar, true)) return;
+    } catch (const std::bad_alloc&) {}
+    preparing = {};
+    request.widenAt = 0; // Let Install handle a failed allocation once.
 }
 
 bool Install(int zoom, Point2D center)
@@ -87,15 +141,8 @@ bool Install(int zoom, Point2D center)
     std::unique_ptr<BSurface> overlay;
     if (!reset) {
         try {
-            pending.primary.reset(DSurface::Create_Memory_Surface(next.Pitch() + sidebar, next.Rows()));
-            // Tactical::Render swaps these planes on a pan. Both must fit the
-            // native-width button strip even when the rendered world is narrower.
-            const int pitch = next.Pitch() + next.left, rows = next.height + next.Bar;
-            pending.composite.reset(DSurface::Create_Memory_Surface(pitch, rows));
-            pending.tile.reset(DSurface::Create_Memory_Surface(pitch, rows));
-            if (!pending.primary || !pending.composite || !pending.tile) return false;
-            pending.depth = std::make_unique<ZBuffer>(view);
-            pending.alpha = std::make_unique<ABuffer>(view);
+            if (preparing.Matches(next, sidebar)) pending = std::move(preparing.planes);
+            if (!pending.Prepare(next, sidebar, false)) return false;
             if (!hud) overlay = std::make_unique<BSurface>(VisibleRect.Width, VisibleRect.Height, 2);
         } catch (const std::bad_alloc&) { return false; }
     }
@@ -258,14 +305,22 @@ bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset) noexcept
 
 void Apply_Battlefield_Zoom()
 {
+    if (preparing.requestZoom && preparing.requestZoom != request.target) preparing = {};
     if (Battlefield_Active()) UpdateMargins();
     if (!motion.target && request.target == camera.percent) return;
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || Map.Is_Scrolling() ||
         SpecialDialog || TacticalMap->ZoomFactor != 1.0) return;
     if (request.target != motion.target) {
-        if (request.widenAt && NowMs() < request.widenAt) return;
+        if (request.widenAt) {
+            const auto remaining = request.widenAt - NowMs();
+            if (remaining > 0) {
+                PrepareWiderView(remaining);
+                return;
+            }
+        }
         request.widenAt = 0;
         StartMotion();
+        preparing = {};
     }
     if (!motion.target) return;
     const int elapsed = motion.Elapsed();
@@ -285,6 +340,7 @@ void Reset_Battlefield_Zoom(bool resume)
 {
     const int zoom = motion.target ? motion.target : camera.percent;
     request = {};
+    preparing = {};
     if (!Battlefield_Active()) return;
     if (camera.percent != 100 && !Install(100, TacticalMap->Get_Tactical_Position())) {
         request.target = zoom;

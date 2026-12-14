@@ -41,6 +41,59 @@ const Rect Scene(0, 0, Width, Height), View(0, Top, Width, Height - Top);
 using Pixels = std::array<unsigned, Width * Height>;
 #define CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); return false; } } while (false)
 
+bool Check_Diamond_Storage()
+{
+    Clear_Batch();
+    std::array<unsigned char, TerrainDiamondBytes> indices{}, depth{};
+    indices.fill(7);
+    depth.fill(2);
+    // A full zoomed-out capture used to exceed the history byte limit.
+    for (int i = 0; i < 8307; ++i) {
+        CHECK(Store_Diamond(indices.data()) == 0);
+        CHECK(Store_Diamond(depth.data()) == TerrainDiamondBytes);
+    }
+    CHECK(batch.bytes.size() * sizeof(unsigned) == 2 * TerrainDiamondBytes);
+    indices.back() = 99;
+    {
+        BatchAppend failed;
+        CHECK(Store_Diamond(indices.data()) == 2 * TerrainDiamondBytes);
+        CHECK(reinterpret_cast<const unsigned char*>(batch.bytes.data())[TerrainDiamondBytes - 1] == 7);
+    }
+    CHECK(Store_Diamond(indices.data()) == 2 * TerrainDiamondBytes);
+    Clear_Batch();
+    CHECK(Store_Diamond(depth.data()) == 0);
+    depth.front() = 1;
+    CHECK(Store_Diamond(depth.data()) == TerrainDiamondBytes);
+    CHECK(std::memcmp(batch.bytes.data(), depth.data(), TerrainDiamondBytes) != 0);
+    Clear_Batch();
+    return true;
+}
+
+bool Check_Pending_Targets()
+{
+    std::unique_ptr<DSurface> a(DSurface::Create_Memory_Surface(4, 4));
+    std::unique_ptr<DSurface> b(DSurface::Create_Memory_Surface(4, 4));
+    std::unique_ptr<DSurface> c(DSurface::Create_Memory_Surface(4, 4));
+    CHECK(a && b && c);
+    const Rect pixel(0, 0, 1, 1);
+    Append_Solid(*a, pixel, 1);
+    Append_Solid(*b, pixel, 2);
+    CHECK(batch.MayTouch(a.get()) && batch.MayTouch(b.get()) && !batch.MayTouch(c.get()));
+    Append_Solid(*c, pixel, 3);
+    CHECK(batch.MayTouch(c.get()) && Materialize(c.get(), &pixel, "check"));
+    CHECK(batch.pending.size() == 2);
+    const auto* rgb = static_cast<const unsigned short*>(c->Lock());
+    CHECK(rgb && *rgb == 3);
+    c->Unlock();
+    Forget_Sprite_Surface(b.get());
+    CHECK(batch.pending.size() == 1 && batch.MayTouch(a.get()));
+    Clear_Batch();
+    Append_Solid(*b, pixel, 4);
+    CHECK(!batch.MayTouch(a.get()) && !batch.MayTouch(c.get()) && batch.MayTouch(b.get()));
+    Clear_Batch();
+    return true;
+}
+
 struct ColorSetup : DSurface {
     static void Set_RGB565()
     {
@@ -1345,6 +1398,7 @@ struct Fixture {
         LogicalSurface = TileSurface;
         tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
         CHECK(blit() && batch.pending.size() == 2);
+        CHECK(batch.MayTouch(TileSurface) && batch.MayTouch(CompositeSurface) && !batch.MayTouch(VisibleSurface));
         const auto rows = batch.rows.size();
         auto withForeground = initial;
         withForeground[10 * Width + 12] = (initial[10 * Width + 12] & 0xffff0000u) | 0x7be0u;
@@ -1586,7 +1640,8 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
-    if (!Check_Initial_Background(*device.Get(), *context.Get()) || !Check_Dense_Window(*device.Get(), *context.Get()) ||
+    if (!Check_Diamond_Storage() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
+        !Check_Dense_Window(*device.Get(), *context.Get()) ||
         !Check_Background_Blit(800, {0, 16, 632, 568}) ||
         !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;
     std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");

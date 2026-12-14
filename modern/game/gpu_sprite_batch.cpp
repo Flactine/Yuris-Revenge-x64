@@ -477,6 +477,36 @@ struct Batch {
     std::vector<unsigned> bytes;
     std::vector<unsigned> tables;
     std::vector<SpriteTables> lookups;
+
+    // Most frames write only tile and composite. A lock on a different
+    // surface (e.g. a scaled sidebar glyph) cannot see either draw stream.
+    // Keep only identities. Removal may leave a false positive until the
+    // next empty queue, never a dangling surface to follow or a missed draw.
+    struct Targets {
+        std::uintptr_t first{}, second{};
+        bool mixed{};
+
+        void Add(const Surface* surface)
+        {
+            const auto key = reinterpret_cast<std::uintptr_t>(surface);
+            if (!first || first == key) first = key;
+            else if (!second || second == key) second = key;
+            else mixed = true;
+        }
+    } targets;
+
+    void Queue(PendingDraw&& draw)
+    {
+        pending.push_back(std::move(draw));
+        if (pending.size() == 1) targets = {};
+        targets.Add(pending.back().dest);
+    }
+
+    bool MayTouch(const Surface* surface) const
+    {
+        const auto key = reinterpret_cast<std::uintptr_t>(surface);
+        return !pending.empty() && (targets.mixed || targets.first == key || targets.second == key);
+    }
 };
 
 struct CommandBar {
@@ -901,6 +931,26 @@ unsigned Store_Bytes(const void* pixels, unsigned size)
     return static_cast<unsigned>(offset * sizeof(unsigned));
 }
 
+// TMP diamonds often share both art and depth. Keep only a word offset into
+// the current append-only stream, never an asset pointer or another copy.
+// Bounds and exact bytes are checked on every hit, including after rollback,
+// in-place edits, history truncation and reuse of an address in another map.
+unsigned Store_Diamond(const void* pixels)
+{
+    constexpr unsigned words = TerrainDiamondBytes / sizeof(unsigned);
+    static_assert(words * sizeof(unsigned) == TerrainDiamondBytes);
+    static thread_local unsigned hints[4096]{};
+    const auto key = static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(pixels) >> 2);
+    auto& hint = hints[(key * 2654435769u) >> 20];
+    const unsigned first = hint - 1;
+    if (first < batch.bytes.size() && words <= batch.bytes.size() - first &&
+        std::memcmp(batch.bytes.data() + first, pixels, TerrainDiamondBytes) == 0)
+        return first * sizeof(unsigned);
+    const auto offset = Store_Bytes(pixels, TerrainDiamondBytes);
+    hint = offset / sizeof(unsigned) + 1;
+    return offset;
+}
+
 unsigned Store_Table(const unsigned short* values, int size)
 {
     // Retained rows own the table data. Addresses only narrow the candidates,
@@ -947,7 +997,8 @@ bool Can_Queue(const SpriteDraw& draw)
     const bool warp = Is_Warp(draw.mode);
     if (draw.unlitBlend && !Is_Blend(draw.mode)) return false;
     const bool unlit = Is_Unlit_Warp(draw.mode) || draw.unlitBlend;
-    if (draw.mode == SceneRasterMode::IndexedSprite) {
+    if (draw.mode == SceneRasterMode::IndexedSprite || draw.indexStride) {
+        if (draw.mode != SceneRasterMode::IndexedSprite && !shadow && !Is_Blend(draw.mode)) return false;
         if (draw.indexStride < draw.width || draw.zShape || draw.depthWrite || draw.leadSkip) return false;
     } else if (!shadow && !warp && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
@@ -1928,6 +1979,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
             Resolve_Sidebar_Area({r.x, r.y, r.width, r.height});
         } else Materialize_Sidebar_Source();
     }
+    if (!batch.MayTouch(surface)) return true;
     std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const auto area = Coverage_On(pending, surface);
@@ -2979,6 +3031,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         if (!Materialize(source, &sourceRect, "SpriteCopyScope.source")) locks.Require_Access(source);
         return;
     }
+    if (!batch.MayTouch(source)) return;
     // A packed one-to-one replacement contains every source command,
     // including a warp sampling across a row boundary and masked lines.
     if (sourceRect.X == 0 && sourceRect.Y == 0 && destRect.X == 0 && destRect.Y == 0 &&
@@ -3199,6 +3252,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         ++kept;
     }
     batch.pending.resize(kept);
+    if (kept) batch.targets.Add(dest);
     return true;
 }
 
@@ -3567,7 +3621,9 @@ void SpriteCopyScope::Commit()
         tileClear = compositeClear = {};
         batch.terrain.Save(batch, source, dest, sourceRect);
     } else Damage_Terrain_Base(dest, destRect);
+    if (!background && !batch.MayTouch(source)) return;
     const bool expired = background && !batch.terrain.tile;
+    if (!batch.pending.empty()) batch.targets.Add(dest);
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
             if (background) batch.terrain.tile = nullptr;
@@ -3807,6 +3863,7 @@ void Forget_Sprite_Surface(const Surface* surface)
         published.voxels.clear();
         published.projections.clear();
     }
+    if (!batch.MayTouch(surface)) return;
     std::erase_if(batch.pending, [&](const PendingDraw& pending) { return pending.dest == surface; });
     for (auto& pending : batch.pending) {
         if (pending.copy == surface) pending.copy = nullptr;
@@ -4040,8 +4097,8 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
 
     BatchAppend append;
     try {
-        const unsigned diamondIndices = diamond ? Store_Bytes(draw.indices, TerrainDiamondBytes) : 0;
-        const unsigned diamondDepth = diamond && draw.zShape ? Store_Bytes(draw.zShape, TerrainDiamondBytes) : 0;
+        const unsigned diamondIndices = diamond ? Store_Diamond(draw.indices) : 0;
+        const unsigned diamondDepth = diamond && draw.zShape ? Store_Diamond(draw.zShape) : 0;
         for (int y = 0; y < area.Height; ++y) {
             const auto row = rowAt(y);
             const auto rowOffset = static_cast<std::size_t>(y) * imageStride;
@@ -4060,7 +4117,7 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
             : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
         const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
             append.firstRow, shade, palette, draw.baseZ, 0, mode, draw.zShape ? 1u : 0u};
-        batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
+        batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
             draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
         return true;
@@ -4286,10 +4343,12 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         int zFraction = draw.zFraction;
         const bool warp = Is_Warp(draw.mode);
         for (int row = 0; row < draw.height; ++row) {
-            if (draw.mode == SceneRasterMode::IndexedSprite) {
+            if (draw.indexStride) {
                 // The next object reuses the source. Preserve only the clipped indices.
                 const auto offset = Store_Bytes(source + static_cast<std::size_t>(row) * draw.indexStride, draw.width);
-                batch.rows.push_back({offset, static_cast<unsigned>(draw.width), SpriteRasterRow::FlatDepth, baseZ});
+                const auto width = static_cast<unsigned>(draw.width);
+                batch.rows.push_back({offset, width, SpriteRasterRow::FlatDepth, baseZ, 0, 0,
+                    draw.mode == SceneRasterMode::IndexedSprite ? 0u : width});
                 Advance_Row_Depth(draw, baseZ, zFraction);
                 continue;
             }
@@ -4344,7 +4403,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 command.voxelY = depthOrigin;
             }
         }
-        batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
+        batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
         return true;
@@ -4368,7 +4427,7 @@ bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sh
         && (draw.dest == TileSurface || draw.dest == CompositeSurface) && draw.dest != VisibleSurface
         && draw.dest != SidebarSurface && draw.dest != radarSource.surface
         && (!sidebarPips || draw.dest != sidebarPips->target)) available = capacity;
-    return draw.mode != SceneRasterMode::IndexedSprite && draw.pitch > 0 && draw.pitch <= 2 * maxSide
+    return !draw.indexStride && draw.mode != SceneRasterMode::IndexedSprite && draw.pitch > 0 && draw.pitch <= 2 * maxSide
         && draw.height <= maxSide && (available || sharedDepth)
         && (!sharedDepth || (draw.zShape && draw.zStride * 2LL == draw.pitch))
         && available <= capacity && Queue_Sprite<true>(draw, available, sharedDepth, capacity);
@@ -4420,7 +4479,7 @@ static void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color
     batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
     const SpriteRasterCommand command{bounds.X, bounds.Y, bounds.Width, bounds.Height,
         first, mix, 0, 0, color, SceneRasterMode::Solid, 0};
-    batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+    batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
 }
 
 static bool Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned mix)
@@ -4511,7 +4570,7 @@ static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start,
             const int height = steep ? count : high - low + 1;
             const SpriteRasterCommand command{x, y, width, height, append.firstRow, dashes, flags,
                 numerator - low * divisor, color, masked ? SceneRasterMode::MaskedLine : SceneRasterMode::ParametricLine, 0};
-            batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+            batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         }
         append.committed = true;
         return true;
@@ -4592,7 +4651,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
             const SpriteRasterCommand c{bounds.X, bounds.Y, bounds.Width, bounds.Height, append.firstRow,
                 intensity == 0 ? 0 : std::bit_cast<unsigned>(intensity), (parameter << 1) | unsigned(up),
                 z0, tint, mode, unsigned(writeDepth)};
-            batch.pending.push_back({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+            batch.Queue({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
             append.committed = true;
             return true;
         }
@@ -4608,7 +4667,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
                 first | (past << 16), unsigned(up), z0, tint, mode, unsigned(writeDepth)};
             auto* z = Blit_Wrap_Z_Buffer(Depth_Row(depth, zb.Width, y - bounds.Y) + x0);
             auto* a = lit ? Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y - bounds.Y) + (multiply ? 0 : x0)) : nullptr;
-            batch.pending.push_back({c, &dest, nullptr, 0, z, zb.Width, a, ab.Width});
+            batch.Queue({c, &dest, nullptr, 0, z, zb.Width, a, ab.Width});
         }
         append.committed = true;
         return true;
@@ -4651,7 +4710,7 @@ bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D&
         Build_Gradient_Line(start, end, from, to, step, position, append.firstRow,
             [&](const SpriteRasterCommand& c, const SpriteRasterRow& slope, bool first) {
                 if (first) batch.rows.push_back(slope);
-                batch.pending.push_back({c, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+                batch.Queue({c, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
             });
         append.committed = true;
         return true;
@@ -4697,7 +4756,7 @@ bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
                         const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
                             append.firstRow, unsigned(center.Y - area.Y), unsigned(steep), center.X - area.X,
                             color, SceneRasterMode::MidpointEllipse, 0};
-                        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+                        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
                     };
                     reflect(false, false);
                     reflect(true, false);
@@ -4741,7 +4800,7 @@ bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
         }
         const SpriteRasterCommand command{x, y, width, height, append.firstRow, 0, 0, 0, color,
             SceneRasterMode::GlyphMask, 0};
-        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         return false;
@@ -4769,7 +4828,7 @@ bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int
         const unsigned rgb = (red << 16) | (green << 8) | blue;
         const SpriteRasterCommand command{x, y, 1, 1, append.firstRow, 0, 0, z, rgb, SceneRasterMode::Spark, 0};
         batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
-        batch.pending.push_back({command, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+        batch.Queue({command, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         return false;
@@ -4804,7 +4863,7 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
         }
         const SpriteRasterCommand command{destPoint.X, destPoint.Y, destRect.Width, destRect.Height,
             append.firstRow, 0, 0, 0, 0, SceneRasterMode::Spotlight, 0};
-        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         mask.Unlock();
@@ -4884,7 +4943,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         PendingDraw pending{command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
         pending.voxel = std::move(voxel);
-        batch.pending.push_back(std::move(pending));
+        batch.Queue(std::move(pending));
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {
