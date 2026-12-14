@@ -3,7 +3,19 @@
 #pragma once
 
 namespace FrameCost {
-enum Stage { Work, Render, Logic, Shroud, Teams, Lighting, Objects, Houses, Count };
+enum Stage {
+    Work, Render, Logic, Shroud, Teams, Lighting, Objects, Houses,
+    FrameSpan, Input, Sync, Pan, Background, Sidebar, Foreground, Overlay, Blit,
+    Buildings, DrawObjects, Effects, DrawUnits, DrawAnims, DrawParticles,
+    DrawBuildings, DrawOther, ReplaySelected, ReplayPublished, ReplayFlush,
+    Submit, Present, CpuVoxel, CpuRle, Tiles, DrawShroud, Count
+};
+enum Metric {
+    DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
+    OtherDraws, VoxelQueued, SceneCommands, TerrainCpu, SelectedReplays, PublishedReplays,
+    FlushReplays, SidebarReplays, ReplayCommands, Presents, CpuVoxels, RleFallbacks, QueuedCommands, MetricCount
+};
+constexpr unsigned SlowUs = 33000;
 struct Distribution {
     // 0.1 ms buckets through 100 ms. Keep the true maximum even for overflow.
     unsigned bins[1001]{};
@@ -30,8 +42,14 @@ constexpr unsigned Group(unsigned frame) {
     return frame % 120 == 0 ? 2 : frame % 8 == 0 ? 1 : 0;
 }
 
-inline bool active = false;
+// Paint callbacks on other threads must never write into the game loop's sample.
+inline thread_local bool active = false;
+inline thread_local unsigned metrics[MetricCount]{};
+inline void Add(Metric metric, unsigned n = 1) {
+    if (active) metrics[metric] += n;
+}
 void Begin(unsigned frame);
+void EndWork();
 void Finish();
 void Flush();
 long long Now();
@@ -39,7 +57,7 @@ void Record(Stage stage, long long start);
 struct Timer {
     Stage stage;
     long long start;
-    explicit Timer(Stage s) : stage(s), start(active ? Now() : 0) {}
+    explicit Timer(Stage s, bool enabled = true) : stage(s), start(active && enabled ? Now() : 0) {}
     void Stop() {
         if (start) {
             Record(stage, start);

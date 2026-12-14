@@ -63,6 +63,7 @@ extern bool Debug_Map;
 #include "bitfont.h"
 #include "rgb.h"
 #include "game/performance_hud.h"
+#include "game/frame_cost.h"
 #include "game/sidebar_scale.h"
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
@@ -323,9 +324,24 @@ void GScreenClass::Render(void)
 #else
 	if (!FUN_0053BAE0()) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Timer costPan(FrameCost::Pan);
+#endif
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_PAN);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		costPan.Stop();
+		FrameCost::Timer costBackground(FrameCost::Background);
+#endif
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_BACKGROUND);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		costBackground.Stop();
+		FrameCost::Timer costSidebar(FrameCost::Sidebar);
+#endif
 		Draw_It(complete);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		costSidebar.Stop();
+		FrameCost::Timer costForeground(FrameCost::Foreground);
+#endif
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_FOREGROUND);
 #if defined(YR_X64_DX11)
 	} else {
@@ -333,6 +349,9 @@ void GScreenClass::Render(void)
 #endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer overlay_cost(FrameCost::Overlay);
+#endif
 	if (SidebarClass::IsToEraseSidebarMouse && !Debug_Map) {
 		MouseCursor->Erase_Mouse(SidebarSurface, true);
 		SidebarClass::IsToEraseSidebarMouse = false;
@@ -371,6 +390,10 @@ void GScreenClass::Render(void)
 	}
 
 	MouseCursor->Draw_Mouse(CompositeSurface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	overlay_cost.Stop();
+	FrameCost::Timer blit_cost(FrameCost::Blit);
+#endif
 	Blit_Display();
 	LogicalSurface = oldpage;
 }

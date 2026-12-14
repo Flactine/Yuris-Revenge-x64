@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/frame_cost.h"
 #include "game/gpu_scene_effects.h"
 #include "game/gpu_chrono.h"
 #include "polygon.h"
@@ -498,6 +499,7 @@ struct Batch {
     void Queue(PendingDraw&& draw)
     {
         pending.push_back(std::move(draw));
+        FrameCost::Add(FrameCost::QueuedCommands);
         if (pending.size() == 1) targets = {};
         targets.Add(pending.back().dest);
     }
@@ -1560,6 +1562,8 @@ void Replay(const PendingDraw& pending)
 
 void Replay_Selected(std::size_t selected, const char* reason)
 {
+    FrameCost::Timer cost(FrameCost::ReplaySelected);
+    FrameCost::Add(FrameCost::SelectedReplays);
     const auto count = batch.pending.size();
     // Materialize predecessors before a selected draw when they share depth or color.
     // Only partial reads need dependency discovery. Stop when all are selected.
@@ -1584,12 +1588,14 @@ void Replay_Selected(std::size_t selected, const char* reason)
     }
     if (selected == count) batch.pending.clear();
     else std::erase_if(batch.pending, [](const PendingDraw& pending) { return pending.replay; });
+    FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(selected));
     Trace_Gpu_Path("replay_selected", reason, selected);
 }
 
 bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, PublishedScene& published,
     const GpuReplayAccess* access)
 {
+    FrameCost::Timer cost(FrameCost::ReplayPublished);
     // Allocate before changing any pixel, including a possible frozen cut.
     // Freeze_Chrono prevents nesting, so at most two scenes need storage.
     const auto prepare = [](PublishedScene& scene) {
@@ -1610,6 +1616,8 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     }
     if (&published == &YR::Display::published) pauseBase.Resolve();
     published.window.Restore({pixels, pitch});
+    FrameCost::Add(FrameCost::PublishedReplays);
+    FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(published.commands.size()));
     Trace_Gpu_Path("replay_published", reason, published.commands.size(), 0, 0, access);
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
@@ -1909,6 +1917,8 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
             if (!sidebarCopy.pass) {
                 const auto& r = region->bounds;
                 const GpuReplayAccess access{caller, r.x, r.y, r.width, r.height};
+                FrameCost::Add(FrameCost::SidebarReplays);
+                FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(commands));
                 Trace_Gpu_Path("replay_sidebar", "region", commands, 0, 0, &access);
                 return;
             }
@@ -3733,6 +3743,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     }
     published.uploaded = result == S_OK;
     const auto count = published.commands.size();
+    if (changed && result == S_OK) FrameCost::Add(FrameCost::SceneCommands, static_cast<unsigned>(count));
     Trace_Gpu_Path("scene", changed ? "submit" : "redraw", count, area, result);
     if (file) {
         QueryPerformanceCounter(&end);
@@ -4162,14 +4173,20 @@ bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond)
     const auto& bounds = diamond.bounds;
     const bool queued = bounds.height <= TerrainDiamondRows &&
         Queue_Terrain(draw, {bounds.x, bounds.y, bounds.width, bounds.height}, &diamond, 0);
-    if (!queued) Trace_Gpu_Path("terrain_cpu", "diamond", 1);
+    if (!queued) {
+        FrameCost::Add(FrameCost::TerrainCpu);
+        Trace_Gpu_Path("terrain_cpu", "diamond", 1);
+    }
     return queued;
 }
 
 bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int imageStride)
 {
     const bool queued = imageStride >= bounds.Width && Queue_Terrain(draw, bounds, nullptr, imageStride);
-    if (!queued) Trace_Gpu_Path("terrain_cpu", "extra", 1);
+    if (!queued) {
+        FrameCost::Add(FrameCost::TerrainCpu);
+        Trace_Gpu_Path("terrain_cpu", "extra", 1);
+    }
     return queued;
 }
 
@@ -4975,6 +4992,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
         pending.voxel = std::move(voxel);
         batch.Queue(std::move(pending));
+        FrameCost::Add(FrameCost::VoxelQueued);
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {
@@ -4990,7 +5008,12 @@ void Flush_Sprite_Batch()
     batch.terrain = {};
     batch.reusingTerrain = false;
     Materialize_Radar_Gradients();
-    if (!batch.pending.empty()) Trace_Gpu_Path("replay_flush", "explicit", batch.pending.size());
+    FrameCost::Timer cost(FrameCost::ReplayFlush, !batch.pending.empty());
+    if (!batch.pending.empty()) {
+        FrameCost::Add(FrameCost::FlushReplays);
+        FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(batch.pending.size()));
+        Trace_Gpu_Path("replay_flush", "explicit", batch.pending.size());
+    }
     for (auto& pending : batch.pending) Replay(pending);
     batch.pending.clear();
 }

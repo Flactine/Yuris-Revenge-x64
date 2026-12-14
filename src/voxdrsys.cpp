@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "voxdrsys.h"
+#if defined(YR_X64_DX11)
+#include "game/frame_cost.h"
+#endif
 #include "_voxel.h"
 #include "bsurface.h"
 #include "stbuffer.h"
@@ -316,6 +319,8 @@ bool VoxelDrawSystem::Prepare_Dx11_Projection(YR::Display::VoxelProjectionInput&
 static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & x, int & y)
 {
 #if defined(YR_X64_DX11)
+	FrameCost::Add(FrameCost::CpuVoxels);
+	FrameCost::Timer voxel_cost(FrameCost::CpuVoxel);
 	Vector3 center = Voxel_Center();
 #else
 	Vector3 center;

@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
+#include "game/frame_cost.h"
 #endif
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -580,6 +581,23 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 				point.Y += TacticalRect.Y - cliprect.Y;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (FrameCost::active) {
+				using namespace FrameCost;
+				Stage stage;
+				switch (RTTI) {
+				case RTTI_UNIT: case RTTI_INFANTRY: case RTTI_AIRCRAFT:
+					stage = DrawUnits; Add(UnitDraws); break;
+				case RTTI_ANIM: stage = DrawAnims; Add(AnimDraws); break;
+				case RTTI_PARTICLE: case RTTI_PARTICLESYSTEM:
+					stage = DrawParticles; Add(ParticleDraws); break;
+				case RTTI_BUILDING: stage = DrawBuildings; Add(BuildingDraws); break;
+				default: stage = DrawOther; Add(OtherDraws); break;
+				}
+				FrameCost::Timer draw_cost(stage);
+				Draw_It(point, cliprect);
+			} else
+#endif
 			Draw_It(point, cliprect);
 
 			return(true);

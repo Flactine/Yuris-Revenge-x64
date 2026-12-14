@@ -3,11 +3,42 @@
 #include "frame_cost.h"
 #include <windows.h>
 #include <cstdio>
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <iterator>
 
 namespace FrameCost {
 namespace {
 constexpr char Header[] = "pid,match,group,stage,n,mean_us,p95_bucket_us,p99_bucket_us,max_us\n";
+constexpr const char* names[] = {
+    "work", "render", "logic", "shroud", "teams", "light_queue", "objects", "houses",
+    "frame", "input", "sync", "pan", "background", "sidebar", "foreground", "overlay", "blit",
+    "buildings", "draw_objects", "effects", "draw_units", "draw_anims", "draw_particles",
+    "draw_buildings", "draw_other", "replay_selected", "replay_published", "replay_flush",
+    "submit", "present", "cpu_voxel", "cpu_rle", "tiles", "draw_shroud"
+};
+constexpr const char* counters[] = {
+    "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
+    "building_draws", "other_draws", "voxel_queued", "scene_commands", "terrain_cpu",
+    "selected_replays", "published_replays", "flush_replays", "sidebar_replays", "replay_commands", "presents",
+    "cpu_voxels", "rle_fallbacks", "queued_commands"
+};
+static_assert(std::size(names) == Count && Count <= 64 && std::size(counters) == MetricCount);
+constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
+struct SlowFrame {
+    unsigned batch;
+    unsigned frame;
+    unsigned us[Count];
+    unsigned counts[MetricCount];
+};
 struct Report {
+    long long ticks[Count]{};
+    unsigned long long measured{};
+    unsigned frame{};
+    SlowFrame slow[128]{};
+    unsigned used{};
+    wchar_t details[MAX_PATH + 16]{};
     Distribution data[3][Count]{};
     unsigned group{};
     unsigned match{};
@@ -40,8 +71,45 @@ struct Report {
             std::fputs(Header, file);
             std::fclose(file);
             untilFlush = 600;
+            // Keep the summary wildcard frame-cost-*.csv unambiguous.
+            const auto prefix = int(wcsrchr(path, L'\\') + 1 - path);
+            swprintf_s(details, L"%.*lslong-frames-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
         }
+        if (!details[0]) swprintf_s(details, L"%ls.slow.csv", path);
         frequency = f.QuadPart;
+    }
+    void WriteDetails() {
+        if (!used) return;
+        FILE* out = nullptr;
+        if (_wfopen_s(&out, details, L"a") != 0) {
+            OutputDebugStringA("YR_X64_FRAME_COST: cannot append long frames\n");
+            return;
+        }
+        fseek(out, 0, SEEK_END);
+        if (ftell(out) == 0) {
+            std::fputs("pid,match,frame", out);
+            for (auto name : names) fprintf(out, ",%s_us", name);
+            for (auto name : counters) fprintf(out, ",%s", name);
+            std::fputc('\n', out);
+        }
+        for (unsigned i = 0; i < used; ++i) {
+            // One buffered write per row. Ten decimal digits plus delimiter per field.
+            char row[11 * (3 + Count + MetricCount)];
+            char* next = row;
+            const auto append = [&](unsigned value) {
+                next = std::to_chars(next, std::end(row), value).ptr;
+                *next++ = ',';
+            };
+            append(GetCurrentProcessId());
+            append(slow[i].batch);
+            append(slow[i].frame);
+            for (auto us : slow[i].us) append(us);
+            for (auto n : slow[i].counts) append(n);
+            next[-1] = '\n';
+            std::fwrite(row, 1, next - row, out);
+        }
+        std::fclose(out);
+        used = 0;
     }
     ~Report() { Flush(); }
 };
@@ -54,32 +122,60 @@ long long Now() {
 }
 void Begin(unsigned frame) {
     static Report stats;
-    report = &stats;
     if (!stats.frequency) return;
+    // Keep the sample open through the message pump and frame pacing. Close it
+    // before taking the next timestamp, so checkpoint I/O isn't a render spike.
+    if (active) Finish();
+    report = &stats;
     active = true;
+    stats.frame = frame;
     stats.group = Group(frame);
     stats.start = Now();
 }
 void Record(Stage stage, long long start) {
-    const auto us = (Now() - start) * 1000000 / report->frequency;
-    report->data[report->group][stage].Record(static_cast<unsigned>(us));
+    if (!active) return;
+    report->ticks[stage] += Now() - start;
+    report->measured |= 1ull << stage;
+}
+void EndWork() {
+    if (active) Record(Work, report->start);
 }
 void Finish() {
     if (!active) return;
-    Record(Work, report->start);
+    auto& r = *report;
+    if (!(r.measured & (1ull << Work))) EndWork();
+    Record(FrameSpan, r.start);
     active = false;
-    // Bound data loss on a forced exit without doing file I/O on every frame.
-    if (report->untilFlush && --report->untilFlush == 0) {
-        report->untilFlush = 1800;
+    const auto micros = [&](Stage s) { return static_cast<unsigned>(r.ticks[s] * 1000000 / r.frequency); };
+    SlowFrame* detail = nullptr;
+    if (micros(FrameSpan) > SlowUs && r.used < std::size(r.slow)) {
+        detail = &r.slow[r.used++];
+        *detail = {};
+        detail->batch = r.match + 1;
+        detail->frame = r.frame;
+        std::copy_n(metrics, MetricCount, detail->counts);
+    }
+    // Each visited stage contributes one sample, even for many draws per frame.
+    while (r.measured) {
+        const auto s = static_cast<Stage>(std::countr_zero(r.measured));
+        const unsigned us = micros(s);
+        r.data[r.group][s].Record(us);
+        if (detail) detail->us[s] = us;
+        r.ticks[s] = 0;
+        r.measured &= r.measured - 1;
+    }
+    std::fill_n(metrics, MetricCount, 0u);
+    if (detail && r.used == std::size(r.slow)) r.WriteDetails();
+    if (r.untilFlush && --r.untilFlush == 0) {
+        r.untilFlush = 1800;
         Flush();
     }
 }
 void Flush() {
     if (!report || !report->frequency) return;
-    active = false;
+    if (active) Finish();
+    report->WriteDetails();
     FILE* file = nullptr;
-    constexpr const char* names[] = {"work", "render", "logic", "shroud", "teams", "light_queue", "objects", "houses"};
-    constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
     for (unsigned g = 0; g < 3; ++g) {
         for (int i = 0; i < Count; ++i) {
             auto& d = report->data[g][i];

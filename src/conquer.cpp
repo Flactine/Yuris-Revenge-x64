@@ -78,6 +78,7 @@
 #include "dialog_paint_budget.h"
 #include "game_exit.h"
 #include "game/performance_hud.h"
+#include "game/frame_cost.h"
 #include "game/spawn.h"
 #endif
 
@@ -370,7 +371,10 @@ ret_addr:
 			if (SpecialDialog == SDLG_NONE && GameExit::Begin_Window_Close_Confirmation()) {
 				SpecialDialog = SDLG_ABORT;
 			}
-			if (SpecialDialog != SDLG_NONE) YR::PerfHud::Pause();
+			if (SpecialDialog != SDLG_NONE) {
+				FrameCost::Finish();
+				YR::PerfHud::Pause();
+			}
 #endif
 			Ingame_Menu_Dialog();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

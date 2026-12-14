@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <windows.h>
 #include <string>
+#include <sstream>
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
 struct Edges : std::vector<unsigned> {
@@ -41,17 +42,57 @@ static int LocalCapture() {
     const auto first = fs::file_size(output);
     for (unsigned f = 600; f < 2400; ++f) { Begin(f); Finish(); }
     CHECK(fs::file_size(output) > first);
-    Begin(2400);
-    Finish();
+    // Simulate 129 long frames without sleeping. The first 128 exercise
+    // the bounded buffer, the last is closed by the match-end flush.
+    LARGE_INTEGER hz;
+    CHECK(QueryPerformanceFrequency(&hz));
+    for (unsigned i = 2400; i < 2529; ++i) {
+        Begin(i);
+        if (i == 2400) {
+            Add(UnitDraws, 5);
+            Add(UnitDraws, 2);
+            Add(ReplayCommands, 4321);
+            Record(DrawUnits, Now() - hz.QuadPart / 1000);
+            Record(DrawUnits, Now() - hz.QuadPart / 1000);
+        }
+        EndWork();
+        Record(Sync, Now() - hz.QuadPart / 20);
+        Record(FrameSpan, Now() - hz.QuadPart / 20);
+    }
     Flush();
     Flush();
     std::ifstream in(output);
     const std::string csv{std::istreambuf_iterator<char>(in), {}};
     in.close();
-    CHECK(std::count(csv.begin(), csv.end(), '\n') == 8);
+    CHECK(!active);
+    CHECK(csv.find(",1,ordinary,frame,525,") != std::string::npos);
     CHECK(csv.find(",1,ordinary,work,525,") != std::string::npos);
     CHECK(csv.find(",2,interval120,work,15,") != std::string::npos);
-    CHECK(csv.find(",3,interval120,work,1,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,work,2,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,draw_units,1,") != std::string::npos);
+    const auto detail = output.parent_path() / (L"long-frames-" + output.filename().wstring().substr(11));
+    std::ifstream slow(detail);
+    std::string line;
+    CHECK(std::getline(slow, line) && line.starts_with("pid,match,frame,work_us,render_us,"));
+    CHECK(line.ends_with(",replay_commands,presents,cpu_voxels,rle_fallbacks,queued_commands"));
+    unsigned rows = 0;
+    while (std::getline(slow, line)) {
+        std::istringstream record(line);
+        std::string field;
+        std::vector<unsigned> values;
+        while (std::getline(record, field, ',')) values.push_back(std::stoul(field));
+        CHECK(values.size() == 3 + Count + MetricCount);
+        if (values[1] < 3) continue;
+        CHECK(values[1] == 3 && values[2] == 2400 + rows);
+        CHECK(values[3 + FrameSpan] >= 50000 && values[3 + Sync] >= 50000);
+        CHECK(rows ? values[3 + DrawUnits] == 0 : values[3 + DrawUnits] >= 1999);
+        CHECK(values[3 + Count + UnitDraws] == (rows ? 0u : 7u));
+        CHECK(values[3 + Count + ReplayCommands] == (rows ? 0u : 4321u));
+        ++rows;
+    }
+    CHECK(rows == 129);
+    slow.close();
+    fs::remove(detail);
     fs::remove(output);
     fs::remove(root / "YR-Performance/capture.ini");
     fs::remove(root / "YR-Performance");
@@ -163,7 +204,8 @@ int main(int argc, char** argv) {
     while (std::fgets(line, sizeof line, in)) report += line;
     std::fclose(in);
     CHECK(DeleteFileW(file));
-    CHECK(std::count(report.begin(),report.end(),'\n') == 13);
+    CHECK(std::count(report.begin(), report.end(), '\n') == 19);
+    std::filesystem::remove(std::wstring(file) + L".slow.csv");
     CHECK(report.find(",1,ordinary,work,105,") != std::string::npos);
     CHECK(report.find(",2,interval8,logic,14,") != std::string::npos);
     CHECK(report.find(",2,interval120,logic,1,") != std::string::npos);

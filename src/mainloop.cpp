@@ -476,6 +476,7 @@ bool Main_Loop(void)
 
 	while (!GameInFocus) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Finish();
 		YR::PerfHud::Pause();
 		if (SpecialDialog == SDLG_NONE && GameExit::Has_Match_Close_Request()) {
 			DAT_00ABCD58 = false;
@@ -565,6 +566,7 @@ bool Main_Loop(void)
 		}
 		if (Scen->HoldCount) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Finish();
 			YR::PerfHud::Pause();
 #endif
 			Windows_Message_Handler();
@@ -580,6 +582,7 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Begin(Frame);
+	FrameCost::Timer input_cost(FrameCost::Input);
 #endif
 	if (!Session.Play) {
 		if (SpecialDialog == 0 && GameInFocus) {
@@ -601,6 +604,7 @@ bool Main_Loop(void)
 			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
 				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
 			YR::PerfHud::Tick(targetFps);
+			input_cost.Stop();
 			FrameCost::Timer render_cost(FrameCost::Render);
 #endif
 #if defined(YR_X64_DX11)
@@ -610,6 +614,9 @@ bool Main_Loop(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	input_cost.Stop();
+#endif
 	drag_select_aborted = false;
 
 	if (Session.Record || Session.Play) {
@@ -683,7 +690,7 @@ bool Main_Loop(void)
 	Planning_Free_Nodes();
 	Call_Back();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FrameCost::Finish();
+	FrameCost::EndWork();
 	GameTrace::Capture_Frame();
 #endif
 
@@ -693,7 +700,13 @@ bool Main_Loop(void)
 			Unlock_Scenario_Input();
 			DAT_00B07784 = 0;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Timer sync_cost(FrameCost::Sync);
+#endif
 		Sync_Delay();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		sync_cost.Stop();
+#endif
 		Process_Deferred_Deletion();
 		Planning_Update();
 		DAT_00ABCD58 = false;

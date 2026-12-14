@@ -14,6 +14,7 @@
 #include "rlerle.h"
 #include "display/dx11_sprite_raster.h"
 #include "display/gpu_path_trace.h"
+#include "game/frame_cost.h"
 #include "display/gpu_surface_trace.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
@@ -527,7 +528,8 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		&& (!sharedSurface || (packed && !dest.Is_Locked() && shared.area.Is_Valid()));
 	YR::Display::SpriteDraw sprite{};
 	YR::Display::SpriteCaptureGuard capture(dest, canCapture && Configure_Sprite(sprite, blitter, alpha, tint));
-	if (!capture && YR::Display::Is_Sprite_Capture_Active(&dest))
+	const bool cpuFallback = !capture && YR::Display::Is_Sprite_Capture_Active(&dest);
+	if (cpuFallback)
 		YR::Display::Trace_Gpu_Path("rle_cpu", canCapture ? "format" : "surface", 1);
 	Rect destAccess = sharedSurface ? dest.Get_Rect()
 		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
@@ -708,6 +710,8 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 			: YR::Display::Try_Queue_Sprite(sprite);
 		if (queued) return finish(true);
 	}
+	if (capture || cpuFallback) FrameCost::Add(FrameCost::RleFallbacks);
+	FrameCost::Timer rle_cost(FrameCost::CpuRle, capture || cpuFallback);
 	YR::Display::SpriteAccessScope captureFallback(capture ? &dest : nullptr, destAccess);
 	if (capture) {
 		YR::Display::Trace_Gpu_Path("rle_cpu", zshape && !gpuShapeFits ? "z_clip" : "queue", 1);

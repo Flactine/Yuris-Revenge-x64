@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_presenter.h"
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#include "../game/frame_cost.h"
+#endif
 
 #include "dx11_frame_renderer.h"
 #include "dx11_cursor.h"
@@ -249,6 +252,9 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
         } defer{deferredPresent};
         deferredPresent = &ready;
 
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        FrameCost::Timer submit_cost(FrameCost::Submit);
+#endif
         const HRESULT result = draw();
         if (result != S_OK) return result;
     }
@@ -258,6 +264,10 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
     // still reports a loss that occurs after this check.
     const HRESULT reason = state->device->GetDeviceRemovedReason();
     if (FAILED(reason)) return reason;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    FrameCost::Add(FrameCost::Presents);
+    FrameCost::Timer present_cost(FrameCost::Present);
+#endif
     return swapChain->Present(1, 0);
 }
 
@@ -288,6 +298,10 @@ HRESULT Dx11Presenter::Redraw()
         *deferredPresent = true;
         return S_OK;
     }
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    FrameCost::Add(FrameCost::Presents);
+    FrameCost::Timer present_cost(FrameCost::Present);
+#endif
     return state->swapChain->Present(1, 0);
 }
 

@@ -36,11 +36,23 @@ FrameCost=1
 
 两种方式同时启用时，环境变量优先。使用本地配置时，首个采样帧在配置文件所在目录创建带时间和进程号的 CSV 并写入表头。前 600 个采样帧结束后输出首批，此后每 1800 帧追加一次。两种方式都会在结算、清场或正常退出时写入剩余样本。异常退出可能丢失尚未写入的部分。列 `match` 表示同一进程内的样本批次，一局可以有多批。跨批平均值按样本数加权，不能直接平均各批的百分位数。
 
-每帧计时只更新内存中的固定直方图。每组每阶段 1001 个计数，合计约 95 KiB。仅输出时按组扫描直方图，逐帧排序或保存无限长记录开销更大。百分位列为 100 微秒宽的分桶下界，100000 表示 100 毫秒及以上，最大值与平均值独立统计。
+同一阶段多次调用先累加计时器刻度，一帧只产生一个样本。每帧只处理位图中实际计时的阶段，清零固定 20 个计数器。物体分类和队列计数挂在原有绘制入口，无需额外扫描对象或命令。开启采样后，每次通过 ObjectClass::Render 裁剪的 Draw_It 多一次类型读取和两次计时，应在相同采样条件下比较。未开启时不读取计时器。
+
+三组各 34 阶段，每阶段 1001 个计数，直方图约 401 KiB。只在汇总时扫描直方图计算分位数。阶段样本数 n 只计执行过该阶段的帧。百分位列为 100 微秒宽的分桶下界，100000 表示 100 毫秒及以上，最大值与平均值独立统计。
 
 - ordinary 为非 8 倍数帧，interval8 不含 120 倍数，interval120 包含第 0 帧。三组互斥。首帧可能包含开局存档等一次性工作，不能单凭最大值判定周期卡顿。
-- work 覆盖常规输入前到帧追踪前的主循环工作，排除 Sync_Delay。render 仅计常规 Map.Render，logic 包含 Logic.AI。shroud、teams、light_queue、objects、houses 是逻辑循环内的子项，不能把父项与子项相加。light_queue 仅统计定时处理，其他阶段的同步光照仍归入调用方。暂停、回放和窗口失焦可能不经过常规渲染。
+- work 覆盖常规输入前到帧追踪前的主循环工作，排除 Sync_Delay。render 计缩放更新和常规 Map.Render，logic 包含 Logic.AI。shroud、teams、light_queue、objects、houses 是逻辑循环内的子项，不能把父项与子项相加。light_queue 仅统计定时处理，其他阶段的同步光照仍归入调用方。暂停、回放和窗口失焦可能不经过常规渲染。
 - 对照同一输入序列的两次运行，先使用项目的 YR_X64_FRAME_TRACE 和 compare_frame_traces.mjs 检查逻辑一致性。正式测时时关闭逐帧追踪，另取相同视角与相同时长的多次样本。分别比较三组的样本数、P95、P99 和最大值，另看峰值内存。
+
+### 长帧明细
+
+本地配置启用时，超过 33,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。没有长帧就不创建明细文件。缓存 128 行（约 28 KiB），满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
+
+- frame_us 从输入前到下次同一位置，含同步等待、消息处理和帧末清理。失焦等待、场景挂起、外层菜单及结算前结束当前帧。采样器在两帧之间批量写盘。面板在输入后计时，帧边界略有差别。
+- input_us 包含输入、迷雾对象更新和性能面板更新。sync_us 记录 Sync_Delay，联机时可能含额外重绘。render_us 含缩放更新和常规 Map.Render。pan、background、sidebar、foreground、overlay、blit 分别定位平移、背景、Draw_It、前景、界面叠加和画面复制。
+- draw_shroud、tiles、buildings 细分背景更新。dirty_rects、dirty_cells、full_redraws 记录脏区、脏格和完整重绘次数。draw_objects 和 effects 分别计前景物体和后续光效。draw_units、draw_anims、draw_particles、draw_buildings、draw_other 与对应次数只覆盖 ObjectClass::Render 进入 Draw_It 的调用。
+- cpu_voxel 和 cpu_voxels 记录软件体素绘制耗时与次数，含阴影。voxel_queued 记录成功排队的体素。cpu_rle、rle_fallbacks 和 terrain_cpu 排查 RLE 与地形的 CPU 路径。queued_commands 是追加的命令数，scene_commands 是提交成功的场景命令数，两者受裁剪、复用和回放影响。
+- replay_selected、replay_published、replay_flush 计局部、已发布场景和显式清空时的 CPU 回放耗时。对应 replays 记录次数，replay_commands 含侧栏局部回放。submit_us 是 DX11 绘制回调的主线程耗时，present_us 是交换链 Present 调用耗时，含可能的等待。只记录游戏线程上的调用，无法直接计算 GPU 执行时间。阶段可以嵌套或在消息泵中触发，不可直接相加。
 
 ### P1 至 P7 的改动与成本
 

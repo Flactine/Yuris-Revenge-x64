@@ -80,6 +80,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
 #include "game/ground_redraw.h"
+#include "game/frame_cost.h"
 #include "weapon.h"
 #include "shroud_blit.h"
 #endif
@@ -1119,21 +1120,37 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 					ypanrect = bottomclip;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FrameCost::Add(FrameCost::DirtyRects, DirtyAreas.Count());
+				FrameCost::Add(FrameCost::DirtyCells, CellRedrawCount);
+				FrameCost::Add(FrameCost::FullRedraws, fullredraw ? 1 : 0);
+#endif
 				Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
 #if defined(YR_X64_DX11)
 				{
+					FrameCost::Timer shroud_cost(FrameCost::DrawShroud);
 					const auto mask = YR::Display::Capture_Shroud(AlphaBuffer, TacticalRect);
 					Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
 				}
 #else
 				Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FrameCost::Timer tiles_cost(FrameCost::Tiles);
+#endif
 				Render_Tiles(xpanrect, ypanrect, fullredraw);
 				Render_Fogged_Objects(xpanrect, ypanrect, fullredraw);
 				Render_Overlays(xpanrect, ypanrect, fullredraw);
 				Render_Terrain(xpanrect, ypanrect, fullredraw);
 				Render_Tile_Shadows(xpanrect, ypanrect, fullredraw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tiles_cost.Stop();
+				FrameCost::Timer costBuildings(FrameCost::Buildings);
+#endif
 				Render_Buildings(xpanrect, ypanrect, fullredraw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				costBuildings.Stop();
+#endif
 
 				for (int index = DirtyAreas.Count() - 1; index >= 0; index--) {
 					DirtyAreas.Delete_Index(index);
@@ -1185,12 +1202,22 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		Draw_Rally_Points(false);
 		Draw_Placement(false);
 		IonBlastClass::Draw_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Timer costDrawObjects(FrameCost::DrawObjects);
+#endif
 		Draw_Objects(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		costDrawObjects.Stop();
+		FrameCost::Timer costEffects(FrameCost::Effects);
+#endif
 		SpotLightClass::Draw_All();
 		LaserDrawClass::Draw_All();
 		EBolt::FUN_004C2830();
 		LineTrail::Process_All();
 		RadBeam::Update_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		costEffects.Stop();
+#endif
 		Draw_Radial_Indicators();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresBounty::Draw(*this);
