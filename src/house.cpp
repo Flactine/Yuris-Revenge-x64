@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
 #include "game/ares_triggers.h"
+#include "game/spawn.h"
 #include "game/ares_sw.h"
 #endif
 extern float DAT_007E2AC8;
@@ -1453,6 +1454,10 @@ void HouseClass::AI()
 	}
 #endif
 	if (PlayerPtr->HeapID == HeapID && (Session.Type == 3 || Session.Type == 4) && Session.MPGameMode &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	    // An observer's revealed map must not advance the shared simulation RNG.
+	    !(YR::Spawn::Enabled() && (Session.MultiplayerObserver || PlayerPtr == DAT_00AC1198)) &&
+#endif
 	    !Session.MPGameMode->vt_entry_04()) {
 		static int random_side = NonCriticalRandomNumber(0, 1);
 		if (NonCriticalRandomNumber(0, 2) == 0) {
@@ -2989,7 +2994,11 @@ void HouseClass::MPlayer_Defeated(void)
 		if (!Class->IsMultiplayPassive) {
 			Houses[HeapID]->MapIsClear = true;
 			FUN_004068E0("MPlayer_Defeated: frame %d, house id %d, MapIsClear set to true\n", Frame, HeapID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!YR::Spawn::IsInitialObserver(this)) {
+#else
 			if (this != DAT_00AC1198) {
+#endif
 				swprintf(txt, StringTable::LoadString("TXT_PLAYER_DEFEATED", NULL, "D:\\ra2mdpost\\House.CPP", 5017), UIName);
 				Session.Messages.Add_Message(NULL, 0, txt, Scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
 				VoxClass::Play("EVA_PlayerDefeated", -1, -1);
@@ -3041,9 +3050,11 @@ void HouseClass::MPlayer_Defeated(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// An offline spectator starts with no units. Keep watching until the
-	// surviving AIs reduce to a single player or mutually allied team.
+	// All peers must agree to continue an observed AI battle, independent
+	// of which observer is local. The remaining AI teams decide the outcome.
 	if (num_alive > 1 && Session.Type == GAME_SKIRMISH && PlayerPtr == DAT_00AC1198) return;
+	if (num_alive > 1 && !num_humans && Session.Type == GAME_IPX && DAT_00AC1198 &&
+		YR::Spawn::Enabled()) return;
 #endif
 	if (num_alive == 1 || num_humans == 0) {
 		if (DAT_00824410) {

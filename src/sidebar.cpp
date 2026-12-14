@@ -40,6 +40,9 @@
 #include "goptions.h"
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "unittype.h"
 #include "infatype.h"
 #include "airctype.h"
@@ -276,7 +279,11 @@ inline HouseClass * Nth_Valid_House(int n)
 	int found = 0;
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * house = Houses[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (house && house->Class->IsMultiplayPassive != true && !YR::Spawn::IsInitialObserver(house) && house->IsHuman) {
+#else
 		if (house && house->Class->IsMultiplayPassive != true && house != DAT_00AC1198 && house->IsHuman) {
+#endif
 			if (found == n) {
 				return(house);
 			}
@@ -326,7 +333,11 @@ inline ColorScheme * Color_Of(HouseClass * house)
 	if (house == NULL) {
 		return(Fetch_Scheme_By_Name("Grey", 1));
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::IsInitialObserver(house)) {
+#else
 	if (house == DAT_00AC1198) {
+#endif
 		return(Fetch_Scheme_By_Name("LightGrey", 1));
 	}
 	if (house->IsDefeated) {

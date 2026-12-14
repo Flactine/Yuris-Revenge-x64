@@ -31,6 +31,9 @@
 #include "dsurface.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
 #include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -2511,7 +2514,11 @@ void RadarClass::FUN_00658330(HWND dialog, int index, HouseClass * house)
 		wcscpy(buffer, house->UIName);
 
 		ColorScheme * scheme;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::IsInitialObserver(house)) {
+#else
 		if (house == DAT_00AC1198) {
+#endif
 			scheme = Fetch_Scheme_By_Name("LightGrey", 1);
 		} else if (house->IsDefeated) {
 			scheme = Fetch_Scheme_By_Name("Grey", 1);
@@ -2527,7 +2534,11 @@ void RadarClass::FUN_00658330(HWND dialog, int index, HouseClass * house)
 
 		HWND flag = GetDlgItem(dialog, FUN_004E3320(index));
 		Surface * surface = FUN_004E3560(house->Class->HeapID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::IsInitialObserver(house)) {
+#else
 		if (house == DAT_00AC1198) {
+#endif
 			surface = FUN_004E3560(-3);
 		}
 		FUN_00603D30(flag, surface);

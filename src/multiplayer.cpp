@@ -433,6 +433,11 @@ CCINIClass * MultiplayerGameMode::GetINI(void)
 // best 90.8% against include/, no overlay; scan index takes EBX (exe ESI) and best/pick stack slots are swapped
 static inline bool Is_Observer(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* spawn = YR::Spawn::Current(); spawn &&
+		(spawn->mode == YR::Spawn::Mode::Network || spawn->mode == YR::Spawn::Mode::Skirmish))
+		return house && spawn->Observer(house->HeapID);
+#endif
 	if (house != NULL) {
 		for (int k = 0; k < Session.Players.Count(); k++) {
 			if (house->Is_Human_Player() && wcscmp(house->UIName, Session.Players[k]->Name) == 0) {
@@ -530,6 +535,10 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 	const auto* spawn = YR::Spawn::Current();
 	const bool client_starts = spawn && (spawn->mode == YR::Spawn::Mode::Skirmish ||
 		spawn->mode == YR::Spawn::Mode::Network);
+	if (client_starts) {
+		DAT_00ABFDD4 = false;
+		DAT_00ABFDD5 = false;
+	}
 #endif
 	unsigned char used[16];
 	for (int slot = 0; slot < 16; slot++) {
@@ -544,6 +553,11 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 		HouseTypeClass * type = house->Class;
 		if (!type->IsMultiplayPassive) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (client_starts && spawn->Observer(i)) {
+				// A camera anchor only. Do not reserve a waypoint or consume RNG.
+				if (cells.Count()) house->Set_Base_Spawn_Cell(cells[0]);
+				continue;
+			}
 			// Final assignment rebuilds the houses. Restore explicit starts even
 			// when several players shared one entry in HouseIndices during preview.
 			if (client_starts && house->StartingPoint >= 0) {
@@ -581,7 +595,11 @@ bool MultiplayerGameMode::Create_Starting_Objects(void)
 		amount = 0;
 		for (int h = 0; h < Houses.Count(); h++) {
 			HouseTypeClass * type = Houses[h]->Class;
-			if (!type->IsMultiplayPassive) {
+			if (!type->IsMultiplayPassive
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !YR::Spawn::IsInitialObserver(Houses[h])
+#endif
+			) {
 				amount |= 1 << Houses[h]->Class->HeapID;
 			}
 		}

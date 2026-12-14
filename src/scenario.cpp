@@ -2406,7 +2406,13 @@ void Assign_Houses(void)
 			PlayerPtr = housep;
 			PlayerPtr->IsPlayerControl = true;
 		}
-		if (player->Slot.SpectatorFlag == -1) {
+		if (player->Slot.SpectatorFlag == -1
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Legacy local UI compares this pointer with PlayerPtr. Remote
+			// observers are identified by their stable MultiN index instead.
+			&& (!spawn || !DAT_00AC1198 || index == 0)
+#endif
+		) {
 			DAT_00AC1198 = housep;
 		}
 

@@ -4,6 +4,9 @@
 #include <string>
 #include <string_view>
 
+class HouseClass;
+struct NodeNameType;
+
 namespace YR::Spawn {
 enum class Mode { Skirmish, Mission, Load, Network };
 struct Peer {
@@ -38,11 +41,17 @@ struct Config {
     bool superweapons = true, buildOffAlly = false, multiEngineer = false;
     bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
     bool specialHouseIsAlly = true, readMissionSection = false;
+    bool Observer(unsigned house) const
+    {
+        return house < 8 && house < unsigned(playerCount) && slots[house].spectator;
+    }
 };
 bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
 bool ReadConfig(Config& cfg, std::wstring& error);
 const wchar_t* StartError(const Config& config, int count);
 bool PrepareSkirmish(const Config& config);
+void ConfigureNetworkNode(NodeNameType& node, const Config& config, int index);
+bool IsInitialObserver(const HouseClass* house);
 bool ValidateStarts();
 bool LoadSaved(const Config& config);
 bool Fail(const wchar_t* reason);

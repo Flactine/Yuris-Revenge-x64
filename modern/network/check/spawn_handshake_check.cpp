@@ -73,10 +73,17 @@ void TwoPlayers()
         host.Complete() && !host.Failed(), "duplicate and out-of-order announcements");
 }
 
-void EightPlayers()
+void EightPlayers(bool observers)
 {
     std::optional<Handshake> peers[8];
-    for (int i = 0; i < 8; ++i) peers[i].emplace(Room(i, 8, 5), 1, 2, 3);
+    for (int i = 0; i < 8; ++i) {
+        auto room = Room(i, 8, 5);
+        if (observers) {
+            room.slots[0].spectator = room.slots[5].spectator = room.slots[7].spectator = true;
+            room.slots[0].start = room.slots[5].start = room.slots[7].start = -1;
+        }
+        peers[i].emplace(room, 1, 2, 3);
+    }
     // Different local-first peer orders. Delay one confirmation until last.
     for (int sender = 0; sender < 8; ++sender) {
         const Message msg(*peers[sender]);
@@ -143,6 +150,7 @@ void NegativeCases()
     Check(changed([](Config& c) { ++c.seed; }) && changed([](Config& c) { ++c.maxAhead; }) &&
         changed([](Config& c) { c.players[1].name[0] = L'X'; }) &&
         changed([](Config& c) { c.slots[0].allies = 2; }) &&
+        changed([](Config& c) { c.slots[1].spectator = true; }) &&
         changed([](Config& c) { ++c.slots[1].start; }) &&
         changed([](Config& c) { --c.slots[2].difficulty; }) &&
         changed([](Config& c) { c.shortGame = true; }), "seed, timing, name, house or match settings differ");
@@ -163,7 +171,8 @@ void NegativeCases()
 int main()
 {
     TwoPlayers();
-    EightPlayers();
+    EightPlayers(false);
+    EightPlayers(true); // Host and two guests observing five active players.
     NegativeCases();
     std::puts("PASS x64 spawn handshake: two and eight players, confirmations and mismatches");
 }

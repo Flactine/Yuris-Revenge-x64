@@ -127,6 +127,34 @@ static void SpawnConfigChecks()
         cfg.slots[0].country == 5 && cfg.slots[0].start == 2 && cfg.slots[1].country == 3 &&
         cfg.slots[0].allies == 4 && cfg.slots[2].allies == 1,
         "spawn network guest resolves the same houses even with the local and remote players reversed");
+    const std::string watching = "IsSpectator=True\n";
+    const std::string starts = "[HouseCountries]\nMulti3=1\n[HouseColors]\nMulti3=0\n"
+        "[IsSpectator]\nMulti2=True\n[SpawnLocations]\nMulti1=0\nMulti2=90\n"
+        "[Multi1_Alliances]\nHouseAllyOne=1\n[Multi2_Alliances]\nHouseAllyOne=0\n";
+    Check(parse(room + "Host=True\n" + first + watching + peer + second + starts) &&
+        cfg.Observer(1) && !cfg.Observer(0) && !cfg.Observer(2) && cfg.slots[1].start == -1 &&
+        !cfg.slots[0].allies && !cfg.slots[1].allies && !StartError(cfg, 2) && StartError(cfg, 1),
+        "observer host keeps its color rank without reserving starts or joining teams");
+    NodeNameType local{}, remote{};
+    ConfigureNetworkNode(local, cfg, 0);
+    ConfigureNetworkNode(remote, cfg, 1);
+    Check(local.Slot.HouseIndex == 1 && local.Slot.SpectatorFlag == -1 && local.Get_Start() == -2 &&
+        local.Get_Color() == 9 && remote.Slot.HouseIndex == 0 && remote.Slot.SpectatorFlag == 0 &&
+        remote.Get_Start() == 0, "local observer retains its network identity and the player keeps its start");
+    Check(parse(room + "Host=False\n" + second + peer + first + watching + starts) &&
+        !cfg.Observer(0) && cfg.Observer(1), "reversed guest resolves the same remote observer");
+    ConfigureNetworkNode(local, cfg, 0);
+    ConfigureNetworkNode(remote, cfg, 1);
+    Check(local.Slot.SpectatorFlag == 0 && remote.Slot.SpectatorFlag == -1 && remote.Slot.HouseIndex == 1,
+        "remote observer does not put the local participant in observer mode");
+    const std::string observers = "[IsSpectator]\nMulti1=True\nMulti2=True\n"
+        "[SpawnLocations]\nMulti1=90\nMulti2=90\nMulti3=1\n";
+    auto aiRoom = room;
+    aiRoom.replace(aiRoom.find("AIPlayers=1"), strlen("AIPlayers=1"), "AIPlayers=2");
+    Check(parse(aiRoom + "Host=True\n" + first + peer + second +
+        "[HouseCountries]\nMulti3=2\nMulti4=3\n[HouseColors]\nMulti3=1\nMulti4=4\n" + observers) &&
+        cfg.Observer(0) && cfg.Observer(1) && !cfg.Observer(2) && !cfg.Observer(3) &&
+        !StartError(cfg, 2) && StartError(cfg, 1), "two observers watch two AIs on a two-start map");
     const std::string relay = "[Settings]\nScenario=spawnmap.ini\nPlayerCount=2\nGameID=9\nSeed=-1\n"
         "Host=No\nName=Oak\nPort=65535\nSide=1\nColor=0\nMaxAhead=5\n"
         "[Tunnel]\nIp=127.0.0.1\nPort=41105\n[Other1]\nIp=0.0.0.0\nName=Elm\nPort=7\nSide=0\nColor=1\n";
@@ -165,7 +193,8 @@ static void SpawnConfigChecks()
         invalid(direct, "Name=Plum", "Name=PEAR") && invalid(direct, "Name=Plum", "Name=12345678901234567890") &&
         invalid(direct, "Color=9", "Color=2") && invalid(direct, "Color=9", "Color=0") &&
         invalid(direct, "Color=2", "Color=-1") && invalid(direct, "Side=5", "") &&
-        invalid(direct, "Side=5", "Side=5\nIsSpectator=True") &&
+        invalid(direct + "[IsSpectator]\nMulti1=no\n", "Side=5", "Side=5\nIsSpectator=True") &&
+        invalid(room + "Host=True\n" + first + peer + second + observers, "AIPlayers=1", "AIPlayers=0") &&
         invalid(direct, "Multi1=2", "Multi1=90") &&
         invalid(direct, "HouseAllyTwo=0", "HouseAllyTwo=3") && invalid(direct, "Multi1=2", "Multi1=8"),
         "spawn network rejects missing, conflicting, out-of-range and unsupported player data");

@@ -72,7 +72,8 @@ Restart the client. It writes `spawn.ini` and passes `-SPAWN` automatically. Run
 - Skirmishes support one local player or observer and up to seven AI opponents, with countries, colors, handicaps, teams, starts and common match settings. Native lobby-dependent cooperative and siege modes and unavailable modes fall back to Battle.
 - Campaign launches play one requested mission. Client launches save and load `Saved Games\*.SAV` in the current x64 save format. Standalone launches keep using the game directory.
 - New multiplayer games require the same x64 build, map and rules on every machine. Use `Protocol=2`, a shared seed and game ID, and assigned countries and colors. The launcher can specify direct IPv4 endpoints or a tunnel. Two local clients have been tested. Separate machines and public servers still need verification.
-- This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, multiplayer saves, online observers, replay playback and client achievement reporting are unsupported.
+- Hosts and guests can observe the same match. Each observer counts toward the eight slots and joins synchronization without reserving a map start or appearing in the score table. Multiple observers still need live multiplayer testing.
+- This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, multiplayer saves, replay playback and client achievement reporting are unsupported.
 
 ### Optional Bink video playback
 

@@ -55,16 +55,17 @@ struct Reader {
             value = static_cast<T>(parsed);
     }
 
-    void Flag(const char* key, bool& value, const char* section = "Settings") const
+    bool Flag(const char* key, bool& value, const char* section = "Settings") const
     {
         const char* text = Get(key, section);
-        if (!text) return;
+        if (!text) return false;
         if (!_stricmp(text, "true") || !_stricmp(text, "yes") || !_stricmp(text, "on") || !strcmp(text, "1"))
             value = true;
         else if (!_stricmp(text, "false") || !_stricmp(text, "no") || !_stricmp(text, "off") || !strcmp(text, "0"))
             value = false;
         else
             Invalid(section, key);
+        return true;
     }
 
     template<size_t N>
@@ -150,7 +151,7 @@ bool ReadNetwork(const Reader& read, Config& cfg)
     // the color instead. Compute ranks without sorting or moving peers.
     static_assert(AresUI::SlotColors::Limit <= 32);
     unsigned colors = 0;
-    int countries[8], colorIDs[8];
+    int countries[8], colorIDs[8], observers[8];
     for (int i = 0; i < cfg.playerCount; ++i) {
         auto& peer = cfg.players[i];
         char section[16] = "Settings";
@@ -161,8 +162,7 @@ bool ReadNetwork(const Reader& read, Config& cfg)
         read.Number("Side", countries[i], 0, INT_MAX, section);
         read.Number("Color", colorIDs[i], 0, AresUI::SlotColors::Limit - 1, section);
         bool observer = false;
-        read.Flag("IsSpectator", observer, section);
-        if (observer) return reject(L"Network observers are not supported.");
+        observers[i] = read.Flag("IsSpectator", observer, section) ? int(observer) : -1;
         if (!peer.name[0]) read.Invalid(section, "Name");
         if (!peer.port) read.Invalid(section, "Port");
         if (countries[i] < 0) read.Invalid(section, "Side");
@@ -185,11 +185,19 @@ bool ReadNetwork(const Reader& read, Config& cfg)
     for (int i = 0; i < cfg.playerCount; ++i) {
         const int house = std::popcount(colors & ((1u << colorIDs[i]) - 1));
         cfg.players[i].house = house;
-        cfg.slots[house].color = colorIDs[i];
-        cfg.slots[house].country = countries[i];
+        auto& slot = cfg.slots[house];
+        slot.color = colorIDs[i];
+        slot.country = countries[i];
+        // Peer sections are local-first. MultiN is color-ranked on every client.
+        char key[16];
+        sprintf_s(key, "Multi%d", house + 1);
+        slot.spectator = observers[i] == 1;
+        if (read.Flag(key, slot.spectator, "IsSpectator") && observers[i] >= 0 &&
+            slot.spectator != bool(observers[i]))
+            read.Invalid("IsSpectator", key);
     }
     wcscpy_s(cfg.name, cfg.players[0].name);
-    return true;
+    return read.error.empty();
 }
 
 void ReadSlots(const Reader& read, Config& cfg)
@@ -201,6 +209,7 @@ void ReadSlots(const Reader& read, Config& cfg)
     const int count = cfg.playerCount + cfg.aiPlayers;
     const bool network = cfg.mode == Mode::Network;
     unsigned usedColors = 0;
+    int participants = count;
     for (int i = 0; i < count; ++i) {
         char key[16], group[32];
         sprintf_s(key, "Multi%d", i + 1);
@@ -219,22 +228,28 @@ void ReadSlots(const Reader& read, Config& cfg)
             if (!read.error.empty()) return;
             usedColors |= 1u << slot.color;
         }
-        read.Flag(key, slot.spectator, "IsSpectator");
-        if ((network || i) && slot.spectator) read.Invalid("IsSpectator", key);
+        if (!network || i >= cfg.playerCount) read.Flag(key, slot.spectator, "IsSpectator");
+        if (slot.spectator) {
+            if (i >= cfg.playerCount) read.Invalid("IsSpectator", key);
+            --participants;
+        }
         // CnCNet's RandomizeStart writes 90 for observers, not a map waypoint.
         constexpr int ObserverWaypoint = 90;
         read.Number(key, slot.start, -2, slot.spectator ? ObserverWaypoint : 7, "SpawnLocations");
-        if (slot.start < 0 || slot.start == ObserverWaypoint) slot.start = -1;
-        else if (slot.start > 7) read.Invalid("SpawnLocations", key);
+        if (slot.start > 7 && slot.start != ObserverWaypoint) read.Invalid("SpawnLocations", key);
+        if (slot.spectator || slot.start < 0) slot.start = -1;
         sprintf_s(group, "%s_Alliances", key);
         if (!read.ini.Is_Present(group)) continue;
         // HouseAllyOne may be absent even when HouseAllyTwo is present.
         for (const char* ally : keys) {
             int index = -1;
             read.Number(ally, index, -1, count - 1, group);
-            if (index >= 0 && index != i) slot.allies |= 1u << index;
+            if (index >= 0 && index != i && !slot.spectator && !cfg.Observer(index))
+                slot.allies |= 1u << index;
         }
     }
+    if (!participants && read.error.empty())
+        read.error = L"Observers need at least one active player or computer opponent.";
 }
 }
 
@@ -321,8 +336,6 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         if (!error.empty()) return false;
         if (network && !ReadNetwork(read, cfg)) return false;
         ReadSlots(read, cfg);
-        if (!network && cfg.slots[0].spectator && !cfg.aiPlayers)
-            return reject(L"An offline observer needs at least one computer player.");
     }
     if (!error.empty()) return false;
     if (cfg.readMissionSection) {

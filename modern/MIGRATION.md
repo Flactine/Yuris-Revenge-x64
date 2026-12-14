@@ -51,7 +51,9 @@ S2 将 Multi1 和 Multi2 至 Multi8 写入原生遭遇战槽位。沿用客户�
 
 S3 复用原生战役与存档加载。仅当 `ReadMissionSection` 已开启且按地图名查不到节时，才在客户端配置中寻找原任务节。读档从存档元数据确定类型，忽略客户端空白地图。遭遇战读档按存档模式号查一次游戏模式表。以上步骤均不增加逐帧扫描。
 
-S4 接受 2 至 8 名真人，总席位含 AI 最多 8 个。`[Settings]` 填本机的 Name、Side、Color、Port、Host，双方共享 Scenario、PlayerCount、GameID、Seed 和 Protocol=2。`[Other1]` 起连续填入其他人的 Name、Side、Color、Port 和 Ip。玩家表本机在首位，人类 MultiN 按颜色升序，AI 排在其后。显式指定国家和颜色。暂不支持联机读档、观察者和 Protocol 0。
+S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Settings]` 填本机的 Name、Side、Color、Port、Host，各方共享 Scenario、PlayerCount、GameID、Seed 和 Protocol=2。`[Other1]` 起连续填入其他人的 Name、Side、Color、Port 和 Ip。玩家表本机在首位，人类 MultiN 按颜色升序，AI 排在其后。显式指定国家和颜色。暂不支持联机读档和 Protocol 0。
+
+房主和客机均可选择观察者。联机时，玩家节的 `IsSpectator` 和 `[IsSpectator] MultiN` 可以单独提供，同时提供时须一致。离线和联机都只接受已标为观察者的真人使用 `[SpawnLocations] MultiN=90`。观察者保留唯一颜色和连接，参与握手和帧同步。其镜头可定位到地图起点，但不参与出生点分配、初始部队生成、组队和计分。所有真人都旁观时需有 AI 参战。开局复用已有的颜色排序和席位读取过程，按 MultiN 直接查询身份，避免按名称反复扫描玩家列表。
 
 直连时 Port 表示 UDP 端口。设置 `[Tunnel]` 的 Ip 与 Port 时，各玩家的 Port 表示中转编号，客户端使用临时本地端口。对局双方需使用相同的 x64 协议。每次开局按阵营顺序计算一次配置摘要，分块读取一次地图以区分同名文件，同时比较规则、AI 和美术标识。最多等待 30 秒，每 250 毫秒向最多 7 个指定对端重发确认。所有人双向确认且主机唯一后才加载地图。对战重用游戏的局域网进度、命令和同步流程。每局只建一次按阵营编号索引的端点表，收发单播不扫描玩家，广播按目的地各发送一次。
 

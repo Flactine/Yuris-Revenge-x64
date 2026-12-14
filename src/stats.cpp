@@ -135,6 +135,9 @@ void Queue_Send(void)
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -274,7 +277,11 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 	HouseClass *houses[MAX_PLAYERS];
 	for (int h = 0; h < Houses.Count(); h++) {
 		HouseClass *ptr = Houses[h];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ptr->IsHuman && !YR::Spawn::IsInitialObserver(ptr)) {
+#else
 		if (ptr->IsHuman && ptr != DAT_00AC1198) {
+#endif
 			houses[playercount] = ptr;
 			playercount++;
 		}

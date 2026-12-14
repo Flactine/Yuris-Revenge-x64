@@ -13,6 +13,9 @@
 #include "rect.h"
 #include "geometry.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
 #include "houstype.h"
 #include "random.h"
 #include "scenario.h"
@@ -162,7 +165,11 @@ void MP_Tally_Scores(void)
 	int count = Houses.Count();
 	for (int house = 0; house < count; house++) {
 		HouseClass * hptr = Houses[house];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!hptr || hptr->Class->IsMultiplayPassive == true || YR::Spawn::IsInitialObserver(hptr)) {
+#else
 		if (!hptr || hptr->Class->IsMultiplayPassive == true || hptr == DAT_00AC1198) {
+#endif
 			continue;
 		}
 		int score_index = Session.NumScores++;
