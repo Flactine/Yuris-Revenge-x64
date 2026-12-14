@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game/gpu_hud_shape.h"
+#include "game/sidebar_scale.h"
 
 namespace YR::Display {
 
@@ -23,8 +24,8 @@ public:
     // Match the 60 on-screen SelectButton positions per strip. Production
     // updates only touch the specific visible slot chosen by Draw_It.
     enum Part : unsigned { Credits, Head, Body, Tabs, Observer, CommandBar, TacticalMarker, Tooltip, FirstCameo,
-        InputButtons = FirstCameo + 60, Count };
-    static Part Cameo(unsigned position) { return static_cast<Part>(FirstCameo + position % 60); }
+        InputButtons = FirstCameo + SidebarCameoHudSlots, Count };
+    static Part Cameo(unsigned position) { return static_cast<Part>(FirstCameo + position % SidebarCameoHudSlots); }
     explicit SidebarPanelScope(Part part) : previous(current), part(part) { current = this; }
     ~SidebarPanelScope() { current = previous; }
     SidebarPanelScope(const SidebarPanelScope&) = delete;

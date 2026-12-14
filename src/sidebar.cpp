@@ -277,6 +277,234 @@ int DAT_00B0B4E8;
 int DAT_00B0B4F4;
 int DAT_00B0B504;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// A larger cameo grid shrinks cells inside the sidebar's original width.
+// Each cell keeps its native drawing in a small surface and is copied scaled.
+static DSurface * Sidebar_GridCell = nullptr;
+static DSurface * Sidebar_GridFrame = nullptr;
+static DSurface * Sidebar_GridLeft = nullptr;
+static DSurface * Sidebar_GridRight = nullptr;
+static bool Sidebar_GridFailed = false;
+static bool Sidebar_GridFrameReady = false;
+static int Sidebar_CameoTooltips = 0;
+static int Sidebar_GridColumns = 2;
+static DSurface * Sidebar_GridScreen = nullptr;
+static int Sidebar_GridScreenRows = -1;
+static int Sidebar_GridScreenColumns = 0;
+static int Sidebar_GridScreenScale = 0;
+static int Sidebar_GridScreenBase = 0;
+static int Sidebar_GridScreenArt = 0;
+static int Sidebar_GridArtVersion = 0;
+static bool Sidebar_GridScreenActive = false;
+extern RGBClass DAT_00B0FA1C;
+
+static bool Sidebar_Grid_Temps(void)
+{
+	if (Sidebar_GridFailed) return false;
+	if (!Sidebar_GridCell) Sidebar_GridCell = DSurface::Create_Memory_Surface(64, 50);
+	if (!Sidebar_GridFrame) Sidebar_GridFrame = DSurface::Create_Memory_Surface(64, 50);
+	if (!Sidebar_GridLeft) Sidebar_GridLeft = DSurface::Create_Memory_Surface(22, 50);
+	if (!Sidebar_GridRight) Sidebar_GridRight = DSurface::Create_Memory_Surface(20, 50);
+	if (!Sidebar_GridCell || !Sidebar_GridFrame || !Sidebar_GridLeft || !Sidebar_GridRight) {
+		Sidebar_GridFailed = true;
+		return false;
+	}
+	return true;
+}
+
+static int Sidebar_Grid_Resolve_Columns(void)
+{
+	const int columns = YR::Display::Sidebar_Columns_Configured();
+	if (columns <= YR::Display::SidebarColumnsMin) return 2;
+	if (Debug_Map || (PlayerPtr != nullptr && PlayerPtr == DAT_00AC1198)) return 2;
+	if (!Sidebar_Grid_Temps()) return 2;
+	return columns;
+}
+
+static int Sidebar_Grid_Columns(void)
+{
+	return Sidebar_GridColumns;
+}
+
+static int Sidebar_Grid_Row_Height(void)
+{
+	return YR::Display::Sidebar_Grid_Row_Height(Sidebar_Grid_Columns());
+}
+
+static bool Sidebar_Grid_Scaled(void)
+{
+	return Sidebar_Grid_Columns() > YR::Display::SidebarColumnsMin;
+}
+
+static int Sidebar_Grid_Frame_Width(void)
+{
+	return DAT_00B0B4FC;
+}
+
+static int Sidebar_Visible_Rows(void)
+{
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+	int reserved = side == 0 ? 0x1a : 0x12;
+	const int columns = Sidebar_Grid_Columns();
+	const int rowHeight = Sidebar_Grid_Row_Height();
+	int rows = (SidebarRect.Y - DAT_00B0B4F8 - reserved + SidebarRect.Height - 7) / rowHeight;
+	// Keep one more row of button slots for the scrolling row.
+	const int capacity = SidebarClass::StripClass::SELECT_STRIDE / columns - 1;
+	if (rows > capacity) rows = capacity;
+	if (rows < 0) rows = 0;
+	return rows;
+}
+
+static int Sidebar_Cameo_Width(int column)
+{
+	return YR::Display::Sidebar_Cameo_Width(DAT_00B0B4FC, Sidebar_Grid_Columns(), column);
+}
+
+static int Sidebar_Cameo_Height(void)
+{
+	return YR::Display::Sidebar_Cameo_Height(DAT_00B0B500);
+}
+
+static void Sidebar_Grid_Reset_Frame(void)
+{
+	Sidebar_GridFrameReady = false;
+	++Sidebar_GridArtVersion;
+}
+
+static void Sidebar_Grid_Ensure_Frame(void)
+{
+	if (Sidebar_GridFrameReady) return;
+	if (!Sidebar_GridFrame || !SidebarClass::SidebarMiddleShape || !SidebarDrawer) return;
+	Sidebar_GridFrame->Fill(0);
+	Draw_Shape(*Sidebar_GridFrame, *SidebarDrawer, SidebarClass::SidebarMiddleShape, 0,
+		Point2D(-22, 0), Rect(0, 0, DAT_00B0B4FC, 50), SHAPE_WIN_REL);
+	Sidebar_GridFrameReady = true;
+}
+
+static void Sidebar_Grid_Prepare_Edges(void)
+{
+	if (!Sidebar_GridLeft || !Sidebar_GridRight || !SidebarClass::SidebarMiddleShape || !SidebarDrawer) return;
+	const int rightX = 22 + 2 * DAT_00B0B4FC;
+	const int rightWidth = YR::Display::SidebarDesignWidth - rightX;
+	Sidebar_GridLeft->Fill(0);
+	Draw_Shape(*Sidebar_GridLeft, *SidebarDrawer, SidebarClass::SidebarMiddleShape, 0,
+		Point2D(0, 0), Rect(0, 0, 22, 50), SHAPE_WIN_REL);
+	Sidebar_GridRight->Fill(0);
+	Draw_Shape(*Sidebar_GridRight, *SidebarDrawer, SidebarClass::SidebarMiddleShape, 0,
+		Point2D(-rightX, 0), Rect(0, 0, rightWidth, 50), SHAPE_WIN_REL);
+}
+
+static bool Sidebar_Grid_Screen_Active(void)
+{
+	if (!Sidebar_GridScreenActive || !Sidebar_GridScreen) return false;
+	return Sidebar_GridScreenColumns == Sidebar_Grid_Columns()
+		&& Sidebar_GridScreenScale == YR::Display::Sidebar_Scale_Percent()
+		&& Sidebar_GridScreenBase == DAT_00B0B4FC;
+}
+
+static void Sidebar_Grid_Ensure_Screen(int rows)
+{
+	const int columns = Sidebar_Grid_Columns();
+	const int scale = YR::Display::Sidebar_Scale_Percent();
+	const bool wanted = columns > YR::Display::SidebarColumnsMin && !YR::Display::Sidebar_Scale_Native()
+		&& DAT_00B0B4FC > 0 && DAT_00B0B4F8 > 0 && rows > 0;
+	if (!wanted) {
+		Sidebar_GridScreenActive = false;
+		Sidebar_GridScreenRows = -1;
+		return;
+	}
+	const int originX = YR::Display::Sidebar_To_Screen(22);
+	const int originY = YR::Display::Sidebar_To_Screen(DAT_00B0B4F8);
+	const int width = YR::Display::Sidebar_To_Screen(22 + 2 * DAT_00B0B4FC) - originX;
+	const int height = YR::Display::Sidebar_To_Screen(DAT_00B0B4F8 + rows * DAT_00B0B500) - originY;
+	if (width <= 0 || height <= 0) {
+		Sidebar_GridScreenActive = false;
+		Sidebar_GridScreenRows = -1;
+		return;
+	}
+	bool recreate = false;
+	if (!Sidebar_GridScreen || Sidebar_GridScreen->Get_Width() != width
+		|| Sidebar_GridScreen->Get_Height() != height) {
+		delete Sidebar_GridScreen;
+		Sidebar_GridScreen = DSurface::Create_Memory_Surface(width, height);
+		recreate = true;
+	}
+	if (!Sidebar_GridScreen) {
+		Sidebar_GridScreenActive = false;
+		Sidebar_GridScreenRows = -1;
+		return;
+	}
+	const bool refill = recreate || Sidebar_GridScreenRows != rows
+		|| Sidebar_GridScreenColumns != columns || Sidebar_GridScreenScale != scale
+		|| Sidebar_GridScreenBase != DAT_00B0B4FC || Sidebar_GridScreenArt != Sidebar_GridArtVersion;
+	Sidebar_GridScreenRows = rows;
+	Sidebar_GridScreenColumns = columns;
+	Sidebar_GridScreenScale = scale;
+	Sidebar_GridScreenBase = DAT_00B0B4FC;
+	Sidebar_GridScreenArt = Sidebar_GridArtVersion;
+	Sidebar_GridScreenActive = true;
+	if (refill) Map.IsForceCompleteRedraw = true;
+}
+
+static void Sidebar_Grid_Update_Cell(int row, int column, Surface & source, bool hover)
+{
+	if (!Sidebar_Grid_Screen_Active() || row < 0 || row >= Sidebar_GridScreenRows) return;
+	const int originX = YR::Display::Sidebar_To_Screen(22);
+	const int originY = YR::Display::Sidebar_To_Screen(DAT_00B0B4F8);
+	const int cellLeft = YR::Display::Sidebar_To_Screen(22 + SidebarClass::Cameos_Width(column)) - originX;
+	const int cellRight = YR::Display::Sidebar_To_Screen(22 + SidebarClass::Cameos_Width(column + 1)) - originX;
+	const int cellTop = YR::Display::Sidebar_To_Screen(DAT_00B0B4F8 + row * DAT_00B0B500) - originY;
+	const int cellBottom = YR::Display::Sidebar_To_Screen(DAT_00B0B4F8 + (row + 1) * DAT_00B0B500) - originY;
+	if (cellLeft < 0 || cellTop < 0 || cellRight > Sidebar_GridScreen->Get_Width()
+		|| cellBottom > Sidebar_GridScreen->Get_Height()) return;
+	if (cellRight <= cellLeft || cellBottom <= cellTop) return;
+	const Rect cell(cellLeft, cellTop, cellRight - cellLeft, cellBottom - cellTop);
+	Sidebar_GridScreen->Blit_From(cell, source, Rect(0, 0, Sidebar_Grid_Frame_Width(), 50), false, true);
+	if (hover) {
+		const int cameoWidth = YR::Display::Sidebar_Cameo_Width_In_Cell(cell.Width, Sidebar_Grid_Frame_Width());
+		const int top = (cell.Height + 49) / 50;
+		const int bottom = (49 * cell.Height + 49) / 50;
+		Rect box(cell.X, cell.Y + top, cameoWidth, bottom - top);
+		RGBClass color = DAT_00B0FA1C;
+		int pixel = DSurface::Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue());
+		Sidebar_GridScreen->Draw_Rect(Sidebar_GridScreen->Get_Rect(), box, pixel);
+	}
+}
+
+static void Sidebar_Grid_Blit_Overlay(int left, int top, Rect const & blitted)
+{
+	if (!Sidebar_Grid_Screen_Active() || !VisibleSurface) return;
+	const int originX = left + YR::Display::Sidebar_To_Screen(22);
+	const int originY = top + YR::Display::Sidebar_To_Screen(DAT_00B0B4F8);
+	const Rect grid(originX, originY, Sidebar_GridScreen->Get_Width(), Sidebar_GridScreen->Get_Height());
+	Rect region = Intersect(blitted, grid);
+	region = Intersect(region, VisibleSurface->Get_Rect());
+	if (!region.Is_Valid()) return;
+	const auto copy = [&](Rect const & rect) {
+		if (!rect.Is_Valid()) return;
+		VisibleSurface->Blit_From(rect, *Sidebar_GridScreen,
+			Rect(rect.X - originX, rect.Y - originY, rect.Width, rect.Height), false, true);
+	};
+	const auto & box = YR::Display::sidebarTooltipBox;
+	Rect cut;
+	if (box.Valid) {
+		const int x0 = left + YR::Display::Sidebar_To_Screen(box.X);
+		const int y0 = top + YR::Display::Sidebar_To_Screen(box.Y);
+		const int x1 = left + YR::Display::Sidebar_To_Screen(box.X + box.Width);
+		const int y1 = top + YR::Display::Sidebar_To_Screen(box.Y + box.Height);
+		cut = Intersect(region, Rect(x0, y0, x1 - x0, y1 - y0));
+	}
+	if (cut.Is_Valid()) {
+		copy(Rect(region.X, region.Y, region.Width, cut.Y - region.Y));
+		copy(Rect(region.X, cut.Y + cut.Height, region.Width, region.Y + region.Height - (cut.Y + cut.Height)));
+		copy(Rect(region.X, cut.Y, cut.X - region.X, cut.Height));
+		copy(Rect(cut.X + cut.Width, cut.Y, region.X + region.Width - (cut.X + cut.Width), cut.Height));
+		return;
+	}
+	copy(region);
+}
+#endif
+
 inline HouseClass * Nth_Valid_House(int n)
 {
 	int found = 0;
@@ -515,6 +743,9 @@ PaletteClass * __fastcall FUN_0072F4E0(void);
 void SidebarClass::Init_For_House(void)
 {
 	BASECLASS::Init_For_House();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Sidebar_Grid_Reset_Frame();
+#endif
 
 	PaletteClass palette = *FUN_0072F4A0();
 	if (SidebarDrawer) {
@@ -591,6 +822,9 @@ bool DAT_00B0B48E;
 void SidebarClass::DisposeOfArt(void)
 {
 	BASECLASS::DisposeOfArt();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Sidebar_Grid_Reset_Frame();
+#endif
 
 	if (DAT_00B0B488) { delete (unsigned char *)SidebarShape; DAT_00B0B488 = false; }
 	if (DAT_00B0B489) { delete (unsigned char *)SidebarMiddleShape; DAT_00B0B489 = false; }
@@ -854,10 +1088,9 @@ bool SidebarClass::Scroll(bool up, int column)
 static inline int Max_Visible_Cameos(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int side = AresUI::Style(Scen->PlayerSideIndex);
+	return Sidebar_Visible_Rows();
 #else
 	int side = Scen->PlayerSideIndex;
-#endif
 	int reserved;
 	if (side == 0) {
 		reserved = 0x1a;
@@ -867,6 +1100,7 @@ static inline int Max_Visible_Cameos(void)
 		reserved = 0x12;
 	}
 	return (SidebarRect.Y - DAT_00B0B4F8 - reserved + SidebarRect.Height - 7) / 50;
+#endif
 }
 
 extern CCToolTip * ToolTips;
@@ -934,6 +1168,9 @@ void YR::Display::Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonCla
 void SidebarClass::Draw_It(bool complete)
 {
 	Map.LastDrawRect = RECT_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::Clear_Sidebar_Tooltip_Bounds();
+#endif
 #if defined(YR_X64_DX11)
 	// The player may finish and change state inside BASECLASS::Draw_It.
 	YR::Display::Begin_Radar_Movie(!Debug_Map && Map.Is_Playing_Movie());
@@ -960,9 +1197,29 @@ void SidebarClass::Draw_It(bool complete)
 			YR::Display::SidebarPanelScope body(YR::Display::SidebarPanelScope::Body);
 #endif
 			int y = DAT_00B0B4F8;
-			for (int i = 0; i < Max_Visible_Cameos(); i++) {
-				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
-				y += (SidebarMiddleShape)->Get_Height();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Sidebar_Grid_Scaled()) {
+				// Cells paint their own frames; the row keeps the panel edges.
+				Sidebar_Grid_Prepare_Edges();
+				const int row_height = Sidebar_Grid_Row_Height();
+				const int right_x = 22 + 2 * DAT_00B0B4FC;
+				const int right_width = YR::Display::SidebarDesignWidth - right_x;
+				for (int i = 0; i < Max_Visible_Cameos(); i++) {
+					if (Sidebar_GridLeft && Sidebar_GridRight) {
+						SidebarSurface->Blit_From(Rect(0, y, 22, row_height), *Sidebar_GridLeft,
+							Rect(0, 0, 22, 50), false, true);
+						SidebarSurface->Blit_From(Rect(right_x, y, right_width, row_height), *Sidebar_GridRight,
+							Rect(0, 0, right_width, 50), false, true);
+					}
+					y += row_height;
+				}
+			} else
+#endif
+			{
+				for (int i = 0; i < Max_Visible_Cameos(); i++) {
+					Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
+					y += (SidebarMiddleShape)->Get_Height();
+				}
 			}
 
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarBottomShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
@@ -1078,6 +1335,9 @@ void SidebarClass::Blit_Sidebar(bool complete)
 #else
 			VisibleSurface->Blit_From(dest, *SidebarSurface, source, false, true);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Sidebar_Grid_Blit_Overlay(left, top, dest);
+#endif
 		};
 		const Rect credits_source(0, 0, SidebarRect.Width, 16);
 		const Rect credits_dest(left, top, screen_width, scaled(16));
@@ -1137,10 +1397,14 @@ void SidebarClass::FUN_006A74A0(int tab)
 	TabButtons[tab].Turn_On();
 	StripClass & current = Column[ActiveTabIndex];
 	current.AllowedToDraw = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int count = GetVisibleCameoCount();
+#else
 	int count = Max_Visible() * 2;
+#endif
 	for (int added = 0; added < count; added++) {
-		StripClass::SelectButton[current.ID * 60 + added].Zap();
-		Map.Add_A_Button(StripClass::SelectButton[current.ID * 60 + added]);
+		StripClass::SelectButton[current.ID * StripClass::SELECT_STRIDE + added].Zap();
+		Map.Add_A_Button(StripClass::SelectButton[current.ID * StripClass::SELECT_STRIDE + added]);
 	}
 	Map.IsForceCompleteRedraw = true;
 	UpdateScrollButtons();
@@ -1320,10 +1584,14 @@ bool SidebarClass::Activate(int control)
 			TabButtons[ActiveTabIndex].Turn_On();
 			StripClass & current = Column[ActiveTabIndex];
 			current.AllowedToDraw = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int count = GetVisibleCameoCount();
+#else
 			int count = Max_Visible() * 2;
+#endif
 			for (int added = 0; added < count; added++) {
-				StripClass::SelectButton[current.ID * 60 + added].Zap();
-				Map.Add_A_Button(StripClass::SelectButton[current.ID * 60 + added]);
+				StripClass::SelectButton[current.ID * StripClass::SELECT_STRIDE + added].Zap();
+				Map.Add_A_Button(StripClass::SelectButton[current.ID * StripClass::SELECT_STRIDE + added]);
 			}
 			Map.IsForceCompleteRedraw = true;
 			UpdateScrollButtons();
@@ -1338,8 +1606,8 @@ bool SidebarClass::Activate(int control)
 			Remove_A_Button(Upgrade);
 			Remove_A_Button(Waypoint);
 			StripClass & current = Column[ActiveTabIndex];
-			for (int slot = 0; slot < 60; slot++) {
-				Map.Remove_A_Button(StripClass::SelectButton[current.ID * 60 + slot]);
+			for (int slot = 0; slot < StripClass::SELECT_STRIDE; slot++) {
+				Map.Remove_A_Button(StripClass::SelectButton[current.ID * StripClass::SELECT_STRIDE + slot]);
 			}
 			Remove_A_Button(RadarButton);
 		}
@@ -1351,7 +1619,11 @@ bool SidebarClass::Activate(int control)
 // FUNCTION: GAMEMD 0x006A8080
 int SidebarClass::Cameos_Width(int count)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::Display::Sidebar_Column_Position(DAT_00B0B4FC, Sidebar_Grid_Columns(), count);
+#else
 	return DAT_00B0B4FC * count;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006A8090
@@ -1434,16 +1706,27 @@ void SidebarClass::StripClass::Init_IO(int id)
 {
 	ID = id;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int columns = Sidebar_Grid_Columns();
+#else
+	const int columns = 2;
+#endif
 	int rows = Map.Max_Visible();
 	for (int row = 0; row < rows; row++) {
-		for (int col = 0; col < 2; col++) {
-			int slot = row * 2 + col;
-			SelectClass & g = SelectButton[ID * 60 + slot];
+		for (int col = 0; col < columns; col++) {
+			int slot = row * columns + col;
+			SelectClass & g = SelectButton[ID * SELECT_STRIDE + slot];
 			g.ID = 202;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			g.X = Map.Column[ID].X + SidebarClass::Cameos_Width(col);
+			g.Width = Sidebar_Cameo_Width(col);
+			g.Height = Sidebar_Cameo_Height();
+#else
 			g.X = Map.Column[ID].X + DAT_00B0B4FC * col;
-			g.Y = Map.Column[ID].Y + Cameos_Height(row);
 			g.Width = 60;
 			g.Height = 48;
+#endif
+			g.Y = Map.Column[ID].Y + Cameos_Height(row);
 			g.Set_Owner(*this, slot);
 		}
 	}
@@ -1454,8 +1737,8 @@ void SidebarClass::StripClass::Activate(void)
 {
 	int count = Map.GetVisibleCameoCount();
 	for (int index = 0; index < count; index++) {
-		SelectButton[ID * 60 + index].Zap();
-		Map.Add_A_Button(SelectButton[ID * 60 + index]);
+		SelectButton[ID * SELECT_STRIDE + index].Zap();
+		Map.Add_A_Button(SelectButton[ID * SELECT_STRIDE + index]);
 	}
 	Map.IsForceCompleteRedraw = true;
 }
@@ -1463,8 +1746,8 @@ void SidebarClass::StripClass::Activate(void)
 // FUNCTION: GAMEMD 0x006A83E0
 void SidebarClass::StripClass::Deactivate(void)
 {
-	for (int index = 0; index < 60; index++) {
-		Map.Remove_A_Button(SelectButton[ID * 60 + index]);
+	for (int index = 0; index < SELECT_STRIDE; index++) {
+		Map.Remove_A_Button(SelectButton[ID * SELECT_STRIDE + index]);
 	}
 }
 
@@ -1623,7 +1906,11 @@ bool SidebarClass::StripClass::Scroll(bool up, int amount)
 			if (TopIndex + rows / 2 >= Map.DiplomacyNumHouses) {
 				return false;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if ((TopIndex + rows) * Sidebar_Grid_Columns() >= BuildableCount) {
+#else
 		} else if ((TopIndex + rows) * 2 >= BuildableCount) {
+#endif
 			return false;
 		}
 		Scroller += amount;
@@ -1670,8 +1957,13 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 	if (!IsScrolling && Scroller) {
 		int rows = Map.Max_Visible();
 		int count = BuildableCount;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int columns = Sidebar_Grid_Columns();
+		int visible = rows * columns;
+#else
 		int columns = 2;
 		int visible = rows * 2;
+#endif
 		if (PlayerPtr == DAT_00AC1198) {
 			count = Map.DiplomacyNumHouses;
 			rows /= 2;
@@ -1852,7 +2144,11 @@ wchar_t const * SidebarClass::StripClass::Help_Text(int id)
 unsigned short const * SidebarClass::StripClass::Help_Text(int id)
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int i = id + TopIndex * Sidebar_Grid_Columns();
+#else
 	int i = id + TopIndex * 2;
+#endif
 	if (GameActive) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (i >= 0 && i < BuildableCount) {
@@ -1931,18 +2227,21 @@ extern RGBClass DAT_00B0FA1C;
 wchar_t DAT_00B078B0[128];
 ConvertClass * FUN_0072F4D0(void);
 void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Print_Cameo_Text_On(Surface * surface, wchar_t const * text, Point2D const & point, Rect const & window, int width);
+#endif
 void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned short color, int alpha);
 
 #if defined(YR_X64_DX11)
 extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
 
-static void Draw_Cameo_Backdrop(Rect box)
+static void Draw_Cameo_Backdrop(Surface & target, Rect box)
 {
-	if (ODRComponentMask == 0xf800 && ODGComponentMask == 0x07e0 && ODBComponentMask == 0x001f &&
-		YR::Display::Try_Queue_Cameo_Backdrop(*SidebarSurface, box)) return;
+	if (&target == SidebarSurface && ODRComponentMask == 0xf800 && ODGComponentMask == 0x07e0 &&
+		ODBComponentMask == 0x001f && YR::Display::Try_Queue_Cameo_Backdrop(*SidebarSurface, box)) return;
 	// Long translated labels and partially scrolled rows can straddle the edge.
-	box = Intersect(box, SidebarSurface->Get_Rect());
-	if (box.Is_Valid()) ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+	box = Intersect(box, target.Get_Rect());
+	if (box.Is_Valid()) ODFillRectTrans(&box, &target, 0, 0xaf);
 }
 #endif
 
@@ -1972,7 +2271,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			}
 
 			int rows = Map.Max_Visible() + (IsScrolling ? 1 : 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int columns = Sidebar_Grid_Columns();
+#else
 			int columns = 2;
+#endif
 			int row = 0;
 
 			if (PlayerPtr == DAT_00AC1198) {
@@ -1996,7 +2299,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					int x = X + SidebarClass::Cameos_Width(col) - SidebarRect.X;
 					int y = Y + SidebarClass::Cameos_Height(row);
 					bool hover = false;
-					SelectClass & button = SelectButton[ID * 60 + row * columns + col];
+					SelectClass & button = SelectButton[ID * SELECT_STRIDE + row * columns + col];
 
 					if (IsScrolling) {
 						y -= DAT_00B0B500 - Slid;
@@ -2114,6 +2417,30 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						continue;
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// A smaller cell draws at native size into its own surface;
+					// the finished cell is then copied to its scaled rectangle.
+					const bool scaled_cells = Sidebar_Grid_Scaled();
+					const int design_x = x;
+					const int design_y = y;
+					Surface * target = SidebarSurface;
+					Rect text_clip = cliprect;
+					if (scaled_cells) {
+						Sidebar_Grid_Ensure_Frame();
+						if (!Sidebar_GridCell || !Sidebar_GridFrame) continue;
+						Sidebar_GridCell->Blit_From(Rect(0, 0, Sidebar_Grid_Frame_Width(), 50),
+							*Sidebar_GridFrame, Rect(0, 0, Sidebar_Grid_Frame_Width(), 50), false, true);
+						target = Sidebar_GridCell;
+						x = 0;
+						y = 1;
+						text_clip = Rect(0, 0, Sidebar_Grid_Frame_Width(), 50);
+					}
+#else
+					Surface * target = SidebarSurface;
+					Rect const & text_clip = cliprect;
+#endif
+					rect.Set(0, 0, x + 60, y + 48);
+
 #if defined(YR_X64_DX11)
 					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(row * columns + col));
 #endif
@@ -2123,28 +2450,34 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						image = AresUI::Picture(icon->pcx);
 					if (image && image->Get_Width() == 60 && image->Get_Height() == 48) {
 #if defined(YR_X64_DX11)
-						if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *image, Rect(x, y, 60, 48), false))
+						if (target != SidebarSurface ||
+							!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *image, Rect(x, y, 60, 48), false))
 #endif
-							SidebarSurface->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
+							target->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
 					} else if (shapefile) {
 						auto drawer = icon ? AresUI::Palette(icon->palette, CameoDrawer) : CameoDrawer;
-						Draw_Shape(*SidebarSurface, *drawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
+						Draw_Shape(*target, *drawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
 					}
 #else
 					if (shapefile != NULL) {
-						Draw_Shape(*SidebarSurface, *CameoDrawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
+						Draw_Shape(*target, *CameoDrawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
 					}
 #endif
 
 					if (hover) {
-						Rect box(x, y, 60, 48);
-						RGBClass color = DAT_00B0FA1C;
-						int pixel = DSurface::Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue());
-						SidebarSurface->Draw_Rect(rect, box, pixel);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!scaled_cells)
+#endif
+						{
+							Rect box(x, y, 60, 48);
+							RGBClass color = DAT_00B0FA1C;
+							int pixel = DSurface::Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue());
+							SidebarSurface->Draw_Rect(rect, box, pixel);
+						}
 					}
 
 					if (darken) {
-						Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)FileSystem::DARKEN_SHP, 0, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_DARKEN));
+						Draw_Shape(*target, *SidebarDrawer, (ShapeSet const *)FileSystem::DARKEN_SHP, 0, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_DARKEN));
 					}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2152,11 +2485,18 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 #else
 					if (Buildables[index].FlashEndFrame > Frame && Frame % 16 > 8) {
 #endif
-						Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)FileSystem::DARKEN_SHP, 0, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
+						Draw_Shape(*target, *SidebarDrawer, (ShapeSet const *)FileSystem::DARKEN_SHP, 0, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
 					}
 
 					if (name != NULL) {
-						Print_Cameo_Text(name, Point2D(x, y + 36), cliprect, 60);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (scaled_cells) {
+							Print_Cameo_Text_On(target, name, Point2D(x, y + 36), text_clip, 60);
+						} else
+#endif
+						{
+							Print_Cameo_Text(name, Point2D(x, y + 36), cliprect, 60);
+						}
 					}
 
 					int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
@@ -2172,11 +2512,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								Point2D pt(x + 60, y + 1);
 								Rect box = Drawing_GetTextDimensions(buffer, pt, style, 2, 1);
 #if defined(YR_X64_DX11)
-								Draw_Cameo_Backdrop(box);
+								Draw_Cameo_Backdrop(*target, box);
 #else
-								ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+								ODFillRectTrans(&box, target, 0, 0xaf);
 #endif
-								Fancy_Text_Print_Wide(L"%d", SidebarSurface, &cliprect, &pt, color, 0, style, total);
+								Fancy_Text_Print_Wide(L"%d", target, &text_clip, &pt, color, 0, style, total);
 								hasqueuecount = true;
 							}
 						}
@@ -2188,15 +2528,15 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							Point2D pt(x + 30, y + 1);
 							Rect box = Drawing_GetTextDimensions(state, pt, style, 2, 1);
 #if defined(YR_X64_DX11)
-							Draw_Cameo_Backdrop(box);
+							Draw_Cameo_Backdrop(*target, box);
 #else
-							ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+							ODFillRectTrans(&box, target, 0, 0xaf);
 #endif
-							Fancy_Text_Print_Wide(state, SidebarSurface, &cliprect, &pt, color, 0, style);
+							Fancy_Text_Print_Wide(state, target, &text_clip, &pt, color, 0, style);
 						}
 
 						if (!completed) {
-							Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)FileSystem::GCLOCK2_SHP, stage + 1, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
+							Draw_Shape(*target, *SidebarDrawer, (ShapeSet const *)FileSystem::GCLOCK2_SHP, stage + 1, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if ((factory && !factory->Is_Building()) || (index < BuildableCount && Buildables[index].unknown_10 == 2)) {
@@ -2209,25 +2549,43 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									Point2D pt(x + 2, y + 1);
 									Rect box = Drawing_GetTextDimensions(hold, pt, style, 2, 1);
 #if defined(YR_X64_DX11)
-									Draw_Cameo_Backdrop(box);
+									Draw_Cameo_Backdrop(*target, box);
 #else
-									ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+									ODFillRectTrans(&box, target, 0, 0xaf);
 #endif
-									Fancy_Text_Print_Wide(hold, SidebarSurface, &cliprect, &pt, color, 0, style);
+									Fancy_Text_Print_Wide(hold, target, &text_clip, &pt, color, 0, style);
 								} else {
 									TextPrintType style = TextPrintType(0x142);
 									Point2D pt(x + 30, y + 1);
 									Rect box = Drawing_GetTextDimensions(hold, pt, style, 2, 1);
 #if defined(YR_X64_DX11)
-									Draw_Cameo_Backdrop(box);
+									Draw_Cameo_Backdrop(*target, box);
 #else
-									ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+									ODFillRectTrans(&box, target, 0, 0xaf);
 #endif
-									Fancy_Text_Print_Wide(hold, SidebarSurface, &cliprect, &pt, color, 0, style);
+									Fancy_Text_Print_Wide(hold, target, &text_clip, &pt, color, 0, style);
 								}
 							}
 						}
 					}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (scaled_cells) {
+						const int cell_x = design_x;
+						const int cell_y = design_y - 1;
+						const int cell_width = SidebarClass::Cameos_Width(col + 1) - SidebarClass::Cameos_Width(col);
+						SidebarSurface->Blit_From(Rect(cell_x, cell_y, cell_width, DAT_00B0B500), *target,
+							Rect(0, 0, Sidebar_Grid_Frame_Width(), 50), false, true);
+						if (hover) {
+							Rect box(design_x, design_y, Sidebar_Cameo_Width(col), Sidebar_Cameo_Height());
+							RGBClass hover_color = DAT_00B0FA1C;
+							int pixel = DSurface::Build_Hicolor_Pixel(hover_color.Get_Red(),
+								hover_color.Get_Green(), hover_color.Get_Blue());
+							SidebarSurface->Draw_Rect(SidebarSurface->Get_Rect(), box, pixel);
+						}
+						Sidebar_Grid_Update_Cell(row, col, *target, hover);
+					}
+#endif
 				}
 			}
 
@@ -2405,11 +2763,16 @@ bool SidebarClass::StripClass::Recalc(void)
 
 	bool scroll = false;
 	int max_visible = Map.GetVisibleCameoCount();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int columns = Sidebar_Grid_Columns();
+#else
+	const int columns = 2;
+#endif
 	SmartPtr<BuildType> unshifted(new BuildType[max_visible]);
 
 	for (int i = 0; i < max_visible; i++) {
-		if (i + 2 * TopIndex < BuildableCount) {
-			unshifted[i] = Buildables[i + 2 * TopIndex];
+		if (i + columns * TopIndex < BuildableCount) {
+			unshifted[i] = Buildables[i + columns * TopIndex];
 		}
 	}
 
@@ -2504,8 +2867,8 @@ bool SidebarClass::StripClass::Recalc(void)
 		}
 
 		if (got_old && got_new) {
-			TopIndex -= (oldpos - newpos) / 2;
-			TopIndex = MAX(0, MIN(TopIndex, (BuildableCount - max_visible) / 2));
+			TopIndex -= (oldpos - newpos) / columns;
+			TopIndex = MAX(0, MIN(TopIndex, (BuildableCount - max_visible) / columns));
 		} else {
 			TopIndex = 0;
 		}
@@ -2543,7 +2906,11 @@ int SidebarClass::StripClass::SelectClass::Action(
 	TechnoTypeClass const *choice = 0;
 	int spc = -1;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int index = Strip->TopIndex * Sidebar_Grid_Columns() + Index;
+#else
 	int index = Strip->TopIndex * 2 + Index;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (index < 0 || index >= Strip->BuildableCount) return 1;
 #endif
@@ -3013,6 +3380,9 @@ void SidebarClass::Reposition_Sidebar(void)
 		SidebarMiddleShape = (ShapeSet const *)FileSystem::LoadFile("SIDEGDI2.SHP", false);
 		SidebarBottomShape = (ShapeSet const *)FileSystem::LoadFile("SIDEGDI3.SHP", false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Sidebar_Grid_Reset_Frame();
+#endif
 	Background.Set_Position(SidebarRect.X + 16, TacticalRect.Y);
 	Background.Flag_To_Redraw();
 	int x = 0;
@@ -3055,15 +3425,24 @@ void SidebarClass::Reposition_Sidebar(void)
 	Waypoint.Flag_To_Redraw();
 	Waypoint.DrawOffset.X = -SidebarRect.X;
 	int rows = Max_Visible();
-	int count = rows * COLUMNS;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int columns = Sidebar_Grid_Columns();
+#else
+	int columns = 2;
+#endif
+	int count = rows * columns;
 	for (int strip = 0; strip < STRIPS; strip++) {
 		for (int row = 0; row < rows; row++) {
-			for (int col = 0; col < COLUMNS; col++) {
-				int slot = strip * 60 + row * COLUMNS + col;
+			for (int col = 0; col < columns; col++) {
+				int slot = strip * StripClass::SELECT_STRIDE + row * columns + col;
 				StripClass::SelectClass *button = &StripClass::SelectButton[slot];
 				int cameo_y = DAT_00B0B4F8 + DAT_00B0B500 * row + 1;
-				int cameo_x = DAT_00B0B4F4 + DAT_00B0B4FC * col;
+				int cameo_x = DAT_00B0B4F4 + SidebarClass::Cameos_Width(col);
 				button->Set_Position(cameo_x, cameo_y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				button->Width = Sidebar_Cameo_Width(col);
+				button->Height = Sidebar_Cameo_Height();
+#endif
 				button->Flag_To_Redraw();
 			}
 		}
@@ -3081,9 +3460,16 @@ void SidebarClass::Reposition_Sidebar(void)
 			ToolTips->Remove(tooltip.ID);
 			ToolTips->Add(&tooltip);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (int index = 0; index < Sidebar_CameoTooltips; index++) {
+			ToolTips->Remove(GADGET_CAMEO + index);
+		}
+		Sidebar_CameoTooltips = count;
+#else
 		for (int index = 0; index < 60; index++) {
 			ToolTips->Remove(GADGET_CAMEO + index);
 		}
+#endif
 		for (int cameo = 0; cameo < count; cameo++) {
 			tooltip.ID = GADGET_CAMEO + cameo;
 			tooltip.Text = 0;
@@ -3146,7 +3532,11 @@ char const * SidebarClass::Help_Text(int id)
 		disabled = !TabButtons[tab].Is_Enabled();
 	} else {
 		int rows = Max_Visible();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (id >= 1000 && id < 1000 + rows * Sidebar_Grid_Columns()) return (char const *)Column[ActiveTabIndex].Help_Text(id - 1000);
+#else
 		if (id >= 1000 && id < 1000 + rows * 2) return (char const *)Column[ActiveTabIndex].Help_Text(id - 1000);
+#endif
 	}
 	if (disabled) {
 		swprintf(DAT_00B079B0, L"%s\n(%s)", text, StringTable::LoadString("Tip:Disabled", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 0x13f4));
@@ -3159,10 +3549,9 @@ char const * SidebarClass::Help_Text(int id)
 int SidebarClass::Max_Visible(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int side = AresUI::Style(Scen->PlayerSideIndex);
+	return Sidebar_Visible_Rows();
 #else
 	int side = Scen->PlayerSideIndex;
-#endif
 	int reserved;
 	if (side == 0) {
 		reserved = 0x1a;
@@ -3172,16 +3561,16 @@ int SidebarClass::Max_Visible(void)
 		reserved = 0x12;
 	}
 	return (SidebarRect.Y - DAT_00B0B4F8 - reserved + SidebarRect.Height - 7) / 50;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006AC430
 int SidebarClass::GetVisibleCameoCount(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int side = AresUI::Style(Scen->PlayerSideIndex);
+	return Sidebar_Visible_Rows() * Sidebar_Grid_Columns();
 #else
 	int side = Scen->PlayerSideIndex;
-#endif
 	int reserved;
 	if (side == 0) {
 		reserved = 0x1a;
@@ -3191,12 +3580,17 @@ int SidebarClass::GetVisibleCameoCount(void)
 		reserved = 0x12;
 	}
 	return (SidebarRect.Y - DAT_00B0B4F8 - reserved + SidebarRect.Height - 7) / 50 * 2;
+#endif
 }
 
 #include "bitfont.h"
 
 // FUNCTION: GAMEMD 0x006AC480
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Print_Cameo_Text_On(Surface * surface, wchar_t const * text, Point2D const & point, Rect const & window, int width)
+#else
 void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width)
+#endif
 {
 	if (Map.IsCameoText && text != NULL) {
 		Point2D xy = point;
@@ -3216,9 +3610,20 @@ void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Re
 		int text_height;
 		font->GetTextDimension(text, &text_width, &text_height, width);
 		xy.Y += font->field_1C - text_height;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BitText::Instance->DrawText(font, surface, text, xy.X, xy.Y, width, 0, 0, 0, 0);
+#else
 		BitText::Instance->DrawText(font, SidebarSurface, text, xy.X, xy.Y, width, 0, 0, 0, 0);
+#endif
 	}
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width)
+{
+	Print_Cameo_Text_On(SidebarSurface, text, point, window, width);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x006AC5D0
 HRESULT SidebarClass::Load(IStream * stream)
@@ -3426,8 +3831,18 @@ void SidebarClass::FUN_006A5130(bool full)
 #else
 	int side = Scen->PlayerSideIndex;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Sidebar_GridColumns = Sidebar_Grid_Resolve_Columns();
+	const int row_height = Sidebar_Grid_Row_Height();
+	const int rows = Max_Visible();
+	DAT_00B0B500 = row_height;
+	DAT_00B0B504 = rows * row_height;
+	YR::Display::Set_Sidebar_Cameo_Hud_Fits(rows * Sidebar_Grid_Columns() <= YR::Display::SidebarCameoHudSlots);
+	Sidebar_Grid_Ensure_Screen(rows);
+#else
 	DAT_00B0B500 = 50;
 	DAT_00B0B504 = Max_Visible() * 50;
+#endif
 	if (side == 0) {
 		DAT_00B0B50C = DAT_00B0B4F8 + DAT_00B0B504 + 7;
 		DAT_00B0B510 = 46;
@@ -3438,7 +3853,11 @@ void SidebarClass::FUN_006A5130(bool full)
 		DAT_00B0B50C = DAT_00B0B4F8 + DAT_00B0B504 + 7;
 		DAT_00B0B510 = 45;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DAT_00B0B514 = row_height;
+#else
 	DAT_00B0B514 = 50;
+#endif
 	DAT_00B0B4F4 = SidebarRect.X + 22;
 	if (side == 0) {
 		DAT_00B0B4DC = SidebarRect.X + 20;

@@ -2374,11 +2374,12 @@ void Begin_Sidebar_Pips(Surface& target)
 
 bool Can_Queue_Sidebar(Surface& target)
 {
-    // A scaled sidebar is composited from its finished surface, so its HUD
-    // draws into that surface in software instead of the deferred scene.
+    // A scaled sidebar or a smaller cameo grid is composited from its finished
+    // surface, so its HUD draws there in software instead of the deferred scene.
     return batch.frameActive && Sprites_Enabled() && &target == SidebarSurface &&
         DepthBuffer && AlphaBuffer && !target.Is_Direct_Draw() && !target.Is_Locked() &&
-        YR::Display::Sidebar_Scale_Native();
+        YR::Display::Sidebar_Scale_Native() && YR::Display::Sidebar_Columns_Native() &&
+        YR::Display::Sidebar_Cameo_Hud_Fits();
 }
 
 #include "game/gpu_panel_draw.inl"
@@ -2464,6 +2465,7 @@ SidebarInputScope::SidebarInputScope(bool eligible)
     // retained HUD, or capture buttons on a software-only display.
     if (!eligible || sidebarHudUsed || sidebarInput || batch.frameActive || sidebarPips ||
         !Sprites_Enabled() || !YR::Display::Sidebar_Scale_Native() ||
+        !YR::Display::Sidebar_Columns_Native() || !YR::Display::Sidebar_Cameo_Hud_Fits() ||
         !Get_Game_D3D11_Device(batch.device, batch.context) ||
         batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()) return;
     sidebarInput = this;
@@ -2481,7 +2483,8 @@ bool Try_Queue_Input_Button(Surface& target, ConvertClass& convert, const ShapeS
     const Point2D& point, const Rect& window)
 {
     if (!sidebarInput || batch.frameActive || &target != SidebarSurface || !DepthBuffer || !AlphaBuffer ||
-        !YR::Display::Sidebar_Scale_Native() ||
+        !YR::Display::Sidebar_Scale_Native() || !YR::Display::Sidebar_Columns_Native() ||
+        !YR::Display::Sidebar_Cameo_Hud_Fits() ||
         typeid(target) != typeid(DSurface) || target.Is_Direct_Draw() || target.Is_Locked() ||
         !target.Can_Lock() || pixelBorrows.Exposed(&target)) return false;
     const auto draw = Describe_Hud_Shape(target, convert, Sidebar_Art(shape), frame, point, window, SHAPE_NORMAL);

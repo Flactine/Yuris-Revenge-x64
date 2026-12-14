@@ -87,5 +87,76 @@ int main()
 		}
 	}
 
+	// Build-grid columns keep the same two-column span and shrink the rows.
+	Set_Sidebar_Columns(2);
+	Require(Sidebar_Columns_Configured() == 2 && Sidebar_Columns_Native(), "columns default");
+	Set_Sidebar_Columns(3);
+	Require(!Sidebar_Columns_Native() && Sidebar_Columns_Configured() == 3, "three columns");
+	Set_Sidebar_Columns(SidebarColumnsMax);
+	Require(Sidebar_Columns_Configured() == SidebarColumnsMax, "five columns");
+	Set_Sidebar_Columns(6);
+	Require(Sidebar_Columns_Configured() == 2, "unknown columns read as original");
+	Set_Sidebar_Columns(1);
+	Require(Sidebar_Columns_Configured() == 2, "too few columns read as original");
+	Set_Sidebar_Cameo_Hud_Fits(false);
+	Require(!Sidebar_Cameo_Hud_Fits(), "hud scope limit");
+	Set_Sidebar_Cameo_Hud_Fits(true);
+
+	Require(Sidebar_Grid_Row_Height(2) == 50, "two-column row height");
+	Require(Sidebar_Grid_Row_Height(3) == 33, "three-column row height");
+	Require(Sidebar_Grid_Row_Height(4) == 25, "four-column row height");
+	Require(Sidebar_Grid_Row_Height(5) == 20, "five-column row height");
+
+	for (int base = 63; base <= 64; ++base) {
+		for (int columns = SidebarColumnsMin; columns <= SidebarColumnsMax; ++columns) {
+			int previous = 0;
+			for (int column = 0; column <= columns; ++column) {
+				const int position = Sidebar_Column_Position(base, columns, column);
+				if (column) Require(position > previous, "column positions must grow");
+				previous = position;
+				if (column < columns) {
+					const int span = Sidebar_Cell_Span(base, columns, column);
+					Require(span >= 1, "every column has a cell");
+					Require(Sidebar_Cameo_Width(base, columns, column) >= 1, "every cameo has a pixel");
+				}
+			}
+			Require(previous == base * 2, "columns keep the original grid span");
+			const int rowHeight = Sidebar_Grid_Row_Height(columns);
+			Require(Sidebar_Cameo_Height(rowHeight) >= 1, "every row has a cameo");
+		}
+	}
+	Require(Sidebar_Column_Position(63, 2, 1) == 63, "two columns keep the original step");
+	Require(Sidebar_Column_Position(64, 2, 1) == 64, "Soviet two columns keep the original step");
+	Require(Sidebar_Cell_Span(63, 3, 0) == 42, "three columns share the allied span");
+	Require(Sidebar_Column_Position(63, 3, 3) == 126, "three columns end at the allied span");
+	Require(Sidebar_Cameo_Width(63, 3, 0) == 40, "three-column cameo width");
+	Require(Sidebar_Cameo_Width(63, 2, 0) == 60, "original cameo width");
+	Require(Sidebar_Cameo_Width(0, 2, 0) == 60, "missing layout step keeps the cameo width");
+	Require(Sidebar_Cameo_Width_In_Cell(63, 63) == 60, "native cell cameo width");
+	Require(Sidebar_Cameo_Width_In_Cell(48, 63) == 46, "scaled cell cameo width");
+	Require(Sidebar_Cameo_Height(50) == 48, "original cameo height");
+	Require(Sidebar_Cameo_Height(33) == 32, "three-column cameo height");
+
+	// 150% scales the three-column cells back to their native screen size, so
+	// the hires grid keeps the cameo at its original 60x48 pixels.
+	Set_Sidebar_Scale_Percent(150);
+	{
+		const int origin = Sidebar_To_Screen(22);
+		const int cell = Sidebar_To_Screen(22 + Sidebar_Cell_Span(63, 3, 0)) - origin;
+		Require(cell == 63, "three-column cell is native width at 150%");
+		Require(Sidebar_Cameo_Width_In_Cell(cell, 63) == 60, "three-column cameo is native width at 150%");
+		const int rowOrigin = Sidebar_To_Screen(227);
+		const int row = Sidebar_To_Screen(227 + Sidebar_Grid_Row_Height(3)) - rowOrigin;
+		Require(row == 49, "three-column row is native height at 150%");
+		Require(Sidebar_Cameo_Height(row) == 48, "three-column cameo is native height at 150%");
+	}
+	Set_Sidebar_Scale_Percent(SidebarScaleNormal);
+
+	Set_Sidebar_Tooltip_Bounds(3, 4, 5, 6);
+	Require(sidebarTooltipBox.Valid && sidebarTooltipBox.X == 3 && sidebarTooltipBox.Width == 5,
+		"tooltip bounds are recorded");
+	Clear_Sidebar_Tooltip_Bounds();
+	Require(!sidebarTooltipBox.Valid, "tooltip bounds are cleared");
+
 	std::printf("sidebar scale checks passed\n");
 }

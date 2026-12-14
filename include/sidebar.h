@@ -174,7 +174,15 @@ class SidebarClass : public PowerClass
 					OBJECT_WIDTH=64,
 					MAX_VISIBLE=4,
 					MAX_SLOTS=20,
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Smaller cameo cells show many more rows; the four strips each
+					// hold every button the largest supported grid can show.
+					SELECT_STRIDE=1024,
+					SELECT_BUTTONS=SidebarClass::STRIPS * SELECT_STRIDE,
+#else
+					SELECT_STRIDE=60,
 					SELECT_BUTTONS=240,
+#endif
 					SCROLL_RATE=OBJECT_HEIGHT,
 					UP_X_OFFSET=5,
 					UP_Y_OFFSET=25,

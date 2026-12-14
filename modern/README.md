@@ -119,4 +119,25 @@ the deferred GPU sidebar HUD and the GPU radar panel so their software result
 is what the scaled copy shows; the scaled copy itself uses the existing
 DSurface scaled blit. [Running the game](../README.md#sidebar-scale)
 
+`[Video] SidebarColumns=<2..5>` widens the build grid without moving the
+sidebar. Above two columns each cell is drawn at its native size into a
+reusable 16-bit surface and copied to its smaller design rectangle; the row
+keeps the SIDE2 panel edges at full width and the cell frames scale with the
+cells. With a sidebar scale above 100 the same native cell is instead scaled
+once into a screen-resolution grid surface, which is overlaid after the
+finished sidebar copy; the sidebar tooltip rectangle is left out of that
+overlay so the scaled sidebar keeps the tooltip. The extra surface and copy
+exist only when both options are active; the 100% and two-column paths are
+unchanged. The button storage holds `SELECT_STRIDE` slots per strip, rows are
+clamped to that capacity, and the deferred HUD is off while columns differ
+from two because the software cell copy owns the result. The deferred HUD is
+also off when the visible grid needs more than the 60 cameo panel parts, which
+is what a native two-column grid needs above 1080 pixels. Observer lists keep
+the two-column layout. `yr_sidebar_scale_check` covers the row height, column
+positions and cameo sizes for two to five columns. The cameo tooltip list has
+one entry per visible cell (bounded by `SELECT_STRIDE` per strip) and is rebuilt
+on reposition; the tooltip manager's existing positional lookup visits those
+entries on mouse moves. Per-cell regions are required for per-cell help text;
+avoiding them would need a grid lookup inside the tooltip manager.
+
 The x64 migration checklist is in [MIGRATION.md](MIGRATION.md).
