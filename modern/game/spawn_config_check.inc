@@ -52,6 +52,14 @@ static void SpawnConfigChecks()
     cfg.slots[0].spectator = true;
     cfg.slots[0].start = 7;
     Check(StartError(cfg, 2) == nullptr, "spawn observer does not reserve a start");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nPlayerCount=1\nIsSpectator=True\nAIPlayers=2\n"
+                "[IsSpectator]\nMulti1=True\n[SpawnLocations]\nMulti1=90\nMulti2=1\n") &&
+        cfg.slots[0].spectator && cfg.slots[0].start == -1 && cfg.slots[1].start == 1 &&
+        cfg.slots[2].start == -1 && !StartError(cfg, 2) && StartError(cfg, 1),
+        "CnCNet observer waypoint 90 leaves both map starts for the fixed and random AI");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nAIPlayers=1\n[IsSpectator]\nMulti1=1\n"
+                "[SpawnLocations]\nMulti1=90\n") && cfg.slots[0].spectator && cfg.slots[0].start == -1,
+        "per-slot observer flag alone enables the CnCNet marker");
     Check(parse("[Settings]\nScenario=spawnmap.ini\nPlayerCount=1\nProtocol=0\nFrameSendRate=2\n"
                 "AIPlayers=7\nAIDifficulty=2\nSeed=4294967295\n[IsSpectator]\nMulti1=1\n"
                 "[HandicapDifficulty]\nMulti8=0\n[SpawnLocations]\nMulti2=7\nMulti8=7\n") &&
@@ -74,6 +82,10 @@ static void SpawnConfigChecks()
     auto rejected = [&](const char* extra) {
         return !parse(std::string("[Settings]\nScenario=spawnmap.ini\n") + extra) && !error.empty();
     };
+    Check(rejected("[SpawnLocations]\nMulti1=90") && rejected("AIPlayers=1\n[SpawnLocations]\nMulti2=90") &&
+        rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=89") &&
+        rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=90x"),
+        "observer marker cannot replace a player or AI start or admit invalid waypoints");
     Check(rejected("PlayerCount=2") && rejected("[Other1]\nName=second") && rejected("ForceMultiplayer=True") &&
         rejected("[Tunnel]\nPort=5000") && rejected("ReplayFile=x.yrpl"),
         "spawn refuses incomplete network and playback requests before launching an offline scenario");
@@ -154,6 +166,7 @@ static void SpawnConfigChecks()
         invalid(direct, "Color=9", "Color=2") && invalid(direct, "Color=9", "Color=0") &&
         invalid(direct, "Color=2", "Color=-1") && invalid(direct, "Side=5", "") &&
         invalid(direct, "Side=5", "Side=5\nIsSpectator=True") &&
+        invalid(direct, "Multi1=2", "Multi1=90") &&
         invalid(direct, "HouseAllyTwo=0", "HouseAllyTwo=3") && invalid(direct, "Multi1=2", "Multi1=8"),
         "spawn network rejects missing, conflicting, out-of-range and unsupported player data");
     Check(invalid(direct, "127.0.0.1", "0.0.0.0") && invalid(direct, "127.0.0.1", "127.0.0.256") &&

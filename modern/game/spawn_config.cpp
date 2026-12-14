@@ -219,10 +219,13 @@ void ReadSlots(const Reader& read, Config& cfg)
             if (!read.error.empty()) return;
             usedColors |= 1u << slot.color;
         }
-        read.Number(key, slot.start, -2, 7, "SpawnLocations");
-        if (slot.start < 0) slot.start = -1;
         read.Flag(key, slot.spectator, "IsSpectator");
         if ((network || i) && slot.spectator) read.Invalid("IsSpectator", key);
+        // CnCNet's RandomizeStart writes 90 for observers, not a map waypoint.
+        constexpr int ObserverWaypoint = 90;
+        read.Number(key, slot.start, -2, slot.spectator ? ObserverWaypoint : 7, "SpawnLocations");
+        if (slot.start < 0 || slot.start == ObserverWaypoint) slot.start = -1;
+        else if (slot.start > 7) read.Invalid("SpawnLocations", key);
         sprintf_s(group, "%s_Alliances", key);
         if (!read.ini.Is_Present(group)) continue;
         // HouseAllyOne may be absent even when HouseAllyTwo is present.
