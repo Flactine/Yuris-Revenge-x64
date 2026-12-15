@@ -155,6 +155,31 @@ static void SpawnConfigChecks()
         "[HouseCountries]\nMulti3=2\nMulti4=3\n[HouseColors]\nMulti3=1\nMulti4=4\n" + observers) &&
         cfg.Observer(0) && cfg.Observer(1) && !cfg.Observer(2) && !cfg.Observer(3) &&
         !StartError(cfg, 2) && StartError(cfg, 1), "two observers watch two AIs on a two-start map");
+    ObservedTeams networkTeams;
+    for (unsigned id : {0u, 1u, 2u, 3u}) networkTeams.Include(cfg, id);
+    Check(cfg.aiOnly && networkTeams.alive == 12 && !networkTeams.Finished(),
+        "two observers cannot settle an ongoing AI battle");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSpectator=True\nAIPlayers=7\nAlliesAllowed=True\n"
+                "[SpawnLocations]\nMulti1=90\n") && cfg.aiOnly, "seven AI free-for-all");
+    for (unsigned remaining = 7; remaining > 0; --remaining) {
+        ObservedTeams teams;
+        for (unsigned id = 0; id <= remaining; ++id) teams.Include(cfg, id);
+        teams.Include(cfg, 8); // Neutral
+        teams.Include(cfg, 9); // Special
+        Check(teams.Finished() == (remaining == 1), "only the last free-for-all AI ends the game");
+    }
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSpectator=True\nAIPlayers=3\n"
+                "[Multi2_Alliances]\nHouseAllyOne=2\nHouseAllyTwo=3\n"
+                "[Multi3_Alliances]\nHouseAllyOne=1\n[Multi4_Alliances]\nHouseAllyOne=1\n"),
+        "read observer teams");
+    ObservedTeams paired;
+    paired.Include(cfg, 1);
+    paired.Include(cfg, 2);
+    Check(paired.Finished(), "two surviving team members win together");
+    paired.Include(cfg, 3);
+    Check(!paired.Finished(), "a shared ally does not make all survivors teammates");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nAIPlayers=7\n") && !cfg.aiOnly,
+        "a human participant retains normal victory handling");
     const std::string relay = "[Settings]\nScenario=spawnmap.ini\nPlayerCount=2\nGameID=9\nSeed=-1\n"
         "Host=No\nName=Oak\nPort=65535\nSide=1\nColor=0\nMaxAhead=5\n"
         "[Tunnel]\nIp=127.0.0.1\nPort=41105\n[Other1]\nIp=0.0.0.0\nName=Elm\nPort=7\nSide=0\nColor=1\n";

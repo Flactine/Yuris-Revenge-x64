@@ -3008,11 +3008,19 @@ void HouseClass::MPlayer_Defeated(void)
 		FUN_004068E0("MPlayer_Defeated() - Opponent %s has been defeated\n", (char const *)IniName);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* lobby = YR::Spawn::Current();
+	const bool watchingAI = lobby && lobby->aiOnly;
+	YR::Spawn::ObservedTeams survivors;
+#endif
 	num_alive = 0;
 	num_humans = 0;
 	for (i = 0; i < Houses.Count(); i++) {
 		hptr = Houses[i];
 		if (hptr && !hptr->IsDefeated && !hptr->Class->IsMultiplayPassive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (watchingAI) survivors.Include(*lobby, hptr->HeapID);
+#endif
 			if (hptr->Is_Human_Player()) {
 				num_humans++;
 			}
@@ -3022,6 +3030,13 @@ void HouseClass::MPlayer_Defeated(void)
 	FUN_004068E0("MPlayer_Defeated() - Alive = %d, Humans = %d\n", num_alive, num_humans);
 
 	all_allies = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A pure spectator lobby has no human combatants. Use its starting
+	// teams, never a temporary in-game pact or the local observer's state.
+	if (watchingAI) {
+		if (!survivors.Finished()) return;
+	} else
+#endif
 	for (i = 0; i < Houses.Count(); i++) {
 		hptr = Houses[i];
 		if (!hptr || hptr->IsDefeated || hptr->Class->IsMultiplayPassive) {
@@ -4896,6 +4911,11 @@ bool HouseClass::Is_Allowed_To_Ally(HouseClass * house) const
 // FUNCTION: GAMEMD 0x00501640
 void HouseClass::Computer_Paranoid(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// There is no human enemy in an AI exhibition. Do not merge the AI
+	// opponents into a single alliance when a computer is eliminated.
+	if (const auto* lobby = YR::Spawn::Current(); lobby && lobby->aiOnly) return;
+#endif
 	bool paranoid = Rule->AlliesAllowed;
 	if (!((Session.MPGameMode && Session.MPGameMode->vt_entry_04()) || paranoid)) {
 		return;

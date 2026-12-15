@@ -29,6 +29,7 @@ struct Config {
     Peer players[8]{}; // Network only: local player, then Other1 to Other7.
     int playerCount = 1;
     bool host = false;
+    bool aiOnly = false; // All human slots are spectators, independent of local peer order.
     std::uint32_t gameID = 0;
     int protocol = 2, frameSendRate = 4, maxAhead = 24;
     char tunnelIp[16]{};
@@ -45,6 +46,22 @@ struct Config {
     {
         return house < 8 && house < unsigned(playerCount) && slots[house].spectator;
     }
+};
+// Accumulate all surviving participants during the existing defeat count.
+// A team must be reciprocal for every pair, not just allied to a common leader.
+struct ObservedTeams {
+    unsigned alive = 0;
+    unsigned common = ~0u;
+
+    void Include(const Config& config, unsigned house)
+    {
+        if (house < unsigned(config.playerCount) || house >= unsigned(config.playerCount + config.aiPlayers)
+            || house >= 8) return;
+        const unsigned self = 1u << house;
+        alive |= self;
+        common &= config.slots[house].allies | self;
+    }
+    bool Finished() const { return (alive & ~common) == 0; }
 };
 bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
 bool ReadConfig(Config& cfg, std::wstring& error);

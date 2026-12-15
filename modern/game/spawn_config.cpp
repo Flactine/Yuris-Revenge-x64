@@ -248,6 +248,7 @@ void ReadSlots(const Reader& read, Config& cfg)
                 slot.allies |= 1u << index;
         }
     }
+    cfg.aiOnly = participants > 0 && participants == cfg.aiPlayers;
     if (!participants && read.error.empty())
         read.error = L"Observers need at least one active player or computer opponent.";
 }
