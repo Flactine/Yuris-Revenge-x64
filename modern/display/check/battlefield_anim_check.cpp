@@ -11,6 +11,8 @@
 #include "anim.h"
 #include "building.h"
 #include "builtype.h"
+#include "cell.h"
+#include "house.h"
 #include "convert.h"
 #include "display.h"
 #include "dsurface.h"
@@ -255,6 +257,59 @@ public:
     Coord Render_Coord() const override { return Coord(640, 640, 0); }
 };
 
+// SOV01UMD returns to previously discovered structures after action 51.
+// Reopening a foundation must schedule the upper floors without a garrison.
+bool Check_Building_Reveal(Scene& scene)
+{
+    struct Civilian : TechBuilding {
+        Civilian() : TechBuilding(NoInitClass()) {}
+        Coord Center_Coord() const override { return Render_Coord(); }
+        Rect Get_Render_Rect() override { return Bounds; }
+        mutable bool drawn = false;
+        void Draw_It(Point2D const&, Rect const& clip) const override { drawn = clip == Bounds; }
+    };
+    auto storage = std::make_unique<unsigned char[]>(sizeof(Civilian));
+    auto& building = *::new (storage.get()) Civilian;
+    building.AbstractFlags = 3;
+    building.IsDown = building.IsDiscoveredByPlayer = true;
+    building.IsInLimbo = building.IsToDisplay = false;
+    auto owner = std::make_unique<unsigned char[]>(sizeof(HouseClass));
+    auto* savedPlayer = PlayerPtr;
+    PlayerPtr = ::new (owner.get()) HouseClass(NoInitClass());
+    CellClass cell;
+    cell.CellID = Cell(2, 2);
+    cell.Height = 0;
+    cell.OccupierPtr = &building;
+    auto& slot = Map.Array[2 + 2 * MAP_CELL_W];
+    auto* old = std::exchange(slot, &cell);
+    auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    layer.Clear();
+    const bool submitted = layer.Submit(&building, false);
+    cell.IsMapped = false;
+    Map.Reveal_Nearby_Technos(&cell, PlayerPtr, true);
+    bool ok = submitted && !building.IsToDisplay;
+    cell.IsMapped = true;
+    Map.Reveal_Nearby_Technos(&cell, PlayerPtr, true);
+    Map.Reveal_Nearby_Technos(&cell, PlayerPtr, true);
+    ok = ok && building.IsToDisplay && scene.tactical.IsToRedraw;
+    scene.tactical.Register_Dirty_Buildings(Bounds);
+    ok = ok && !building.IsToDisplay && Tactical::DirtyAreas.Count() == 1
+        && Tactical::DirtyAreas[0].Area == Bounds;
+    const Rect noPan(0, 0, 0, 0);
+    scene.tactical.Render_Buildings(noPan, noPan, false);
+    ok = ok && building.drawn;
+    building.drawn = false;
+    building.IsFogged = true;
+    scene.tactical.Render_Buildings(noPan, noPan, false);
+    ok = ok && !building.drawn;
+    scene.tactical.Reset_Dirty_Rectangles();
+    layer.Clear();
+    slot = old;
+    cell.OccupierPtr = nullptr;
+    PlayerPtr = savedPlayer;
+    return Require(ok, "remapped building did not invalidate its full sprite");
+}
+
 bool Check_Tech_Animation(ID3D11Device& device, ID3D11DeviceContext& context, Scene& scene)
 {
     BuildingTypeClass type("TECHFIXTURE");
@@ -380,6 +435,7 @@ int main(int argc, char** argv)
     ConvertClass drawer(palette, palette, *scene.target, 5, false);
     AnimDrawer = &drawer;
 
+    if (!Check_Building_Reveal(scene)) return 1;
     if (!Check_Tech_Animation(*device.Get(), *context.Get(), scene)) return 1;
 
     Animation first("FIRST", 1, 0, true);

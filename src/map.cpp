@@ -5958,6 +5958,9 @@ void MapClass::FUN_00577C90(HouseClass * house)
 			FUN_004068E0("We tried to reset the shroud without an owner");
 		}
 		Map.Update_Technos_Visibility(false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.Reshroud();
+#endif
 		Reset_Iterator();
 		CellClass * cellptr = Iterate();
 		while (cellptr != NULL) {
@@ -10494,6 +10497,16 @@ void MapClass::Reveal_Nearby_Technos(CellClass * cptr, HouseClass * house, bool 
 			}
 			TechnoClass * t = cellptr->Cell_Techno();
 			if (t != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// A newly mapped foundation uncovers more than its 60x30 tile.
+				// Revealed() can be a no-op for an already discovered building.
+				// Ask the ordinary dirty-building pass for its entire sprite.
+				if (onradar && cptr->IsMapped && house && house == PlayerPtr
+					&& t->RTTI == RTTI_BUILDING && !t->IsToDisplay) {
+					// Bypass TechnoClass::Mark's radio side effects on this local draw.
+					t->ObjectClass::Mark(MARK_CHANGE);
+				}
+#endif
 				t->Revealed(house);
 			}
 		}

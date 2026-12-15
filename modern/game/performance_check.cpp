@@ -190,6 +190,20 @@ int main(int argc, char** argv) {
     }
     std::printf("shroud visits %u / %d, index %zu bytes\n", visits, 100*side*side, sizeof(s));
     CHECK(visits < 25000);
+    // SOV01UMD reapplies shroud while moving between two disjoint areas.
+    // A counter already at zero may stay zero even when the script unmaps it.
+    s.Pending(XY{8, 12});
+    s.Reshroud();
+    s.Reshroud();
+    CHECK(s.pending.Has(s.Key(8,12)));
+    unsigned restored = 0;
+    s.ForEach(s.shadow, [&](int, int) { ++restored; });
+    CHECK(restored == side * side);
+    s.ForEach(s.shadow, [&](int, int) { ++restored; });
+    CHECK(restored == side * side);
+    s.Invalidate();
+    s.Reshroud();
+    CHECK(!s.ready);
     wchar_t dir[MAX_PATH], file[MAX_PATH];
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));

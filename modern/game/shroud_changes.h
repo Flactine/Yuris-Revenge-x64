@@ -55,6 +55,11 @@ struct State {
 
     static unsigned Key(int x, int y) { return (x + y) * 512 + x; }
     void Invalidate() { ready = false; }
+    // Action 51 rewrites mapped bits even without a shroud counter crossing.
+    // The map diamond and pending counter transitions are still valid.
+    void Reshroud() {
+        if (ready) shadow = valid;
+    }
     void BeginMap() {
         std::memset(&valid, 0, sizeof valid);
         std::memset(&pending, 0, sizeof pending);

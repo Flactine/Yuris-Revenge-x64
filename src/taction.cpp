@@ -1462,6 +1462,11 @@ bool TActionClass::TAction_CHANGE_ZOOM(HouseClass * , ObjectClass * , TriggerCla
 // FUNCTION: GAMEMD 0x006E21E0
 bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A script can replace the playable area without moving the camera.
+	// Radar refresh alone leaves the previous terrain and depth reusable.
+	if (Map.LocalRect != TriggerRect) Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+#endif
 	Map.LocalRect = TriggerRect;
 	Map.Reset_Radar();
 
