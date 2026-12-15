@@ -1723,6 +1723,7 @@ void BuildingClass::AI(void)
 		FUN_004549B0();
 		WasOnline = powered;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Factory) Factory->Set_Local_Power(powered && IsPoweredOn);
 		if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
 #endif
 	} else if (Class->WorkingSound != -1 || Class->NotWorkingSound != -1) {
@@ -1881,7 +1882,11 @@ void BuildingClass::AI(void)
 
 		Repair_AI();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->ToBuild != RTTI_NONE && powered && IsPoweredOn) {
+#else
 		if (Class->ToBuild != RTTI_NONE) {
+#endif
 			Factory_AI();
 		}
 
@@ -7139,15 +7144,48 @@ Coord BuildingClass::Target_Coord(void) const
 	return(Class->TargetCoordOffset + center);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Can_Dock_Order(const BuildingClass& pad, const AircraftTypeClass& plane, const TechnoClass* product)
+{
+	return (!plane.Dock.Count() || plane.Dock.Is_In_List(pad.Class)) && pad.HasFreeLink(product);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004500F0
 void BuildingClass::Factory_AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (EMPLockRemaining) return;
+	if (EMPLockRemaining || !IsPoweredOn) return;
+	// Suspended orders own their product until resumed or explicitly cancelled.
+	if (Factory && Factory->Is_Suspended() && !Factory->Has_Completed()) return;
 #endif
 	if (Factory != NULL && Factory->Has_Completed() && PlacementDelay == 0) {
 		TechnoClass * product = Factory->Get_Object();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Rule->AllowParallelAIQueues && product && product->Fetch_RTTI() == RTTI_AIRCRAFT &&
+			!House->Is_Human_Player()) {
+			auto& plane = *static_cast<const AircraftTypeClass*>(product->Techno_Type_Class());
+			if (plane.IsAirportBound && !Can_Dock_Order(*this, plane, product)) {
+				// Another aircraft may have landed since the order began. Transfer the
+				// completed order intact, preserving the house's single queue pointer.
+				std::uint64_t cursor = 0;
+				while (auto next = BuildingIndex::NextFactory(House, RTTI_AIRCRAFTTYPE, Class->Naval, cursor)) {
+					cursor = next.Token;
+					auto* pad = next.Building;
+					if (pad == this || pad->Factory || pad->House != House || !pad->IsActive || pad->IsInLimbo ||
+						pad->IsBeingWarpedOut() || pad->Deactivated || !pad->IsPoweredOn || !pad->IsPowerOnline() ||
+						pad->MissionQueue == MISSION_DECONSTRUCTION || pad->MissionQueue == MISSION_CONSTRUCTION ||
+						!Can_Dock_Order(*pad, plane, product)) continue;
+					pad->Factory = Factory;
+					Factory = nullptr;
+					return;
+				}
+				PlacementDelay = MAX(1, int(Rule->PlacementDelay * TICKS_PER_MINUTE));
+				return;
+			}
+		}
+#endif
 		switch (Exit_Object(product, CELL_NONE)) {
 			case 0:
 				if (product->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)product)->Class->Naval) {
@@ -7194,6 +7232,10 @@ void BuildingClass::Factory_AI(void)
 				TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (techno && !AresFactories::Allows(*Class, *techno)) return;
+				if (slot && techno && techno->Fetch_RTTI() == RTTI_AIRCRAFTTYPE) {
+					auto& plane = *static_cast<const AircraftTypeClass*>(techno);
+					if (plane.IsAirportBound && !Can_Dock_Order(*this, plane, nullptr)) return;
+				}
 #endif
 				if (techno != NULL) {
 					if (techno->Fetch_RTTI() == RTTI_UNITTYPE) {
@@ -7978,6 +8020,7 @@ void BuildingClass::Power_On(void)
 #endif
 	IsPoweredOn = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Factory) Factory->Set_Local_Power(IsPowerOnline());
 	if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
 	if (Class->IsSensorArray) SensorArrayActivate(CELL_NONE);
 	if (Class->DetectDisguise) DisguiseDetectorActivate(CELL_NONE);
@@ -8000,6 +8043,7 @@ void BuildingClass::Power_Off(void)
 {
 	IsPoweredOn = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Factory) Factory->Set_Local_Power(false);
 	if (Class->IsPowerProvider) BuildingIndex::Synchronize(this);
 	if (House && House->FirestormDefenseActivated) AresFirestorm::Offline(*this);
 	AresPrism::Cancel(*this);

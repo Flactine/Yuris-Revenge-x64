@@ -48,6 +48,15 @@ class FactoryClass : public AbstractClass
 		bool Set(int const & type, HouseClass & house);
 		bool Start(bool onhold);
 		bool Suspend(bool onhold=true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A building-local order is independent of the house sidebar queue.
+		void Set_Local_Power(bool online)
+		{
+			if (!Object || Is_Finished()) return;
+			if (!online) Suspend(false);
+			else if (IsSuspended && !IsOnHold) Start(false);
+		}
+#endif
 		int Completion(void);
 		TechnoClass * Get_Object(void) const;
 		int Get_Special_Item(void) const;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 
-static void FactoriesChecks(RulesClass &)
+static void FactoriesChecks(RulesClass &rules)
 {
     struct Site final : BuildingClass {
         using BuildingClass::BuildingClass;
@@ -99,6 +99,68 @@ static void FactoriesChecks(RulesClass &)
         owner.IsHuman = false;
         busy.IsInLimbo = ready.IsInLimbo = primary.IsInLimbo = true;
     }
+    {
+        const auto parallel = rules.AllowParallelAIQueues;
+        rules.AllowParallelAIQueues = false;
+        BuildingTypeClass pad("FAIRPAD");
+        pad.ToBuild = RTTI_AIRCRAFTTYPE;
+        pad.NumberOfDocks = 1;
+        plane.IsAirportBound = true;
+        BuildingTypeClass otherPad("FOTHERPAD");
+        otherPad.ToBuild = RTTI_AIRCRAFTTYPE;
+        otherPad.NumberOfDocks = 1;
+        plane.Dock.Add(&pad);
+        Site full(&pad, &owner), incompatible(&otherPad, &owner), free(&pad, &owner);
+        activate(full); activate(incompatible); activate(free);
+        full.RadioLinks[0] = &source;
+        owner.Credits = 1000;
+        owner.IsStarted = true;
+        owner.BuildAircraft = plane.HeapID;
+        auto cancel = [](Site& b) {
+            if (!b.Factory) return;
+            b.Factory->Abandon();
+            delete b.Factory;
+            b.Factory = nullptr;
+        };
+        auto** slot = owner.AI_Production_Slot(RTTI_AIRCRAFTTYPE, false);
+        full.Factory_AI();
+        incompatible.Factory_AI();
+        Check(!incompatible.Factory, "a shared AI order respects the aircraft dock list");
+        free.Factory_AI();
+        Check(!full.Factory && free.Factory && *slot == free.Factory,
+            "shared AI aircraft order skips a full airport");
+        cancel(full); cancel(incompatible); cancel(free);
+        owner.IsStarted = false;
+        auto* completed = new FactoryClass;
+        completed->Set(*new Product(plane, owner, RTTI_AIRCRAFT));
+        full.Factory = *slot = completed;
+        free.EMPLockRemaining = 1;
+        full.Factory_AI();
+        Check(full.Factory == completed && *slot == completed && !full.Calls && !free.Calls,
+            "completed aircraft waits when the only free pad is disabled");
+        free.EMPLockRemaining = 0;
+        free.CurrentMission = MISSION_CONSTRUCTION;
+        full.PlacementDelay = 0;
+        full.Factory_AI();
+        Check(full.Factory == completed && !free.Factory && *slot == completed && full.PlacementDelay > 0,
+            "completed aircraft waits for the new airport to finish construction");
+        free.CurrentMission = MISSION_GUARD;
+        free.MissionQueue = MISSION_DECONSTRUCTION;
+        full.PlacementDelay = 0;
+        full.Factory_AI();
+        Check(full.Factory == completed && !free.Factory && *slot == completed,
+            "shared aircraft orders avoid a pad queued for sale");
+        free.MissionQueue = MISSION_NONE;
+        full.PlacementDelay = 0;
+        full.Factory_AI();
+        Check(!full.Factory && free.Factory == completed && *slot == completed && !full.Calls && !free.Calls,
+            "completed aircraft and shared queue move together to the free pad");
+        cancel(full); cancel(free);
+        full.RadioLinks[0] = nullptr;
+        full.IsInLimbo = incompatible.IsInLimbo = free.IsInLimbo = true;
+        plane.Dock.Delete(&pad);
+        rules.AllowParallelAIQueues = parallel;
+    }
     activate(source);
     activate(academy);
     Product product(car, owner, RTTI_UNIT);
@@ -124,6 +186,15 @@ static void FactoriesChecks(RulesClass &)
     AresFactories::Clone(owner, car);
     Check(source.Calls == 1 && source.Last == &replacement && owner.Credits == credits &&
         owner.UQuantity.Peek(replacement.HeapID) == before, "blocked substitution clone is discarded without a refund");
+    vat.IsWeaponsFactory = true;
+    source.MissionQueue = MISSION_UNLOAD;
+    AresFactories::Clone(owner, car);
+    source.MissionQueue = MISSION_NONE;
+    source.CurrentMission = MISSION_UNLOAD;
+    AresFactories::Clone(owner, car);
+    Check(source.Calls == 1, "vehicle cloning facility rejects queued and active unloads");
+    source.CurrentMission = MISSION_GUARD;
+    vat.IsWeaponsFactory = false;
     car.ProductionRules.Cloneable = false;
     AresFactories::Clone(owner, car);
     Check(source.Calls == 1, "cloneable=no blocks custom and default clones");

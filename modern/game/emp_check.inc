@@ -106,5 +106,36 @@ static void EMPChecks(RulesClass& rules)
         "EMP cuts radar building power output");
     Tick(building);
     Check(building.IsPoweredOn && building.Power_Output() == 100, "EMP expiry restores powered building");
+    tower.ToBuild = RTTI_UNITTYPE;
+    building.CurrentMission = MISSION_GUARD;
+    owner.Credits = 1000;
+    owner.IsHuman = false;
+    FactoryClass order;
+    building.Factory = &order;
+    Check(order.Set(type, owner, false) && order.Start(false), "start building-local AI production");
+    auto* product = order.Get_Object();
+    const auto credits = owner.Credits;
+    const auto oldFrame = Frame;
+    Apply(building, wh, nullptr, &enemy);
+    Frame += 300;
+    order.AI();
+    Check(order.Is_Suspended() && order.Completion() == 0 && owner.Credits == credits &&
+        order.Get_Object() == product, "EMP freezes local AI progress and spending");
+    Tick(building);
+    Check(order.Is_Building() && order.Get_Object() == product, "EMP expiry resumes original AI order");
+    Apply(building, wh, nullptr, &enemy);
+    building.IsOn = false;
+    Tick(building);
+    Check(order.Is_Suspended(), "manual power outage outlasts EMP");
+    building.IsOn = true;
+    building.Power_On();
+    Check(order.Is_Building(), "restoring power resumes local AI production");
+    order.Suspend(true);
+    Apply(building, wh, nullptr, &enemy);
+    Tick(building);
+    Check(order.Is_Suspended(), "EMP recovery preserves manual hold");
+    building.Factory = nullptr;
+    order.Abandon();
+    Frame = oldFrame;
     building.IsInLimbo = true;
 }
