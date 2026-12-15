@@ -4988,7 +4988,13 @@ AbstractClass * UnitClass::Greatest_Threat(ThreatType threat, Coord const & coor
 	}
 	if (!(threat & (THREAT_INFANTRY|THREAT_VEHICLES|THREAT_BUILDINGS|THREAT_TIBERIUM|THREAT_CIVILIANS|THREAT_POWER|THREAT_FACTORIES|THREAT_BASE_DEFENSE|0x8000|0x10000))) {
 		if (Has_Turret_Weapons() && !Class->IsGattling) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *slot = Get_Class_Weapon_Data(Get_Current_Weapon_Number());
+			if (!slot || !slot->Weapon) return nullptr;
+			threat = ThreatType(threat | slot->Weapon->Allowed_Threats());
+#else
 			threat = ThreatType(threat | Get_Class_Weapon_Data(Get_Current_Weapon_Number())->Weapon->Allowed_Threats());
+#endif
 		} else {
 			if (Get_Class_Weapon_Data(0)->Weapon != NULL) {
 				threat = ThreatType(threat | Get_Class_Weapon_Data(0)->Weapon->Allowed_Threats());

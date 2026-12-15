@@ -2461,6 +2461,17 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		CurrentTargetThreatValues.Clear();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A range-only vehicle query has already expanded both effective weapon
+	// slots in UnitClass. With no target mask and no wall weapon nothing can
+	// score. Keep the timer/RNG, scan counter and distributed list reset above.
+	if (method == THREAT_RANGE && !mask && RTTI == RTTI_UNIT &&
+		!PrimaryWeapon && !SecondaryWeapon && !Has_Turret_Weapons() &&
+		!TClass->IsGattling && !TClass->OpenTopped && !Cargo.How_Many() &&
+		!Transporter && !SpawnManager && TClass->LowAmmoSlot(Ammo) < 0 &&
+		!static_cast<UnitClass const *>(this)->Class->DeployFire) return nullptr;
+#endif
+
 	bool controlled = false;
 	if (Transporter != NULL && Transporter->Techno_Type_Class()->OpenTopped && Transporter->MindControlledBy != NULL) {
 		controlled = true;

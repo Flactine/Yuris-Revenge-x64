@@ -15,6 +15,41 @@ struct AIReachability {
     {
         HouseTypeClass country("PHOBOSENEMY");
         HouseClass owner(&country), farEnemy(&country), nearEnemy(&country), equal(&country);
+        {
+            UnitTypeClass type("PHOBOSSCAN");
+            struct Probe final : UnitClass {
+                mutable int requests = 0;
+                int Threat_Range(int) const override { ++requests; return 1; }
+                ~Probe() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
+            } probe;
+            probe.Class = &type;
+            probe.House = &owner;
+            probe.IsScanLimited = true;
+            const Coord position(1024, 1024, 0);
+            const int before = TargetScan;
+            auto *found = probe.Greatest_Threat(THREAT_RANGE, position, false);
+            check(!found && !probe.requests && TargetScan == before + 1 && !probe.IsScanLimited,
+                "O04 unarmed vehicle skips range work and consumes its scan limit");
+            probe.requests = 0;
+            probe.Greatest_Threat(ThreatType(THREAT_RANGE | THREAT_VEHICLES), position, false);
+            check(probe.requests == 1, "O04 explicit targeting requests still run");
+            WeaponTypeClass repair("SCANSUPPORT");
+            repair.Attack = -20;
+            type.Weapons[1].Weapon = &repair;
+            probe.requests = 0;
+            probe.Greatest_Threat(THREAT_RANGE, position, false);
+            check(probe.requests == 1, "O04 secondary-only repair weapon retains target search");
+            type.Weapons[1].Weapon = nullptr;
+            probe.requests = 0;
+            type.OpenTopped = true;
+            probe.Greatest_Threat(THREAT_RANGE, position, false);
+            check(probe.requests == 1, "O04 open-topped carrier keeps its target query");
+            type.OpenTopped = false;
+            type.TurretCount = 2;
+            probe.CurrentWeaponNumber = 0;
+            check(!probe.Greatest_Threat(THREAT_RANGE, position, false),
+                "O04 empty active turret has no threats");
+        }
         const auto arrayLength = Map.Array.Length();
         const Cell coords[] = {Cell(10,10), Cell(30,30), Cell(12,12), Cell(12,12)};
         CellClass cells[3];
