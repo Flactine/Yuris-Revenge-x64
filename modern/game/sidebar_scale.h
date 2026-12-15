@@ -10,6 +10,13 @@ constexpr int SidebarScaleMin = 100;
 constexpr int SidebarScaleMax = 200;
 constexpr int SidebarScaleNormal = 100;
 
+// Build pictures per row. The original two columns keep their span; a larger
+// count shrinks each cell so the grid stays inside the same sidebar width.
+constexpr int SidebarColumnsMin = 2;
+constexpr int SidebarColumnsMax = 5;
+// Cameo panel parts the deferred sidebar HUD resolves against each other.
+constexpr int SidebarCameoHudSlots = 60;
+
 // SidebarClass::Max_Visible derives the cameo rows from the sidebar height as
 // (height - 252) / 50, and the Allied tabs leave eight pixels less.
 constexpr int SidebarCameoBase = 252;
@@ -21,6 +28,9 @@ constexpr int SidebarMinVirtualHeight =
 	SidebarCameoBase + SidebarAlliedReserve + SidebarMinRows * SidebarRowHeight;
 
 inline int sidebarScalePercent = SidebarScaleNormal;
+inline int sidebarConfiguredColumns = SidebarColumnsMin;
+// The deferred sidebar HUD identifies cameos by a 60-slot panel part.
+inline bool sidebarCameoHudFits = true;
 
 inline bool Sidebar_Scale_Native() noexcept
 {
@@ -60,6 +70,91 @@ inline int Sidebar_Screen_Width() noexcept
 inline int Sidebar_Virtual_Height(int screenHeight) noexcept
 {
 	return Sidebar_To_Design(screenHeight);
+}
+
+inline int Sidebar_Columns_Configured() noexcept
+{
+	return sidebarConfiguredColumns;
+}
+
+inline void Set_Sidebar_Columns(int columns) noexcept
+{
+	sidebarConfiguredColumns = columns < SidebarColumnsMin || columns > SidebarColumnsMax
+		? SidebarColumnsMin : columns;
+}
+
+inline bool Sidebar_Columns_Native() noexcept
+{
+	return sidebarConfiguredColumns == SidebarColumnsMin;
+}
+
+inline bool Sidebar_Cameo_Hud_Fits() noexcept
+{
+	return sidebarCameoHudFits;
+}
+
+inline void Set_Sidebar_Cameo_Hud_Fits(bool fits) noexcept
+{
+	sidebarCameoHudFits = fits;
+}
+
+// A shorter row holds fewer cameos vertically; the gap under each cameo stays.
+inline int Sidebar_Grid_Row_Height(int columns) noexcept
+{
+	if (columns < SidebarColumnsMin) columns = SidebarColumnsMin;
+	if (columns > SidebarColumnsMax) columns = SidebarColumnsMax;
+	return SidebarRowHeight * SidebarColumnsMin / columns;
+}
+
+// Left edge of a column inside the original two-column span. The caller adds
+// the grid's own origin; the final column ends at baseStep * SidebarColumnsMin.
+inline int Sidebar_Column_Position(int baseStep, int columns, int column) noexcept
+{
+	if (columns < SidebarColumnsMin) columns = SidebarColumnsMin;
+	if (columns > SidebarColumnsMax) columns = SidebarColumnsMax;
+	return baseStep * SidebarColumnsMin * column / columns;
+}
+
+inline int Sidebar_Cell_Span(int baseStep, int columns, int column) noexcept
+{
+	return Sidebar_Column_Position(baseStep, columns, column + 1)
+		- Sidebar_Column_Position(baseStep, columns, column);
+}
+
+// The cameo keeps its 60x48 artwork proportion inside any cell height and
+// width; these match the pixels a scaled cell copy actually shows.
+inline int Sidebar_Cameo_Width_In_Cell(int cellWidth, int sourceWidth) noexcept
+{
+	if (sourceWidth <= 0) return 60;
+	return (60 * cellWidth + sourceWidth - 1) / sourceWidth;
+}
+
+inline int Sidebar_Cameo_Width(int baseStep, int columns, int column) noexcept
+{
+	if (baseStep <= 0) return 60;
+	return Sidebar_Cameo_Width_In_Cell(Sidebar_Cell_Span(baseStep, columns, column), baseStep);
+}
+
+inline int Sidebar_Cameo_Height(int cellHeight) noexcept
+{
+	const int top = (cellHeight + 49) / 50;
+	const int end = (49 * cellHeight + 49) / 50;
+	return end - top;
+}
+
+// Design-space box of the latest sidebar tooltip drawn on the sidebar surface.
+// The hires cameo grid leaves that box alone so the tooltip stays visible.
+struct SidebarTooltipBox { int X, Y, Width, Height; bool Valid; };
+inline SidebarTooltipBox sidebarTooltipBox{};
+
+inline void Set_Sidebar_Tooltip_Bounds(int x, int y, int width, int height) noexcept
+{
+	sidebarTooltipBox = {x, y, width, height, true};
+}
+
+inline void Clear_Sidebar_Tooltip_Bounds() noexcept
+{
+	sidebarTooltipBox.Valid = false;
 }
 
 // Largest requested size that keeps two cameo rows and a usable battlefield;

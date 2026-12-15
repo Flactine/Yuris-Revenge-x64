@@ -66,6 +66,7 @@ class OptionsClass {
 		bool AllowVRAMSidebar;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int SidebarScale;
+		int SidebarColumns;
 #endif
 		float SoundVolume;
 		float VoiceVolume;

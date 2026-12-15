@@ -1161,6 +1161,7 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 	// A scaled sidebar draws the radar on its surface, so keep the radar's
 	// pixels in software instead of a separately composited GPU layer.
 	if (MainWindow && YR::Display::Radar_Enabled() && YR::Display::Sidebar_Scale_Native() &&
+		YR::Display::Sidebar_Columns_Native() &&
 		YR::Display::radarCapture.Sample(*BackgroundSurface, BackgroundColors, RadarCellWidth, RadarCellHeight,
 			patch, zoom_scale, fill_in)) {
 		if (!PixelFlags) PixelFlags = new unsigned char[surface_width * surface_height / 8 + 1]();

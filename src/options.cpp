@@ -149,6 +149,7 @@ OptionsClass::OptionsClass(void) :
 	AllowVRAMSidebar(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SidebarScale(100),
+	SidebarColumns(2),
 #endif
 	ScrollMethod(0),
 	DetailLevel(2),
@@ -302,6 +303,9 @@ void OptionsClass::Load_Settings(void)
 	DebugString("Sidebar Scale is %d%%\n", SidebarScale);
 	// The surfaces already exist, so fit the scale to the visible screen.
 	YR::Display::Apply_Sidebar_Scale(SidebarScale, VisibleRect.Width, VisibleRect.Height);
+	YR::Display::Set_Sidebar_Columns(RA2MDINI.Get_Int("Video", "SidebarColumns", SidebarColumns));
+	SidebarColumns = YR::Display::Sidebar_Columns_Configured();
+	DebugString("Sidebar Columns is %d\n", SidebarColumns);
 #endif
 
 	Set_Sound_Volume(RA2MDINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);
@@ -377,6 +381,7 @@ void OptionsClass::Save_Settings(void)
 	RA2MDINI.Put_Bool("Video", "StretchMovies", StretchMovies);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RA2MDINI.Put_Int("Video", "SidebarScale", SidebarScale);
+	RA2MDINI.Put_Int("Video", "SidebarColumns", SidebarColumns);
 #endif
 	RA2MDINI.Put_Float("Audio", "SoundVolume", SoundVolume);
 	RA2MDINI.Put_Float("Audio", "VoiceVolume", VoiceVolume);

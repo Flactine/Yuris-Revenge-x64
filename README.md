@@ -112,6 +112,17 @@ SidebarScale=150
 
 `100` is the original 168-pixel sidebar and the default; `200` is twice that size, and any whole percentage from 100 to 200 is accepted. The sidebar keeps its original layout and is composited at that percentage, so the radar, cameos, money and buttons grow together while the battlefield and command bar take the remaining width. On a screen too short for two cameo rows the client lowers the size automatically. The value is read at startup, so restart the game after editing it. While a paused dialog is open, its backdrop still draws the original-size sidebar artwork.
 
+### Sidebar columns
+
+The build list can show three to five cameos per row, matching VERA20K's sidebar columns option. Add it to `RA2MD.INI`:
+
+```ini
+[Video]
+SidebarColumns=3
+```
+
+`2` is the original two-column layout and the default. `3` to `5` shrink each cell with its picture, labels and progress clock; the sidebar width, battlefield, radar and command bar stay where they are. Other values read as `2`. Scrolling, hover, clicks and tooltips follow the smaller cells. Observer lists keep the original layout. The value is read at startup, so restart the game after editing it. With `SidebarScale` above 100, a grid of three or more columns is composed at the final screen resolution, so each cameo is scaled only once from its native artwork and the icons stay sharp; the sidebar header, tabs, radar and tooltips still follow the whole-sidebar scale.
+
 ## Mod support
 
 See the [mod migration guide (Chinese)](modern/MOD-MIGRATION.md) for INI differences from Ares 3.0p1, including AI difficulty ordering.
