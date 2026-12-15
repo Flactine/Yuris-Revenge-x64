@@ -39,6 +39,39 @@ bool Covers(const Light& light, int x, int y)
 
 int main()
 {
+    {
+        struct Drawer { int NormalRedTint, NormalGreenTint, NormalBlueTint; };
+        struct List {
+            Drawer *items[65]{};
+            int size = 65;
+            mutable int visits = 0;
+            int Count() const { return size; }
+            Drawer *operator[](int i) const { ++visits; return items[i]; }
+        } list;
+        LocalLighting::DrawerIndex index;
+        Drawer colors[65];
+        for (int i = 0; i < 65; ++i) {
+            colors[i] = {32 * (i % 32), 64 * (i / 32), 128};
+            list.items[i] = &colors[i];
+        }
+        Require(!index.Find(list, 0, 0, 128), "normal slot cannot satisfy quantized lookup");
+        list.visits = 0;
+        Require(index.Find(list, 0, 128, 128) == 64 && list.visits == 64, "cold palette lookup");
+        list.visits = 0;
+        for (int i = 0; i < 1024; ++i)
+            Require(index.Find(list, 0, 128, 128) == 64, "overlapping light conversion");
+        Require(list.visits == 1024, "one live comparison per repeated tint");
+        list.items[64] = nullptr;
+        list.items[2] = &colors[64];
+        Require(index.Find(list, 0, 128, 128) == 2, "rebuild with empty old slot");
+        list.size = 2;
+        Require(!index.Find(list, 0, 128, 128), "load with shorter drawer list");
+        list.items[1] = &colors[64];
+        index.Remember(0, 128, 128, 1);
+        Require(index.Find(list, 0, 128, 128) == 1, "new palette entry");
+        list.items[1] = &colors[1];
+        Require(!index.Find(list, 0, 128, 128), "same index different tint");
+    }
     LocalLighting::Grid<Light> grid;
     Light example{{4096, 4096}, 256};
     Require(!LocalLighting::Changed(example, 500, 300, 600, 900), "false change for red != blue");

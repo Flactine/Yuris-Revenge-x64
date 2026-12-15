@@ -9,6 +9,45 @@ class LightSourceClass;
 
 namespace LocalLighting {
 
+// Palette entries are immutable between rebuilds. Cache only an index and
+// verify it against the live list, including after a load or a theater change.
+// Index zero is the special unclamped normal-light drawer.
+class DrawerIndex {
+    int slots[1024]{};
+
+    static unsigned Slot(int r, int g, int b)
+    {
+        // Detail settings quantize to multiples of 32, 64 or 128.
+        unsigned key = (unsigned(r) << 20) | (unsigned(g) << 10) | unsigned(b);
+        return (key * 2654435769u) >> 22;
+    }
+
+public:
+    void Remember(int r, int g, int b, int index)
+    {
+        slots[Slot(r, g, b)] = index;
+    }
+
+    template<class List>
+    int Find(List const& list, int r, int g, int b)
+    {
+        int& slot = slots[Slot(r, g, b)];
+        auto matches = [&](int i) {
+            auto *entry = list[i];
+            return entry && entry->NormalRedTint == r && entry->NormalGreenTint == g &&
+                   entry->NormalBlueTint == b;
+        };
+        if (slot > 0 && slot < list.Count() && matches(slot)) return slot;
+        for (int i = 1; i < list.Count(); ++i) {
+            if (i != slot && matches(i)) {
+                slot = i;
+                return i;
+            }
+        }
+        return 0;
+    }
+};
+
 template<class Light>
 bool Changed(Light const& source, int intensity, int red, int green, int blue)
 {

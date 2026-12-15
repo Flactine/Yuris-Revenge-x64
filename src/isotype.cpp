@@ -45,6 +45,7 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/client_assets.h"
+#include "game/light_grid.h"
 #endif
 
 #if defined(YR_X64_DX11)
@@ -529,19 +530,28 @@ LightConvertClass * IsometricTileTypeClass::Find_Or_Make_Drawer(int r, int g, in
 
 	Clamp_Tile_RGB(r,g,b);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static LocalLighting::DrawerIndex drawers;
+	if (int index = drawers.Find(TileDrawers, r, g, b)) return TileDrawers[index];
+#else
 	for (int i = 1; i < TileDrawers.Count(); i++) {
 		drawer = TileDrawers[i];
 		if (drawer->NormalRedTint == r && drawer->NormalGreenTint == g && drawer->NormalBlueTint == b) {
 			return(drawer);
 		}
 	}
+#endif
 
 	int levels = 53;
 	if (r + g + b < 2000) {
 		levels = 27;
 	}
 	drawer = new LightConvertClass(IsoTilePalette, GamePalette, *VisibleSurface, r, g, b, TileDrawers.Count() != 0, NULL, levels);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (TileDrawers.Add(drawer)) drawers.Remember(r, g, b, TileDrawers.Count() - 1);
+#else
 	TileDrawers.Add(drawer);
+#endif
 
 	return(drawer);
 }
