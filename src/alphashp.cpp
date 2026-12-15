@@ -14,6 +14,7 @@
 #include "object.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "techno.h"
+#include "foot.h"
 #include <bit>
 
 static constexpr unsigned AlphaFacingFrame(unsigned count, unsigned short facing)
@@ -216,7 +217,8 @@ void AlphaShapeClass::Update_All(void)
 		if (frame >= 0 && owner->Is_Techno()) {
 			auto *techno = static_cast<TechnoClass *>(owner);
 			auto *mask = techno->IsDisguised() ? techno->GetDisguise(true) : nullptr;
-			if (techno->Cloak == CLOAKED || techno->Get_Height_AGL() < 0 ||
+			if (techno->Cloak == CLOAKED || (techno->Is_Foot() && static_cast<FootClass *>(techno)->CurrentTube >= 0) ||
+				techno->Get_Height_AGL() < 0 ||
 				(mask && mask->Fetch_RTTI() == RTTI_TERRAINTYPE)) {
 				frame = -1;
 			} else if (image->Get_Count() > 1) {
@@ -226,9 +228,10 @@ void AlphaShapeClass::Update_All(void)
 		if (frame >= 0 && image->HasCompression(frame)) frame = -1;
 		Rect next = light->DrawRect;
 		if (frame >= 0) {
-			Point2D center;
-			TacticalMap->Coord_To_Pixel(owner->Center_Coord(), center);
-			center += camera;
+			// DrawRect is in absolute map pixels. Stationary buildings are
+			// removed and resubmitted when relocated through a chronosphere.
+			if (owner->RTTI == RTTI_BUILDING && frame == light->LightFrame && image == light->ImageData) continue;
+			const auto center = TacticalMap->Coord_To_Pixel_Absolute(owner->Center_Coord());
 			next = Rect(center.X - image->Width / 2, center.Y - image->Height / 2, image->Width, image->Height);
 		}
 		if (frame == light->LightFrame && image == light->ImageData &&
@@ -484,7 +487,11 @@ void AlphaShapeClass::Calculate_Brightness_Table(void)
 		int low = i % 256;
 		int high = i / 256;
 		int brightness = MAX(0, MIN(255, low * high / 127));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BrightnessTable[high][low] = brightness;
+#else
 		BrightnessTable[0][i] = brightness;
+#endif
 	}
 }
 

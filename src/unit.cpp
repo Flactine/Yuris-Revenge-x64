@@ -1684,12 +1684,24 @@ bool UnitClass::Try_To_Deploy(void)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Can_Convert_Here(UnitClass const &unit)
+{
+	auto const *to = unit.Class->Conversion.Deploy;
+	if (!to || to->Speed == SPEED_NONE || to->MZone == MZONE_NONE) return true;
+	auto *cell = unit.Get_Cell_Ptr();
+	return cell && cell->Is_Clear_To_Move(to->Speed, true, true, -1, to->MZone,
+		unit.IsOnBridge ? cell->Height + BRIDGE_CELL_HEIGHT : cell->Height, unit.IsOnBridge);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00739AC0
 void UnitClass::Deploy(void)
 {
 	if (Class->IsSimpleDeployer) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Deployed) return;
+		if (Class->Conversion.Deploy && !Deploying && (WarpingOut || !Can_Convert_Here(*this))) return;
 		if (Class->DeployToLand && Get_Height_AGL() > 0) {
 			InAir = true;
 			return;
@@ -3161,7 +3173,16 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		} else {
 			if (Class->IsSimpleDeployer) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Teleport owns the remaining warp-in delay. Let it finish before
+				// a simple deploy can replace that locomotor.
+				if (Class->Conversion.Deploy && !Deployed && !Deploying && !InAir &&
+					(WarpingOut || PrimaryFacing.Is_Rotating() || Locomotion->Is_Moving_Now())) return 1;
 				if (!Deployed && !Deploying && !InAir) {
+					if (Class->Conversion.Deploy && !Can_Convert_Here(*this)) {
+						QueueMission(MISSION_GUARD, false);
+						Commence();
+						return 1;
+					}
 					if (Class->DeployToLand && !IsOnBridge &&
 						(Class->Locomotor == CLSID_HoverLocomotion || Class->Locomotor == CLSID_JumpjetLocomotion)) {
 						const auto land = Get_Cell_Ptr()->Land_Type();
@@ -3910,6 +3931,10 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 				}
 				Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
 				((UnitClass *)this)->Mark(MARK_DOWN);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (Class->IsSimpleDeployer && !Deployed && !Can_Convert_Here(*this)) {
+				action = ACTION_NO_DEPLOY;
 #endif
 			} else if (!Class->IsSimpleDeployer) {
 				if (Class->MaxPassengers > 0 && BunkerLinkedItem == NULL) {

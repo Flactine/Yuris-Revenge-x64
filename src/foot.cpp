@@ -2708,7 +2708,12 @@ void FootClass::AI(void)
 				TotalFramesWalked++;
 				goto walked;
 			}
-			if (Techno_Type_Class()->DeployToLand && Get_Height_AGL() > 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
+			if (Techno_Type_Class()->DeployToLand &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Hover bobbing alone must not keep the walk animation and move loop alive.
+				TClass->Locomotor != CLSID_HoverLocomotion &&
+#endif
+				Get_Height_AGL() > 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
 				TotalFramesWalked++;
 			}
 		}

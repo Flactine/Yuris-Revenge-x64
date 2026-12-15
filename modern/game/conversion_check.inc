@@ -3,6 +3,9 @@
 #include "game/ares_conversion.h"
 #include "aircraft.h"
 #include "cell.h"
+#include "alphashp.h"
+#include "_tactica.h"
+#include "tactical.h"
 
 static void CheckTypeConversion(HouseClass &owner)
 {
@@ -90,9 +93,90 @@ static void CheckTypeConversion(HouseClass &owner)
         "beach selects water and leaves an already converted object unchanged");
     tile.Land = LAND_CLEAR;
     Ares_Convert_Terrain(unit);
+    const auto oldCost = Ground[LAND_CLEAR].Cost[SPEED_TRACK];
+    veteran.Speed = SPEED_TRACK;
+    veteran.MZone = MZONE_NORMAL;
+    Ground[LAND_CLEAR].Cost[SPEED_TRACK] = 0;
+    unit.Deploy();
+    Check(!unit.Deployed && !unit.Deploying && unit.Class == &base,
+        "Phobos B01 simple deploy refuses a destination type blocked on this cell");
+    unit.Deployed = false;
+    Ground[LAND_CLEAR].Cost[SPEED_TRACK] = 1;
+    unit.WarpingOut = true;
+    unit.Deploy();
+    Check(!unit.Deployed && unit.WarpingOut, "Phobos B01 warp-in retains the active locomotor until the delay ends");
+    unit.WarpingOut = false;
+    unit.Deployed = false;
+    const int detectors = BombListInstance.Detectors.Count();
+    veteran.BombSight = 3;
+    veteran.FireAngle = 8;
+    unit.IsMoveSoundPlaying = true;
+    unit.MoveSoundDelay = 3;
+    base.MoveSound.Add(1);
+    struct Rider final : InfantryClass {
+        void Guard() override { CurrentMission = MISSION_GUARD; }
+        void Assign_Target(AbstractClass *target) override { TarCom = target; }
+        bool Limbo() override { return true; }
+        ~Rider() override { Class = nullptr; House = nullptr; }
+    } rider;
+    rider.Class = &foot;
+    rider.House = &owner;
+    rider.IsInLimbo = true;
+    rider.Transporter = &unit;
+    unit.Cargo.Attach(&rider);
+    veteran.OpenTopped = true;
     unit.Deploy();
     Check(Ares_Convert_Deploy(unit) && unit.Class == &veteran && !unit.Deployed,
         "instant simple deployment converts despite a zero build limit and releases movement");
+    Ground[LAND_CLEAR].Cost[SPEED_TRACK] = oldCost;
+    Check(unit.BarrelPitch.Current().Facing == 0x3800 && !Ares_Convert_Deploy(unit),
+        "Phobos B01 deployment resets FireAngle and cannot convert twice");
+    Check(!unit.IsMoveSoundPlaying && unit.MoveSoundDelay == 0, "Phobos B01 old movement loop is stopped");
+    Check(BombListInstance.Detectors.Count() == detectors + 1 && BombListInstance.Detectors[detectors] == &unit,
+        "Phobos B01 active conversion registers BombSight");
+    Check(rider.InOpenToppedTransport && rider.IsSubmittedToLayer && rider.Transporter == &unit,
+        "Phobos B01 opening the transport activates the passenger");
+    auto *oldTactical = TacticalMap;
+    auto view = std::make_unique<Tactical>();
+    const bool emptyDirtyList = !Tactical::DirtyAreas.Count();
+    SHPFile alpha{};
+    alpha.Width = alpha.Height = 16;
+    alpha.Count = 1;
+    veteran.AlphaImageData = &alpha;
+    const int lights = AlphaShapes.Count();
+    auto *light = new AlphaShapeClass(&unit, 0, 0);
+    AlphaShapeClass::Update_All();
+    const int dirty = Tactical::DirtyAreas.Count();
+    AlphaShapeClass::Update_All();
+    Check(light->LightFrame == 0 && light->ImageData == &alpha &&
+        AlphaShapes.Count() == lights + 1 && Tactical::DirtyAreas.Count() == dirty,
+        "Phobos O03 static alpha keeps its owner and frame");
+    unit.CurrentTube = 0;
+    AlphaShapeClass::Update_All();
+    Check(light->LightFrame < 0, "Phobos O03 tube hides alpha before changing height");
+    unit.CurrentTube = -1;
+    AlphaShapeClass::Update_All();
+    Check(light->LightFrame == 0 && AlphaShapes.Count() == lights + 1,
+        "Phobos O03 tube exit reuses the existing light");
+    rider.TarCom = rider.NavCom = &unit;
+    Check(Ares_Convert_Script(unit) && !rider.InOpenToppedTransport && !rider.IsSubmittedToLayer &&
+        !rider.TarCom && !rider.NavCom && rider.Transporter == &unit && BombListInstance.Detectors.Count() == detectors,
+        "Phobos B01 closing the transport clears passenger orders, logic membership and detector registration");
+    AlphaShapeClass::Update_All();
+    Check(light->LightFrame < 0 && !light->ImageData, "Phobos O03 conversion clears the previous alpha image");
+    light->Detach(&unit, true);
+    AlphaShapeClass::Update_All();
+    Check(AlphaShapes.Count() == lights, "Phobos O03 owner release removes the light");
+    veteran.AlphaImageData = nullptr;
+    if (emptyDirtyList) Tactical::DirtyAreas.Delete_All();
+    view.reset();
+    TacticalMap = oldTactical;
+    unit.Cargo.Detach_Object();
+    rider.TarCom = rider.NavCom = rider.Transporter = nullptr;
+    veteran.BombSight = 0;
+    veteran.OpenTopped = false;
+    unit.Deployed = true;
+    Ares_Convert_Deploy(unit);
     owner.Tracking_Active_Remove(&unit, false);
     unit.IsInLimbo = true;
     owner.Tracking_Remove(&unit);

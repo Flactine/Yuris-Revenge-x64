@@ -16,6 +16,9 @@
 #include "unittype.h"
 #include "ilocos.h"
 #include "cell.h"
+#include "bomblist.h"
+#include "_logic.h"
+#include "logic.h"
 #include "temporal.h"
 #include "swizzle.h"
 #include "crc.h"
@@ -38,6 +41,35 @@ void ReadTarget(CCINIClass const &ini, TechnoTypeClass const &from, char const *
     case RTTI_AIRCRAFTTYPE:
         if (int id = AircraftTypeClass::From_Name(name); id >= 0) to = AircraftTypes[id];
         break;
+    }
+}
+
+// Match the ordered sound choices. DynamicVector's comparison does not compare entries.
+bool SameMoveSounds(TechnoTypeClass const &from, TechnoTypeClass const &to)
+{
+    if (from.MoveSound.Count() != to.MoveSound.Count()) return false;
+    for (int i = 0; i < from.MoveSound.Count(); ++i)
+        if (from.MoveSound[i] != to.MoveSound[i]) return false;
+    return true;
+}
+
+void SyncPassengers(FootClass &transport, bool open)
+{
+    auto *rider = transport.Cargo.Attached_Object();
+    for (int left = transport.Cargo.How_Many(); rider && left > 0; --left) {
+        auto *next = rider->Next;
+        rider->Transporter = &transport;
+        if (open && !rider->InOpenToppedTransport) {
+            rider->Set_Coord(transport.PositionCoord);
+            transport.EnteredOpenTopped(rider);
+        } else if (!open && rider->InOpenToppedTransport) {
+            rider->Assign_Target(nullptr);
+            rider->AbortMotion();
+            rider->Set_Current_Weapon(0);
+            transport.ExitedOpenTopped(rider);
+            Logic.Remove(rider);
+        }
+        rider = next && next->Is_Foot() ? static_cast<FootClass *>(next) : nullptr;
     }
 }
 
@@ -110,8 +142,18 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
         if (to->BalloonHover && to->DeployToLand && to->Locomotor == CLSID_JumpjetLocomotion)
             foot.Locomotion->Move_To(foot.PositionCoord);
     }
+    // The normal Foot AI picks the replacement sound only if still moving.
+    if (foot.IsMoveSoundPlaying && (deploying || !SameMoveSounds(*from, *to))) {
+        foot.MoveSoundAudioController.End();
+        foot.IsMoveSoundPlaying = false;
+        foot.MoveSoundDelay = 0;
+    }
+    if (from->OpenTopped != to->OpenTopped && object.Cargo.Is_Something_Attached())
+        SyncPassengers(foot, to->OpenTopped);
     if (tracked) owner.Tracking_Add(&object);
     if (active) {
+        if (!from->BombSight && to->BombSight) BombListInstance.AddDetector(&object);
+        else if (from->BombSight && !to->BombSight) BombListInstance.RemoveDetector(&object);
         AresDefence::SyncLight(object);
         owner.Tracking_Active_Add(&object, true);
         if (sensorChanged && to->SensorsSight > 0) foot.AddSensorsAt(CELL_NONE);
