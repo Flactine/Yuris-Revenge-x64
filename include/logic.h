@@ -15,6 +15,9 @@ class LogicClass : public LayerClass
 
 	public:
 		void AI(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Update_Objects();
+#endif
 		virtual bool Submit(ObjectClass const * object, bool sort=false) override;
 		void Remove(ObjectClass * object);
 		virtual void Detach(AbstractClass const * target, bool all=true);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/phobos_ai.h"
+#include "logic.h"
 #include "script.h"
 #include "taskforc.h"
 #include "aitrig.h"
@@ -79,6 +80,39 @@ struct AIReachability {
             check(depot.Repair_Cost() == 1, "D306 zero price retains minimum charge");
             Rule->RepairStep = step;
             Rule->RepairPercent = percent;
+        }
+        {
+            LogicClass layer;
+            struct Runner final : UnitClass {
+                LogicClass *layer = nullptr;
+                Runner *first = nullptr, *second = nullptr, *append = nullptr;
+                int calls = 0;
+                void AI() override {
+                    if (++calls > 1) return;
+                    if (first) layer->Remove(first);
+                    if (second) layer->Remove(second);
+                    if (append) layer->Submit(append);
+                }
+            } a, b, c, d, e;
+            a.layer = b.layer = c.layer = d.layer = e.layer = &layer;
+            layer.Submit(&a);
+            layer.Submit(&b);
+            layer.Submit(&c);
+            layer.Submit(&d);
+            b.first = &a;
+            b.second = &b;
+            c.first = &d;
+            c.append = &e;
+            e.first = e.append = &e;
+            layer.Update_Objects();
+            check(a.calls == 1 && b.calls == 1 && c.calls == 1 && !d.calls && e.calls == 1,
+                "D279 removing previous, current and future objects keeps the next live update");
+            check(layer.Count() == 2 && layer[0] == &c && layer[1] == &e,
+                "D279 same-frame additions run once and self-resubmission waits");
+            layer.Update_Objects();
+            check(c.calls == 2 && e.calls == 2, "D279 the next frame restarts at the first object");
+            layer.Remove(&c);
+            layer.Remove(&e);
         }
         const auto arrayLength = Map.Array.Length();
         const Cell coords[] = {Cell(10,10), Cell(30,30), Cell(12,12), Cell(12,12)};

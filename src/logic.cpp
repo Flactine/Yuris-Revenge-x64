@@ -132,6 +132,30 @@ bool FUN_0053A120(void);
 #include "lightstorm.h"
 #include "chronoscreen.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct LogicPass {
+	LogicClass *layer;
+	int next = 0;
+	int stop = -1;
+	ObjectClass *current = nullptr;
+};
+LogicPass *activePass = nullptr;
+}
+
+void LogicClass::Update_Objects()
+{
+	LogicPass pass {this};
+	auto *previous = activePass;
+	activePass = &pass;
+	while (pass.next < Count() && (pass.stop < 0 || pass.next < pass.stop)) {
+		pass.current = (*this)[pass.next++];
+		pass.current->AI();
+	}
+	activePass = previous;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055AFB0
 void LogicClass::AI(void)
 {
@@ -272,9 +296,13 @@ void LogicClass::AI(void)
 #endif
 	EMPulseClass::Update_All();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Objects();
+#else
 	for (index = 0; index < Count(); index++) {
 		(*this)[index]->AI();
 	}
+#endif
 
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		for (index = 0; index < MoveFlashes.Count(); index++) {
@@ -406,6 +434,11 @@ bool LogicClass::Submit(ObjectClass const * object, bool sort)
 	}
 
 	if (BASECLASS::Submit(object, sort)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A self-removal followed by re-submission must not loop forever.
+		if (activePass && activePass->layer == this && activePass->current == object &&
+			activePass->stop < 0 && !sort) activePass->stop = Count() - 1;
+#endif
 		((ObjectClass *)object)->IsSubmittedToLayer = true;
 		return(true);
 	}
@@ -417,7 +450,17 @@ bool LogicClass::Submit(ObjectClass const * object, bool sort)
 void LogicClass::Remove(ObjectClass * object)
 {
 	if (object->IsSubmittedToLayer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Reuse the index lookup from Delete. Deleting a later object must
+		// not replay the current one, even if multiple objects leave at once.
+		const int removed = ID(object);
+		if (removed >= 0 && Delete_Index(removed) && activePass && activePass->layer == this) {
+			if (removed < activePass->next) --activePass->next;
+			if (removed < activePass->stop) --activePass->stop;
+		}
+#else
 		Delete(object);
+#endif
 		object->IsSubmittedToLayer = false;
 	}
 }
