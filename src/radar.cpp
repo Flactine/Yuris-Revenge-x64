@@ -633,12 +633,16 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 		return(false);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// The minimap keeps its classic handler; Modern swaps which button orders
-	// and which one only recenters the camera.
-	if ((flags & (LEFTPRESS | LEFTRELEASE | LEFTUP | RIGHTPRESS | RIGHTRELEASE | RIGHTUP))
-		&& Map.Modern_Controls_Active()) {
+	// The minimap keeps its classic handler; the button mapping chooses which
+	// button orders and which one only recenters the camera.
+	if (flags & (LEFTPRESS | LEFTRELEASE | LEFTUP | RIGHTPRESS | RIGHTRELEASE | RIGHTUP)) {
 		const unsigned buttons = flags & 0xFFu;
-		flags = (flags & ~0xFFu) | ((buttons & 0x0Fu) << 4) | ((buttons & 0xF0u) >> 4);
+		if (Map.Modern_Controls_Active()) {
+			flags = (flags & ~0xFFu) | ((buttons & 0x0Fu) << 4) | ((buttons & 0xF0u) >> 4);
+		} else if (Map.Modern_Right_Click_Orders()) {
+			// Planning Mode keeps left-click orders and lets right-click issue them too.
+			flags = (flags & ~0xFFu) | ((buttons & 0x0Fu) | ((buttons & 0xF0u) >> 4));
+		}
 	}
 #endif
 

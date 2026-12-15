@@ -1300,14 +1300,19 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-bool DisplayClass::Modern_Controls_Active(void) const
+bool DisplayClass::Modern_Right_Click_Orders(void) const
 {
 	if (!Options.RightClickCommand || Debug_Map) return false;
 	if (PendingObject != NULL || PendingObjectPtr != NULL) return false;
 	if (IsRepairMode || IsSellMode || IsPowerMode || IsWaypointMode || PlaceBeaconMode ||
 		IsTargettingMode != SUPER_NONE) return false;
-	if (Planning_Active() || FUN_00731BF0()) return false;
+	if (FUN_00731BF0()) return false;
 	return true;
+}
+
+bool DisplayClass::Modern_Controls_Active(void) const
+{
+	return !Planning_Active() && Modern_Right_Click_Orders();
 }
 #endif
 

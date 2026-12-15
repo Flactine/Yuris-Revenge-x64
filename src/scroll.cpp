@@ -60,6 +60,9 @@ extern void __stdcall FUN_0063AB00(Point2D xy);
 extern bool __stdcall Planning_Mouse_Move(int x, int y);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 extern void __fastcall FUN_00731CF0(void);
+extern bool __fastcall Planning_Active(void);
+extern bool __fastcall Is_Planning_Selection_Valid(void);
+extern bool __fastcall Planning_Can_Add(void);
 #endif
 
 #define SCROLL_DELAY 1
@@ -870,7 +873,7 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 		return;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!IsRubberBand && Modern_Controls_Active() && CurrentObject.Count() > 0) {
+	if (!IsRubberBand && Modern_Right_Click_Orders() && CurrentObject.Count() > 0) {
 		Cell cell;
 		Coord coord;
 		ObjectClass * object = NULL;
@@ -884,6 +887,14 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 			ActionType action = What_Action(cell, object, false);
 			if (action != ACTION_NONE && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
 				&& action != ACTION_SELECT_BEACON && action != ACTION_SELECT_NODE) {
+				if (Planning_Active()) {
+					bool valid = Is_Planning_Selection_Valid();
+					bool available = Planning_Can_Add();
+					if (!valid || !available) {
+						FUN_00731CF0();
+						return;
+					}
+				}
 				Active_Click(object, cell, action);
 				TechnoClass::Reset_Action_Line_Timer();
 				FUN_00731CF0();

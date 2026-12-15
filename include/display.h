@@ -135,6 +135,7 @@ class DisplayClass: public MapClass
 		ActionType Action_To_Waypoint_Action(ActionType action, Cell const & cell);
 		void Update_Waypoint_Color(int index);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Modern_Right_Click_Orders(void) const;
 		bool Modern_Controls_Active(void) const;
 #endif
 
