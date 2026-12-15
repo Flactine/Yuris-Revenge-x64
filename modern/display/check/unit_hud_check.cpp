@@ -24,6 +24,7 @@
 #include "ini.h"
 #include "mixfile.h"
 #include "msanim.h"
+#include "goptions.h"
 #include "palette.h"
 #include "pk.h"
 #include "ramfile.h"
@@ -516,6 +517,18 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     vehicle.IsMouseHovering = true;
     vehicle.Strength = 100;
     scene.Check("hover, full HP, empty transport", vehicle, {58, 46}, 22);
+    Options.HealthBarMode = 1;
+    vehicle.IsMouseHovering = false;
+    scene.Check("mode 1 unselected full HP", vehicle, {58, 46}, 22);
+    Options.HealthBarMode = 2;
+    scene.Check("mode 2 unselected full HP", vehicle, {58, 46}, 1);
+    vehicle.IsMouseHovering = true;
+    scene.Check("mode 2 hovered full HP", vehicle, {58, 46}, 22);
+    vehicle.IsMouseHovering = false;
+    vehicle.Strength = 50;
+    scene.Check("mode 2 unselected damaged", vehicle, {58, 46}, 13);
+    Options.HealthBarMode = 0;
+    vehicle.Strength = 100;
     vehicle.IsSinking = true;
     scene.Check("hidden markers after state change", vehicle, {58, 46}, 0);
     Forget_Sprite_Surface(visible.get());

@@ -68,6 +68,7 @@ class OptionsClass {
 		int SidebarScale;
 		int SidebarColumns;
 		bool RightClickCommand;
+		int HealthBarMode;
 #endif
 		float SoundVolume;
 		float VoiceVolume;

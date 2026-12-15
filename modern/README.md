@@ -173,3 +173,18 @@ additive selection used by the double-click path, and the mouse path itself
 needs a running match to verify.
 
 The x64 migration checklist is in [MIGRATION.md](MIGRATION.md).
+
+## Health bar display
+
+`RA2MD.INI` `[Options] HealthBarMode=0|1|2` selects how much of the
+battlefield shows health bars. `0`, the default, keeps the original behavior:
+unselected objects show nothing, hovered ones show the borderless pips, and
+selected ones show the pips on the pip board. `1` draws the pip board only for
+the selection and gives every unselected unit and building the borderless bar,
+hovered or not. `2` adds the full-health rule: an unselected object whose
+`Strength` is at least its `MaxStrength` hides the bar unless it is hovered.
+`TechnoClass::Draw_Post_Render` chooses the unselected path once per visible
+object; it adds no collection scan. The existing disguise filter for the
+borderless bar is kept. `check_unit_hud.ps1` covers modes 1 and 2, the
+full-health and damaged cases, and the hover case. The value is read at startup,
+so restart the game after editing it.

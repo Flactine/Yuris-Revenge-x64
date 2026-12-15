@@ -1423,8 +1423,24 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 
 		Draw_Health_Bar(point, cliprect, false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	else if (Options.HealthBarMode == 1 || (Options.HealthBarMode == 2 &&
+		(Strength < TClass->MaxStrength || IsMouseHovering))) {
+		if (IsDisguisedAs(PlayerPtr)) {
+			if (GetDisguiseHouse(true)) {
+				Draw_Health_Bar(point, cliprect, true);
+			}
+		} else {
+			Draw_Health_Bar(point, cliprect, true);
+		}
+	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsMouseHovering && !IsSelected && Options.HealthBarMode == 0) {
+#else
 	if (IsMouseHovering && !IsSelected) {
+#endif
 		if (IsDisguisedAs(PlayerPtr)) {
 			if (GetDisguiseHouse(true)) {
 				Draw_Health_Bar(point, cliprect, true);

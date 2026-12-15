@@ -134,6 +134,17 @@ RightClickCommand=yes
 
 `no` is the default and keeps the original controls. With the option on, the left mouse button selects a unit or building and drags a selection box; left-clicking open ground clears the selection, while Shift-left-clicking keeps it. The right mouse button issues the current selection's contextual order: move, attack, enter, capture, harvest, repair, deploy an already selected deployable unit, or make an already selected building primary. Right-clicking never selects anything, and in normal play it does not clear the selection. Right-dragging still pans the camera. Double-left-clicking a unit within the system double-click time selects your visible units of the same type by the game's type-select rule; Shift adds them to the current selection. Outside Planning Mode, the minimap keeps its original handler with the buttons swapped: left-click recenters the camera and right-click sends the selected units to that location. While Planning Mode is held (Z by default), left-click keeps its original order behavior and right-click issues the same orders, on both the battlefield and the minimap. Placement, repair, sell, power, waypoint, beacon, superweapon targeting and attack-move modes keep their original behavior. To deploy a unit or make a building primary, select it first and then right-click it. The value is read at startup, so restart the game after editing it.
 
+### Health bar display
+
+Add the display mode to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
+
+```ini
+[Options]
+HealthBarMode=1
+```
+
+`0` is the default and keeps the original behavior: no bar while an object is unselected, a borderless bar while it is hovered, and a bordered bar while it is selected. `1` shows the bordered bar for selected objects and a borderless bar for every unselected unit and building, whether or not it is hovered. `2` does the same, except an unselected unit or building at full health that is not hovered shows no bar. Values outside the range are clamped to `0`–`2`. The value is read at startup, so restart the game after editing it.
+
 ## Smooth text on x64
 
 Create `YR-Font.ini` in the game directory and restart the game to enable DirectWrite for text drawn through the main game font.
