@@ -4,6 +4,8 @@
 
 #include "theme.hh"
 
+class BuildingClass;
+class TechnoClass;
 class ThemeClass;
 class CCINIClass;
 class ConvertClass;
@@ -53,8 +55,10 @@ struct CampaignIcon {
 struct Cameo {
 	Name palette, pcx, veteran;
 	void Read(const CCINIClass& ini, const char* section, bool special);
+	Surface* Image(bool alternate) const;
 };
 
+const TechnoClass* Selected_Product(const BuildingClass& building);
 const Side& ForSide(int id);
 const Side& Current();
 const Country& ForCountry(int id);

@@ -356,7 +356,14 @@ void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
         }
     };
     Check(rules.AllowParallelAIQueues && start(first) && start(second), "parallel AI queues default on");
-    cancel(first); cancel(second);
+    Check(first.Factory && second.Factory && first.Factory->Get_Object() && second.Factory->Get_Object() &&
+        AresUI::Selected_Product(first) == first.Factory->Get_Object() &&
+        AresUI::Selected_Product(second) == second.Factory->Get_Object() &&
+        AresUI::Selected_Product(first) != AresUI::Selected_Product(second),
+        "observer sees each parallel factory's own product");
+    cancel(first);
+    Check(!AresUI::Selected_Product(first), "idle parallel factory has no production icon");
+    cancel(second);
     CCINIClass config;
     config.Put_String("GlobalControls", "AllowParallelAIQueues", "no");
     rules.General(config);
@@ -366,7 +373,12 @@ void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
         !*ai.AI_Production_Slot(RTTI_UNITTYPE, true) && !*ai.AI_Production_Slot(RTTI_INFANTRYTYPE, false) &&
         !*ai.AI_Production_Slot(RTTI_AIRCRAFTTYPE, false) && !*ai.AI_Production_Slot(RTTI_BUILDINGTYPE, false),
         "land, naval, infantry, aircraft and construction queues are independent");
+    Check(first.Factory && first.Factory->Get_Object() &&
+        AresUI::Selected_Product(second) == first.Factory->Get_Object() &&
+        AresUI::Selected_Product(second) != AresUI::Selected_Product(third),
+        "observer follows a shared queue only within its owning house");
     cancel(first);
+    Check(!AresUI::Selected_Product(second), "cancelled shared product no longer appears");
     Check(start(second), "cancellation frees the next factory");
     ai.Detach(second.Factory, true);
     Check(!*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "order invalidation releases the slot");

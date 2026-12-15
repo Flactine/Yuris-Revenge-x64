@@ -2445,10 +2445,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(row * columns + col));
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					Surface* image = icon && alternate ? AresUI::Picture(icon->veteran) : nullptr;
-					if (icon && (!image || image->Get_Width() != 60 || image->Get_Height() != 48))
-						image = AresUI::Picture(icon->pcx);
-					if (image && image->Get_Width() == 60 && image->Get_Height() == 48) {
+					if (auto* image = icon ? icon->Image(alternate) : nullptr) {
 #if defined(YR_X64_DX11)
 						if (target != SidebarSurface ||
 							!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *image, Rect(x, y, 60, 48), false))

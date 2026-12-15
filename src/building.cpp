@@ -774,7 +774,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-Point2D Simple_Text_Print_Wide(wchar_t const *, Surface *, Rect const *, Point2D const *, unsigned, unsigned, TextPrintType, int);
+#include "dialog.h"
 #endif
 // FUNCTION: GAMEMD 0x0043CEA0
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
@@ -1250,6 +1250,50 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+const TechnoClass* AresUI::Selected_Product(const BuildingClass& building)
+{
+	if (!building.Class || !building.House) return nullptr;
+	const auto kind = building.Class->ToBuild;
+	if (kind == RTTI_NONE) return nullptr;
+	auto* owner = building.House;
+	const bool naval = building.Class->Naval;
+	// A parallel AI order belongs to this building. Only a shared queue
+	// may be displayed at another factory of the same production kind.
+	if (building.Factory && building.Factory->Get_Object()) return building.Factory->Get_Object();
+	if (!owner->Is_Human_Player() && Rule && !Rule->AllowParallelAIQueues) {
+		auto** shared = owner->AI_Production_Slot(kind, naval);
+		if (shared && *shared && (*shared)->Get_Object()) return (*shared)->Get_Object();
+	}
+	auto* order = owner->Fetch_Factory(kind, naval, 0);
+	if (order && order->Get_Object()) return order->Get_Object();
+	if (kind == RTTI_BUILDINGTYPE || kind == RTTI_BUILDING) {
+		auto* defense = owner->Fetch_Factory(kind, naval, 5);
+		if (defense) return defense->Get_Object();
+	}
+	return nullptr;
+}
+
+static bool Draw_Production_Cameo(const TechnoClass& product, Point2D at, const Rect& clip)
+{
+	auto* type = product.Techno_Type_Class();
+	if (!type) return false;
+	// The observed product carries its owner's veterancy. PlayerPtr is the viewer.
+	const bool veteran = product.Veterancy.Is_Veteran() || product.Veterancy.Is_Elite();
+	if (auto* image = type->Icon.Image(veteran)) {
+		const Rect source = image->Get_Rect();
+		const Rect dest(at.X - source.Width / 2, at.Y - source.Height / 2, source.Width, source.Height);
+		return LogicalSurface->Blit_From(clip, dest, *image, source, source, false, true);
+	}
+	auto* shape = static_cast<const ShapeSet*>(veteran && type->AltCameoData ? type->AltCameoData : type->CameoData);
+	if (!shape) return false;
+	auto* drawer = AresUI::Palette(type->Icon.palette, CameoDrawer);
+	if (!drawer) return false;
+	Draw_Shape(*LogicalSurface, *drawer, shape, 0, at, clip, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0043E7B0
 void BuildingClass::DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect) const
 {
@@ -1260,16 +1304,8 @@ void BuildingClass::DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect
 			Draw_Text_Overlay(Point2D(location->X - 10, location->Y + 10), *location, *rect);
 		return;
 	}
-	if (Class->ToBuild != RTTI_NONE) {
-		auto *factory = House->Is_Human_Player() ? House->Fetch_Factory(Class->ToBuild, Class->Naval, 0) : Factory;
-		if (auto *object = factory ? factory->Get_Object() : nullptr) {
-			auto *cameo = static_cast<ShapeSet const *>(object->Techno_Type_Class()->Get_Cameo_Data());
-			if (cameo) {
-				Draw_Shape(*LogicalSurface, *NormalDrawer, cameo, 0, *location, *rect, ShapeFlags_Type(0xe00));
-				return;
-			}
-		}
-	}
+	if (auto* product = AresUI::Selected_Product(*this); product && Draw_Production_Cameo(*product, *location, *rect))
+		return;
 	wchar_t text[128]{};
 	if (Class->Intelligence.Fake) {
 		if (auto *label = StringTable::LoadString("TXT_FAKE", nullptr, __FILE__, __LINE__))
@@ -1281,8 +1317,13 @@ void BuildingClass::DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect
 		if (auto *format = StringTable::LoadString("TXT_MONEY_FORMAT_1", nullptr, __FILE__, __LINE__))
 			_snwprintf_s(text, _TRUNCATE, format, House->Available_Money());
 	}
-	if (*text) Simple_Text_Print_Wide(text, LogicalSurface, rect, location,
-		DSurface::Build_Hicolor_Pixel(House->RemapColorRGB), 0, (TextPrintType)0x149, 1);
+	if (*text) {
+		const int color = DSurface::Build_Hicolor_Pixel(House->RemapColorRGB);
+		const auto box = Drawing_GetTextDimensions(text, *location + rect->Top_Left(), 0x149, 4, 2);
+		LogicalSurface->Fill_Rect(Intersect(box, *rect), 0);
+		LogicalSurface->Draw_Rect(*rect, box, color);
+		Simple_Text_Print_Wide(text, LogicalSurface, rect, location, color, 0, (TextPrintType)0x149, 1);
+	}
 #else
 	Cell cell = PositionCell;
 

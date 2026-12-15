@@ -2802,6 +2802,7 @@ void Tactical::Draw_Objects(bool forced)
 			}
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (layer == LAYER_GROUND) {
 			for (int bindex = 0; bindex < Buildings.Count(); bindex++) {
 				BuildingClass * bptr = Buildings[bindex];
@@ -2816,6 +2817,7 @@ void Tactical::Draw_Objects(bool forced)
 				}
 			}
 		}
+#endif
 	}
 
 #if defined(YR_X64_DX11)
@@ -2836,6 +2838,17 @@ void Tactical::Draw_Objects(bool forced)
 				Point2D pixel;
 				if (TacticalMap->Coord_To_Pixel(obj2->Center_Coord(), pixel)) {
 					obj2->Draw_Post_Render(pixel, TacticalRect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Reuse the foreground pass so roof animations cannot cover
+					// the selection tip. No second pass over all buildings.
+					if (obj2->IsSelected && obj2->IsDown && obj2->RTTI == RTTI_BUILDING) {
+						auto* building = static_cast<BuildingClass*>(obj2);
+						const auto* type = building->Class;
+						pixel.Y -= ISO_TILE_PIXEL_H * (type->Height(false) + type->ZHeight) / 4;
+						Rect clip = TacticalRect;
+						building->DrawInfoTipAndSpiedSelection(&pixel, &clip);
+					}
+#endif
 				}
 			}
 		}

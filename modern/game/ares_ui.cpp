@@ -148,6 +148,19 @@ void Cameo::Read(const CCINIClass& ini, const char* section, bool special)
 	if (!special) get("AltCameoPCX", veteran);
 }
 
+Surface* Cameo::Image(bool alternate) const
+{
+	auto valid = [](Surface* image) {
+		return image && image->Get_Width() == 60 && image->Get_Height() == 48;
+	};
+	if (alternate) {
+		auto* image = Picture(veteran);
+		if (valid(image)) return image;
+	}
+	auto* image = Picture(pcx);
+	return valid(image) ? image : nullptr;
+}
+
 const Side& ForSide(int id)
 {
 	static const Side empty{};
