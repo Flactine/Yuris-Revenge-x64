@@ -103,7 +103,7 @@ The view changes smoothly. The sidebar keeps its own scale and wheel controls, a
 
 ### Sidebar scale
 
-The match sidebar can be enlarged like VERA20K's sidebar size option. Add a percentage to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
+The match sidebar can be enlarged. Add a percentage to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
 
 ```ini
 [Video]
@@ -114,7 +114,7 @@ SidebarScale=150
 
 ### Sidebar columns
 
-The build list can show three to five cameos per row, matching VERA20K's sidebar columns option. Add it to `RA2MD.INI`:
+The build list can show three to five cameos per row. Add it to `RA2MD.INI`:
 
 ```ini
 [Video]

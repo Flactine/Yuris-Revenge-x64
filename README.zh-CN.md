@@ -103,7 +103,7 @@ cmake --build --preset v145-x64 --target yr_game_x64
 
 ### 侧边栏缩放
 
-对局侧边栏可以像 VERA20K 的侧边栏尺寸选项那样整体放大。在游戏目录中与 `gamemd_x64.exe` 同级的 `RA2MD.INI` 里加入：
+对局侧边栏可以整体放大。在游戏目录中与 `gamemd_x64.exe` 同级的 `RA2MD.INI` 里加入：
 
 ```ini
 [Video]
@@ -114,7 +114,7 @@ SidebarScale=150
 
 ### 侧边栏列数
 
-建造图标每行可以显示 3 至 5 列，与 VERA20K 的侧边栏列数选项对应。在 `RA2MD.INI` 的 `[Video]` 中加入：
+建造图标每行可以显示 3 至 5 列。在 `RA2MD.INI` 的 `[Video]` 中加入：
 
 ```ini
 [Video]
