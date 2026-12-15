@@ -69,7 +69,7 @@ TechnoTypeClass *LookupType(char const *name)
 
 void Mask::Read(CCINIClass const &ini, char const *section, char const *key, bool mixed, bool cloneSource)
 {
-    char line[2048];
+    char line[INIClass::MAX_LINE_LENGTH];
     if (!ini.Get_String(section, key, "", line, sizeof(line))) return;
     Words.Clear();
     char *ctx = nullptr;

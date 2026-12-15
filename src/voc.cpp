@@ -127,7 +127,11 @@ VocEntry::~VocEntry(void)
 // FUNCTION: GAMEMD 0x00750440
 bool VocEntry::Read_INI(INIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[INIClass::MAX_LINE_LENGTH];
+#else
 	char buffer[2048];
+#endif
 
 	ini.Reset();
 	if (Voc == NULL || !ini.Is_Present(Voc->Audio_Event_Type_Name())) {

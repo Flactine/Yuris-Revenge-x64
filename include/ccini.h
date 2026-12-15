@@ -226,7 +226,11 @@ inline VocType CCINIClass::Get_VocType(char const * section, char const * key, V
 
 inline TypeList<int> CCINIClass::Get_VocType_List(CCINIClass const & ini, const char * section, const char * entry, TypeList<int> defvalue)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 
 	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer))) {
 		TypeList<int> list;

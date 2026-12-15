@@ -16,7 +16,12 @@ char * strtrim(char * buffer)
 		}
 
 		if (source != buffer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			memmove(buffer, source, strlen(source) + 1);
+			source = buffer;
+#else
 			strcpy(buffer, source);
+#endif
 		}
 
 		for (int index = strlen(buffer)-1; index >= 0; index--) {

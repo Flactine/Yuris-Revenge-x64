@@ -996,8 +996,16 @@ int INIClass::Get_String(char const * section, char const * entry, char const * 
 		buffer[0] = '\0';
 		return(0);
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Copy only the used prefix. Padding every short value to a full
+		// list buffer is expensive during rules and map loading.
+		const auto used = strnlen(defvalue, size - 1);
+		memmove(buffer, defvalue, used);
+		buffer[used] = '\0';
+#else
 		strncpy(buffer, defvalue, size);
 		buffer[size-1] = '\0';
+#endif
 		strtrim(buffer);
 		return(strlen(buffer));
 	}
@@ -1006,8 +1014,13 @@ int INIClass::Get_String(char const * section, char const * entry, char const * 
 // FUNCTION: GAMEMD 0x00528C00
 int INIClass::Get_String(Wstring const & section, Wstring const & entry, Wstring const & defvalue, Wstring & result) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+	int count = Get_String(section.text(), entry.text(), defvalue.text(), buffer, sizeof(buffer));
+#else
 	char buffer[1024];
 	int count = Get_String(section.text(), entry.text(), defvalue.text(), buffer, sizeof(buffer) - 1);
+#endif
 	result = buffer;
 	return(count);
 }
@@ -1046,6 +1059,13 @@ bool INIClass::Put_UnicodeString(Wstring const & section, Wstring const & entry,
 // FUNCTION: GAMEMD 0x00528F00
 int INIClass::Get_UnicodeString(char const * section, char const * entry, wchar_t const * defvalue, wchar_t * buffer, int size) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!buffer || size <= 0) return 0;
+	// The destination capacity includes the terminator, even when a
+	// longer list of encoded characters is present in the source INI.
+	buffer[--size] = L'\0';
+	if (!defvalue) defvalue = L"";
+#endif
 	char text[20480];
 	int length = Get_String(section, entry, NULL, text, sizeof(text));
 	if (length == 0) {
@@ -1056,7 +1076,11 @@ int INIClass::Get_UnicodeString(char const * section, char const * entry, wchar_
 	char * token = strtok(text, ",");
 	wchar_t * out = buffer;
 	while (token != NULL && size != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned int code = 0;
+#else
 		unsigned int code;
+#endif
 		sscanf(token, "%x", &code);
 		*out++ = (wchar_t)code;
 		token = strtok(NULL, ",");

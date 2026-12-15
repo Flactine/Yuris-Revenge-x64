@@ -35,7 +35,7 @@ unsigned Bit(int id) { return static_cast<unsigned>(id) < 32 ? 1u << id : 0; }
 template<class F>
 void Tokens(CCINIClass const &ini, char const *section, char const *key, F emit)
 {
-    char line[2048], *context = nullptr;
+    char line[INIClass::MAX_LINE_LENGTH], *context = nullptr;
     if (!ini.Get_String(section, key, "", line, sizeof(line))) return;
     for (auto *s = strtok_s(line, ", \t", &context); s; s = strtok_s(nullptr, ", \t", &context)) {
         if (_stricmp(s, "none") && _stricmp(s, "<none>")) emit(s);

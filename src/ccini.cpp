@@ -9,6 +9,7 @@
 #include "ccini.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <cerrno>
+#include "trim.h"
 #include "ccfile.h"
 #include <string>
 #include <unordered_set>
@@ -611,7 +612,11 @@ bool CCINIClass::Put_BuildCat(char const * section, char const * entry, int valu
 // FUNCTION: GAMEMD 0x004750D0
 int CCINIClass::Get_Owners(char const * section, char const * entry, int defvalue) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 	int ownable = defvalue;
 
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
@@ -629,7 +634,11 @@ int CCINIClass::Get_Owners(char const * section, char const * entry, int defvalu
 // FUNCTION: GAMEMD 0x00475150
 bool CCINIClass::Put_Owners(char const * section, char const * entry, int value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 
 	buffer[0] = '\0';
 
@@ -656,6 +665,22 @@ bool CCINIClass::Put_Owners(char const * section, char const * entry, int value)
 // FUNCTION: GAMEMD 0x00475260
 int CCINIClass::Get_Houses(char const * section, char const * entry, int defvalue) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+	if (!Get_String(section, entry, "", buffer, sizeof(buffer))) return defvalue;
+
+	// Scenario allies are directed house-instance IDs. Names contain
+	// spaces, and an unknown name must never shift by -1 into slot 31.
+	unsigned mask = 0;
+	char *context = nullptr;
+	for (char *name = strtok_s(buffer, ",", &context); name; name = strtok_s(nullptr, ",", &context)) {
+		strtrim(name);
+		if (!*name) continue;
+		const auto index = static_cast<unsigned>(HouseClass::FindIndexByName(name));
+		if (index < sizeof(mask) * CHAR_BIT) mask |= 1u << index;
+	}
+	return static_cast<int>(mask);
+#else
 	char buffer[128];
 	int ownable = defvalue;
 
@@ -669,12 +694,17 @@ int CCINIClass::Get_Houses(char const * section, char const * entry, int defvalu
 		}
 	}
 	return(ownable);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004752E0
 bool CCINIClass::Put_Houses(char const * section, char const * entry, int value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 
 	buffer[0] = '\0';
 
@@ -905,7 +935,11 @@ bool CCINIClass::Put_CrateType(char const * section, char const * entry, CrateTy
 // FUNCTION: GAMEMD 0x00475A60
 int CCINIClass::Get_Buildings(char const * section, char const * entry, int defvalue) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 	int pre;
 
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
@@ -940,7 +974,11 @@ int CCINIClass::Get_Buildings(char const * section, char const * entry, int defv
 // FUNCTION: GAMEMD 0x00475B70
 bool CCINIClass::Put_Buildings(char const * section, char const * entry, int value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH] = "";
+#else
 	char buffer[128] = "";
+#endif
 	int maxi = (32 < BuildingTypes.Count()) ? 32 : BuildingTypes.Count();
 
 	for (StructType index = STRUCT_FIRST; index < maxi; index++) {
@@ -959,7 +997,11 @@ bool CCINIClass::Put_Buildings(char const * section, char const * entry, int val
 // FUNCTION: GAMEMD 0x00475C70
 bool CCINIClass::Put_VocType_List(char const * section, char const * entry, TypeList<int> value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH] = "";
+#else
 	char buffer[128] = "";
+#endif
 	for (int index = 0; index < value.Count(); index++) {
 		if (buffer[0]) {
 			strcat(buffer, ",");
@@ -1157,7 +1199,11 @@ TypeList<int> CCINIClass::Get_House_List(const char * section, const char * entr
 // FUNCTION: GAMEMD 0x00476A20
 bool CCINIClass::Put_House_List(char const * section, char const * entry, TypeList<HousesType> value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH] = "";
+#else
 	char buffer[128] = "";
+#endif
 
 	for (int index = 0; index < value.Count(); index++) {
 		if (buffer[0]) {

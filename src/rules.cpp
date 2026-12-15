@@ -3696,7 +3696,7 @@ bool RulesClass::Objects(CCINIClass & ini)
 	static char const * const GENERAL = "General";
 	if (ini.Is_Present(GENERAL, "DropPodTypes")) {
 		DropPodTypes.Clear();
-		char list[2048], *ctx = nullptr;
+		char list[INIClass::MAX_LINE_LENGTH], *ctx = nullptr;
 		ini.Get_String(GENERAL, "DropPodTypes", "", list, sizeof(list));
 		for (auto *name = strtok_s(list, ", \t", &ctx); name; name = strtok_s(nullptr, ", \t", &ctx)) {
 			int id = InfantryTypeClass::From_Name(name);

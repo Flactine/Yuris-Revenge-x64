@@ -47,7 +47,7 @@ AircraftTypeClass const *Aircraft(char const *name)
 void ReadUnits(CCINIClass const &ini, char const *section, char const *key, AresDrop::Units &units, bool pods)
 {
     units.Clear();
-    char text[2048], *ctx = nullptr;
+    char text[INIClass::MAX_LINE_LENGTH], *ctx = nullptr;
     ini.Get_String(section, key, "", text, sizeof(text));
     for (auto name = strtok_s(text, ", \t", &ctx); name; name = strtok_s(nullptr, ", \t", &ctx)) {
         int inf = InfantryTypeClass::From_Name(name);

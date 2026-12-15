@@ -21,7 +21,7 @@
 namespace AresDrop {
 void ReadUnits(CCINIClass const &ini, char const *section, char const *key, Units &units)
 {
-    char line[2048];
+    char line[INIClass::MAX_LINE_LENGTH];
     units.Clear();
     if (!ini.Get_String(section, key, "", line, sizeof(line))) return;
     char *ctx = nullptr;

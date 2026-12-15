@@ -66,7 +66,7 @@ void Read(RulesClass &rules, CCINIClass const &ini)
     if (!ini.Is_Present("General", "BountyEnablers")) return;
     auto &types = rules.BountyEnablers;
     types.Clear();
-    char line[2048], *context = nullptr;
+    char line[INIClass::MAX_LINE_LENGTH], *context = nullptr;
     if (!ini.Get_String("General", "BountyEnablers", "", line, sizeof(line))) return;
     for (auto *item = strtok_s(line, ", \t", &context); item; item = strtok_s(nullptr, ", \t", &context)) {
         if (!_stricmp(item, "<none>") || !_stricmp(item, "none")) continue;

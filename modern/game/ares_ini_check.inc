@@ -20,6 +20,30 @@ static void IniCompositionCheck()
         !strcmp(parsed.Find_Entry("Types", parsed.Get_Entry("Types", 0))->Value, "A") &&
         !strcmp(parsed.Find_Entry("Types", parsed.Get_Entry("Types", 2))->Value, "C"),
         "merging a second INI inherits the loaded parent and appends a third list item");
+    std::string values = "7";
+    for (int i = 0; i < 600; ++i) values += ",1234";
+    values += ",99";
+    std::string longIni = "[Long]\r\nValues=" + values + "\r\n[Inherited]:[Long]\r\nExtra=yes";
+    CCINIClass extended;
+    BufferStraw original(longIni.data(), int(longIni.size()));
+    Check(extended.Load(original, false), "load long INI values");
+    const auto ints = extended.Get_IntList("Inherited", "Values", {});
+    Check(ints.Count() == 602 && ints[0] == 7 && ints[601] == 99 &&
+        extended.Get_Bool("Inherited", "Extra", false), "inherited numeric list reaches past 3 KB");
+    std::string replacement = "[Long]\nValues=" + values + ",42";
+    BufferStraw overlay(replacement.data(), int(replacement.size()));
+    Check(extended.Load(overlay, false), "merge long INI line without a final newline");
+    const auto changed = extended.Get_IntList("Long", "Values", {});
+    char shortValue[5] = {};
+    Check(changed.Count() == 603 && changed[602] == 42 &&
+        extended.Get_String("Long", "Values", "", shortValue, sizeof(shortValue)) == 4 &&
+        !strcmp(shortValue, "7,12"), "long merged list and bounded fixed destination");
+    wchar_t bounded[5] = {0, 0, 0, 0, L'!'};
+    extended.Put_String("Long", "Wide", "41,42,43,44,45");
+    Check(extended.Get_UnicodeString("Long", "Wide", L"", bounded, 4) == 3 &&
+        !wcscmp(bounded, L"ABC") && bounded[4] == L'!' &&
+        extended.Get_UnicodeString("Long", "Missing", L"ABCDE", bounded, 4) == 3 &&
+        !wcscmp(bounded, L"ABC") && bounded[4] == L'!', "encoded INI values reserve the terminator");
     std::string root = "yr-rules-" + std::to_string(GetCurrentProcessId());
     auto save = [&](const std::string &name, const std::string &content) {
         auto f = CreateFileA(name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -45,4 +69,31 @@ static void IniCompositionCheck()
     if (child) DeleteFileA(a.c_str());
     if (nested) DeleteFileA(b.c_str());
     if (last) DeleteFileA(c.c_str());
+}
+
+static void CampaignAlliesCheck(HouseTypeClass &country)
+{
+    // Multiple scenario houses may share the same country. The last ones
+    // must survive both the old 128-byte cutoff and whitespace after commas.
+    std::array<std::unique_ptr<HouseClass>, 23> players;
+    std::string map = "[Scenario]\nAllies=Unknown House";
+    unsigned expected = 0;
+    for (int i = 0; i < 23; ++i) {
+        auto &player = players[i];
+        player.reset(new HouseClass(&country));
+        const auto name = "Faction " + std::to_string(i) + " House";
+        player->IniName = TStringID<HOUSE_NAME_MAX>(name.c_str());
+        if (i == 3 || i == 12) continue;
+        map += ", " + name + " ";
+        expected |= 1u << player->HeapID;
+    }
+    CCINIClass scenario;
+    BufferStraw data(map.data(), int(map.size()));
+    Check(scenario.Load(data, false) &&
+        unsigned(scenario.Get_Houses("Scenario", "Allies", 0)) == expected &&
+        scenario.Get_Houses("Scenario", "Missing", 42) == 42,
+        "23 campaign houses resolve late allies by instance and ignore unknown names");
+    Check(scenario.Put_Houses("Scenario", "RoundTrip", int(expected)) &&
+        unsigned(scenario.Get_Houses("Scenario", "RoundTrip", 0)) == expected,
+        "long campaign alliance list round trip");
 }

@@ -98,7 +98,12 @@ class INIClass {
 		bool Put_UnicodeString(char const * section, char const * entry, wchar_t const * string);
 		bool Put_UnicodeString(Wstring const & section, Wstring const & entry, WideWstring const & string);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Physical line (key, separator, value, comment and terminating NUL).
+		enum {MAX_LINE_LENGTH=4096};
+#else
 		enum {MAX_LINE_LENGTH=512};
+#endif
 
 		struct INIComment {
 			INIComment(void) :

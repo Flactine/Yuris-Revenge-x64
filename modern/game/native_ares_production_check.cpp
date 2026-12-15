@@ -25,6 +25,8 @@
 #include "game/ares_status.h"
 #include "aircraft.h"
 #include "animtype.h"
+#include "anim.h"
+#include "scheme.h"
 #include "infantry.h"
 #include "lzopipe.h"
 #include "xpipe.h"
@@ -972,6 +974,7 @@ int main()
     PhobosTiberiumChecks();
     PhobosLightSaveChecks();
     HouseTypeClass country("LIMITCOUNTRY");
+    CampaignAlliesCheck(country);
     ParallelQueues(rules, country);
     const auto registrations = [] {
         return std::array{Technos.Count(), Feet.Count(), Units.Count(), Buildings.Count()};

@@ -77,7 +77,7 @@ void ReadDefaults(CCINIClass const &ini)
 void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
 {
     const char *s = type.Name();
-    char buffer[2048];
+    char buffer[INIClass::MAX_LINE_LENGTH];
     auto mask = [&](char const *key, AresFactories::Mask &out) {
         if (!ini.Is_Present(s, key)) return;
         out.Words.Clear();

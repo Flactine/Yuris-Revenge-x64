@@ -33,7 +33,11 @@ T * TFind_Or_Make(char const * name, DynamicVectorClass<T *> const & vector)
 template<class T>
 TypeList<T const *> TGet_TypeList(CCINIClass const & ini, char const * section, char const * entry, TypeList<T const *> const & defvalue)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[INIClass::MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 
 	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer)) != 0) {
 		TypeList<T const *> list;
