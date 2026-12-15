@@ -14,6 +14,8 @@ namespace {
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
 
+#include "replay_selection_check.inc"
+
 constexpr int Width = 160;
 constexpr int ShapeWidth = 20, ShapeHeight = 6;
 constexpr int IncomingDepth = 12000;
@@ -1082,6 +1084,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    if (!Check_Replay_Selection()) return 1;
     const bool software = !std::strcmp(argv[1], "warp");
     const auto driver = software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
     ComPtr<ID3D11Device> device;

@@ -16,7 +16,7 @@ constexpr const char* names[] = {
     "frame", "input", "sync", "pan", "background", "sidebar", "foreground", "overlay", "blit",
     "buildings", "draw_objects", "effects", "draw_units", "draw_anims", "draw_particles",
     "draw_buildings", "draw_other", "replay_selected", "replay_published", "replay_flush",
-    "submit", "present", "cpu_voxel", "cpu_rle", "tiles", "draw_shroud"
+    "submit", "present", "cpu_voxel", "cpu_rle", "tiles", "draw_shroud", "replay_dependencies", "replay_paint"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",

@@ -52,6 +52,8 @@ static int LocalCapture() {
             Add(UnitDraws, 5);
             Add(UnitDraws, 2);
             Add(ReplayCommands, 4321);
+            Record(ReplayDependencies, Now() - hz.QuadPart / 1000);
+            Record(ReplayPaint, Now() - hz.QuadPart / 500);
             Record(DrawUnits, Now() - hz.QuadPart / 1000);
             Record(DrawUnits, Now() - hz.QuadPart / 1000);
         }
@@ -74,6 +76,7 @@ static int LocalCapture() {
     std::ifstream slow(detail);
     std::string line;
     CHECK(std::getline(slow, line) && line.starts_with("pid,match,frame,work_us,render_us,"));
+    CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.ends_with(",replay_commands,presents,cpu_voxels,rle_fallbacks,queued_commands"));
     unsigned rows = 0;
     while (std::getline(slow, line)) {
@@ -86,6 +89,8 @@ static int LocalCapture() {
         CHECK(values[1] == 3 && values[2] == 2400 + rows);
         CHECK(values[3 + FrameSpan] >= 50000 && values[3 + Sync] >= 50000);
         CHECK(rows ? values[3 + DrawUnits] == 0 : values[3 + DrawUnits] >= 1999);
+        CHECK(rows ? values[3 + ReplayDependencies] == 0 : values[3 + ReplayDependencies] >= 999);
+        CHECK(rows ? values[3 + ReplayPaint] == 0 : values[3 + ReplayPaint] >= 1999);
         CHECK(values[3 + Count + UnitDraws] == (rows ? 0u : 7u));
         CHECK(values[3 + Count + ReplayCommands] == (rows ? 0u : 4321u));
         ++rows;

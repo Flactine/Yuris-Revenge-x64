@@ -8,7 +8,7 @@ enum Stage {
     FrameSpan, Input, Sync, Pan, Background, Sidebar, Foreground, Overlay, Blit,
     Buildings, DrawObjects, Effects, DrawUnits, DrawAnims, DrawParticles,
     DrawBuildings, DrawOther, ReplaySelected, ReplayPublished, ReplayFlush,
-    Submit, Present, CpuVoxel, CpuRle, Tiles, DrawShroud, Count
+    Submit, Present, CpuVoxel, CpuRle, Tiles, DrawShroud, ReplayDependencies, ReplayPaint, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,

@@ -143,6 +143,7 @@ struct PendingDraw {
     int copyX = 0;
     int copyY = 0;
     bool replay = false;
+    unsigned nextReplay = 0; // Scratch in x64 alignment padding, valid only during selection.
     std::shared_ptr<const OwnedVoxelProjection> voxel;
 };
 
@@ -1560,34 +1561,153 @@ void Replay(const PendingDraw& pending)
     if (copyPixels) copy->Unlock();
 }
 
+// Two projections of 32-pixel cells. Bits identify later draws, not surfaces.
+// Folding a coordinate or reusing a bit can only add candidates: the exact
+// depth, destination, copy and opaque row tests below remain authoritative.
+struct ReplayIndex {
+    using Mask = std::uint64_t;
+    Mask columns[64]{}, rows[64]{};
+    unsigned head[64]{};
+    unsigned slot = 0;
+
+    static Mask Axis(const Mask* bins, int at, int length)
+    {
+        if (length <= 0) return 0;
+        const unsigned first = unsigned(at) >> 5;
+        const unsigned span = ((unsigned(at) & 31) + unsigned(length) - 1) >> 5;
+        Mask bits = bins[first & 63];
+        for (unsigned i = 1; i <= (std::min)(span, 63u); ++i) bits |= bins[(first + i) & 63];
+        return bits;
+    }
+
+    static void Mark(Mask* bins, int at, int length, Mask bit)
+    {
+        if (length <= 0) return;
+        const unsigned first = unsigned(at) >> 5;
+        const unsigned span = ((unsigned(at) & 31) + unsigned(length) - 1) >> 5;
+        for (unsigned i = 0; i <= (std::min)(span, 63u); ++i) bins[(first + i) & 63] |= bit;
+    }
+
+    void Add(unsigned index, PendingDraw& draw)
+    {
+        const unsigned bucket = slot++ & 63;
+        draw.nextReplay = head[bucket];
+        head[bucket] = index;
+        const Mask bit = Mask{1} << bucket;
+        const auto insert = [&](TerrainRect r) {
+            Mark(columns, r.x, r.width, bit);
+            Mark(rows, r.y, r.height, bit);
+        };
+        insert(Coverage_On(draw, draw.dest).bounds);
+        if (draw.copy) insert(Coverage_On(draw, draw.copy).bounds);
+    }
+
+    Mask Candidates(TerrainRect r) const
+    {
+        const Mask y = Axis(rows, r.y, r.height);
+        return y ? y & Axis(columns, r.x, r.width) : 0;
+    }
+};
+
+bool Needs_Earlier_Draw(const PendingDraw& later, const Coverage<SpriteRasterRow>& area, const PendingDraw& earlier)
+{
+    if ((later.dest == earlier.dest || (later.depth && earlier.depth)) &&
+        Overlaps(area, Coverage_On(earlier, earlier.dest))) return true;
+    if (later.dest != earlier.dest && later.dest == earlier.copy &&
+        Overlaps(area, Coverage_On(earlier, later.dest))) return true;
+    return later.copy && (later.copy == earlier.dest || later.copy == earlier.copy) &&
+        Overlaps(Coverage_On(later, later.copy), Coverage_On(earlier, later.copy));
+}
+
+// Only a partial CPU read needs the transitive closure. Visit each earlier
+// draw once, newest first. A newly selected predecessor immediately becomes
+// a possible dependency for the rest of the prefix. Index zero is never
+// inserted (there is nothing before it), so zero terminates each chain.
+std::size_t Select_Predecessors(std::size_t selected)
+{
+    const auto count = batch.pending.size();
+    if (!selected || selected == count) return selected;
+    auto last = count - 1;
+    while (!batch.pending[last].replay) --last;
+    std::size_t remaining = last + 1 - selected;
+    if (!remaining) return selected; // A selected prefix already includes all dependencies.
+
+    auto i = last;
+    auto& tail = batch.pending[last];
+    if (selected == 1 && !tail.copy) {
+        // A single isolated read needs no index. Test its bounds directly
+        // until a second draw is needed, then continue from there.
+        const auto area = Coverage_On(tail, tail.dest);
+        while (i) {
+            const auto& earlier = batch.pending[i - 1];
+            const auto& c = earlier.command;
+            if (earlier.copy || Is_Warp(c.mode) ||
+                (c.y < area.bounds.y + area.bounds.height && area.bounds.y < c.y + c.height)) {
+                if (Needs_Earlier_Draw(tail, area, earlier)) break;
+            }
+            --i;
+        }
+        if (!i) return selected;
+        batch.pending[i - 1].replay = true;
+        ++selected;
+        remaining = i - 1;
+        if (!remaining) return selected;
+    }
+
+    ReplayIndex index;
+    index.Add(static_cast<unsigned>(last), tail);
+    for (; i-- > 0;) {
+        auto& draw = batch.pending[i];
+        if (!draw.replay) {
+            --remaining;
+            auto bits = index.Candidates(Coverage_On(draw, draw.dest).bounds);
+            if (draw.copy) bits |= index.Candidates(Coverage_On(draw, draw.copy).bounds);
+            while (bits && !draw.replay) {
+                auto next = index.head[std::countr_zero(bits)];
+                do {
+                    const auto& later = batch.pending[next];
+                    if (Needs_Earlier_Draw(later, Coverage_On(later, later.dest), draw)) {
+                        draw.replay = true;
+                        ++selected;
+                        break;
+                    }
+                    next = later.nextReplay;
+                } while (next);
+                bits &= bits - 1;
+            }
+        }
+        if (!remaining) break;
+        if (draw.replay) index.Add(static_cast<unsigned>(i), draw);
+    }
+    return selected;
+}
+
 void Replay_Selected(std::size_t selected, const char* reason)
 {
     FrameCost::Timer cost(FrameCost::ReplaySelected);
     FrameCost::Add(FrameCost::SelectedReplays);
     const auto count = batch.pending.size();
-    // Materialize predecessors before a selected draw when they share depth or color.
-    // Only partial reads need dependency discovery. Stop when all are selected.
-    for (std::size_t i = count; selected < count && i-- > 0;) {
-        const auto& pending = batch.pending[i];
-        if (!pending.replay) continue;
-        const auto area = Coverage_On(pending, pending.dest);
-        const auto copyArea = Coverage_On(pending, pending.copy);
-        for (std::size_t earlier = 0; earlier < i; ++earlier) {
-            auto& dependency = batch.pending[earlier];
-            if (dependency.replay) continue;
-            if ((pending.depth && dependency.depth && Overlaps(area, Coverage_On(dependency, dependency.dest))) ||
-                Overlaps(area, Coverage_On(dependency, pending.dest)) ||
-                (pending.copy && Overlaps(copyArea, Coverage_On(dependency, pending.copy)))) {
-                dependency.replay = true;
-                if (++selected == count) break;
+    if (selected != count) {
+        FrameCost::Timer dependencies(FrameCost::ReplayDependencies);
+        selected = Select_Predecessors(selected);
+    }
+    FrameCost::Timer paint(FrameCost::ReplayPaint);
+    if (selected == count) {
+        for (const auto& pending : batch.pending) Replay(pending);
+        batch.pending.clear();
+    } else {
+        // Preserve submission order while compacting the surviving suffix.
+        std::size_t kept = 0;
+        for (auto& pending : batch.pending) {
+            if (pending.replay) Replay(pending);
+            else {
+                if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
+                ++kept;
             }
         }
+        batch.pending.resize(kept);
     }
-    for (const auto& pending : batch.pending) {
-        if (pending.replay) Replay(pending);
-    }
-    if (selected == count) batch.pending.clear();
-    else std::erase_if(batch.pending, [](const PendingDraw& pending) { return pending.replay; });
+    paint.Stop();
     FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(selected));
     Trace_Gpu_Path("replay_selected", reason, selected);
 }
