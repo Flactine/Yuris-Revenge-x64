@@ -1059,7 +1059,12 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				return;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A full pass draws all visible bodies and clears the entire Z plane.
+			if (!Debug_Map && !fullredraw) {
+#else
 			if (!Debug_Map) {
+#endif
 				Register_Dirty_Buildings(Rect(TacticalRect.X - 64, TacticalRect.Y - 64, TacticalRect.Width + 128, TacticalRect.Height + 128));
 			}
 
@@ -2903,7 +2908,13 @@ void Tactical::Register_Dirty_Buildings(Rect area)
 		if (obj->RTTI == RTTI_BUILDING && obj->IsToDisplay) {
 			Rect render = obj->Get_Render_Rect();
 			if (area.Is_Overlapping(render + Point2D(TacticalRect.X, TacticalRect.Y))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Get_Render_Rect already uses the new camera. Pending areas
+				// are in the old view until Wipe_Depth shifts and clips them.
+				Register_Dirty_Area(render + Point2D(TacPixelX - LastTacPixelX, TacPixelY - LastTacPixelY));
+#else
 				Register_Dirty_Area(render);
+#endif
 				obj->IsToDisplay = false;
 			}
 		}

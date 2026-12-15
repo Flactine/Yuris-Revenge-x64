@@ -780,7 +780,14 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 {
 	if (Debug_Map || !MainWindow || ((forced || IsToDisplay) && IsDown && !IsInLimbo)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Foreground extras do not repaint the body on TileSurface.
+		if (!extras_only) {
+			IsToDisplay = false;
+		}
+#else
 		IsToDisplay = false;
+#endif
 		rect = Intersect(rect, TacticalRect);
 
 		if (rect.Is_Overlapping(((BuildingClass *)this)->Get_Render_Rect() + TacticalRect.TopLeft)) {

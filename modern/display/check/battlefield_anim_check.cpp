@@ -15,6 +15,7 @@
 #include "house.h"
 #include "convert.h"
 #include "display.h"
+#include "draw.h"
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
@@ -264,9 +265,15 @@ bool Check_Building_Reveal(Scene& scene)
     struct Civilian : TechBuilding {
         Civilian() : TechBuilding(NoInitClass()) {}
         Coord Center_Coord() const override { return Render_Coord(); }
-        Rect Get_Render_Rect() override { return Bounds; }
+        Rect area = Bounds;
+        Rect Get_Render_Rect() override { return area; }
         mutable bool drawn = false;
-        void Draw_It(Point2D const&, Rect const& clip) const override { drawn = clip == Bounds; }
+        void Draw_Extras(Point2D&, Rect&) override {}
+        void Draw_It(Point2D const& point, Rect const& clip) const override {
+            drawn = clip == area;
+            if (Class) Draw_Shape(*LogicalSurface, *AnimDrawer, (ShapeSet*)Class->ImageData,
+                Shape_Number(), point, clip, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZWRITE));
+        }
     };
     auto storage = std::make_unique<unsigned char[]>(sizeof(Civilian));
     auto& building = *::new (storage.get()) Civilian;
@@ -292,6 +299,9 @@ bool Check_Building_Reveal(Scene& scene)
     Map.Reveal_Nearby_Technos(&cell, PlayerPtr, true);
     Map.Reveal_Nearby_Technos(&cell, PlayerPtr, true);
     ok = ok && building.IsToDisplay && scene.tactical.IsToRedraw;
+    auto& view = scene.tactical;
+    view.LastTacPixelX = view.TacPixelX;
+    view.LastTacPixelY = view.TacPixelY;
     scene.tactical.Register_Dirty_Buildings(Bounds);
     ok = ok && !building.IsToDisplay && Tactical::DirtyAreas.Count() == 1
         && Tactical::DirtyAreas[0].Area == Bounds;
@@ -303,6 +313,40 @@ bool Check_Building_Reveal(Scene& scene)
     scene.tactical.Render_Buildings(noPan, noPan, false);
     ok = ok && !building.drawn;
     scene.tactical.Reset_Dirty_Rectangles();
+
+    // Reopen a damaged building while the camera is moving. Frame one of
+    // this synthetic SHP is offset by three pixels from the intact body.
+    BuildingTypeClass type("REVEALFIXTURE");
+    Shape art(2);
+    art.Add_Shadow();
+    type.ImageData = &art.file;
+    type.MaxStrength = 100;
+    building.Class = &type;
+    building.BState = BSTATE_IDLE;
+    building.Strength = 20;
+    building.Animation.Set_Stage(0);
+    building.IsFogged = false;
+    building.area = Rect(11, 8, 10, 5);
+    scene.target->Fill_Rect(Bounds, Background);
+    scene.depth.Fill(0);
+    Map.Reveal_Nearby_Technos(&cell, PlayerPtr, true);
+    Rect extras = Bounds;
+    building.Render(extras, true, true);
+    ok &= Require(building.IsToDisplay, "extras consumed the pending building redraw");
+    view.LastTacPixelX += 12;
+    view.LastTacPixelY += 6;
+    view.Register_Dirty_Buildings(Bounds);
+    view.Wipe_Depth(false, 12, 6, Bounds);
+    ok &= Require(Tactical::DirtyAreas.Count() == 1 && Tactical::DirtyAreas[0].Area == building.area,
+        "camera displacement applied twice to the remapped building");
+    view.Render_Buildings(noPan, noPan, false);
+    ok &= Require(building.Shape_Number() == 1 && building.drawn &&
+        scene.target->Get_Pixel({15, 9}) != Background && scene.target->Get_Pixel({12, 9}) == Background,
+        "damaged frame missing or replaced by the intact frame");
+    view.Reset_Dirty_Rectangles();
+    view.LastTacPixelX = view.TacPixelX;
+    view.LastTacPixelY = view.TacPixelY;
+    type.ImageData = nullptr;
     layer.Clear();
     slot = old;
     cell.OccupierPtr = nullptr;

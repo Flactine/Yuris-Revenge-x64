@@ -317,11 +317,13 @@ void GScreenClass::Render(void)
 
 	bool redraw = DrawFlags != GS_REDRAW_DIRTY;
 	bool complete = DrawFlags == GS_REDRAW_ALL;
-	DrawFlags = GS_REDRAW_DIRTY;
-
 #if defined(YR_X64_DX11)
+	// A frozen chrono frame consumes no terrain, depth or sidebar redraws.
+	// Keep requests from campaign actions until a live pass handles them.
 	if (drawTactical) {
+		DrawFlags = GS_REDRAW_DIRTY;
 #else
+	DrawFlags = GS_REDRAW_DIRTY;
 	if (!FUN_0053BAE0()) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
