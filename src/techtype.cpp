@@ -782,7 +782,13 @@ bool TechnoTypeClass::Use_Alternate_Icon() const
 // FUNCTION: GAMEMD 0x007120D0
 int TechnoTypeClass::Repair_Cost(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the original integer rounding, including the minimum charge.
+	const int steps = Rule->RepairStep > 0 ? MaxStrength / Rule->RepairStep : 1;
+	int cost = (Raw_Cost() / (steps > 0 ? steps : 1)) * Rule->RepairPercent;
+#else
 	int cost = (Raw_Cost()/(MaxStrength/Rule->RepairStep)) * Rule->RepairPercent;
+#endif
 	return(MAX(cost, 1));
 }
 

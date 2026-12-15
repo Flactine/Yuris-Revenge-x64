@@ -3931,7 +3931,11 @@ void BuildingClass::Grand_Opening(bool captured)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Rule->IsSeparate && Class->IsHoverPad && !captured && Rule->PadAircraft.Count() && Rule->PadAircraft[0]) {
+#else
 		if (!Rule->IsSeparate && Class->IsHoverPad && !captured) {
+#endif
 			ScenarioInit++;
 			AircraftClass * air = new AircraftClass(Rule->PadAircraft[0], House);
 			if (air) {

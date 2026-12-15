@@ -50,6 +50,36 @@ struct AIReachability {
             check(!probe.Greatest_Threat(THREAT_RANGE, position, false),
                 "O04 empty active turret has no threats");
         }
+        {
+            BuildingTypeClass depot("PHOBOSREPAIR");
+            depot.Cost = 101;
+            const bool separate = Rule->IsSeparate;
+            Rule->IsSeparate = false;
+            AircraftTypeClass plane("PHOBOSPAD");
+            plane.Cost = 20;
+            Rule->PadAircraft.Add(&plane);
+            check(depot.Raw_Cost() == 101, "D306 single pad type cannot supply a pair price");
+            Rule->PadAircraft.Add(&plane);
+            check(depot.Raw_Cost() == 101, "D306 missing dock keeps normal base cost");
+            plane.Dock.Add(&depot);
+            check(depot.Raw_Cost() == 81, "D306 valid pad pair retains original adjustment");
+            Rule->PadAircraft.Clear();
+            Rule->IsSeparate = separate;
+            const int step = Rule->RepairStep;
+            const double percent = Rule->RepairPercent;
+            Rule->RepairStep = 5;
+            Rule->RepairPercent = 0.5;
+            depot.MaxStrength = 4;
+            check(depot.Repair_Cost() == 50, "D306 under one repair step costs one installment");
+            depot.MaxStrength = 14;
+            check(depot.Repair_Cost() == 25, "D306 valid repair cost keeps both integer truncations");
+            Rule->RepairStep = 0;
+            check(depot.Repair_Cost() == 50, "D306 invalid zero repair step cannot divide by zero");
+            depot.Cost = 0;
+            check(depot.Repair_Cost() == 1, "D306 zero price retains minimum charge");
+            Rule->RepairStep = step;
+            Rule->RepairPercent = percent;
+        }
         const auto arrayLength = Map.Array.Length();
         const Cell coords[] = {Cell(10,10), Cell(30,30), Cell(12,12), Cell(12,12)};
         CellClass cells[3];

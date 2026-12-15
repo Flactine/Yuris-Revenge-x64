@@ -690,12 +690,25 @@ int BuildingTypeClass::Max_Pips(void) const
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Includes_Pad_Aircraft(BuildingTypeClass const *building)
+{
+	auto const &planes = Rule->PadAircraft;
+	return !Rule->IsSeparate && planes.Count() >= 2 && planes[0] && planes[1] &&
+		planes[0]->Dock.Count() && planes[0]->Dock[0] == building;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0045ED50
 int BuildingTypeClass::Raw_Cost(void) const
 {
 	int cost = BASECLASS::Raw_Cost();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Includes_Pad_Aircraft(this)) {
+#else
 	if (this == Rule->PadAircraft[0]->Dock[0] && !Rule->IsSeparate) {
+#endif
 		cost -= (Rule->PadAircraft[0]->Raw_Cost() + Rule->PadAircraft[1]->Raw_Cost())/2;
 	}
 	if (FreeUnit != NULL) {
@@ -710,7 +723,11 @@ int BuildingTypeClass::Cost_Of(HouseClass * house) const
 {
 	int cost = BASECLASS::Cost_Of(house);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Includes_Pad_Aircraft(this)) {
+#else
 	if (this == Rule->PadAircraft[0]->Dock[0] && !Rule->IsSeparate) {
+#endif
 		cost += (Rule->PadAircraft[0]->Cost_Of(house) + Rule->PadAircraft[1]->Cost_Of(house))/2;
 	}
 	if (FreeUnit != NULL) {
