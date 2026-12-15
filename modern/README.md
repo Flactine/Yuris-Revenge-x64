@@ -140,4 +140,36 @@ on reposition; the tooltip manager's existing positional lookup visits those
 entries on mouse moves. Per-cell regions are required for per-cell help text;
 avoiding them would need a grid lookup inside the tooltip manager.
 
+## Modern controls
+
+`RA2MD.INI` `[Options] RightClickCommand=yes` selects modern RTS mouse controls;
+`no` is the default and preserves the original input. The normal-mode gate
+excludes placement, repair, sell, power, waypoint, beacon, targeting and
+attack-move modes, and requires Planning Mode to be inactive. A separate
+right-order gate allows Planning Mode while keeping those other exclusions. In
+normal mode, the left release path rewrites contextual object actions to
+selection before the existing selection branch, clears the selection on open
+ground unless Shift is down, and leaves rubber-band handling alone. Right-click
+orders use the existing `What_Action` and `Active_Click` path; Planning Mode
+runs the same `Is_Planning_Selection_Valid` and `Planning_Can_Add` checks as a
+left-click order. The right-click path never selects or clears the selection
+when no order applies. In normal mode the minimap gadget swaps its button flags
+so left-click recenters the camera and right-click issues orders through the
+existing radar command path; in Planning Mode it maps the right button onto the
+left order path so both buttons issue orders while the left-click behavior
+stays. Right-drag keeps its early return.
+
+Double-left-click records the last clicked unit and message time. A second
+click on the same unit, infantry or aircraft object within
+`GetDoubleClickTime()` calls a visible type-selection helper that collects
+owned visible objects and applies the game's selectability filter for the
+clicked type's group and deploy-pair groups; the operation adds to the current
+selection, so Shift-double-click stays additive. This uses the existing
+visible-unit collection and runs only on a double-click; the normal mouse paths
+do no new collection scans. The rewrite and detector use the normal-mode gate,
+so Planning Mode's left-click order behavior is unchanged; the right button
+additionally orders there. `type_selection_check` covers the visible-only
+additive selection used by the double-click path, and the mouse path itself
+needs a running match to verify.
+
 The x64 migration checklist is in [MIGRATION.md](MIGRATION.md).
