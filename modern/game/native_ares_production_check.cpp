@@ -89,6 +89,7 @@
 #include "phobos_terrain_image_check.inc"
 #include "phobos_ai_check.inc"
 #include "phobos_detach_check.inc"
+#include "phobos_transport_check.inc"
 #include "phobos_deploy_cursor_check.inc"
 #include "event.h"
 #include "game/ares_toggle_power.h"
@@ -998,6 +999,7 @@ int main()
     YR::Tests::DebugKeys::Run(Check);
     YR::Tests::PerfHud::Run(Check, owner);
     YR::Tests::TemporaryReferences::Run(Check, owner);
+    YR::Tests::PassengerReferences::Run(Check, owner);
     YR::Tests::DeployCursor::Run(Check, owner);
     Session.Type = GAME_NORMAL;
     CCINIClass defaults;

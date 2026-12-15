@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
+#endif
 #include "geometry.h"
 #include "infantry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1046,7 +1049,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						VocClass::PlayAt(Rule->EnterBioReactorSound, Center_Coord(), 0);
 						Absorbed = true;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					YR::Game::PassengerLimbo::Enter(*this);
+#else
 					Limbo();
+#endif
 					if (((BuildingClass *)techno)->IsAbsorbAllowed() && CountedAsOwnedSpecial) {
 						House->CurInfantry--;
 						CountedAsOwnedSpecial = false;
@@ -1075,7 +1082,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						if (MindControlledBy != NULL && MindControlledBy->CaptureManager != NULL) {
 							MindControlledBy->CaptureManager->FreeUnit(this);
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						YR::Game::PassengerLimbo::Enter(*this);
+#else
 						Limbo();
+#endif
 						if (techno->Techno_Type_Class()->OpenTopped) {
 							techno->EnteredOpenTopped(this);
 						}
@@ -4247,7 +4258,11 @@ bool InfantryClass::IsDeployed(void) const
 void InfantryClass::FUN_00522910(BuildingClass * building)
 {
 	if (Class->Occupier) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Game::PassengerLimbo::Enter(*this);
+#else
 		Limbo();
+#endif
 		building->Occupants.Add(this);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresDefence::SyncRaid(*building);

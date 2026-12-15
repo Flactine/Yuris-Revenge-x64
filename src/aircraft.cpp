@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
+#endif
 #include <math.h>
 #include "aircraft.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1279,7 +1282,11 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 					DebugString("Do_MISSION_MOVE_Carryall - LAND - Got Cell_Unit\n");
 					if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER) {
 						DebugString("Do_MISSION_MOVE_Carryall - LAND - RADIO_NEED_TO_MOVE got RADIO_ROGER\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						YR::Game::PassengerLimbo::Enter(*unit);
+#else
 						unit->Limbo();
+#endif
 						unit->IsOnBridge = false;
 						unit->IsInTransport = true;
 						Cargo.Attach(unit);
@@ -2552,8 +2559,15 @@ int AircraftClass::Do_MISSION_ENTER(void)
 						break;
 
 					case RADIO_ATTACH:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Limbo itself releases radio contact.
+						if (auto* carrier = FUN_0065AD30(0)) {
+							if (YR::Game::PassengerLimbo::Enter(*this)) carrier->Cargo.Attach(this);
+						}
+#else
 						Limbo();
 						FUN_0065AD30(0)->Cargo.Attach(this);
+#endif
 						break;
 
 					default:

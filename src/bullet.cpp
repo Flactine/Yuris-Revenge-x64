@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
 #include "game/ares_triggers.h"
 #include "shapeset.h"
 #endif
@@ -824,7 +825,7 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 	BASECLASS::Detach(target, all);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (all && Payback == target) {
+	if (all && Payback == target && !YR::Game::PassengerLimbo::Boarding(target)) {
 #else
 	if (Payback == target) {
 #endif

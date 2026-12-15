@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
+#endif
 #include "ftimer.h"
 #include "geometry.h"
 #include "rect.h"
@@ -1878,10 +1881,11 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				if (MindControlledBy != NULL && MindControlledBy->CaptureManager != NULL) {
 					MindControlledBy->CaptureManager->FreeUnit(this);
 				}
-				Limbo();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Game::PassengerLimbo::Enter(*this);
 				building->Absorb_Passenger(this);
 #else
+				Limbo();
 				building->Cargo.Attach(this);
 #endif
 				Hidden();
@@ -1954,7 +1958,11 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				if (MindControlledBy != NULL && MindControlledBy->CaptureManager != NULL) {
 					MindControlledBy->CaptureManager->FreeUnit(this);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Game::PassengerLimbo::Enter(*this);
+#else
 				Limbo();
+#endif
 				techno->AddPassenger(this);
 				if (techno->Techno_Type_Class()->OpenTopped) {
 					techno->EnteredOpenTopped(this);

@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
 #include "game/ares_ui.h"
 #endif
 #include "ftimer.h"
@@ -6573,7 +6574,7 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (all && WhomToRepay == target) {
+	if (all && WhomToRepay == target && !YR::Game::PassengerLimbo::Boarding(target)) {
 #else
 	if (WhomToRepay == target) {
 #endif

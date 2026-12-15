@@ -6,6 +6,8 @@
 
 namespace YR::Tests {
 struct TemporaryReferences {
+    static TechnoClass*& Credit(BulletClass& shot) { return shot.Payback; }
+
     static void Run(void (*check)(bool, const char*), HouseClass &owner)
     {
         auto make = []<class T>() { return new (new unsigned char[sizeof(T)]{}) T(NoInitClass()); };

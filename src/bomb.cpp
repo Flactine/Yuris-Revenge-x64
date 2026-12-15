@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
+#endif
 #include "ftimer.h"
 #include "globals.h"
 #include "geometry.h"
@@ -433,6 +436,9 @@ void BombListClass::PointerGotInvalid(AbstractClass * target)
 		}
 #endif
 		if (bomb != NULL && bomb->Owner == target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Game::PassengerLimbo::Boarding(target)) continue;
+#endif
 			bomb->Owner = NULL;
 		}
 	}

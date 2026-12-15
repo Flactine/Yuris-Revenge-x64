@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
 #include "game/shroud_changes.h"
 #include "game/spysat_cells.h"
 #include "game/ares_radar_jam.h"
@@ -7567,7 +7568,7 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 	bool clear_target = true;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (all && target == SpawnOwner) {
+	if (all && target == SpawnOwner && !YR::Game::PassengerLimbo::Boarding(target)) {
 #else
 	if (target == SpawnOwner) {
 #endif
@@ -7695,7 +7696,8 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 
 	if (SpawnManager != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (all || target != this) SpawnManager->UnlinkPointer((AbstractClass *)target);
+		if (target != this || (all && !YR::Game::PassengerLimbo::Boarding(target)))
+			SpawnManager->UnlinkPointer((AbstractClass *)target);
 #else
 		SpawnManager->UnlinkPointer((AbstractClass *)target);
 #endif
