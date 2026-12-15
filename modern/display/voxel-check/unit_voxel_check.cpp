@@ -15,6 +15,7 @@
 #include "cd.h"
 #include "cell.h"
 #include "drive.h"
+#include "fly.h"
 #include "house.h"
 #include "houstype.h"
 #include "ini.h"
@@ -1037,6 +1038,13 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     plane.House = &owner;
     plane.Cloak = UNCLOAKED;
     plane.PositionCoord = Coord(1664, 1664, 0);
+    // D324. A temporary locomotor may request an offset outside this clip.
+    // The aircraft already supplied a projected ground point.
+    struct Drag : DriveLocomotionClass {
+        Point2DStruct STDMETHODCALLTYPE Shadow_Point() override { return {0, 96}; }
+    };
+    plane.Locomotion.Attach(new Drag);
+    plane.Locomotion->Link_To_Object(&plane);
     BuildingClass building;
     building.Class = &buildingType;
     building.House = &owner;
@@ -1057,6 +1065,14 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
         if (!Read(*LogicalSurface, blank)) return false;
         airShadow(key);
         if (!Read(*LogicalSurface, expected) || blank == expected) return false;
+        LogicalSurface->Fill_Rect(Area, Background);
+        plane.Draw_Voxel_Shadow(airType.Voxel, 0, key, &airType.ShadowVoxelIndex,
+            {3, 4, 80, 45}, {44, 38}, Get_Isometric_View_Matrix(), true, nullptr, 0, 0);
+        auto dragged = std::make_unique<Pixels>();
+        if (!Read(*LogicalSurface, *dragged) || *dragged != expected) {
+            std::fputs("Dragged aircraft applied a second shadow offset\n", stderr);
+            return false;
+        }
         ObjectTypeClass::Clear_Voxel_Indexes();
         LogicalSurface->Fill_Rect(Area, Background);
         batch.frameActive = true;
@@ -1179,6 +1195,23 @@ int main(int argc, char** argv)
     type.TurretOffset = 24;
     UseVoxelCache = false;
     Vehicle unit(type, owner);
+    {
+        FlyLocomotionClass flight;
+        flight.Link_To_Object(&unit);
+        const Coord saved = unit.PositionCoord;
+        Coord flying = saved;
+        flying.Z = Map.Get_Height_GL(saved) + 256;
+        unit.PositionCoord = flying;
+        const auto offset = flight.Shadow_Point();
+        if (offset.X || offset.Y != tactical.Z_Lepton_To_Pixel(256) || !offset.Y) {
+            std::fputs("Fly vehicle shadow did not follow height above ground\n", stderr);
+            return 1;
+        }
+        type.IsHunterSeeker = true;
+        if (flight.Shadow_Point().Y) return 1;
+        type.IsHunterSeeker = false;
+        unit.PositionCoord = saved;
+    }
     Dx11SpriteRaster raster;
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)

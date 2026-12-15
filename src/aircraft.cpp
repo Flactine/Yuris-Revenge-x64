@@ -334,6 +334,16 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 
 		Point2D shadow;
 		TacticalMap->Coord_To_Pixel(coord, shadow);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Project once without changing the aircraft's height or occupancy.
+		int key = frame & 0x1f;
+		if (HeightAGL >= (IsOnBridge ? 0 : BRIDGE_LEPTON_HEIGHT)) {
+			CellClass* cell = &Map[Get_Coord()];
+			if (cell->IsUnderBridge && cell->Adjacent_Cell(cell->IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge) {
+				shadow.Y -= TacticalMap->Z_Lepton_To_Pixel(BRIDGE_LEPTON_HEIGHT);
+			}
+		}
+#else
 		shadow += Locomotion->Shadow_Point();
 
 		int key = 0;
@@ -365,6 +375,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		if (draw_on_ground) {
 			((AircraftClass &)*this).HeightAGL = 0;
 		}
+#endif
 
 		Matrix3D matrix;
 		matrix = Locomotion->Shadow_Matrix(&key);
@@ -372,8 +383,10 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true, NULL, 0, 0);
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		((AircraftClass &)*this).HeightAGL = height;
 		((AircraftClass &)*this).IsOccupyingCell = occupies_cell;
+#endif
 
 		TacticalMap->Add_To_Selectables((AircraftClass *)this, point);
 

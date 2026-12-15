@@ -2864,7 +2864,13 @@ void FootClass::Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_i
 {
 	if (Locomotion != NULL && Locomotion->Is_To_Have_Shadow() == (boolean)true) {
 		Point2D drawpoint = point;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// AircraftClass passes a projected ground/bridge point, even while
+		// dragged by a locomotor which normally offsets a body position.
+		if (RTTI != RTTI_AIRCRAFT) {
+#else
 		if (Locomotion != NULL) {
+#endif
 			drawpoint = Point2D(Locomotion->Shadow_Point()) + point;
 		}
 		Techno_Draw_Voxel_Shadow(voxeldata, layer_index, key, cache, cliprect, drawpoint, matrix, force_cache, surface, shadow_x, shadow_y);

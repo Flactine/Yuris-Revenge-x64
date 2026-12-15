@@ -1048,6 +1048,12 @@ Point2DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 // FUNCTION: GAMEMD 0x004CF940
 Point2DStruct STDMETHODCALLTYPE FlyLocomotionClass::Shadow_Point(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Hunter-seekers already supply the projected ground position.
+	if (LinkedTo && !(LinkedTo->RTTI == RTTI_UNIT && LinkedTo->TClass->IsHunterSeeker)) {
+		return BASECLASS::Shadow_Point();
+	}
+#endif
 	return(Point2D(0, 0));
 }
 
