@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
-static void PowersChecks(RulesClass &)
+#include "combat.h"
+static void PowersChecks(RulesClass &rules)
 {
     SuperWeaponTypeClass battery("PCBAT"), pulse("PCEMP"), sphere("PCSPH"), warp("PCWARP");
     SuperWeaponTypeClass storm("PCSTORM"), dom("PCDOM"), nuke("PCNUKE"), hunter("PCHUNT");
@@ -62,6 +63,44 @@ static void PowersChecks(RulesClass &)
     backup.Read_INI(ini);
     HouseTypeClass country("PCTEST");
     HouseClass owner(&country);
+    {
+        struct Emitter final : BuildingClass {
+            using BuildingClass::BuildingClass;
+            Coord Fire_Coord(int, Point3D) const override { return Coord(1300, 1700, 480); }
+            Coord Turret_Coord(int) const override { return Coord(1300, 1300, 0); }
+        };
+        BulletTypeClass shell("PCSHOT");
+        WeaponTypeClass gun("PCGUN");
+        gun.Bullet = &shell;
+        gun.IsLobber = true;
+        pad.Weapons[0].Weapon = &gun;
+        pad.IsEMPulseCannon = true;
+        Emitter cannon(&pad, &owner);
+        const auto savedGravity = rules.Gravity;
+        rules.Gravity = 6;
+        const int slot = 8 + 8 * MAP_CELL_H;
+        const int length = Map.Array.Length();
+        CellClass cell;
+        cell.CellID = Cell(8, 8);
+        auto saved = slot < length ? Map.Array[slot] : nullptr;
+        Map.Array.Resize(MAX(length, slot + 1));
+        Map.Array[slot] = &cell;
+        auto expectedPitch = [&](bool floater) {
+            shell.IsFloater = floater;
+            const auto delta = cell.Center_Coord() - cannon.Fire_Coord(0, Coord(0,0,0));
+            double gravity = floater ? 3.0 : 6.0;
+            DirType pitch;
+            return Calculate_Projectile_Pitch(true, Calculate_Projectile_Speed(delta.Length(), gravity),
+                Point2D(delta).Length(), delta.Z, gravity, pitch) && cannon.Barrel_Pitch(&cell) == pitch;
+        };
+        Check(expectedPitch(false), "B04 EMPulse aims from actual FLH instead of turret base");
+        Check(expectedPitch(true), "B04 EMPulse aims with Floater gravity");
+        Map.Array[slot] = saved;
+        Map.Array.Resize(length);
+        rules.Gravity = savedGravity;
+        pad.Weapons[0].Weapon = nullptr;
+        pad.IsEMPulseCannon = false;
+    }
     BuildingClass site(&pad, &owner);
     site.IsActive = site.IsOn = site.IsPoweredOn = true;
     site.Strength = 100;

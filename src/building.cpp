@@ -1369,9 +1369,43 @@ int BuildingClass::Get_Z_Adjust(void) const
 	return(pixel);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct PulseFlight {
+	Coord origin;
+	Coord destination;
+	int speed;
+	DirType pitch;
+};
+
+// Keep the preview and launch on the same trajectory, including the muzzle
+// offset and the gravity applied by BulletClass::AI.
+static PulseFlight Pulse_Flight(BuildingClass const & site, AbstractClass * target, WeaponTypeClass const & weapon)
+{
+	Coord origin = site.Fire_Coord(0, Coord(0, 0, 0));
+	Coord destination = target->Center_Coord();
+	Coord delta = destination - origin;
+	int horizontal = Point2D(delta).Length();
+	double gravity = weapon.Bullet && weapon.Bullet->IsFloater ? Get_Floater_Gravity() : Rule->Gravity;
+	int speed = Calculate_Projectile_Speed(delta.Length(), gravity);
+	bool high = site.Should_Use_High_Arc(0);
+	DirType pitch;
+	if (!Calculate_Projectile_Pitch(high, speed, horizontal, delta.Z, gravity, pitch)) {
+		int retry = speed * 10 / 8;
+		if (Calculate_Projectile_Pitch(high, retry, horizontal, delta.Z, gravity, pitch))
+			speed = retry;
+		else
+			pitch = DirType(Dir256(DIR_NW + 26));
+	}
+	return {origin, destination, speed, pitch};
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0043E940
 DirType BuildingClass::Barrel_Pitch(AbstractClass * target) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!target || !PrimaryWeapon) return BarrelPitch.Current();
+#endif
 	if (PrimaryWeapon->IsLaser) {
 		Techno_Type_Class();
 		if (target != NULL) {
@@ -1409,6 +1443,9 @@ DirType BuildingClass::Barrel_Pitch(AbstractClass * target) const
 			return(BarrelPitch.Current());
 		}
 	} else if (Class->IsEMPulseCannon) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Pulse_Flight(*this, target, *PrimaryWeapon).pitch;
+#else
 		Point3D ground_target(target->Center_Coord(), Map.Get_Height_GL(target->Center_Coord()));
 		Coord fcoord = Fire_Coord(0, Coord(0, 0, 0));
 		::Direction(fcoord, ground_target);
@@ -1424,6 +1461,7 @@ DirType BuildingClass::Barrel_Pitch(AbstractClass * target) const
 			valid = Calculate_Projectile_Pitch(Should_Use_High_Arc(0), max_speed * 10 / 8, fastmath::sqrt(distance2), disp.Z, Rule->Gravity, pitch);
 		}
 		return(pitch);
+#endif
 	} else {
 		return(BASECLASS::Barrel_Pitch(target));
 	}
@@ -5971,6 +6009,10 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 		switch (Status) {
 		case INITIAL: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (pulseTarget == CELL_NONE || !PrimaryWeapon || !PrimaryWeapon->Bullet) {
+				Status = DONE;
+				return 1;
+			}
 			DirType aim_direction = Aim_Direction(&Map[pulseTarget]);
 #else
 			DirType aim_direction = Aim_Direction(&Map[House->EMPDest]);
@@ -6016,43 +6058,32 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 		case FIRE: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		fire_now:
-			if (!PrimaryWeapon || !PrimaryWeapon->Bullet) { QueueMission(MISSION_GUARD, false); return 1; }
-#endif
+			auto *weapon = PrimaryWeapon;
+			if (!Debug_Map && pulseTarget != CELL_NONE && weapon && weapon->Bullet && weapon->WarheadPtr) {
+				auto *target = &Map[pulseTarget];
+				auto flight = Pulse_Flight(*this, target, *weapon);
+				BarrelPitch.Set_Desired(flight.pitch);
+				auto *bullet = Create_Bullet(weapon->Bullet, target, this, weapon->Attack, weapon->WarheadPtr,
+					3 * flight.speed / 4, weapon->IsBright);
+				if (!bullet) { Status = DONE; return 1; }
+				bullet->Set_Weapon_Type(weapon);
+				TVelocity3D<double> velocity(0.0, 0.0, 0.0);
+				velocity.Set_Yaw(::Direction(flight.origin, flight.destination));
+				velocity.Set_Speed(flight.speed);
+				velocity.Set_Pitch(flight.pitch);
+				if (bullet->Unlimbo(flight.origin, velocity)) {
+#else
 			Coord ucoord;
 			WeaponTypeClass const * weapon = PrimaryWeapon;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			CellClass * target = &Map[pulseTarget];
-#else
 			CellClass * target = &Map[House->EMPDest];
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			CellClass * target2 = &Map[pulseTarget];
-#else
 			CellClass * target2 = &Map[House->EMPDest];
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!Debug_Map && pulseTarget != CELL_NONE) {
-#else
 			if (!Debug_Map && House->EMPDest != CELL_NONE) {
-#endif
 				BarrelPitch.Set_Desired(Barrel_Pitch(target));
 				Coord fire = Fire_Coord(0, Coord(0, 0, 0));
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				Map.Get_Height_GL(pulseTarget);
-#else
 				Map.Get_Height_GL(House->EMPDest);
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				DirType yaw = ::Direction(fire, pulseTarget.As_Coord());
-#else
 				DirType yaw = ::Direction(fire, House->EMPDest.As_Coord());
-#endif
 				MPHType speed = Calculate_Projectile_Speed(Distance(target), Rule->Gravity);
 				BulletClass * bullet = Create_Bullet(weapon->Bullet, target, this, weapon->Attack, weapon->WarheadPtr, 3 * speed / 4, weapon->IsBright);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!bullet) { QueueMission(MISSION_GUARD, false); return 1; }
-				bullet->Set_Weapon_Type((WeaponTypeClass *)weapon);
-#endif
 				TVelocity3D<double> velocity;
 				velocity.Set(0, 0, 0);
 				velocity.Set_Yaw(yaw);
@@ -6071,13 +6102,14 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 				}
 				velocity.Set_Pitch(pitch);
 				if (valid && bullet->Unlimbo(ucoord, velocity)) {
+#endif
 					if (Is_Turret_Equipped() && Techno_Type_Class()->TurretRecoil) {
 						TurretRecoil.Fire();
 						BarrelRecoil.Fire();
 					}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (weapon->Sound.Count() && !Techno_Type_Class()->IsGattling) {
-						VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber), Fire_Coord(0, Coord(0, 0, 0)));
+						VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber), flight.origin);
 #else
 					if (!Techno_Type_Class()->IsGattling) {
 						VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber), Fire_Coord(0, Coord(0, 0, 0)));

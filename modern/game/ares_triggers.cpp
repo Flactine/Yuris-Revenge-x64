@@ -139,8 +139,9 @@ bool Event(TEventClass &entry, int raised, HouseClass const *owner, ObjectClass 
         return context && owner && owner == context->Actor && context->SuperIndex == entry.Data.Value;
     case 77: {
         int waypoint = entry.Data.Value;
-        if (!context || !Scen || waypoint < 0 || waypoint >= WAYPT_COUNT ||
+        if (!context || !Scen || context->Location == CELL_NONE || waypoint < 0 || waypoint >= WAYPT_COUNT ||
             context->SuperIndex < 0 || context->SuperIndex >= SuperWeaponTypes.Count() ||
+            !SuperWeaponTypes[context->SuperIndex] ||
             _stricmp(entry.String, SuperWeaponTypes[context->SuperIndex]->IniName)) return false;
         Cell point = Scen->Get_Waypoint_Cell(waypoint);
         int dx = point.X - context->Location.X, dy = point.Y - context->Location.Y;
