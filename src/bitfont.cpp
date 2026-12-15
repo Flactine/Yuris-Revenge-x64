@@ -292,6 +292,9 @@ bool BitFont::GetTextDimension(wchar_t const * text, int * width, int * height, 
 		switch (ch) {
 		case 10:
 		case 13:
+#if defined(YR_X64_DX11)
+			break_text = nullptr;
+#endif
 			if (previous != 13) {
 				line_width = 0;
 				count = 0;

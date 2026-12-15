@@ -266,8 +266,21 @@ static bool Can_Scale_Game_Window()
 	return In_Windowed_Match() && !SpecialDialog && !WS_Top_Window();
 }
 
+namespace OwnerDraw { bool Scroll_Reading_Text(HWND dialog, POINT point, int delta); }
+
 bool YR::Display::Route_Game_Dialog_Mouse(MSG& msg)
 {
+	// Wheel messages go to the focused child (often the hotkey editor).
+	// Hit-test the hovered text before Win32 or battlefield input consumes it.
+	if (msg.message == WM_MOUSEWHEEL && !GetCapture() && GameInFocus) {
+		const POINTS screen = MAKEPOINTS(msg.lParam);
+		POINT point{screen.x, screen.y};
+		if (In_Windowed_Match()) {
+			if (!WindowPresentation::GameWindow.Map_Hover_Point(MainWindow, point)) return false;
+			ClientToScreen(MainWindow, &point);
+		}
+		if (OwnerDraw::Scroll_Reading_Text(WS_Top_Window(), point, GET_WHEEL_DELTA_WPARAM(msg.wParam))) return false;
+	}
 	if (!In_Windowed_Match()) return true;
 	return WindowPresentation::Route_Dialog_Mouse(MainWindow, WS_Top_Window(), {VideoModeWidth, VideoModeHeight}, msg);
 }

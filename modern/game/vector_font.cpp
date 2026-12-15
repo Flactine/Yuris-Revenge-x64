@@ -600,6 +600,14 @@ int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int heigh
         if (!single && height > 0 && y-top >= height) break;
         int pad = single ? 0 : std::max(0,width-line.width);
         const int origin = x + (align & 1 ? pad/2 : align & 2 ? pad : 0);
+        // Scrolled labels retain the full styled layout. Skip glyph lookups
+        // above the clip, allowing for a tight line advance and shadow pixel.
+        if (!single && face.field_41 && y + line.height + std::max(0,layout->base-layout->line) < face.Bounds.Top) {
+            drawn += line.last - line.first;
+            end = origin + line.width;
+            y += line.height;
+            continue;
+        }
         int pos = origin;
         for (int i = line.first; i < line.last; ++i) {
             const auto& item = layout->chars[i];

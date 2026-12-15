@@ -254,6 +254,97 @@ void Check_Combo(HWND parent, int id, int width, int y, int count)
         && !DAT_00AC48D0, "destroy open owner without stale popup");
 }
 
+void Check_Reading(HWND parent, int dialog, int id)
+{
+    FUN_0060D2C0(parent, dialog);
+    HWND label = CreateWindowExA(WS_EX_TRANSPARENT, "Static", "", WS_CHILD | WS_VISIBLE,
+        32, 40, 180, 115, parent, reinterpret_cast<HMENU>(INT_PTR(id)), ProgramInstance, nullptr);
+    Require(label && OwnerDraw::InitializeCtrl(label, 0), "subclass reading label");
+    auto* data = Find_Data(label);
+    Require(data && data->Font, "reading font");
+    data->Static.textColor = RGB(255,255,255);
+    AlternateSurface->Fill_Rect(AlternateSurface->Get_Rect(), 0);
+    // The hidden parent has no dialog opening animation. Dispatch paint
+    // directly, leaving text updates, wheel routing and arrows on Win32.
+    auto paint = [&] { OwnerDraw::StaticHandler(label, WM_PAINT, 0, 0); };
+    auto set = [&](const wchar_t* text) {
+        SendMessage(label, WM_USER + 178, 0, reinterpret_cast<LPARAM>(text));
+        paint();
+    };
+    set(L"X");
+    Require(!data->attachedWindow && !data->scrollBarWidth, "short text keeps the full width");
+    std::wstring text(1300, L'\u4e2d');
+    text += L"\r\n\r\nX";
+    set(text.c_str());
+    HWND bar = data->attachedWindow;
+    Require(bar && IsWindow(bar) && Find_Data(bar)->ownerWindow == label, "attach reading scrollbar");
+    Require(data->Static.overflow > 100 && data->scrollBarWidth > 18, "remeasure wrapped text");
+    const int columns = (180 - data->scrollBarWidth) / 9;
+    Require(AlternateSurface->Get_Pixel({32 + (columns - 1) * 9, 40}) != 0,
+        "paint every character that fits before a wordless line break");
+    POINT point{3, 5};
+    ClientToScreen(label, &point);
+    Require(!OwnerDraw::Scroll_Reading_Text(parent, {point.x-10, point.y}, -120), "ignore wheel outside text");
+    Require(OwnerDraw::Scroll_Reading_Text(parent, point, -60) && !data->Static.offset,
+        "accumulate partial wheel ticks");
+    MSG wheel{parent, WM_MOUSEWHEEL, MAKEWPARAM(0, -60), MAKELPARAM(point.x, point.y)};
+    Require(!YR::Display::Route_Game_Dialog_Mouse(wheel) && data->Static.offset == 48,
+        "route wheel addressed to a different window and scroll three lines per tick");
+    Require(SendMessage(bar, SBM_GETPOS, 0, 0) == 3, "wheel synchronizes native thumb");
+    SendMessage(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(8, 6));
+    SendMessage(bar, WM_LBUTTONUP, 0, MAKELPARAM(8, 6));
+    Require(data->Static.offset == 32, "arrow moves one line");
+    OwnerDraw::Scroll_Reading_Text(parent, point, -12000);
+    Require(data->Static.offset == data->Static.overflow, "bottom clamps at the last pixel");
+    paint();
+    Require(AlternateSurface->Get_Pixel({32, 40 + 115 - 16}) != 0, "last line actually painted");
+    Require(AlternateSurface->Get_Pixel({32, 39}) == 0 && AlternateSurface->Get_Pixel({32, 155}) == 0,
+        "no pixels outside the label");
+    set(text.c_str());
+    Require(data->attachedWindow == bar && !data->Static.offset && !SendMessage(bar, SBM_GETPOS, 0, 0),
+        "a new command resets scroll even with identical text");
+    set(L"X");
+    Require(!data->attachedWindow && !IsWindow(bar) && !Find_Data(bar), "retire bar for short text");
+    set(text.c_str());
+    bar = data->attachedWindow;
+    DestroyWindow(label);
+    Require(bar && !IsWindow(bar) && !Find_Data(bar), "retire reading scrollbar with label");
+    Require(!AlternateSurface->Get_Pixel({32, 155}), "partial line does not bleed below the text box");
+}
+
+void Check_Reading_Controls(HWND parent)
+{
+    BitText text;
+    BitText::Instance = &text;
+    // One bitmapped symbol, independent of installed fonts or the game MIX.
+    auto symbols = std::make_unique<unsigned short[]>(65536);
+    symbols['X'] = symbols[L'\u4e2d'] = 1;
+    char bitmap[9] = {8, -1, -1, -1, -1, -1, -1, -1, -1};
+    BitFont::InternalData glyphs{8, 1, 8, 16, 1, 9, symbols.get(), bitmap, 1};
+    auto* font = BitFont::Instance;
+    struct RestoreData {
+        BitFont* font;
+        BitFont::InternalData* original;
+        ~RestoreData() { font->InternalPTR = original; }
+    } restore{font, font->InternalPTR};
+    font->InternalPTR = &glyphs;
+    font->field_1C = 16;
+    font->field_18 = 1;
+    BSurface target(800, 600, 2);
+    AlternateSurface = &target;
+    HWND oldDialog = g_TopWindow;
+    const bool wasFocused = GameInFocus;
+    GameInFocus = true;
+    g_TopWindow = parent;
+    Check_Reading(parent, 268, 1767);
+    Check_Reading(parent, IDD_OPT_KEYBOARD, IDC_KEY_DESCRIPTION);
+    g_TopWindow = oldDialog;
+    GameInFocus = wasFocused;
+    FUN_0060D2C0(parent, 0);
+    AlternateSurface = nullptr;
+    BitText::Instance = nullptr;
+}
+
 void Check()
 {
     ProgramInstance = GetModuleHandle(nullptr);
@@ -288,6 +379,8 @@ void Check()
             Check_Combo(parent, id, width, y, 16);
         }
     }
+    Check_Reading_Controls(parent);
+    BitFont::Instance = &font;
     Check_First_Frame(parent);
     DestroyWindow(parent);
     OwnerDraw::Dialogs.remove(parent);
@@ -304,7 +397,7 @@ int main()
         std::fprintf(stderr, "FAIL %s\n", error.what());
         return 1;
     }
-    std::puts("PASS five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
+    std::puts("PASS briefing and hotkey scrolling, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
         "disabled controls, screen-switch capture loss, replacement capture, scrollbar handoff, cancellation, "
         "creation failure/retry and popup/owner destruction through the real modal dispatcher (20 hidden Win32 controls), "
         "and first-frame publication before the nested map-selection wait");

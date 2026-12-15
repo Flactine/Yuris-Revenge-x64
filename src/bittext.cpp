@@ -176,6 +176,9 @@ bool BitText::DrawText(BitFont * font, Surface * surface, wchar_t const * text, 
 		switch (ch) {
 			case '\r':
 			case '\n':
+#if defined(YR_X64_DX11)
+				saved = nullptr; // A word break cannot cross a paragraph.
+#endif
 				if (prev != '\r') {
 					if (!Draw_Line(font, start, text, x, y, w, width, a8, index, xpos, color, a9, a10)) {
 						font->UnLock(surface);
@@ -228,7 +231,14 @@ bool BitText::DrawText(BitFont * font, Surface * surface, wchar_t const * text, 
 							text--;
 						}
 						xpos = x + Align_Offset(w, width, a8);
+#if defined(YR_X64_DX11)
+						// Without a space, text was backed up to the last fitting
+						// glyph so that the next iteration retries the overflow.
+						const auto *lineEnd = saved ? text : text + 1;
+						while (start < lineEnd) {
+#else
 						while (start < text) {
+#endif
 							index++;
 							int c = color;
 							if (a9) {

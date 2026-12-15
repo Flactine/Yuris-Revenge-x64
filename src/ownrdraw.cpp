@@ -156,6 +156,12 @@ namespace OwnerDraw {
 			struct {
 				char *text;
 				COLORREF textColor;
+#if defined(YR_X64_DX11)
+				int overflow;
+				int offset;
+				int wheel;
+				bool layoutPending;
+#endif
 			} Static;
 
 			struct {
@@ -10694,7 +10700,7 @@ int __fastcall ODDrawTextBG(Surface *surface, wchar_t const *text, RECT *rect, B
 
 // FUNCTION: GAMEMD 0x00621040
 // OwnerDraw::DrawWideText
-int __fastcall OwnerDraw::DrawWideText(Surface * surface, wchar_t const * text, LTRBStruct * rect, BitFont * font, unsigned color, int style, int p5, int p6, int p7, int p8)
+int __fastcall OwnerDraw::DrawWideText(Surface * surface, wchar_t const * text, LTRBStruct * rect, BitFont * font, unsigned color, int style, int p5, int scrollPixels, int p7, int p8)
 {
 	unsigned pixel = (GetRValue(color) >> DSurface::RedLeft << DSurface::RedRight)
 		| (GetBValue(color) >> DSurface::BlueLeft << DSurface::BlueRight)
@@ -10712,6 +10718,11 @@ int __fastcall OwnerDraw::DrawWideText(Surface * surface, wchar_t const * text, 
 	font->SetClipMode(true);
 	font->SetBounds(rect);
 	font->SetColor(pixel);
+#if defined(YR_X64_DX11)
+	// Keep the clip fixed. Retain style changes and wrapping before the viewport.
+	y -= scrollPixels;
+	height += scrollPixels;
+#endif
 	BitText::Instance->DrawText(font, surface, text, x, y, width, height, style, p7, p8);
 	return 0;
 }
@@ -13492,6 +13503,94 @@ static bool Try_Draw_Menu_Decoration(HWND control, const SHPStruct &shape, Conve
 }
 #endif
 
+#if defined(YR_X64_DX11)
+namespace OwnerDraw {
+static int Reading_Label(HWND dialog)
+{
+	switch (FUN_0060D320(dialog)) {
+		case 268: return 1767; // Tab mission briefing
+		case IDD_OPT_KEYBOARD: return IDC_KEY_DESCRIPTION;
+		default: return 0;
+	}
+}
+
+static void Layout_Reading_Text(HWND window, WinData &data, RECT area)
+{
+	data.Static.layoutPending = false;
+	data.Static.offset = data.Static.overflow = data.Static.wheel = 0;
+	data.scrollBarWidth = 0;
+	const int width = area.right - area.left;
+	const int height = area.bottom - area.top;
+	const int barWidth = 2 * ControlInsetPx + 18;
+	const int gutter = barWidth + 4;
+	int total = 0;
+	if (data.Font && data.text && width > gutter && height > 60) {
+		data.Font->GetTextDimension(data.text, nullptr, &total, width);
+		if (total > height) data.Font->GetTextDimension(data.text, nullptr, &total, width - gutter);
+	}
+	if (total <= height) {
+		HWND old = data.attachedWindow;
+		data.attachedWindow = nullptr;
+		if (old) DestroyWindow(old);
+		return;
+	}
+
+	// As with command lists, the scrollbar is a sibling owned by the dialog.
+	HWND parent = GetParent(window);
+	POINT pos{area.right - barWidth, area.top};
+	MapWindowPoints(MainWindow, parent, &pos, 1);
+	HWND bar = data.attachedWindow;
+	if (!bar) {
+		bar = CreateWindowExA(0, "ScrollBar", nullptr, WS_CHILD | SBS_VERT,
+			pos.x, pos.y, barWidth, height, parent, nullptr, ProgramInstance, nullptr);
+		if (!bar) return;
+		InitializeCtrl(bar, 0);
+	}
+	auto *scroll = Find_Data(bar);
+	if (!scroll) {
+		data.attachedWindow = nullptr;
+		DestroyWindow(bar);
+		return;
+	}
+	scroll->ownerWindow = window;
+	scroll->paintDisabled = data.paintDisabled;
+	data.attachedWindow = bar;
+	data.scrollBarWidth = gutter;
+	data.Static.overflow = total - height;
+	const int step = max(1, data.Font->field_1C);
+	SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_POS};
+	info.nMax = (data.Static.overflow + step - 1) / step;
+	SendMessage(bar, SBM_SETSCROLLINFO, 0, (LPARAM)&info);
+	SetWindowPos(bar, HWND_TOP, pos.x, pos.y, barWidth, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+	InvalidateRect(bar, nullptr, FALSE);
+}
+
+bool Scroll_Reading_Text(HWND dialog, POINT point, int delta)
+{
+	const int id = dialog ? Reading_Label(dialog) : 0;
+	if (!id || ComboDropActiveDropHwnd || !IsWindowEnabled(dialog)) return false;
+	HWND label = GetDlgItem(dialog, id);
+	RECT bounds;
+	if (!label || !GetWindowRect(label, &bounds) || !PtInRect(&bounds, point)) return false;
+	auto *data = Find_Data(label);
+	if (!data || !data->attachedWindow || data->Static.layoutPending) return false;
+	HWND bar = data->attachedWindow;
+	auto *scroll = Find_Data(bar);
+	if (!scroll || scroll->ownerWindow != label) return false;
+	data->Static.wheel += delta;
+	const int ticks = data->Static.wheel / WHEEL_DELTA;
+	data->Static.wheel %= WHEEL_DELTA;
+	if (ticks) {
+		SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_POS};
+		info.nMax = scroll->ScrollBar.range;
+		info.nPos = max(0, min(info.nMax, scroll->ScrollBar.position - ticks * 3));
+		SendMessage(bar, SBM_SETSCROLLINFO, 0, (LPARAM)&info);
+	}
+	return true;
+}
+}
+#endif
+
 LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 #if defined(YR_X64_DX11)
@@ -13508,6 +13607,12 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			delete data->cachedSurface;
 			data->cachedSurface = NULL;
 		}
+#if defined(YR_X64_DX11)
+		if (HWND bar = data->attachedWindow) {
+			data->attachedWindow = nullptr;
+			if (auto *scroll = Find_Data(bar); scroll && scroll->ownerWindow == window) DestroyWindow(bar);
+		}
+#endif
 		if (data->StaticOwnsShape) {
 			delete [] (char *)data->StaticShape;
 			data->StaticShape = NULL;
@@ -13589,6 +13694,11 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 		}
 		Get_Display_Rect(window, &text_rect);
 #if defined(YR_X64_DX11)
+		if (data->Static.layoutPending) Layout_Reading_Text(window, *data, text_rect);
+		if (data->scrollBarWidth) {
+			text_rect.right -= data->scrollBarWidth;
+			--text_rect.bottom; // BitFont clips inclusively, Win32 rectangles do not.
+		}
 		if (data->StaticFillBackground && YR::Display::Menu_Backdrop_Ready(GetParent(window))) {
 			YR::Display::Fail_Menu_Backdrop(GetParent(window));
 		}
@@ -13619,7 +13729,7 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					? Score_Text_Slot(type, GetDlgCtrlID(window)) : PanelSlot::Count;
 				auto drawText = [&] {
 					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color,
-						draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
+						draw_flags, data->StaticTextFlags, data->Static.offset, data->StaticTextRevealCount, data->StaticColorAdjust);
 				};
 				bool submitted = false;
 				if (slot != PanelSlot::Count) {
@@ -13647,9 +13757,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					submitted = Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
 						[&](MenuPaint &) { drawText(); });
 				}
-				if (!submitted)
-#endif
+				if (!submitted) drawText();
+#else
 				DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color, draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
+#endif
 				if (data->StaticSoundIndex != -1) {
 					VocClass::PlayGlobal(data->StaticSoundIndex, 1.0f, 0x2000, NULL);
 				}
@@ -13794,8 +13905,28 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 		data->StaticFillColor = lparam;
 		break;
 
+#if defined(YR_X64_DX11)
+	case WM_VSCROLL:
+#endif
 	case WM_USER + 178:
 	case WM_USER + 180: {
+#if defined(YR_X64_DX11)
+		if (message == WM_VSCROLL) {
+			if (!data->attachedWindow || HWND(lparam) != data->attachedWindow || !data->Font) break;
+			const auto *scroll = Find_Data(data->attachedWindow);
+			if (!scroll) break;
+			const int offset = min(data->Static.overflow, scroll->ScrollBar.position * max(1, data->Font->field_1C));
+			if (offset == data->Static.offset) break;
+			data->Static.offset = offset;
+			if (data->StaticDrawMode == 1) {
+				KillTimer(window, 0);
+				data->StaticTextRevealCount = INT_MAX;
+			}
+		} else if (const int id = Reading_Label(GetParent(window)); id && id == GetDlgCtrlID(window)) {
+			data->Static.layoutPending = true;
+			InvalidateRect(window, nullptr, FALSE);
+		}
+#endif
 		Surface *cachedSurf = data->cachedSurface;
 		if (cachedSurf != NULL) {
 			Get_Display_Rect(window, &text_rect);
@@ -13803,6 +13934,9 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			GetClientRect(window, &crect);
 
 			Rect src_rect(0, 0, crect.right + 1, crect.bottom + 1);
+#if defined(YR_X64_DX11)
+			if (message == WM_VSCROLL) src_rect.Width -= data->scrollBarWidth;
+#endif
 			Rect dst_rect(text_rect.left, text_rect.top, src_rect.Width, src_rect.Height);
 
 			AlternateSurface->Blit_From(dst_rect, *cachedSurf, src_rect);
@@ -13939,6 +14073,15 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 	case WM_MOVE:
 	case WM_SIZE:
 	case WM_WINDOWPOSCHANGED:
+#if defined(YR_X64_DX11)
+		if (message == WM_WINDOWPOSCHANGED && lparam) {
+			const UINT flags = reinterpret_cast<const WINDOWPOS*>(lparam)->flags;
+			if ((flags & SWP_NOSIZE) == 0 || (data->attachedWindow && !(flags & SWP_NOMOVE))) {
+				const int id = Reading_Label(GetParent(window));
+				if (id && id == GetDlgCtrlID(window)) data->Static.layoutPending = true;
+			}
+		}
+#endif
 		delete data->cachedSurface;
 		data->cachedSurface = NULL;
 		InvalidateRect(window, NULL, FALSE);

@@ -1115,7 +1115,15 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     std::wstring unknown = L"[not-a-style] %s";
     YR::Text::CompileCsf(unknown);
     Check(unknown == L"[not-a-style] %s", "unknown markup and format placeholders stay literal");
+    std::wstring briefing = L"[size=26][color=#FD8040]First\r\nSecond\r\nThird\r\nLast[/color][/size]";
+    YR::Text::CompileCsf(briefing);
+    int fullHeight = 0;
+    font->GetTextDimension(briefing.c_str(), nullptr, &fullHeight, 180);
+    Check(fullHeight > 60, "mixed font briefing overflows its viewport");
     auto mixed = [&](Surface& target) {
+        LTRBStruct viewport{270, 200, 450, 260};
+        OwnerDraw::DrawWideText(&target, briefing.c_str(), &viewport, font, 0xffffff,
+            16, 0, fullHeight - 60, 0, 0);
         font->Bounds = {30,230,120,249};
         text.DrawShadow(font,&target,styled.c_str(),24,224,180,40,1,0,0);
         font->Bounds = {};

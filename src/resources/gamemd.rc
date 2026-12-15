@@ -1275,7 +1275,11 @@ BEGIN
             224, 82, 136, 110
     CONTROL "GUI:PressShortcut", -1, "Static", SS_CENTERIMAGE, 64, 233, 124, 9
     CONTROL "GUI:Description", 1769, "Button", BS_GROUPBOX, 63, 98, 138, 95
+#ifdef YR_MODERN_BUILD
+    CONTROL "", IDC_KEY_DESCRIPTION, "Static", 0, 70, 109, 127, 78, WS_EX_TRANSPARENT
+#else
     CONTROL "", IDC_KEY_DESCRIPTION, "Static", 0, 70, 109, 127, 42, WS_EX_TRANSPARENT
+#endif
     CONTROL "HotKey1", IDC_KEY_HOTKEY, "msctls_hotkey32", WS_BORDER, 64, 245, 124, 14
     CONTROL "GUI:Assign", IDC_KEY_ASSIGN, "Button", BS_OWNERDRAW, 224, 245, 83, 15
     CONTROL "GUI:CustomizeKeyboard", -1, "Static", SS_CENTERIMAGE | SS_CENTER, 69, 45, 292, 11
