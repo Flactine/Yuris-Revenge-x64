@@ -148,9 +148,46 @@ Weight=400
 LegacyWidths=0
 ```
 
-- 可填写 `File=Fonts\MyFont.ttf` 直接使用本地 TTF、OTF 或 TTC 文件，无需安装。多字体文件用 `FaceIndex` 指定字面序号，从 0 开始。路径含系统代码页无法表示的字符时，请将 INI 保存为带 BOM 的 UTF-16 LE。
+- 可填写 `File=Fonts\MyFont.ttf` 直接使用本地 TTF、OTF 或 TTC 文件，无需安装。多字体文件用 `FaceIndex` 指定字面序号，从 0 开始。文件名可包含中文和空格。推荐将 INI 保存为 UTF-8（有无 BOM 均可），也支持带 BOM 的 UTF-16 LE。无效的 UTF-8 会尝试系统代码页。
 - 文件缺字时，依次尝试系统字体 `Family` 和原版 `GAME.FNT`。`Weight` 指定系统字体字重，取值 1–999。原字库仍提供行高和缺字回退，请保留。直接画在素材里的文字不变。
 - 默认按字体自身比例排版，换行位置可能变化。固定布局需要原字宽时可设 `LegacyWidths=1`。设 `Enabled=0` 或移除配置文件即可恢复点阵字体。
+
+### 在同一行混用字体
+
+字母、数字、汉字和标点可以自动分配字体，无需逐条编辑 CSF。将下面的示例用作独立配置。`[Fonts]` 右侧可填已安装的字体族名，也可填相对游戏目录的文件路径，如 `Chinese=Fonts\中文 字体.ttf`。未配置的类别使用 `Default`，缺字再回退到主字体。
+
+```ini
+[Font]
+Enabled=yes
+Default=Chinese
+
+[Fonts]
+Chinese=Microsoft YaHei UI
+English=Segoe UI
+Number=Consolas
+Title=Georgia
+
+[Font.Chinese]
+Size=16
+Weight=400
+
+[FontMapping]
+Chinese=Chinese
+Latin=English
+Digits=Number
+Punctuation=Chinese
+
+[TextStyle.Warning]
+Font=Chinese
+Color=255,70,70
+Size=18
+Bold=yes
+Shadow=yes
+```
+
+在 CSF 文本中可用 `[Warning]警告[/Warning] 电力不足 [font=Title][i]Power[/i][/font] [color=#FFAA00]350/620[/color]`。还支持 `[b]粗体[/b]`、`[shadow]阴影[/shadow]` 和 `[size=20]标题[/size]`。标签可嵌套，按相反顺序关闭，或用 `[reset]` 一次重置。字号取 4–64，固定尺寸控件可能裁剪过大的文字。昵称和聊天中的方括号按原文显示。
+
+中文路径的散装资源和 `spawn.ini` 里的地图名、玩家名建议统一使用 UTF-8。原有的文件名长度限制仍适用。游戏内玩家槽位最多 19 个 UTF-16 码元，旧联机消息中的窄字符名称最多 19 字节，按完整的 UTF-8 字符截取。
 
 ## MOD 支持
 

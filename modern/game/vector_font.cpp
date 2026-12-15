@@ -10,13 +10,46 @@
 #include <cmath>
 #include <memory>
 #include <vector>
+#include <map>
+#include <fstream>
+#include <array>
+#include <compare>
+#include "../unicode_text.h"
+#include "bitfont.h"
 
 namespace YR::Text {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Face = ComPtr<IDWriteFontFace>;
 
+using String = std::wstring;
+struct Less {
+    bool operator()(const String& a, const String& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+};
+struct Style {
+    int face = -1, size = 0, color = -1;
+    bool bold = false, italic = false, shadow = false;
+    auto operator<=>(const Style&) const = default;
+};
+struct FaceSet {
+    Face file, system;
+    int size{};
+};
+struct Line {
+    int first, last, width, height;
+};
+struct RunChar {
+    int offset, width, height;
+    unsigned style;
+};
+struct Layout {
+    String text;
+    int wrap{}, tab{}, spacing{}, line{}, base{}, width{}, height{};
+    std::vector<RunChar> chars;
+    std::vector<Line> lines;
+};
 struct Entry {
+    uint64_t key{};
     wchar_t ch{};
     int width{}, height{};
     Glyph result{};
@@ -25,16 +58,43 @@ struct Entry {
 
 struct Font {
     ComPtr<IDWriteFactory2> factory;
-    Face file, system;
-    bool legacyWidths{};
-    std::vector<unsigned char> scratch;
-    // Zero means absent. A miss (including a missing character) occupies
-    // one FIFO slot. Never search the cache, even on replacement.
-    unsigned short index[65536]{};
-    Entry cache[2048];
-    unsigned next{};
+    FaceSet primary;
+    std::vector<FaceSet> faces;
+    std::map<String, int, Less> aliases;
+    std::map<String, Style, Less> presets;
+    std::map<Style, unsigned> ids;
+    std::vector<Style> styles;
+    Style active;
+    int fallback = -1, chinese = -1, latin = -1, digits = -1, punctuation = -1;
+    bool sized{}, legacyWidths{};
+    Layout layouts[16];
 
-    bool LoadFile(const wchar_t* path, unsigned faceIndex)
+    int Select(wchar_t ch) const
+    {
+        if (active.face >= 0) return active.face;
+        int id = -1;
+        if ((ch >= 0x3400 && ch <= 0x9fff) || (ch >= 0xf900 && ch <= 0xfaff)) id = chinese;
+        else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                 (ch >= 0xc0 && ch <= 0x24f)) id = latin;
+        else if (ch >= '0' && ch <= '9') id = digits;
+        else if (ch < 128 || (ch >= 0x2000 && ch <= 0x206f) || (ch >= 0x3000 && ch <= 0x303f) ||
+                 (ch >= 0xff01 && ch <= 0xff65)) id = punctuation;
+        return id < 0 ? fallback : id;
+    }
+
+    int Alias(const String& name) const
+    {
+        auto it = aliases.find(name);
+        return it == aliases.end() ? -1 : it->second;
+    }
+    std::vector<unsigned char> scratch;
+    // FIFO ownership, direct hash lookup. A colliding variant never
+    // borrows another glyph's pixels, and eviction cannot remove newer hits.
+    unsigned short index[65536]{};
+    unsigned next{};
+    Entry cache[2048];
+
+    bool LoadFile(const wchar_t* path, unsigned faceIndex, Face& file)
     {
         wchar_t full[MAX_PATH];
         const DWORD n = GetFullPathNameW(path, MAX_PATH, full, nullptr);
@@ -49,7 +109,7 @@ struct Font {
         return SUCCEEDED(factory->CreateFontFace(kind, 1, &ref, faceIndex, DWRITE_FONT_SIMULATIONS_NONE, &file));
     }
 
-    bool LoadFamily(const wchar_t* name, unsigned weight)
+    bool LoadFamily(const wchar_t* name, unsigned weight, Face& system)
     {
         ComPtr<IDWriteFontCollection> fonts;
         ComPtr<IDWriteFontFamily> family;
@@ -85,6 +145,7 @@ struct Font {
         int w = fixed ? entry.width : std::clamp(int(std::ceil(advance / scale)) - 1, 1, h * 2);
         const int baseline = int(std::round(em * metrics.ascent / (metrics.ascent + metrics.descent)));
         DWRITE_MATRIX transform{fixed ? std::min(1.f, w * scale / advance) : 1.f, 0, 0, 1, 0, 0};
+        if (active.italic) transform.m21 = -0.20f;
         DWRITE_GLYPH_RUN run{face, em, 1, &glyph, &advance, nullptr, FALSE, 0};
         ComPtr<IDWriteGlyphRunAnalysis> analysis;
         constexpr auto texture = DWRITE_TEXTURE_ALIASED_1x1;
@@ -108,6 +169,7 @@ struct Font {
         if (iw > pitch || ih > rows) {
             const float fit = std::min(float(pitch) / iw, float(rows) / ih);
             transform.m11 *= fit;
+            transform.m21 *= fit;
             transform.m22 *= fit;
             if (!measure()) return false;
         }
@@ -148,49 +210,421 @@ bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsign
     if (!fresh || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory2),
             reinterpret_cast<IUnknown**>(fresh->factory.GetAddressOf())))) return false;
     fresh->legacyWidths = legacyWidths;
-    if (file && *file) fresh->LoadFile(file, faceIndex);
-    if (family && *family) fresh->LoadFamily(family, weight >= 1 && weight <= 999 ? weight : 400);
-    if (!fresh->file && !fresh->system) return false;
+    if (file && *file && !fresh->LoadFile(file, faceIndex, fresh->primary.file)) {
+        OutputDebugStringW(L"YR-Font.ini: failed to load font file: ");
+        OutputDebugStringW(file);
+        OutputDebugStringW(L"\n");
+    }
+    if (family && *family) fresh->LoadFamily(family, weight >= 1 && weight <= 999 ? weight : 400, fresh->primary.system);
+    if (!fresh->primary.file && !fresh->primary.system) return false;
     font = std::move(fresh);
     return true;
 }
 
+namespace {
+String Trim(std::wstring_view v)
+{
+    auto first = v.find_first_not_of(L" \t\r\n");
+    if (first == v.npos) return {};
+    v = v.substr(first, v.find_last_not_of(L" \t\r\n") - first + 1);
+    if (v.size() >= 2 && v.front() == L'"' && v.back() == L'"') v = v.substr(1, v.size()-2);
+    return String(v);
+}
+int Number(const String& s, int low, int high, int def = 0)
+{
+    wchar_t* end;
+    long n = wcstol(s.c_str(), &end, 10);
+    return !s.empty() && !*end && n >= low && n <= high ? int(n) : def;
+}
+bool Yes(const String& s)
+{
+    return s == L"1" || !_wcsicmp(s.c_str(), L"yes") || !_wcsicmp(s.c_str(), L"true") || !_wcsicmp(s.c_str(), L"on");
+}
+int Color(const String& s)
+{
+    unsigned r, g, b;
+    if (s.size() == 7 && s.front() == '#' && wcsspn(s.c_str()+1,L"0123456789ABCDEFabcdef") == 6) {
+        auto rgb = wcstoul(s.c_str()+1, nullptr, 16);
+        r = rgb >> 16;
+        g = (rgb >> 8) & 255;
+        b = rgb & 255;
+    } else {
+        wchar_t extra;
+        if (swscanf_s(s.c_str(), L"%u ,%u ,%u %lc", &r,&g,&b,&extra,1u) != 3 || (r|g|b)>255) return -1;
+    }
+    return int(((r>>3)<<11) | ((g>>2)<<5) | (b>>3));
+}
+using Fields = std::map<String,String,Less>;
+using Sections = std::map<String,Fields,Less>;
+Sections Settings()
+{
+    std::ifstream file("YR-Font.ini", std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() <= 0 || file.tellg() > 256*1024) return {};
+    std::string bytes(size_t(file.tellg()), '\0');
+    if (!file.seekg(0).read(bytes.data(),bytes.size())) return {};
+    const auto data = Unicode::DecodeIni(bytes);
+    std::wstring_view input(data);
+    Sections ini;
+    Fields* section = nullptr;
+    while (!input.empty()) {
+        const auto n = input.find_first_of(L"\r\n");
+        auto row = input.substr(0,n);
+        input.remove_prefix(n == input.npos ? input.size() : n+1);
+        const auto line = Trim(row.substr(0,row.find(';')));
+        if (line.empty() || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            section = &ini[Trim(std::wstring_view(line).substr(1,line.size()-2))];
+        } else if (const auto pos = line.find('='); section && pos != line.npos) {
+            (*section)[Trim(line.substr(0,pos))] = Trim(line.substr(pos+1));
+        }
+    }
+    return ini;
+}
+}
+
 void Configure()
 {
-    constexpr auto path = L".\\YR-Font.ini";
     Close();
-    if (!GetPrivateProfileIntW(L"Font", L"Enabled", 0, path)) return;
-    wchar_t family[128], file[MAX_PATH];
-    GetPrivateProfileStringW(L"Font", L"Family", L"Microsoft YaHei UI", family, 128, path);
-    GetPrivateProfileStringW(L"Font", L"File", L"", file, MAX_PATH, path);
-    if (!Open(family, file, GetPrivateProfileIntW(L"Font", L"FaceIndex", 0, path),
-            GetPrivateProfileIntW(L"Font", L"Weight", 400, path),
-            GetPrivateProfileIntW(L"Font", L"LegacyWidths", 0, path) != 0))
+    auto ini = Settings();
+    auto& main = ini[L"Font"];
+    if (!Yes(main[L"Enabled"])) return;
+    main.try_emplace(L"Family", L"Microsoft YaHei UI");
+    if (!Open(main[L"Family"].c_str(), main[L"File"].c_str(), Number(main[L"FaceIndex"],0,65535),
+              Number(main[L"Weight"],1,999,400), Yes(main[L"LegacyWidths"]))) {
         OutputDebugStringW(L"YR-Font.ini: no usable DirectWrite face, retaining GAME.FNT.\n");
+        return;
+    }
+    Font& f = *font;
+    f.primary.size = Number(main[L"Size"],4,64);
+    f.sized = f.primary.size != 0;
+    for (const auto& [alias,value] : ini[L"Fonts"]) {
+        if (alias.empty() || value.empty() || f.faces.size() >= 128) continue;
+        auto& config = ini[L"Font."+alias];
+        FaceSet face;
+        auto ext = value.size() >= 4 ? value.c_str()+value.size()-4 : L"";
+        const bool path = !_wcsicmp(ext,L".ttf") || !_wcsicmp(ext,L".ttc") || !_wcsicmp(ext,L".otf");
+        if (path) f.LoadFile(value.c_str(), Number(config[L"FaceIndex"],0,65535), face.file);
+        const auto& family = path ? config[L"Family"] : value;
+        if (!family.empty()) f.LoadFamily(family.c_str(), Number(config[L"Weight"],1,999,400),face.system);
+        if (!face.file && !face.system) {
+            OutputDebugStringW((L"YR-Font.ini: unavailable font " + value + L"\n").c_str());
+            continue;
+        }
+        face.size = Number(config[L"Size"],4,64);
+        f.sized |= face.size != 0;
+        f.aliases[alias] = int(f.faces.size());
+        f.faces.push_back(std::move(face));
+    }
+    auto& mapping = ini[L"FontMapping"];
+    f.fallback = f.Alias(main[L"Default"]);
+    f.chinese = f.Alias(mapping[L"Chinese"]);
+    f.latin = f.Alias(mapping[L"Latin"]);
+    f.digits = f.Alias(mapping[L"Digits"]);
+    f.punctuation = f.Alias(mapping[L"Punctuation"]);
+    for (auto& [name,fields] : ini) {
+        if (name.size() <= 10 || _wcsnicmp(name.c_str(),L"TextStyle.",10)) continue;
+        f.presets[name.substr(10)] = {f.Alias(fields[L"Font"]),Number(fields[L"Size"],4,64),
+            Color(fields[L"Color"]),Yes(fields[L"Bold"]),Yes(fields[L"Italic"]),Yes(fields[L"Shadow"])};
+    }
 }
+
+bool Enabled() { return font != nullptr; }
+bool HasPrivateFile() { return font && font->primary.file.Get(); }
 
 const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
 {
     auto* f = font.get();
     if (!f || ch < 32 || (ch >= 0xd800 && ch <= 0xdfff) || legacyWidth < 0 ||
         legacyWidth > 128 || height < 4 || height > 64) return nullptr;
-    auto& slot = f->index[ch];
+    const int id = f->faces.empty() ? -1 : f->Select(ch);
+    const FaceSet& face = id < 0 ? f->primary : f->faces[id];
+    if (f->active.size) height = f->active.size;
+    else if (face.size) height = face.size;
+    else if (f->primary.size) height = f->primary.size;
+    uint64_t key = ch | (uint64_t(height)<<16) | (uint64_t(id+1)<<24) |
+        (uint64_t(f->active.italic)<<32) | (uint64_t(f->legacyWidths ? legacyWidth : 0)<<33);
+    const auto bucket = [](uint64_t value) { return (value * 0x9e3779b97f4a7c15ULL) >> 48; };
+    auto& slot = f->index[bucket(key)];
     if (slot) {
-        const auto& hit = f->cache[slot - 1];
-        if (hit.height == height && hit.width == legacyWidth) return hit.result.width ? &hit.result : nullptr;
-    } else {
-        const unsigned id = f->next++ % std::size(f->cache);
-        f->index[f->cache[id].ch] = 0;
-        slot = static_cast<unsigned short>(id + 1);
+        const auto& hit = f->cache[slot-1];
+        if (hit.key == key) return hit.result.width ? &hit.result : nullptr;
     }
-    auto& e = f->cache[slot - 1];
+    const auto idSlot = f->next++ % std::size(f->cache);
+    auto& e = f->cache[idSlot];
+    auto& old = f->index[bucket(e.key)];
+    if (old == idSlot+1) old = 0;
+    slot = static_cast<unsigned short>(idSlot+1);
+    e.key = key;
     e.ch = ch;
     e.width = legacyWidth;
     e.height = height;
     e.result = {};
     try {
-        if (f->Raster(e, f->file.Get()) || f->Raster(e, f->system.Get())) return &e.result;
+        auto raster = [&](const FaceSet& slot) {
+            return f->Raster(e,slot.file.Get()) || f->Raster(e,slot.system.Get());
+        };
+        if (raster(face) || (id >= 0 && id != f->fallback && f->fallback >= 0 && raster(f->faces[f->fallback])) ||
+            (id >= 0 && raster(f->primary))) {
+            e.result.height = height;
+            return &e.result;
+        }
     } catch (const std::bad_alloc&) {}
     return nullptr;
+}
+
+namespace {
+constexpr wchar_t Marker = 0x1d;
+constexpr unsigned Base = 0xe000;
+constexpr unsigned MaxStyles = 4096;
+
+bool Apply(Font& f, const String& key, const String& value, Style& style)
+{
+    if (value.empty()) {
+        if (!_wcsicmp(key.c_str(),L"b")) style.bold = true;
+        else if (!_wcsicmp(key.c_str(),L"i")) style.italic = true;
+        else if (!_wcsicmp(key.c_str(),L"shadow")) style.shadow = true;
+        else if (auto it = f.presets.find(key); it != f.presets.end()) {
+            const auto& p = it->second;
+            if (p.face >= 0) style.face = p.face;
+            if (p.color >= 0) style.color = p.color;
+            if (p.size) style.size = p.size;
+            style.bold |= p.bold;
+            style.italic |= p.italic;
+            style.shadow |= p.shadow;
+        } else return false;
+        return true;
+    }
+    if (!_wcsicmp(key.c_str(),L"font")) return (style.face = f.Alias(value)) >= 0;
+    if (!_wcsicmp(key.c_str(),L"size")) return (style.size = Number(value,4,64)) != 0;
+    if (!_wcsicmp(key.c_str(),L"color")) return (style.color = Color(value)) >= 0;
+    return false;
+}
+}
+
+// Only StringTable invokes the parser. A pair of nonzero units survives the
+// game's formatted-string copies and is shorter than even the shortest tag.
+void CompileCsf(String& text)
+{
+    if (!font || text.find('[') == String::npos) return;
+    Font& f = *font;
+    if (f.styles.empty()) {
+        f.styles.emplace_back();
+        f.ids.emplace(Style{},0);
+    }
+    struct OpenTag { String name; unsigned previous; };
+    std::array<OpenTag,16> stack;
+    int depth = 0;
+    unsigned current = 0;
+    String result;
+    result.reserve(text.size());
+    for (size_t pos = 0; pos < text.size();) {
+        if (text[pos] != '[') {
+            result += text[pos++];
+            continue;
+        }
+        auto token = std::wstring_view(text).substr(pos,128);
+        auto end = token.find(']');
+        if (end == token.npos || end < 2) {
+            result += text[pos++];
+            continue;
+        }
+        token = token.substr(1,end-1);
+        auto eq = token.find('=');
+        String key(token.substr(0,eq));
+        if (!_wcsicmp(key.c_str(),L"reset") && eq == token.npos) {
+            current = 0;
+            depth = 0;
+        } else if (!key.empty() && key[0] == '/') {
+            if (!depth || eq != token.npos || _wcsicmp(key.c_str()+1,stack[depth-1].name.c_str())) return;
+            current = stack[--depth].previous;
+        } else {
+            auto style = f.styles[current];
+            if (depth == int(stack.size()) || key.empty() || eq+1 == token.size() ||
+                !Apply(f,key,eq == token.npos ? String() : String(token.substr(eq+1)),style)) {
+                result += text[pos++];
+                continue;
+            }
+            auto it = f.ids.find(style);
+            if (it == f.ids.end()) {
+                if (f.styles.size() >= MaxStyles) return;
+                it = f.ids.emplace(style,unsigned(f.styles.size())).first;
+                f.styles.push_back(style);
+            }
+            stack[depth++] = {key,current};
+            current = it->second;
+        }
+        result += Marker;
+        result += wchar_t(Base+current);
+        pos += end+1;
+    }
+    if (!depth && result.size() < text.size()) text.swap(result);
+}
+
+namespace {
+struct Scope {
+    Font& f;
+    Style saved;
+    explicit Scope(Font& font) : f(font), saved(font.active) {}
+    ~Scope() { f.active = saved; }
+};
+
+Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
+{
+    if (!font || &face != BitFont::Instance || !face.InternalPTR || !text || !*text) return nullptr;
+    auto& f = *font;
+    if (!f.sized && (f.styles.empty() || !wcschr(text,Marker))) return nullptr;
+    const std::wstring_view value(text);
+    const auto hash = std::hash<std::wstring_view>{}(value) ^ unsigned(wrap);
+    auto& out = f.layouts[hash % std::size(f.layouts)];
+    const int base = face.InternalPTR->FontHeight;
+    const int spacing = face.State_2C;
+    const int line = face.field_1C;
+    const int tab = std::max(1,face.Unknown_28);
+    if (out.wrap == wrap && out.base == base && out.line == line && out.tab == tab &&
+        out.spacing == spacing && out.text == value) return &out;
+    Scope restore(f);
+    out.text = value;
+    out.wrap = wrap;
+    out.line = line;
+    out.spacing = spacing;
+    out.tab = tab;
+    out.base = base;
+    out.width = out.height = 0;
+    out.lines.clear();
+    out.chars.clear();
+    f.active = {};
+    unsigned style = 0;
+    for (int i = 0; text[i]; ++i) {
+        wchar_t ch = text[i];
+        if (ch == Marker && unsigned(text[i+1]-Base) < f.styles.size()) {
+            style = text[++i]-Base;
+            f.active = f.styles[style];
+            continue;
+        }
+        int width = 0, height = base;
+        if (ch >= 32) {
+            auto* data = face.GetCharacterBitmap(ch);
+            if (auto* glyph = Lookup(ch,data ? *data : 0,base)) {
+                width = glyph->width;
+                height = glyph->height;
+            } else if (data) width = *data;
+            else if (face.Pointer_8) width = *static_cast<unsigned char*>(face.Pointer_8);
+            if (width) width += spacing + int(f.active.bold);
+        }
+        out.chars.push_back({i,width,height,style});
+    }
+    const int total = int(out.chars.size());
+    int first = 0, x = 0, h = line, space = -1, wordWidth = 0, wordHeight = 0;
+    auto finish = [&](int last, int width, int height) {
+        out.lines.push_back({first,last,width,height});
+        out.width = std::max(out.width,width);
+        out.height += height;
+        space = -1;
+        x = 0;
+        h = line;
+    };
+    for (int i = 0; i < total; ++i) {
+        const auto& item = out.chars[i];
+        wchar_t ch = text[item.offset];
+        if (ch == '\r' || ch == '\n') {
+            finish(i,x,h);
+            if (ch == '\r' && i+1 < total && text[out.chars[i+1].offset] == '\n') ++i;
+            first = i+1;
+            continue;
+        }
+        if (ch == ' ') {
+            space = i;
+            wordWidth = x;
+            wordHeight = h;
+        }
+        int next = ch == '\t' ? x + tab - x%tab : x+item.width;
+        if (wrap > 0 && next > wrap && i > first) {
+            if (space > first) {
+                i = space;
+                finish(i,wordWidth,wordHeight);
+                first = i+1;
+            } else {
+                finish(i,x,h);
+                first = i;
+                --i;
+            }
+            continue;
+        }
+        x = next;
+        h = std::max(h,line+item.height-base);
+    }
+    finish(total,x,h);
+    return &out;
+}
+}
+
+bool Measure(BitFont& face, const wchar_t* text, int* width, int* height, int wrap)
+{
+    auto* layout = Prepare(face,text,wrap);
+    if (!layout) return false;
+    if (width) *width = layout->width;
+    if (height) *height = layout->height;
+    return true;
+}
+
+int Fit(BitFont& face, const wchar_t* text, int width, int limit, bool wrap)
+{
+    auto* layout = Prepare(face,text,0);
+    if (!layout) return -1;
+    int used = 0, space = 0;
+    for (const auto& item : layout->chars) {
+        const int i = item.offset;
+        if (limit > 0 && i >= limit) return limit > 0 && text[limit-1] == Marker ? limit-1 : limit;
+        const auto ch = text[i];
+        if (wrap && (ch == '\r' || ch == '\n')) return i+1;
+        used += ch == '\t' ? layout->tab - used%layout->tab : item.width;
+        if (used > width) return wrap && space && ch > 32 ? space : i;
+        if (ch <= 32) space = i;
+    }
+    int n = int(layout->text.size());
+    if (limit > 0 && limit < n) n = limit - (text[limit-1] == Marker);
+    return n;
+}
+
+thread_local bool shadowPass{};
+
+int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int height,
+          int align, int count, int fade, bool single)
+{
+    auto* layout = Prepare(face,text,single ? 0 : width);
+    if (!layout) return INT_MIN;
+    auto& f = *font;
+    Scope restore(f);
+    int drawn = 0, end = x, top = y;
+    for (const auto& line : layout->lines) {
+        if (!single && height > 0 && y-top >= height) break;
+        int pad = single ? 0 : std::max(0,width-line.width);
+        const int origin = x + (align & 1 ? pad/2 : align & 2 ? pad : 0);
+        int pos = origin;
+        for (int i = line.first; i < line.last; ++i) {
+            const auto& item = layout->chars[i];
+            if (single && width > 0 && item.offset >= width) return pos;
+            if (count < 0 || (count > 0 && drawn >= count)) return origin+line.width;
+            auto ch = text[item.offset];
+            ++drawn;
+            if (ch == '\t') {
+                pos += layout->tab - (pos-origin)%layout->tab;
+                continue;
+            }
+            if (ch < 32) continue;
+            f.active = item.style ? f.styles[item.style] : Style{};
+            const int row = y + std::max(0,line.height - (layout->line-layout->base) - item.height);
+            int color = shadowPass || f.active.color < 0 ? face.Color : f.active.color;
+            if (count > 0 && fade > 0 && count-drawn < fade)
+                color = Blend565(color,0xffff,255*(fade-count+drawn)/fade);
+            if (!shadowPass && f.active.shadow) face.Blit(ch,pos+1,row+1,0);
+            if (f.active.bold) face.Blit(ch,pos+1,row,color);
+            face.Blit(ch,pos,row,color);
+            pos += item.width;
+        }
+        end = pos;
+        y += line.height;
+    }
+    return end;
 }
 } // namespace YR::Text

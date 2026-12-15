@@ -20,6 +20,7 @@
 #include "game/gpu_page_art.h"
 #include "game/gpu_pause_art.h"
 #include "game/performance_hud.h"
+#include "game/vector_font.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -1100,10 +1101,31 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     const wchar_t* sampleText = L"Wide 123";
     const auto measured = font->String_Pixel_Width(sampleText, 0);
     Check(measured == text.Print(font, &scratch, sampleText, 0, 0, 0, 0), "native advance and layout agree");
+    std::wstring styled = L"[size=26][color=#FD8040][b]Wide[/b][/color][/size] 123";
+    const auto plainWidth = font->String_Pixel_Width(styled.c_str(),0);
+    YR::Text::CompileCsf(styled);
+    int styledWidth = 0, styledHeight = 0;
+    font->GetTextDimension(styled.c_str(), &styledWidth, &styledHeight, 0);
+    Check(styledWidth < plainWidth && styledHeight >= 26 &&
+        styledWidth == text.Print(font,&scratch,styled.c_str(),0,0,0,0), "CSF styles measure and print consistently");
+    int wrapped = 0;
+    font->GetTextDimension(styled.c_str(), nullptr, &wrapped, styledWidth-1);
+    Check(wrapped > styledHeight && font->String_Pixel_Width(sampleText,0) == measured,
+        "wrap rich text without leaking style into the next line of plain text");
+    std::wstring unknown = L"[not-a-style] %s";
+    YR::Text::CompileCsf(unknown);
+    Check(unknown == L"[not-a-style] %s", "unknown markup and format placeholders stay literal");
+    auto mixed = [&](Surface& target) {
+        font->Bounds = {30,230,120,249};
+        text.DrawShadow(font,&target,styled.c_str(),24,224,180,40,1,0,0);
+        font->Bounds = {};
+    };
     print(original);
+    mixed(original);
     {
         PageCapture capture(&scratch, &page.background);
         print(scratch);
+        mixed(scratch);
     }
     YR::Text::Close();
     Check(page.background.ops.back().kind == PageCommands::GrayGlyph, "grayscale page capture");

@@ -5,6 +5,7 @@
 #include "csf.h"
 #include <cstring>
 #include <span>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,6 +19,8 @@ struct Entry {
     std::wstring Text;
     std::string Extra;
     int Count = 0;
+    bool prepared = false;
+    std::shared_ptr<const std::wstring> styled;
 };
 
 struct Key {

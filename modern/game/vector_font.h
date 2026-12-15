@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <string>
+class BitFont;
 
 namespace YR::Text {
 struct Glyph {
     unsigned char width;
     const unsigned char* alpha;
+    int height{};
 };
 
 // On the UI thread. Returned pixels are borrowed until cache eviction.
@@ -12,6 +15,14 @@ struct Glyph {
 bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsigned weight, bool legacyWidths = false);
 void Configure();
 void Close();
+bool Enabled();
+bool HasPrivateFile();
+void CompileCsf(std::wstring& text);
+bool Measure(BitFont& face, const wchar_t* text, int* width, int* height, int wrap);
+int Fit(BitFont& face, const wchar_t* text, int width, int limit, bool wrap);
+int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int height,
+    int align, int count, int fade, bool single);
+extern thread_local bool shadowPass;
 const Glyph* Lookup(wchar_t ch, int legacyWidth, int height);
 
 inline unsigned short Blend565(unsigned dst, unsigned ink, unsigned alpha)

@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/player_name.h"
+#if defined(YR_X64_DX11)
+#include "game/vector_font.h"
+#endif
 #endif
 #include "geometry.h"
 #include "rect.h"
@@ -458,6 +461,19 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, char 
 		if (!IsLoaded) return L"***FATAL*** String Manager failed to initilaized properly";
 		if (auto *entry = text.Table.Find(label)) {
 			if (extra && !entry->Extra.empty()) *extra = entry->Extra.data();
+#if defined(YR_X64_DX11)
+			if (!entry->prepared && YR::Text::Enabled()) {
+				// Early startup may already have handed out Text.c_str().
+				if (entry->Text.find(L'[') != std::wstring::npos) {
+					auto value = entry->Text;
+					YR::Text::CompileCsf(value);
+					if (value.size() < entry->Text.size())
+						entry->styled = std::make_shared<const std::wstring>(std::move(value));
+				}
+				entry->prepared = true;
+			}
+			if (entry->styled && YR::Text::Enabled()) return entry->styled->c_str();
+#endif
 			return entry->Text.c_str();
 		}
 	}

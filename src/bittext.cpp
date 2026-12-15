@@ -155,6 +155,12 @@ bool BitText::DrawText(BitFont * font, Surface * surface, wchar_t const * text, 
 	font->Lock(surface);
 	font->Set_Tab_Origin(x);
 
+#if defined(YR_X64_DX11)
+	if (YR::Text::Paint(*font,text,x,y,w,h,a8,a9 == 1 ? -1 : a9 > 1 ? a9-1 : 0,a10,false) != INT_MIN) {
+		font->UnLock(surface);
+		return true;
+	}
+#endif
 	wchar_t const * start = text;
 	int height = 0;
 	int savedwidth = 0;
@@ -298,7 +304,13 @@ bool BitText::DrawShadow(BitFont * font, Surface * surface, wchar_t const * text
 	font->Set_Tab_Origin(x);
 	unsigned short c = font->DefaultColor2;
 	unsigned short old = font->SetColor(c);
+#if defined(YR_X64_DX11)
+	YR::Text::shadowPass = true;
+#endif
 	DrawText(font, surface, text, x + 1, y + 1, w, h, a8, a9, a10);
+#if defined(YR_X64_DX11)
+	YR::Text::shadowPass = false;
+#endif
 	font->SetColor(old);
 	return DrawText(font, surface, text, x, y, w, h, a8, a9, a10);
 }

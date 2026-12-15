@@ -148,9 +148,46 @@ Weight=400
 LegacyWidths=0
 ```
 
-- Set `File=Fonts\MyFont.ttf` to use a local TTF, OTF or TTC without installing it. `FaceIndex` selects a face starting at zero. For paths outside the system code page, save the INI as UTF-16 LE with a BOM.
+- Set `File=Fonts\MyFont.ttf` to use a local TTF, OTF or TTC without installing it. `FaceIndex` selects a face starting at zero. Paths can contain Chinese characters and spaces. Save the INI as UTF-8 with or without a BOM, or UTF-16 LE with a BOM. Invalid UTF-8 falls back to the system code page.
 - Missing characters fall back to the installed `Family` at the requested `Weight` (1–999), then to `GAME.FNT`. Keep the original font for line height and fallback. Artwork containing baked-in text stays unchanged.
 - Natural widths can change wrapping. Set `LegacyWidths=1` for layouts that need the old character widths. Set `Enabled=0` or remove the INI to restore bitmap text.
+
+### Combining fonts on one line
+
+Use this standalone example to map Latin letters, digits, Chinese characters and punctuation without editing each CSF entry. Each alias in `[Fonts]` accepts an installed family or a path relative to the game directory, such as `Chinese=Fonts\中文 字体.ttf`. Unmapped categories use `Default`. Missing glyphs fall back to the main font.
+
+```ini
+[Font]
+Enabled=yes
+Default=Chinese
+
+[Fonts]
+Chinese=Microsoft YaHei UI
+English=Segoe UI
+Number=Consolas
+Title=Georgia
+
+[Font.Chinese]
+Size=16
+Weight=400
+
+[FontMapping]
+Chinese=Chinese
+Latin=English
+Digits=Number
+Punctuation=Chinese
+
+[TextStyle.Warning]
+Font=Chinese
+Color=255,70,70
+Size=18
+Bold=yes
+Shadow=yes
+```
+
+A CSF value can contain `[Warning]Alert[/Warning] [font=Title][i]Power[/i][/font] [color=#FFAA00]350/620[/color]`. Other tags include `[b]bold[/b]`, `[shadow]shadow[/shadow]` and `[size=20]Title[/size]`. Close nested tags in reverse order or use `[reset]` to clear them together. Sizes range from 4 to 64. Fixed controls can clip oversized text. Chat and player names keep literal brackets.
+
+Use UTF-8 for loose file paths and for map and player names in `spawn.ini`. Existing filename limits still apply. In-game player slots hold up to 19 UTF-16 code units. Narrow names in legacy packets hold at most 19 bytes and stop at a complete UTF-8 character.
 
 ## Mod support
 

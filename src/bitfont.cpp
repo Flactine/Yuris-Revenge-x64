@@ -277,6 +277,9 @@ bool BitFont::GetTextDimension(wchar_t const * text, int * width, int * height, 
 		if (width) *width = 0;
 		return false;
 	}
+#if defined(YR_X64_DX11)
+	if (YR::Text::Measure(*this,text,width,height,maxwidth)) return true;
+#endif
 	int max_line_width = 0;
 	int line_width = 0;
 	int line_height = field_1C;
@@ -371,6 +374,9 @@ int BitFont::Chars_In_Width(wchar_t const * text, int maxwidth, int maxchars, in
 	int width = 0;
 	int count = 0;
 	if (!InternalPTR || !text) return 0;
+#if defined(YR_X64_DX11)
+	if (int n = YR::Text::Fit(*this,text,maxwidth,maxchars,wrap != 0); n >= 0) return n;
+#endif
 	{
 		unsigned short ch = *text;
 		while (ch) {
@@ -477,6 +483,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 	int height = InternalPTR->FontHeight;
 #if defined(YR_X64_DX11)
 	const bool gray = vectorGlyph != nullptr;
+	if (gray) height = vectorGlyph->height;
 	const int width = gray ? vectorGlyph->width : *glyph;
 	const int pitch = gray ? width : field_18;
 	const unsigned char* data = gray ? vectorGlyph->alpha : glyph + 1;
@@ -484,7 +491,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 	if (auto* capture = YR::Display::MenuCapture::current; capture && capture->font == this) {
 		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
 		LTRBStruct clipped = rect;
-		if (!field_41 || Clip_Rect(&clipped, &rect, &Bounds)) {
+		if ((!field_41 && !gray) || Clip_Rect(&clipped, &rect, &Bounds)) {
 			capture->paint.Glyph({clipped.Left, clipped.Top, clipped.Right + 1, clipped.Bottom + 1},
 				data + pitch * (clipped.Top - y), pitch, clipped.Left - x, color, gray);
 		}
@@ -495,7 +502,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 		Surface * target = glyphLock.surface;
 		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
 		LTRBStruct clipped = rect;
-		if (field_41 && !Clip_Rect(&clipped, &rect, &Bounds)) return State_2C + width + x;
+		if ((field_41 || gray) && !Clip_Rect(&clipped, &rect, &Bounds)) return State_2C + width + x;
 		const Rect area(clipped.Left, clipped.Top, clipped.Right - clipped.Left + 1,
 			clipped.Bottom - clipped.Top + 1);
 		if (area.Width <= 0 || area.Height <= 0) return State_2C + width + x;
@@ -513,7 +520,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 	if (gray) {
 		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
 		LTRBStruct clipped = rect;
-		if (!field_41 || Clip_Rect(&clipped, &rect, &Bounds)) {
+		if (Clip_Rect(&clipped, &rect, &Bounds)) {
 			for (int row = clipped.Top; row <= clipped.Bottom; ++row) {
 				auto* dst = reinterpret_cast<unsigned short*>(pGraphBuffer) + row * PitchDiv2;
 				const auto* src = data + (row - y) * pitch;
@@ -604,6 +611,10 @@ extern RGBClass WhiteColor;
 // FUNCTION: GAMEMD 0x00434500
 int BitFont::Draw_String(wchar_t const * text, int x, int y, int w, int h)
 {
+#if defined(YR_X64_DX11)
+	int end = YR::Text::Paint(*this,text,x,y,w,0,0,h,8,true);
+	if (end != INT_MIN) return end;
+#endif
 	int count = 0;
 	unsigned short ch = *text++;
 	unsigned short saved = Color;
