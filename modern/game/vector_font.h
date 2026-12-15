@@ -18,6 +18,8 @@ void Close();
 bool Enabled();
 bool HasPrivateFile();
 void CompileCsf(std::wstring& text);
+// The font must already hold the target lock for this text pass.
+void FillTextRect(BitFont& face, int x, int y, int width, int height, unsigned short color);
 bool Measure(BitFont& face, const wchar_t* text, int* width, int* height, int wrap);
 int Fit(BitFont& face, const wchar_t* text, int width, int limit, bool wrap);
 int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int height,

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(YR_X64_DX11)
+#include <algorithm>
 #include "game/gpu_sprite_batch.h"
 #include "game/vector_font.h"
 #include "display/menu_paint.h"
@@ -459,6 +460,38 @@ void BitFont::Set_Tab_Origin(int x)
 #define BLIT_PLAIN(mask) \
 	if (bits & (mask)) *d = color; \
 	d++; w--;
+
+#if defined(YR_X64_DX11)
+// Decoration spans share the glyph lock and its inclusive viewport. Keep
+// fills ordered with letters in menu, loading page and gameplay captures.
+void YR::Text::FillTextRect(BitFont& face, int x, int y, int width, int height, unsigned short color)
+{
+	if (width <= 0 || height <= 0) return;
+	LTRBStruct rect{x, y, x + width - 1, y + height - 1};
+	LTRBStruct clipped;
+	if (!face.Clip_Rect(&clipped, &rect, &face.Bounds)) return;
+	if (auto* capture = Display::MenuCapture::current; capture && capture->font == &face) {
+		capture->paint.Fill({clipped.Left, clipped.Top, clipped.Right + 1, clipped.Bottom + 1}, color);
+		return;
+	}
+	if (!face.pGraphBuffer) return;
+	const Rect area(clipped.Left, clipped.Top, clipped.Right - clipped.Left + 1, clipped.Bottom - clipped.Top + 1);
+	if (area.Width <= 0 || area.Height <= 0) return;
+	if (glyphLock.font == &face) {
+		auto* target = glyphLock.surface;
+		if (auto* page = Display::PageCapture::For(target)) {
+			page->Box(area.X, area.Y, area.Width, area.Height, color);
+			return;
+		}
+		if (Display::Try_Queue_Fill(*target, area, color)) return;
+		Display::SpriteAccessScope access(target, area);
+	}
+	for (int row = clipped.Top; row <= clipped.Bottom; ++row) {
+		auto* dst = reinterpret_cast<unsigned short*>(face.pGraphBuffer) + row * face.PitchDiv2;
+		std::fill_n(dst + clipped.Left, area.Width, color);
+	}
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00434120
 int BitFont::Blit(unsigned short ch, int x, int y, int unknown)

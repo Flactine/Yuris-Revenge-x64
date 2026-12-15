@@ -1115,12 +1115,57 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     std::wstring unknown = L"[not-a-style] %s";
     YR::Text::CompileCsf(unknown);
     Check(unknown == L"[not-a-style] %s", "unknown markup and format placeholders stay literal");
+    std::wstring escaped = L"[[b] %s[[/b][br]A[tab]B";
+    YR::Text::CompileCsf(escaped);
+    Check(escaped == L"[b] %s[/b]\nA\tB", "explicit brackets, placeholders and line controls");
+    std::wstring broken = L"[u][bg=#FF0000]oops[/u][/bg]";
+    const auto literal = broken;
+    YR::Text::CompileCsf(broken);
+    Check(broken == literal, "malformed markup stays readable");
+    std::wstring decorated = L"[bg=#0000FF][color=#00FF00][u][s]Wide 123[/s][/u][/color][/bg]";
+    YR::Text::CompileCsf(decorated);
+    int artWidth = 0, artHeight = 0;
+    font->GetTextDimension(decorated.c_str(), &artWidth, &artHeight, 0);
+    Check(artWidth == measured && artHeight > 1, "decorations do not change text advances");
+    PageCommands spans;
+    font->Bounds = {};
+    {
+        PageCapture capture(&scratch, &spans);
+        text.Print(font,&scratch,decorated.c_str(),21,85,0,0);
+    }
+    Check(spans.ops.size() >= 3 && spans.ops.front().kind == PageCommands::Fill &&
+        spans.ops.front().w == artWidth && spans.ops.front().ink == 31 &&
+        spans.ops.back().kind == PageCommands::Fill && spans.ops.back().ink == 0x07e0 &&
+        spans.ops.back().w == artWidth && spans.ops[spans.ops.size()-2].y +
+        spans.ops[spans.ops.size()-2].h == 85+artHeight, "one background, underline and strike per run");
+    {
+        MenuPaint ink;
+        MenuCapture capture(ink, &scratch);
+        font->Bounds = {24,85,25,86};
+        text.Print(font,&scratch,decorated.c_str(),21,85,0,0);
+        Check(!ink.quads.empty() && ink.quads[0].color == 31 && ink.quads[0].rect.left == 24 &&
+            ink.quads[0].rect.right == 26 && ink.quads[0].rect.bottom == 87, "clip menu highlight to glyph bounds");
+        font->Bounds = {};
+    }
+    for (int byOffset : {0,1}) {
+        spans.Clear();
+        PageCapture capture(&scratch, &spans);
+        text.Print(font,&scratch,decorated.c_str(),21,85,byOffset ? 9 : 0,byOffset ? 0 : 1);
+        Check(!spans.ops.empty() && spans.ops.front().w == font->String_Pixel_Width(L"W",0),
+            "partial reveal does not highlight hidden letters");
+    }
+    std::wstring objective = L"[bg=#194161][u]Hold the bridge[/u][br][s]Old[/s][tab][color=#FFAA00]New[/color][/bg]";
+    YR::Text::CompileCsf(objective);
+    std::puts("PASS rich text span batching, clipping, partial reveal and literal brackets");
     std::wstring briefing = L"[size=26][color=#FD8040]First\r\nSecond\r\nThird\r\nLast[/color][/size]";
     YR::Text::CompileCsf(briefing);
     int fullHeight = 0;
     font->GetTextDimension(briefing.c_str(), nullptr, &fullHeight, 180);
     Check(fullHeight > 60, "mixed font briefing overflows its viewport");
     auto mixed = [&](Surface& target) {
+        font->Bounds = {490, 121, 578, 210};
+        text.DrawShadow(font,&target,objective.c_str(),484,116,94,94,1,0,0);
+        font->Bounds = {};
         LTRBStruct viewport{270, 200, 450, 260};
         OwnerDraw::DrawWideText(&target, briefing.c_str(), &viewport, font, 0xffffff,
             16, 0, fullHeight - 60, 0, 0);

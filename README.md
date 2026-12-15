@@ -208,6 +208,25 @@ Shadow=yes
 
 A CSF or LLF value can contain `[Warning]Alert[/Warning] [font=Title][i]Power[/i][/font] [color=#FFAA00]350/620[/color]`. Other tags include `[b]bold[/b]`, `[shadow]shadow[/shadow]` and `[size=20]Title[/size]`. Close nested tags in reverse order or use `[reset]` to clear them together. Sizes range from 4 to 64. Fixed controls can clip oversized text. Chat and player names keep literal brackets.
 
+### Rich text in CSF and LLF
+
+Enable the vector font above, then add tags to the translated value. These examples use LLF. In a CSF editor, enter just the value.
+
+```yaml
+Brief:Bridge: [bg=#173653][color=#FFDC70][b]Primary objective[/b][/color][/bg][br]Hold the [u]east bridge[/u].
+Info:Price: Cost[tab][s]1200[/s] [color=#66FF99]900[/color]
+```
+
+| Tag | Effect |
+| --- | --- |
+| `[u]text[/u]`, `[s]text[/s]` | Underline or strike through text in the current text color |
+| `[bg=#173653]text[/bg]` | Fill the background of the marked span on each wrapped line. Decimal RGB such as `23,54,83` also works |
+| `[br]`, `[tab]` | Start a new line or advance to the next tab stop |
+| `[style=Warning]Alert[/style]` | Apply `[TextStyle.Warning]` from `YR-Font.ini`. The shorthand `[Warning]Alert[/Warning]` also works |
+| `[[b]example[[/b]` | Display `[b]example[/b]` literally |
+
+Presets also accept `Background=#173653`, `Underline=yes` and `Strike=yes`. Nest up to 16 levels and keep format placeholders intact, for example `[b]%s[/b]`. Styling applies to localized strings rendered with the main game font. Turning off vector fonts leaves the tags visible.
+
 Use UTF-8 for loose file paths and for map and player names in `spawn.ini`. Existing filename limits still apply. In-game player slots hold up to 19 UTF-16 code units. Narrow names in legacy packets hold at most 19 bytes and stop at a complete UTF-8 character.
 
 ## Mod support

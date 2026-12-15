@@ -29,6 +29,9 @@ struct Less {
 struct Style {
     int face = -1, size = 0, color = -1;
     bool bold = false, italic = false, shadow = false;
+    int background = -1;
+    bool underline = false, strike = false;
+    bool Decorated() const { return background >= 0 || underline || strike; }
     auto operator<=>(const Style&) const = default;
 };
 struct FaceSet {
@@ -41,6 +44,7 @@ struct Line {
 struct RunChar {
     int offset, width, height;
     unsigned style;
+    int right{}, runEnd{};
 };
 struct Layout {
     String text;
@@ -324,7 +328,8 @@ void Configure()
     for (auto& [name,fields] : ini) {
         if (name.size() <= 10 || _wcsnicmp(name.c_str(),L"TextStyle.",10)) continue;
         f.presets[name.substr(10)] = {f.Alias(fields[L"Font"]),Number(fields[L"Size"],4,64),
-            Color(fields[L"Color"]),Yes(fields[L"Bold"]),Yes(fields[L"Italic"]),Yes(fields[L"Shadow"])};
+            Color(fields[L"Color"]),Yes(fields[L"Bold"]),Yes(fields[L"Italic"]),Yes(fields[L"Shadow"]),
+            Color(fields[L"Background"]),Yes(fields[L"Underline"]),Yes(fields[L"Strike"])};
     }
 }
 
@@ -379,11 +384,12 @@ constexpr unsigned MaxStyles = 4096;
 
 bool Apply(Font& f, const String& key, const String& value, Style& style)
 {
-    if (value.empty()) {
-        if (!_wcsicmp(key.c_str(),L"b")) style.bold = true;
+    const bool preset = !value.empty() && !_wcsicmp(key.c_str(),L"style");
+    if (value.empty() || preset) {
+        if (!preset && !_wcsicmp(key.c_str(),L"b")) style.bold = true;
         else if (!_wcsicmp(key.c_str(),L"i")) style.italic = true;
         else if (!_wcsicmp(key.c_str(),L"shadow")) style.shadow = true;
-        else if (auto it = f.presets.find(key); it != f.presets.end()) {
+        else if (auto it = f.presets.find(preset ? value : key); it != f.presets.end()) {
             const auto& p = it->second;
             if (p.face >= 0) style.face = p.face;
             if (p.color >= 0) style.color = p.color;
@@ -391,12 +397,18 @@ bool Apply(Font& f, const String& key, const String& value, Style& style)
             style.bold |= p.bold;
             style.italic |= p.italic;
             style.shadow |= p.shadow;
-        } else return false;
+            if (p.background >= 0) style.background = p.background;
+            style.underline |= p.underline;
+            style.strike |= p.strike;
+        } else if (!_wcsicmp(key.c_str(),L"u")) style.underline = true;
+        else if (!_wcsicmp(key.c_str(),L"s")) style.strike = true;
+        else return false;
         return true;
     }
     if (!_wcsicmp(key.c_str(),L"font")) return (style.face = f.Alias(value)) >= 0;
     if (!_wcsicmp(key.c_str(),L"size")) return (style.size = Number(value,4,64)) != 0;
     if (!_wcsicmp(key.c_str(),L"color")) return (style.color = Color(value)) >= 0;
+    if (!_wcsicmp(key.c_str(),L"bg")) return (style.background = Color(value)) >= 0;
     return false;
 }
 }
@@ -422,6 +434,11 @@ void CompileCsf(String& text)
             result += text[pos++];
             continue;
         }
+        if (text[pos+1] == '[') {
+            result += L'[';
+            pos += 2;
+            continue;
+        }
         auto token = std::wstring_view(text).substr(pos,128);
         auto end = token.find(']');
         if (end == token.npos || end < 2) {
@@ -431,6 +448,12 @@ void CompileCsf(String& text)
         token = token.substr(1,end-1);
         auto eq = token.find('=');
         String key(token.substr(0,eq));
+        if (eq == token.npos && (!_wcsicmp(key.c_str(),L"br") || !_wcsicmp(key.c_str(),L"tab")) &&
+            !f.presets.contains(key)) {
+            result += key.size() == 2 ? L'\n' : L'\t';
+            pos += end+1;
+            continue;
+        }
         if (!_wcsicmp(key.c_str(),L"reset") && eq == token.npos) {
             current = 0;
             depth = 0;
@@ -514,7 +537,7 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
         out.chars.push_back({i,width,height,style});
     }
     const int total = int(out.chars.size());
-    int first = 0, x = 0, h = line, space = -1, wordWidth = 0, wordHeight = 0;
+    int first = 0, x = 0, h = line, space = -1, wordWidth = 0, wordHeight = 0, run = 0;
     auto finish = [&](int last, int width, int height) {
         out.lines.push_back({first,last,width,height});
         out.width = std::max(out.width,width);
@@ -550,6 +573,11 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
             }
             continue;
         }
+        // Cache the end of each same-style span while wrapping. A space
+        // break can rewind part of a span, so Paint clamps it to this line.
+        if (i == first || item.style != out.chars[i-1].style) run = i;
+        out.chars[run].runEnd = i+1;
+        out.chars[i].right = next;
         x = next;
         h = std::max(h,line+item.height-base);
     }
@@ -609,26 +637,48 @@ int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int heigh
             continue;
         }
         int pos = origin;
+        int runEnd = -1, runStart = 0;
         for (int i = line.first; i < line.last; ++i) {
             const auto& item = layout->chars[i];
             if (single && width > 0 && item.offset >= width) return pos;
             if (count < 0 || (count > 0 && drawn >= count)) return origin+line.width;
-            auto ch = text[item.offset];
-            ++drawn;
-            if (ch == '\t') {
-                pos += layout->tab - (pos-origin)%layout->tab;
-                continue;
+            const auto ch = text[item.offset];
+            if (i == line.first || item.runEnd) {
+                f.active = item.style ? f.styles[item.style] : Style{};
+                if (!shadowPass && f.active.Decorated()) {
+                    runStart = pos;
+                    runEnd = std::min(item.runEnd,line.last);
+                    if (count > 0) runEnd = i + std::min(runEnd-i,count-drawn);
+                    // Single-line callers can limit input by UTF-16 offset.
+                    // Markers occupy two units but are not visible glyphs.
+                    if (single && width > 0 && layout->chars[runEnd-1].offset >= width) {
+                        const auto begin = layout->chars.begin();
+                        runEnd = int(std::lower_bound(begin+i,begin+runEnd,width,
+                            [](const RunChar& c, int limit) { return c.offset < limit; }) - begin);
+                    }
+                    if (f.active.background >= 0)
+                        FillTextRect(face, pos, y, origin + layout->chars[runEnd-1].right - pos,
+                            line.height, f.active.background);
+                }
             }
-            if (ch < 32) continue;
-            f.active = item.style ? f.styles[item.style] : Style{};
+            ++drawn;
             const int row = y + std::max(0,line.height - (layout->line-layout->base) - item.height);
             int color = shadowPass || f.active.color < 0 ? face.Color : f.active.color;
             if (count > 0 && fade > 0 && count-drawn < fade)
                 color = Blend565(color,0xffff,255*(fade-count+drawn)/fade);
-            if (!shadowPass && f.active.shadow) face.Blit(ch,pos+1,row+1,0);
-            if (f.active.bold) face.Blit(ch,pos+1,row,color);
-            face.Blit(ch,pos,row,color);
-            pos += item.width;
+            if (ch >= 32) {
+                if (!shadowPass && f.active.shadow) face.Blit(ch,pos+1,row+1,0);
+                if (f.active.bold) face.Blit(ch,pos+1,row,color);
+                face.Blit(ch,pos,row,color);
+            }
+            pos = origin + item.right;
+            if (i+1 == runEnd) {
+                const int thickness = std::max(1,item.height/16);
+                if (f.active.underline)
+                    FillTextRect(face,runStart,y+line.height-thickness,pos-runStart,thickness,color);
+                if (f.active.strike)
+                    FillTextRect(face,runStart,row+item.height/2,pos-runStart,thickness,color);
+            }
         }
         end = pos;
         y += line.height;
