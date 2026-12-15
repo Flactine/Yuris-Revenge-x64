@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "toggle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/sidebar_scale.h"
+#endif
 #include "_xmouse.h"
 
 // SYNTHETIC: GAMEMD 0x00723E40 SYMBOL
@@ -35,7 +38,18 @@ void ToggleClass::Turn_Off(void)
 // FUNCTION: GAMEMD 0x00723EC0
 int ToggleClass::Action(unsigned flags, KeyNumType &key, int modifier)
 {
-	bool overbutton = ((unsigned)(Get_Mouse_X() - X) < (unsigned)Width && (unsigned)(Get_Mouse_Y() - Y) < (unsigned)Height);
+	int mousex = Get_Mouse_X();
+	int mousey = Get_Mouse_Y();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Uses_Sidebar_Space()) {
+		int designx;
+		int designy;
+		YR::Display::Sidebar_Screen_To_Design(mousex, mousey, designx, designy);
+		mousex = designx;
+		mousey = designy;
+	}
+#endif
+	bool overbutton = ((unsigned)(mousex - X) < (unsigned)Width && (unsigned)(mousey - Y) < (unsigned)Height);
 	if (!flags) {
 		if (overbutton) {
 			if (!IsPressed) {
