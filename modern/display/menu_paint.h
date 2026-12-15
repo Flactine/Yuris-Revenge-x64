@@ -58,17 +58,17 @@ struct MenuPaint {
         if (!IsRectEmpty(&rect)) Append({rect, 0, 0, 0, 0, color & 65535u});
     }
 
-    void Glyph(RECT rect, const void* data, int pitch, int first, unsigned color)
+    void Glyph(RECT rect, const void* data, int pitch, int first, unsigned color, bool gray = false)
     {
         if (IsRectEmpty(&rect)) return;
         const unsigned height = rect.bottom - rect.top;
-        if (!data || pitch < 1 || pitch > 256 || first < 0 || rect.right - rect.left > pitch * 8 - first
+        if (!data || pitch < 1 || pitch > 256 || first < 0 || rect.right - rect.left > pitch * (gray ? 1 : 8) - first
             || height > 256) {
             failed = true;
             return;
         }
         const auto offset = Copy(data, pitch * height);
-        Append({rect, 1, offset, unsigned(pitch), unsigned(first), color & 65535u});
+        Append({rect, gray ? 10u : 1u, offset, unsigned(pitch), unsigned(first), color & 65535u});
     }
 
     // Source PCX rows, never an image of a rendered control. Tiling uses

@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/frame_cost.h"
+#include "game/vector_font.h"
 #include "game/gpu_scene_effects.h"
 #include "game/gpu_chrono.h"
 #include "polygon.h"
@@ -1182,7 +1183,7 @@ void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow&
 
 bool Is_Color_Mask(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask ||
+    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask || mode == SceneRasterMode::GlyphAlpha ||
         mode == SceneRasterMode::Solid || mode == SceneRasterMode::HudImage || mode == SceneRasterMode::HudShade;
 }
 
@@ -1239,6 +1240,10 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
             const unsigned short color = mask[2*x] | (mask[2*x+1] << 8);
             if (color) dest[x] = color;
         }
+        return;
+    }
+    if (command.mode == SceneRasterMode::GlyphAlpha) {
+        for (int x = 0; x < command.width; ++x) dest[x] = YR::Text::Blend565(dest[x], command.tint, mask[x]);
         return;
     }
     if (command.mode == SceneRasterMode::Spotlight) {
@@ -3879,7 +3884,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             spotlight += command.mode == SceneRasterMode::Spotlight;
             blend += Is_Blend(command.mode);
             spark += command.mode == SceneRasterMode::Spark;
-            glyph += command.mode == SceneRasterMode::GlyphMask;
+            glyph += command.mode == SceneRasterMode::GlyphMask || command.mode == SceneRasterMode::GlyphAlpha;
             indexed += command.mode == SceneRasterMode::IndexedSprite;
             solid += command.mode == SceneRasterMode::Solid;
         }
@@ -4947,30 +4952,32 @@ bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
 }
 
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
-    const unsigned char* mask, int stride, int firstBit, unsigned short color)
+    const unsigned char* mask, int stride, int firstBit, unsigned short color, bool gray)
 {
     if (!Glyph_Target_Ready(&dest) || !mask || x < 0 || y < 0 || width <= 0 || height <= 0 ||
         width > dest.Get_Width() - x || height > dest.Get_Height() - y ||
-        stride <= 0 || firstBit < 0 || firstBit + static_cast<long long>(width) > 8LL * stride) return false;
-    const unsigned lead = firstBit & 7;
-    const unsigned rowBytes = (lead + width + 7u) / 8u;
+        stride <= 0 || firstBit < 0 || firstBit + static_cast<long long>(width) > (gray ? 1LL : 8LL) * stride) return false;
+    const auto mode = gray ? SceneRasterMode::GlyphAlpha : SceneRasterMode::GlyphMask;
+    mask += gray ? firstBit : firstBit / 8;
+    const unsigned lead = gray ? 0 : firstBit & 7;
+    const unsigned rowBytes = gray ? unsigned(width) : (lead + width + 7u) / 8u;
     const auto size = static_cast<std::size_t>(height - 1) * stride + rowBytes;
     if (size > UINT_MAX - 3u) return false;
     if (&dest == SidebarSurface)
-        return Queue_Panel_Draw(dest, {{x, y, width, height}, mask + firstBit / 8, nullptr,
-            stride, 0, static_cast<int>(lead), SceneRasterMode::GlyphMask, color});
+        return Queue_Panel_Draw(dest, {{x, y, width, height}, mask, nullptr,
+            stride, 0, static_cast<int>(lead), mode, color});
 
     BatchAppend append;
     try {
         // Glyphs may be replaced in place. Keep only the span between the
         // first and last visible bytes, retaining the source's row stride.
-        const auto offset = Store_Bytes(mask + firstBit / 8, static_cast<unsigned>(size));
+        const auto offset = Store_Bytes(mask, static_cast<unsigned>(size));
         for (int row = 0; row < height; ++row) {
             batch.rows.push_back({offset + static_cast<unsigned>(row) * stride, rowBytes,
                 SpriteRasterRow::FlatDepth, 0, static_cast<int>(lead)});
         }
         const SpriteRasterCommand command{x, y, width, height, append.firstRow, 0, 0, 0, color,
-            SceneRasterMode::GlyphMask, 0};
+            mode, 0};
         batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
     } catch (const std::bad_alloc&) {

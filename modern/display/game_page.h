@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game_menu.h"
+#include "game/vector_font.h"
 
 #include <algorithm>
 #include <span>
@@ -12,7 +13,7 @@ namespace YR::Display {
 // Source pixels and clipped drawing instructions survive MIX unload, closing
 // a preview and device replacement. There are no borrowed assets on replay.
 struct PageCommands {
-    enum Kind : unsigned { Fill, Outline, Shade, Image, Indexed, Glyph, CreditsFade };
+    enum Kind : unsigned { Fill, Outline, Shade, Image, Indexed, Glyph, CreditsFade, GrayGlyph };
     struct Op {
         int x, y, w, h;
         unsigned kind, ink, offset, pitch;
@@ -39,9 +40,9 @@ struct PageCommands {
         if (w > 0 && h > 0) Push({x, y, w, h, kind, ink});
     }
 
-    void Letter(int x, int y, int w, int h, const void* bits, unsigned pitch, unsigned skip, unsigned color)
+    void Letter(int x, int y, int w, int h, const void* bits, unsigned pitch, unsigned skip, unsigned color, bool gray = false)
     {
-        if (w > 0 && h > 0) Push({x, y, w, h, Glyph, color, Store(bits, pitch * h), pitch, 0, 0, 0, skip});
+        if (w > 0 && h > 0) Push({x, y, w, h, gray ? GrayGlyph : Glyph, color, Store(bits, pitch * h), pitch, 0, 0, 0, skip});
     }
 
     void Bitmap(int x, int y, int w, int h, const void* pixels, unsigned pitch, unsigned sw,
@@ -127,6 +128,9 @@ struct PageCommands {
                         if (index) out = reinterpret_cast<const unsigned short*>(base + op.palette)[index];
                         break;
                     }
+                    case GrayGlyph:
+                        out = YR::Text::Blend565(out, op.ink, base[op.offset + y * op.pitch + op.skip + x]);
+                        break;
                     case Glyph: {
                         const unsigned bit = x + op.skip;
                         if (base[op.offset + y * op.pitch + bit / 8] & (128 >> (bit % 8)))
@@ -154,7 +158,7 @@ private:
         op.y -= origin.y;
         // Adjacent nonoverlapping letters share one dispatch. A new line,
         // overstrike or non-text command starts a new ordered run.
-        if (op.kind == Glyph && !ops.empty() && ops.back().kind == Glyph && ops.back().y == op.y
+        if ((op.kind == Glyph || op.kind == GrayGlyph) && !ops.empty() && ops.back().kind == op.kind && ops.back().y == op.y
             && ops.back().x + ops.back().w <= op.x && runs.back().count < 65535) {
             auto& run = runs.back();
             ++run.count;

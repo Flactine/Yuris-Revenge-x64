@@ -83,6 +83,7 @@ class Dx11MenuPaint {
     Ptr<ID3D11VertexShader> vertex;
     Ptr<ID3D11PixelShader> pixel;
     Ptr<ID3D11Buffer> geometry;
+    Ptr<ID3D11BlendState> coverage;
 
     void Unlink(Batch& b) noexcept
     {
@@ -105,6 +106,16 @@ class Dx11MenuPaint {
                 vertex.ReleaseAndGetAddressOf()))
             || FAILED(device.CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr,
                 pixel.ReleaseAndGetAddressOf()))) return false;
+        D3D11_BLEND_DESC blend{};
+        auto& rt = blend.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+        rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(device.CreateBlendState(&blend, coverage.ReleaseAndGetAddressOf()))) return false;
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Geometry);
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -131,6 +142,7 @@ public:
         next.vertex = vertex;
         next.pixel = pixel;
         next.geometry = geometry;
+        next.coverage = coverage;
         if (!next.Set(context, window, paint, plane)) return false;
         *this = std::move(next);
         return true;
@@ -244,6 +256,11 @@ public:
     {
         if (backdrop ? (!Has_Backdrop() && !Has_Transition())
             : (!controls[0].head && !controls[1].head && !controls[2].head)) return 0;
+        Ptr<ID3D11BlendState> savedBlend;
+        float factors[4];
+        UINT sampleMask;
+        context.OMGetBlendState(savedBlend.GetAddressOf(), factors, &sampleMask);
+        context.OMSetBlendState(coverage.Get(), nullptr, ~0u);
         Ptr<ID3D11VertexShader> restore;
         context.VSGetShader(restore.GetAddressOf(), nullptr, nullptr);
         context.VSSetShader(vertex.Get(), nullptr, 0);
@@ -293,6 +310,7 @@ public:
         context.VSSetConstantBuffers(0, 1, &noBuffer);
         context.PSSetConstantBuffers(0, 1, &noBuffer);
         context.VSSetShader(restore.Get(), nullptr, 0);
+        context.OMSetBlendState(savedBlend.Get(), factors, sampleMask);
         return backdrop && Has_Backdrop() ? MenuBackdropDrawn : MenuPaintDrawn;
     }
 
@@ -341,7 +359,10 @@ float4 PS(Vertex v) : SV_TARGET {
     uint2 q = uint2(p - v.bounds.xy);
     uint2 size = uint2(v.bounds.zw - v.bounds.xy);
     uint color = v.style.x;
-    if (v.image.x == 1) {
+    float opacity = 1.0f;
+    if (v.image.x == 10) {
+        opacity = ByteAt(v.image.y + v.image.z * q.y + q.x + v.image.w) / 255.0f;
+    } else if (v.image.x == 1) {
         uint x = q.x + v.image.w;
         uint bits = ByteAt(v.image.y + v.image.z * q.y + (x >> 3));
         if (!(bits & (128u >> (x & 7u)))) discard;
@@ -400,7 +421,7 @@ float4 PS(Vertex v) : SV_TARGET {
     uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
     if (src[1] && Inside(p,int4(src[2],src[3],src[4],src[5]))) rgb = (rgb * (256u - src[1])) >> 8;
     rgb = (rgb << uint3(3,2,3)) | (rgb >> uint3(2,4,2));
-    return float4(float3(rgb) / 255.0f, 1.0f);
+    return float4(float3(rgb) / 255.0f, opacity);
 }
 )";
 };

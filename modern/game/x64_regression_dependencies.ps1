@@ -43,7 +43,7 @@ function Get-X64RegressionDependencies(
         $objects = Join-Path $gameDir "yr_game_x64.dir/$Configuration"
         if (Get-ChildItem -LiteralPath $objects -Recurse -File -Filter 'game_display*.obj' |
             Where-Object Name -in 'game_display.obj', 'game_display.cpp.obj' | Select-Object -First 1) {
-            $libraries += 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib'
+            $libraries += 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib', 'dwrite.lib'
         } else {
             $libraries += 'ddraw.lib'
         }

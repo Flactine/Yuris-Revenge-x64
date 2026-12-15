@@ -1092,11 +1092,21 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
         OwnerDraw::DrawWideText(&surface, L"Loading 30%  \r\nWrap clipped briefing   1234567890",
             &box, BitFont::Instance, 0x95e9a7, 2, 12, 0, 0, 0);
     };
+    const auto before = BitFont::Instance->String_Pixel_Width(L"FPS 60  12345", 0);
+    Check(YR::Text::Open(L"Segoe UI", nullptr, 0, 400, true), "DirectWrite page face");
+    Check(before == BitFont::Instance->String_Pixel_Width(L"FPS 60  12345", 0), "preserve HUD metrics");
+    Check(YR::Text::Open(L"Segoe UI", nullptr, 0, 400), "natural font advances");
+    auto* font = BitFont::Instance;
+    const wchar_t* sampleText = L"Wide 123";
+    const auto measured = font->String_Pixel_Width(sampleText, 0);
+    Check(measured == text.Print(font, &scratch, sampleText, 0, 0, 0, 0), "native advance and layout agree");
     print(original);
     {
         PageCapture capture(&scratch, &page.background);
         print(scratch);
     }
+    YR::Text::Close();
+    Check(page.background.ops.back().kind == PageCommands::GrayGlyph, "grayscale page capture");
     Check(!PageCapture::current && page.background.runs.size() < page.background.ops.size(), "batch letters");
     DSurface map(7, 3, true);
     map.Fill(0x55a7);

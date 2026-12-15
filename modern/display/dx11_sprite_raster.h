@@ -51,6 +51,7 @@ enum class SceneRasterMode : unsigned {
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
     HudImage = 22, // Direct RGB565 rows. Tint 1 skips zero pixels (observer art).
     HudShade = 23, // Owner-draw black backdrop. Tint = 255 - alpha, one empty row.
+    GlyphAlpha = 24, // 8-bit grayscale coverage, RGB565 ink in tint.
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
     Chrono = 0x402, // Rotation samples a frozen scene, never the prior transition frame.

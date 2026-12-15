@@ -13,6 +13,7 @@
 #include <string.h>
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/vector_font.h"
 #include "display/menu_paint.h"
 #include "display/game_page.h"
 
@@ -302,10 +303,16 @@ bool BitFont::GetTextDimension(wchar_t const * text, int * width, int * height, 
 			break_text = text;
 			break_width = max_line_width;
 		default: {
+#if defined(YR_X64_DX11)
+			int char_width = Char_Pixel_Width(ch);
+			if (!char_width && Pointer_8) char_width = *static_cast<unsigned char*>(Pointer_8);
+			if (char_width) {
+#else
 			unsigned char * bitmap = GetCharacterBitmap(ch);
 			if (!bitmap) bitmap = (unsigned char *)Pointer_8;
 			if (bitmap) {
 				int char_width = *bitmap;
+#endif
 				++count;
 				line_width += char_width + State_2C;
 				if (maxwidth && line_width > maxwidth) {
@@ -376,9 +383,15 @@ int BitFont::Chars_In_Width(wchar_t const * text, int maxwidth, int maxchars, in
 				case 13:
 					break;
 				default: {
+#if defined(YR_X64_DX11)
+					int advance = Char_Pixel_Width(ch);
+					if (!advance && Pointer_8) advance = *static_cast<unsigned char*>(Pointer_8);
+					if (advance) width += advance + State_2C;
+#else
 					unsigned char * bitmap = GetCharacterBitmap(ch);
 					if (!bitmap) bitmap = (unsigned char *)Pointer_8;
 					if (bitmap) width += *bitmap + State_2C;
+#endif
 					break;
 				}
 			}
@@ -448,23 +461,32 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 	unsigned short color = Color;
 	if (unknown != -1) color = unknown;
 	unsigned char * glyph = GetCharacterBitmap(ch);
+#if defined(YR_X64_DX11)
+	const auto* vectorGlyph = this == Instance && InternalPTR
+		? YR::Text::Lookup(ch, glyph ? *glyph : 0, InternalPTR->FontHeight) : nullptr;
+	if (!vectorGlyph && !glyph) {
+#else
 	if (!glyph) {
+#endif
 		glyph = (unsigned char *)Missing_Char(&color);
 		if (!glyph) return x;
 	}
 #if !defined(YR_X64_DX11)
 	if (!pGraphBuffer) return x;
 #endif
-	unsigned char * data = glyph + 1;
-	int width = *glyph;
 	int height = InternalPTR->FontHeight;
 #if defined(YR_X64_DX11)
+	const bool gray = vectorGlyph != nullptr;
+	const int width = gray ? vectorGlyph->width : *glyph;
+	const int pitch = gray ? width : field_18;
+	const unsigned char* data = gray ? vectorGlyph->alpha : glyph + 1;
+	if (!data) return State_2C + width + x; // whitespace
 	if (auto* capture = YR::Display::MenuCapture::current; capture && capture->font == this) {
 		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
 		LTRBStruct clipped = rect;
 		if (!field_41 || Clip_Rect(&clipped, &rect, &Bounds)) {
 			capture->paint.Glyph({clipped.Left, clipped.Top, clipped.Right + 1, clipped.Bottom + 1},
-				data + field_18 * (clipped.Top - y), field_18, clipped.Left - x, color);
+				data + pitch * (clipped.Top - y), pitch, clipped.Left - x, color, gray);
 		}
 		return State_2C + width + x;
 	}
@@ -478,16 +500,32 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 			clipped.Bottom - clipped.Top + 1);
 		if (area.Width <= 0 || area.Height <= 0) return State_2C + width + x;
 		if (auto* page = YR::Display::PageCapture::For(target)) {
-			page->Letter(area.X, area.Y, area.Width, area.Height, data + field_18 * (area.Y - y),
-				field_18, area.X - x, color);
+			page->Letter(area.X, area.Y, area.Width, area.Height, data + pitch * (area.Y - y),
+				pitch, area.X - x, color, gray);
 			return State_2C + width + x;
 		}
 		if (YR::Display::Try_Queue_Glyph(*target, area.X, area.Y, area.Width, area.Height,
-			data + field_18 * (area.Y - y), field_18, area.X - x, color)) return State_2C + width + x;
+			data + pitch * (area.Y - y), pitch, area.X - x, color, gray)) return State_2C + width + x;
 		// The lock skipped materialization. Replay overlapping draws before
 		// falling through to the original masked writes via pGraphBuffer.
 		YR::Display::SpriteAccessScope access(target, area);
 	}
+	if (gray) {
+		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
+		LTRBStruct clipped = rect;
+		if (!field_41 || Clip_Rect(&clipped, &rect, &Bounds)) {
+			for (int row = clipped.Top; row <= clipped.Bottom; ++row) {
+				auto* dst = reinterpret_cast<unsigned short*>(pGraphBuffer) + row * PitchDiv2;
+				const auto* src = data + (row - y) * pitch;
+				for (int col = clipped.Left; col <= clipped.Right; ++col)
+					dst[col] = YR::Text::Blend565(dst[col], color, src[col - x]);
+			}
+		}
+		return State_2C + width + x;
+	}
+#else
+	unsigned char * data = glyph + 1;
+	int width = *glyph;
 #endif
 	if (field_41) {
 		LTRBStruct rect;
@@ -506,7 +544,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 				int w = width;
 				int cx = x;
 				short * d = line;
-				unsigned char * p = data;
+				const unsigned char * p = data;
 				do {
 					unsigned char bits = *p++;
 					if (bits == 0) {
@@ -534,7 +572,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 	short * line = pGraphBuffer + (PitchDiv2 * y + x);
 	while (height--) {
 		int w = width;
-		unsigned char * p = data;
+		const unsigned char * p = data;
 		short * d = line;
 		do {
 			unsigned char bits = *p++;
@@ -743,11 +781,20 @@ int BitFont::Char_Pixel_Width(wchar_t ch)
 {
 	InternalData * data = InternalPTR;
 	if (data) {
+#if defined(YR_X64_DX11)
+		const auto* bitmap = GetCharacterBitmap(ch);
+		const int width = bitmap ? *bitmap : 0;
+		if (this == Instance) {
+			if (auto* glyph = YR::Text::Lookup(ch, width, data->FontHeight)) return glyph->width;
+		}
+		return width;
+#else
 		int index = data->SymbolTable[ch];
 		if (index) {
 			unsigned char * bitmap = (unsigned char *)(data->SymbolDataSize * (index - 1) + data->Bitmaps);
 			if (bitmap) return *bitmap;
 		}
+#endif
 	}
 	return 0;
 }

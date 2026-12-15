@@ -157,6 +157,14 @@ void TestMenuPaintLifecycle(ID3D11Device& device, ID3D11DeviceContext& context, 
         });
     }
     list.Reset();
+    list.Fill(full, 0);
+    constexpr unsigned char coverage[] = {1, 0, 132, 255};
+    list.Glyph({1, 2, 4, 3}, coverage, 4, 1, 0xf800, true);
+    Check(layer.Set_Paint(context, dialog, second, list), "grayscale caption");
+    ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, mask, [](POINT p) {
+        return p.y == 2 && p.x == 2 ? 0x8000 : p.y == 2 && p.x == 3 ? 0xf800 : 0;
+    });
+    list.Reset();
     list.Fill(full, 0xfc00);
     Check(layer.Set_Paint(context, dialog, first, list), "bring repainted control to front");
     ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, mask, [](POINT) { return 0xfc00; });

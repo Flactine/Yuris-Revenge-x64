@@ -255,7 +255,7 @@ bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D&
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
     const Rect& clip, unsigned short color);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
-    const unsigned char* mask, int stride, int firstBit, unsigned short color);
+    const unsigned char* mask, int stride, int firstBit, unsigned short color, bool gray = false);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     const Surface& mask, const Rect& maskClip, Rect maskRect);
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,

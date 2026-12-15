@@ -270,6 +270,54 @@ bool Check_Changes(Surface& target, Surface& visible, ZBuffer& depth, ABuffer& a
     return true;
 }
 
+bool Check_Vector(ID3D11Device& device, ID3D11DeviceContext& context, Font& font,
+    Surface& target, Surface& visible)
+{
+    using namespace YR::Text;
+    if (!Check(!Open(nullptr, L"missing-vector-font.ttf", 0, 400), "invalid file accepted")) return false;
+    wchar_t path[MAX_PATH];
+    if (!GetWindowsDirectoryW(path, MAX_PATH) || wcscat_s(path, L"\\Fonts\\arial.ttf")) return false;
+    if (!Check(Open(nullptr, path, 0, 400), "private TTF face")) return false;
+    const auto* a = Lookup('A', 0, 16);
+    if (!Check(a && a->alpha && a->width && Lookup('A', 0, 16) == a, "cache hit")) return false;
+    for (unsigned c = 256; c < 2400; ++c) Lookup(static_cast<wchar_t>(c), 12, 16);
+    if (!Check(Lookup('A', 0, 16) && !Lookup(0xffff, 0, 16) && !Lookup(0xd800, 0, 16),
+        "eviction and missing characters")) return false;
+    if (!Check(Open(L"Segoe UI", L"", 0, 400, true), "system face")) return false;
+    auto* saved = BitFont::Instance;
+    BitFont::Instance = &font;
+    font.data.FontHeight = 16;
+    font.Bounds = {2, 3, 26, 15};
+    const auto paint = [&] {
+        font.Lock(&target);
+        const bool ok = font.Blit('X', 0, 0, Ink) == 13 && font.Blit('X', 15, 3, 0) == 28
+            && font.Blit(' ', 0, 1, Ink) == 7 && font.Char_Pixel_Width('X') == 12
+            && font.Char_Pixel_Width('W') > 0;
+        font.UnLock(&target);
+        return ok;
+    };
+    Pixels expected{};
+    target.Fill_Rect(Area, Background);
+    if (!paint() || !Read(target, expected)) return false;
+    bool blended = false;
+    for (int y = 0; y < Height; ++y) for (int x = 0; x < Width; ++x) {
+        auto pixel = expected[y * Width + x];
+        if ((x < 2 || x > 26 || y < 3 || y > 15) && pixel != Background) return false;
+        if (pixel && pixel != Background && pixel != Ink) blended = true;
+    }
+    target.Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    if (!Check(blended && paint() && batch.pending.size() == 2 &&
+        batch.pending[0].command.mode == SceneRasterMode::GlyphAlpha, "clipped grayscale commands")) return false;
+    Close(); // Every queued row must survive destruction of its face and cache.
+    BitFont::Instance = saved;
+    font.data.FontHeight = 4;
+    font.Bounds = {};
+    if (!Verify_Frame(device, context, target, visible, expected)) return false;
+    std::puts("PASS DirectWrite TTF, system face, cache eviction, clipping and GPU/CPU grayscale");
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     ColorSetup::Set_RGB565();
@@ -287,6 +335,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     if (!Check_Changes(*target, *visible, depth, alpha)) return false;
+    if (!Check_Vector(device, context, font, *target, *visible)) return false;
 
     Pixels expected{}, actual{};
     target->Fill_Rect(Area, Background);

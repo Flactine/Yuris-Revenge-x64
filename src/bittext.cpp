@@ -7,6 +7,9 @@
 #include "rect.h"
 #include "dsurface.h"
 #include "bitfont.h"
+#if defined(YR_X64_DX11)
+#include "game/vector_font.h"
+#endif
 #include "rgb.h"
 
 struct Drawing {
@@ -195,12 +198,18 @@ bool BitText::DrawText(BitFont * font, Surface * surface, wchar_t const * text, 
 
 			default:
 				{
+#if defined(YR_X64_DX11)
+					int advance = font->Char_Pixel_Width(ch);
+					if (!advance && !(advance = font->Char_Pixel_Width('?'))) break;
+					int cw = advance + font->State_2C;
+#else
 					unsigned char * bmp = font->GetCharacterBitmap(ch);
 					if (!bmp && !(bmp = font->GetCharacterBitmap('?'))) {
 						break;
 					}
-					count++;
 					int cw = *bmp + font->State_2C;
+#endif
+					count++;
 					width += cw;
 					if (w && width > w) {
 						if (saved) {
@@ -318,6 +327,9 @@ bool BitText::DrawBold(BitFont * font, Surface * surface, wchar_t const * text, 
 void Create_Font(void)
 {
 	BitFont::Instance = new BitFont("GAME.FNT");
+#if defined(YR_X64_DX11)
+	YR::Text::Configure();
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00435500
@@ -331,6 +343,9 @@ void __stdcall Release_Font(BitFont * font)
 {
 	delete font;
 	if (font == BitFont::Instance) {
+#if defined(YR_X64_DX11)
+		YR::Text::Close();
+#endif
 		BitFont::Instance = 0;
 	}
 }

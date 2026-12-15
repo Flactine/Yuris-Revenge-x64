@@ -62,6 +62,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ../display/dx11_shroud_mask.cpp
     ../display/dx11_voxel_raster.cpp
     ../display/game_display.cpp
+    vector_font.cpp
     gpu_sprite_batch.cpp
     gpu_shroud.cpp
     endgame_shp.cpp
@@ -114,7 +115,7 @@ target_include_directories(yr_game_x64 PRIVATE
 target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     kernel32 user32 gdi32 winmm ole32 oleaut32 uuid comsuppw comctl32
     shell32 advapi32 version ws2_32 wsock32 dxguid dsound imm32
-    d3d11 dxgi d3dcompiler)
+    d3d11 dxgi d3dcompiler dwrite)
 
 if(BUILD_TESTING)
     add_executable(yr_map_pack_check map_pack_check.cpp "${PROJECT_SOURCE_DIR}/src/map_pack.cpp")

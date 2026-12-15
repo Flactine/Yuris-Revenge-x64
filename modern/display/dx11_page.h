@@ -220,6 +220,13 @@ void CS(uint3 id : SV_DispatchThreadID) {
         uint index = ByteAt(op.offset + id.y * op.pitch + id.x);
         if (!index) return;
         color = WordAt(op.palette + index * 2u);
+    } else if (op.kind == 7) {
+        uint a = ByteAt(op.offset + id.y * op.pitch + op.skip + id.x);
+        uint3 shift = uint3(11, 5, 0), mask = uint3(31, 63, 31);
+        uint3 under = (pixels[dest] >> shift) & mask;
+        uint3 ink = (color >> shift) & mask;
+        uint3 rgb = (ink * a + under * (255u - a) + 127u) / 255u;
+        color = (rgb.x << 11) | (rgb.y << 5) | rgb.z;
     } else if (op.kind == 5) {
         uint bit = op.skip + id.x;
         if (!(ByteAt(op.offset + id.y * op.pitch + (bit >> 3)) & (128u >> (bit & 7u)))) return;
