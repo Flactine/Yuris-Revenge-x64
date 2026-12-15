@@ -180,8 +180,17 @@ char const * CDFileClass::Set_Name(char const *filename)
 
 	while (srch) {
 		char path[_MAX_PATH];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (strlen(srch->Path) + strlen(filename) >= sizeof path) {
+			srch = (SearchDriveType *)srch->Next;
+			continue;
+		}
+		strcpy_s(path, srch->Path);
+		strcat_s(path, filename);
+#else
 		strcpy(path, srch->Path);
 		strcat(path, filename);
+#endif
 		BASECLASS::Set_Name(path);
 		if (BASECLASS::Is_Available()) {
 			return(File_Name());

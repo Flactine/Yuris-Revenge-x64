@@ -11,6 +11,12 @@
 #include <cstring>
 #include <direct.h>
 #include <share.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "unicode_text.h"
+static constexpr auto OpenGamePath = YR::Unicode::Open;
+#else
+#define OpenGamePath CreateFile
+#endif
 
 namespace Game { extern bool IsReadingAudioFile; }
 
@@ -89,17 +95,17 @@ int RawFileClass::Open(int rights)
 				break;
 
 			case READ:
-				Handle = CreateFile(Filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+				Handle = OpenGamePath(Filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
 											NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
 				break;
 
 			case WRITE:
-				Handle = CreateFile(Filename, GENERIC_WRITE, 0,
+				Handle = OpenGamePath(Filename, GENERIC_WRITE, 0,
 											NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 				break;
 
 			case READ|WRITE:
-				Handle = CreateFile(Filename, GENERIC_READ | GENERIC_WRITE, 0,
+				Handle = OpenGamePath(Filename, GENERIC_READ | GENERIC_WRITE, 0,
 											NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 				break;
 		}
@@ -130,7 +136,7 @@ bool RawFileClass::Is_Available(int forced)
 	}
 
 	for (;;) {
-		Handle = CreateFile(Filename, GENERIC_READ, FILE_SHARE_READ,
+		Handle = OpenGamePath(Filename, GENERIC_READ, FILE_SHARE_READ,
 											NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 		if (Handle == NULL_HANDLE) {
 			return(false);
@@ -317,7 +323,11 @@ int RawFileClass::Delete(void)
 			return(false);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!DeleteFileW(YR::Unicode::Wide(Filename).c_str())) {
+#else
 		if (!DeleteFile(Filename)) {
+#endif
 			Error(GetLastError(), false, Filename);
 			return(false);
 		}

@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/player_name.h"
 #include "../modern/dialog_data.h"
 #include "../modern/game/skirmish_map_selection.h"
 #include "../modern/game/skirmish_seed.h"
@@ -398,7 +399,11 @@ allied:
 
 			handle = GetDlgItem(window, 0x6a0);
 			SendMessage(handle, 0x4b3, 20, (LPARAM)name);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::PlayerName::local.Set(Session.Handle, name);
+#else
 			::WideToCharString(Session.Handle, name, -1);
+#endif
 			int side = FUN_004E4170(window, 0x6a1, -1);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			auto ai_slots = SkirmishSeed::EmptyAISlots();
@@ -981,7 +986,11 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 	if (handle) {
 		SendMessage(handle, EM_LIMITTEXT, 0x13, 0);
 		SendMessage(handle, 0x4b2, 0, (LPARAM)Narrow_To_Wide(Session.Handle));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SendMessage(handle, 0x4d1, 0, 0);
+#else
 		SendMessage(handle, 0x4d1, 1, 0);
+#endif
 	}
 
 	for (int slot = 0; slot < 7; slot++) {

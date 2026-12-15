@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 
 #include "spawn.h"
+#include "../unicode_text.h"
 #include "ares_slot_colors.h"
 #include <bit>
 #include <charconv>
@@ -258,9 +259,13 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
 {
     error.clear();
     auto reject = [&](const wchar_t* message) { error = message; return false; };
-    if (bytes.starts_with("\xef\xbb\xbf")) bytes.remove_prefix(3);
-    if (bytes.empty() || bytes.size() > MaxSize || bytes.find('\0') != bytes.npos)
-        return reject(L"Invalid spawn.ini size or encoding. Expected UTF-8.");
+    if (bytes.empty() || bytes.size() > MaxSize) return reject(L"Invalid spawn.ini size.");
+    // Normalize once, before splitting paths or validating names and endpoints.
+    const auto normalized = Unicode::Utf8(Unicode::DecodeIni(bytes));
+    bytes = normalized;
+    if (bytes.empty() || bytes.size() > MaxSize || bytes.find('\0') != bytes.npos ||
+        bytes.find('\x1d') != bytes.npos)
+        return reject(L"Invalid spawn.ini size or encoding.");
     BufferStraw stream(bytes.data(), int(bytes.size()));
     INIClass ini;
     if (!ini.Load(stream) || !ini.Is_Present("Settings"))

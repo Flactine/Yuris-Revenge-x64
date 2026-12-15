@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/player_name.h"
 #include "../modern/dialog_data.h"
 #include "../modern/network/lan_ready.h"
 #include "../modern/network/protocol.h"
@@ -1480,7 +1481,11 @@ BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wp
 
 		SendDlgItemMessage(window, 0x541, EM_SETLIMITTEXT, 16, 0);
 		SendDlgItemMessage(window, 0x541, 0x4eb, 0, (LPARAM)L",");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SendDlgItemMessage(window, 0x541, 0x4d1, 0, 0);
+#else
 		SendDlgItemMessage(window, 0x541, 0x4d1, 1, 0);
+#endif
 		wchar_t * handle = Narrow_To_Wide(Session.Handle);
 		HWND edit = GetDlgItem(window, 0x541);
 		SendMessage(edit, 0x4b2, 0, (LPARAM)handle);
@@ -1543,8 +1548,13 @@ BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wp
 				edit = GetDlgItem(window, 0x541);
 				SendMessage(edit, 0x4b2, 0, (LPARAM)name);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (wcscmp(name, Narrow_To_Wide(Session.Handle)) != 0) {
+				YR::PlayerName::local.Set(Session.Handle, name);
+#else
 			if (strcmp(FUN_007350C0(name), Session.Handle) != 0) {
 				strcpy(Session.Handle, FUN_007350C0(name));
+#endif
 				Send_Join_Queries(0, 0, 1, 0);
 				_Net2DisplayUsers(false);
 			}

@@ -8,6 +8,41 @@
 #include "../modern/dialog_data.h"
 #include "saveformat.h"
 #include "game/spawn_save.h"
+#include "unicode_text.h"
+
+namespace {
+// The existing dialog consumes a narrow filename and the find timestamps.
+// Keep the enumeration wide until the leaf is known, then pass UTF-8.
+void SaveEntry(const WIN32_FIND_DATAW& source, WIN32_FIND_DATAA& dest)
+{
+	dest = {};
+	dest.dwFileAttributes = source.dwFileAttributes;
+	dest.ftLastWriteTime = source.ftLastWriteTime;
+	auto name = YR::Unicode::Utf8(source.cFileName);
+	auto alt = YR::Unicode::Utf8(source.cAlternateFileName);
+	if (alt.size() < sizeof dest.cAlternateFileName) strcpy_s(dest.cAlternateFileName, alt.c_str());
+	if (name.size() < sizeof dest.cFileName) strcpy_s(dest.cFileName, name.c_str());
+	if (!dest.cFileName[0]) strcpy_s(dest.cFileName, dest.cAlternateFileName);
+	if (!dest.cFileName[0]) dest.dwFileAttributes |= FILE_ATTRIBUTE_HIDDEN;
+}
+
+HANDLE FirstSave(const char* pattern, WIN32_FIND_DATAA& dest)
+{
+	WIN32_FIND_DATAW source{};
+	auto path = YR::Unicode::Wide(YR::Spawn::SavePath(pattern));
+	auto handle = FindFirstFileW(path.c_str(), &source);
+	if (handle != INVALID_HANDLE_VALUE) SaveEntry(source, dest);
+	return handle;
+}
+
+bool NextSave(HANDLE handle, WIN32_FIND_DATAA& dest)
+{
+	WIN32_FIND_DATAW source{};
+	if (!FindNextFileW(handle, &source)) return false;
+	SaveEntry(source, dest);
+	return true;
+}
+}
 #endif
 #include "loaddlg.h"
 #include "campaign.h"
@@ -663,7 +698,7 @@ void LoadOptionsClass::Fill_List(HWND window)
 	sprintf(buffer, "*.%3s", Extension);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	HANDLE hFind = FindFirstFileA(YR::Spawn::SavePath(buffer).c_str(), &ff);
+	HANDLE hFind = FirstSave(buffer, ff);
 #else
 	HANDLE hFind = FindFirstFile(buffer, &ff);
 #endif
@@ -682,7 +717,11 @@ void LoadOptionsClass::Fill_List(HWND window)
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!NextSave(hFind, ff)) {
+#else
 			if (!FindNextFile(hFind, &ff)) {
+#endif
 				break;
 			}
 		}
@@ -771,7 +810,7 @@ bool LoadOptionsClass::Files_Present(void)
 	sprintf(pattern, "*.%3s", Extension);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	HANDLE hFind = FindFirstFileA(YR::Spawn::SavePath(pattern).c_str(), &find_data);
+	HANDLE hFind = FirstSave(pattern, find_data);
 #else
 	HANDLE hFind = FindFirstFile(pattern, &find_data);
 #endif
@@ -787,7 +826,11 @@ bool LoadOptionsClass::Files_Present(void)
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!NextSave(hFind, find_data)) {
+#else
 			if (!FindNextFile(hFind, &find_data)) {
+#endif
 				break;
 			}
 		}
@@ -861,7 +904,7 @@ bool LoadOptionsClass::Save_File(const char * file_name, const wchar_t * descr)
 bool LoadOptionsClass::Delete_File(const char * file_name)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	return DeleteFileA(YR::Spawn::SavePath(file_name).c_str()) != FALSE;
+	return DeleteFileW(YR::Unicode::Wide(YR::Spawn::SavePath(file_name)).c_str()) != FALSE;
 #else
 	if (DeleteFile(file_name) == TRUE) {
 		return(true);

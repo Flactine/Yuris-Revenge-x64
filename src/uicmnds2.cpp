@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/player_name.h"
+#endif
 #include "geometry.h"
 #include "rect.h"
 #include <stddef.h>
@@ -466,7 +469,7 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, char 
 	if (text.Dynamic.size() >= AresCSF::Table::Limit) return L"";
 	const auto bytes = literal ? key.substr(6) : key;
 	wchar_t wide[246]{};
-	const int length = MultiByteToWideChar(CP_ACP, 0, bytes.data(), int(bytes.size()), wide, 245);
+	const int length = YR::Unicode::Decode(bytes.data(), int(bytes.size()), wide, 245);
 	std::wstring value(wide, length);
 	if (!literal) {
 		value = L"MISSING:'" + value + L"'";
@@ -608,7 +611,15 @@ wchar_t * __fastcall Narrow_To_Wide(char const * text)
 		return NULL;
 	}
 	wchar_t * buffer = DAT_00B13F24[DAT_00B1CF94];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::PlayerName::local.Matches(text)) {
+		wcscpy_s(DAT_00B13F24[DAT_00B1CF94], YR::PlayerName::local.display);
+	} else if (!YR::Unicode::Decode(text, -1, buffer, 0x400)) {
+		FUN_00735060(buffer, text, 0x3ff);
+	}
+#else
 	FUN_00735060(buffer, text, 0x400);
+#endif
 	buffer[0x3FF] = 0;
 	DAT_00B1CF94 = (DAT_00B1CF94 + 1) & 7;
 	return buffer;

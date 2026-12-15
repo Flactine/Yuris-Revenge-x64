@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn.h"
+#include "game/player_name.h"
 #include "game/skirmish_seed.h"
 #include "game/ares_slot_colors.h"
 #include "geometry.h"
@@ -179,11 +180,7 @@ bool PrepareSkirmish(const Config& config)
     options.FogOfWar = config.fogOfWar;
     options.MCVRedeploy = config.mcvRedeploy;
 
-    // PrepareSlots copies the legacy handle to a 20-wide-character field.
-    // Restore the Unicode name directly after the native seeded random picks.
-    constexpr int limit = sizeof(Session.Handle) < 20 ? sizeof(Session.Handle) : 20;
-    if (!WideCharToMultiByte(CP_ACP, 0, config.name, -1, Session.Handle, limit, nullptr, nullptr))
-        strcpy_s(Session.Handle, "Player");
+    PlayerName::local.Set(Session.Handle, config.name);
     if (network) return PrepareNetworkPlayers(config, ai);
     const auto& local = config.slots[0];
     SkirmishSeed::PrepareSlots(ai, local.spectator ? -3 : LobbyChoice(local.country),

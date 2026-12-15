@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <windows.h>
+#include "../unicode_text.h"
 #include <string>
 #include <vector>
 #include <new>
@@ -9,11 +10,11 @@ namespace NativeSave {
 inline HRESULT FilePath(const char *name, std::wstring &path)
 {
     if (!name || !*name) return E_INVALIDARG;
-    int size = MultiByteToWideChar(CP_ACP, 0, name, -1, nullptr, 0);
+    int size = YR::Unicode::Decode(name, -1, nullptr, 0);
     if (!size || size > 32767) return E_INVALIDARG;
     try {
         std::vector<wchar_t> text(size);
-        if (!MultiByteToWideChar(CP_ACP, 0, name, -1, text.data(), size)) return HRESULT_FROM_WIN32(GetLastError());
+        if (!YR::Unicode::Decode(name, -1, text.data(), size)) return HRESULT_FROM_WIN32(GetLastError());
         path.assign(text.data());
         return S_OK;
     } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }

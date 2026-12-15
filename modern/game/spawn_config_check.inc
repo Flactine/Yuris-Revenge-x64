@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 
 #include "game/spawn.h"
+#include "game/player_name.h"
 #include "game/client_assets.h"
 #include <string_view>
 
@@ -30,6 +31,20 @@ static void SpawnConfigChecks()
     Config cfg;
     std::wstring error;
     auto parse = [&](std::string_view bytes) { return ParseConfig(bytes, cfg, error); };
+    const std::wstring nickname = L"\u51cc\u98ce\u4e4b\u4e91\u6d4b\u8bd5\u73a9\u5bb6";
+    const auto scenario = YR::Unicode::Utf8(L"Maps\\\u906d\u9047\u6218 \u5730\u56fe.map");
+    const auto input = "[Settings]\nAIPlayers=1\nScenario=" + scenario + "\nName=" + YR::Unicode::Utf8(nickname);
+    Check(parse(input) && cfg.scenario == scenario && cfg.name == nickname, "UTF-8 map path and nickname");
+    const auto wide = L"\ufeff" + YR::Unicode::Wide(input);
+    Check(parse({reinterpret_cast<const char*>(wide.data()),wide.size()*sizeof(wchar_t)}) &&
+        cfg.scenario == scenario && cfg.name == nickname, "UTF-16 LE client configuration");
+    YR::PlayerName::Handle displayName;
+    char handle[20]{};
+    displayName.Set(handle,nickname.c_str());
+    Check(displayName.Matches(handle) && displayName.display == nickname && YR::Unicode::Wide(handle) == nickname.substr(0,6),
+        "legacy handle truncates only at character boundaries");
+    handle[0] = 0;
+    Check(!displayName.Matches(handle), "changed legacy handle invalidates cached name");
     Check(parse("\xef\xbb\xbf[Settings]\r\nScenario=spawnmap.ini\r\nName=\xe7\x8e\xa9\xe5\xae\xb6\r\n"
                 "PlayerCount=1\nSide=1\nColor=2\nAIPlayers=2\nSeed=-1\nGameSpeed=1\nShortGame=True\n"
                 "Credits=15000\nTechLevel=8\nUnitCount=5\nMCVRedeploy=no\nCrates=Yes\n"

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/player_name.h"
+#endif
 #include "ftimer.h"
 #include "audattr.h"
 #include "rect.h"
@@ -591,11 +594,25 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 	WOLLimitResolution = RA2MDINI.Get_Bool("MultiPlayer", "WOLLimitResolution", WOLLimitResolution);
 	LastNicknameSlot = RA2MDINI.Get_Int("MultiPlayer", "LastNickSlot", -1);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wchar_t handle[20]{};
+	char raw[256]{};
+	RA2MDINI.Get_String("MultiPlayer", "Handle", "", raw, sizeof raw);
+	if (*raw && (!strchr(raw, ',') || strspn(raw, "0123456789abcdefABCDEF,") != strlen(raw))) {
+		const auto value = YR::Unicode::Wide(raw);
+		wcsncpy_s(handle, value.c_str(), _TRUNCATE);
+	} else {
+		RA2MDINI.Get_UnicodeString("MultiPlayer", "Handle",
+			StringTable::LoadString("TXT_NONAME", 0, __FILE__, __LINE__), handle, 19);
+	}
+	YR::PlayerName::local.Set(Handle, handle);
+#else
 	wchar_t handle[20];
 	RA2MDINI.Get_UnicodeString(
 		"MultiPlayer", "Handle",
 		StringTable::LoadString("TXT_NONAME", 0, "D:\\ra2mdpost\\Session.CPP", 0x4ee), handle, 20);
 	::WideToCharString(Handle, handle, -1);
+#endif
 
 	Color = RA2MDINI.Get_Int("MultiPlayer", "Color", Color);
 	Color2 = RA2MDINI.Get_Int("MultiPlayer", "ColorEx", Color2);

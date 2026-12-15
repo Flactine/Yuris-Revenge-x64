@@ -5,6 +5,7 @@
 #include "ccfile.h"
 #include "geometry.h"
 #include "scenario.h"
+#include "../unicode_text.h"
 #include "session.h"
 #include "goptions.h"
 #include <windows.h>
@@ -137,8 +138,8 @@ bool Prepare()
     if (request.mode == Mode::Load) return LoadSaved(request);
     if (strlen(request.scenario) < 5 || !CCFileClass(request.scenario).Is_Available()) {
         wchar_t message[384]{};
-        swprintf_s(message, L"Cannot find the spawn.ini scenario '%hs' in the game directory or loaded MIX files.",
-            request.scenario);
+        swprintf_s(message, L"Cannot find the spawn.ini scenario '%ls' in the game directory or loaded MIX files.",
+            Unicode::Wide(request.scenario).c_str());
         return Fail(message);
     }
     Scen->Set_Scenario_Name(request.scenario);
