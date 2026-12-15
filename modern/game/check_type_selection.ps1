@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath (Join-Path $build 'modern/game/Release/gamemd_x64.e
 
 $fixture = Join-Path $output 'type_selection_check.obj'
 & cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
-    "/I$build/legacy-headers" "/Fo$fixture" (Join-Path $PSScriptRoot 'type_selection_check.cpp')
+    "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'type_selection_check.cpp')
 if ($LASTEXITCODE) { throw 'Type selection fixture compilation failed.' }
 
 $objects = @(Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj')

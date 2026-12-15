@@ -58,6 +58,9 @@ extern bool __stdcall Planning_Left_Up(Point2D point);
 extern void __stdcall Planning_Mouse_Down(Point2D xy);
 extern void __stdcall FUN_0063AB00(Point2D xy);
 extern bool __stdcall Planning_Mouse_Move(int x, int y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+extern void __fastcall FUN_00731CF0(void);
+#endif
 
 #define SCROLL_DELAY 1
 
@@ -643,7 +646,15 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 			FUN_0063AB00(pos);
 			if (IsMouseDown) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Options.RightClickCommand) {
+					Map.Mouse_Right_Release(pos);
+				} else {
+					Map.Mouse_Right_Release(point);
+				}
+#else
 				Map.Mouse_Right_Release(point);
+#endif
 				BASECLASS::Abort_Drag_Select();
 				IsMouseDown = false;
 				ReleaseCapture();
@@ -858,6 +869,30 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 		IsDragOperation = false;
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsRubberBand && Modern_Controls_Active() && CurrentObject.Count() > 0) {
+		Cell cell;
+		Coord coord;
+		ObjectClass * object = NULL;
+		bool fog = false;
+		bool shadow = false;
+		if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+			if (object && ScenarioActive && GameActive && !Debug_Map
+				&& object->Visual_Character() == VISUAL_HIDDEN) {
+				object = NULL;
+			}
+			ActionType action = What_Action(cell, object, false);
+			if (action != ACTION_NONE && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
+				&& action != ACTION_SELECT_BEACON && action != ACTION_SELECT_NODE) {
+				Active_Click(object, cell, action);
+				TechnoClass::Reset_Action_Line_Timer();
+				FUN_00731CF0();
+				return;
+			}
+		}
+		return;
+	}
+#endif
 	BASECLASS::Mouse_Right_Release(point);
 }
 

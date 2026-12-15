@@ -67,6 +67,7 @@ class OptionsClass {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int SidebarScale;
 		int SidebarColumns;
+		bool RightClickCommand;
 #endif
 		float SoundVolume;
 		float VoiceVolume;

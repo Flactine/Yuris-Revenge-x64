@@ -1135,6 +1135,29 @@ static inline bool Add_Name(NameList * list, char const * name)
 	return false;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into)
+{
+	if (Session.MultiplayerObserver) return;
+	FUN_006DA770(TacticalMap);
+	NameList * names = new NameList(0, NULL);
+	if (name) Add_Name(names, name);
+	if (deploys_into) Add_Name(names, deploys_into);
+	if (undeploys_into) Add_Name(names, undeploys_into);
+	TechnoList * list = Collect_Owned_Visible();
+	bool feedback = AllowVoice;
+	AllowVoice = false;
+	int count = list->Count();
+	for (int i = 0; i < count; i++) {
+		TechnoClass * techno = (*list)[i];
+		if (Is_Named_Selectable(techno, names)) techno->Select();
+	}
+	AllowVoice = feedback;
+	delete list;
+	delete names;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00732D10
 NameList * FUN_00732D10(void)
 {

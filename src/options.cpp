@@ -150,6 +150,7 @@ OptionsClass::OptionsClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SidebarScale(100),
 	SidebarColumns(2),
+	RightClickCommand(false),
 #endif
 	ScrollMethod(0),
 	DetailLevel(2),
@@ -252,6 +253,10 @@ void OptionsClass::Load_Settings(void)
 
 	AutoScroll = RA2MDINI.Get_Bool("Options", "AutoScroll", AutoScroll);
 	DebugString("AutoScroll is %s\n", AutoScroll == true ? "ON" : "OFF");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RightClickCommand = RA2MDINI.Get_Bool("Options", "RightClickCommand", RightClickCommand);
+	DebugString("RightClickCommand is %s\n", RightClickCommand == true ? "ON" : "OFF");
+#endif
 
 	DetailLevel = RA2MDINI.Get_Int("Options", "DetailLevel", DetailLevel);
 	DetailLevel = MIN(DetailLevel, 2);
@@ -371,6 +376,9 @@ void OptionsClass::Save_Settings(void)
 	RA2MDINI.Put_Int("Options", "ScrollMethod", ScrollMethod);
 	RA2MDINI.Put_Int("Options", "ScrollRate", ScrollRate);
 	RA2MDINI.Put_Bool("Options", "AutoScroll", AutoScroll);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RA2MDINI.Put_Bool("Options", "RightClickCommand", RightClickCommand);
+#endif
 	RA2MDINI.Put_Int("Options", "DetailLevel", DetailLevel);
 	RA2MDINI.Put_Bool("Options", "SidebarCameoText", SidebarCameoText);
 	RA2MDINI.Put_Bool("Options", "UnitActionLines", ActionLines);

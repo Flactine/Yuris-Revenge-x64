@@ -123,6 +123,17 @@ SidebarColumns=3
 
 `2` is the original two-column layout and the default. `3` to `5` shrink each cell with its picture, labels and progress clock; the sidebar width, battlefield, radar and command bar stay where they are. Other values read as `2`. Scrolling, hover, clicks and tooltips follow the smaller cells. Observer lists keep the original layout. The value is read at startup, so restart the game after editing it. With `SidebarScale` above 100, a grid of three or more columns is composed at the final screen resolution, so each cameo is scaled only once from its native artwork and the icons stay sharp; the sidebar header, tabs, radar and tooltips still follow the whole-sidebar scale.
 
+### Modern controls
+
+Units and buildings can use modern RTS mouse controls. Add the option to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
+
+```ini
+[Options]
+RightClickCommand=yes
+```
+
+`no` is the default and keeps the original controls. With the option on, the left mouse button selects a unit or building and drags a selection box; left-clicking open ground clears the selection, while Shift-left-clicking keeps it. The right mouse button issues the current selection's contextual order: move, attack, enter, capture, harvest, repair, deploy an already selected deployable unit, or make an already selected building primary. Right-clicking never selects anything, and in normal play it does not clear the selection. Right-dragging still pans the camera. Double-left-clicking a unit within the system double-click time selects your visible units of the same type by the game's type-select rule; Shift adds them to the current selection. The minimap keeps its original handler with the buttons swapped: left-click recenters the camera and right-click sends the selected units to that location. Placement, repair, sell, power, waypoint, beacon, superweapon targeting, planning and attack-move modes keep their original behavior. To deploy a unit or make a building primary, select it first and then right-click it. The value is read at startup, so restart the game after editing it.
+
 ## Mod support
 
 See the [mod migration guide (Chinese)](modern/MOD-MIGRATION.md) for INI differences from Ares 3.0p1, including AI difficulty ordering.

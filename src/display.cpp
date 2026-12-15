@@ -110,6 +110,20 @@ void __fastcall FUN_00731CF0(void);
 bool __fastcall IsTypeSelecting(void);
 void __fastcall Unselect_Units_Of_Type(char const * name);
 namespace Game { void __fastcall UICommands_TypeSelect_7327D0(char const * name); }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool __fastcall FUN_00731BF0(void);
+bool __fastcall Planning_Active(void);
+void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into);
+static DWORD ModernLeftClickTime = 0;
+static ObjectClass * ModernLeftClickObject = nullptr;
+static bool ModernLeftClickValid = false;
+
+static bool Modern_Is_Unit_Object(ObjectClass const * object)
+{
+	return object && (object->RTTI == RTTI_UNIT || object->RTTI == RTTI_INFANTRY
+		|| object->RTTI == RTTI_AIRCRAFT);
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x004A8420 SYMBOL
 // _$E2
@@ -219,6 +233,9 @@ void DisplayClass::Init_Clear(void)
 	PendingHouse = HOUSE_NONE;
 	CursorSize = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ModernLeftClickTime = 0;
+	ModernLeftClickObject = nullptr;
+	ModernLeftClickValid = false;
 	CurrentBuildingCopy = nullptr;
 	CurrentBuildingTypeCopy = nullptr;
 	CurrentBuildingOwnerArrayIndexCopy = HOUSE_NONE;
@@ -1282,9 +1299,25 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 	return(GadgetClass::Action(0, key, 0));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool DisplayClass::Modern_Controls_Active(void) const
+{
+	if (!Options.RightClickCommand || Debug_Map) return false;
+	if (PendingObject != NULL || PendingObjectPtr != NULL) return false;
+	if (IsRepairMode || IsSellMode || IsPowerMode || IsWaypointMode || PlaceBeaconMode ||
+		IsTargettingMode != SUPER_NONE) return false;
+	if (Planning_Active() || FUN_00731BF0()) return false;
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004AAD20
 void DisplayClass::Mouse_Right_Press(Point2D const & point)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ModernLeftClickValid = false;
+	ModernLeftClickObject = nullptr;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004AAD30
@@ -1869,6 +1902,21 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 	if (object && ScenarioActive && GameActive && !Debug_Map && object->Visual_Character() == VISUAL_HIDDEN) {
 		object = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool modern_left_click = !wsmall && Options.RightClickCommand;
+	DWORD modern_click_time = 0;
+	DWORD modern_previous_time = 0;
+	ObjectClass * modern_previous_object = nullptr;
+	bool modern_previous_valid = false;
+	if (modern_left_click) {
+		modern_click_time = static_cast<DWORD>(GetMessageTime());
+		modern_previous_time = ModernLeftClickTime;
+		modern_previous_object = ModernLeftClickObject;
+		modern_previous_valid = ModernLeftClickValid;
+	}
+	ModernLeftClickValid = false;
+	ModernLeftClickObject = nullptr;
+#endif
 	if (PendingObjectPtr) {
 		if (PendingObject->RTTI == RTTI_BUILDINGTYPE) {
 			ProximityCheck = Passes_Proximity_Check(PendingObject, PendingHouse, CursorSize,
@@ -1957,6 +2005,9 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 	}
 #endif
 	int empty_band = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool modern_rubber_band = IsRubberBand;
+#endif
 	if (IsRubberBand) {
 		TacticalMap->IsToRedraw = true;
 		if (!Keyboard->Down(KN_LSHIFT)) {
@@ -1977,6 +2028,51 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			return;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (modern_rubber_band && modern_left_click && Modern_Controls_Active()) {
+		IsTentative = false;
+		FUN_00731CF0();
+		return;
+	}
+	if (modern_left_click && Modern_Controls_Active()) {
+		if (modern_previous_valid && object && object == modern_previous_object
+			&& Modern_Is_Unit_Object(object) && object->CanBeSelected()
+			&& modern_click_time - modern_previous_time <= static_cast<DWORD>(GetDoubleClickTime())) {
+			TechnoClass * techno = static_cast<TechnoClass *>(object);
+			TechnoTypeClass const * type = techno->Techno_Type_Class();
+			char const * deploys_into = NULL;
+			char const * undeploys_into = NULL;
+			if (Rule && Rule->TypeSelectUseDeploy && type) {
+				if (type->DeploysInto) deploys_into = type->DeploysInto->Selection_Group();
+				if (type->UndeploysInto) undeploys_into = type->UndeploysInto->Selection_Group();
+			}
+			Modern_Type_Select_Visible(object->Selection_Group(), deploys_into, undeploys_into);
+			Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+			TechnoClass::Reset_Action_Line_Timer();
+			IsTentative = false;
+			FUN_00731CF0();
+			return;
+		}
+		const bool shift_held = Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2);
+		if (object != NULL) {
+			const bool grouped = object->IsSelected && CurrentObject.Count() > 1;
+			if (action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
+				&& action != ACTION_SELECT_BEACON && action != ACTION_SELECT_NODE) {
+				if (action == ACTION_MOVE || grouped) {
+					action = ACTION_SELECT;
+				} else {
+					action = ACTION_NONE;
+				}
+			}
+		} else if (action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
+			&& action != ACTION_SELECT_BEACON && action != ACTION_SELECT_NODE) {
+			if (!shift_held) {
+				Unselect_All();
+			}
+			action = ACTION_NONE;
+		}
+	}
+#endif
 
 	if (action == ACTION_TOGGLE_SELECT) {
 		if (!object || !CurrentObject.Count() || !CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()) {
@@ -2089,6 +2185,14 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 done:
 	IsTentative = false;
 	FUN_00731CF0();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (modern_left_click && Modern_Controls_Active()
+		&& object && Modern_Is_Unit_Object(object) && object->CanBeSelected()) {
+		ModernLeftClickTime = modern_click_time;
+		ModernLeftClickObject = object;
+		ModernLeftClickValid = true;
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004AC2B0

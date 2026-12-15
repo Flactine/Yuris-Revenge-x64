@@ -26,6 +26,7 @@ void __fastcall FUN_00732950();
 void __fastcall FUN_00732280(bool clear);
 void Type_Select_Key_Down();
 void Type_Select_Key_Up();
+void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into);
 extern bool DAT_00B0FE64;
 extern bool AllowVoice;
 
@@ -124,6 +125,20 @@ int main()
     Require(seed.IsSelected && visible.IsSelected && other.IsSelected && !offscreen.IsSelected
               && !DAT_00B0FE64, "combatant selection still accepts its scalar predicate context");
     while (CurrentObject.Count()) CurrentObject[0]->Unselect();
+    Require(seed.Select() && visible.Select(), "select the visible matches");
+    DAT_00B0FE64 = false;
+    Modern_Type_Select_Visible("TYPE_TEST_A", nullptr, nullptr);
+    Require(seed.IsSelected && visible.IsSelected && !offscreen.IsSelected
+              && !other.IsSelected && !hostile.IsSelected && !disabled.IsSelected
+              && !DAT_00B0FE64 && CurrentObject.Count() == 2,
+            "visible-only type selection keeps the same-screen scope after every visible match is selected");
+    while (CurrentObject.Count()) CurrentObject[0]->Unselect();
+    Require(other.Select(), "select a different type");
+    Modern_Type_Select_Visible("TYPE_TEST_A", nullptr, nullptr);
+    Require(other.IsSelected && seed.IsSelected && visible.IsSelected && !offscreen.IsSelected
+              && CurrentObject.Count() == 3,
+            "the double-click type selection adds without clearing the current selection");
+    while (CurrentObject.Count()) CurrentObject[0]->Unselect();
     PlayerPtr = nullptr;
-    std::puts("PASS: production type selection stays local, expands on repeat, filters ownership, and leaves combatant selection working");
+    std::puts("PASS: production type selection stays local, expands on repeat, adds without clearing, and leaves combatant selection working");
 }
