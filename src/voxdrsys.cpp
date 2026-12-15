@@ -125,10 +125,16 @@ Surface * VoxelDrawSystem::Get_Surface(void)
 // FUNCTION: GAMEMD 0x00753C80
 void VoxelDrawSystem::Precalculate_Light(VoxelLibrary * voxlib, int layer, int info, Matrix3D const & light_transform, Vector3 const & light)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Bullet and VoxelAnim use this short overload. Match the view-dependent
+	// highlight used for the same VXL on a unit.
+	Precalculate_Light(voxlib, layer, info, light_transform, VoxelCameraMatrix, light, 3.0f);
+#else
 	Matrix3D light_transform_inv = Matrix3D::Orthogonal_Inverse(light_transform);
 	Vector3 light_tr = light_transform_inv.Rotate_Vector(light);
 	int normal_type = voxlib->Get_Layer_Info(layer, info).NormalType;
 	Precalculate_Normal_Lookup(light_tr, normal_type);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00753D00

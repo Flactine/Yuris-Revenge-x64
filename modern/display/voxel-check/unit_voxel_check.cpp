@@ -1118,6 +1118,23 @@ int main(int argc, char** argv)
     VoxelDrawSystem::Enable_Lighting();
     Init_Voxel_Matrices();
 
+    // D320. Compare the transient VXL entry with unit lighting on a real
+    // model. Reset the unused normal slots identically before each call.
+    {
+        Matrix3D transform;
+        transform.Make_Identity();
+        unsigned char expected[VOXEL_PALETTE_SIZE];
+        std::memset(VoxelNormalTranslateTable, 0, sizeof(expected));
+        VoxelDrawSystem::Precalculate_Light(type.Voxel.VoxLib, 0, 0, transform, VoxelCameraMatrix, VoxelLightSource, 3.0f);
+        std::memcpy(expected, VoxelNormalTranslateTable, sizeof(expected));
+        std::memset(VoxelNormalTranslateTable, 0, sizeof(expected));
+        VoxelDrawSystem::Precalculate_Light(type.Voxel.VoxLib, 0, 0, transform, VoxelLightSource);
+        if (std::memcmp(expected, VoxelNormalTranslateTable, sizeof(expected)) != 0) {
+            std::fputs("Bullet and VoxelAnim lighting differs from unit lighting\n", stderr);
+            return 1;
+        }
+    }
+
     Map.MapClass::One_Time();
     Tactical tactical;
     TacticalRect = Area;
