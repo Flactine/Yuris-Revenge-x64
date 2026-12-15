@@ -27,6 +27,32 @@ static void ParasiteChecks(RulesClass &rules)
     Check(type.TechnoTypeClass::Read_INI(ini) && wh.Read_INI(ini) && wh.InfDeathAnim == &death &&
         wh.TemporalWarpAway == &away && wh.Warp_Time(50, 100) == 750 && wh.Warp_Time(INT_MAX, INT_MAX) == INT_MAX &&
         wh.Deployed_Damage(20) == 30 && wh.PermanentControl, "custom death, deployed damage, warp time and animation");
+    {
+        const int savedScheme = owner.Scheme;
+        owner.Scheme = ColorSchemes.Count();
+        ColorScheme scheme;
+        // Identity only. No surface or drawing device is needed in this test.
+        scheme.Converter = reinterpret_cast<LightConvertClass *>(&scheme);
+        AnimClass effect;
+        effect.Type = &death;
+        death.IsFlamingGuy = true;
+        effect.Set_Infantry_Owner(&owner, &enemy, &owner, true);
+        Check(effect.Owner == &owner && !effect.LightConvert,
+            "cosmetic InfDeathAnim keeps invoker ownership and animation palette");
+        InfantryOrder spawned("SP_SPAWN");
+        death.Next = &away;
+        away.MakeInfantry = rules.AnimToInfantry.Count();
+        rules.AnimToInfantry.Add(&spawned);
+        effect.Set_Infantry_Owner(&owner, &enemy, &owner, true);
+        Check(effect.Owner == &owner && effect.LightConvert == scheme.Converter,
+            "mutation chain keeps the house converter");
+        effect.LightConvert = nullptr;
+        scheme.Converter = nullptr;
+        owner.Scheme = savedScheme;
+        death.Next = nullptr;
+        away.MakeInfantry = -1;
+        rules.AnimToInfantry.Delete(&spawned);
+    }
     struct Host final : UnitClass {
         Host(UnitTypeClass &type, HouseClass &owner)
         {

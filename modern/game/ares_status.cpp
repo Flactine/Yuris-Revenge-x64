@@ -227,11 +227,15 @@ void AnimClass::Set_Infantry_Owner(HouseClass *killer, HouseClass *victim, House
         case Choice::Special: Owner = AresStatus::Recipient(Kind::Special); break;
         case Choice::Neutral: Owner = AresStatus::Recipient(Kind::Neutral); break;
         case Choice::Random: Owner = Houses.Count() ? Houses[Random_Pick(0, Houses.Count() - 1)] : nullptr; break;
-        default:
+        default: {
+            // Keep the invoker for cosmetic deaths, but do not replace the
+            // animation palette with its unit colors unless infantry spawn.
             Owner = invoker;
-            if (!Owner && Type->Makes_Infantry()) Owner = AresStatus::Recipient(Kind::Neutral);
-            if (!remap) return;
+            const bool spawns = (!Owner || remap) && Type->Makes_Infantry();
+            if (!Owner && spawns) Owner = AresStatus::Recipient(Kind::Neutral);
+            if (!remap || !spawns) return;
             break;
+        }
     }
     if (Owner && int(Owner->Scheme) >= 0 && int(Owner->Scheme) < ColorSchemes.Count() && ColorSchemes[Owner->Scheme])
         LightConvert = ColorSchemes[Owner->Scheme]->Converter;
