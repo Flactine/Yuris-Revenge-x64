@@ -6,6 +6,7 @@
 #include "game/ares_csf.h"
 #include "game/ares_rmg.h"
 #include "stringtable.h"
+#include "llf_check.inc"
 
 static void CrewStrings()
 {
@@ -31,6 +32,7 @@ static void CrewStrings()
     AresCSF::Table table;
     auto base = make(CSF_US, "Name:Base", L"  Old    value  ", "voice");
     auto replacement = make(CSF_US, "NAME:BASE", L"New");
+    CheckLLF(base, replacement);
     auto neutral = make(-1, "Name:Second", L"\u4e2d\u6587");
     auto foreign = make(CSF_GERMAN, "Name:Base", L"Falsch");
     auto broken = replacement;

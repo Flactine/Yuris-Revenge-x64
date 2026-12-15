@@ -20,6 +20,7 @@ struct Entry {
     std::string Extra;
     int Count = 0;
     bool prepared = false;
+    unsigned char llfSource = 0; // Number + 1. Zero identifies a binary CSF entry.
     std::shared_ptr<const std::wstring> styled;
 };
 
@@ -71,6 +72,27 @@ public:
         if (label.size() > 31) return nullptr;
         auto found = Entries.find(Key(label));
         return found == Entries.end() ? nullptr : &found->second;
+    }
+
+    enum class OverlayResult { Applied, Duplicate, Full };
+
+    // Called only after the complete UTF-8 record (including continuations)
+    // has been validated. Discard stale STRW data and any compiled font runs.
+    OverlayResult Overlay(std::string_view label, std::wstring text, int number) {
+        const Key key(label);
+        auto existing = Entries.find(key);
+        if (existing == Entries.end()) {
+            if (Values >= Limit) return OverlayResult::Full;
+            existing = Entries.try_emplace(key).first;
+        }
+        auto& item = existing->second;
+        const bool duplicate = item.llfSource == number + 1;
+        Values += 1 - item.Count;
+        if (int(label.size()) > Longest) Longest = int(label.size());
+        item = Entry{std::move(text), {}, 1};
+        item.llfSource = static_cast<unsigned char>(number + 1);
+        if (key == Key("TXT_RELEASE_NOTE")) HasReleaseNote = !item.Text.empty();
+        return duplicate ? OverlayResult::Duplicate : OverlayResult::Applied;
     }
 
     bool Merge(std::span<const unsigned char> bytes, bool base, bool missingOnly = false) {

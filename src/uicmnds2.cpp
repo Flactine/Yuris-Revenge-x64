@@ -41,6 +41,7 @@ class StringTable
 		static int __fastcall ReadFile(char const * filename);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		static int ReadTable(char const *name, bool archiveFallback);
+		static void PublishTable();
 #endif
 		static CSFLanguage const * __fastcall GetLanguage(CSFLanguages language);
 		static char const * __fastcall GetLanguageName(CSFLanguages language);
@@ -121,7 +122,7 @@ char const * __fastcall StringTable::GetLanguageName(CSFLanguages language)
 void __cdecl FUN_004068E0(char const * format, ...);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/ares_csf.h"
+#include "game/llf.h"
 #include "game/spawn.h"
 #include "rawfile.h"
 const wchar_t *AresReleaseNote = nullptr;
@@ -141,6 +142,51 @@ LocalizedText &Current_Text()
 	// LoadString can be called by other translation units' static constructors.
 	static LocalizedText text;
 	return text;
+}
+
+void Load_LLF_Tables(AresCSF::Table &table)
+{
+	// Probe sparse slots only at language load. CCFileClass resolves loose
+	// overrides and MIX entries with the same precedence as binary tables.
+	std::unique_ptr<FILE, decltype(&fclose)> log(nullptr, fclose);
+	bool attempted = false;
+	for (int index = 0; index < 100; ++index) {
+		char name[32];
+		sprintf_s(name, "stringtable%02d.llf", index);
+		CCFileClass input(name);
+		if (!input.Is_Available()) continue;
+		if (!attempted) {
+			attempted = true;
+			FILE *file = nullptr;
+			if (!fopen_s(&file, "YR-LLF.log", "w")) log.reset(file);
+		}
+		int warnings = 0;
+		auto report = [&](int line, std::string_view label, const char *reason) {
+			if (++warnings > 100) return;
+			char message[256];
+			sprintf_s(message, "%s(%d) [%.*s] %s\n", name, line, int(label.size()),
+				label.empty() ? "" : label.data(), reason);
+			if (log) fputs(message, log.get());
+			else OutputDebugStringA(message);
+		};
+		if (!input.Open()) {
+			report(0, {}, "cannot open file");
+			continue;
+		}
+		const int size = input.Size();
+		try {
+			std::string bytes;
+			if (size > 0) bytes.resize(size);
+			if (size < 0 || (size && input.Read(bytes.data(), size) != size)) {
+				report(0, {}, "incomplete read, file skipped");
+				continue;
+			}
+			const int applied = YR::LLF::Read(table, bytes, index, report);
+			if (log) fprintf(log.get(), "%s: %d records, %d warnings (first 100 shown)\n", name, applied, warnings);
+		} catch (const std::bad_alloc &) {
+			report(0, {}, "out of memory, remaining records skipped");
+		}
+	}
 }
 }
 
@@ -169,12 +215,18 @@ int StringTable::ReadTable(char const *name, bool archiveFallback)
 	if (input.Read(buffer.get(), size) != size) return 0;
 	auto &table = Current_Text().Table;
 	if (!table.Merge({buffer.get(), size_t(size)}, !IsLoaded, archiveFallback)) return 0;
+	PublishTable();
+	return 1;
+}
+
+void StringTable::PublishTable()
+{
+	auto &table = Current_Text().Table;
 	AresReleaseNote = table.HasReleaseNote ? table.Find("TXT_RELEASE_NOTE")->Text.c_str() : nullptr;
 	LabelCount = table.Count();
 	ValueCount = table.Values;
 	MaxLabelLen = table.Longest;
 	Language = static_cast<CSFLanguages>(table.Language);
-	return 1;
 }
 
 int __fastcall StringTable::LoadFile(char const *filename)
@@ -208,6 +260,9 @@ int __fastcall StringTable::LoadFile(char const *filename)
 		sprintf_s(name, "stringtable%02d.csf", patches[--patchCount]);
 		ReadTable(name, true);
 	}
+	// Even stringtable00.llf takes precedence over stringtable99.csf.
+	Load_LLF_Tables(Current_Text().Table);
+	PublishTable();
 	Session.Load_Call_Wait_Strings();
 	RandomMapGen.SeedData.Reload_Description();
 	return 1;

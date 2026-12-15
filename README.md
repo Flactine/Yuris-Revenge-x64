@@ -134,6 +134,27 @@ RightClickCommand=yes
 
 `no` is the default and keeps the original controls. With the option on, the left mouse button selects a unit or building and drags a selection box; left-clicking open ground clears the selection, while Shift-left-clicking keeps it. The right mouse button issues the current selection's contextual order: move, attack, enter, capture, harvest, repair, deploy an already selected deployable unit, or make an already selected building primary. Right-clicking never selects anything, and in normal play it does not clear the selection. Right-dragging still pans the camera. Double-left-clicking a unit within the system double-click time selects your visible units of the same type by the game's type-select rule; Shift adds them to the current selection. Outside Planning Mode, the minimap keeps its original handler with the buttons swapped: left-click recenters the camera and right-click sends the selected units to that location. While Planning Mode is held (Z by default), left-click keeps its original order behavior and right-click issues the same orders, on both the battlefield and the minimap. Placement, repair, sell, power, waypoint, beacon, superweapon targeting and attack-move modes keep their original behavior. To deploy a unit or make a building primary, select it first and then right-click it. The value is read at startup, so restart the game after editing it.
 
+## Editable LLF text
+
+Save `stringtable00.llf` as UTF-8 with or without a BOM in the game directory or a MIX mounted at language initialization. Restart the game after editing. Keep the base `ra2md.csf`. No extra DLL is required.
+
+```yaml
+# The first colon followed by a space separates the key from its value.
+Name:Example: Dawn
+Brief:Example: >-
+  Move to the designated area.
+  Objective: Protect the building. # inline comment
+    [color=#FFAA00]Watch the clock[/color]
+Tip:Example: First line
+  Second line
+```
+
+- The engine loads all CSFs first, then `stringtable00.llf` through `stringtable99.llf` in ascending order. Gaps are allowed. Loose files take precedence over MIX entries of the same filename. Later tables override earlier labels, so even LLF 00 overrides CSF 99.
+- Two leading spaces start a new line in the current value. Additional indentation is preserved. `>-` is optional and clears the value if used alone without continuations. Empty lines are ignored. Use a line containing two spaces to insert a blank line.
+- A `#` at the start of a line or after a space begins a comment. Write `\#` there for a literal hash. `[color=#FFAA00]` needs no escaping.
+- CSF limits apply to keys (31 bytes, ASCII case-insensitive) and the combined table (20,000 values). UTF-8 values need suitable font coverage. Keep format placeholders such as `%s` and `%d` intact.
+- Duplicate labels in one file generate warnings. The last valid value wins. Invalid UTF-8 in a value or continuation discards that record and preserves any earlier value. When LLF files are present, `YR-LLF.log` in the game directory lists record counts and the first 100 warnings per file with line numbers.
+
 ## Smooth text on x64
 
 Create `YR-Font.ini` in the game directory and restart the game to enable DirectWrite for text drawn through the main game font.
@@ -185,7 +206,7 @@ Bold=yes
 Shadow=yes
 ```
 
-A CSF value can contain `[Warning]Alert[/Warning] [font=Title][i]Power[/i][/font] [color=#FFAA00]350/620[/color]`. Other tags include `[b]bold[/b]`, `[shadow]shadow[/shadow]` and `[size=20]Title[/size]`. Close nested tags in reverse order or use `[reset]` to clear them together. Sizes range from 4 to 64. Fixed controls can clip oversized text. Chat and player names keep literal brackets.
+A CSF or LLF value can contain `[Warning]Alert[/Warning] [font=Title][i]Power[/i][/font] [color=#FFAA00]350/620[/color]`. Other tags include `[b]bold[/b]`, `[shadow]shadow[/shadow]` and `[size=20]Title[/size]`. Close nested tags in reverse order or use `[reset]` to clear them together. Sizes range from 4 to 64. Fixed controls can clip oversized text. Chat and player names keep literal brackets.
 
 Use UTF-8 for loose file paths and for map and player names in `spawn.ini`. Existing filename limits still apply. In-game player slots hold up to 19 UTF-16 code units. Narrow names in legacy packets hold at most 19 bytes and stop at a complete UTF-8 character.
 
