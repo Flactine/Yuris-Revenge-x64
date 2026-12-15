@@ -48,7 +48,10 @@ struct PageCommands {
     void Bitmap(int x, int y, int w, int h, const void* pixels, unsigned pitch, unsigned sw,
         unsigned sh, unsigned key = 65536)
     {
-        if (w > 0 && h > 0) Push({x, y, w, h, Image, key, Store(pixels, pitch * sh), pitch, sw, sh});
+        // A clipped image can start in the middle of a row. Its last
+        // visible pixel may also be the last pixel in the source buffer.
+        if (w > 0 && h > 0 && sw && sh && sw <= pitch / 2)
+            Push({x, y, w, h, Image, key, Store(pixels, pitch * (sh - 1) + sw * 2), pitch, sw, sh});
     }
 
     bool Shape(int x, int y, int w, int h, int right, int bottom, const unsigned char* indices,

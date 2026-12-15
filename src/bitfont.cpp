@@ -15,6 +15,7 @@
 #include <algorithm>
 #include "game/gpu_sprite_batch.h"
 #include "game/vector_font.h"
+#include "game/text_icon.h"
 #include "display/menu_paint.h"
 #include "display/game_page.h"
 
@@ -464,6 +465,46 @@ void BitFont::Set_Tab_Origin(int x)
 #if defined(YR_X64_DX11)
 // Decoration spans share the glyph lock and its inclusive viewport. Keep
 // fills ordered with letters in menu, loading page and gameplay captures.
+void YR::Text::PaintIcon(BitFont& face, const Icon& icon, int x, int y)
+{
+	if (!icon.image) return;
+	LTRBStruct rect{x, y, x + icon.width - 1, y + icon.height - 1};
+	LTRBStruct clipped;
+	if (!face.Clip_Rect(&clipped, &rect, &face.Bounds)) return;
+	const Rect area(clipped.Left, clipped.Top, clipped.Right - clipped.Left + 1, clipped.Bottom - clipped.Top + 1);
+	if (area.Width <= 0 || area.Height <= 0) return;
+	auto& image = *icon.image;
+	const Rect src(area.X - x, area.Y - y, area.Width, area.Height);
+	auto* menu = Display::MenuCapture::current;
+	if (menu && menu->font != &face) menu = nullptr;
+	auto* target = glyphLock.font == &face ? glyphLock.surface : nullptr;
+	auto* page = target ? Display::PageCapture::For(target) : nullptr;
+	if (!menu && !page && target && Display::Try_Queue_Surface_Copy(
+		*target, target->Get_Rect(), area, image, image.Get_Rect(), src, true)) return;
+
+	auto* pixels = static_cast<const unsigned short*>(image.Lock(src.Top_Left()));
+	if (!pixels) return;
+	const int pitch = image.Stride();
+	if (menu) {
+		menu->paint.Image({area.X, area.Y, area.X + area.Width, area.Y + area.Height},
+			{area.Width, area.Height}, pixels, pitch, false, 0);
+	} else if (page) {
+		page->Bitmap(area.X, area.Y, area.Width, area.Height, pixels, pitch, area.Width, area.Height, 0);
+	} else if (face.pGraphBuffer) {
+		if (target) {
+			Display::SpriteAccessScope access(target, area);
+		}
+		for (int row = 0; row < area.Height; ++row) {
+			auto* dst = reinterpret_cast<unsigned short*>(face.pGraphBuffer) + (area.Y + row) * face.PitchDiv2 + area.X;
+			for (int col = 0; col < area.Width; ++col) {
+				if (pixels[col]) dst[col] = pixels[col];
+			}
+			if (row + 1 < area.Height) pixels += pitch / 2;
+		}
+	}
+	image.Unlock();
+}
+
 void YR::Text::FillTextRect(BitFont& face, int x, int y, int width, int height, unsigned short color)
 {
 	if (width <= 0 || height <= 0) return;

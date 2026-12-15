@@ -21,6 +21,7 @@
 #include "game/gpu_pause_art.h"
 #include "game/performance_hud.h"
 #include "game/vector_font.h"
+#include "game/text_icon.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -1154,6 +1155,92 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
         Check(!spans.ops.empty() && spans.ops.front().w == font->String_Pixel_Width(L"W",0),
             "partial reveal does not highlight hidden letters");
     }
+    std::wstring gradient = L"[gradient=#FF0000,#0000FF]A[b]B[/b][br]C[/gradient]";
+    YR::Text::CompileCsf(gradient);
+    spans.Clear();
+    {
+        PageCapture capture(&scratch, &spans);
+        text.DrawShadow(font,&scratch,gradient.c_str(),21,85,180,90,0,0,0);
+    }
+    Check(spans.ops.size() >= 4 && spans.ops[spans.ops.size()-4].ink == 0xf800 &&
+        spans.ops[spans.ops.size()-2].ink == YR::Text::Blend565(0xf800,31,127) &&
+        spans.ops.back().ink == 31, "gradient survives nested bold and a line break");
+
+    // Tiny asymmetric indexed fixtures in the test output directory, never in the MIX directory.
+    const auto stem = L"yrtest" + std::to_wstring(GetCurrentProcessId());
+    auto fixture = [](const std::wstring& name, const std::vector<unsigned char>& bytes) {
+        HANDLE file = CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        Check(file != INVALID_HANDLE_VALUE, "create icon fixture");
+        DWORD written{};
+        const auto ok = WriteFile(file,bytes.data(),DWORD(bytes.size()),&written,nullptr);
+        CloseHandle(file);
+        Check(ok && written == bytes.size(), "write icon fixture");
+    };
+    const unsigned char truncated[] = {5,0,1};
+    unsigned char decoded[2]{};
+    Check(!Decode_Menu_Shp_Rows(truncated,2,1,decoded,true,sizeof(truncated)), "reject truncated SHP row");
+    std::wstring mixIcon = L"[shp=FSALG.SHP,0,MPLSU.PAL,20]";
+    YR::Text::CompileCsf(mixIcon);
+    Check(mixIcon.size()==2 && font->String_Pixel_Width(mixIcon.c_str(),0)>0, "read SHP and palette from MIX");
+    std::wstring invalid = L"[pcx=../foo.pcx][shp=bad.shp,-1][pcx=bad.pcx,100]";
+    const auto unchanged = invalid;
+    YR::Text::CompileCsf(invalid);
+    Check(invalid == unchanged, "reject icon paths and invalid frame or height");
+    std::vector<unsigned char> pcx(128+4+769);
+    pcx[0]=10; pcx[1]=5; pcx[2]=1; pcx[3]=8; pcx[8]=1; pcx[10]=1;
+    pcx[65]=1; pcx[66]=2; pcx[128]=1; pcx[131]=1; pcx[132]=12; pcx[136]=255;
+    fixture(stem+L".pcx",pcx);
+    std::vector<unsigned char> shp(56);
+    shp[2]=2; shp[4]=2; shp[6]=2;
+    shp[12]=2; shp[14]=2; shp[28]=66;
+    shp[36]=2; shp[38]=2; shp[40]=3; shp[52]=56;
+    shp.insert(shp.end(),{5,0,0,1,1, 5,0,1,0,1, 1,1,1,1});
+    fixture(stem+L".shp",shp);
+    std::vector<unsigned char> iconPal(768);
+    iconPal[4]=63;
+    fixture(stem+L".pal",iconPal);
+    auto icons = L"[pcx="+stem+L".pcx,16][shp="+stem+L".shp,1,"+stem+L".pal,16]";
+    YR::Text::CompileCsf(icons);
+    auto raw = L"[icon="+stem+L".shp,0,"+stem+L".pal,16]";
+    YR::Text::CompileCsf(raw);
+    auto missing = L"A[shp="+stem+L".shp,2,"+stem+L".pal,16]B";
+    YR::Text::CompileCsf(missing);
+    const int advance = 16+font->State_2C;
+    Check(icons.size()==4 && font->String_Pixel_Width(icons.c_str(),0)==advance*2 &&
+        font->String_Pixel_Width(raw.c_str(),0)==advance &&
+        font->String_Pixel_Width(missing.c_str(),0)==font->String_Pixel_Width(L"AB",0) &&
+        YR::Text::Fit(*font,icons.c_str(),advance,0,false)==2 &&
+        YR::Text::Fit(*font,icons.c_str(),999,1,false)==0, "icon advances, frame selection and atomic fit");
+    for (auto ext : {L".pcx",L".shp",L".pal"})
+        Check(DeleteFileW((stem+ext).c_str()), "release icon fixture after first layout");
+    spans.Clear();
+    {
+        PageCapture capture(&scratch,&spans);
+        text.Print(font,&scratch,icons.c_str(),21,85,0,0);
+    }
+    Check(spans.ops.size()==2 && spans.ops[0].kind==PageCommands::Image && spans.ops[0].ink==0 &&
+        spans.ops[1].x==21+advance && spans.ops[1].h==16, "two color-keyed inline images");
+    auto pixels = [&](int n) { return reinterpret_cast<const unsigned short*>(spans.storage.data()+spans.ops[n].offset/4); };
+    Check(pixels(0)[0]==0xf800 && pixels(0)[15]==0 && pixels(1)[0]==0 && pixels(1)[15]==0x7e0,
+        "PCX palette and compressed SHP palette with transparent index zero");
+    {
+        MenuPaint ink;
+        MenuCapture capture(ink, &scratch);
+        font->Bounds = {24,85,36,130};
+        text.Print(font,&scratch,icons.c_str(),21,85,0,1);
+        Check(ink.quads.size()==1 && ink.quads[0].rect.left==24 && ink.quads[0].rect.right==37 &&
+            ink.bytes.size()==13*16*2, "crop a single revealed icon");
+        font->Bounds = {};
+    }
+    spans.Clear();
+    {
+        PageCapture capture(&scratch,&spans);
+        text.Print(font,&scratch,icons.c_str(),21,85,1,0);
+        Check(spans.ops.empty(), "a split icon marker cannot reveal the icon");
+        text.Print(font,&scratch,icons.c_str(),21,85,0,1);
+        Check(spans.ops.size()==1, "one character reveals only the first icon");
+    }
+    std::puts("PASS rich text gradients, inline PCX and SHP frames, palette, transparency and clipping");
     std::wstring objective = L"[bg=#194161][u]Hold the bridge[/u][br][s]Old[/s][tab][color=#FFAA00]New[/color][/bg]";
     YR::Text::CompileCsf(objective);
     std::puts("PASS rich text span batching, clipping, partial reveal and literal brackets");
@@ -1163,6 +1250,9 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     font->GetTextDimension(briefing.c_str(), nullptr, &fullHeight, 180);
     Check(fullHeight > 60, "mixed font briefing overflows its viewport");
     auto mixed = [&](Surface& target) {
+        font->Bounds = {494, 31, 590, 108};
+        text.DrawShadow(font,&target,icons.c_str(),490,41,90,38,1,0,0);
+        text.DrawShadow(font,&target,gradient.c_str(),537,38,45,68,1,0,0);
         font->Bounds = {490, 121, 578, 210};
         text.DrawShadow(font,&target,objective.c_str(),484,116,94,94,1,0,0);
         font->Bounds = {};
@@ -1180,6 +1270,23 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
         print(scratch);
         mixed(scratch);
     }
+    YR::Text::ResetIcons();
+    Check(font->String_Pixel_Width(icons.c_str(),0)==0, "asset reset invalidates absent icons and layout");
+    // CREATE_NEW prevents the fixture from replacing any existing settings.
+    const std::string fontIni = "[Font]\nEnabled=yes\nFamily=Segoe UI\n[Icons]\nBadge=FSALG.SHP,0,MPLSU.PAL,20\n"
+        "[TextStyle.Gold]\nColor=#FF0000\nGradientEnd=#0000FF\n";
+    fixture(L"YR-Font.ini",std::vector<unsigned char>(fontIni.begin(),fontIni.end()));
+    YR::Text::Configure();
+    Check(DeleteFileW(L"YR-Font.ini"), "release example settings");
+    std::wstring preset = L"[icon=badge][Gold]AB[/Gold]";
+    YR::Text::CompileCsf(preset);
+    spans.Clear();
+    {
+        PageCapture capture(&scratch,&spans);
+        text.Print(font,&scratch,preset.c_str(),21,85,0,0);
+    }
+    Check(spans.ops.size()==3 && spans.ops.front().kind==PageCommands::Image &&
+        spans.ops[1].ink==0xf800 && spans.ops[2].ink==31, "INI icon alias and gradient preset");
     YR::Text::Close();
     Check(page.background.ops.back().kind == PageCommands::GrayGlyph, "grayscale page capture");
     Check(!PageCapture::current && page.background.runs.size() < page.background.ops.size(), "batch letters");

@@ -227,6 +227,30 @@ Info:Price: 造价[tab][s]1200[/s] [color=#66FF99]900[/color]
 
 预设中可以添加 `Background=#173653`、`Underline=yes` 和 `Strike=yes`。标记最多嵌套 16 层。保留原有格式占位符，如 `[b]%s[/b]`。只有使用游戏主字库绘制的语言表文本支持这些样式，关闭矢量字体时会显示原始标记。
 
+#### 行内图标与渐变
+
+```yaml
+Info:Power: [pcx=power.pcx,16] 电力 [gradient=#8EEDFF,#3080FF]+200[/gradient]
+Info:Rank: [shp=rank.shp,1,cameo.pal,18] [b]晋升[/b]
+```
+
+图标文件取自游戏目录或已加载的 MIX，只写文件名。PCX 使用 8 位索引色，SHP 使用 TS/RA2 格式。两者的索引 0 都透明。SHP 参数依次为文件名、从 0 开始的帧号、色盘和高度。默认取第 0 帧和 `cameo.pal`，可用 `unit~~~.pal` 匹配当前战区。
+
+原图画布最大 512×512。显示高度默认 16 像素，可填 4 到 64，宽度按比例计算，最多 128 像素。图标占一个显示位置，随文字换行和裁剪。资源缺失或帧号超出范围时跳过图标，不留空位。渐变按非空白文字逐字过渡，换行和逐字显示不会重置颜色，图标保持原色。
+
+可在 `YR-Font.ini` 里为常用图标和渐变命名。以下配置可在各语言表中复用 `[icon=Rank] [Gold]晋升[/Gold]`。单个字体会话最多登记 512 种图标配置。
+
+```ini
+[Icons]
+Power=power.pcx,16
+Rank=rank.shp,1,cameo.pal,18
+
+[TextStyle.Gold]
+Color=#FFF4A8
+GradientEnd=#FF8A30
+Bold=yes
+```
+
 中文路径的散装资源和 `spawn.ini` 里的地图名、玩家名建议统一使用 UTF-8。原有的文件名长度限制仍适用。游戏内玩家槽位最多 19 个 UTF-16 码元，旧联机消息中的窄字符名称最多 19 字节，按完整的 UTF-8 字符截取。
 
 ## MOD 支持

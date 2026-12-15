@@ -4,6 +4,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_ui.h"
+#include "text_icon.h"
+#include "display/game_menu.h"
 #include "globals.h"
 #include "side.h"
 #include "houstype.h"
@@ -234,6 +236,9 @@ ConvertClass* bannerColors = nullptr;
 
 void ResetAssets()
 {
+#if defined(YR_X64_DX11)
+	YR::Text::ResetIcons();
+#endif
 	banner.reset();
 	bannerColors = nullptr;
 	palettes.clear();
@@ -284,7 +289,7 @@ ConvertClass* Palette(const char* name, ConvertClass* fallback)
 // These little indexed UI images can be shared by multiple menus. Own their
 // pixels independently of the menu cache, which deletes entries on replacement.
 // Decode once, stopping at scanline boundaries including odd-width PCX padding.
-static std::unique_ptr<Surface> ReadPicture(const char* name)
+static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false)
 {
 	const char* ext = strrchr(name, '.');
 	if (!ext || _stricmp(ext, ".pcx")) return {};
@@ -297,7 +302,7 @@ static std::unique_ptr<Surface> ReadPicture(const char* name)
 		file.Read(&hdr, sizeof hdr) != sizeof hdr || hdr.id != 10 || hdr.version != 5 ||
 		hdr.encoding != 1 || hdr.pixelsize != 8 || hdr.color_planes != 1) return {};
 	const int width = hdr.width - hdr.x + 1, height = hdr.height - hdr.y + 1;
-	if (width < 1 || width > 440 || height < 1 || height > 96 ||
+	if (width < 1 || width > (icon ? 512 : 440) || height < 1 || height > (icon ? 512 : 96) ||
 		hdr.byte_per_line < width || hdr.byte_per_line > 1024) return {};
 	std::vector<unsigned char> bytes(size - sizeof hdr);
 	if (file.Read(bytes.data(), int(bytes.size())) != int(bytes.size())) return {};
@@ -307,6 +312,7 @@ static std::unique_ptr<Surface> ReadPicture(const char* name)
 	for (int i = 0; i < 256; ++i) {
 		const auto rgb = bytes.data() + end + 1 + 3*i;
 		colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
+		if (icon) colors[i] = i ? (colors[i] ? colors[i] : 1) : 0;
 	}
 	auto image = std::make_unique<BSurface>(width, height, 2);
 	size_t pos = 0;
@@ -347,3 +353,93 @@ const void* Shape(const char* name)
 	return shapes.emplace(name, Asset(name, nullptr) ? FileSystem::LoadFile(name, false) : nullptr).first->second;
 }
 }
+
+#if defined(YR_X64_DX11)
+namespace YR::Text {
+namespace {
+// Read only the requested native TS/RA2 frame. Keep its canvas offsets
+// so changing frames does not move the icon relative to the text.
+std::unique_ptr<Surface> ReadIconShape(const Icon& icon)
+{
+	CCFileClass file(icon.file.c_str());
+	if (!file.Is_Available() || !file.Open(FileClass::READ)) return {};
+	unsigned short header[4]{};
+	const int length = file.Size();
+	if (file.Read(header, sizeof(header)) != sizeof(header) || header[0] != 0 ||
+		!header[1] || !header[2] || header[1] > 512 || header[2] > 512 ||
+		unsigned(icon.frame) >= header[3]) return {};
+	const int tableEnd = int(sizeof(header) + header[3] * sizeof(SHPFrame));
+	const int offset = int(sizeof(header) + icon.frame * sizeof(SHPFrame));
+	SHPFrame frame{};
+	if (tableEnd > length || file.Seek(offset, SEEK_SET) != offset ||
+		file.Read(&frame, sizeof(frame)) != sizeof(frame) ||
+		frame.Width <= 0 || frame.Height <= 0 || frame.Left < 0 || frame.Top < 0 ||
+		frame.Left + frame.Width > header[1] || frame.Top + frame.Height > header[2] ||
+		frame.Offset < tableEnd || frame.Offset >= length ||
+		file.Seek(frame.Offset, SEEK_SET) != frame.Offset) return {};
+
+	const int count = frame.Width * frame.Height;
+	std::vector<unsigned char> indices(count);
+	if (frame.Flags & 2) {
+		const int limit = (std::min)(length - frame.Offset, 2 * (frame.Width + 1) * frame.Height);
+		std::vector<unsigned char> encoded(limit);
+		if (file.Read(encoded.data(), limit) != limit ||
+			!Display::Decode_Menu_Shp_Rows(encoded.data(), frame.Width, frame.Height,
+				indices.data(), true, encoded.size())) return {};
+	} else if (count > length - frame.Offset || file.Read(indices.data(), count) != count) return {};
+
+	auto path = icon.palette;
+	if (auto at = path.find("~~~"); at != std::string::npos) {
+		if (!Scen || Scen->Theater < 0 || Scen->Theater >= THEATER_COUNT) return {};
+		path.replace(at, 3, Theaters[Scen->Theater].Suffix, 3);
+	}
+	CCFileClass pal(path.c_str());
+	unsigned char rgb[256][3];
+	if (!pal.Is_Available() || pal.Read(rgb, sizeof(rgb)) != sizeof(rgb)) return {};
+	unsigned short colors[256]{};
+	for (int i = 1; i < 256; ++i) {
+		auto c = rgb[i];
+		colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(c[0]<<2, c[1]<<2, c[2]<<2));
+		if (!colors[i]) colors[i] = 1; // reserve key zero for transparent pixels
+	}
+	auto image = std::make_unique<BSurface>(header[1], header[2], 2);
+	auto pixels = static_cast<unsigned short*>(image->Lock());
+	if (!pixels) return {};
+	std::fill_n(pixels, header[1] * header[2], 0);
+	for (int y = 0; y < frame.Height; ++y) {
+		auto row = pixels + (y + frame.Top) * header[1] + frame.Left;
+		for (int x = 0; x < frame.Width; ++x) row[x] = colors[indices[y * frame.Width + x]];
+	}
+	image->Unlock();
+	return image;
+}
+}
+
+void LoadTextIcon(Icon& icon)
+{
+	icon.tried = true;
+	auto source = icon.palette.empty() ? AresUI::ReadPicture(icon.file.c_str(), true) : ReadIconShape(icon);
+	if (!source) return;
+	const int w = source->Get_Width(), h = source->Get_Height();
+	const int width = std::clamp((w * icon.height + h/2) / h, 1, 128);
+	if (width == w && icon.height == h) {
+		icon.image = std::move(source);
+	} else {
+		auto scaled = std::make_shared<BSurface>(width, icon.height, 2);
+		auto src = static_cast<const unsigned short*>(source->Lock());
+		if (!src) return;
+		auto dest = static_cast<unsigned short*>(scaled->Lock());
+		if (dest) {
+			for (int y = 0; y < icon.height; ++y) {
+				auto row = src + (y * h / icon.height) * w;
+				for (int x = 0; x < width; ++x) *dest++ = row[x * w / width];
+			}
+			scaled->Unlock();
+			icon.image = std::move(scaled);
+		}
+		source->Unlock();
+	}
+	if (icon.image) icon.width = width;
+}
+}
+#endif

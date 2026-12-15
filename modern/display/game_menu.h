@@ -77,11 +77,13 @@ HWND Active_Game_Menu(RECT (&occlusion)[2]) noexcept;
 // Native SHP rows have a two-byte length including the header. Their zero
 // tokens skip transparent pixels. The caller owns the trusted SHP resource.
 inline bool Decode_Menu_Shp_Rows(const std::uint8_t* source, unsigned width, unsigned height,
-    std::uint8_t* indices, bool clipTrailingSkip = false) noexcept
+    std::uint8_t* indices, bool clipTrailingSkip = false, size_t available = SIZE_MAX) noexcept
 {
     for (unsigned y = 0; y < height; ++y) {
+        if (available < 2) return false;
         const unsigned length = source[0] | (unsigned(source[1]) << 8);
-        if (length < 2 || length > 2 + 2 * width) return false;
+        if (length < 2 || length > 2 + 2 * width || length > available) return false;
+        available -= length;
         const auto* end = source + length;
         source += 2;
         unsigned x = 0;

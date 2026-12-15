@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vector_font.h"
+#include "text_icon.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -31,6 +32,7 @@ struct Style {
     bool bold = false, italic = false, shadow = false;
     int background = -1;
     bool underline = false, strike = false;
+    int gradientEnd = -1;
     bool Decorated() const { return background >= 0 || underline || strike; }
     auto operator<=>(const Style&) const = default;
 };
@@ -44,13 +46,15 @@ struct Line {
 struct RunChar {
     int offset, width, height;
     unsigned style;
-    int right{}, runEnd{};
+    int right{}, runEnd{}, gradient = -1, gradientInk = -1;
 };
 struct Layout {
     String text;
     int wrap{}, tab{}, spacing{}, line{}, base{}, width{}, height{};
     std::vector<RunChar> chars;
     std::vector<Line> lines;
+    struct Gradient { unsigned length{}, next{}; };
+    std::vector<Gradient> gradients;
 };
 struct Entry {
     uint64_t key{};
@@ -66,6 +70,9 @@ struct Font {
     std::vector<FaceSet> faces;
     std::map<String, int, Less> aliases;
     std::map<String, Style, Less> presets;
+    std::map<String, String, Less> iconNames;
+    std::map<String, unsigned, Less> iconIds;
+    std::vector<Icon> icons;
     std::map<Style, unsigned> ids;
     std::vector<Style> styles;
     Style active;
@@ -207,6 +214,19 @@ thread_local std::unique_ptr<Font> font;
 
 void Close() { font.reset(); }
 
+// Compiled CSF strings keep their icon IDs across theater/side changes.
+// Drop the owned pixels, negative lookups and dependent measurements.
+void ResetIcons()
+{
+    if (!font || font->icons.empty()) return;
+    for (auto& icon : font->icons) {
+        icon.tried = false;
+        icon.image.reset();
+        icon.width = 0;
+    }
+    for (auto& layout : font->layouts) layout.text.clear();
+}
+
 bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsigned weight, bool legacyWidths)
 {
     Close();
@@ -319,6 +339,7 @@ void Configure()
         f.aliases[alias] = int(f.faces.size());
         f.faces.push_back(std::move(face));
     }
+    f.iconNames = std::move(ini[L"Icons"]);
     auto& mapping = ini[L"FontMapping"];
     f.fallback = f.Alias(main[L"Default"]);
     f.chinese = f.Alias(mapping[L"Chinese"]);
@@ -329,7 +350,8 @@ void Configure()
         if (name.size() <= 10 || _wcsnicmp(name.c_str(),L"TextStyle.",10)) continue;
         f.presets[name.substr(10)] = {f.Alias(fields[L"Font"]),Number(fields[L"Size"],4,64),
             Color(fields[L"Color"]),Yes(fields[L"Bold"]),Yes(fields[L"Italic"]),Yes(fields[L"Shadow"]),
-            Color(fields[L"Background"]),Yes(fields[L"Underline"]),Yes(fields[L"Strike"])};
+            Color(fields[L"Background"]),Yes(fields[L"Underline"]),Yes(fields[L"Strike"]),
+            Color(fields[L"GradientEnd"])};
     }
 }
 
@@ -381,6 +403,59 @@ namespace {
 constexpr wchar_t Marker = 0x1d;
 constexpr unsigned Base = 0xe000;
 constexpr unsigned MaxStyles = 4096;
+constexpr unsigned IconBase = Base + MaxStyles;
+constexpr unsigned MaxIcons = 512;
+
+bool FileName(const String& file, const wchar_t* ext, std::string& path)
+{
+    if (file.size() <= 4 || _wcsicmp(file.c_str()+file.size()-4,ext) ||
+        file.find_first_of(L"/\\:*?\"<>|\r\n\t%") != String::npos ||
+        file.find(L"..") != String::npos) return false;
+    path = Unicode::Utf8(file);
+    return !path.empty() && path.size() < 128;
+}
+
+// [icon=alias], [pcx=file.pcx,height], [shp=file.shp,frame,palette.pal,height].
+// Resolve names at compile time, pixels on first layout with active MIX files.
+bool IconTag(Font& f, const String& key, String value, String& result)
+{
+    const bool generic = !_wcsicmp(key.c_str(),L"icon");
+    if (generic) {
+        if (auto it = f.iconNames.find(value); it != f.iconNames.end()) value = it->second;
+    }
+    const auto comma = value.find(',');
+    const auto file = Trim(std::wstring_view(value).substr(0,comma));
+    Icon icon;
+    const bool pcx = FileName(file,L".pcx",icon.file);
+    if (!pcx && !FileName(file,L".shp",icon.file)) return false;
+    if (!generic && _wcsicmp(key.c_str(),pcx ? L"pcx" : L"shp")) return false;
+    auto it = f.iconIds.find(value);
+    if (it == f.iconIds.end()) {
+        if (f.icons.size() >= MaxIcons) return false;
+        auto args = std::wstring_view(value).substr(comma == value.npos ? value.size() : comma+1);
+        auto take = [&] {
+            auto split = args.find(',');
+            auto arg = Trim(args.substr(0,split));
+            args.remove_prefix(split == args.npos ? args.size() : split+1);
+            return arg;
+        };
+        if (!pcx) {
+            const auto index = take();
+            if (!index.empty() && (icon.frame = Number(index,0,65534,-1)) < 0) return false;
+            auto pal = take();
+            if (pal.empty()) pal = L"cameo.pal";
+            if (!FileName(pal,L".pal",icon.palette)) return false;
+        }
+        const auto size = take();
+        if (!size.empty()) icon.height = Number(size,4,64);
+        if (!icon.height || !args.empty()) return false;
+        it = f.iconIds.emplace(value,unsigned(f.icons.size())).first;
+        f.icons.push_back(std::move(icon));
+    }
+    result += Marker;
+    result += wchar_t(IconBase+it->second);
+    return true;
+}
 
 bool Apply(Font& f, const String& key, const String& value, Style& style)
 {
@@ -392,7 +467,10 @@ bool Apply(Font& f, const String& key, const String& value, Style& style)
         else if (auto it = f.presets.find(preset ? value : key); it != f.presets.end()) {
             const auto& p = it->second;
             if (p.face >= 0) style.face = p.face;
-            if (p.color >= 0) style.color = p.color;
+            if (p.color >= 0) {
+                style.color = p.color;
+                style.gradientEnd = p.gradientEnd;
+            }
             if (p.size) style.size = p.size;
             style.bold |= p.bold;
             style.italic |= p.italic;
@@ -407,7 +485,17 @@ bool Apply(Font& f, const String& key, const String& value, Style& style)
     }
     if (!_wcsicmp(key.c_str(),L"font")) return (style.face = f.Alias(value)) >= 0;
     if (!_wcsicmp(key.c_str(),L"size")) return (style.size = Number(value,4,64)) != 0;
-    if (!_wcsicmp(key.c_str(),L"color")) return (style.color = Color(value)) >= 0;
+    if (!_wcsicmp(key.c_str(),L"color")) {
+        style.gradientEnd = -1;
+        return (style.color = Color(value)) >= 0;
+    }
+    if (!_wcsicmp(key.c_str(),L"gradient")) {
+        const auto split = value.find(',');
+        if (split == value.npos) return false;
+        style.color = Color(Trim(value.substr(0,split)));
+        style.gradientEnd = Color(Trim(value.substr(split+1)));
+        return style.color >= 0 && style.gradientEnd >= 0;
+    }
     if (!_wcsicmp(key.c_str(),L"bg")) return (style.background = Color(value)) >= 0;
     return false;
 }
@@ -448,6 +536,11 @@ void CompileCsf(String& text)
         token = token.substr(1,end-1);
         auto eq = token.find('=');
         String key(token.substr(0,eq));
+        if (eq != token.npos && (!_wcsicmp(key.c_str(),L"icon") || !_wcsicmp(key.c_str(),L"pcx") ||
+                !_wcsicmp(key.c_str(),L"shp")) && IconTag(f,key,Trim(token.substr(eq+1)),result)) {
+            pos += end+1;
+            continue;
+        }
         if (eq == token.npos && (!_wcsicmp(key.c_str(),L"br") || !_wcsicmp(key.c_str(),L"tab")) &&
             !f.presets.contains(key)) {
             result += key.size() == 2 ? L'\n' : L'\t';
@@ -515,13 +608,28 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
     out.width = out.height = 0;
     out.lines.clear();
     out.chars.clear();
+    out.gradients.clear();
+    int gradient = -1;
     f.active = {};
     unsigned style = 0;
     for (int i = 0; text[i]; ++i) {
         wchar_t ch = text[i];
         if (ch == Marker && unsigned(text[i+1]-Base) < f.styles.size()) {
             style = text[++i]-Base;
-            f.active = f.styles[style];
+            const auto& next = f.styles[style];
+            if (next.gradientEnd < 0) gradient = -1;
+            else if (gradient < 0 || next.gradientEnd != f.active.gradientEnd || next.color != f.active.color) {
+                gradient = int(out.gradients.size());
+                out.gradients.emplace_back();
+            }
+            f.active = next;
+            continue;
+        }
+        if (ch == Marker && unsigned(text[i+1]-IconBase) < f.icons.size()) {
+            auto& icon = f.icons[text[i+1]-IconBase];
+            if (!icon.tried) LoadTextIcon(icon);
+            if (icon.image) out.chars.push_back({i,icon.width+spacing,icon.height,style});
+            ++i;
             continue;
         }
         int width = 0, height = base;
@@ -534,7 +642,10 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
             else if (face.Pointer_8) width = *static_cast<unsigned char*>(face.Pointer_8);
             if (width) width += spacing + int(f.active.bold);
         }
-        out.chars.push_back({i,width,height,style});
+        if (gradient >= 0 && ch > 32) {
+            ++out.gradients[gradient].length;
+            out.chars.push_back({i,width,height,style,0,0,gradient});
+        } else out.chars.push_back({i,width,height,style});
     }
     const int total = int(out.chars.size());
     int first = 0, x = 0, h = line, space = -1, wordWidth = 0, wordHeight = 0, run = 0;
@@ -577,6 +688,13 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
         // break can rewind part of a span, so Paint clamps it to this line.
         if (i == first || item.style != out.chars[i-1].style) run = i;
         out.chars[run].runEnd = i+1;
+        // Wrapping may rewind a word. Assign each glyph its color just once.
+        if (item.gradient >= 0 && item.gradientInk < 0) {
+            const auto& s = f.styles[item.style];
+            auto& span = out.gradients[item.gradient];
+            out.chars[i].gradientInk = span.length <= 1 ? s.color :
+                Blend565(s.color,s.gradientEnd,255u * span.next++ / (span.length-1));
+        }
         out.chars[i].right = next;
         x = next;
         h = std::max(h,line+item.height-base);
@@ -606,8 +724,8 @@ int Fit(BitFont& face, const wchar_t* text, int width, int limit, bool wrap)
         const auto ch = text[i];
         if (wrap && (ch == '\r' || ch == '\n')) return i+1;
         used += ch == '\t' ? layout->tab - used%layout->tab : item.width;
-        if (used > width) return wrap && space && ch > 32 ? space : i;
-        if (ch <= 32) space = i;
+        if (used > width) return wrap && space && (ch > 32 || ch == Marker) ? space : i;
+        if (ch <= 32 && ch != Marker) space = i;
     }
     int n = int(layout->text.size());
     if (limit > 0 && limit < n) n = limit - (text[limit-1] == Marker);
@@ -640,7 +758,7 @@ int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int heigh
         int runEnd = -1, runStart = 0;
         for (int i = line.first; i < line.last; ++i) {
             const auto& item = layout->chars[i];
-            if (single && width > 0 && item.offset >= width) return pos;
+            if (single && width > 0 && item.offset + (text[item.offset] == Marker) >= width) return pos;
             if (count < 0 || (count > 0 && drawn >= count)) return origin+line.width;
             const auto ch = text[item.offset];
             if (i == line.first || item.runEnd) {
@@ -651,10 +769,10 @@ int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int heigh
                     if (count > 0) runEnd = i + std::min(runEnd-i,count-drawn);
                     // Single-line callers can limit input by UTF-16 offset.
                     // Markers occupy two units but are not visible glyphs.
-                    if (single && width > 0 && layout->chars[runEnd-1].offset >= width) {
+                    if (single && width > 0 && layout->chars[runEnd-1].offset >= width-1) {
                         const auto begin = layout->chars.begin();
                         runEnd = int(std::lower_bound(begin+i,begin+runEnd,width,
-                            [](const RunChar& c, int limit) { return c.offset < limit; }) - begin);
+                            [text](const RunChar& c, int limit) { return c.offset + (text[c.offset] == Marker) < limit; }) - begin);
                     }
                     if (f.active.background >= 0)
                         FillTextRect(face, pos, y, origin + layout->chars[runEnd-1].right - pos,
@@ -664,9 +782,12 @@ int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int heigh
             ++drawn;
             const int row = y + std::max(0,line.height - (layout->line-layout->base) - item.height);
             int color = shadowPass || f.active.color < 0 ? face.Color : f.active.color;
+            if (!shadowPass && item.gradientInk >= 0) color = item.gradientInk;
             if (count > 0 && fade > 0 && count-drawn < fade)
                 color = Blend565(color,0xffff,255*(fade-count+drawn)/fade);
-            if (ch >= 32) {
+            if (ch == Marker && !shadowPass && unsigned(text[item.offset+1]-IconBase) < f.icons.size()) {
+                PaintIcon(face,f.icons[text[item.offset+1]-IconBase],pos,row);
+            } else if (ch >= 32) {
                 if (!shadowPass && f.active.shadow) face.Blit(ch,pos+1,row+1,0);
                 if (f.active.bold) face.Blit(ch,pos+1,row,color);
                 face.Blit(ch,pos,row,color);

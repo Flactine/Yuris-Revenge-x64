@@ -227,6 +227,30 @@ Info:Price: Cost[tab][s]1200[/s] [color=#66FF99]900[/color]
 
 Presets also accept `Background=#173653`, `Underline=yes` and `Strike=yes`. Nest up to 16 levels and keep format placeholders intact, for example `[b]%s[/b]`. Styling applies to localized strings rendered with the main game font. Turning off vector fonts leaves the tags visible.
 
+#### Inline icons and gradients
+
+```yaml
+Info:Power: [pcx=power.pcx,16] Power [gradient=#8EEDFF,#3080FF]+200[/gradient]
+Info:Rank: [shp=rank.shp,1,cameo.pal,18] [b]Promoted[/b]
+```
+
+Use filenames from the game directory or a loaded MIX. Both 8-bit indexed PCX and TS/RA2 SHP use palette index 0 for transparency. SHP arguments are filename, zero-based frame, palette and height. The defaults are frame 0 and `cameo.pal`. Use `unit~~~.pal` for the current theater.
+
+Source canvases can be up to 512×512. Display height defaults to 16 pixels and accepts 4 to 64. Width scales proportionally up to 128 pixels. Icons wrap, clip and reveal as a single character. Missing resources and unavailable frames take no space. Gradients advance per non-space letter and retain their positions across line breaks and partial reveals. Icons keep their own colors.
+
+Define reusable names in `YR-Font.ini` to write `[icon=Rank] [Gold]Promoted[/Gold]` in translations. A font session supports up to 512 distinct icon specifications.
+
+```ini
+[Icons]
+Power=power.pcx,16
+Rank=rank.shp,1,cameo.pal,18
+
+[TextStyle.Gold]
+Color=#FFF4A8
+GradientEnd=#FF8A30
+Bold=yes
+```
+
 Use UTF-8 for loose file paths and for map and player names in `spawn.ini`. Existing filename limits still apply. In-game player slots hold up to 19 UTF-16 code units. Narrow names in legacy packets hold at most 19 bytes and stop at a complete UTF-8 character.
 
 ## Mod support
