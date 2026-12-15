@@ -79,6 +79,7 @@ static void DefenceChecks(RulesClass &rules)
     struct Soldier final : InfantryClass {
         Soldier() : InfantryClass(nullptr, nullptr) {}
         ~Soldier() override { Class = nullptr; House = nullptr; }
+        int GetFireErrorWithoutRange(AbstractClass *, int) const override { return 0; }
         int Taken = 0;
         ResultType Take_Damage(int &amount, int, WarheadTypeClass const *, TechnoClass *, bool forced, bool, HouseClass *) override {
             Taken = amount;
@@ -169,6 +170,38 @@ static void DefenceChecks(RulesClass &rules)
             "mobile light stays attached through a temporary cloak detach");
         light.Detach(&vehicle, true);
         Check(!light.Owner, "mobile light releases a destroyed owner");
+    }
+    {
+        // D294. Keep the actual target scoring, occupancy and mission checks.
+        HouseTypeClass neutral("A03CIV");
+        neutral.IsMultiplayPassive = true;
+        HouseClass passive(&neutral);
+        const auto mode = Session.Type;
+        Session.Type = GAME_SKIRMISH;
+        b.House = &passive;
+        b.IsInPlayfield = true;
+        man.Position = a.PositionCoord;
+        man.MegaMission = MISSION_NONE;
+        const auto scan = [&](ThreatType radius) {
+            int score = 0;
+            return man.CanAutoTargetObject(ThreatType(THREAT_BUILDINGS | radius),
+                1 << RTTI_BUILDING, 4096, &b, score);
+        };
+        Check(b.CanBeOccupiedBy(&man) && scan(THREAT_NORMAL), "A03 hunt may choose a passive garrison");
+        Check(!scan(THREAT_RANGE) && !scan(THREAT_AREA), "A03 routine scans ignore an empty passive garrison");
+        man.MegaMission = MISSION_ATTACK_MOVE;
+        Check(scan(THREAT_AREA), "A03 attack move may choose a passive garrison");
+        man.MegaMission = MISSION_NONE;
+        pad.CivilianEnemy = true;
+        Check(scan(THREAT_RANGE), "A03 explicit civilian hostility still permits local acquisition");
+        pad.CivilianEnemy = false;
+        guard.IsEngineer = true;
+        pad.NeedsEngineer = true;
+        Check(scan(THREAT_AREA), "A03 engineer orders remain independent of garrison eligibility");
+        guard.IsEngineer = false;
+        pad.NeedsEngineer = false;
+        b.House = &enemy;
+        Session.Type = mode;
     }
     man.Class = &wrong;
     Check(!b.CanBeOccupiedBy(&man), "occupant whitelist still applies to an empty enemy bunker");

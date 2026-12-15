@@ -45,6 +45,92 @@ struct AIReachability {
         std::swap(owner.BaseCenter,farEnemy.BaseCenter);
         check(YR::AI::Closest_Enemy(owner)==&farEnemy,
             "Phobos A01 swapping base positions keeps the remaining valid opponent selectable");
+        {
+            // Keep the real building admission rules, bypass only locomotion and order dispatch.
+            struct Site final : BuildingClass {
+                using BuildingClass::BuildingClass;
+                Coord Center_Coord() const override { return PositionCoord; }
+                int people = 0;
+                int GetOccupantCount() const override { return people; }
+                CellClass *Get_Cell_Ptr() const override { return nullptr; }
+            };
+            struct Recruit final : InfantryClass {
+                Recruit() : InfantryClass(nullptr, nullptr) {}
+                ~Recruit() override { NavCom = TarCom = nullptr; Class = nullptr; House = nullptr; }
+                const ObjectClass *blocked = nullptr;
+                int orders = 0;
+                bool idle = false;
+                Coord Center_Coord() const override { return PositionCoord; }
+                void Assign_Destination(AbstractClass *dest, bool) override { NavCom = dest; }
+                void QueueMission(MissionType mission, bool) override { if (mission == MISSION_CAPTURE) ++orders; }
+                bool Enter_Idle_Mode(bool, bool) override { idle = true; return true; }
+                bool Is_In_Same_Zone_As(ObjectClass const *site) const override { return blocked != site; }
+            };
+            auto local = Map.LocalRect, area = Map.PlayRect;
+            Map.LocalRect = Map.PlayRect = Rect(0,0,16,16);
+            InfantryTypeClass guard("A03GUARD");
+            guard.Occupier = true;
+            BuildingTypeClass type("A03FORT");
+            type.MaxNumberOccupants = 1;
+            type.MaxStrength = 100;
+            type.CanBeOccupied = true;
+            Site first(&type,&owner), second(&type,&owner);
+            first.Position = Coord(coords[0]);
+            second.Position = Coord(coords[2]);
+            first.IsActive = second.IsActive = true;
+            first.IsInLimbo = second.IsInLimbo = false;
+            first.Strength = second.Strength = 100;
+            first.CurrentMission = second.CurrentMission = MISSION_GUARD;
+            Recruit guardUnit;
+            guardUnit.Class = &guard;
+            guardUnit.House = &owner;
+            guardUnit.Position = first.PositionCoord;
+            guardUnit.CurrentMission = MISSION_CAPTURE;
+            guardUnit.NavCom = &first;
+            guardUnit.ShouldGarrisonStructure = true;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(guardUnit.NavCom == &first && !guardUnit.orders, "Phobos A03 valid garrison order stays intact");
+            first.people = 1;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(guardUnit.NavCom == &second && guardUnit.orders == 1, "Phobos A03 full garrison redirects before arrival");
+            guardUnit.NavCom = &first;
+            guardUnit.ShouldGarrisonStructure = false;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(guardUnit.NavCom == &first, "Phobos A03 manual capture does not seek another building");
+            guardUnit.ShouldGarrisonStructure = true;
+            guardUnit.TarCom = &first;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(guardUnit.NavCom == &first, "Phobos A03 explicit capture target is not replaced");
+            guardUnit.TarCom = nullptr;
+            first.people = 0;
+            first.House = &farEnemy;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(guardUnit.NavCom == &second, "Phobos A03 newly hostile garrison redirects");
+            first.House = &owner;
+            guardUnit.blocked = &first;
+            check(guardUnit.GarrisonStructure() && guardUnit.NavCom == &second,
+                "Phobos A03 nearest disconnected garrison is skipped");
+            owner.Occupiables.Add(&first);
+            owner.Occupiables.Add(&second);
+            guardUnit.ShouldGarrisonStructure = false;
+            guardUnit.ShouldEnterOccupiable = true;
+            guardUnit.NavCom = &first;
+            first.people = 1;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(guardUnit.NavCom == &second && guardUnit.ShouldEnterOccupiable,
+                "Phobos A03 bunker redirects within owned sites");
+            guardUnit.NavCom = &second;
+            first.people = 0;
+            second.people = 1;
+            guardUnit.Do_MISSION_CAPTURE();
+            check(!guardUnit.NavCom && guardUnit.idle && !guardUnit.ShouldEnterOccupiable,
+                "Phobos A03 no reachable bunker clears the destination and resumes idle");
+            owner.Occupiables.Delete(&first);
+            owner.Occupiables.Delete(&second);
+            first.IsInLimbo = second.IsInLimbo = true;
+            Map.LocalRect = local;
+            Map.PlayRect = area;
+        }
         for(int i=0;i<3;++i) Map.Array[slots[i]]=saved[i];
         Map.Array.Resize(arrayLength);
 

@@ -1952,6 +1952,9 @@ bool TechnoClass::In_Range(Coord const & coord, int which) const
 
 static inline bool Can_Capture_Passive_Target(
 	TechnoClass const * attacker,
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ThreatType method,
+#endif
 	TechnoClass const * object)
 {
 	if (attacker->House->Is_Human_Player()
@@ -1970,6 +1973,11 @@ static inline bool Can_Capture_Passive_Target(
 		&& object->House != attacker->House;
 	bool can_occupy =
 		((InfantryClass *)attacker)->Class->Occupier
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Only hunt/script scans and attack-move can turn an empty civilian
+		// building into a garrison order. Local guard scans cannot.
+		&& (!(method & (THREAT_RANGE | THREAT_AREA)) || attacker->MegaMissionIsAttackMove())
+#endif
 		&& ((BuildingClass *)object)->CanBeOccupiedBy(
 			(InfantryClass *)attacker);
 
@@ -2163,7 +2171,7 @@ bool TechnoClass::CanAutoTargetObject(
 		if (!tclass->CivilianEnemy && !(object->TarCom && object->TarCom->Is_Techno() &&
 			(House->Is_Human_Player() ? Rule->PlayerAutoRepel : Rule->AutoRepel) &&
 			House->Is_Ally(static_cast<TechnoClass const *>(object->TarCom))) &&
-			!Can_Capture_Passive_Target(this, object)) return false;
+			!Can_Capture_Passive_Target(this, method, object)) return false;
 	}
 #else
 	if (Session.Type != GAME_NORMAL

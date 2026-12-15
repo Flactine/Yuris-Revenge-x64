@@ -618,6 +618,14 @@ int FootClass::Do_MISSION_PATROL(void)
 	return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Valid_Garrison_Site(InfantryClass &unit, BuildingClass &site)
+{
+	return site.IsActive && !site.IsInLimbo && site.Strength > 0 &&
+		site.CanBeOccupiedBy(&unit) && unit.Is_In_Same_Zone_As(&site);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004D4B20
 int FootClass::Do_MISSION_CAPTURE(void)
 {
@@ -628,6 +636,19 @@ int FootClass::Do_MISSION_CAPTURE(void)
 	if (inf && inf->TakeVehicleMode) {
 		if (!NavCom) AresOperator::TakeVehicle(*inf);
 		return Current_Mission_Control().Normal_Delay();
+	}
+	// Team missions release members as soon as the order is accepted. Recheck
+	// the current site here, before the infantry walks up to a now-full building.
+	if (inf && !TarCom && (ShouldEnterOccupiable || ShouldGarrisonStructure) &&
+		inf->Class->Occupier && !inf->Class->IsEngineer && !inf->Class->IsBomber &&
+		(!NavCom || NavCom->RTTI == RTTI_BUILDING)) {
+		auto *site = static_cast<BuildingClass *>(NavCom);
+		const bool infiltrating = site && inf->Class->IsCapture && !House->Is_Ally(site);
+		if (!infiltrating && (!site || (!site->IsStrange() && !Valid_Garrison_Site(*inf, *site))) &&
+			!inf->Has_Ability(ABILITY_C4)) {
+			const bool found = ShouldEnterOccupiable ? EnterBattleBunker() : GarrisonStructure();
+			if (!found && NavCom) Assign_Destination(nullptr, false);
+		}
 	}
 #endif
 
@@ -4613,7 +4634,11 @@ bool FootClass::EnterBattleBunker(void)
 		BuildingClass * building = House->Occupiables[index];
 		Coord diff = Center_Coord() - building->Center_Coord();
 		int dist = int(fastmath::sqrt((double)diff.X*(double)diff.X + (double)diff.Y*(double)diff.Y + (double)diff.Z*(double)diff.Z));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (dist < bestdist && RTTI == RTTI_INFANTRY && Valid_Garrison_Site(*static_cast<InfantryClass *>(this), *building)) {
+#else
 		if (dist < bestdist && building->CanBeOccupiedBy((this == NULL) ? NULL : (RTTI == RTTI_INFANTRY) ? (InfantryClass *)this : NULL)) {
+#endif
 			bestdist = dist;
 			best = building;
 		}
@@ -4637,7 +4662,11 @@ bool FootClass::GarrisonStructure(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = ::Buildings.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = ::Buildings[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (RTTI == RTTI_INFANTRY && Valid_Garrison_Site(*static_cast<InfantryClass *>(this), *building)) {
+#else
 		if (building->CanBeOccupiedBy((this == NULL) ? NULL : (RTTI == RTTI_INFANTRY) ? (InfantryClass *)this : NULL)) {
+#endif
 			int dist = (Center_Coord() - building->Center_Coord()).Length();
 			if (dist < bestdist) {
 				bestdist = dist;
