@@ -10920,6 +10920,11 @@ int BuildingClass::Anti_Infantry(void) const
 
 // FUNCTION: GAMEMD 0x004598A0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool BuildingClass::Has_Deploy_Occupants() const
+{
+	return GetOccupantCount() > 0 || (Class->Tunnel.ID && Passenger_Cargo().Is_Something_Attached());
+}
+
 CargoClass const &BuildingClass::Passenger_Cargo() const
 {
 	if (Class->Tunnel.ID) {

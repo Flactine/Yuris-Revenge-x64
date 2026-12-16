@@ -101,6 +101,40 @@ static void CloakChecks(RulesClass &rules)
     Check(unit.Visual_Character(true) == VISUAL_INDISTINCT, "visual progression uses the type-specific stage count");
 
     TestInfantry attacker(type, owner);
+    {
+        VehicleOrder carrier("CLTRUCK");
+        carrier.OpenTopped = true;
+        Product truck(carrier, owner, RTTI_UNIT);
+        truck.Cloak = CLOAKED;
+        BulletTypeClass round("CLRND");
+        round.IsAntiGround = true;
+        WarheadTypeClass impact("CLWH");
+        WeaponTypeClass shot("CLSHOT");
+        shot.Bullet = &round;
+        shot.WarheadPtr = &impact;
+        shot.DecloakToFire = shot.FireInTransport = true;
+        attacker.Ammo = -1;
+        attacker.InOpenToppedTransport = true;
+        attacker.Transporter = &truck;
+        attacker.Cloak = UNCLOAKED;
+        type.Weapons[0].Weapon = &shot;
+        tile.Land = LAND_CLEAR;
+        Check(attacker.TechnoClass::Can_Fire(&tile, 0, false) == FIRE_OK && truck.Cloak == CLOAKED,
+            "cloaked transport permits passenger fire and a firing query never reveals it");
+        attacker.Cloak = CLOAKED;
+        Check(attacker.TechnoClass::Can_Fire(&tile, 0, false) == FIRE_CLOAKED,
+            "an independently cloaked passenger still has to decloak");
+        attacker.Cloak = UNCLOAKED;
+        TemporalClass parked(&truck);
+        attacker.TemporalImUsing = &parked;
+        impact.Temporal = true;
+        Check(attacker.TechnoClass::Can_Fire(&tile, 0, false) == FIRE_ILLEGAL,
+            "open-topped gunner cannot use the parked vehicle temporal controller");
+        attacker.TemporalImUsing = nullptr;
+        attacker.Transporter = nullptr;
+        attacker.InOpenToppedTransport = false;
+        type.Weapons[0].Weapon = nullptr;
+    }
     ParasiteClass infection(&attacker);
     attacker.ParasiteImUsing = &infection;
     infection.Victim = &unit;

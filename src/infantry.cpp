@@ -295,9 +295,11 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			SlaveOwner->SlaveManager->LostSlave(this);
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Transporter != NULL && Transporter->Fetch_RTTI() == RTTI_UNIT && Transporter->Techno_Type_Class()->Gunner) {
 			As_Unit(Transporter)->RemoveGunner(this);
 		}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);

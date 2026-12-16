@@ -1148,7 +1148,8 @@ void BulletClass::Detonate(Coord const & coord)
 					}
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (techno && Payback->TemporalImUsing) Payback->TemporalImUsing->Fire(techno);
+				if (techno && Payback->TemporalImUsing && Payback->TemporalImUsing->Owner == Payback)
+					Payback->TemporalImUsing->Fire(techno);
 #else
 				Payback->TemporalImUsing->Fire(techno);
 #endif

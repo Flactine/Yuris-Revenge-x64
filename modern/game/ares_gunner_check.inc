@@ -43,6 +43,26 @@ void Run(void (*check)(bool, const char *))
     unit.RemoveGunner(&passenger);
     check(!unit.CurrentWeaponNumber && unit.CurrentTurretNumber == 3,
         "removing the gunner restores the empty vehicle mode");
+    {
+        TemporalClass native(&unit), loan(&passenger);
+        unit.TemporalImUsing = &native;
+        passenger.TemporalImUsing = &loan;
+        unit.ReceiveGunner(&passenger);
+        check(unit.TemporalImUsing == &loan && loan.Owner == &unit &&
+            passenger.TemporalImUsing == &native && native.Owner == &unit,
+            "temporal gunner lends its device without losing or activating the vehicle's own device");
+        unit.RemoveGunner(&passenger);
+        check(unit.TemporalImUsing == &native && native.Owner == &unit &&
+            passenger.TemporalImUsing == &loan && loan.Owner == &passenger,
+            "gunner exit restores each temporal device to its original owner");
+        passenger.TemporalImUsing = nullptr;
+        unit.ReceiveGunner(&passenger);
+        unit.RemoveGunner(&passenger);
+        check(unit.TemporalImUsing == &native && !passenger.TemporalImUsing,
+            "abducting and releasing an ordinary gunner never gives it the vehicle device");
+        unit.TemporalImUsing = nullptr;
+        passenger.TemporalImUsing = nullptr;
+    }
     unit.Set_Current_Weapon(127);
     check(!unit.CurrentWeaponNumber && car.Get_Turret_Weapon(-1) == -1 && !car.GetWeapon(127),
         "invalid IFVMode falls back to mode zero without accessing out-of-range data");

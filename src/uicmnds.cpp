@@ -179,7 +179,11 @@ void FUN_00730AF0(void)
 	if (CurrentObject.Count() <= 0) return;
 	if (CurrentObject[0] != NULL) {
 		BuildingClass * first = (BuildingClass *)CurrentObject[0];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Is_Target_Building(first) && first->Has_Deploy_Occupants() && first->House->Is_Player_Control()) {
+#else
 		if (Is_Target_Building(first) && first->GetOccupantCount() > 0 && first->House->Is_Player_Control()) {
+#endif
 			object = CurrentObject[0];
 			if (object && (object->AbstractFlags & 1) && ((TechnoClass *)object)->ClickedEvent(EventClass::DEPLOY)) {
 				VocClass::PlayGlobal(Rule->DeploySound, 1.0f, 0x2000);

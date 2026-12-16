@@ -320,6 +320,7 @@ class BuildingClass : public TechnoClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		CargoClass const &Passenger_Cargo() const;
 		CargoClass &Passenger_Cargo();
+		bool Has_Deploy_Occupants() const;
 		bool Accepts_Passenger(RadioClass *from) const;
 		void Absorb_Passenger(FootClass *passenger);
 #endif

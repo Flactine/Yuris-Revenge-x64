@@ -52,6 +52,9 @@ void Run(void (*check)(bool, const char *))
     check(north.Accepts_Passenger(&passenger) && !south.Accepts_Passenger(&passenger) &&
         !rival.Accepts_Passenger(&passenger), "size equality is allowed but smaller entrances and enemies reject entry");
     north.Absorb_Passenger(&passenger);
+    check(north.Has_Deploy_Occupants() && south.Has_Deploy_Occupants() &&
+        !rival.Has_Deploy_Occupants() && !other.Has_Deploy_Occupants(),
+        "Deploy sees shared tunnel riders only at entrances of the same house and network");
     car.Size = 1;
     check(south.Passenger_Cargo().Attached_Object() == &passenger && !south.Accepts_Passenger(&passenger) &&
         !other.Passenger_Cargo().How_Many() && !rival.Passenger_Cargo().How_Many(),
@@ -68,6 +71,7 @@ void Run(void (*check)(bool, const char *))
         "explosion at one entrance passes cargo and pips to the surviving building");
     check(last->Passenger_Cargo().Detach_Object() == &passenger && !last->Cargo.How_Many(),
         "removing the host preserves occupants and allows ejection through another entrance");
+    check(!last->Has_Deploy_Occupants(), "empty tunnel no longer offers Deploy");
     for (auto *site : { &north, &south, &other, &rival }) {
         BuildingIndex::Remove(site);
         site->IsDown = false;

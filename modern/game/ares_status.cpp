@@ -164,7 +164,16 @@ static bool Transfer(TechnoClass &object, WarheadTypeClass const *effect, Techno
     object.DriverKilled = owner->Class->IsMultiplayPassive;
     if (object.DriverKilled) {
         if (!object.Deactivated && vehicle.Locomotion != nullptr) object.Deactivate();
-        object.QueueMission(MISSION_HARMLESS, true);
+        // Deactivate may be skipped (already offline) or refused at a dock.
+        // Queuing alone leaves a moving unit's current and suspended orders intact.
+        object.SuspendedMission = MISSION_NONE;
+        object.SuspendedTarCom = vehicle.SuspendedNavCom = nullptr;
+        vehicle.Clear_Navigation_List();
+        vehicle.IsNavQueueLoop = false;
+        vehicle.RouteQueue.Clear();
+        if (vehicle.CurrentPath != PATH_NONE) vehicle.Set_Waypoint_Path(PATH_NONE, 0);
+        if (object.CurrentMission != MISSION_HARMLESS || object.MissionQueue != MISSION_NONE ||
+            object.TarCom || vehicle.NavCom || object.ArchiveTarget) object.Guard();
     }
     if (object.Tag) AresTriggers::Pair(object, 68, source ? source->House : nullptr, source);
     return true;

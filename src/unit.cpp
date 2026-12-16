@@ -1393,6 +1393,12 @@ bool UnitClass::Active_Click_With(ActionType action, Cell const & cell, Cell con
 // FUNCTION: GAMEMD 0x00738970
 bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DriverKilled) {
+		Guard();
+		return true;
+	}
+#endif
 	MissionType order;
 	bool res = BASECLASS::Enter_Idle_Mode(initial, resume_waypoint);
 
@@ -3137,7 +3143,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					}
 					if (!placed) {
 						Cargo.Attach(passenger);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Techno_Type_Class()->Gunner && Cargo.How_Many() == 1) ReceiveGunner(passenger);
+#else
 						if (Techno_Type_Class()->Gunner) ReceiveGunner(passenger);
+#endif
 						passenger->Hidden();
 					} else if (Techno_Type_Class()->LeaveTransportSound != -1) {
 						VocClass::PlayIndexAtPos(Techno_Type_Class()->LeaveTransportSound, PositionCoord, 0);
@@ -5523,7 +5533,18 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x007446E0
 void UnitClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int seats = Cargo.How_Many();
+#endif
 	BASECLASS::Detach(target, all);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Detach_All runs before the infantry death handler. The removed tail
+	// was the gunner even when it borrowed an empty controller slot.
+	if (seats > Cargo.How_Many() && Class && Class->Gunner && target && target->Is_Foot()) {
+		auto *rider = static_cast<FootClass *>(const_cast<AbstractClass *>(target));
+		if (!rider->Next) RemoveGunner(rider);
+	}
+#endif
 	if (FollowingMe == target) {
 		FollowingMe = NULL;
 	}
@@ -5946,20 +5967,30 @@ bool UnitClass::IsStrange(void) const
 void UnitClass::ReceiveGunner(FootClass * gunner)
 {
 	TemporalClass * temporal = gunner->TemporalImUsing;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep a native controller in the gunner's vacated slot. Its Owner
+	// remains the vehicle, so the passenger cannot fire it from inside.
+	if (temporal && temporal->Owner != gunner) return;
+	if (TemporalImUsing && TemporalImUsing->Target) TemporalImUsing->LetGo();
+	if (temporal && temporal->Target) temporal->LetGo();
+	gunner->TemporalImUsing = TemporalImUsing;
+	TemporalImUsing = temporal;
+#endif
 	if (temporal != NULL) {
 		int rearming = 0;
 		if (gunner->Arm != 0) {
 			rearming = 1;
 		}
-		TemporalImUsing = temporal;
-		temporal->Owner = this;
-		gunner->TemporalImUsing = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		temporal->Owner = this;
 		Set_Current_Weapon(gunner->Techno_Type_Class()->IFVMode);
 		if (rearming && GetTurretWeapon() && GetTurretWeapon()->Weapon) {
 			BurstIndex++;
 			Arm = Rearm_Delay(CurrentWeaponNumber);
 #else
+		TemporalImUsing = temporal;
+		temporal->Owner = this;
+		gunner->TemporalImUsing = NULL;
 		Set_Current_Weapon(7);
 		if (rearming) {
 			BurstIndex++;
@@ -5975,17 +6006,29 @@ void UnitClass::RemoveGunner(FootClass * gunner)
 {
 	if (gunner != NULL) {
 		TemporalClass * temporal = TemporalImUsing;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (gunner->Transporter == this && gunner->Next) return;
+		auto *original = gunner->TemporalImUsing;
+		if (original && original->Owner != this) return;
+		if (temporal && temporal->Target) temporal->LetGo();
+		TemporalImUsing = original;
+		gunner->TemporalImUsing = temporal;
+#endif
 		if (temporal != NULL) {
 			int rearming = 0;
 			if (Arm != 0) {
 				rearming = 1;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			temporal->Owner = gunner;
+#else
 			gunner->TemporalImUsing = temporal;
 			TemporalImUsing->Owner = gunner;
 			TemporalImUsing = NULL;
 			if (gunner->TemporalImUsing != NULL && gunner->TemporalImUsing->Target != NULL) {
 				gunner->TemporalImUsing->LetGo();
 			}
+#endif
 			if (rearming) {
 				gunner->BurstIndex++;
 				gunner->Arm = gunner->Rearm_Delay(0);

@@ -66,8 +66,20 @@ static void ParasiteChecks(RulesClass &rules)
         ~Host() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
         bool Captured(HouseClass *owner, bool) override { House = owner; return true; }
         void QueueMission(MissionType mission, bool) override { CurrentMission = mission; }
+        void Assign_Destination(AbstractClass *target, bool) override { NavCom = target; }
+        void Assign_Target(AbstractClass *target) override { TarCom = target; }
+        bool Limbo() override { return IsInLimbo = true; }
+        bool Enter_Idle_Mode(bool, bool) override { return true; }
     };
     Host host(type, owner), victim(type, enemy);
+    victim.ParasiteEatingMe = &host;
+    host.IsInLimbo = true;
+    victim.Set_Coord(Coord(1024, 1280, 0));
+    Check(host.PositionCoord == victim.PositionCoord, "limbo parasite follows its moving victim");
+    host.IsInLimbo = false;
+    victim.Set_Coord(Coord(1536, 1280, 0));
+    Check(host.PositionCoord == Coord(1024, 1280, 0), "emerged parasite keeps its own position until detached");
+    victim.ParasiteEatingMe = nullptr;
     normal.WarheadPtr = elite.WarheadPtr = &wh;
     type.Weapons[1].Weapon = &normal;
     type.EliteWeapons[1].Weapon = &elite;
@@ -99,4 +111,37 @@ static void ParasiteChecks(RulesClass &rules)
         "permanent control requires no controller slot and an opponent can recapture");
     rules.PermaControlledAnimationType = ring;
     victim.MindControlledByAUnit = false;
+
+    type.MaxStrength = 100;
+    type.Size = type.SizeLimit = type.MaxPassengers = 1;
+    type.Gunner = true;
+    elite.Abductor = elite.AbductorTemporal = true;
+    elite.AbductorBelow = 1;
+    wh.AffectsAllies = wh.AffectsEnemies = true;
+    TemporalClass lender(&victim);
+    host.TemporalImUsing = &temporal;
+    victim.TemporalImUsing = &lender;
+    temporal.Target = &victim;
+    victim.TemporalTargetingMe = &temporal;
+    victim.BeingWarpedOut = true;
+    Check(AresTriggers::Abduct(victim, host, elite, true) && !temporal.Target &&
+        !victim.TemporalTargetingMe && !victim.BeingWarpedOut && victim.Transporter == &host &&
+        host.TemporalImUsing == &lender && victim.TemporalImUsing == &temporal,
+        "temporal abduction detaches the victim before the gunner hands over its controller");
+    Check(host.RemoveFirstPassenger() == &victim && host.TemporalImUsing == &temporal &&
+        victim.TemporalImUsing == &lender && lender.Owner == &victim && temporal.Owner == &host,
+        "releasing the abducted gunner restores both distinct controllers");
+    host.AddPassenger(&victim);
+    host.Detach(&victim, true);
+    Check(!host.Cargo.How_Many() && host.TemporalImUsing == &temporal &&
+        victim.TemporalImUsing == &lender && lender.Owner == &victim,
+        "direct gunner expiry returns the vehicle device before passenger destruction");
+    host.TemporalImUsing = nullptr;
+    host.AddPassenger(&victim);
+    host.Detach(&victim, true);
+    Check(!host.Cargo.How_Many() && !host.TemporalImUsing && victim.TemporalImUsing == &lender &&
+        lender.Owner == &victim, "a vehicle with no native device returns the loan on direct gunner expiry");
+    host.TemporalImUsing = victim.TemporalImUsing = victim.TemporalTargetingMe = nullptr;
+    victim.Transporter = nullptr;
+    temporal.Target = nullptr;
 }

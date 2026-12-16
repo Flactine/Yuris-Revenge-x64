@@ -27,6 +27,8 @@ static void HijackCheck(HouseClass &owner, HouseTypeClass &country)
     } thief("HITHIEF");
     struct Vehicle final : UnitClass {
         ~Vehicle() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
+        void Assign_Destination(AbstractClass *target, bool) override { NavCom = target; }
+        void Assign_Target(AbstractClass *target) override { TarCom = target; }
         bool Captured(HouseClass *house, bool) override { House = house; return true; }
         void QueueMission(MissionType mission, bool) override { CurrentMission = mission; }
         int Get_Height_AGL() const override { return altitude; }
@@ -149,11 +151,30 @@ static void HijackCheck(HouseClass &owner, HouseTypeClass &country)
     Check(vehicle.House == &enemy && vehicle.Veterancy.Is_Veteran(), "zero driver chance preserves owner and rank");
     hit.DriverChance = 1;
     hit.AllowZeroDamage = true;
+    vehicle.ArchiveTarget = &driver;
+    vehicle.TarCom = vehicle.NavCom = &driver;
+    vehicle.SuspendedNavCom = vehicle.SuspendedTarCom = &driver;
+    vehicle.NavQueue.Add(&driver);
+    vehicle.RouteQueue.Add(&driver);
+    vehicle.IsNavQueueLoop = true;
+    vehicle.CurrentMission = MISSION_ATTACK;
+    vehicle.SuspendedMission = vehicle.MissionQueue = MISSION_MOVE;
     int zeroDamage = 0;
     vehicle.TechnoClass::Take_Damage(zeroDamage, 0, &hit, nullptr, false, false, &owner);
     Check(vehicle.House == &civilian && vehicle.DriverKilled && vehicle.CurrentMission == MISSION_HARMLESS &&
         !vehicle.Veterancy.Experience && !vehicle.Cargo.How_Many() && !first.IsActive &&
         second.IsActive && !second.IsInLimbo && !second.Transporter, "driver loss removes only the first operator and ejects other passengers");
+    Check(!vehicle.NavCom && !vehicle.TarCom && !vehicle.ArchiveTarget &&
+        !vehicle.SuspendedTarCom && !vehicle.SuspendedNavCom && !vehicle.NavQueue.Count() &&
+        !vehicle.RouteQueue.Count() && !vehicle.IsNavQueueLoop &&
+        vehicle.SuspendedMission == MISSION_NONE && vehicle.MissionQueue == MISSION_NONE,
+        "driver loss clears current, queued and suspended orders even under prior deactivation");
+    vehicle.Guard();
+    const bool harmless = vehicle.CurrentMission == MISSION_HARMLESS;
+    vehicle.CurrentMission = MISSION_MOVE;
+    vehicle.Enter_Idle_Mode(false, true);
+    Check(harmless && vehicle.CurrentMission == MISSION_HARMLESS && vehicle.MissionQueue == MISSION_NONE,
+        "guard and idle cannot resume an uncrewed vehicle's orders");
     vehicle.EMPDeactivated = true;
     vehicle.EMPLockRemaining = 1;
     AresEMP::Tick(vehicle);

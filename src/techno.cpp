@@ -3677,7 +3677,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Changing type cannot add the special weapon managers created in Init().
 	if (const auto *wh = weapon->WarheadPtr) {
-		if ((wh->Temporal && !TemporalImUsing) || (wh->MindControl && !wh->PermanentControl && !CaptureManager) ||
+		if ((wh->Temporal && (!TemporalImUsing || TemporalImUsing->Owner != this)) || (wh->MindControl && !wh->PermanentControl && !CaptureManager) ||
 			(wh->Parasite && (!Is_Foot() || !static_cast<FootClass const *>(this)->ParasiteImUsing)))
 			return FIRE_ILLEGAL;
 	}
@@ -4343,6 +4343,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (EMPLockRemaining || DriverKilled || (int)WeaponLock > 0 || !AresOperator::Operated(*this) || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
+	if (weapon->WarheadPtr && weapon->WarheadPtr->Temporal && (!TemporalImUsing || TemporalImUsing->Owner != this)) return nullptr;
 #endif
 
 	ObjectClass * object = As_Object(target);
@@ -6039,7 +6040,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!negative && !DriverKilled) {
+#else
 		if (!negative) {
+#endif
 			if (Is_Allowed_To_Retaliate(source, (WarheadTypeClass *)warhead)) {
 				if (source != NULL) {
 					int which = What_Weapon_Should_I_Use(source);
@@ -7998,6 +8003,9 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 	for (index2 = 0; index2 < Units.Count() && desired > 0; index2++) {
 	 	UnitClass * unit = Units[index2];
 		if (unit != NULL && unit->IsActive && unit->Owner() == Owner()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (unit->DriverKilled) continue;
+#endif
 
 			bool basedefense = unit->Team != NULL && unit->Team->Class->IsBaseDefense;
 			if (unit->Team != NULL && !basedefense) {
@@ -11155,7 +11163,11 @@ void TechnoClass::Guard(void)
 	Assign_Destination(NULL, true);
 	Assign_Target(NULL);
 	ArchiveTarget = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Set_Mission(DriverKilled ? MISSION_HARMLESS : MISSION_GUARD);
+#else
 	Set_Mission(MISSION_GUARD);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0070F890
