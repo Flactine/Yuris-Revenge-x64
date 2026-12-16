@@ -6,6 +6,8 @@ Yuri's Revenge x64 rebuilds the `gamemd.exe` engine from *Command & Conquer: Red
 
 The project currently builds a standalone `gamemd_x64.exe` for testing campaigns and skirmishes. Direct3D 11 now presents the frame by default. Most game drawing still uses the ported software renderer; moving more of that work to the GPU remains in progress.
 
+Start with the [native C++ API quickstart (简体中文)](modern/COMMON-API-QUICKSTART.md) to build and test a small gameplay rule. For a separate development DLL, see the [x64 extension host](modern/README.md#native-x64-extension-host).
+
 ## Project developers
 
 - [凌风之云awa (@wenrui1245)](https://github.com/wenrui1245)

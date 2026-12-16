@@ -6,6 +6,8 @@
 
 目前可以编译独立运行的 `gamemd_x64.exe`，用于测试战役和遭遇战。当前默认通过 Direct3D 11 呈现画面，主要游戏绘制仍由移植后的软件渲染器完成；将绘制工作进一步迁移到 GPU 的工作仍在进行。
 
+想给引擎开发新功能？从 [通用 API 入门指南](modern/COMMON-API-QUICKSTART.md) 开始。用一座建筑的放置、占领和出售，跑通第一条 C++ 规则及其测试。
+
 ## 项目开发者
 
 - [凌风之云awa（@wenrui1245）](https://github.com/wenrui1245)

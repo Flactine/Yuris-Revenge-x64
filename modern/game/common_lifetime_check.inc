@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/common_lifetime.h"
+#include "examples/active_buildings.h"
 #include "capmgr.h"
 #include "partsys.h"
 #include "particle.h"
@@ -196,6 +197,7 @@ void CheckFootCapture(HouseClass& from, HouseClass& to, Type& type)
 
 void CheckBuilding(HouseClass& from, HouseClass& to)
 {
+    using YR::Examples::HasActiveBuildings;
     struct SiteType final : BuildingTypeClass {
         SiteType() : BuildingTypeClass("API_SITE") {}
         int Cost_Of(HouseClass*) const override { return 100; }
@@ -210,6 +212,7 @@ void CheckBuilding(HouseClass& from, HouseClass& to)
     checkedCounts = true;
     {
         TransferObject<BuildingClass> site(&type, &from);
+        Check(!HasActiveBuildings(from, type, 1), "API example: an unplaced building does not qualify");
         const Coord at(128, 128, 0);
         YR::Common::Engine::WorldChange placement(site, ObjectEvent::EnteredWorld);
         Check(site.ObjectClass::Unlimbo(at, DIR_N), "building base placement succeeds");
@@ -221,12 +224,16 @@ void CheckBuilding(HouseClass& from, HouseClass& to)
         placement.Commit();
         Check(count == 2 && events[1].event == ObjectEvent::EnteredWorld &&
             events[1].world == WorldReason::Placement, "building placement publishes after active tracking");
+        Check(HasActiveBuildings(from, type, 1) && !HasActiveBuildings(from, type, 2) &&
+            !HasActiveBuildings(from, type, 0), "API example: placement satisfies only the valid threshold");
         const auto ref = Reference(site);
         Check(from.CostUnitsMult == 0.25f && Owned(from, key) == 1 && Active(from, key) == 1 &&
             !Owned(to, key) && !Active(to, key) &&
             site.Captured(&to, false) && count == 3 && checkedCounts &&
             events[2].ownership == OwnerReason::Capture && events[2].subject.registration == ref.registration &&
             !site.Captured(&to, false) && count == 3, "building capture moves ownership and active counts once");
+        Check(!HasActiveBuildings(from, type, 1) && HasActiveBuildings(to, type, 1),
+            "API example: capture transfers eligibility");
         Check(!from.FactoryPlants.Count() && from.CostUnitsMult == 1.0f && to.FactoryPlants.Count() == 1 &&
             to.FactoryPlants[0] == &site && to.CostUnitsMult == 0.5f,
             "capture retires duplicate old plant memberships and grants one new bonus");
@@ -237,6 +244,7 @@ void CheckBuilding(HouseClass& from, HouseClass& to)
         Check(count == 4 && events[3].event == ObjectEvent::LeftWorld && to.Credits == credits + 37 &&
             !site.IsActive && !Active(to, key) && Owned(to, key) == 1,
             "building sale leaves before deferred destruction");
+        Check(!HasActiveBuildings(to, type, 1), "API example: sale ends eligibility before destruction");
         // Delete_Me already dispatched permanent removal before deferred destruction.
         Check(!to.Buildings.Count() && !to.FactoryPlants.Count() &&
             to.CostUnitsMult == 1.0f && !ObjectLinks::Dispatch(&site, true),
