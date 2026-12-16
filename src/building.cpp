@@ -519,6 +519,14 @@ void BuildingClass::Remove_Damage_Fires(void)
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Compatible_Dock(const BuildingTypeClass &dock, const TechnoTypeClass &entrant)
+{
+	return dock.Naval == entrant.Naval || entrant.MZone == MZONE_AMPHIBIOUS ||
+		entrant.MZone == MZONE_AMPHIBIOUS_DESTROYER || entrant.MZone == MZONE_AMPHIBIOUS_CRUSHER;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0043C2D0
 RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param)
 {
@@ -529,16 +537,14 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			if (!House->Is_Ally(from)) return(RADIO_STATIC);
 			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION || (!ScenarioInit && !HasFreeLink((TechnoClass *)from) && !Class->UnitAbsorb && !Class->InfantryAbsorb)) return(RADIO_NEGATIVE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (from->Techno_Type_Class()->MZone != MZONE_AMPHIBIOUS &&
-				(!Class->Tunnel.ID || (from->Techno_Type_Class()->MZone != MZONE_AMPHIBIOUS_DESTROYER &&
-				from->Techno_Type_Class()->MZone != MZONE_AMPHIBIOUS_CRUSHER))) {
+			if (!Compatible_Dock(*Class, *from->Techno_Type_Class())) return RADIO_NEGATIVE;
 #else
 			if (((TechnoClass *)from)->Techno_Type_Class()->MZone != 5) {
-#endif
 				if ((Techno_Type_Class()->Naval && !((TechnoClass *)from)->Techno_Type_Class()->Naval) || (!Techno_Type_Class()->Naval && ((TechnoClass *)from)->Techno_Type_Class()->Naval)) {
 					return(RADIO_NEGATIVE);
 				}
 			}
+#endif
 			if (((TechnoClass *)from)->Techno_Type_Class()->BalloonHover) return(RADIO_NEGATIVE);
 			if (!IsOn) return(RADIO_NEGATIVE);
 			if (IsAbsorbAllowed()) {

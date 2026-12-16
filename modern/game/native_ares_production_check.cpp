@@ -1229,6 +1229,7 @@ int main()
     SWChecks(rules);
     PhobosBridgeChecks();
     RefineryFunds();
+    PhobosDockChecks(owner);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

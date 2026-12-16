@@ -2,6 +2,38 @@
 #include "tactical.h"
 #include "walk.h"
 
+static void PhobosDockChecks(HouseClass &owner)
+{
+    UnitTypeClass hull("D194UNIT");
+    BuildingTypeClass dock("D194DOCK");
+    BuildingClass site(&dock, &owner);
+    site.BState = BSTATE_IDLE;
+    site.IsOn = true;
+    site.CurrentMission = MISSION_GUARD;
+    dock.Naval = dock.IsDockUnload = true;
+    hull.Naval = false;
+    hull.Harvester = true;
+    struct Miner final : UnitClass {
+        ~Miner() override { Class = nullptr; House = nullptr; }
+    } miner;
+    miner.Class = &hull;
+    miner.House = &owner;
+    RadioMessageParam param = 0;
+    auto accepts = [&]() { return site.Receive_Message(&miner, RADIO_CAN_LOAD, param) == RADIO_ROGER; };
+    ++ScenarioInit;
+    hull.MZone = MZONE_NORMAL;
+    Check(!accepts(), "D194 a land-only vehicle still cannot dock on water");
+    hull.MZone = MZONE_AMPHIBIOUS;
+    Check(accepts(), "D194 a regular amphibious vehicle can dock on water");
+    hull.MZone = MZONE_AMPHIBIOUS_CRUSHER;
+    Check(accepts(), "D194 amphibious crushers can dock on water");
+    hull.MZone = MZONE_AMPHIBIOUS_DESTROYER;
+    Check(accepts(), "D194 amphibious destroyers can dock on water");
+    site.IsOn = false;
+    Check(!accepts(), "D194 amphibious admission still requires an online dock");
+    --ScenarioInit;
+}
+
 static void PhobosBoardingChecks(HouseClass &owner)
 {
     UnitTypeClass vehicle("D207BUS");
