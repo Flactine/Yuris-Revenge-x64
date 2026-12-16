@@ -25,6 +25,7 @@
 #include "game/ares_status.h"
 #include "aircraft.h"
 #include "animtype.h"
+#include "terrtype.h"
 #include "anim.h"
 #include "scheme.h"
 #include "infantry.h"
@@ -957,6 +958,7 @@ static void CountriesChecks()
 
 #include "ares_ini_check.inc"
 #include "phobos_tiberium_check.inc"
+#include "phobos_terrain_foundation_check.inc"
 #include "phobos_light_save_check.inc"
 #include "requirements_check.inc"
 #include "factories_check.inc"
@@ -1011,6 +1013,7 @@ int main()
     YR::Tests::TerrainImageOwnership::Run(Check);
     YR::Tests::AIReachability::Run(Check);
     PhobosTiberiumChecks();
+    PhobosTerrainFoundationChecks();
     PhobosLightSaveChecks();
     HouseTypeClass country("LIMITCOUNTRY");
     CampaignAlliesCheck(country);

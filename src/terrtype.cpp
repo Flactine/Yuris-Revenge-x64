@@ -58,7 +58,11 @@
 // _$E41
 // SYNTHETIC: GAMEMD 0x0071D580 SYMBOL
 // _$E109
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Cell const _OccupyLists[][10] = {
+#else
 static Cell const _OccupyLists[BSIZE_COUNT][10] = {
+#endif
 	{ Cell(0, 0), REFRESH_EOL },
 	{ Cell(0, 0), Cell(1, 0), REFRESH_EOL },
 	{ Cell(0, 0), Cell(0, 1), REFRESH_EOL },
@@ -69,6 +73,16 @@ static Cell const _OccupyLists[BSIZE_COUNT][10] = {
 	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(3, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), Cell(3, 1), REFRESH_EOL },
 };
 
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Cell const * Terrain_Footprint(BSizeType size)
+{
+	// Only the explicit terrain rows have REFRESH_EOL. A zero-filled row
+	// repeats the anchor indefinitely. Occupy_List maps null to an empty list.
+	if (size == BSIZE_00) return nullptr;
+	return static_cast<unsigned>(size) < ARRAY_SIZE(_OccupyLists) ? _OccupyLists[size] : _OccupyLists[BSIZE_11];
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0071DA80
 TerrainTypeClass::TerrainTypeClass(char const * ininame) :
@@ -222,7 +236,11 @@ bool TerrainTypeClass::Read_INI(CCINIClass & ini)
 		IsFlammable = ini.Get_Bool(Name(), "IsFlammable", IsFlammable);
 
 		Foundation = ArtINI.Get_BSizeType(Graphic_Name(), "Foundation", Foundation);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Occupy = Terrain_Footprint(Foundation);
+#else
 		Occupy = _OccupyLists[Foundation];
+#endif
 
 		if (!IsTheater) {
 			char filename[512];
@@ -280,7 +298,11 @@ HRESULT STDMETHODCALLTYPE TerrainTypeClass::Load(IStream * stream)
 
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Occupy = Terrain_Footprint(Foundation);
+#else
 		Occupy = _OccupyLists[Foundation];
+#endif
 
 		result = S_OK;
 	}
