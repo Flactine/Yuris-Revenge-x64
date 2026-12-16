@@ -86,6 +86,7 @@
 #include "light.h"
 #include "game/light_grid.h"
 #include "tracker.h"
+extern bool DAT_00A8EDDC;
 HRESULT __fastcall Speech_Save(IStream *);
 HRESULT __fastcall Speech_Load(IStream *);
 #include "phobos_astar_check.inc"

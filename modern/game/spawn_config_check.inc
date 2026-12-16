@@ -94,6 +94,16 @@ static void SpawnConfigChecks()
                 "CustomMissionID=777\nReadMissionSection=Yes\n[MY.MAP]\nLS800BkgdPal=custom.pal\n") &&
         cfg.mode == Mode::Load && !strcmp(cfg.saveGame, "SAVE0001.SAV") && cfg.customMissionID == 777 &&
         !strcmp(cfg.missionSection, "MY.MAP"), "spawn loads save metadata without relying on IsSinglePlayer or the stub map");
+    Check(::DAT_00A8EDDC, "campaign slider and speed control are enabled without extra launch switches");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSinglePlayer=Yes\nGameSpeed=1\n") &&
+        cfg.gameSpeed == 1, "client campaign keeps speed 1 instead of forcing 30 FPS");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSinglePlayer=Yes\nGameSpeed=0\n") &&
+        cfg.gameSpeed == 0, "explicit campaign speed zero remains unlimited");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSinglePlayer=Yes\n") && cfg.gameSpeed == 2,
+        "a client mission without a speed starts at the stock default");
+    Check(parse("[Settings]\nLoadSaveGame=yes\nSaveGameName=SAVE0001.SAV\nGameSpeed=3\n") &&
+        cfg.mode == Mode::Load && cfg.gameSpeed == 3,
+        "a client-launched campaign save honors the requested speed");
     auto rejected = [&](const char* extra) {
         return !parse(std::string("[Settings]\nScenario=spawnmap.ini\n") + extra) && !error.empty();
     };

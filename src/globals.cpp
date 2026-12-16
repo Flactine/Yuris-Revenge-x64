@@ -1637,7 +1637,12 @@ bool drag_select_aborted = false;
 
 bool DAT_00A8ED64;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Enable the existing -SPEEDCONTROL path for the campaign controls and frame clock.
+bool DAT_00A8EDDC = true;
+#else
 bool DAT_00A8EDDC;
+#endif
 
 bool DAT_00A8F7D8;
 

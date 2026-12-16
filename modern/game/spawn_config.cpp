@@ -312,6 +312,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
     }
     read.Text("UIMapName", cfg.mapName);
+    if (cfg.mode == Mode::Mission) cfg.gameSpeed = 2; // Stock default when the client omits the speed.
     read.Number("GameSpeed", cfg.gameSpeed, 0, 6);
     read.Number("Seed", cfg.seed, INT32_MIN, UINT32_MAX);
     read.Number("CampaignID", cfg.campaignID, -1, INT_MAX);
