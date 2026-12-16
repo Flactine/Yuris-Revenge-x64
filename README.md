@@ -105,7 +105,7 @@ The view changes smoothly. The sidebar keeps its own scale and wheel controls, a
 
 ### Sidebar scale
 
-The match sidebar can be enlarged like VERA20K's sidebar size option. Add a percentage to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
+The match sidebar can be enlarged. Add a percentage to `RA2MD.INI` beside the game directory's `gamemd_x64.exe`:
 
 ```ini
 [Video]
@@ -116,7 +116,7 @@ SidebarScale=150
 
 ### Sidebar columns
 
-The build list can show three to five cameos per row, matching VERA20K's sidebar columns option. Add it to `RA2MD.INI`:
+The build list can show three to five cameos per row. Add it to `RA2MD.INI`:
 
 ```ini
 [Video]
@@ -135,6 +135,17 @@ RightClickCommand=yes
 ```
 
 `no` is the default and keeps the original controls. With the option on, the left mouse button selects a unit or building and drags a selection box; left-clicking open ground clears the selection, while Shift-left-clicking keeps it. The right mouse button issues the current selection's contextual order: move, attack, enter, capture, harvest, repair, deploy an already selected deployable unit, or make an already selected building primary. Right-clicking never selects anything, and in normal play it does not clear the selection. Right-dragging still pans the camera. Double-left-clicking a unit within the system double-click time selects your visible units of the same type by the game's type-select rule; Shift adds them to the current selection. Outside Planning Mode, the minimap keeps its original handler with the buttons swapped: left-click recenters the camera and right-click sends the selected units to that location. While Planning Mode is held (Z by default), left-click keeps its original order behavior and right-click issues the same orders, on both the battlefield and the minimap. Placement, repair, sell, power, waypoint, beacon, superweapon targeting and attack-move modes keep their original behavior. To deploy a unit or make a building primary, select it first and then right-click it. The value is read at startup, so restart the game after editing it.
+
+### Health bar display
+
+Set the display mode in `RA2MD.INI` next to `gamemd_x64.exe` and restart the game.
+
+```ini
+[Options]
+HealthBarMode=1
+```
+
+Selected objects keep their normal bars. For unselected objects, `0` (default) shows bars on hover, `1` also shows bars on visible units and buildings, and `2` limits automatic bars to damaged units and buildings. Hover still works in all three modes. Automatic bars exclude disguised and hidden objects. Values are clamped to 0–2.
 
 ## Editable LLF text
 

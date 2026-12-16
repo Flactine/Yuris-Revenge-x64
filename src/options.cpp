@@ -256,6 +256,11 @@ void OptionsClass::Load_Settings(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RightClickCommand = RA2MDINI.Get_Bool("Options", "RightClickCommand", RightClickCommand);
 	DebugString("RightClickCommand is %s\n", RightClickCommand == true ? "ON" : "OFF");
+
+	HealthBarMode = RA2MDINI.Get_Int("Options", "HealthBarMode", 0);
+	HealthBarMode = MIN(HealthBarMode, 2);
+	HealthBarMode = MAX(HealthBarMode, 0);
+	DebugString("HealthBarMode = %d\n", HealthBarMode);
 #endif
 
 	DetailLevel = RA2MDINI.Get_Int("Options", "DetailLevel", DetailLevel);
@@ -378,6 +383,7 @@ void OptionsClass::Save_Settings(void)
 	RA2MDINI.Put_Bool("Options", "AutoScroll", AutoScroll);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RA2MDINI.Put_Bool("Options", "RightClickCommand", RightClickCommand);
+	RA2MDINI.Put_Int("Options", "HealthBarMode", HealthBarMode);
 #endif
 	RA2MDINI.Put_Int("Options", "DetailLevel", DetailLevel);
 	RA2MDINI.Put_Bool("Options", "SidebarCameoText", SidebarCameoText);

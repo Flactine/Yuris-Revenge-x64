@@ -1381,7 +1381,13 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool disguised = IsDisguisedAs(PlayerPtr);
+	const bool visibleMarker = !disguised && Visual_Character() != VISUAL_HIDDEN;
+	if (visibleMarker) {
+#else
 	if (!IsDisguisedAs(PlayerPtr) && Visual_Character() != VISUAL_HIDDEN) {
+#endif
 		DrawVeterancyPips(point, cliprect);
 	}
 
@@ -1425,6 +1431,15 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		Draw_Health_Bar(point, cliprect, false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Preserve the existing hover rule for disguises. Automatic bars must
+	// never reveal hidden or disguised objects, even when their HP changes.
+	if (!IsSelected && ((IsMouseHovering && (!disguised || GetDisguiseHouse(true))) ||
+		(visibleMarker && Strength > 0 && (Options.HealthBarMode == 1 ||
+			(Options.HealthBarMode == 2 && Strength < TClass->MaxStrength))))) {
+		Draw_Health_Bar(point, cliprect, true);
+	}
+#else
 	if (IsMouseHovering && !IsSelected) {
 		if (IsDisguisedAs(PlayerPtr)) {
 			if (GetDisguiseHouse(true)) {
@@ -1434,6 +1449,7 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 			Draw_Health_Bar(point, cliprect, true);
 		}
 	}
+#endif
 
 	if (TalkBubbleOwner == this && TalkBubbleType > 0 && (int)TalkBubbleTimer > 0) {
 #if defined(YR_X64_DX11)

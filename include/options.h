@@ -68,6 +68,8 @@ class OptionsClass {
 		int SidebarScale;
 		int SidebarColumns;
 		bool RightClickCommand;
+		// Local display preference. Recordings serialize the entire OptionsClass.
+		inline static int HealthBarMode = 0;
 #endif
 		float SoundVolume;
 		float VoiceVolume;

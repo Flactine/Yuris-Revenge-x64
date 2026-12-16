@@ -173,3 +173,13 @@ additive selection used by the double-click path, and the mouse path itself
 needs a running match to verify.
 
 The x64 migration checklist is in [MIGRATION.md](MIGRATION.md).
+
+## Health bar display
+
+Set `HealthBarMode` in the `[Options]` section of `RA2MD.INI`. The default
+(`0`) retains the hover and selection rules. Mode `1` adds automatic bars on
+visible units and buildings. Mode `2` limits automatic bars to damaged objects.
+Automatic bars skip hidden and disguised objects. The renderer reuses the
+veterancy visibility check and draws at most one health bar per marker pass.
+This local preference stays outside the serialized recording settings.
+Run `check_unit_hud.ps1` to compare hardware and WARP rendering.
