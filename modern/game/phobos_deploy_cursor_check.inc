@@ -2,6 +2,7 @@
 // Include at file scope after native game headers.
 #include "crc.h"
 #include "jumpjet.h"
+#include "teleport.h"
 #include "spawnmgr.h"
 
 namespace YR::Tests {
@@ -242,6 +243,68 @@ struct JumpjetChecks {
     }
 };
 
+struct ChronoArrival {
+    static void Run(void (*check)(bool, const char*), HouseClass &owner, CellClass &tile)
+    {
+        struct Traveller final : UnitClass {
+            int marks = 0;
+            void Set_Occupy_Bit(Coord const &) override { ++marks; }
+            void Clear_Occupy_Bit(Coord const &) override {}
+            Coord Center_Coord() const override { return PositionCoord; }
+            ~Traveller() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
+        };
+        UnitTypeClass type("D288UNIT");
+        Traveller unit;
+        unit.Class = &type;
+        unit.House = &owner;
+        unit.Position = Coord(tile.CellID, 0);
+        unit.Strength = 100;
+        unit.IsActive = true;
+        unit.IsInLimbo = false;
+        TeleportLocomotionClass teleport;
+        teleport.Link_To_Object(&unit);
+        const Rect play = Map.PlayRect;
+        const bool traversable = tile.IsBridgeTraversable;
+        // No bridge connection and no available terrain in the search radius.
+        Map.PlayRect = Rect(0, 0, 0, 0);
+        tile.IsUnderBridge = true;
+        tile.IsBridgeTraversable = false;
+        auto *zero = Map.Array[0];
+        Map.Array[0] = nullptr;
+        const auto invalid = InvalidCell.CellID;
+        unit.ChronoDestCoords = unit.PositionCoord + Coord(10, 11, 0);
+        const bool done = teleport.Clear_Arrival(unit.ChronoDestCoords, false);
+        check(done && unit.ChronoDestCoords == unit.PositionCoord && !unit.marks,
+            "D288 missing nearby tile keeps the original position without reserving the map origin");
+        Map.Array[0] = zero;
+        InvalidCell.CellID = invalid;
+        tile.IsBridgeTraversable = traversable;
+        tile.IsUnderBridge = false;
+        Map.PlayRect = play;
+        unit.marks = 0;
+        unit.IsSinking = true;
+        teleport.Clear_Arrival(unit.PositionCoord, false);
+        check(!unit.marks, "D288 sinking objects leave no occupancy reservation");
+        unit.marks = 0;
+        unit.IsSinking = false;
+        unit.Strength = 0;
+        teleport.Clear_Arrival(unit.PositionCoord, false);
+        check(!unit.marks, "D288 lethally damaged objects cannot retain an arrival reservation");
+        unit.marks = 0;
+        unit.Strength = 100;
+        teleport.Clear_Arrival(unit.PositionCoord, false);
+        check(unit.marks == 1, "D288 live objects still reserve a valid arrival");
+        unit.ChronoDestCoords = unit.PositionCoord;
+        teleport.Clear_Arrival(unit.PositionCoord, true);
+        check(unit.marks == 2, "D288 final arrival reserves the destination exactly once");
+        unit.unknown_280 = 4;
+        teleport.Process();
+        unit.IsInLimbo = true;
+        teleport.Process();
+        check(!unit.unknown_280 && unit.marks == 2, "D288 interrupted arrival cannot place an absent unit");
+    }
+};
+
 struct DeployCursor {
     struct OneCell final : BuildingTypeClass {
         OneCell() : BuildingTypeClass("F06DEPLOY") {}
@@ -275,6 +338,7 @@ struct DeployCursor {
         Session.Type = GAME_NORMAL;
         Ground[LAND_CLEAR].Cost[SPEED_TRACK] = 1;
         tile.IsUnderBridge = false;
+        ChronoArrival::Run(check, owner, tile);
         JumpjetChecks::Run(check, owner, tile, slot);
         UnitTypeClass unitType("F06MCV");
         OneCell foundation;

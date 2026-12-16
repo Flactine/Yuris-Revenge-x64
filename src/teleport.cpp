@@ -122,6 +122,13 @@ void STDMETHODCALLTYPE TeleportLocomotionClass::Stop_Moving(void)
 	Unknown36 = false;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Can_Reserve_Arrival(FootClass const *unit)
+{
+	return unit && unit->IsActive && !unit->IsInLimbo && unit->Strength > 0 && !unit->IsSinking;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00718260
 bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 {
@@ -182,6 +189,14 @@ bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 				mzone = MZONE_AMPHIBIOUS;
 			}
 			Cell nearby = Map.Nearby_Location(Cell(to), SPEED_TRACK, Map.Get_Cell_Zone(&cptr->CellID, mzone, bridge), mzone, Map[Cell(to)].IsUnderBridge, Point2D(1, 1), false, false, false, true, Cell(0, 0));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (nearby == CELL_NONE) {
+				// No alternative. Finish the search at the original position,
+				// without looking up the sentinel as an actual map cell.
+				LinkedTo->ChronoDestCoords = LinkedTo->PositionCoord;
+				return true;
+			}
+#endif
 			Coord offset = to - Map[to].Center_Coord();
 			LinkedTo->ChronoDestCoords = offset + Map[nearby].Center_Coord();
 			return(false);
@@ -200,8 +215,14 @@ bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 		} else {
 			LinkedTo->IsOnBridge = false;
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		LinkedTo->Set_Occupy_Bit(LastCoords);
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Collision damage can retire the traveller while resolving the destination.
+	if (!Can_Reserve_Arrival(LinkedTo)) return true;
+#endif
 	if (LastCoords != COORD_NONE) {
 		LinkedTo->Set_Occupy_Bit(LastCoords);
 	} else {
@@ -514,6 +535,19 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (State >= 3 && State <= 5 && !Can_Reserve_Arrival(LinkedTo)) {
+		// Cancel an interrupted arrival without putting a dead unit back on
+		// the map or assigning it an idle mission via Process_Delay.
+		LinkedTo->WarpingOut = false;
+		LinkedTo->ChronoWarpedByHouse = nullptr;
+		LinkedTo->BeingManipulatedBy = nullptr;
+		LinkedTo->unknown_280 = 0;
+		IsMoving = false;
+		State = 0;
+		return false;
+	}
+#endif
 	if (State == 3) {
 		if (Clear_Arrival(LinkedTo->ChronoDestCoords, false)) {
 			State++;
