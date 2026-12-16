@@ -310,6 +310,11 @@ BasicTimerClass<SystemTimerClass> SentFrameSyncTimer;
 // _$E211
 FrameSyncStruct TheirFrameSync[7];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static_assert(CONNECT_MAX == MAX_PLAYERS - 1);
+static_assert(CONNECT_MAX == _countof(TheirFrameSync) && CONNECT_MAX == _countof(SyncBarFrameSync));
+#endif
+
 // FUNCTION: GAMEMD 0x00646DF0
 void __fastcall Stamp_Their_Timing(int index)
 {
@@ -1386,7 +1391,14 @@ void __fastcall Cast_Kick_Vote(int kicker, int kickee)
 {
 	wchar_t buffer[256];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// IDs in a remote kick proposal are house slots, not connection indices.
+	if (static_cast<unsigned>(kicker) >= MAX_PLAYERS || static_cast<unsigned>(kickee) >= MAX_PLAYERS) return;
+#endif
 	int votes = Session.KickVoteCount[kickee];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (static_cast<unsigned>(votes) >= MAX_PLAYERS) return;
+#endif
 	for (int i = 0; i < votes; i++) {
 		if (Session.KickVoteWho[kickee][i] == kicker) {
 			return;
@@ -3771,6 +3783,9 @@ int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_bu
 			Session.unknown_308C = most;
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (static_cast<unsigned>(index) >= CONNECT_MAX) return RC_NORMAL;
+#endif
 		FrameSyncStruct * t = &their[index];
 		if (t->frame < event->Frame - event->Data.FrameInfo.Delay) {
 			if (t->frame == -1) {
@@ -4408,6 +4423,9 @@ static inline int Process_Reconnect_Dialog(ConnManClass *net, CDTimerClass<Syste
 		Session.KickProposals.Delete_Index(0);
 	}
 	for (i = 0; i < Session.Players.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (static_cast<unsigned>(Session.Players[i]->Player.ID) >= MAX_PLAYERS) continue;
+#endif
 		int votes = Session.KickVoteCount[Session.Players[i]->Player.ID];
 		if (votes >= Session.Players.Count() - 1) {
 			DebugString("Kicking player %s from the game due to %d votes\n", Session.Players[i]->Name, votes);
@@ -4424,6 +4442,51 @@ static inline int Process_Reconnect_Dialog(ConnManClass *net, CDTimerClass<Syste
 	return 0;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct PeerStalls {
+	int frame = -1;
+	int commands = -1;
+
+	constexpr void Record(auto (&stats)[MAX_PLAYERS]) const
+	{
+		if (static_cast<unsigned>(frame) < CONNECT_MAX) ++stats[frame].FrameSyncStalls;
+		if (static_cast<unsigned>(commands) < CONNECT_MAX) ++stats[commands].CommandCountStalls;
+	}
+};
+
+static constexpr PeerStalls Find_Stalls(const auto *their, int count, int frame, unsigned max_ahead)
+{
+	PeerStalls stalls;
+	// Check each active peer once per wait iteration (at most seven). The
+	// oldest stalled frame and first command gap can belong to different peers.
+	long long oldest = static_cast<long long>(frame) - max_ahead + 1;
+	for (int i = 0; i < count && i < CONNECT_MAX; ++i) {
+		if (their[i].frame < oldest) {
+			oldest = their[i].frame;
+			stalls.frame = i;
+		}
+		if (stalls.commands == -1 && their[i].recv < their[i].sent) stalls.commands = i;
+	}
+	return stalls;
+}
+
+static_assert([] {
+	struct Peer { int frame; unsigned sent, recv; };
+	struct Stats { int FrameSyncStalls, CommandCountStalls; };
+	Peer peers[] = {{90, 1, 1}, {95, 3, 2}, {96, 2, 0}};
+	Stats stats[MAX_PLAYERS]{};
+	Find_Stalls(peers, 3, 99, 10).Record(stats);
+	if (stats[0].FrameSyncStalls || stats[1].CommandCountStalls != 1) return false;
+	Find_Stalls(peers, 3, 100, 10).Record(stats);
+	if (stats[0].FrameSyncStalls != 1 || stats[0].CommandCountStalls ||
+		stats[1].CommandCountStalls != 2 || stats[2].CommandCountStalls) return false;
+	// After disconnect, the removed peers' old slots must no longer block.
+	const auto ready = Find_Stalls(peers, 1, 99, 10);
+	return ready.frame == -1 && ready.commands == -1;
+}());
+}
+#else
 static inline int Can_Advance(ConnManClass *net, int max_ahead, FrameSyncStruct *their, int *frame_stall, int *count_stall)
 {
 	int their_oldest_frame;
@@ -4460,6 +4523,7 @@ static inline int Can_Advance(ConnManClass *net, int max_ahead, FrameSyncStruct 
 	*count_stall = i;
 	return 0;
 }
+#endif
 
 #pragma pack(push, 1)
 union StillHerePacketBuffer {
@@ -4685,11 +4749,18 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 				break;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Session.NumPlayers == 1) break;
+			const auto stalls = Find_Stalls(their, net->Num_Connections(), Frame, Session.MaxAhead);
+			const auto [frame_stall, count_stall] = stalls;
+			if (frame_stall == -1 && count_stall == -1) break;
+#else
 			int frame_stall;
 			int count_stall;
 			if (Can_Advance(net, Session.MaxAhead, their, &frame_stall, &count_stall)) {
 				break;
 			}
+#endif
 			int show_stall = 1;
 			if (Session.EnableMultiplayerDebug && Session.DrawMPDebugStats && loop_count > 0 && (!stall_drawn || frame_stall != -1 || count_stall != -1)) {
 				Multiplayer_Debug_Print(true);
@@ -4697,22 +4768,22 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 				show_stall = 0;
 			}
 			if (show_stall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				stalls.Record(Session.ConnectionStats);
+#endif
 				if (frame_stall != -1) {
 					if (Session.EnableMultiplayerDebug && Session.DrawMPDebugStats) {
 						surface->Fill_Rect(Rect((frame_stall * 5 + 5) * 20, 400, 35, 3), DSurface::Build_Hicolor_Pixel(255, 255, 40));
 					}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 					Session.ConnectionStats[frame_stall].FrameSyncStalls++;
+#endif
 				}
 				if (count_stall != -1) {
 					if (Session.EnableMultiplayerDebug && Session.DrawMPDebugStats) {
 						surface->Fill_Rect(Rect(count_stall * 100 + 140, 400, 40, 3), DSurface::Build_Hicolor_Pixel(255, 40, 40));
 					}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					// The missing command may be from a different peer. With
-					// frame runway left Can_Advance even sets frame_stall to -1.
-					if (static_cast<unsigned>(count_stall) < MAX_PLAYERS)
-						Session.ConnectionStats[count_stall].CommandCountStalls++;
-#else
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 					Session.ConnectionStats[frame_stall].CommandCountStalls++;
 #endif
 				}
@@ -4761,6 +4832,9 @@ extern RGBClass DAT_00A8EAE4;
 void __fastcall Draw_Sync_Bars(HWND window)
 {
 	for (int i = 0; i < Session.Players.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (i >= MAX_PLAYERS) break;
+#endif
 		RECT bar_winrect;
 		Get_Display_Rect(GetDlgItem(window, SyncBarControlIDs[i]), &bar_winrect);
 		Rect bar_rect(bar_winrect.left, bar_winrect.top,
@@ -4771,6 +4845,9 @@ void __fastcall Draw_Sync_Bars(HWND window)
 		if (i == 0) {
 			progress = 0;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (static_cast<unsigned>(playerid) >= CONNECT_MAX) continue;
+#endif
 			progress = DAT_00AFA418 - SyncBarFrameSync[playerid].unknown1;
 		}
 		unsigned short color = DSurface::Build_Hicolor_Pixel(0, 200, 0);
