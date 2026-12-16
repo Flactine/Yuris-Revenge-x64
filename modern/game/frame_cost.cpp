@@ -24,7 +24,8 @@ constexpr const char* names[] = {
     "audio_update", "audio_events", "sound_service", "speak_ai", "theme_ai", "mouse_service",
     "ai_units", "ai_infantry", "ai_aircraft", "ai_buildings", "ai_anims", "ai_bullets", "ai_particles", "ai_other",
     "fx_spotlight", "fx_laser", "fx_bolt", "fx_trail", "fx_beam",
-    "tile_base", "tile_fog", "tile_overlay", "tile_terrain", "tile_shadow", "replay_select"
+    "tile_base", "tile_fog", "tile_overlay", "tile_terrain", "tile_shadow", "replay_select",
+    "blit_setup", "blit_copy", "blit_fallback", "blit_publish", "publish_planes", "publish_commands", "input_controls", "input_screen_ai"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -32,7 +33,8 @@ constexpr const char* counters[] = {
     "selected_replays", "published_replays", "flush_replays", "sidebar_replays", "replay_commands", "presents",
     "cpu_voxels", "rle_fallbacks", "queued_commands",
     "client_launch", "game_speed", "process_cpus", "ddraw_loaded", "warp_presents",
-    "cpu_time_valid", "events_executed", "peak_event_type", "peak_event_us", "ai_calls", "peak_ai_rtti", "peak_ai_us", "shadow_culls"
+    "cpu_time_valid", "events_executed", "peak_event_type", "peak_event_us", "ai_calls", "peak_ai_rtti", "peak_ai_us", "shadow_culls",
+    "terrain_budget_drops", "terrain_reused", "visible_compared_pixels", "visible_fallbacks", "peak_ai_anim_index_plus_one"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -102,8 +104,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",peak_ai_us,shadow_culls"))
-                    swprintf_s(details, L"%ls.slow-v2.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",visible_fallbacks,peak_ai_anim_index_plus_one"))
+                    swprintf_s(details, L"%ls.slow-v3.csv", path);
                 std::fclose(old);
             }
         }
@@ -192,7 +194,7 @@ long long Record(Stage stage, long long start) {
     report->Accumulate(stage, end - start);
     return end;
 }
-void RecordCall(Stage stage, unsigned kind, long long start) {
+void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne) {
     if (!active) return;
     const auto elapsed = Now() - start;
     auto& r = *report;
@@ -203,6 +205,7 @@ void RecordCall(Stage stage, unsigned kind, long long start) {
     if (++calls == 1 || elapsed > peak) {
         peak = elapsed;
         metrics[event ? PeakEventType : PeakAiRtti] = kind;
+        if (!event) metrics[PeakAiAnimIndexPlusOne] = animIndexPlusOne;
     }
 }
 void EndWork() {

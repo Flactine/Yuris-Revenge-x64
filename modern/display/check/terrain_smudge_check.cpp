@@ -459,10 +459,16 @@ bool Check_Background_Blit(int width, const Rect& area)
     }
     const auto id = batch.terrain.id;
     CHECK(begin() && blit(0) && batch.terrain.id && batch.terrain.id != id);
-    // Force the real retention budget check with a single new row.
+    // Small edits beyond the old 128-update boundary retain the same stream.
+    const auto stable = batch.terrain.id;
+    for (unsigned i = 0; i < 260; ++i) {
+        CHECK(!Begin_Terrain_Frame(area, false));
+        batch.rows.push_back({});
+        CHECK(blit(0) && batch.terrain.tile && batch.terrain.id == stable);
+    }
+    // The absolute row budget must still expire the stream.
     CHECK(!Begin_Terrain_Frame(area, false));
-    batch.terrain.extensions = 128;
-    batch.rows.push_back({});
+    batch.rows.resize(TerrainHistory::MaxRows + 1);
     CHECK(blit(0) && !batch.terrain.tile && batch.base.expired);
     Clear_Batch(batch.base.expired); // Same hand-off as the next SpriteFrameScope.
     CHECK(begin(false) && blit(0));
@@ -1026,8 +1032,7 @@ struct Fixture {
         // Exhaust the retained stream at the actual background commit.
         // Losing its prefix does not revoke either writable pointer.
         CHECK(!Begin_Terrain_Frame(View, false));
-        batch.terrain.extensions = 128;
-        batch.rows.push_back({});
+        batch.rows.resize(TerrainHistory::MaxRows + 1);
         {
             SpriteCopyScope copy(composite.get(), View, tile.get(), View);
             CHECK(copy.Copy_Terrain_Base() || composite->Blit_From(View, *tile, View));
@@ -1472,6 +1477,12 @@ struct Fixture {
         CHECK(!Begin_Terrain_Frame(View, false) && batch.rows.size() == rows && batch.pending.size() == 2);
         CHECK(blit() && publish(initial));
         CHECK(published.prefix.id == stream.id && published.prefix.rows == rows);
+        CHECK(batch.terrain.publishedPrefix && batch.terrain.forwarded == batch.terrain.publishedPrefix);
+        // Removing the foreground cannot disturb the earlier terrain prefix.
+        CHECK(!Begin_Terrain_Frame(View, false) && blit());
+        CHECK(Try_Queue_Fill(*CompositeSurface, {12, 10, 1, 1}, 0x7be0));
+        CHECK(publish(withForeground));
+        CHECK(!Begin_Terrain_Frame(View, false) && blit() && publish(initial));
         auto* oldTile = TileSurface;
         const auto pan = [&](int dx, int dy, const Pixels& expected, bool clippedEdge = false) {
             constexpr unsigned remaining = 2;
@@ -1492,6 +1503,7 @@ struct Fixture {
             CHECK(batch.reusingTerrain && batch.pending.size() == remaining);
             CHECK(clippedEdge ? batch.rows.size() > rows : batch.rows.size() == rows);
             CHECK(batch.pending.front().dest == TileSurface);
+            CHECK(!batch.terrain.publishedPrefix);
             CHECK(publish(expected));
             return true;
         };

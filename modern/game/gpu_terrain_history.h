@@ -18,7 +18,17 @@ struct TerrainHistory {
     unsigned scroll{};
     Rect view{0, 0, 0, 0};
     std::size_t rows{}, bytes{}, tables{}, lookups{};
-    unsigned extensions{};
+    // Limit additional live work independently of the initial viewport size.
+    static constexpr std::size_t MaxRows = 1u << 18;
+    static constexpr std::size_t MaxExtraCommands = 1024;
+    std::size_t initialCommands{};
+    std::size_t forwarded{}, publishedPrefix{};
+
+    void Changed_From(std::size_t first)
+    {
+        if (forwarded > first) forwarded = first;
+        if (publishedPrefix > first) publishedPrefix = first;
+    }
     std::uint64_t id{};
 
     TerrainStreamPrefix Prefix() const
@@ -57,13 +67,13 @@ struct TerrainHistory {
     template<class Stream>
     void Save(const Stream& stream, const Surface* source, const Surface* dest, const Rect& area)
     {
-        // Dirty passes append spans, even when an older span is retired by
-        // replay. Bound that storage and periodically replace it with a fresh
-        // full draw. Static frames incur neither growth nor periodic rebuilds.
-        // Shared diamond rows no longer implicitly bound the command count.
-        if (stream.pending.size() > (1u << 18) || stream.rows.size() > (1u << 18) || stream.bytes.size() > (1u << 21) ||
+        // Appended rows and retired spans still count towards the hard
+        // storage limits. Shared rows can grow the live queue independently.
+        // Tiny edits need not trigger an expensive redraw every 129 updates.
+        if (!id) initialCommands = stream.pending.size();
+        if (stream.pending.size() > (1u << 18) || stream.rows.size() > MaxRows || stream.bytes.size() > (1u << 21) ||
             stream.tables.size() > (1u << 22) || stream.lookups.size() > 512 ||
-            (rows != stream.rows.size() && ++extensions > 128)) {
+            stream.pending.size() > initialCommands + MaxExtraCommands) {
             tile = nullptr;
             return;
         }

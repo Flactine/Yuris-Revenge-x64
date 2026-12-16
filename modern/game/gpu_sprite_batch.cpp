@@ -1708,6 +1708,8 @@ void Replay_Selected(ReplayRange range, const char* reason)
         FrameCost::Timer dependencies(FrameCost::ReplayDependencies);
         selected = Select_Predecessors(selected, range.first, range.last);
     }
+    // Include transitive predecessors. Compaction preserves every earlier slot.
+    batch.terrain.Changed_From(selected == count ? 0 : range.first);
     FrameCost::Timer paint(FrameCost::ReplayPaint);
     if (selected == count) {
         for (const auto& pending : batch.pending) Replay(pending);
@@ -2289,16 +2291,24 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         if (!retained || destRect != published.bar->owner) published.bar.reset();
         else published.bar->attached = false;
     }
+    // Only leading terrain commands were already mapped, forwarded and
+    // checked against this exact 1:1 visible copy. Never skip sprite planes.
+    auto& history = batch.terrain;
+    const auto leading = history.tile && source == history.composite && sourceRect == destRect &&
+        Contains(sourceRect, history.view) ? history.forwarded : 0;
+    const auto reuse = retained && published.worldCopy == destRect && published.prefix.id == history.id ?
+        (std::min)(leading, history.publishedPrefix) : 0;
+    history.publishedPrefix = 0;
     published.chrono.reset();
-    published.commands.clear();
+    published.commands.resize(reuse);
     published.voxels.clear();
     published.projections.clear();
     published.foreground = 0;
     published.foregroundLit = 0;
-    published.terrain = 0;
+    published.terrain = reuse;
     const bool sidebar = sidebarCopy.target == dest && sidebarCopy.pass &&
         !sidebarCopy.Bounds().Is_Overlapping(destRect);
-    if (!sidebar && !published.bar && std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
+    if (!leading && !sidebar && !published.bar && std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
             return Contains(sourceRect, Bounds_On(pending, source));
         })) {
         published.Restore_Color();
@@ -2315,6 +2325,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     const auto area = static_cast<std::size_t>(width) * height;
 
+    FrameCost::Timer planesCost(FrameCost::PublishPlanes);
     // Keep a complete snapshot for replay and device recovery. Only changed
     // spans are replaced, relative to the last submission (not the last tick).
     const auto& zBounds = DepthBuffer->Get_Bounds();
@@ -2386,6 +2397,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         }
     }
 
+    planesCost.Next(FrameCost::PublishCommands);
     const auto prefix = batch.terrain.Prefix();
     const auto prior = retained && prefix.id && prefix.id == published.prefix.id ?
         published.prefix : TerrainStreamPrefix{};
@@ -2399,7 +2411,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     snapshot(published.bytes, batch.bytes, prior.words);
     snapshot(published.tables, batch.tables, prior.tables);
     published.prefix = prefix;
-    for (const auto& pending : batch.pending) {
+    if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
+    for (const auto& pending : std::span(batch.pending).subspan(reuse)) {
         const Rect bounds = Bounds_On(pending, source);
         if (!Contains(sourceRect, bounds)) continue;
         auto command = pending.command;
@@ -2475,6 +2488,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         published.commands.push_back({destRect.X, destRect.Y, 1, 1, first,
             0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0});
     }
+    history.publishedPrefix = leading;
     published.hudStart = published.commands.size();
     if (sidebar) {
         sidebarCopy.pass->Publish(sidebarCopy.shift, published.commands, published.rows, published.bytes, published.tables);
@@ -3187,6 +3201,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         return;
     }
     if (!batch.MayTouch(source)) return;
+    if (pan) batch.terrain.Changed_From(0);
     // A packed one-to-one replacement contains every source command,
     // including a warp sampling across a row boundary and masked lines.
     if (sourceRect.X == 0 && sourceRect.Y == 0 && destRect.X == 0 && destRect.Y == 0 &&
@@ -3194,7 +3209,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         sourceRect.Width == dest->Get_Width() && dest->Stride() == 2 * sourceRect.Width) return;
     FrameCost::Timer selection(FrameCost::ReplaySelect);
     ReplayRange selected;
-    for (auto& pending : batch.pending) {
+    const auto& history = batch.terrain;
+    const auto skip = history.tile && source == history.composite && dest == VisibleSurface &&
+        Contains(sourceRect, history.view) ? history.forwarded : 0;
+    for (auto& pending : std::span(batch.pending).subspan(skip)) {
         const Rect area = Bounds_On(pending, source);
         if ((pending.command.mode == SceneRasterMode::RgbMultiplyingLine ||
              pending.command.mode == SceneRasterMode::DepthAntialiasLine) && area.Is_Overlapping(sourceRect) &&
@@ -3259,6 +3277,8 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     // predecessors have already been consumed by a CPU surface read.
     while (!batch.pending.empty() && batch.pending.back().command.firstRow >= saved.rows)
         batch.pending.pop_back();
+    saved.Changed_From(batch.pending.size());
+    saved.forwarded = 0;
     batch.rows.resize(saved.rows);
     batch.bytes.resize(saved.bytes);
     batch.tables.resize(saved.tables);
@@ -3395,6 +3415,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
     if (same || tracked) std::swap(base.tile, base.composite);
     else base.tile = nullptr;
     std::size_t kept = 0;
+    batch.terrain.Changed_From(0);
     // The physical Z/A addresses survive the corresponding ring pan. Only
     // color addresses move to the other backing surface. Compact in order.
     for (auto& pending : batch.pending) {
@@ -3483,6 +3504,9 @@ template<bool terrain = false>
 static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigned short* in, int fromPitch,
     const Rect& destRect, bool world)
 {
+    if constexpr (!terrain) {
+        if (world) FrameCost::Add(FrameCost::VisibleComparedPixels, unsigned(destRect.Width) * destRect.Height);
+    }
     if (surfaceWork) surfaceWork->visibleCopy.Add(destRect.Width, destRect.Height);
     const bool packed = fromPitch == destRect.Width && toPitch == destRect.Width;
     for (int y = 0; y < destRect.Height; ++y) {
@@ -3780,6 +3804,11 @@ void SpriteCopyScope::Commit()
     } else Damage_Terrain_Base(dest, destRect);
     if (!background && !batch.MayTouch(source)) return;
     const bool expired = background && !batch.terrain.tile;
+    if (expired) FrameCost::Add(FrameCost::TerrainBudgetDrops);
+    if (!background || expired) batch.terrain.Changed_From(0);
+    // Count the uninterrupted prefix during the mandatory forwarding pass.
+    // A later copy to any other destination revokes this proof.
+    std::size_t forwarded = 0;
     if (!batch.pending.empty()) batch.targets.Add(dest);
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
@@ -3787,11 +3816,16 @@ void SpriteCopyScope::Commit()
             continue;
         }
         if (background && batch.terrain.tile && !batch.terrain.Mapped(pending)) batch.terrain.tile = nullptr;
+        if (background && &pending == batch.pending.data() + forwarded && Is_Terrain(pending.command.mode))
+            ++forwarded;
         pending.copy = dest;
         pending.copyX = pending.command.x + destRect.X - sourceRect.X;
         pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
     }
-    if (background) batch.base.Begin(expired ? source : batch.terrain.tile, dest, sourceRect, expired);
+    if (background) {
+        batch.terrain.forwarded = batch.terrain.tile ? forwarded : 0;
+        batch.base.Begin(expired ? source : batch.terrain.tile, dest, sourceRect, expired);
+    }
 }
 
 SpritePresentScope::SpritePresentScope(const Surface* surface)
@@ -4022,6 +4056,7 @@ void Forget_Sprite_Surface(const Surface* surface)
         published.projections.clear();
     }
     if (!batch.MayTouch(surface)) return;
+    batch.terrain.Changed_From(0);
     std::erase_if(batch.pending, [&](const PendingDraw& pending) { return pending.dest == surface; });
     for (auto& pending : batch.pending) {
         if (pending.copy == surface) pending.copy = nullptr;

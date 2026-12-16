@@ -50,6 +50,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "animtype.h"
 #endif
 
 ULONG COMRefCount;
@@ -168,7 +169,8 @@ void LogicClass::Update_Objects()
 		pass.current = (*this)[pass.next++];
 		if (FrameCost::active) {
 			const auto kind = pass.current->Fetch_RTTI();
-			FrameCost::CallTimer cost(AiStage(kind), static_cast<unsigned>(kind));
+			const auto anim = kind == RTTI_ANIM ? static_cast<AnimClass*>(pass.current)->Type : nullptr;
+			FrameCost::CallTimer cost(AiStage(kind), static_cast<unsigned>(kind), anim ? unsigned(anim->HeapID) + 1 : 0);
 			pass.current->AI();
 		} else {
 			pass.current->AI();

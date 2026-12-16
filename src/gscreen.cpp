@@ -236,6 +236,9 @@ void GScreenClass::Flag_To_Redraw(GScreenRedrawFlags flags)
 // FUNCTION: GAMEMD 0x004F4320
 void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer controls(FrameCost::InputControls);
+#endif
 	x = Get_Mouse_X();
 	y = Get_Mouse_Y();
 
@@ -259,6 +262,9 @@ void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	controls.Next(FrameCost::InputScreenAI);
+#endif
 	AI(key, Point2D(x, y));
 }
 
@@ -572,7 +578,9 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		if (backdrop && !flip_mouse && surface == HiddenSurface && dest_rect == src_rect
 			&& !Session.FUN_0069BBE0()
 			&& YR::Display::Try_Replace_Menu_Backdrop(*VisibleSurface, *surface, dest_rect)) return;
+		FrameCost::Timer setup(FrameCost::BlitSetup, surface == CompositeSurface);
 		YR::Display::SpriteCopyScope copy(VisibleSurface, dest_rect, surface, src_rect);
+		setup.Stop();
 		// Select_Game copies HiddenSurface again before Session.Resume,
 		// sometimes stopping above the command bar.
 		const bool starting = surface == HiddenSurface && ScenarioActive && TacticalActive
@@ -591,8 +599,19 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 				*surface, dest_rect, src_rect);
 			YR::Display::Request_Menu_Present(damage);
 			if (damage.edges != UINT64_MAX) copy.Commit();
-		} else if (copy.Copy_Visible_Base()
-			|| VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0)) copy.Commit();
+		} else {
+			FrameCost::Timer transfer(FrameCost::BlitCopy, surface == CompositeSurface);
+			bool copied = copy.Copy_Visible_Base();
+			if (!copied) {
+				transfer.Next(FrameCost::BlitFallback);
+				if (surface == CompositeSurface) FrameCost::Add(FrameCost::VisibleFallbacks);
+				copied = VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0);
+			}
+			if (copied) {
+				transfer.Next(FrameCost::BlitPublish);
+				copy.Commit();
+			}
+		}
 	} else
 #endif
 	{

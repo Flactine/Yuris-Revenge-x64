@@ -56,7 +56,9 @@ static int LocalCapture() {
         if (i == 2400) {
             RecordCall(ExecuteEvent, 17, Now() - hz.QuadPart / 500);
             RecordCall(ExecuteEvent, 8, Now());
-            RecordCall(AiUnits, 1, Now() - hz.QuadPart / 100);
+            RecordCall(AiAnims, 4, Now() - hz.QuadPart / 100, 73);
+            Record(BlitPublish, Now() - hz.QuadPart / 500);
+            Add(TerrainReused, 2601);
             RecordCall(AiBuildings, 6, Now());
             Record(ReplaySelect, Now() - hz.QuadPart / 1000);
             Timer chain(QueueAI);
@@ -96,10 +98,10 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.ends_with(",cpu_time_valid,events_executed,peak_event_type,peak_event_us,ai_calls,peak_ai_rtti,peak_ai_us,shadow_culls"));
+    CHECK(line.ends_with(",cpu_time_valid,events_executed,peak_event_type,peak_event_us,ai_calls,peak_ai_rtti,peak_ai_us,shadow_culls,terrain_budget_drops,terrain_reused,visible_compared_pixels,visible_fallbacks,peak_ai_anim_index_plus_one"));
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
-    CHECK(csv.find(",3,interval120,ai_units,1,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,ai_anims,1,") != std::string::npos);
     CHECK(csv.find(",3,interval120,callback,1,") != std::string::npos);
     unsigned rows = 0;
     while (std::getline(slow, line)) {
@@ -122,7 +124,10 @@ static int LocalCapture() {
         CHECK(values[3 + Count + EventsExecuted] == (rows ? 0u : 2u));
         CHECK(values[3 + Count + AiCalls] == (rows ? 0u : 2u));
         CHECK(values[3 + Count + PeakEventType] == (rows ? 0u : 17u));
-        CHECK(values[3 + Count + PeakAiRtti] == (rows ? 0u : 1u));
+        CHECK(values[3 + Count + PeakAiRtti] == (rows ? 0u : 4u));
+        CHECK(values[3 + Count + PeakAiAnimIndexPlusOne] == (rows ? 0u : 73u));
+        CHECK(values[3 + Count + TerrainReused] == (rows ? 0u : 2601u));
+        CHECK(rows ? !values[3 + BlitPublish] : values[3 + BlitPublish] >= 1999);
         CHECK(rows ? values[3 + Count + PeakEventUs] == 0 : values[3 + Count + PeakEventUs] >= 1999);
         CHECK(rows ? values[3 + Count + PeakAiUs] == 0 : values[3 + Count + PeakAiUs] >= 9999);
         CHECK(rows ? values[3 + ReplaySelect] == 0 : values[3 + ReplaySelect] >= 999);
@@ -246,7 +251,7 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v2.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v3.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
     std::ofstream(legacy) << "pid,match,frame,work_us\n";
     const auto oldSize = std::filesystem::file_size(legacy);

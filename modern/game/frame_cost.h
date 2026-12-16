@@ -15,14 +15,16 @@ enum Stage {
     AudioUpdate, AudioEvents, SoundService, SpeakAI, ThemeAI, MouseService,
     AiUnits, AiInfantry, AiAircraft, AiBuildings, AiAnims, AiBullets, AiParticles, AiOther,
     FxSpotlight, FxLaser, FxBolt, FxTrail, FxBeam,
-    TileBase, TileFog, TileOverlay, TileTerrain, TileShadow, ReplaySelect, Count
+    TileBase, TileFog, TileOverlay, TileTerrain, TileShadow, ReplaySelect,
+    BlitSetup, BlitCopy, BlitFallback, BlitPublish, PublishPlanes, PublishCommands, InputControls, InputScreenAI, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
     OtherDraws, VoxelQueued, SceneCommands, TerrainCpu, SelectedReplays, PublishedReplays,
     FlushReplays, SidebarReplays, ReplayCommands, Presents, CpuVoxels, RleFallbacks, QueuedCommands,
     ClientLaunch, GameSpeed, ProcessCpus, DDrawLoaded, WarpPresents,
-    CpuTimeValid, EventsExecuted, PeakEventType, PeakEventUs, AiCalls, PeakAiRtti, PeakAiUs, ShadowCulls, MetricCount
+    CpuTimeValid, EventsExecuted, PeakEventType, PeakEventUs, AiCalls, PeakAiRtti, PeakAiUs, ShadowCulls,
+    TerrainBudgetDrops, TerrainReused, VisibleComparedPixels, VisibleFallbacks, PeakAiAnimIndexPlusOne, MetricCount
 };
 constexpr unsigned SlowUs = 33000;
 struct Distribution {
@@ -64,13 +66,14 @@ void Flush();
 long long Now();
 long long Record(Stage stage, long long start);
 // Snapshot the ID before dispatch. AI and event handlers may remove their own object.
-void RecordCall(Stage stage, unsigned kind, long long start);
+void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne = 0);
 struct CallTimer {
     Stage stage;
     unsigned kind;
     long long start;
-    CallTimer(Stage s, unsigned id) : stage(s), kind(id), start(active ? Now() : 0) {}
-    ~CallTimer() { if (start) RecordCall(stage, kind, start); }
+    unsigned animIndexPlusOne;
+    CallTimer(Stage s, unsigned id, unsigned anim = 0) : stage(s), kind(id), start(active ? Now() : 0), animIndexPlusOne(anim) {}
+    ~CallTimer() { if (start) RecordCall(stage, kind, start, animIndexPlusOne); }
 };
 struct Timer {
     Stage stage;
