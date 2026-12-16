@@ -27,6 +27,8 @@ static void IncomeChecks(RulesClass &rules)
     refinery.IsRefinery = true;
     BuildingClass dock(&refinery, &owner), bunker(&silo, &owner);
     Register(owner, dock);
+    const auto oldSessionType = Session.Type;
+    Session.Type = GAME_SKIRMISH;
     Deposit(owner, dock, 2, ore.HeapID);
     Check(!CanStore(refinery) && owner.Capacity == 0 && owner.Credits == 20,
         "legacy refinery credits directly without storage pips");
@@ -37,8 +39,8 @@ static void IncomeChecks(RulesClass &rules)
     Check(owner.Capacity == 6 && owner.StorageRefineries == 1 && !NeedsSilos(owner),
         "storage capacity and registration are idempotent");
     Deposit(owner, dock, 5, ore.HeapID);
-    Deposit(owner, dock, 4, gems.HeapID);
-    owner.Give_Tiberium(1, ore.HeapID);
+    Deposit(owner, dock, 4, gems.HeapID, 1.0f / 3.0f);
+    Check(owner.HarvestedCredits == 110, "harvest statistics count stored ore and liquid bonuses but not overflow");
     Check(owner.Credits == 30 && owner.Available_Money() == 110 && owner.StorageSpace == nullptr &&
         owner.Tiberium.Get_Amount(ore.HeapID) == 5 && owner.Tiberium.Get_Amount(gems.HeapID) == 1 &&
         NeedsSilos(owner), "full silos discard overflow and keep purifier money liquid");
@@ -54,6 +56,9 @@ static void IncomeChecks(RulesClass &rules)
     Check(!rival.StorageSupply && !rival.StorageSpace && rival.Credits == 40 &&
         rival.Available_Money() == 40 && !bunker.Storage.Get_Total_Amount(),
         "liquidation does not credit the same ore twice");
+    Check(owner.HarvestedCredits == 110 && rival.HarvestedCredits == 0,
+        "capture, spending and liquidation never count as new harvests");
+    Session.Type = oldSessionType;
     other.IncomeMult = 1.25f;
     Register(rival, bunker);
     Deposit(rival, dock, 0.5f, ore.HeapID);

@@ -4484,13 +4484,13 @@ void InfantryClass::FUN_00522D50(TechnoClass * building)
 			if (removed > 0) {
 				unloaded = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				AresIncome::Deposit(*house, *building, removed, slot);
+				AresIncome::Deposit(*house, *building, removed, slot, bonus);
 #else
 				house->Give_Tiberium(removed, slot);
-#endif
 				if (bonus > 0) {
 					house->Give_Tiberium(bonus, slot);
 				}
+#endif
 			}
 		}
 		slot = Storage.First_Used_Slot();

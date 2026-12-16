@@ -3385,11 +3385,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							Animation.Set_Stage(0);
 						} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							AresIncome::Deposit(*owner, *building, removed, slot);
+							AresIncome::Deposit(*owner, *building, removed, slot, bonus);
 #else
 							owner->Give_Tiberium(removed, slot);
-#endif
 							if (bonus > 0.0f) owner->Give_Tiberium(bonus, slot);
+#endif
 							Animation.Set_Stage(0);
 						}
 					} else {

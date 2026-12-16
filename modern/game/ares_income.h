@@ -30,7 +30,7 @@ bool CanStore(BuildingTypeClass const &type);
 bool NeedsSilos(HouseClass const &owner);
 void Register(HouseClass &owner, BuildingClass &building);
 void Remove(HouseClass &owner, BuildingClass &building, bool liquidate);
-void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, int slot);
+void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, int slot, float bonus = 0);
 int Withdraw(HouseClass &owner, int amount);
 int SpillBails(int capacity, float load);
 void DestroyStock(BuildingClass &building);

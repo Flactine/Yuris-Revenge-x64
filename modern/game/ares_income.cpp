@@ -222,9 +222,8 @@ void Remove(HouseClass &owner, BuildingClass &b, bool liquidate)
     }
 }
 
-void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, int slot)
+static void StoreOre(HouseClass &owner, TechnoClass const &destination, float amount, int slot)
 {
-    if (slot < 0 || slot >= 4 || slot >= Tiberiums.Count() || !(amount > 0)) return;
     if ((Session.Type != GAME_NORMAL && !owner.IsHuman) || destination.Fetch_RTTI() != RTTI_BUILDING ||
         !AcceptsOre(*static_cast<BuildingClass const &>(destination).Class)) {
         owner.Give_Tiberium(amount, slot);
@@ -243,6 +242,27 @@ void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, in
         amount -= accepted;
         Changed(owner, b);
         if (owner.StorageSpace == &b) break;
+    }
+}
+
+void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, int slot, float bonus)
+{
+    if (slot < 0 || slot >= 4 || slot >= Tiberiums.Count() || !(amount > 0)) return;
+    // Track only an actual unload, never a stock transfer, sale or refund.
+    // Keep this value identical on peers regardless of local logging options.
+    const bool track = Session.Type == GAME_SKIRMISH || Session.Type == GAME_IPX;
+    const bool useStock = track && owner.StorageSpace && owner.IsHuman;
+    const auto balance = [&] { return useStock ? owner.Available_Money() : owner.Credits; };
+    const int before = track ? balance() : 0;
+    StoreOre(owner, destination, amount, slot);
+    if (bonus > 0) owner.Give_Tiberium(bonus, slot);
+    if (track) {
+        const int after = balance();
+        if (after > before) {
+            const unsigned gain = unsigned(after) - unsigned(before);
+            owner.HarvestedCredits += gain < UINT_MAX - owner.HarvestedCredits
+                ? gain : UINT_MAX - owner.HarvestedCredits;
+        }
     }
 }
 
