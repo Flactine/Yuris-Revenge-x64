@@ -79,11 +79,13 @@ struct Reader {
     }
 };
 
-bool SafePath(std::string_view path, bool save)
+enum class LocalPath { Map, Save, Directory };
+
+bool SafePath(std::string_view path, LocalPath kind)
 {
     if (path.empty() || path.find_first_of(":*?\"<>|\r\n\t") != path.npos) return false;
-    // Scenarios may be relative to the game directory. Saved games are
-    // names only, since the engine supplies the Saved Games directory.
+    // SaveGameName must be a leaf. Validate every component of a map or
+    // SavedGameDir before making any file-system calls.
     for (;;) {
         const auto end = path.find_first_of("/\\");
         const auto part = path.substr(0, end);
@@ -95,13 +97,14 @@ bool SafePath(std::string_view path, bool save)
         if (stem.size() == 4 && stem[3] >= '0' && stem[3] <= '9' &&
             (!_strnicmp(stem.data(), "COM", 3) || !_strnicmp(stem.data(), "LPT", 3))) return false;
         if (end == path.npos) break;
-        if (save) return false;
+        if (kind == LocalPath::Save) return false;
         path.remove_prefix(end + 1);
     }
+    if (kind == LocalPath::Directory) return true;
     const auto dot = path.rfind('.');
     if (dot == path.npos) return false;
     const char* ext = path.data() + dot;
-    return save ? !_stricmp(ext, ".sav") :
+    return kind == LocalPath::Save ? !_stricmp(ext, ".sav") :
         !_stricmp(ext, ".ini") || !_stricmp(ext, ".map") || !_stricmp(ext, ".yrm") || !_stricmp(ext, ".mpr");
 }
 
@@ -220,9 +223,9 @@ void ReadSlots(const Reader& read, Config& cfg)
             read.Number(key, slot.country, -1, INT_MAX, "HouseCountries");
             read.Number(key, slot.color, -1, INT_MAX, "HouseColors");
             read.Number(key, slot.difficulty, -1, 2, "HouseHandicaps");
-            read.Number(key, slot.difficulty, -1, 2, "HandicapDifficulty");
             if (slot.difficulty < 0) slot.difficulty = cfg.aiDifficulty;
         }
+        read.Number(key, slot.handicapDifficulty, -1, 2, "HandicapDifficulty");
         if (network) {
             if (slot.country < 0) read.Invalid("HouseCountries", key);
             if (unsigned(slot.color) >= AresUI::SlotColors::Limit || (usedColors & (1u << slot.color)))
@@ -312,12 +315,12 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     // On load the client may emit a dummy spawnmap.ini. Never start it.
     if (load) {
         const auto* file = read.Get("SaveGameName");
-        if (!file || strlen(file) >= sizeof cfg.saveGame || !SafePath(file, true))
+        if (!file || strlen(file) >= sizeof cfg.saveGame || !SafePath(file, LocalPath::Save))
             return reject(L"Expected a local .SAV filename in [Settings] SaveGameName.");
         strcpy_s(cfg.saveGame, file);
     } else {
         const auto* file = read.Get("Scenario");
-        if (!file || strlen(file) >= sizeof cfg.scenario || !SafePath(file, false))
+        if (!file || strlen(file) >= sizeof cfg.scenario || !SafePath(file, LocalPath::Map))
             return reject(L"Expected a relative map filename in [Settings] Scenario.");
         strcpy_s(cfg.scenario, file);
     }
@@ -327,7 +330,24 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
     }
     read.Text("UIMapName", cfg.mapName);
+    read.Flag("SkipScoreScreen", cfg.skipScoreScreen);
+    read.Flag("DisableGameSpeed", cfg.disableGameSpeed);
+    if (cfg.HasRoster()) {
+        read.Flag("AINamesByDifficulty", cfg.aiNamesByDifficulty);
+        read.Flag("Observer.ShowAIOnSidebar", cfg.observerShowAI);
+        read.Text("UIGameMode", cfg.uiGameMode);
+    }
     if (!network) {
+        if (const auto* dir = read.Get("SavedGameDir")) {
+            std::string path(dir);
+            if (path.size() >= sizeof cfg.savedGameDir)
+                return reject(L"Invalid spawn.ini setting [Settings] SavedGameDir.");
+            for (char& c : path) if (c == '/') c = '\\';
+            if (!path.empty() && path.back() == '\\') path.pop_back();
+            if (!SafePath(path, LocalPath::Directory))
+                return reject(L"Expected a relative directory in [Settings] SavedGameDir.");
+            strcpy_s(cfg.savedGameDir, path.c_str());
+        }
         read.Flag("DisableSaveLoad", cfg.disableSaveLoad);
         read.Number("AutoSaveInterval", cfg.autoSaveInterval, 0, INT_MAX);
         read.Number("AutoSaveCount", cfg.autoSaveCount, 0, INT_MAX);

@@ -78,6 +78,7 @@ class Handshake {
             add(slot.start);
             add(slot.startingCredits);
             add(slot.difficulty);
+            add(slot.handicapDifficulty);
             add(slot.allies);
             add(slot.spectator);
             if (h < cfg.playerCount) {

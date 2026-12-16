@@ -31,6 +31,19 @@ static void SpawnConfigChecks()
     Config cfg;
     std::wstring error;
     auto parse = [&](std::string_view bytes) { return ParseConfig(bytes, cfg, error); };
+    const std::string game = "[Settings]\nScenario=spawnmap.ini\nAIPlayers=1\n";
+    Check(parse(game) && !cfg.disableGameSpeed && !cfg.skipScoreScreen && !cfg.aiNamesByDifficulty &&
+        cfg.slots[0].handicapDifficulty == -1 && cfg.slots[1].handicapDifficulty == -1,
+        "default client controls and unmodified player handicaps");
+    Check(parse(game + "DisableGameSpeed=yes\nSkipScoreScreen=1\nAINamesByDifficulty=true\n"
+        "[HouseHandicaps]\nMulti2=0\n[HandicapDifficulty]\nMulti1=2\nMulti2=-1\n") &&
+        cfg.disableGameSpeed && cfg.skipScoreScreen && cfg.aiNamesByDifficulty &&
+        cfg.slots[0].handicapDifficulty == 2 && cfg.slots[1].handicapDifficulty == -1 &&
+        cfg.slots[1].difficulty == 0, "human override and AI -1 leave the lobby AI difficulty intact");
+    Check(!parse(game + "[HandicapDifficulty]\nMulti1=3\n") && error.find(L"Multi1") != error.npos &&
+        !parse(game + "[HandicapDifficulty]\nMulti2=-2\n") &&
+        !parse(game + "AINamesByDifficulty=maybe\n") && !parse(game + "DisableGameSpeed=2\n") &&
+        !parse(game + "SkipScoreScreen=onward\n"), "reject invalid handicaps and client control flags");
     const std::wstring nickname = L"\u51cc\u98ce\u4e4b\u4e91\u6d4b\u8bd5\u73a9\u5bb6";
     const auto scenario = YR::Unicode::Utf8(L"Maps\\\u906d\u9047\u6218 \u5730\u56fe.map");
     const auto input = "[Settings]\nAIPlayers=1\nScenario=" + scenario + "\nName=" + YR::Unicode::Utf8(nickname);
@@ -79,7 +92,7 @@ static void SpawnConfigChecks()
                 "AIPlayers=7\nAIDifficulty=2\nSeed=4294967295\n[IsSpectator]\nMulti1=1\n"
                 "[HandicapDifficulty]\nMulti8=0\n[SpawnLocations]\nMulti2=7\nMulti8=7\n") &&
         cfg.slots[0].spectator && cfg.slots[0].allies == 0 && cfg.slots[1].difficulty == 2 &&
-        cfg.slots[7].difficulty == 0 && cfg.slots[1].start == 7 && cfg.slots[7].start == 7,
+        cfg.slots[7].difficulty == 2 && cfg.slots[7].handicapDifficulty == 0 && cfg.slots[1].start == 7 && cfg.slots[7].start == 7,
         "spawn accepts an offline observer, full roster, handicap override, stacked starts and protocol defaults");
     Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSinglePlayer=Yes\nCampaignID=-1\nGameSpeed=3\n"
                 "ReadMissionSection=yes\nDifficultyModeHuman=2\nDifficultyModeComputer=0\n"
@@ -136,6 +149,11 @@ static void SpawnConfigChecks()
         "[HouseColors]\nMulti3=0\nMulti4=7\n[SpawnLocations]\nMulti1=2\nMulti2=0\nMulti3=0\n"
         "[Multi1_Alliances]\nHouseAllyOne=2\n[Multi3_Alliances]\nHouseAllyTwo=0\n";
     const auto direct = room + "Host=True\n" + first + peer + second + houses;
+    Check(parse(direct + "[HandicapDifficulty]\nMulti1=2\nMulti2=1\nMulti3=0\n") &&
+        cfg.slots[cfg.players[0].house].handicapDifficulty == 1 &&
+        cfg.slots[cfg.players[1].house].handicapDifficulty == 2 &&
+        cfg.slots[2].handicapDifficulty == 0 && cfg.slots[2].difficulty == 2,
+        "network handicaps use MultiN order independently of local peer order");
     Check(parse(direct) && cfg.mode == Mode::Network && cfg.host && cfg.seed == 0 && cfg.gameID == 42 &&
         cfg.playerCount == 2 && cfg.aiPlayers == 1 && cfg.protocol == 2 && cfg.frameSendRate == 7 &&
         cfg.maxAhead == 42 && cfg.credits == 16000 && !cfg.tunnelPort && !cfg.tunnelIp[0] &&
@@ -216,6 +234,16 @@ static void SpawnConfigChecks()
         "[HouseCountries]\nMulti3=2\nMulti4=3\n[HouseColors]\nMulti3=1\nMulti4=4\n" + observers) &&
         cfg.Observer(0) && cfg.Observer(1) && !cfg.Observer(2) && !cfg.Observer(3) &&
         !StartError(cfg, 2) && StartError(cfg, 1), "two observers watch two AIs on a two-start map");
+    Check(!cfg.observerShowAI && !cfg.ShowOnObserverSidebar(0, true) &&
+        !cfg.ShowOnObserverSidebar(2, false), "observer sidebar hides observers and AI by default");
+    const std::wstring modeName = L"\u56e2\u961f\u5bf9\u6218";
+    Check(parse(aiRoom + "Observer.ShowAIOnSidebar=yes\nUIGameMode=" + YR::Unicode::Utf8(modeName) +
+        "\nHost=True\n" + first + peer + second +
+        "[HouseCountries]\nMulti3=2\nMulti4=3\n[HouseColors]\nMulti3=1\nMulti4=4\n" + observers) &&
+        cfg.uiGameMode == modeName && !cfg.ShowOnObserverSidebar(0, true) &&
+        !cfg.ShowOnObserverSidebar(1, true) && cfg.ShowOnObserverSidebar(2, false) &&
+        cfg.ShowOnObserverSidebar(3, false) && !cfg.ShowOnObserverSidebar(4, false),
+        "localized mode and two AI rows without spectators or map extras");
     ObservedTeams networkTeams;
     for (unsigned id : {0u, 1u, 2u, 3u}) networkTeams.Include(cfg, id);
     Check(cfg.aiOnly && cfg.hasSpectators && cfg.AfterDefeat(2, 0, false) == DefeatAction::Continue &&
@@ -223,6 +251,10 @@ static void SpawnConfigChecks()
         "two observers cannot settle an ongoing AI battle");
     Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSpectator=True\nAIPlayers=7\nAlliesAllowed=True\n"
                 "[SpawnLocations]\nMulti1=90\n") && cfg.aiOnly, "seven AI free-for-all");
+    Check(!cfg.uiGameMode[0] && !cfg.ShowOnObserverSidebar(7, false), "other lobbies retain their own defaults");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSpectator=True\nAIPlayers=7\n"
+        "Observer.ShowAIOnSidebar=1\n") && cfg.ShowOnObserverSidebar(7, false) &&
+        !cfg.ShowOnObserverSidebar(8, true), "offline observer can see the last AI but no ninth row");
     for (unsigned remaining = 7; remaining > 0; --remaining) {
         ObservedTeams teams;
         for (unsigned id = 0; id <= remaining; ++id) teams.Include(cfg, id);

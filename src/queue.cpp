@@ -4684,7 +4684,14 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 					if (Session.EnableMultiplayerDebug && Session.DrawMPDebugStats) {
 						surface->Fill_Rect(Rect(count_stall * 100 + 140, 400, 40, 3), DSurface::Build_Hicolor_Pixel(255, 40, 40));
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// The missing command may be from a different peer. With
+					// frame runway left Can_Advance even sets frame_stall to -1.
+					if (static_cast<unsigned>(count_stall) < MAX_PLAYERS)
+						Session.ConnectionStats[count_stall].CommandCountStalls++;
+#else
 					Session.ConnectionStats[frame_stall].CommandCountStalls++;
+#endif
 				}
 				stall_drawn = true;
 			}

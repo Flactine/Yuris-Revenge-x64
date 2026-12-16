@@ -1783,6 +1783,23 @@ static const YR::Spawn::Config* SpawnRoster()
 	const auto* spawn = YR::Spawn::Current();
 	return spawn && spawn->HasRoster() ? spawn : nullptr;
 }
+
+static wchar_t const* SpawnAIName(int difficulty)
+{
+	// CnCNet names opponents by their lobby setting, before CompEasyBonus
+	// or a separate HandicapDifficulty override changes their actual bonuses.
+	char const* label = nullptr;
+	switch (difficulty) {
+		case DIFF_EASY:   label = "GUI:AIHard"; break;
+		case DIFF_NORMAL: label = "GUI:AINormal"; break;
+		case DIFF_HARD:   label = "GUI:AIEasy"; break;
+	}
+	if (label) {
+		auto const* text = StringTable::LoadString(label, nullptr, __FILE__, __LINE__);
+		if (text && *text && wcsncmp(text, L"MISSING:", 8)) return text;
+	}
+	return StringTable::LoadString("TXT_COMPUTER", nullptr, __FILE__, __LINE__);
+}
 #endif
 
 // FUNCTION: GAMEMD 0x00686890
@@ -2454,7 +2471,12 @@ void Assign_Houses(void)
 		}
 
 		housep->Control.TechLevel = BuildLevel;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int handicap = spawn ? spawn->slots[i].handicapDifficulty : -1;
+		housep->Assign_Handicap(handicap < 0 ? DIFF_NORMAL : static_cast<DiffType>(handicap));
+#else
 		housep->Assign_Handicap(DIFF_NORMAL);
+#endif
 
 		player->Player.ID = housep->HeapID;
 	}
@@ -2493,7 +2515,12 @@ void Assign_Houses(void)
 				Scen->TeamsPresent = true;
 			}
 			housep->IniName = TStringID<HOUSE_NAME_MAX>("Computer");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* ai = spawn ? &spawn->slots[count + ai_count - 1] : nullptr;
+			wcsncpy_s(housep->UIName, SpawnAIName(ai && spawn->aiNamesByDifficulty ? ai->difficulty : -1), _TRUNCATE);
+#else
 			wcscpy(housep->UIName, StringTable::LoadString("TXT_COMPUTER", NULL, "D:\\ra2mdpost\\Scenario.CPP", 4032));
+#endif
 
 			if (Session.Type != GAME_NORMAL) {
 				housep->IQ = Rule->MaxIQ;
@@ -2503,6 +2530,9 @@ void Assign_Houses(void)
 			if (Session.Players.Count() > 1 && Rule->IsCompEasyBonus && difficulty > 0) {
 				difficulty--;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ai && ai->handicapDifficulty >= 0) difficulty = ai->handicapDifficulty;
+#endif
 			housep->Assign_Handicap((DiffType)difficulty);
 		}
 	}

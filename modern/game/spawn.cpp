@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
-#include "game/spawn.h"
+#include "game/spawn_save.h"
 #include "game/client_assets.h"
 #include "ccfile.h"
 #include "geometry.h"
@@ -133,6 +133,9 @@ bool Prepare()
 {
     std::wstring error;
     if (!ReadConfig(request, error)) return Fail(error.c_str());
+    if (request.mode != Mode::Network && (request.mode == Mode::Load || !request.disableSaveLoad)
+        && !CheckSaveDirectory(request, false))
+        return Fail(L"Cannot access [Settings] SavedGameDir. Use a local folder without links or junctions.");
     Session.LoadGame = false;
     Session.Type = request.mode == Mode::Skirmish ? GAME_SKIRMISH : GAME_NORMAL;
     if (request.mode == Mode::Load) return LoadSaved(request);

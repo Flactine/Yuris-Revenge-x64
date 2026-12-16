@@ -2484,7 +2484,14 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 		Map.Update_Diplomacy_Rows(dialog);
 		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 			HWND modeLabel = GetDlgItem(dialog, 0x426);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* lobby = YR::Spawn::Current();
+			const wchar_t* name = lobby && lobby->uiGameMode[0] ? lobby->uiGameMode :
+				(Session.MPGameMode ? Session.MPGameMode->UIName.text() : L"");
+			SendMessage(modeLabel, 0x4b2, 0, (LPARAM)name);
+#else
 			SendMessage(modeLabel, 0x4b2, 0, (LPARAM)Session.MPGameMode->UIName.text());
+#endif
 		}
 		HWND label = GetDlgItem(dialog, 0x71B);
 		SendMessage(label, 0x4b2, 0, (LPARAM)Session.Options.ScenarioDescription);

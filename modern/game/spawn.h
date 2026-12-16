@@ -19,14 +19,16 @@ struct Slot {
     int country = -1, color = -1, start = -1, difficulty = -1;
     unsigned allies = 0; // bit n refers to Multi(n+1)
     bool spectator = false;
+    int handicapDifficulty = -1; // Explicit post-assignment override, including human players.
     int startingCredits = 0; // Final whole credits, resolved once after MultiN ordering.
 };
 enum class DefeatAction { Finish, Continue, Observe };
 struct Config {
     Mode mode = Mode::Skirmish;
     char scenario[260] = "spawnmap.ini", saveGame[260]{};
+    char savedGameDir[260] = "Saved Games";
     char missionSection[260]{};
-    wchar_t name[64] = L"Player", mapName[128]{};
+    wchar_t name[64] = L"Player", mapName[128]{}, uiGameMode[128]{};
     Slot slots[8]{}; // MultiN order: humans by color, then computers.
     Peer players[8]{}; // Network only: local player, then Other1 to Other7.
     int playerCount = 1;
@@ -44,6 +46,8 @@ struct Config {
     int campaignID = -1, humanDifficulty = 1, computerDifficulty = 1, customMissionID = 0;
     unsigned autoSaveInterval = 7200, autoSaveCount = 5, nextAutoSaveNumber = 0;
     bool disableSaveLoad = false;
+    bool disableGameSpeed = false, skipScoreScreen = false, aiNamesByDifficulty = false;
+    bool observerShowAI = false;
     bool bases = true, bridgeDestroy = true, crates = false, shortGame = false;
     bool superweapons = true, buildOffAlly = false, multiEngineer = false;
     bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
@@ -56,6 +60,11 @@ struct Config {
         if (alive <= 1 || (!humans && !continueWithoutHumans && !hasSpectators))
             return DefeatAction::Finish;
         return localDefeat && defeatedBecomesObserver ? DefeatAction::Observe : DefeatAction::Continue;
+    }
+    bool ShowOnObserverSidebar(unsigned house, bool human) const
+    {
+        return house < 8 && house < unsigned(playerCount + aiPlayers) &&
+            !Observer(house) && (human || observerShowAI);
     }
     bool Observer(unsigned house) const
     {

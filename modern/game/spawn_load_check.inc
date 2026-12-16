@@ -56,12 +56,43 @@ static void SpawnLoadChecks()
     cfg.mode = Mode::Network;
     Check(!loaded.Due(cfg, 4, 15100), "network sessions never emit offline autosaves");
 
-    Check(SavePath("SAVE0001.SAV", true) == "Saved Games\\SAVE0001.SAV" &&
-        SavePath("*.SAV", true) == "Saved Games\\*.SAV",
+    Check(parse(mission) && !strcmp(cfg.savedGameDir, "Saved Games"), "default saved-game directory");
+    Check(SavePath("SAVE0001.SAV", &cfg) == "Saved Games\\SAVE0001.SAV" &&
+        SavePath("*.SAV", &cfg) == "Saved Games\\*.SAV",
         "client launches enumerate and load from the same Saved Games directory");
-    Check(SavePath("Maps\\Pack/ALL01md.sav", true) == "Saved Games\\ALL01md.sav",
+    Check(SavePath("Maps\\Pack/ALL01md.sav", &cfg) == "Saved Games\\ALL01md.sav",
         "campaign autosaves use the scenario basename in the client directory");
-    Check(SavePath("SAVE0001.SAV", false) == "SAVE0001.SAV" &&
-        SavePath("SAVEGAME.NET", true) == "SAVEGAME.NET" && SavePath("*.YRM", true) == "*.YRM",
+    Check(SavePath("SAVE0001.SAV", nullptr) == "SAVE0001.SAV" &&
+        SavePath("SAVEGAME.NET", &cfg) == "SAVEGAME.NET" && SavePath("*.YRM", &cfg) == "*.YRM",
         "standalone saves and non-save dialogs retain their original paths");
+
+    const std::string load = "[Settings]\nLoadSaveGame=1\nSaveGameName=GAME.SAV\nSavedGameDir=";
+    const auto folder = YR::Unicode::Utf8(L"Mods\\\u66d9\u5149 \u4e4b\u6218");
+    Check(parse(load + folder + "/") && SavePath(cfg.saveGame, &cfg) == folder + "\\GAME.SAV" &&
+        SavePath("*.SAV", &cfg) == folder + "\\*.SAV" &&
+        SavePath("Maps/Pack/Auto.SAV", &cfg) == folder + "\\Auto.SAV",
+        "nested UTF-8 save folder for explicit load, enumeration and autosave");
+    Check(parse(mission + "SavedGameDir=Profiles/Player 1/\n") &&
+        SavePath("Game.sav", &cfg) == "Profiles\\Player 1\\Game.sav", "normalize client separators");
+    for (const char* path : {"..", ".", "Profiles/../outside", "\\\\host\\dir", "D:\\Save",
+             "/absolute", "a//b", "a/CON", "a/LPT2.ext", "a/space /b", "a/*.sav", "NUL/"})
+        Check(!parse(load + path) && error.find(L"SavedGameDir") != error.npos, "invalid save directory");
+    Check(!parse(load + std::string(260, 's')), "oversized save directory rejected without truncation");
+
+    // Use an exclusively created fixture under the test working directory.
+    const auto root = L"spawn-save-check-" + std::to_wstring(GetCurrentProcessId());
+    const auto child = root + L"\\\u5b58\u6863";
+    const auto nested = child + L"\\Slot 1";
+    const bool owned = CreateDirectoryW(root.c_str(), nullptr) != FALSE;
+    Check(owned, "create private save path fixture");
+    if (owned) {
+        Check(parse(load + YR::Unicode::Utf8(nested)) && CheckSaveDirectory(cfg, false) &&
+            GetFileAttributesW(child.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            CheckSaveDirectory(cfg, true) && CheckSaveDirectory(cfg, true) &&
+            GetFileAttributesW(nested.c_str()) != INVALID_FILE_ATTRIBUTES,
+            "only saving creates missing folders, repeat saves reuse them");
+        RemoveDirectoryW(nested.c_str());
+        RemoveDirectoryW(child.c_str());
+        RemoveDirectoryW(root.c_str());
+    }
 }

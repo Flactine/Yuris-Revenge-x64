@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "game/spawn.h"
 #endif
 #include "_map.h"
 #include "geometry.h"
@@ -46,6 +47,26 @@ extern CCToolTip * ToolTips;
 extern bool DAT_00A8EDDC;
 extern int FUN_00407000(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Allow_Game_Speed_Control()
+{
+	const auto* lobby = YR::Spawn::Current();
+	if (lobby && lobby->disableGameSpeed) return false;
+	if (Session.Type == GAME_NORMAL && !DAT_00A8EDDC) return false;
+	if (!lobby) return !Session.MultiplayerObserver;
+	if (!Session.MultiplayerObserver && !YR::Spawn::IsInitialObserver(PlayerPtr)) return true;
+	if (Session.Type == GAME_SKIRMISH || lobby->aiOnly) return true;
+	if (lobby->mode != YR::Spawn::Mode::Network) return false;
+
+	// Only when an observer opens this dialog. Takeovers change IsHuman, so
+	// check at most eight original player slots rather than cache live counts.
+	for (int i = 0; i < lobby->playerCount && i < Houses.Count(); ++i) {
+		const auto* player = Houses[i];
+		if (player && !lobby->Observer(i) && player->IsHuman && !player->IsDefeated)
+			return false;
+	}
+	return true;
+}
+
 extern INT_PTR CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 #else
 extern BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -144,7 +165,13 @@ void GameControlsClass::Set(void)
 	HWND handle;
 
 	handle = GetDlgItem(_Dialog, 0x529);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Hidden sliders retain their template position. Never submit it locally
+	// or enqueue a GAMESPEED event when applying unrelated preferences.
+	if (handle && IsWindowEnabled(handle)) {
+#else
 	if (handle) {
+#endif
 		int gamespeed = 6 - SendMessage(handle, 0x400, 0, 0);
 		if (Options.GameSpeed != gamespeed) {
 			if (GameActive == true && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
@@ -219,7 +246,12 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 	switch (message) {
 		case 0x497:
 			handle = GetDlgItem(window, 0x529);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Allow_Game_Speed_Control()) {
+				EnableWindow(handle, FALSE);
+#else
 			if (Session.Type == GAME_NORMAL && !DAT_00A8EDDC) {
+#endif
 				ShowWindow(handle, SW_HIDE);
 				Tmp = GetDlgItem(window, 0x714);
 				ShowWindow(Tmp, SW_HIDE);
@@ -231,6 +263,7 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 				SendMessage(handle, TBM_SETPOS, TRUE, 6 - Options.GameSpeed);
 			}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			if (Session.MultiplayerObserver) {
 				Tmp = GetDlgItem(window, 0x529);
 				ShowWindow(Tmp, SW_HIDE);
@@ -248,6 +281,7 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 				ShowWindow(Tmp, SW_HIDE);
 			}
 
+#endif
 			handle = GetDlgItem(window, 0x52A);
 			if (handle) {
 				SendMessage(handle, OD_TRACKNUMBERS, 0, 0);

@@ -52,9 +52,14 @@ struct Message {
 void TwoPlayers()
 {
     Config alice = Room(0, 2, 1), bob = Room(1, 2, 1);
-    // Local address information and translated map titles may differ.
+    // Local address information, translated titles and AI labels may differ.
     bob.players[1].port = 42345;
     bob.mapName[0] = L'B';
+    bob.aiNamesByDifficulty = true;
+    bob.uiGameMode[0] = L'B';
+    bob.observerShowAI = true;
+    alice.slots[0].handicapDifficulty = bob.slots[0].handicapDifficulty = 2;
+    alice.slots[2].handicapDifficulty = bob.slots[2].handicapDifficulty = 0;
     Handshake guest(alice, 1, 2, 3), host(bob, 1, 2, 3);
     Message first(guest);
     Check(!guest.Complete() && guest.HostIndex() == -1 && host.HostIndex() == 0, "initial state");
@@ -128,7 +133,7 @@ void NegativeCases()
         return recipient.Accept(1, packet.bytes, packet.size) && recipient.Failed() && !recipient.Complete();
     };
     Handshake future(guest, 1, 2, 3);
-    Check(rejectVersion(local, 0x64010009u), "reject engine with prior simulation and command rules");
+    Check(rejectVersion(local, 0x6401000au), "reject engine without separate house handicaps");
     Check(rejectVersion(future, NetworkProtocol::Version + 1u), "reject unknown future engine");
     Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Make(stale.bytes, 64),
         "failure cannot be cleared by a later packet");
@@ -162,6 +167,8 @@ void NegativeCases()
         changed([](Config& c) { ++c.slots[2].startingCredits; }) &&
         changed([](Config& c) { c.continueWithoutHumans = true; }) &&
         changed([](Config& c) { c.defeatedBecomesObserver = true; }), "credits or defeat settings differ");
+    Check(changed([](Config& c) { c.slots[0].handicapDifficulty = 0; }) &&
+        changed([](Config& c) { c.slots[2].handicapDifficulty = 1; }), "human or computer handicap differs");
     Check(changed([](Config& c) { c.host = false; }), "no host");
     Handshake duplicateHost(Room(0, 2, 0), 1, 2, 3);
     Check(duplicateHost.Accept(1, stale.bytes, stale.size) && duplicateHost.Failed(), "two hosts");

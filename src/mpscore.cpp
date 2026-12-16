@@ -72,6 +72,7 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void MP_Tally_Scores(void);
 INT_PTR CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 #else
 int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -108,6 +109,13 @@ void MPScoreScreen::Present(bool won)
 void MPScoreScreen::Present(void)
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* config = YR::Spawn::Current(); config && config->skipScoreScreen) {
+		// The dialog normally tallies the scores on initialization, including the winner's RNG draw.
+		MP_Tally_Scores();
+		return;
+	}
+#endif
 	FUN_0072D730(Scen->PlayerSideIndex);
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	FUN_0072EAD0(HiddenSurface, &rect);

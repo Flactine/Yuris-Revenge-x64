@@ -513,16 +513,13 @@ static void Sidebar_Grid_Blit_Overlay(int left, int top, Rect const & blitted)
 }
 #endif
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 inline HouseClass * Nth_Valid_House(int n)
 {
 	int found = 0;
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * house = Houses[index];
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (house && house->Class->IsMultiplayPassive != true && !YR::Spawn::IsInitialObserver(house) && house->IsHuman) {
-#else
 		if (house && house->Class->IsMultiplayPassive != true && house != DAT_00AC1198 && house->IsHuman) {
-#endif
 			if (found == n) {
 				return(house);
 			}
@@ -531,6 +528,8 @@ inline HouseClass * Nth_Valid_House(int n)
 	}
 	return(NULL);
 }
+
+#endif
 
 inline int Kills_Of(HouseClass * house)
 {
@@ -667,11 +666,28 @@ void SidebarClass::Init_IO(void)
 		}
 
 		DiplomacyNumHouses = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* lobby = YR::Spawn::Current();
+		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET ||
+			(Session.Type == GAME_SKIRMISH && lobby && lobby->observerShowAI)) {
+			// Build the rows once in house order. Don't restart from house 0
+			// per row or append a ninth sentinel when all slots are occupied.
+			for (int index = 0; index < Houses.Count() && DiplomacyNumHouses < 8; ++index) {
+				HouseClass* house = Houses[index];
+				if (!house || !house->Class || house->Class->IsMultiplayPassive) continue;
+				if (lobby && lobby->HasRoster()) {
+					if (!lobby->ShowOnObserverSidebar(house->HeapID, house->IsHuman)) continue;
+				} else if (!house->IsHuman || YR::Spawn::IsInitialObserver(house)) {
+					continue;
+				}
+				DiplomacyHouses[DiplomacyNumHouses] = house;
+#else
 		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 			DiplomacyHouses[0] = Nth_Valid_House(0);
 
 			while (DiplomacyNumHouses < 8 && DiplomacyHouses[DiplomacyNumHouses] != NULL) {
 				HouseClass * house = DiplomacyHouses[DiplomacyNumHouses];
+#endif
 
 				DiplomacyKills[DiplomacyNumHouses] = Kills_Of(house);
 				DiplomacyOwned[DiplomacyNumHouses] = Owned_Of(house);
@@ -699,7 +715,9 @@ void SidebarClass::Init_IO(void)
 				}
 
 				DiplomacyNumHouses++;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				DiplomacyHouses[DiplomacyNumHouses] = Nth_Valid_House(DiplomacyNumHouses);
+#endif
 			}
 		}
 		unknown_550C = 0;

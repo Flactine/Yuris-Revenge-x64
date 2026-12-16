@@ -302,8 +302,8 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	if (!YR::Common::Engine::CanSave() || YR::Spawn::SaveLoadDisabled()) return false;
     NativeSave::PendingFile pending;
 	const auto target = YR::Spawn::SavePath(file_name);
-	if (YR::Spawn::Enabled() && !CreateDirectoryA(YR::Spawn::SaveDirectory, nullptr) &&
-		GetLastError() != ERROR_ALREADY_EXISTS) return false;
+	if (const auto* config = YR::Spawn::Current(); config && !YR::Spawn::CheckSaveDirectory(*config, true))
+		return false;
 	if (FAILED(pending.Prepare(target.c_str()))) return false;
 	const wchar_t *name = pending.Path();
 #else
