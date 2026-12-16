@@ -71,6 +71,7 @@
 #include "animtype.h"
 #include "game/spawn_save.h"
 #include "game/spawn.h"
+#include "game/spawn_replay.h"
 #include "stringtable.h"
 #include "game/engine_commands.h"
 #include "game/performance_hud.h"
@@ -669,6 +670,9 @@ bool Main_Loop(void)
 #endif
 	drag_select_aborted = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::View();
+#endif
 	if (Session.Record || Session.Play) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer playback_cost(FrameCost::Playback);
@@ -769,6 +773,7 @@ bool Main_Loop(void)
 #endif
 	Queue_AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::EndFrame(Frame);
 	tail_cost.Next(FrameCost::PlanningCleanup);
 	YR::Common::Engine::DrainCaptures();
 #endif

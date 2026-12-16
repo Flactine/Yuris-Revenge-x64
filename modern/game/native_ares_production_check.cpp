@@ -1080,6 +1080,7 @@ static void CountriesChecks()
 #include "defence_check.inc"
 #include "spawn_config_check.inc"
 #include "spawn_statistics_check.inc"
+#include "spawn_replay_check.inc"
 #include "spawn_load_check.inc"
 
 int main()
@@ -1096,6 +1097,7 @@ int main()
     RestoreFailures::UnownedRecords();
     SpawnConfigChecks();
     SpawnStatisticsChecks();
+    SpawnReplayChecks();
     SpawnLoadChecks();
     YR::Tests::TerrainImageOwnership::Run(Check);
     YR::Tests::AIReachability::Run(Check);

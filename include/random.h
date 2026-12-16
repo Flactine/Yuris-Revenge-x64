@@ -40,6 +40,12 @@ class Random2Class {
 			return unsigned(Index1) < TABLE_SIZE && unsigned(Index2) < TABLE_SIZE;
 		}
 		unsigned long long Diagnostic_State_Hash(void) const;
+		void Copy_Replay_State(int &first, int &second, int (&values)[250]) const noexcept
+		{
+			first = Index1;
+			second = Index2;
+			for (int i = 0; i < TABLE_SIZE; ++i) values[i] = Table[i];
+		}
 #endif
 
 		operator int(void) {return(operator()());};

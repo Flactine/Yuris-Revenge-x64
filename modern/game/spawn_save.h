@@ -6,6 +6,7 @@
 
 namespace YR::Spawn {
 // Missing components are allowed on first launch. Create them only on save.
+bool CheckClientDirectory(const char* directory, bool create);
 bool CheckSaveDirectory(const Config& config, bool create);
 
 // Only the local client owns the rotation. Loading a game starts a new

@@ -48,6 +48,8 @@ struct Config {
     int campaignID = -1, humanDifficulty = 1, computerDifficulty = 1, customMissionID = 0;
     unsigned autoSaveInterval = 7200, autoSaveCount = 5, nextAutoSaveNumber = 0;
     bool disableSaveLoad = false;
+    bool recordReplay = false;
+    char replayFileOut[260] = "replay.yrrp";
     bool writeStatistics = false;
     char mapHash[255]{};
     bool disableGameSpeed = false, skipScoreScreen = false, aiNamesByDifficulty = false;

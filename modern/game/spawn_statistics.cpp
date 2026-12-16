@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn_statistics.h"
+#include "game/spawn_replay.h"
 #include "../unicode_text.h"
 #include "geometry.h"
 #include "globals.h"
@@ -181,7 +182,7 @@ void BeginStatistics()
     phase = Phase::Idle;
     if (!Current() || Session.Play || (Session.Type != GAME_SKIRMISH && Session.Type != GAME_IPX)) return;
     const bool text = ClientResultsRequested();
-    if (text || StatisticsEnabled()) phase = Phase::Playing;
+    if (text || StatisticsEnabled() || Replay::Active()) phase = Phase::Playing;
     if (phase == Phase::Playing) startTime = int(std::time(nullptr));
 }
 
@@ -193,8 +194,12 @@ void FinishStatistics(bool sawResult)
     averageFPS = ticks > 0 ? int(60LL * Frame / ticks) : 0;
     const bool completed = sawResult && !Session.OutOfSync;
     phase = completed ? Phase::Completed : Phase::Aborted;
-    if (cfg.writeStatistics && !SaveStatisticsPacket(StatisticsPacket(cfg, completed, ticks / 60, averageFPS, startTime)))
-        OutputDebugStringA("CnCNet: unable to publish stats.dmp (packet size or file error).\n");
+    if (cfg.writeStatistics || Replay::Active()) {
+        auto packet = StatisticsPacket(cfg, completed, ticks / 60, averageFPS, startTime);
+        if (cfg.writeStatistics && !SaveStatisticsPacket(packet))
+            OutputDebugStringA("CnCNet: unable to publish stats.dmp (packet size or file error).\n");
+        if (Replay::Active()) Replay::Statistics(std::move(packet));
+    }
 }
 
 void FlushStatistics()

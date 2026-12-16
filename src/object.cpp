@@ -9,6 +9,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
+#include "game/spawn_replay.h"
 #include "game/frame_cost.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/scenario_display.h"
@@ -475,6 +476,7 @@ void ObjectClass::Unselect(void)
 	if (IsSelected) {
 		CurrentObject.Delete(this);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Spawn::Replay::SelectionChanged();
 		GameExtensions::SelectionChanged();
 #endif
 		IsSelected = false;
@@ -534,6 +536,7 @@ bool ObjectClass::Select(void)
 	SetNavCycleMode(0);
 	IsSelected = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Spawn::Replay::SelectionChanged();
 	GameExtensions::SelectionChanged();
 #endif
 

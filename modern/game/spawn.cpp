@@ -107,7 +107,7 @@ void Enable() { requested = true; }
 bool Enabled() { return requested; }
 bool StatisticsEnabled()
 {
-    return requested && request.writeStatistics && !Session.Play &&
+    return requested && (request.writeStatistics || request.recordReplay) && !Session.Play &&
         (Session.Type == GAME_SKIRMISH || Session.Type == GAME_IPX);
 }
 bool Failed() { return failed; }

@@ -10,10 +10,15 @@
 namespace YR::Spawn {
 bool CheckSaveDirectory(const Config& config, bool create)
 {
+    return CheckClientDirectory(config.savedGameDir, create);
+}
+
+bool CheckClientDirectory(const char* directory, bool create)
+{
     // ParseConfig has already excluded absolute, device and parent paths.
     // Walk prefixes before creating children so a junction cannot redirect
     // a nested client path outside the game. Never scan directory entries.
-    auto path = Unicode::Wide(config.savedGameDir);
+    auto path = Unicode::Wide(directory);
     if (path.empty()) return false;
     for (size_t start = 0;;) {
         const auto end = path.find(L'\\', start);

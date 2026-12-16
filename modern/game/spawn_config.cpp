@@ -79,7 +79,7 @@ struct Reader {
     }
 };
 
-enum class LocalPath { Map, Save, Directory };
+enum class LocalPath { Map, Save, Directory, Replay };
 
 bool SafePath(std::string_view path, LocalPath kind)
 {
@@ -104,6 +104,7 @@ bool SafePath(std::string_view path, LocalPath kind)
     const auto dot = path.rfind('.');
     if (dot == path.npos) return false;
     const char* ext = path.data() + dot;
+    if (kind == LocalPath::Replay) return !_stricmp(ext, ".yrrp") || !_stricmp(ext, ".yrpl");
     return kind == LocalPath::Save ? !_stricmp(ext, ".sav") :
         !_stricmp(ext, ".ini") || !_stricmp(ext, ".map") || !_stricmp(ext, ".yrm") || !_stricmp(ext, ".mpr");
 }
@@ -332,6 +333,16 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Text("Name", cfg.name);
         read.Number("Side", cfg.slots[0].country, -1, INT_MAX);
         read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
+    }
+    // A resumed save has no reproducible initial scenario in a YRRP v1 file.
+    if (!load) {
+        read.Flag("EnableReplayRecording", cfg.recordReplay);
+        if (const auto* path = read.Get("ReplayFileOut"); cfg.recordReplay && path && *path) {
+            if (strlen(path) >= sizeof cfg.replayFileOut || !SafePath(path, LocalPath::Replay))
+                return reject(L"Expected a relative .yrrp or .yrpl filename in [Settings] ReplayFileOut.");
+            strcpy_s(cfg.replayFileOut, path);
+            for (char* c = cfg.replayFileOut; *c; ++c) if (*c == '/') *c = '\\';
+        }
     }
     read.Text("UIMapName", cfg.mapName);
     read.Flag("SkipScoreScreen", cfg.skipScoreScreen);

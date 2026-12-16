@@ -80,6 +80,7 @@
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
 #include "game/spawn.h"
+#include "game/spawn_replay.h"
 #endif
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
@@ -358,6 +359,7 @@ ret_addr:
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::PerfHud::Reset();
+		YR::Spawn::Replay::Begin();
 		YR::Spawn::BeginStatistics();
 		GameExit::Set_Match_Close_Enabled(!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
 #endif
@@ -388,6 +390,7 @@ ret_addr:
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::Spawn::FlushStatistics();
+		YR::Spawn::Replay::Finish();
 		const bool exitApplication = GameExit::Is_Application_Exit_Queued();
 		GameExit::Set_Match_Close_Enabled(false);
 #endif

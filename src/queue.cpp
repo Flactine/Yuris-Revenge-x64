@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/spawn_replay.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
@@ -723,6 +724,9 @@ static void __fastcall Queue_AI_Multiplayer(void)
 
 	Compute_Game_CRC();
 	DAT_00B04474[Frame & 255] = DAT_00AC51FC;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::Checksum(DAT_00AC51FC);
+#endif
 
 	if (Frame == 0 || Session.LoadGame) {
 		for (i = 0; i < MAX_PLAYERS - 1; i++) {
@@ -1938,7 +1942,12 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 					unsigned long timing = DoList.Timing(j);
 					DAT_008373A0 = timeGetTime() - timing;
 					if (DoList[j].Type == EventClass::MEGAMISSION) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (MirrorList.Add(DoList[j]) && YR::Spawn::Replay::Active())
+							YR::Spawn::Replay::Accept(DoList[j]);
+#else
 						MirrorList.Add(DoList[j]);
+#endif
 					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                         // Exclude network waits, input and the local-only exit branch.
@@ -1948,6 +1957,10 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (YR::Spawn::Replay::Active() && DoList[j].Type != EventClass::MEGAMISSION)
+					YR::Spawn::Replay::Accept(DoList[j]);
+#endif
 				DoList[j].IsExecuted = 1;
 			}
 		}
