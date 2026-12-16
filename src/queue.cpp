@@ -1403,7 +1403,12 @@ void __fastcall Cast_Kick_Vote(int kicker, int kickee)
 		}
 
 		DebugString("Player %s votes to kick player %s from the game\n", kicker_name, Ipx.Connection_Name(kickee));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		swprintf(buffer, StringTable::LoadString("TXT_RECONNECT_KICK_RECEIVED", NULL, "D:\\ra2mdpost\\Queue.CPP", 0xd9d),
+			YR::Spawn::MatchName(kicker_name), YR::Spawn::MatchName(Ipx.Connection_Name(kickee)));
+#else
 		swprintf(buffer, StringTable::LoadString("TXT_RECONNECT_KICK_RECEIVED", NULL, "D:\\ra2mdpost\\Queue.CPP", 0xd9d), kicker_name, Ipx.Connection_Name(kickee));
+#endif
 
 		HWND listbox = Reconnect_Message_List(WS_Top_Window());
 		_DrawMessage(-1, buffer, listbox);
@@ -1563,7 +1568,11 @@ BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 				HWND button = GetDlgItem(window, SyncNameButtonControlsIDs[i]);
 				HWND bar = GetDlgItem(window, SyncBarControlIDs[i]);
 				if (i < Session.Players.Count()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					SendMessage(button, 0x4b2, 0, (LPARAM)YR::Spawn::MatchName(Session.Players[i]->Name));
+#else
 					SendMessage(button, 0x4b2, 0, (LPARAM)Session.Players[i]->Name);
+#endif
 					EnableWindow(button, TRUE);
 					EnableWindow(bar, TRUE);
 				} else {
@@ -4352,7 +4361,11 @@ static inline int Process_Reconnect_Dialog(ConnManClass *net, CDTimerClass<Syste
 					}
 					if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 						swprintf(buf, WAIT_TEXT("TXT_RECONNECTING_TO", 3908),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							YR::Spawn::MatchName(Ipx.Connection_Name(Ipx.Connection_ID(oldest_index))));
+#else
 							Ipx.Connection_Name(Ipx.Connection_ID(oldest_index)));
+#endif
 					} else {
 						swprintf(buf, WAIT_TEXT("TXT_RECONNECTING_TO", 3914), Session.Players[1]->Name);
 					}

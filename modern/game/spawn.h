@@ -39,6 +39,7 @@ struct Config {
     std::uint32_t gameID = 0;
     int protocol = 2, frameSendRate = 4, maxAhead = 24;
     int connTimeout = 3600, reconnectTimeout = 2400; // 60 Hz system ticks.
+    bool disableChat = false, quickMatch = false;
     char tunnelIp[16]{};
     std::uint16_t tunnelPort = 0;
     std::uint32_t seed = 0;
@@ -53,6 +54,23 @@ struct Config {
     bool superweapons = true, buildOffAlly = false, multiEngineer = false;
     bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
     bool specialHouseIsAlly = true, readMissionSection = false;
+    enum class Delivery { Skip, Send, Reject };
+    Delivery ChatDelivery(int channel, int slot, unsigned allies, bool observer, const bool (&enabled)[8]) const
+    {
+        if (disableChat || channel < 1 || channel > 3) return Delivery::Reject;
+        if (slot < 0 || slot >= playerCount || slot >= 8 || slot == players[0].house) return Delivery::Skip;
+        if (channel == 3 || (channel == 1 ? enabled[slot] : (allies & (1u << slot)) != 0))
+            return Delivery::Send;
+        return observer ? Delivery::Reject : Delivery::Skip;
+    }
+    // The transport maps the verified sender to a one-based virtual node.
+    int ChatSender(unsigned node, const bool (&enabled)[8]) const
+    {
+        if (disableChat || !node || node > unsigned(playerCount) || node > 8) return -1;
+        const int slot = int(node) - 1;
+        return slot != players[0].house && enabled[slot] ? slot : -1;
+    }
+    const wchar_t* DisplayName(const wchar_t* name) const { return quickMatch ? L"Player" : name; }
     bool HasRoster() const { return mode == Mode::Skirmish || mode == Mode::Network; }
     // Initial spectators can stay for the AI battle. Promoting one defeated
     // player must never change the shared decision on that peer alone.
@@ -105,6 +123,16 @@ inline const Config* NetworkConfig()
 {
     const auto* cfg = Current();
     return cfg && cfg->mode == Mode::Network ? cfg : nullptr;
+}
+inline const wchar_t* MatchName(const wchar_t* name)
+{
+    const auto* cfg = NetworkConfig();
+    return cfg ? cfg->DisplayName(name) : name;
+}
+inline bool ChatDisabled()
+{
+    const auto* cfg = NetworkConfig();
+    return cfg && cfg->disableChat;
 }
 bool Prepare();
 inline bool SaveLoadDisabled()

@@ -47,6 +47,12 @@ class IPXManagerClass : public ConnManClass
 		virtual int Connection_ID(int index) override;
 		wchar_t *Connection_Name(int id);
 		IPXAddressClass * Connection_Address(int id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IPXAddressClass * Connection_Address_At(int index)
+		{
+			return index >= 0 && index < NumConnections ? &Connection[index]->Address : nullptr;
+		}
+#endif
 		virtual int Connection_Index(int id) override;
 		void Set_Connection_Parms(int index, int id, wchar_t *name);
 

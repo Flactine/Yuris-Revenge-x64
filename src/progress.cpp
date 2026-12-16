@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #endif
 #include "rect.h"
@@ -658,7 +661,11 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		} else {
 			for (int i = 0; i < PlayerCount; i++) {
 				ColorScheme * scheme = Player_Scheme(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Draw_Player(scheme, YR::Spawn::MatchName(Session.Players[i]->Name), &pt, i, Field70);
+#else
 				Draw_Player(scheme, Session.Players[i]->Name, &pt, i, Field70);
+#endif
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

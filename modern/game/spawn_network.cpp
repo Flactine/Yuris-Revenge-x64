@@ -13,6 +13,7 @@
 #include "wsproto.h"
 
 void __fastcall FUN_0053F1F0(int);
+namespace Game { extern unsigned char EnableMPSyncDebug; }
 
 namespace YR::Spawn {
 namespace {
@@ -218,6 +219,10 @@ bool StartNetwork(const Config& config)
     if (!MapChecksum(config.scenario, mapCrc))
         return Fail(L"Unable to read the multiplayer map.");
     FUN_0053F1F0(1);
+    if (config.quickMatch) {
+        Session.EnableMultiplayerDebug = Session.DrawMPDebugStats = false;
+        Game::EnableMPSyncDebug = false;
+    }
     Session.NetOpen = false;
     Session.ViaPacketRouter = false;
     Session.UsePacketRouter = false;

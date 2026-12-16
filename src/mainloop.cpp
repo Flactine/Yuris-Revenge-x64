@@ -70,6 +70,7 @@
 #include "game/frame_cost.h"
 #include "animtype.h"
 #include "game/spawn_save.h"
+#include "game/spawn.h"
 #include "stringtable.h"
 #include "game/engine_commands.h"
 #include "game/performance_hud.h"
@@ -941,6 +942,61 @@ extern wchar_t IMECompositionString[];
 extern int IMEComposing;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Send_Spawn_Chat(const YR::Spawn::Config& config, int channel, const wchar_t* text)
+{
+	const int delay = int(Rule->MessageDelay * TICKS_PER_MINUTE);
+	if (config.disableChat) {
+		static int lastNotice = -90;
+		if (Frame < lastNotice || int64_t(Frame) - lastNotice >= 90) {
+			Session.Messages.Add_Message(nullptr, 0, L"Chat is disabled. Message not sent.",
+				GadgetClass::Get_Color_Scheme(), TPF_TEXT, delay, true);
+			lastNotice = Frame;
+		}
+		return;
+	}
+	if (!text || !*text || channel < 1 || channel > 3) return;
+	const int local = config.players[0].house;
+	if (local < 0 || local >= Houses.Count() || !Houses[local]) return;
+
+	// Route once per active peer. Names can collide and observers must not
+	// leak a private conversation to only part of the remaining players.
+	IPXAddressClass* recipients[CONNECT_MAX]{};
+	int count = 0;
+	const unsigned allies = Houses[local]->Allied_House_Mask();
+	const int connections = Ipx.Num_Connections();
+	for (int i = 0; i < connections; ++i) {
+		const auto delivery = config.ChatDelivery(channel, Ipx.Connection_ID(i), allies,
+			Session.MultiplayerObserver, Session.PlayerChatEnabled);
+		if (delivery == YR::Spawn::Config::Delivery::Reject) {
+			Session.Messages.Add_Message(nullptr, 0,
+				StringTable::LoadString("TXT_OBSERVER_CANT_SEND", nullptr, __FILE__, __LINE__),
+				GadgetClass::Get_Color_Scheme(), TPF_TEXT, delay, true);
+			return;
+		}
+		if (delivery == YR::Spawn::Config::Delivery::Send)
+			recipients[count++] = Ipx.Connection_Address_At(i);
+	}
+
+	// The receiver resolves the UTF-16 name from the verified house slot.
+	GlobalPacketType packet{};
+	packet.Command = NET_MESSAGE;
+	packet.Message.NameCRC = Compute_Name_CRC_W(Session.GameName);
+	packet.Message.Color = config.slots[local].color;
+	const size_t length = wcsnlen(text, MAX_MESSAGE_LENGTH);
+	if (length == MAX_MESSAGE_LENGTH) return;
+	memcpy(packet.Message.Buf, text, (length + 1) * sizeof(wchar_t));
+	for (int i = 0; i < count; ++i)
+		Ipx.Send_Global_Message(&packet, sizeof(packet), 1, recipients[i], 0, 0);
+	if (count) Ipx.Service();
+
+	wcscpy(Session.LastMessage, text);
+	Session.Messages.Add_Message(config.DisplayName(Houses[local]->UIName), packet.Message.Color,
+		Session.LastMessage, Session.Color_Index_To_Scheme(packet.Message.Color),
+		TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), delay, false);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055E420
 void Message_Input(KeyNumType &input)
 {
@@ -980,7 +1036,11 @@ void Message_Input(KeyNumType &input)
 			if (beacon) {
 				swprintf(txt, StringTable::LoadString("TXT_BEACON_MESSAGE", 0, "D:\\ra2mdpost\\MainLoop.CPP", 1863));
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				swprintf(txt, StringTable::LoadString("TXT_FROM", 0, "D:\\ra2mdpost\\MainLoop.CPP", 1865), YR::Spawn::MatchName(PlayerPtr->UIName));
+#else
 				swprintf(txt, StringTable::LoadString("TXT_FROM", 0, "D:\\ra2mdpost\\MainLoop.CPP", 1865), PlayerPtr->UIName);
+#endif
 				if (ascii == '\r') {
 					DAT_00ABCE18 = 1;
 				} else if (ascii == '\\') {
@@ -1056,6 +1116,12 @@ void Message_Input(KeyNumType &input)
 		} else if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 			if (BeaconManager.FindSelected(PlayerPtr->HeapID)) {
 				BeaconManager.EditBeaconMessage(Session.Messages.Get_Edit_Buf(), -1, -1, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (const auto* config = YR::Spawn::NetworkConfig()) {
+				Send_Spawn_Chat(*config, DAT_00ABCE18, rc == 3 ?
+					Session.Messages.Get_Edit_Buf() : Session.Messages.Get_Overflow_Buf());
+				if (rc == 4) Session.Messages.Clear_Overflow_Buf();
+#endif
 			} else {
 				if (Session.Type == GAME_INTERNET) {
 					if (rc == 3) {

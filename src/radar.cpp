@@ -2448,6 +2448,12 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 				if (!house->Is_Human_Player()) {
 					ShowWindow(chatControl, SW_HIDE);
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (YR::Spawn::ChatDisabled()) {
+						SendMessage(chatControl, BM_SETCHECK, BST_UNCHECKED, 0);
+						EnableWindow(chatControl, FALSE);
+					} else
+#endif
 					if (!Session.MultiplayerObserver) {
 						SendMessage(chatControl, BM_SETCHECK, Session.PlayerChatEnabled[houseIndex], 0);
 					} else {
@@ -2539,6 +2545,9 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 				FUN_00731840(houseIndex);
 			}
 		} else if (Is_Diplomacy_Control(DiplomacyChatIDs, id)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Spawn::ChatDisabled()) return TRUE;
+#endif
 			int code = HIWORD(wparam);
 			if (code == 1 || code == 0) {
 				bool listen = HIWORD(wparam) == 1;
@@ -2577,7 +2586,11 @@ void RadarClass::FUN_00658330(HWND dialog, int index, HouseClass * house)
 	buffer[0] = 0;
 
 	if (house && house->Class->IsMultiplay) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wcscpy(buffer, YR::Spawn::MatchName(house->UIName));
+#else
 		wcscpy(buffer, house->UIName);
+#endif
 
 		ColorScheme * scheme;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

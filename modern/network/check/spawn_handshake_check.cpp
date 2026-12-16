@@ -163,6 +163,8 @@ void NegativeCases()
         changed([](Config& c) { ++c.slots[1].start; }) &&
         changed([](Config& c) { --c.slots[2].difficulty; }) &&
         changed([](Config& c) { c.shortGame = true; }), "seed, timing, name, house or match settings differ");
+    Check(!changed([](Config& c) { c.disableChat = true; c.quickMatch = true; }),
+        "local chat and name preferences do not affect the handshake");
     Check(changed([](Config& c) { ++c.connTimeout; }) &&
         changed([](Config& c) { ++c.reconnectTimeout; }), "load or reconnect timeout differs");
     Check(changed([](Config& c) { ++c.slots[0].startingCredits; }) &&

@@ -512,6 +512,28 @@ void Windows_Message_Handler(void);
 void Queue_Ipx_Clear(void);
 void __fastcall Stamp_Their_Timing(int index);
 unsigned int Compute_Name_CRC_W(wchar_t * name);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Receive_Spawn_Chat(const YR::Spawn::Config& config)
+{
+	NetNodeType node{};
+	Session.GAddress.Get_Node(node);
+	const int slot = config.ChatSender(node[3], Session.PlayerChatEnabled);
+	if (slot < 0 || slot >= Houses.Count() || !Houses[slot] ||
+		Session.GPacketlen != sizeof(GlobalPacketType)) return;
+	wchar_t text[MAX_MESSAGE_LENGTH];
+	memcpy(text, Session.GPacket.Message.Buf, sizeof text);
+	if (!text[0] || !wmemchr(text, 0, MAX_MESSAGE_LENGTH)) return;
+	const int color = config.slots[slot].color;
+	if (!Session.Messages.Add_Message(config.DisplayName(Houses[slot]->UIName),
+		color, text, Session.Color_Index_To_Scheme(color),
+		TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW),
+		int(Rule->MessageDelay * TICKS_PER_MINUTE), false)) return;
+	wcscpy(Session.LastMessage, text);
+	VocClass::PlayGlobal(Rule->IncomingMessage, 1.0f, 0x2000);
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
+#endif
 void Destroy_Connection(int id, int error);
 bool Process_Global_Packet(GlobalPacketType * packet, IPXAddressClass * address);
 int __fastcall Play_Taunt(char taunt);
@@ -695,6 +717,12 @@ void IPX_Call_Back(void)
 						}
 
 						if (msg_ok) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (const auto* config = YR::Spawn::NetworkConfig()) {
+								Receive_Spawn_Chat(*config);
+								break;
+							}
+#endif
 							wchar_t * name = Narrow_To_Wide(Session.GPacket.Name);
 							Session.Messages.Add_Message(name,
 								Session.GPacket.Message.Color,

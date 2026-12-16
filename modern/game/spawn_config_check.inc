@@ -151,12 +151,40 @@ static void SpawnConfigChecks()
     const auto withNetworkSettings = [&](const std::string& settings) {
         return parse(room + settings + "Host=True\n" + first + peer + second + houses);
     };
-    Check(withNetworkSettings("ConnTimeout=1200\nReconnectTimeout=600\n") &&
-        cfg.connTimeout == 1200 && cfg.reconnectTimeout == 600 &&
-        withNetworkSettings("") && cfg.connTimeout == 3600 && cfg.reconnectTimeout == 2400,
-        "custom and default network waits");
+    bool allowed[8] = {true, true};
+    Check(withNetworkSettings("QuickMatch=yes\nDisableChat=1\nConnTimeout=1200\nReconnectTimeout=600\n") &&
+        cfg.quickMatch && cfg.disableChat && cfg.connTimeout == 1200 && cfg.reconnectTimeout == 600 &&
+        std::wstring_view(cfg.DisplayName(cfg.players[1].name)) == L"Player" &&
+        std::wstring_view(cfg.players[1].name) == L"Plum" && cfg.ChatSender(1, allowed) == -1,
+        "quick match masks display only, disabled chat rejects remote messages");
     Check(!withNetworkSettings("ConnTimeout=0\n") && !withNetworkSettings("ReconnectTimeout=-1\n") &&
-        !withNetworkSettings("ConnTimeout=2147483648\n"), "reject invalid network waits");
+        !withNetworkSettings("ConnTimeout=2147483648\n") && !withNetworkSettings("QuickMatch=maybe\n") &&
+        !withNetworkSettings("DisableChat=invalid\n"), "reject invalid network waits and chat flags");
+    Check(parse(game + "QuickMatch=yes\nDisableChat=yes\nConnTimeout=0\nReconnectTimeout=-5\n") &&
+        !cfg.quickMatch && !cfg.disableChat, "network preferences do not affect skirmish");
+    Check(withNetworkSettings("") && !cfg.quickMatch && !cfg.disableChat && cfg.connTimeout == 3600 &&
+        cfg.reconnectTimeout == 2400 && cfg.DisplayName(cfg.players[0].name) == cfg.players[0].name &&
+        cfg.ChatSender(1, allowed) == 0 && cfg.ChatSender(2, allowed) == -1 &&
+        cfg.ChatSender(0, allowed) == -1 && cfg.ChatSender(3, allowed) == -1 &&
+        cfg.ChatSender(255, allowed) == -1, "virtual chat nodes use MultiN order and exclude local and AI slots");
+    using Delivery = Config::Delivery;
+    Check(cfg.ChatDelivery(1, 0, 0, false, allowed) == Delivery::Send &&
+        cfg.ChatDelivery(2, 0, 0, false, allowed) == Delivery::Skip &&
+        cfg.ChatDelivery(2, 0, 1, false, allowed) == Delivery::Send &&
+        cfg.ChatDelivery(2, 0, 0, true, allowed) == Delivery::Reject &&
+        cfg.ChatDelivery(3, 1, 0, false, allowed) == Delivery::Skip,
+        "allied chat respects live alliances and blocks partial observer delivery");
+    allowed[0] = false;
+    Check(cfg.ChatDelivery(1, 0, 0, false, allowed) == Delivery::Skip &&
+        cfg.ChatDelivery(1, 0, 0, true, allowed) == Delivery::Reject &&
+        cfg.ChatDelivery(3, 0, 0, true, allowed) == Delivery::Send,
+        "selected chat respects mutes while explicit broadcast reaches everyone");
+    cfg.disableChat = true;
+    Check(cfg.ChatDelivery(3, 0, 0, false, allowed) == Delivery::Reject &&
+        cfg.ChatDelivery(2, 0, 1, false, allowed) == Delivery::Reject,
+        "disabled chat also blocks broadcast and allied chat");
+    cfg.disableChat = false;
+    Check(cfg.ChatSender(1, allowed) == -1, "respect individual chat mutes");
     const auto direct = room + "Host=True\n" + first + peer + second + houses;
     Check(parse(direct + "[HandicapDifficulty]\nMulti1=2\nMulti2=1\nMulti3=0\n") &&
         cfg.slots[cfg.players[0].house].handicapDifficulty == 1 &&
