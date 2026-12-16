@@ -1102,7 +1102,13 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					} else {
 						Assign_Destination(NULL, true);
 						QueueMission(MISSION_GUARD, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// The current step is still completing. A nested Process reserves
+						// the next spot before the outer step clears its head-to coordinate.
+						Scatter_Internal(COORD_NONE, true, true, false);
+#else
 						Scatter(COORD_NONE, true, true);
+#endif
 					}
 					return;
 				}
@@ -2164,6 +2170,13 @@ static inline Point2D Cell_Fraction(Coord const & x, Coord const & y)
 // FUNCTION: GAMEMD 0x0051D0D0
 void InfantryClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Scatter_Internal(threat, forced, nokidding, true);
+}
+
+void InfantryClass::Scatter_Internal(Coord const & threat, bool forced, bool nokidding, bool process_now)
+{
+#endif
 	if ((Doing == 0x1b || Doing == 0x1c || Doing == 0x1d || Doing == 0x1e) && forced && nokidding) {
 		Do_Action((DoType)0x1f, false, false);
 	} else if (House->Is_Human_Player()) {
@@ -2199,7 +2212,11 @@ void InfantryClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 
 			if (nearbyloc != CELL_NONE) {
 				Assign_Destination(&Map[nearbyloc]);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (process_now) Locomotion->Process();
+#else
 				Locomotion->Process();
+#endif
 				return;
 			}
 		}

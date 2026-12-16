@@ -174,6 +174,9 @@ class InfantryClass : public FootClass
 		static int const HumanShape[32];
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Scatter_Internal(Coord const & threat, bool forced, bool nokidding, bool process_now);
+#endif
 
 		static DoStruct const MasterDoControls[];
 

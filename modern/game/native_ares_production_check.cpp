@@ -962,6 +962,7 @@ static void CountriesChecks()
 #include "phobos_terrain_foundation_check.inc"
 #include "phobos_bridge_check.inc"
 #include "phobos_base_center_check.inc"
+#include "phobos_boarding_check.inc"
 #include "phobos_falling_check.inc"
 #include "phobos_light_save_check.inc"
 #include "requirements_check.inc"
@@ -1046,6 +1047,7 @@ int main()
     YR::Tests::TemporaryReferences::Run(Check, owner);
     YR::Tests::PassengerReferences::Run(Check, owner);
     PhobosBaseCenterChecks(owner);
+    PhobosBoardingChecks(owner);
     PhobosFallingChecks(owner);
     YR::Tests::DeployCursor::Run(Check, owner);
     Session.Type = GAME_NORMAL;
