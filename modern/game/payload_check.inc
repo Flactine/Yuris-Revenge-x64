@@ -12,14 +12,22 @@ static void PayloadChecks(RulesClass &rules)
             Class = type;
             House = owner;
         }
-        ~Passenger() override { Class = nullptr; House = nullptr; }
+        ~Passenger() override {
+            if (CountedAsOwned && House) House->Tracking_Remove(this);
+            Class = nullptr; House = nullptr;
+        }
         bool Limbo() override { IsInLimbo = true; return true; }
+        void Guard() override { CurrentMission = MISSION_GUARD; }
+        void Stun() override {}
+        void Delete_Me() override { IsActive = false; }
     };
     struct Troop final : InfantryTypeClass {
         using InfantryTypeClass::InfantryTypeClass;
         ObjectClass *Create_One_Of(HouseClass *owner) const override
         {
-            return new Passenger(const_cast<Troop *>(this), owner);
+            auto *passenger = new Passenger(const_cast<Troop *>(this), owner);
+            passenger->InfantryClass::Init();
+            return passenger;
         }
     };
     HouseTypeClass country("PLCOUNTRY");
@@ -47,6 +55,19 @@ static void PayloadChecks(RulesClass &rules)
         while (auto *p = host.Cargo.Detach_Object()) delete p;
     };
     Product unit(carrier, owner, RTTI_UNIT);
+    BuildingTypeClass school("PLSCHOOL");
+    school.FactoryRules.Infantry = 1.5f;
+    BuildingClass academy(&school, &owner);
+    academy.IsActive = academy.IsOn = true;
+    academy.IsInLimbo = false;
+    academy.Strength = 100;
+    academy.CurrentMission = MISSION_GUARD;
+    BuildingIndex::Synchronize(&academy);
+    a.IsTrainable = true;
+    b.IsTrainable = false;
+    ++ScenarioInit;
+    list.Apply(unit);
+    --ScenarioInit;
     list.Apply(unit);
     auto *first = unit.Cargo.Detach_Object();
     auto *second = unit.Cargo.Detach_Object();
@@ -55,6 +76,12 @@ static void PayloadChecks(RulesClass &rules)
     Check(first && second && third && fourth && first->TClass == &a && second->TClass == &b &&
         third->TClass == &b && fourth->TClass == &a && first->Transporter == &unit && first->House == &owner &&
         first->IsInLimbo, "payload uses the last count, skips nested types and caps the native LIFO chain");
+    Check(first && second && first->Veterancy.Experience == 1.5f && !second->Veterancy.Experience &&
+        !unit.Cargo.How_Many(), "academy applies once to eligible payload during scenario placement");
+    Check(first && fourth && first->IsInPlayfield && fourth->IsInPlayfield,
+        "initial passengers already count as in play across inaccessible movement zones");
+    BuildingIndex::Remove(&academy);
+    academy.IsInLimbo = true;
     delete first;
     delete second;
     delete third;
@@ -62,6 +89,43 @@ static void PayloadChecks(RulesClass &rules)
     list.Apply(unit);
     Check(unit.InitialPayloadApplied && !unit.Cargo.How_Many(), "a second unlimbo after unloading cannot refill cargo");
     empty(unit);
+
+    struct Truck final : UnitClass {
+        FootClass *gunner = nullptr;
+        void ReceiveGunner(FootClass *who) override { gunner = who; }
+        ~Truck() override { Class = nullptr; House = nullptr; }
+    } truck;
+    truck.Class = &carrier;
+    truck.House = &owner;
+    truck.Set_Coord(Coord(1280, 1280, 0));
+    carrier.OpenTopped = true;
+    list.Apply(truck);
+    auto *initial = truck.Cargo.Attached_Object();
+    Check(initial && initial->PositionCoord == truck.PositionCoord && initial->InOpenToppedTransport &&
+        initial->IsInPlayfield && initial->Transporter == &truck,
+        "stationary open-topped payload starts at the carrier's position before its first move");
+    empty(truck);
+    carrier.Gunner = true;
+    Passenger front(&a, &owner), rear(&b, &owner);
+    front.Next = &rear;
+    truck.Cargo.Attach_Team(truck, &front);
+    Check(truck.Cargo.How_Many() == 2 && truck.gunner == &rear && front.IsInPlayfield && rear.IsInPlayfield &&
+        front.Transporter == &truck && rear.Transporter == &truck && front.InOpenToppedTransport &&
+        rear.InOpenToppedTransport && front.IsSubmittedToLayer && rear.IsSubmittedToLayer &&
+        front.CurrentMission == MISSION_GUARD && rear.CurrentMission == MISSION_GUARD,
+        "Full team initializes each open-topped rider and selects the first-created gunner");
+    Check(!front.Edge_Of_World_AI() && !rear.Edge_Of_World_AI(),
+        "off-map reinforcement passengers leave edge handling to their carrier");
+    truck.Set_Coord(Coord(1024, 1024, 0));
+    Check(front.PositionCoord == truck.PositionCoord && rear.PositionCoord == truck.PositionCoord,
+        "Full riders move with the transport regardless of their own movement zone");
+    truck.MarkPassengersAsExited();
+    auto *out1 = truck.Cargo.Detach_Object();
+    auto *out2 = truck.Cargo.Detach_Object();
+    Check(out1 == &front && out2 == &rear && !front.InOpenToppedTransport && !rear.InOpenToppedTransport,
+        "team ejection preserves LIFO order and ends open-topped operation");
+    front.Transporter = rear.Transporter = nullptr; // Object destructors remove the logic entries.
+    carrier.OpenTopped = carrier.Gunner = false;
 
     plane.MaxPassengers = 2;
     plane.InitialPayload.Read(ini, plane);

@@ -623,6 +623,9 @@ void UnitClass::Rotation_AI(void)
 // FUNCTION: GAMEMD 0x00736C10
 bool UnitClass::Edge_Of_World_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (InOpenToppedTransport && Transporter) return false;
+#endif
 	if (Get_Mission() == MISSION_GUARD && !Map.In_Radar(Get_Coord()) && IsInPlayfield) {
 		if (Team != NULL) {
 			Team->IsLeaveMap = true;

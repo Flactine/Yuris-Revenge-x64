@@ -18,6 +18,7 @@ class CargoClass {
 		// Derived from this roster and its host type. Never trust on load.
 		mutable signed char OperatorPresent = -1;
 		void InvalidateOperator() { OperatorPresent = -1; }
+		void Attach_Team(FootClass &transport, FootClass *head);
 #endif
 
 		CargoClass(void) : Quantity(0), CargoHold(0) {};

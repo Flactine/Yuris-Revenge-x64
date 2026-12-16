@@ -140,8 +140,13 @@ void Manifest::Apply(TechnoClass &host) const
                         passenger->CountedAsOwnedSpecial = false;
                     }
                 } else {
-                    if (carrier->OpenTopped) host.EnteredOpenTopped(passenger);
+                    // Preloaded riders never entered the map under their own movement zone.
+                    passenger->IsInPlayfield = true;
                     passenger->Transporter = &host;
+                    if (carrier->OpenTopped) {
+                        passenger->Set_Coord(host.PositionCoord);
+                        host.EnteredOpenTopped(passenger);
+                    }
                 }
                 if (!first) first = passenger;
                 passenger->Next = head;

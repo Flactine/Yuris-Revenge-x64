@@ -41,6 +41,30 @@
 #include "foot.h"
 #include "techtype.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// _Create_Group builds a reversed chain of freshly created, limboed members.
+// Count and initialize that chain once, without re-attaching each passenger.
+void CargoClass::Attach_Team(FootClass &transport, FootClass *head)
+{
+	if (!head) return;
+	auto const *type = transport.Techno_Type_Class();
+	const bool gunner = type->Gunner && !Quantity;
+	FootClass *tail = head;
+	for (;;) {
+		tail->IsInPlayfield = true;
+		tail->Transporter = &transport;
+		if (type->OpenTopped) transport.EnteredOpenTopped(tail);
+		++Quantity;
+		if (!tail->Next) break;
+		tail = static_cast<FootClass *>(tail->Next);
+	}
+	tail->Next = CargoHold;
+	CargoHold = head;
+	InvalidateOperator();
+	if (gunner) transport.ReceiveGunner(tail);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004733A0
 void CargoClass::Attach(FootClass * object)
 {

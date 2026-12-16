@@ -1204,6 +1204,10 @@ void InfantryClass::Detach(AbstractClass const * target, bool all)
 
 static inline bool Edge_Of_World(InfantryClass * infantry)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A reinforcement enters from outside the map with its riders still in limbo.
+	if (infantry->InOpenToppedTransport && infantry->Transporter) return false;
+#endif
 	if (infantry->Team != NULL && infantry->IsInPlayfield) {
 		infantry->Team->IsLeaveMap = true;
 	}

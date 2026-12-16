@@ -333,7 +333,11 @@ transporter:
 	}
 
 	if (transport != NULL && object != NULL && teamtype->IsFull) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		transport->Cargo.Attach_Team(*transport, object);
+#else
 		transport->Cargo.Attach(object);
+#endif
 		if (hasunload && transport->RTTI == RTTI_AIRCRAFT) {
 			transport->IsALoaner = true;
 		}
