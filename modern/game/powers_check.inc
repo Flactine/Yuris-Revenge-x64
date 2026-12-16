@@ -82,7 +82,8 @@ static void PowersChecks(RulesClass &rules)
         auto &duplicate = *owner.SuperWeapon[backup.HeapID];
         const auto oldType = backup.Type;
         // A separate entry with a zero timer happens to have the matching behavior ID.
-        backup.Type = dom.HeapID;
+        const auto oldPrimaryType = dom.Type;
+        dom.Type = backup.Type = dom.HeapID;
         auto tick = [&](BAnimType slot) {
             b.Anims[slot] = new AnimClass;
             b.Animation_AI();
@@ -110,6 +111,7 @@ static void PowersChecks(RulesClass &rules)
         b.CurrentMission = MISSION_DECONSTRUCTION;
         Check(tick(BANIM_SUPER_THREE), "super art does not restart during sale");
         station.SuperWeapon = SUPER_NONE;
+        dom.Type = oldPrimaryType;
         backup.Type = oldType;
         duplicate.IsPresent = primary.IsPresent = false;
         primary.Control = 0;
