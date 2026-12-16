@@ -104,6 +104,9 @@ int main()
         prior = v.width;
     }
     Require(prior == detail.width);
+    Require(full.Towards(detail, 0, 0).width == detail.width);
+    Require(full.Towards(detail, 250, 500).width == full.Towards(detail, 75).width);
+    Require(full.Towards(detail, 500, 500).height == detail.height);
     Require(!BattleCamera::Make(0, 3672, 2128, 50).Fits(168));
     std::puts("Battle camera: input, bar, sidebar, anchor, texture centers and allocation bounds passed.");
 }

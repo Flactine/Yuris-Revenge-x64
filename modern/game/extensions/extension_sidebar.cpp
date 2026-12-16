@@ -3,9 +3,12 @@
 #include "geometry.h"
 #include "extension_sidebar.h"
 #include "extension_ui.h"
+#include "cameo_order.h"
+#include "tooltip_ui.h"
 #include "extension_host.h"
 #include "service_lookup.h"
 #include "scenario_display.h"
+#include "health_bar.h"
 #include "globals.h"
 #include "ccfile.h"
 #include "game/common_house.h"
@@ -178,30 +181,51 @@ YR_SidebarConfigV2 ConfigView(CCINIClass* map, const char* side)
 void ConfigureScenarioDisplay(CCINIClass* map)
 {
     const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
-    if (!service || !service->configure) return;
+    if ((!service || !service->configure) && !CameoOrder::Available() && !Tips::Available()) return;
     const auto* defaults = PlayerPtr && PlayerPtr->Class ? PlayerPtr->Side_Defaults() : nullptr;
     const auto config = ConfigView(map, defaults ? defaults->Name() : "");
-    service->configure(service->state, &config);
-    // Once per scenario / restore, type definitions only. The map is a borrowed
-    // view, no longer available when the player first selects an object.
+    if (service && service->configure) service->configure(service->state, &config);
+    const bool ordering = CameoOrder::Begin(config);
+    const bool tips = Tips::Begin(config);
+    // Share one pass over type definitions at scenario start / restore. The
+    // borrowed map is gone at first selection or cameo insertion. Keeping it
+    // or reopening it in every comparison would cost more than caching keys.
+    auto display = [&](const AbstractTypeClass& type) {
+        if (ordering) CameoOrder::Apply(config, type);
+        if (tips) Tips::Apply(config, type.Name());
+    };
     const auto* selection = Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
-    if (selection && selection->configure_type) {
+    const auto* health = Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
+    if (ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
         for (int i = 0; i < TechnoTypes.Count(); ++i) {
-            if (const auto* type = TechnoTypes[i])
+            const auto* type = TechnoTypes[i];
+            if (!type) continue;
+            display(*type);
+            if (selection && selection->configure_type)
                 selection->configure_type(selection->state, &config, type->Name());
+            if (health && health->configure_type &&
+                (type->Fetch_RTTI() == RTTI_UNITTYPE || type->Fetch_RTTI() == RTTI_AIRCRAFTTYPE))
+                health->configure_type(health->state, &config, type->Name());
         }
+    }
+    if (ordering || tips) {
+        for (int i = 0; i < SuperWeaponTypes.Count(); ++i)
+            if (const auto* type = SuperWeaponTypes[i]) display(*type);
     }
 }
 
 void ClearScenarioDisplay()
 {
+    CameoOrder::Clear();
+    Tips::Clear();
     const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
     if (service && service->configure) service->configure(service->state, nullptr);
 }
 
 void RestoreScenarioDisplay(const char* name)
 {
-    if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1)) return;
+    if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1) &&
+        !CameoOrder::Available() && !Tips::Available()) return;
     // Local display metadata is not serialized. Only re-open the map once on load.
     if (name && *name) {
         CCFileClass file(name);

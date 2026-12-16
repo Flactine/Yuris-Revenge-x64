@@ -7,6 +7,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/health_bar.h"
+#include "game/extensions/service_lookup.h"
+#include "game/ares_ui.h"
 #include "game/shroud_changes.h"
 #include "game/spysat_cells.h"
 #include "game/ares_radar_jam.h"
@@ -1704,6 +1707,9 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 	} else {
 		Point2D offset;
 		int health_bar_count;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int pip_rows = 1;
+#endif
 
 		if (RTTI == RTTI_INFANTRY) {
 			if (IsSelected) {
@@ -1718,6 +1724,35 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 			offset.Y += TClass->PixelSelectionBracketDelta;
 			health_bar_count = 8;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* board = static_cast<const ShapeSet*>(ObjectTypeClass::SelectShapes);
+			health_bar_count = 17;
+			if ((RTTI == RTTI_UNIT || RTTI == RTTI_AIRCRAFT) && ObjectTypeClass::PipShapes) {
+				const auto* service = GameExtensions::Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
+				const auto* bar = service && service->style ? service->style(service->state, TClass->Name()) : nullptr;
+				if (bar && bar->length >= 2 && bar->length <= 62 && bar->rows >= 0 && bar->rows <= 5
+					&& bar->board[0] && !bar->board[sizeof(bar->board) - 1]) {
+					// Theater cache also remembers misses. An absent board must
+					// keep native dimensions even while the unit is not selected.
+					const auto* shp = static_cast<const ShapeSet*>(AresUI::Shape(bar->board));
+					if (shp && shp->Get_Count() > 0 && shp->Get_Width() > 0 && shp->Get_Height() > 0) {
+						board = shp;
+						health_bar_count = bar->length;
+						pip_rows = bar->rows;
+					}
+				}
+			}
+			if (IsSelected) {
+				Point2D adjust(1, TClass->PixelSelectionBracketDelta - 26);
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, board, 0, xpoint + adjust, cliprect, SHAPE_ALPHA);
+#else
+				Draw_Shape(*LogicalSurface, *NormalDrawer, board, 0, xpoint + adjust, cliprect, ShapeFlags_Type(SHAPE_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
+			}
+			offset = Point2D(2 - health_bar_count, -25);
+			offset.Y += TClass->PixelSelectionBracketDelta;
+#else
 			if (IsSelected) {
 				Point2D adjust(1, TClass->PixelSelectionBracketDelta - 26);
 #if defined(YR_X64_DX11)
@@ -1729,6 +1764,7 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 			offset = Point2D(-15, -25);
 			offset.Y += TClass->PixelSelectionBracketDelta;
 			health_bar_count = 17;
+#endif
 		}
 
 		int n = (int)(HealthRatio * health_bar_count);
@@ -1748,8 +1784,15 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		}
 
 		for (int index = 0; index < n; index++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			for (int row = 0; row < pip_rows; ++row) {
+				const Point2D at = xpoint + offset + Point2D(2 * index, row);
 #if defined(YR_X64_DX11)
-			Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, xpoint + offset + Point2D(2 * index, 0), cliprect);
+				Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, at, cliprect);
+#else
+				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, at, cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
+			}
 #else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, xpoint + offset + Point2D(2 * index, 0), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
 #endif

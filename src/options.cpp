@@ -8,6 +8,7 @@
 #include "../modern/dialog_data.h"
 #include "game/spawn.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/sw_sidebar.h"
 #endif
 #include "audattr.h"
 #include "geometry.h"
@@ -571,8 +572,13 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 					if (key != 0) {
 						HotkeyCommands.Remove_Index(key);
 						HotkeyCommands.Add_Index(key, cmd);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 						return(TRUE);
+#endif
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					GameExtensions::SWBar::BindingChanged(cmd, key);
+#endif
 				}
 			}
 			return(TRUE);

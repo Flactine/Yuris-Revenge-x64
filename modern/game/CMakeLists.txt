@@ -56,6 +56,8 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_ui.cpp
     extensions/extension_sidebar.cpp
     extensions/extension_ui.cpp
+    extensions/tooltip_ui.cpp
+    extensions/cameo_order.cpp
     extensions/selected_display.cpp
     extensions/sw_sidebar.cpp
     ares_effects.cpp

@@ -4,6 +4,7 @@
 #include "dsurface.h"
 #include "surface.h"
 #include <memory>
+#include <cstring>
 #include <vector>
 
 static void CheckPcxBackdrop()
@@ -16,7 +17,9 @@ static void CheckPcxBackdrop()
 
     // A literal stream with no high-bit escapes is valid RLE and exercises
     // the previous 1 MiB ceiling. White last pixel catches premature EOF.
-    auto test = [&](int width, int height, int stride, bool cached, bool valid, const char* reason) {
+    enum class Stream { Literal, Runs, Truncated, PaletteMissing, RowOverflow };
+    auto test = [&](int width, int height, int stride, bool cached, bool valid, const char* reason,
+                    Stream stream = Stream::Literal) {
         const size_t pixels = size_t(stride) * height;
         std::vector<unsigned char> data(128 + pixels + 769);
         auto word = [&](size_t i, int n) {
@@ -36,6 +39,24 @@ static void CheckPcxBackdrop()
         data[end - 1] = 1;
         data[end] = 12;
         data[end + 4] = data[end + 5] = data[end + 6] = 255;
+        if (stream == Stream::Runs) {
+            size_t offset = 128;
+            for (int y = 0; y < height; ++y) {
+                int left = stride - (y == height - 1);
+                while (left > 0) {
+                    const int run = (std::min)(63,left);
+                    data[offset++] = static_cast<unsigned char>(0xc0 | run);
+                    data[offset++] = 0;
+                    left -= run;
+                }
+            }
+            data[offset++] = 1;
+            std::memmove(data.data()+offset,data.data()+end,769);
+            data.resize(offset+769);
+        }
+        if (stream == Stream::Truncated) data[end-1] = 0xc1;
+        if (stream == Stream::PaletteMissing) data[end] = 0;
+        if (stream == Stream::RowOverflow) data[128+stride-1] = 0xc2;
 
         HANDLE out = CreateFileA(file, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
         Verify(out != INVALID_HANDLE_VALUE, "exclusive PCX fixture creation");
@@ -80,6 +101,10 @@ static void CheckPcxBackdrop()
     test(1920, 1080, 1920, true, false, "large images bypass HUD cache");
     test(1920, 1080, 1920, false, true, "1920x1080 PCX above 1 MiB: software corners and centered 960x540 capture");
     test(3840, 2160, 3840, false, true, "4K loading PCX reload without stale cache");
+    test(3840, 2160, 3840, false, true, "4K scanline runs", Stream::Runs);
+    test(1280, 720, 1280, false, false, "truncated final run rejected", Stream::Truncated);
+    test(1280, 720, 1280, false, false, "missing palette rejected", Stream::PaletteMissing);
+    test(1280, 720, 1280, false, false, "run spilling across rows rejected", Stream::RowOverflow);
     test(8194, 2, 8194, false, false, "oversized loading PCX width rejected");
     test(2, 8193, 2, false, false, "oversized loading PCX height rejected");
     test(1920, 2, 1918, false, false, "short loading PCX scanline rejected");

@@ -6,7 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/tooltip_ui.h"
 #include "game/extensions/sw_sidebar.h"
+#include "game/extensions/cameo_order.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
@@ -1276,12 +1278,16 @@ void SidebarClass::Draw_It(bool complete)
 	Rect window(0, 0, SidebarSurface->Get_Width(), SidebarSurface->Get_Height());
 
 	complete = complete || IsToRedraw || IsForceCompleteRedraw;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	bool drawTabs = complete;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A changed tab frame must not force the radar or production grid to refresh.
 	if (IsSidebarActive && !Debug_Map && PlayerPtr && progressArt.Update(*PlayerPtr)) drawTabs = true;
 #endif
 	if (IsSidebarActive && drawTabs && !Debug_Map) {
+#else
+	if (IsSidebarActive && complete && !Debug_Map) {
+#endif
 		if (IsForceCompleteRedraw) {
 			redrawn = true;
 
@@ -1888,6 +1894,15 @@ bool SidebarClass::StripClass::SortsBefore(RTTIType type, int id, RTTIType other
 
 	bool leftSpecial = (type == RTTI_SPECIAL || type == RTTI_SUPERWEAPON || type == RTTI_SUPERWEAPONTYPE);
 	bool rightSpecial = (otherType == RTTI_SPECIAL || otherType == RTTI_SUPERWEAPON || otherType == RTTI_SUPERWEAPONTYPE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const AbstractTypeClass* leftEntry = left;
+	const AbstractTypeClass* rightEntry = right;
+	if (leftSpecial && unsigned(id) < unsigned(SuperWeaponTypes.Count())) leftEntry = SuperWeaponTypes[id];
+	if (rightSpecial && unsigned(otherId) < unsigned(SuperWeaponTypes.Count())) rightEntry = SuperWeaponTypes[otherId];
+	if (!leftEntry || !rightEntry) return leftEntry != nullptr;
+	const int country = PlayerPtr && PlayerPtr->Class ? int(PlayerPtr->Class->House) : -1;
+	if (const auto rank = GameExtensions::CameoOrder::Priority(*leftEntry, *rightEntry, country)) return rank < 0;
+#endif
 	bool leftTech, leftAir, leftNaval, leftNormal, rightTech, rightAir, rightNaval, rightNormal;
 	int leftCost, rightCost;
 	wchar_t const * leftName;
@@ -1976,6 +1991,9 @@ bool SidebarClass::StripClass::SortsBefore(RTTIType type, int id, RTTIType other
 	leftName = left->UIName;
 	rightName = right->UIName;
 compare_names:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto rank = GameExtensions::CameoOrder::Name(*leftEntry, *rightEntry)) return rank < 0;
+#endif
 	if (wcscmp(leftName, rightName) > 0) {
 		return false;
 	}
@@ -2267,6 +2285,30 @@ building:
 	}
 	return redraw;
 }
+
+#if defined(YR_X64_DX11)
+// Resolve by slot, matching Help_Text including the floating, grouped build grid.
+bool GameExtensions::Tips::Cameo(int slot, const TechnoTypeClass*& type, int& special)
+{
+	if (slot < 0 || slot >= Sidebar_CameoTooltips) return false;
+	int tab = Map.ActiveTabIndex;
+	int index = slot;
+	const auto& grid = YR::Display::buildGrid;
+	if (grid.columns) {
+		const auto entry = grid.Entry(slot);
+		tab = entry.tab;
+		index = entry.index;
+	}
+	if (unsigned(tab) >= 4) return false;
+	const auto& owner = Map.Column[tab];
+	if (!grid.columns) index += owner.TopIndex * Sidebar_Grid_Columns();
+	if (unsigned(index) >= unsigned(owner.BuildableCount)) return false;
+	const auto& item = owner.Buildables[index];
+	if (item.BuildableType == RTTI_SPECIAL) special = item.BuildableID;
+	else type = Fetch_Techno_Type(item.BuildableType, item.BuildableID);
+	return type || special >= 0;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x006A92E0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3073,6 +3115,7 @@ void SidebarClass::StripClass::SelectClass::Set_Owner(StripClass & strip, int in
 	Index = index;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static void Activate_Sidebar_Special(int spc)
 {
 	if ((unsigned)spc < (unsigned)PlayerPtr->SuperWeapon.Count()) {
@@ -3115,6 +3158,7 @@ static void Activate_Sidebar_Special(int spc)
 		}
 	}
 }
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void GameExtensions::SWBar::Activate(int spc)
@@ -3191,7 +3235,49 @@ int SidebarClass::StripClass::SelectClass::Action(
 			Map.IsTargettingMode = SUPER_NONE;
 		}
 		if (flags & LEFTPRESS) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Activate_Sidebar_Special(spc);
+#else
+			if ((unsigned)spc < (unsigned)PlayerPtr->SuperWeapon.Count()) {
+				VocClass::PlayGlobal(Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
+				SuperClass *super = PlayerPtr->SuperWeapon[spc];
+				if (super->CanFire()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (super->Class->Action == ACTION_NONE || AresSW::Instant(*super->Class)) {
+						Map.IsTargettingMode = SUPER_NONE;
+#else
+					if (PlayerPtr->SuperWeapon[spc]->Class->Action == ACTION_NONE) {
+#endif
+						Cell cell;
+						cell.X = 0;
+						cell.Y = 0;
+						OutList.Add(EventClass(
+							PlayerPtr->HeapID, EventClass::SPECIAL_PLACE,
+							PlayerPtr->SuperWeapon[spc]->Class->HeapID, cell));
+					} else {
+						Map.PendingObjectPtr = 0;
+						Map.PendingObject = 0;
+						Map.PendingHouse = HOUSE_NONE;
+						Map.Set_Cursor_Shape(NULL);
+						Map.Repair_Mode_Control(0);
+						Map.Sell_Mode_Control(0);
+						Map.IsPowerMode = false;
+						Map.IsWaypointMode = false;
+						Map.PlaceBeaconMode = false;
+						Map.IsTargettingMode = SuperWeaponType(spc);
+						Unselect_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!AresSW::Notify(*super, AresSW::Select))
+							VoxClass::Play("EVA_SelectTarget", -1, -1);
+#else
+						VoxClass::Play("EVA_SelectTarget", -1, -1);
+#endif
+					}
+				} else {
+					super->Impatient_Click();
+				}
+			}
+#endif
 		}
 	} else if (choice != 0) {
 		if (flags & LEFTUP) {

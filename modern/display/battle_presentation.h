@@ -20,6 +20,7 @@ struct BattlePresentation {
     // Logical pixels hidden at the left and replaced by trim at the right.
     UINT shift{}, panelWidth{}, panelHeight{};
     UINT drawerWidth{}, radarLift{};
+    bool smoothDownscale{};
 
     bool Matches(UINT width, UINT height) const noexcept
     {

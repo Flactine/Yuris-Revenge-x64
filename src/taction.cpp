@@ -924,10 +924,11 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 	}
 #endif
 	if (label != NULL) {
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
-		const auto* text = StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\TAction.CPP", 1766);
-#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Session.Messages.Add_Message(NULL, 0, text, scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+#else
+		Session.Messages.Add_Message(NULL, 0, StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\TAction.CPP", 1766), scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+#endif
 	}
 	return(true);
 }

@@ -558,12 +558,14 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 				if (!Planning_Left_Press(point) && IsMouseDown == false) {
-					ActionType action = What_Action(cell, object, true);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ActionType action = What_Action(cell, object, true);
 					if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Modern_Right_Click_Orders()
 						&& action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT) action = ACTION_NONE;
-#endif
 					Map.Mouse_Left_Up(cell, shadow, object, action);
+#else
+					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
+#endif
 					Map.Mouse_Left_Press(point);
 					SetCapture(MainWindow);
 					IsMouseDown = true;
@@ -602,8 +604,8 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 #else
 					Resolve_Point(point, cell, coord, object, fog, shadow);
 #endif
-					ActionType action = What_Action(cell, object, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ActionType action = What_Action(cell, object, false);
 					const auto* service = GameExtensions::MouseControl();
 					const bool custom = service && service->mode(service->state) == YR_MOUSE_RIGHT;
 					ObjectClass* clicked = object;
@@ -614,8 +616,10 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 						// Native ACTION_NONE would immediately reselect the cancelled target.
 						object = nullptr;
 					}
-#endif
 					Map.Mouse_Left_Release(coord, cell, object, action);
+#else
+					Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (custom) {
 						POINT pos{};

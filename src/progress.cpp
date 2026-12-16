@@ -465,8 +465,10 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 	if (GraphicDrawer != 0) {
 		drawer = GraphicDrawer;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SHPStruct* barImage = static_cast<SHPStruct*>(Buffer);
 	Point2D barOffset(0, 0);
+#endif
 #if defined(YR_X64_DX11)
 	using namespace YR::Display;
 	if (Callback && !Dialog && Session.Type == GAME_NORMAL) {
@@ -507,7 +509,11 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 	}
 	Rect bar = shape;
 	bar.Width = (int)(shape.Width * ratio);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Draw_Shape(*surface, *drawer, (ShapeSet *)barImage, 0, barOffset, bar, ShapeFlags_Type(0x400));
+#else
+	Draw_Shape(*surface, *drawer, (ShapeSet *)Buffer, 0, Point2D(0, 0), bar, ShapeFlags_Type(0x400));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006435B0

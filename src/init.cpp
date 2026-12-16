@@ -5270,6 +5270,9 @@ bool Init_Hotkeys(void)
 	if (ini.Load(file, false)) {
 
 		HotkeyCommands.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::SWBar::ClearHotkeys();
+#endif
 
 		for (int index = 0; index < ini.Entry_Count("Hotkey"); index++) {
 			const char *entry = ini.Get_Entry("Hotkey", index);
@@ -5287,6 +5290,9 @@ bool Init_Hotkeys(void)
 
 			if ((command != NULL) && (id != 0)) {
 				HotkeyCommands.Add_Index(id, command);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::SWBar::BindingChanged(command, id);
+#endif
 			}
 		}
 

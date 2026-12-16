@@ -27,6 +27,7 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/extensions/tooltip_ui.h"
 extern Rect * DAT_00B0FC58;
 #endif
 
@@ -224,6 +225,10 @@ void CCToolTip::Reset(const ToolTipText * text)
 // FUNCTION: GAMEMD 0x00478E10
 void CCToolTip::Draw_Current(bool sidebar)
 {
+#if defined(YR_X64_DX11)
+	if (IsActive && Get_Mouse_State() >= 0 && GameExtensions::Tips::Draw(sidebar,
+		CurrentToolTip && CurrentToolTip->OnSidebar ? int(CurrentToolTip->ID) : -1)) return;
+#endif
 	UseSidebarSurface = sidebar;
 	BASECLASS::Draw_Current(sidebar == 0);
 }

@@ -12,8 +12,10 @@ class MixFileClass;
 class BSurface;
 class SHPStruct;
 class Surface;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 class ConvertClass;
 class CCINIClass;
+#endif
 
 class LoadProgressMgr : public INoticeSink
 {

@@ -11,6 +11,12 @@
 #include "_rules.h"
 #include "rules.h"
 #include "factory.h"
+#include "capmgr.h"
+#include "spawnmgr.h"
+#include "temporal.h"
+#include "tiberium.h"
+#include "super.h"
+#include "voc.h"
 #include "scenario.h"
 #include "side.h"
 #include "globals.h"
@@ -30,7 +36,7 @@
 #include <string_view>
 #include <cwchar>
 
-extern CCINIClass RA2MDINI, UIMDINI;
+extern CCINIClass RA2MDINI, UIMDINI, ArtINI;
 namespace FPSCounter {
 extern unsigned CurrentFrameRate, TotalFramesElapsed, TotalTimeElapsed;
 }
@@ -41,7 +47,8 @@ int32_t __cdecl Read(void*, uint32_t source, const char* section, const char* ke
 {
     if (!dest || !size || size > INT_MAX) return 0;
     dest[0] = 0;
-    auto* ini = source == YR_INI_PLAYER ? &RA2MDINI : source == YR_INI_UI ? &UIMDINI : RuleINI;
+    auto* ini = source == YR_INI_PLAYER ? &RA2MDINI : source == YR_INI_UI ? &UIMDINI :
+        source == PH_SELECTED_ART ? &ArtINI : RuleINI;
     if (!ini) return 0;
     // INIClass caches the address of the last caller-provided section.
     ini->Reset();
@@ -93,6 +100,27 @@ std::unique_ptr<BSurface> Picture(const char* name, int minWidth, int maxWidth, 
     return owned;
 }
 
+struct TypeView {
+    PhobosSelectedDetails config{};
+    Surface* icon{};
+};
+
+// Same case-insensitive comparison as native type-select. Hash just the
+// borrowed group label during regrouping, without allocating a folded string.
+struct GroupHash {
+    size_t operator()(std::string_view label) const noexcept {
+        size_t h = 0;
+        for (unsigned char ch : label)
+            h = 131*h + (ch >= 'a' && ch <= 'z' ? ch-32 : ch);
+        return h;
+    }
+};
+struct GroupEqual {
+    bool operator()(std::string_view a, std::string_view b) const noexcept {
+        return a.size() == b.size() && !_stricmp(a.data(),b.data());
+    }
+};
+
 struct State {
     uint64_t generation{}, revision{}, configRevision{};
     int skin = -1, selection = -1, owner = -1;
@@ -106,9 +134,8 @@ struct State {
     PhobosSelectedLayout layout{};
     std::vector<Item> items;
     std::vector<Group> groups;
-    std::unordered_map<std::string_view,int> byType;
-    const TechnoTypeClass* singleType{};
-    PhobosSelectedType single{};
+    std::unordered_map<std::string_view,int,GroupHash,GroupEqual> byType;
+    std::unordered_map<const TechnoTypeClass*,TypeView> types;
     int mission = -2;
     const wchar_t* status{};
     wchar_t statusDefault[40]{};
@@ -118,6 +145,7 @@ struct State {
 };
 State ui;
 
+bool hasDetails{};
 const PhobosSelectedV1* API()
 {
     static uint64_t revision{};
@@ -125,9 +153,32 @@ const PhobosSelectedV1* API()
     if (revision != ServiceRevision()) {
         revision = ServiceRevision();
         api = static_cast<const PhobosSelectedV1*>(Service("Phobos.SelectedDisplay", 1, sizeof(PhobosSelectedV1)));
+        hasDetails = api && api->details;
+        if (!api) api = static_cast<const PhobosSelectedV1*>(Service("Phobos.SelectedDisplay", 1,
+            offsetof(PhobosSelectedV1,details)));
         if (api && (!api->configure || !api->type || !api->layout || !api->hit || !api->pick)) api = nullptr;
     }
     return api;
+}
+
+const TypeView& Details(const PhobosSelectedV1& api, const TechnoTypeClass& type)
+{
+    // Resolve INI and optional artwork once per visible type. Reset alongside
+    // the Ares image cache, scenario, skin, config and plugin generations.
+    auto [it,fresh] = ui.types.try_emplace(&type);
+    auto& view = it->second;
+    if (fresh) {
+        const YR_SidebarConfigV2 cfg{"", nullptr, Read, nullptr};
+        auto& config = view.config;
+        if (hasDetails) api.details(&cfg,type.Name(),type.Graphic_Name(),&config);
+        else {
+            api.type(&cfg,type.Name(),&config.fields);
+            config.cameoValue = PH_VALUE_AMMO;
+        }
+        if (auto* icon = AresUI::Picture(config.selectedPCX);
+            icon && icon->Get_Width() == 60 && icon->Get_Height() == 48) view.icon = icon;
+    }
+    return view;
 }
 
 void Load(const PhobosSelectedV1& api, int skin, uint64_t generation)
@@ -167,6 +218,7 @@ bool Friendly(TechnoClass& t)
 
 const TechnoTypeClass* Shown(TechnoClass& t)
 {
+    if (!t.House || !PlayerPtr) return nullptr;
     if (!Friendly(t) && t.IsDisguisedAs(PlayerPtr)) {
         auto* mask = t.Disguise;
         if (!mask) return nullptr;
@@ -189,7 +241,6 @@ void Rebuild()
     ui.selection = CurrentObject.Count();
     ui.owner = PlayerPtr->ID;
     ui.dirty = false;
-    ui.singleType = nullptr;
     ui.mission = -2;
     for (int index = 0; index < ui.selection; ++index) {
         auto* t = At(index);
@@ -202,7 +253,15 @@ void Rebuild()
     if (ui.items.size() < 2) return;
     for (int i = 0; i < int(ui.items.size()); ++i) {
         auto& item = ui.items[i];
-        const auto* type = Shown(*At(item.index));
+        auto* unit = At(item.index);
+        const auto* type = unit ? Shown(*unit) : nullptr;
+        if (!type) {
+            ui.items.clear();
+            ui.groups.clear();
+            ui.byType.clear();
+            ui.dirty = true;
+            return;
+        }
         auto [slot, fresh] = ui.byType.try_emplace(type->Selection_Group(), int(ui.groups.size()));
         if (fresh) ui.groups.push_back({i, 0});
         item.group = slot->second;
@@ -225,11 +284,11 @@ void Text(Surface& dst, const wchar_t* value, int x, int y, int w, int color = 0
         TextPrintType(align | TPF_8POINT | TPF_FULLSHADOW), 1);
 }
 
-void Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, int x, int y)
+void Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, const TypeView& details, int x, int y)
 {
     const bool veteran = Friendly(t) && (t.Veterancy.Is_Veteran() || t.Veterancy.Is_Elite());
     const Rect box(x,y,60,48);
-    if (auto* image = type.Icon.Image(veteran)) {
+    if (auto* image = details.icon ? details.icon : type.Icon.Image(veteran)) {
         dst.Blit_From(box, *image, image->Get_Rect(), false, true);
     } else {
         auto* art = static_cast<const ShapeSet*>(veteran && type.AltCameoData ? type.AltCameoData : type.CameoData);
@@ -243,22 +302,144 @@ void Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, int x, int
     }
 }
 
-void Value(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, const PhobosSelectedLine& line, int y)
-{
-    int current = 0, maximum = 0;
-    if (line.value == PH_VALUE_HP) {
-        current = t.Strength;
-        maximum = type.MaxStrength;
-        // A disguise may have much less health than the underlying unit.
-        if (const auto* real = t.Techno_Type_Class(); real && real != &type && real->MaxStrength > 0)
-            current = int(int64_t(current)*maximum/real->MaxStrength);
-    } else if (Friendly(t)) {
-        switch (line.value) {
-            case PH_VALUE_AMMO: current = t.Ammo; maximum = type.MaxAmmo; break;
-            case PH_VALUE_PASSENGERS: current = t.Cargo.How_Many(); maximum = type.MaxPassengers; break;
-            case PH_VALUE_STORAGE: current = int(t.Storage.Get_Total_Amount()); maximum = type.Capacity; break;
-        }
+struct Gauge {
+    int current = -1, maximum = 0;
+    int Width(int pixels) const {
+        return current < 0 || maximum <= 0 ? pixels :
+            int((int64_t((std::min)(current,maximum))*pixels + maximum/2) / maximum);
     }
+};
+
+Gauge Timer(const CDTimerClass<FrameTimerClass>& timer, int fallback = 0)
+{
+    const int left = timer.Value();
+    if (left <= 0) return {0,fallback};
+    const int elapsed = timer.Is_Active() ? timer.BasicTimerClass<FrameTimerClass>::Value() : 0;
+    return {left,elapsed > 0 && elapsed <= INT_MAX-left ? left+elapsed : left};
+}
+
+FactoryClass* Production(BuildingClass& b, int index)
+{
+    if (!b.House || !b.Class || b.Class->ToBuild == RTTI_NONE) return nullptr;
+    if (!b.House->Is_Human_Player()) return index == 2 ? nullptr : b.Factory;
+    if (!b.IsLeader) return nullptr;
+    if (index != 2) {
+        auto* primary = b.House->Fetch_Factory(b.Class->ToBuild,b.Class->Naval,0);
+        if (index == 1 || (primary && primary->Get_Object())) return primary;
+    }
+    return b.Class->ToBuild == RTTI_BUILDINGTYPE ? b.House->Primary_ForDefenses : nullptr;
+}
+
+Gauge Measure(TechnoClass& t, const TechnoTypeClass& type, int kind, int index)
+{
+    if (kind == PH_VALUE_HP) {
+        // Preserve the visible percentage without disclosing the real unit.
+        int hp = t.Strength;
+        if (const auto* real = t.Techno_Type_Class(); real && real != &type && real->MaxStrength > 0)
+            hp = int(int64_t(hp)*type.MaxStrength/real->MaxStrength);
+        return {hp,type.MaxStrength};
+    }
+    if (!Friendly(t)) return {};
+    auto* b = t.Fetch_RTTI() == RTTI_BUILDING ? static_cast<BuildingClass*>(&t) : nullptr;
+    switch (kind) {
+        case PH_VALUE_AMMO: return {t.Ammo,type.MaxAmmo};
+        case PH_VALUE_PASSENGERS: return {b ? b->Passenger_Cargo().How_Many() : t.Cargo.How_Many(),type.MaxPassengers};
+        case PH_VALUE_STORAGE:
+            // Native storage has four slots. The unindexed total reads those four only.
+            return {int(index > 0 && index <= 4 && index <= Tiberiums.Count()
+                ? t.Storage.Get_Amount(index-1) : t.Storage.Get_Total_Amount()),type.Capacity};
+        case PH_VALUE_MIND_CONTROL:
+            if (t.CaptureManager) return {t.CaptureManager->GetControlledCount(),t.CaptureManager->MaxControlNodes};
+            break;
+        case PH_VALUE_SPAWNS:
+        case PH_VALUE_SPAWN_TIMER:
+            if (SpawnManagerClass* manager = t.SpawnManager; manager && type.Spawns && type.SpawnsNumber > 0) {
+                // Only when a visible gauge requests it. Native counts and the
+                // earliest dead slot have no aggregate and depend on transient
+                // launch states. A global maintained index would touch every
+                // carrier even when there is no panel. Indexed timers are O(1).
+                if (kind == PH_VALUE_SPAWNS) {
+                    const int count = index == 1 ? manager->CountDockedSpawns() :
+                        index == 2 ? manager->CountLaunchingSpawns() : manager->CountAliveSpawns();
+                    return {count,type.SpawnsNumber};
+                }
+                const auto& nodes = manager->SpawnedNodes;
+                if (index > 0 && index <= nodes.Count() && nodes[index-1])
+                    return {nodes[index-1]->SpawnTimer.Value(),manager->RegenRate};
+                int first = -1;
+                for (int i = 0; i < nodes.Count(); ++i) {
+                    auto* node = nodes[i];
+                    if (!node || node->Status != SPAWN_DEAD) continue;
+                    int time = node->SpawnTimer.Value();
+                    if (first < 0 || time < first) first = time;
+                }
+                return {first,manager->RegenRate};
+            }
+            break;
+        case PH_VALUE_EXPERIENCE: {
+            const double cost = Rule->VeteranRatio * type.Cost;
+            const double earned = t.Veterancy.Experience * cost;
+            if (cost > 0 && cost <= INT_MAX/2 && earned >= 0 && earned <= INT_MAX)
+                return {int(earned),int(2*cost)};
+            break;
+        }
+        case PH_VALUE_OCCUPANTS:
+            if (b && b->Class && b->Class->CanBeOccupied) return {b->GetOccupantCount(),b->Class->MaxNumberOccupants};
+            break;
+        case PH_VALUE_GATTLING_STAGE:
+            if (type.IsGattling) return {t.GattlingValue ? t.CurrentGattlingStage+1 : 0,type.WeaponStages};
+            break;
+        case PH_VALUE_GATTLING_TIMER: {
+            const int n = t.CurrentGattlingStage;
+            if (type.IsGattling && n >= 0 && n < type.WeaponStages && n < 6) {
+                const auto* values = t.Veterancy.Is_Elite() ? type.EliteStage : type.WeaponStage;
+                const int prev = n ? values[n-1] : 0;
+                return {t.GattlingValue-prev,values[n]-prev};
+            }
+            break;
+        }
+        case PH_VALUE_ROF: return Timer(t.Arm);
+        case PH_VALUE_RELOAD:
+            if (type.MaxAmmo > 0) {
+                auto value = Timer(t.ReloadTimer,t.Ammo || type.EmptyReload <= 0 ? type.Reload : type.EmptyReload);
+                if (t.Ammo >= type.MaxAmmo) value.current = 0;
+                return value;
+            }
+            break;
+        case PH_VALUE_CASH:
+            if (b && b->Class && b->Class->ProduceCashAmount > 0)
+                return Timer(b->CashProductionTimer,b->Class->ProduceCashDelay);
+            break;
+        case PH_VALUE_FACTORY:
+            if (b) {
+                auto* factory = Production(*b,index);
+                if (factory && factory->Get_Object()) return {factory->Completion(),FactoryClass::STEP_COUNT};
+            }
+            break;
+        case PH_VALUE_SUPER:
+            if (b && b->Class && b->House && index <= 2) {
+                const int slot = index == 2 || (!index && b->Class->SuperWeapon == SUPER_NONE)
+                    ? b->Class->SuperWeapon2 : b->Class->SuperWeapon;
+                if (unsigned(slot) < unsigned(b->House->SuperWeapon.Count())) {
+                    auto* sw = b->House->SuperWeapon[slot];
+                    if (sw && sw->Class && sw->Is_Present()) return Timer(sw->Control,sw->GetRechargeTime());
+                }
+            }
+            break;
+        case PH_VALUE_IRON:
+            if (t.IsIronCurtained()) return Timer(t.IronCurtainTimer);
+            break;
+        case PH_VALUE_TEMPORAL:
+            if (t.TemporalTargetingMe && type.MaxStrength > 0 && type.MaxStrength <= INT_MAX/10)
+                return {t.TemporalTargetingMe->WarpRemaining,type.MaxStrength*10};
+            break;
+    }
+    return {};
+}
+
+void Value(Surface& dst, const PhobosSelectedLine& line, Gauge gauge, int y)
+{
+    auto [current,maximum] = gauge;
     if (maximum <= 0 || current < 0) {
         Text(dst,L"-- / --",70,y,106+ui.layout.extra,line.color ? int(line.color) : 0x62f588);
         return;
@@ -338,26 +519,26 @@ void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
     auto* t = At(ui.items.front().index);
     auto* type = t ? Shown(*t) : nullptr;
     if (!type) return;
-    if (ui.singleType != type) {
-        ui.singleType = type;
-        const YR_SidebarConfigV2 cfg{"", nullptr, Read, nullptr};
-        api.type(&cfg,type->Name(),&ui.single);
-    }
-    Cameo(dst,*t,*type,6,y+5);
+    const auto& details = Details(api,*type);
+    const auto& d = details.config;
+    Cameo(dst,*t,*type,details,6,y+5);
     Text(dst,type->UIName,70,y+5,106+ui.layout.extra);
-    Value(dst,*t,*type,ui.single.upper,y+21);
-    Value(dst,*t,*type,ui.single.below,y+38);
+    const auto upper = Measure(*t,*type,d.fields.upper.value,d.upperIndex);
+    const auto below = d.fields.below.value == d.fields.upper.value && d.belowIndex == d.upperIndex
+        ? upper : Measure(*t,*type,d.fields.below.value,d.belowIndex);
+    Value(dst,d.fields.upper,upper,y+21);
+    Value(dst,d.fields.below,below,y+38);
     if (Friendly(*t)) {
         const int w = 180 + ui.layout.extra;
-        if (type->MaxAmmo > 0 && t->Ammo >= 0) {
-            const int filled = int(int64_t(w) * (std::min)(t->Ammo, type->MaxAmmo) / type->MaxAmmo);
-            if (filled) dst.Fill_Rect(Rect(10,y+73,filled,2),Color(0x7ac5f2));
-        }
+        const auto gauge = d.cameoValue == d.fields.upper.value && d.cameoIndex == d.upperIndex ? upper :
+            d.cameoValue == d.fields.below.value && d.cameoIndex == d.belowIndex ? below :
+            Measure(*t,*type,d.cameoValue,d.cameoIndex);
+        if (const int filled = gauge.Width(w)) dst.Fill_Rect(Rect(10,y+73,filled,2),Color(0x7ac5f2));
         Text(dst,Status(*t),10,y+58,w);
     }
 }
 
-void Multi(Surface& dst)
+void Multi(Surface& dst,const PhobosSelectedV1& api)
 {
     const auto& l = ui.layout;
     for (int i = 0; i < l.visible; ++i) {
@@ -367,14 +548,26 @@ void Multi(Surface& dst)
         const auto* type = t ? Shown(*t) : nullptr;
         if (!type) continue;
         const int x = i*60, y = l.bottom - 69;
-        Cameo(dst,*t,*type,x,y);
-        if (l.grouped) {
+        const auto& details = Details(api,*type);
+        Cameo(dst,*t,*type,details,x,y);
+        if (l.grouped && slot.count > 1) {
             wchar_t count[16];
             swprintf_s(count,L"%d",slot.count);
             Text(dst,count,x+21,y+1,38,0xffffff,TPF_RIGHT);
-        } else if (const auto* real = t->Techno_Type_Class(); real && real->MaxStrength > 0 && t->Strength > 0) {
-            int length = int(60LL*(std::min)(t->Strength,real->MaxStrength)/real->MaxStrength);
-            if (length) dst.Fill_Rect(Rect(x,y+45,length,3),Color(length > 30 ? 0x44d470 : length > 15 ? 0xffdb54 : 0xed493c));
+        } else if (!l.grouped) {
+            const Gauge hp = Measure(*t,*type,PH_VALUE_HP,0);
+            if (hp.maximum <= 0 || hp.current < 0) continue;
+            const double ratio = double(hp.current)/hp.maximum;
+            const int color = ratio > Rule->ConditionYellow ? 0x62f588 : ratio > Rule->ConditionRed ? 0xffde62 : 0xff6b59;
+            dst.Fill_Rect(Rect(x+4,y+2,52,8),0);
+            if (const int width = hp.Width(50)) dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(color));
+            if (Friendly(*t) && t->IsIronCurtained()) {
+                if (const int width = Timer(t->IronCurtainTimer).Width(50))
+                    dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(0xcf4343));
+            }
+            const auto& c = details.config;
+            const auto gauge = c.cameoValue == PH_VALUE_HP ? hp : Measure(*t,*type,c.cameoValue,c.cameoIndex);
+            if (const int width = gauge.Width(50)) dst.Fill_Rect(Rect(x+5,y+7,width,2),Color(0xffffff));
         }
         if (ui.hovered == PH_CAMEO+i) dst.Draw_Rect(Rect(x,y,60,48),Color(0xfef7b0));
     }
@@ -437,6 +630,11 @@ void Footer(Surface& dst, bool skin, int points, int progress)
 void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
 {
     const bool grouped = ui.layout.grouped != 0;
+    if (unsigned(n) >= (grouped ? ui.groups.size() : ui.items.size())) return;
+    if (!grouped && !include) {
+        if (auto* unit = At(ui.items[n].index)) unit->Unselect();
+        return;
+    }
     const int pick = grouped ? api.pick(ui.groups[n].count, unsigned(Frame), shift) : 0;
     // Unselect() erases from CurrentObject. Resolve indexes first, then
     // traverse a snapshot only during a click, never while rendering.
@@ -456,10 +654,38 @@ void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
 }
 } // namespace
 
+const TechnoTypeClass* HoveredType(int x, int y)
+{
+    if (!Scen || Scen->IsInputLocked || !PlayerPtr || ui.dirty || !ui.options.enabled ||
+        ui.owner != PlayerPtr->ID || ui.selection != CurrentObject.Count() ||
+        ui.configRevision != GameModule().DisplayRevision() || ui.revision != ServiceRevision()) return nullptr;
+    const auto& l = ui.layout;
+    const auto* api = API();
+    if (!api || !l.width || ui.items.empty()) return nullptr;
+    int slot = 0;
+    if (l.multi) {
+        const int hit = api->hit(&ui.view,&l,x,y);
+        if (hit < PH_CAMEO || hit >= PH_CAMEO+l.visible) return nullptr;
+        slot = l.first + hit - PH_CAMEO;
+        if (l.grouped) {
+            if (unsigned(slot) >= ui.groups.size()) return nullptr;
+            slot = ui.groups[slot].first;
+        }
+    } else if (!l.panel || x < 6 || x >= 66 || y < l.bottom-95 || y >= l.bottom-47) return nullptr;
+    if (unsigned(slot) >= ui.items.size()) return nullptr;
+    const auto& item = ui.items[slot];
+    auto* unit = At(item.index);
+    return unit && unit->ID == item.id ? Shown(*unit) : nullptr;
+}
+
 void Draw()
 {
     auto* dst = HudSurface();
-    if (!dst || !Scen || !Rule || !PlayerPtr) return;
+    if (!dst || !Scen || Scen->IsInputLocked || !Rule || !PlayerPtr) {
+        ui.layout = {};
+        CancelInput();
+        return;
+    }
     auto* api = API();
     if (!api) return;
     const auto generation = YR::Common::Scenario().generation;
@@ -467,6 +693,7 @@ void Draw()
     if (generation != ui.generation || ui.skin != skin || ui.revision != ServiceRevision() ||
         ui.configRevision != GameModule().DisplayRevision()) Load(*api,skin,generation);
     if (!ui.bottom.image || !ui.palette) return;
+    if (ui.options.enabled && ui.view.observer != int(Session.MultiplayerObserver != 0)) ui.dirty = true;
     if (ui.options.enabled && (ui.dirty || ui.selection != CurrentObject.Count() || ui.owner != PlayerPtr->ID)) Rebuild();
     auto& v = ui.view;
     v = {HudWidth(),HudHeight(),int(ui.items.size()),int(ui.groups.size()),ui.offset,
@@ -485,7 +712,7 @@ void Draw()
     const int top = l.bottom-l.height;
     if (SeparateHud()) dst->Fill_Rect(Rect(0,top,l.width,l.height),0xf81f);
     if (l.panel) Single(*dst,*api,top,skinAvailable);
-    else if (l.multi) Multi(*dst);
+    else if (l.multi) Multi(*dst,*api);
     Footer(*dst,skinAvailable,points,progress);
     PublishHud(0,top,l.width,l.height,6);
 }
@@ -496,7 +723,8 @@ void CancelInput() { ui.hovered = ui.pressed = ui.button = 0; }
 
 bool Input(int x, int y, int action, bool shift, bool)
 {
-    if (ui.layout.width <= 0 || ui.revision != ServiceRevision()) return false;
+    if (!Scen || Scen->IsInputLocked || !PlayerPtr || ui.layout.width <= 0 ||
+        ui.revision != ServiceRevision() || ui.configRevision != GameModule().DisplayRevision()) return false;
     auto* api = API();
     if (!api) return false;
     const auto& l = ui.layout;
@@ -518,16 +746,22 @@ bool Input(int x, int y, int action, bool shift, bool)
     if (action != 1 && action != 3) return true;
     ui.button = action;
     ui.pressed = hit;
-    if (hit >= PH_CAMEO && !ui.dirty && ui.selection == CurrentObject.Count())
+    bool sound = false;
+    if (hit >= PH_CAMEO && !ui.dirty && ui.selection == CurrentObject.Count() &&
+        ui.view.selected == int(ui.items.size()) && ui.owner == PlayerPtr->ID) {
         Filter(*api,l.first+hit-PH_CAMEO,action == 1,shift);
-    else if (action == 1) {
+        sound = true;
+    } else if (action == 1) {
+        const int previous = ui.offset;
         switch (hit) {
             case PH_TOGGLE: ui.options.enabled ^= 1; ui.dirty = true; break;
             case PH_EXPAND: ui.options.expand ^= 1; ui.offset = 0; break;
             case PH_LEFT: if (ui.offset) --ui.offset; break;
             case PH_RIGHT: if (ui.offset < l.lastStart) ++ui.offset; break;
         }
+        sound = previous != ui.offset || hit == PH_TOGGLE || hit == PH_EXPAND;
     }
+    if (sound && Rule) VocClass::PlayGlobal(Rule->GUIMainButtonSound,1.0f,0x2000);
     return true;
 }
 } // namespace GameExtensions::SelectedDisplay

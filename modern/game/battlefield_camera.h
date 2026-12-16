@@ -93,13 +93,13 @@ struct BattleView {
     {
         return y + BattleCamera::Sample(py, height, plane.screenHeight);
     }
-    constexpr BattleView Towards(const BattleView& end, int ms) const noexcept
+    constexpr BattleView Towards(const BattleView& end, int ms, int duration = Duration) const noexcept
     {
+        if (ms >= duration) return end;
         if (ms <= 0) return *this;
-        if (ms >= Duration) return end;
-        const int weight = ms * ms * (3 * Duration - 2 * ms);
-        const auto blend = [weight](int a, int b) {
-            constexpr int total = Duration * Duration * Duration;
+        const int weight = ms * ms * (3 * duration - 2 * ms);
+        const int total = duration * duration * duration;
+        const auto blend = [weight, total](int a, int b) {
             return int((std::int64_t(a) * (total - weight) + std::int64_t(b) * weight + total / 2) / total);
         };
         const int left = blend(x, end.x), top = blend(y, end.y);
@@ -148,7 +148,7 @@ int Battlefield_Screen_Width() noexcept;
 int Battlefield_Screen_Height() noexcept;
 bool Battlefield_Contains(int x, int y) noexcept;
 void Battlefield_To_Render(int& x, int& y) noexcept;
-bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset) noexcept;
+bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool control = false) noexcept;
 void Apply_Battlefield_Zoom();
 void Set_Full_Width_Presentation(bool wide);
 void Reset_Battlefield_Zoom(bool resume = false);

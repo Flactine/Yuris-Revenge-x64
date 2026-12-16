@@ -3,6 +3,7 @@
 #include "game/battlefield_camera.h"
 #include "game/extensions/cinema.h"
 #include "game/extensions/service_lookup.h"
+#include "game/extensions/tactical_zoom.h"
 #include "game/sidebar_scale.h"
 #include "game/sidebar_modules.h"
 #include "display/battle_presentation.h"
@@ -19,6 +20,7 @@
 #include "shapeset.h"
 #include "_tactica.h"
 #include "globals.h"
+#include "session.h"
 #include "mouse.h"
 #include "tactical.h"
 #include "zbuffer.h"
@@ -38,6 +40,11 @@ namespace YR::Display {
 namespace {
 BattleCamera camera;
 BattleZoomRequest request;
+struct ZoomOptions {
+    int duration{BattleView::Duration};
+    bool smooth{};
+    uint64_t messageRevision{};
+} zoomOptions;
 using Clock = std::chrono::steady_clock;
 auto NowMs() noexcept
 {
@@ -47,10 +54,11 @@ struct Motion {
     Clock::time_point start{};
     BattleView from{}, to{};
     int target{};
+    int duration{BattleView::Duration};
     int Elapsed() const noexcept
     {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
-        return elapsed.count() >= BattleView::Duration ? BattleView::Duration : int(elapsed.count());
+        return elapsed.count() >= duration ? duration : int(elapsed.count());
     }
 };
 Motion motion;
@@ -207,6 +215,7 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar())
         Set_Battle_Presentation({{next.Pitch() + sidebar, next.Rows()}, {VisibleRect.Width, VisibleRect.Height},
             {next.left, 0, next.left + next.width, next.height},
             {next.left, 0, next.left + next.screenWidth, next.screenHeight}});
+        battlePresentation.smoothDownscale = zoomOptions.smooth;
         Shroud_Reset(*AlphaBuffer, true);
     }
     Note_Terrain_Clear(*CompositeSurface, 0);
@@ -262,7 +271,7 @@ void StartMotion()
     const auto old = Current();
     // Advance the old animation before retargeting. Reusing only the last
     // displayed rectangle would freeze the view on every wheel event.
-    const auto view = motion.target ? motion.from.Towards(motion.to, motion.Elapsed()) : Battlefield_View();
+    const auto view = motion.target ? motion.from.Towards(motion.to, motion.Elapsed(), motion.duration) : Battlefield_View();
     const int sidebar = VisibleRect.Width - old.screenWidth;
     auto destination = [&](int percent) {
         return BattleCamera::Make(old.left, old.screenWidth, old.screenHeight, percent);
@@ -313,7 +322,19 @@ void StartMotion()
         Set_Battle_Presentation({size, size, world, world});
         UpdateMargins();
     }
-    motion = {Clock::now(), from, {x, y, next.width, next.height}, next.percent};
+    motion = {Clock::now(), from, {x, y, next.width, next.height}, next.percent, zoomOptions.duration};
+}
+
+void AnnounceZoom()
+{
+    if (!zoomOptions.messageRevision || !PlayerPtr ||
+        zoomOptions.messageRevision != GameExtensions::GameModule().ServiceRevision()) return;
+    const auto* api = GameExtensions::Lookup<YR_TacticalZoomV1>(YR_TACTICAL_ZOOM_SERVICE, 1);
+    wchar_t text[192]{};
+    if (api && api->message && api->message(api->state, camera.percent, text, 192) && *text) {
+        text[191] = 0;
+        Session.Messages.Add_Message(nullptr, 0, text, PlayerPtr->Scheme, TextPrintType(0x4046), 225, true);
+    }
 }
 } // namespace
 
@@ -378,15 +399,32 @@ void Battlefield_To_Render(int& x, int& y) noexcept
     y = view.Y(y, camera);
 }
 
-bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset) noexcept
+bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool control) noexcept
 {
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || UserInputLocked ||
         drawer.Active() || Debug_Map || SpecialDialog != SDLG_NONE || TacticalMap->ZoomFactor != 1.0 || !Battlefield_Contains(x, y))
         return false;
     const auto current = Current();
-    request.Queue(x + int(battlePresentation.shift), y, wheelDelta, reset,
-        current.MinimumZoom(VisibleRect.Width - current.screenWidth));
-    request.Coalesce(camera.percent, NowMs());
+    const int minimum = current.MinimumZoom(VisibleRect.Width - current.screenWidth);
+    const auto* api = GameExtensions::Lookup<YR_TacticalZoomV1>(YR_TACTICAL_ZOOM_SERVICE, 1);
+    if (api && api->request) {
+        const YR_ZoomInputV1 input{current.screenWidth, current.screenHeight, minimum, 200,
+            request.target, wheelDelta, control, reset};
+        YR_ZoomDecisionV1 decision{};
+        if (!api->request(api->state, &input, &decision) ||
+            decision.percent < minimum || decision.percent > input.maximum) return true;
+        request.x = x + int(battlePresentation.shift);
+        request.y = y;
+        request.wheel = 0;
+        request.target = decision.percent;
+        zoomOptions = {std::clamp(decision.duration_ms, 0, 500), decision.smooth_downscale != 0,
+            GameExtensions::GameModule().ServiceRevision()};
+    } else {
+        zoomOptions = {};
+        request.Queue(x + int(battlePresentation.shift), y, wheelDelta, reset, minimum);
+    }
+    if (zoomOptions.duration) request.Coalesce(camera.percent, NowMs());
+    else request.widenAt = 0;
     return true;
 }
 
@@ -640,13 +678,15 @@ void Apply_Battlefield_Zoom()
     }
     if (!motion.target) return;
     const int elapsed = motion.Elapsed();
-    if (elapsed >= BattleView::Duration) {
+    if (elapsed >= motion.duration) {
         const auto& end = motion.to;
         if (!Install(motion.target, {TacticalMap->TacPixelX + end.x + end.width / 2,
                 TacticalMap->TacPixelY + end.y + end.height / 2})) request.target = camera.percent;
+        else AnnounceZoom();
+        zoomOptions.messageRevision = 0;
         ClearMotion();
     } else {
-        const auto view = motion.from.Towards(motion.to, elapsed);
+        const auto view = motion.from.Towards(motion.to, elapsed, motion.duration);
         battlePresentation.crop = {view.x, view.y, view.x + view.width, view.y + view.height};
     }
     if (Map.PendingObject) Map.Set_Cursor_Pos();
@@ -655,8 +695,10 @@ void Apply_Battlefield_Zoom()
 void Reset_Battlefield_Zoom(bool resume)
 {
     forcedWide = false;
+    zoomOptions.messageRevision = 0;
     GameExtensions::CinemaFrame = {};
     if (!resume) {
+        zoomOptions = {};
         wantRadar = false;
         requestedColumns = 0;
         quickBar.drag = -1;

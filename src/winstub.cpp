@@ -236,7 +236,8 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 			logical.x < YR::Display::Battlefield_Screen_Left() + YR::Display::Battlefield_Screen_Width();
 	}
 	if (wheel) {
-		return YR::Display::Battlefield_Zoom_Input(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys), false);
+		return YR::Display::Battlefield_Zoom_Input(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys), false,
+			(keys & MK_CONTROL) != 0);
 	}
 
 	const DWORD time = static_cast<DWORD>(GetMessageTime());

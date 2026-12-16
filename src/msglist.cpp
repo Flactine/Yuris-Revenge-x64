@@ -6,6 +6,11 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/extensions/ime_follow.h"
+#include "game/extensions/service_lookup.h"
+#include "display/window_viewport.h"
+#include "win.h"
+#include <imm.h>
 #endif
 #include "msglist.h"
 #include "_keyboar.h"
@@ -34,6 +39,33 @@
 void FUN_00778170(void);
 void FUN_00778180(void);
 void FUN_007781A0(void);
+
+#if defined(YR_X64_DX11)
+namespace {
+const YR_ImeFollowV1* Chat_Ime()
+{
+	const auto* api = GameExtensions::Lookup<YR_ImeFollowV1>(YR_IME_FOLLOW_SERVICE, 1);
+	return api && api->begin && api->enabled && api->update ? api : nullptr;
+}
+
+int32_t __cdecl Set_Chat_Ime_Anchor(void*, int32_t x, int32_t y)
+{
+	const HWND window = MainWindow;
+	HIMC context = ImmGetContext(window);
+	if (!context) return 0;
+	COMPOSITIONFORM composition{};
+	composition.dwStyle = CFS_FORCE_POSITION;
+	composition.ptCurrentPos = {x, y};
+	ImmSetCompositionWindow(context, &composition);
+	CANDIDATEFORM candidate{};
+	candidate.dwStyle = CFS_CANDIDATEPOS;
+	candidate.ptCurrentPos = {x, y};
+	ImmSetCandidateWindow(context, &candidate);
+	ImmReleaseContext(window, context);
+	return 1;
+}
+} // namespace
+#endif
 
 // SYNTHETIC: GAMEMD 0x005D37E0 SYMBOL
 // _$E37
@@ -404,6 +436,12 @@ TextLabelClass * MessageListClass::Add_Edit(int color,
 		IsEdit = 0;
 	}
 	FUN_00778180();
+#if defined(YR_X64_DX11)
+	if (const auto* ime = Chat_Ime(); IsEdit && ime) {
+		const auto config = GameExtensions::ConfigView(nullptr, "");
+		ime->begin(ime->state, &config);
+	}
+#endif
 	if (AdjustEdit) {
 		Compute_Y();
 		MaxMessages--;
@@ -621,6 +659,25 @@ void MessageListClass::Draw(void)
 		EditLabel->Draw_Me(true);
 		BitFont * font = Font_From_TPF(EditLabel->Style);
 		int textwidth = font->String_Pixel_Width(EditLabel->Text, 0);
+#if defined(YR_X64_DX11)
+		if (const auto* ime = Chat_Ime(); ime && ime->enabled(ime->state)) {
+			RECT client{};
+			if (MainWindow && LogicalSurface && GetClientRect(MainWindow, &client)) {
+				// Use the actual HUD plane, not the zoomed battlefield surface.
+				const SIZE logical{LogicalSurface->Get_Width(), LogicalSurface->Get_Height()};
+				const auto view = WindowPresentation::Fit_Viewport({client.right, client.bottom}, logical);
+				wchar_t prefix[sizeof(EditBuf) / sizeof(*EditBuf)];
+				const int count = std::clamp(EditCurPos, 0, int(sizeof(prefix) / sizeof(*prefix)) - 1);
+				std::copy_n(EditBuf, count, prefix);
+				prefix[count] = 0;
+				int width = 0, height = 0;
+				font->GetTextDimension(prefix, &width, &height, 0x7fff);
+				const YR_ImeCaretV1 caret{EditPos.EditX, EditPos.EditY, width, height,
+					logical.cx, logical.cy, view.left, view.top, view.right - view.left, view.bottom - view.top};
+				ime->update(ime->state, &caret, Set_Chat_Ime_Anchor, nullptr);
+			}
+		}
+#endif
 		if (CursorChar && (EditCurPos - EditInitPos) < (MaxChars - 1) && EditLabel->Has_Focus()) {
 			txt[0] = CursorChar;
 			Point2D pt(EditLabel->X + textwidth, EditLabel->Y);

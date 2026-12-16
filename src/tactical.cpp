@@ -1375,17 +1375,21 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 #include "audtimer.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t const * text,
     unsigned __int64 * flashtime, bool * flashstate, wchar_t const * value);
+#endif
 
 // FUNCTION: GAMEMD 0x006D4B50
 void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t const * text, unsigned __int64 * flashtime, bool * flashstate)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 {
 	Draw_Timer_Value(index, scheme, time, text, flashtime, flashstate, NULL);
 }
 
 static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t const * text,
     unsigned __int64 * flashtime, bool * flashstate, wchar_t const * value)
+#endif
 {
 	wchar_t buf1[256];
 	wchar_t buf2[256];
@@ -1397,10 +1401,14 @@ static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t 
 	int seconds = time % 60;
 	int minutes = total_minutes % 60;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (value) {
 		_snwprintf_s(buf2, 256, _TRUNCATE, L"%ls  ", text ? text : L"");
 		_snwprintf_s(buf3, 256, _TRUNCATE, L"%ls", value);
 	} else if (hours) {
+#else
+	if (hours) {
+#endif
 		swprintf(buf1, L"%s  %d:%02d:%02d", text, hours, minutes, seconds);
 		swprintf(buf2, L"%s  ", text);
 		swprintf(buf3, L"%d:%02d:%02d", hours, minutes, seconds);

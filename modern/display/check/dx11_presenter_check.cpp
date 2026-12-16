@@ -1019,6 +1019,15 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
         Set_Battle_Presentation();
         if (battleHud.mask || battlePresentation.Matches(source.cx, source.cy)) return Fail("Clear battle layout");
     }
+    // At 50%, four world texels contribute equally. Neither the sidebar
+    // nor the command bar may be filtered or sampled by the battlefield.
+    const unsigned short samples[]{0x1000, 0x0080, 0xf800, 0x0002, 0, 0x001f, 0xffff, 0, 0};
+    BattlePresentation reduced{{3, 3}, {2, 2}, {0, 0, 2, 2}, {0, 0, 1, 1}};
+    reduced.smoothDownscale = true;
+    const uint32_t filtered[]{0xff040404, 0xffff0000, 0xffffffff, 0xff0000ff};
+    if (FAILED(renderer.Upload(device, context, {samples, 3, 3, 6})) ||
+        CompareDraw(renderer, device, context, 2, 2, filtered, nullptr, reduced))
+        return Fail("Battlefield-only downsampling");
     std::puts("Battle zoom, sidebar, bar, keyed HUD and mouse sampling passed.");
     return 0;
 }

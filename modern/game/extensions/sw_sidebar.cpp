@@ -12,6 +12,8 @@
 #include "_convert.h"
 #include "_command.h"
 #include "command.h"
+#include "index.h"
+#include "bitfont.h"
 #include "game/ares_csf.h"
 #include "ccfile.h"
 #include "rules.h"
@@ -39,6 +41,8 @@
 
 extern RGBClass DAT_00B0FA1C;
 extern CCINIClass RA2MDINI, UIMDINI;
+int __fastcall Key_To_Hotkey(unsigned short key);
+namespace UI { void __fastcall GetKeyboardKeyString(unsigned short key, wchar_t* buffer); }
 
 namespace GameExtensions::SWBar {
 namespace {
@@ -262,6 +266,8 @@ int Find(int x, int y)
     return Rect(slot.x, slot.y, 60, 48).Is_Point_Within(p) ? slot.index : FrameOnly;
 }
 
+const wchar_t* FireLabel(int row);
+
 void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover)
 {
     auto* sw = Current(item.index);
@@ -280,8 +286,12 @@ void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover)
     }
     if (sw->Is_Ready() && !sw->CanFire())
         canvas.Image(SidebarDrawer, Effect(false), 0, at, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_DARKEN));
-    if (auto* text = sw->NameReadiness())
-        canvas.Text(text, Point2D(item.x + 30, item.y + 1), color, TextPrintType(0x142));
+    const bool ready = !sw->IsSuspended &&
+        (type->UseChargeDrain ? sw->ChargeDrainState == SuperClass::READY : sw->Is_Ready());
+    const auto* key = ready && state.options.fire_keys && item.column == 0 ? FireLabel(item.row) : nullptr;
+    if (auto* text = key ? key : sw->NameReadiness())
+        canvas.Text(text, Point2D(item.x + 30, item.y + 1), color,
+            TextPrintType(TPF_8POINT | TPF_FULLSHADOW | TPF_CENTER | 0x400));
     if (sw->ShouldDrawProgress())
         canvas.Image(SidebarDrawer, Effect(true), sw->Anim_Stage() + 1, at,
             ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_TRANSLUCENT50));
@@ -306,6 +316,7 @@ class Command final : public CommandClass {
         return result;
     }
 public:
+    int Row() const { return row; }
     explicit Command(int index) : row(index) {
         if (row < 0) {
             strcpy_s(name, "Toggle Super Weapon Sidebar");
@@ -332,12 +343,65 @@ public:
         if (Current(id)) Activate(id);
     }
 };
+
+// A row belongs to a command, not a specific SW or an individual match.
+// Capture bindings during the engine's existing load/edit passes. Validate
+// lazily after any edit (a different command may take our key), using only
+// the native index and the same plain-key precedence as the input dispatcher.
+struct Shortcuts {
+    struct Entry {
+        int key{};
+        uint64_t revision{};
+        wchar_t label[128]{}; // native formatter: four 31-byte key names plus three separators
+    } rows[10];
+    uint64_t revision = 1;
+    bool enabled{};
+} shortcuts;
+
+const wchar_t* FireLabel(int row)
+{
+    if (unsigned(row) >= std::size(shortcuts.rows)) return nullptr;
+    auto& binding = shortcuts.rows[row];
+    const int key = binding.key;
+    if (!key) return nullptr;
+    if (binding.revision != shortcuts.revision) {
+        binding.revision = shortcuts.revision;
+        binding.label[0] = 0;
+        const int plain = key & 0xff;
+        if (unsigned(key) > 0x7ff || !MapVirtualKeyW(plain, MAPVK_VK_TO_VSC)) return nullptr;
+        const auto* owner = HotkeyCommands[plain];
+        if (!owner || !owner->PreventCombinationOverride(key)) owner = HotkeyCommands[key];
+        const auto* cmd = dynamic_cast<const Command*>(owner);
+        if (!cmd || cmd->Row() != row) return nullptr;
+        UI::GetKeyboardKeyString(Key_To_Hotkey(static_cast<unsigned short>(key)), binding.label);
+        // Do not wrap long localized key names over the rest of the cameo.
+        if (BitFont::Instance && BitFont::Instance->String_Pixel_Width(binding.label, 0) > 58)
+            binding.label[0] = 0;
+    }
+    return *binding.label ? binding.label : nullptr;
+}
 } // namespace
+
+void ClearHotkeys()
+{
+    const bool enabled = shortcuts.enabled;
+    shortcuts = {};
+    shortcuts.enabled = enabled;
+}
+
+void BindingChanged(const CommandClass* command, int key)
+{
+    if (!shortcuts.enabled) return;
+    ++shortcuts.revision;
+    if (const auto* cmd = dynamic_cast<const Command*>(command); cmd && cmd->Row() >= 0)
+        shortcuts.rows[cmd->Row()].key = key;
+}
 
 // Register before Init_Hotkeys so KEYBOARDMD.INI and in-game rebinding are native.
 // The per-side UIMDINI is not initialized yet at this point.
 void RegisterCommands()
 {
+    shortcuts = {};
     auto* api = static_cast<const PhobosSWBarV1*>(Service("Phobos.SWSidebar", 1, sizeof(PhobosSWBarV1)));
     if (!api || !api->configure) return;
     CCINIClass ui;
@@ -347,6 +411,7 @@ void RegisterCommands()
     PhobosSWOptionsV1 options{};
     api->configure(&cfg, &options);
     if (options.toggle_key) AllCommands.Add(new Command(-1));
+    shortcuts.enabled = options.fire_keys != 0;
     if (options.fire_keys)
         for (int i = 0; i < 10; ++i) AllCommands.Add(new Command(i));
 }
@@ -386,6 +451,14 @@ void Draw()
 }
 
 void CancelInput() { state.pressed = false; }
+int HoveredSpecial(int x, int y)
+{
+    if (!state.expanded || state.dirty || state.revision != ServiceRevision() ||
+        state.owner != PlayerPtr || !state.options.enabled || !UIInteractive()) return -1;
+    const int id = Find(x, y);
+    return id >= 0 && Current(id) ? id : -1;
+}
+
 bool Hit(int x, int y) { return Prepare() && Find(x, y) != None; }
 
 bool Mouse(int x, int y, int button, bool down)

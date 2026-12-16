@@ -34,7 +34,11 @@ cbuffer FrameViewport : register(b0) {
     uint shift;
     uint panelWidth;
     uint panelHeight;
+#ifdef HUD_LAYER
     uint backdropOpacity;
+#else
+    uint smoothDownscale;
+#endif
 };
 // A sliding steel insert. Texture coordinates follow the leading rail, so
 // revealing another column never stretches the visible part of the plate.
@@ -68,6 +72,20 @@ Vertex VS(uint id : SV_VertexID) {
     output.position = float4(output.uv.x * 2 - 1, 1 - output.uv.y * 2, 0, 1);
     return output;
 }
+uint LoadPixel(uint2 pixel) {
+#ifdef SPRITE_SCENE
+    return packedScene[pixel.y * frameSize.x + pixel.x];
+#else
+    return (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
+#endif
+}
+float3 Unpack565(uint color) {
+    uint red = (color >> 11) & 31u;
+    uint green = (color >> 5) & 63u;
+    uint blue = color & 31u;
+    return float3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
+        (blue << 3) | (blue >> 2)) / 255.0f;
+}
 float4 PS(Vertex input) : SV_TARGET {
     // Match the exact pixel-center mapping used by UI cutouts and sprite
     // scenes. Hardware point samplers round differently near texel edges.
@@ -79,7 +97,7 @@ float4 PS(Vertex input) : SV_TARGET {
     pixel.x -= cropOrigin.x;
     pixel.y += cropOrigin.y;
     if (any(pixel >= worldSize)) discard;
-    uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
+    uint color = LoadPixel(pixel);
     // Opt-in text layers rasterize onto black, so antialiased edges don't
     // pick up the magenta key. Ordinary keyed layers remain unchanged.
     if (backdropOpacity) {
@@ -96,6 +114,20 @@ float4 PS(Vertex input) : SV_TARGET {
                 [branch] if (p.x >= worldSize.x) return Steel(p.x - worldSize.x, p.y);
                 uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (worldSize * 2u);
                 if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
+                [branch] if (smoothDownscale) {
+                    // At most 2:1. Blend after unpacking RGB565 and keep all
+                    // taps within the map and crop, including odd black bars.
+                    uint2 lo = max(cropOrigin, outside / 2u);
+                    uint2 hi = min(cropOrigin + cropSize, sourceWorldSize - outside + outside / 2u) - 1u;
+                    float2 pos = clamp(float2(cropOrigin) + (float2(p) + 0.5f) *
+                        float2(cropSize) / float2(worldSize) - 0.5f, float2(lo), float2(hi));
+                    uint2 a = worldOrigin + uint2(pos);
+                    uint2 b = min(a + 1u, worldOrigin + hi);
+                    float2 f = frac(pos);
+                    float3 top = lerp(Unpack565(LoadPixel(a)), Unpack565(LoadPixel(uint2(b.x, a.y))), f.x);
+                    float3 bottom = lerp(Unpack565(LoadPixel(uint2(a.x, b.y))), Unpack565(LoadPixel(b)), f.x);
+                    return float4(lerp(top, bottom, f.y), 1.0f);
+                }
                 pixel = worldOrigin + source;
             }
             else
@@ -104,22 +136,13 @@ float4 PS(Vertex input) : SV_TARGET {
             pixel.x += max(sourceWorldSize.x, worldSize.x) - worldSize.x;
         }
     }
-#ifdef SPRITE_SCENE
-    uint color = packedScene[pixel.y * frameSize.x + pixel.x];
-#else
-    uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
+    uint color = LoadPixel(pixel);
 #endif
-#endif
-    uint red = (color >> 11) & 31u;
-    uint green = (color >> 5) & 63u;
-    uint blue = color & 31u;
-    uint3 rgb = uint3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
-        (blue << 3) | (blue >> 2));
 #ifdef HUD_LAYER
     // HUD texture dimensions come from worldSize, so frameSize.x is free.
-    return float4(float3(rgb) / 255.0f, float(frameSize.x) / 1000.0f);
+    return float4(Unpack565(color), float(frameSize.x) / 1000.0f);
 #else
-    return float4(float3(rgb) / 255.0f, 1.0f);
+    return float4(Unpack565(color), 1.0f);
 #endif
 }
 )";
@@ -137,7 +160,7 @@ struct SceneViewportConstants {
     UINT sourceWorldWidth, sourceWorldHeight;
     UINT outsideX, outsideY;
     UINT cropX, cropY, cropWidth, cropHeight;
-    UINT shift, panelWidth, panelHeight, backdropOpacity;
+    UINT shift, panelWidth, panelHeight, passOption; // HUD backdrop opacity or world downsampling
 };
 
 static_assert(sizeof(SceneViewportConstants) == 96);
@@ -193,6 +216,7 @@ void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         constants.cropY = crop.top;
         constants.cropWidth = crop.right ? crop.right - crop.left : constants.sourceWorldWidth;
         constants.cropHeight = crop.bottom ? crop.bottom - crop.top : constants.sourceWorldHeight;
+        constants.passOption = layout.smoothDownscale && constants.cropWidth * 2 >= constants.worldWidth * 3;
     }
     context.UpdateSubresource(dimensions, 0, nullptr, &constants, 0, 0);
     constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -468,7 +492,7 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.cropX = index == BattleHud::DrawerSlot
             ? constants.worldWidth - (std::min)(constants.worldWidth, battlePresentation.drawerWidth) : 0;
         constants.cropY = index == BattleHud::RadarSlot ? battlePresentation.radarLift : 0;
-        constants.backdropOpacity = layer.backdropOpacity;
+        constants.passOption = layer.backdropOpacity;
         constants.sceneWidth = layer.opacity;
         if (blending != (layer.backdropOpacity || layer.opacity != 1000)) {
             blending = !blending;
