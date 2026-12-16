@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// HUD adapter for the optional Phobos.SWSidebar service.
+#include "always.h"
+#include "geometry.h"
+#include "sw_sidebar.h"
+#include "sw_sidebar_api.h"
+#include "extension_ui.h"
+#include "extension_host.h"
+#include "game/common_draw.h"
+#include "game/ares_ui.h"
+#include "game/ares_sw.h"
+#include "_convert.h"
+#include "_command.h"
+#include "command.h"
+#include "game/ares_csf.h"
+#include "ccfile.h"
+#include "rules.h"
+#include "voc.h"
+#include <string>
+#include "_map.h"
+#include "_rules.h"
+#include "ccini.h"
+#include "house.h"
+#include "houstype.h"
+#include "scenario.h"
+#include "side.h"
+#include "globals.h"
+#include "super.h"
+#include "suprtype.h"
+#include "map.h"
+#include "dsurface.h"
+#include "bsurface.h"
+#include "xmouse.h"
+#include "_xmouse.h"
+#include "color.hh"
+#include <algorithm>
+#include <memory>
+#include <vector>
+
+extern RGBClass DAT_00B0FA1C;
+extern CCINIClass RA2MDINI, UIMDINI;
+
+namespace GameExtensions::SWBar {
+namespace {
+int32_t __cdecl Read(void* ui, uint32_t source, const char* section, const char* key, char* out, uint32_t size)
+{
+    if (!out || !size || size > INT_MAX) return 0;
+    out[0] = 0;
+    auto* ini = source == YR_INI_UI ? (ui ? static_cast<CCINIClass*>(ui) : &UIMDINI) : source == YR_INI_PLAYER ? &RA2MDINI :
+        source == YR_INI_RULES ? RuleINI : nullptr;
+    if (!ini || !section || !key) return 0;
+    // INIClass caches section names by caller address, including borrowed strings.
+    ini->Reset();
+    const int length = ini->Get_String(section, key, "", out, int(size));
+    ini->Reset();
+    return length;
+}
+
+using Image = std::unique_ptr<BSurface>;
+struct Art { Image top, center, bottom, on, off; };
+int Height(const Image& img) { return img ? img->Get_Height() : 0; }
+int Width(const Image& img) { return img ? img->Get_Width() : 0; }
+
+// Convert the PCX magenta key once per skin change. Never modify or keep
+// borrowed Ares surfaces, which may be discarded during side initialization.
+Image Load(const char* name, const char* fallback)
+{
+    auto piece = [](const char* file) {
+        auto* art = file && *file ? AresUI::Picture(file) : nullptr;
+        // These are individual caps, tiles and toggle buttons, not backgrounds.
+        return art && art->Bytes_Per_Pixel() == 2 && art->Get_Width() > 0 && art->Get_Width() <= 256 &&
+            art->Get_Height() > 0 && art->Get_Height() <= 128 ? art : nullptr;
+    };
+    auto* image = piece(name);
+    if (!image) image = piece(fallback);
+    if (!image) return {};
+    const int w = image->Get_Width(), h = image->Get_Height();
+    auto converted = std::make_unique<BSurface>(w, h, 2);
+    auto* in = static_cast<const unsigned short*>(image->Lock());
+    if (!in) return {};
+    auto* out = static_cast<unsigned short*>(converted->Lock());
+    if (!out) { image->Unlock(); return {}; }
+    const auto magenta = DSurface::Build_Hicolor_Pixel(255, 0, 255);
+    for (int row = 0; row < h; ++row) {
+        for (int x = 0; x < w; ++x)
+            out[x] = in[x] == magenta ? 0 : in[x] ? in[x] : 1;
+        out += converted->Stride() / 2;
+        in += image->Stride() / 2;
+    }
+    converted->Unlock();
+    image->Unlock();
+    return converted;
+}
+
+void Paint(Surface& target, const Image& image, int x, int y)
+{
+    if (image) target.Blit_From(Rect(x, y, Width(image), Height(image)),
+        *image, image->Get_Rect(), true, true);
+}
+
+struct Column {
+    int first, count;
+    Rect area;
+};
+struct Local {
+    uint64_t revision{}, generation{}, configRevision{};
+    const PhobosSWBarV1* api{};
+    const HouseClass* owner{};
+    const HouseTypeClass* country{};
+    int side = -1, skin = -1, width{}, height{}, lastCount = -1;
+    bool dirty = true, expanded = true, pressed{};
+    PhobosSWOptionsV1 options{};
+    Art art;
+    std::vector<PhobosSWItemV1> slots;
+    std::vector<Column> columns;
+    Rect panel{0,0,0,0}, toggle{0,0,0,0};
+} state;
+
+const char* SideName(int index)
+{
+    return unsigned(index) < unsigned(Sides.Count()) && Sides[index] ? Sides[index]->Name() : "";
+}
+
+void Skin(int skin)
+{
+    auto& s = state;
+    PhobosSWArtV1 home{}, requested{};
+    YR_SidebarConfigV2 cfg{SideName(s.side), nullptr, Read, nullptr};
+    s.api->skin(&cfg, &home);
+    if (skin == s.side) requested = home;
+    else {
+        cfg.side = SideName(skin);
+        s.api->skin(&cfg, &requested);
+    }
+    s.art = {Load(requested.top,home.top), Load(requested.center,home.center),
+        Load(requested.bottom,home.bottom), Load(requested.on,home.on), Load(requested.off,home.off)};
+    if ((!s.art.on || !s.art.off) && !s.options.toggle_key) s.expanded = true;
+    s.skin = skin;
+}
+
+void Position()
+{
+    auto& s = state;
+    const auto& o = s.options;
+    const auto& art = s.art;
+    s.columns.clear();
+    s.toggle.Set(0, 0, 0, 0);
+    s.panel.Set(0, 0, 0, 0);
+    if (s.slots.empty()) return;
+    const int pitch = 60 + o.interval;
+    const int inset = (o.height - 48) / 2;
+    const int cw = (std::max)({pitch, Width(art.center), Width(art.top), Width(art.bottom)});
+    int top = s.height, bottom = 0;
+    for (int i = 0; i < int(s.slots.size()); ++i) {
+        const auto& item = s.slots[i];
+        const int x = item.x - o.offset, y = item.y - inset;
+        if (!item.row) s.columns.push_back({i, 0, Rect(x, y - Height(art.top), pitch, 0)});
+        auto& column = s.columns.back();
+        ++column.count;
+        column.area.Height = column.count * o.height + Height(art.top) + Height(art.bottom);
+        top = (std::min)(top, column.area.Y);
+        bottom = (std::max)({bottom, column.area.Y + column.area.Height, y + Height(art.center)});
+    }
+    const auto& last = s.columns.back().area;
+    top = (std::max)(0, top);
+    bottom = (std::min)(s.height, bottom);
+    s.panel.Set(0, top, (std::min)(last.X + cw, s.width), bottom - top);
+    if (art.on && art.off) {
+        const int w = (std::max)(Width(art.on), Width(art.off));
+        const int h = (std::max)(Height(art.on), Height(art.off));
+        const int x = s.expanded ? last.X + last.Width : 0;
+        if (x + w <= s.width)
+            s.toggle.Set(x, last.Y + (last.Height - h) / 2, w, h);
+    }
+}
+
+SuperClass* Current(int id)
+{
+    if (!PlayerPtr || unsigned(id) >= unsigned(PlayerPtr->SuperWeapon.Count())) return nullptr;
+    auto* sw = PlayerPtr->SuperWeapon[id];
+    return sw && sw->Class && sw->House == PlayerPtr && sw->Is_Present() && AresSW::Visible(*sw) ? sw : nullptr;
+}
+
+void Rebuild()
+{
+    auto& s = state;
+    s.dirty = false;
+    s.pressed = false;
+    s.lastCount = PlayerPtr->SuperWeapon.Count();
+    s.slots.clear();
+    const YR_SidebarConfigV2 cfg{SideName(s.side), nullptr, Read, nullptr};
+    // Enumerate the current player's SW slots only on grant/loss, a viewer
+    // switch, a resize or configuration change. Never enumerate Technos.
+    for (int index = 0; index < s.lastCount; ++index) {
+        auto* sw = Current(index);
+        if (!sw) continue;
+        auto* type = sw->Class;
+        int priority = 0;
+        if (!s.api->eligible(&cfg, &s.options, s.country->Name(), type->Name(), &priority)) continue;
+        s.slots.push_back({index, priority, type->RechargeTime, type->UIName});
+    }
+    const int count = s.api->layout(&s.options, s.width, s.height, s.slots.data(), int(s.slots.size()));
+    if (unsigned(count) > s.slots.size()) s.slots.clear();
+    else s.slots.resize(count);
+    for (auto& item : s.slots) item.name = nullptr;
+}
+
+bool Prepare()
+{
+    if (!Scen || !PlayerPtr || !PlayerPtr->Class || PlayerPtr->IsDefeated || Scen->IsInputLocked)
+        return false;
+    auto& s = state;
+    const auto revision = ServiceRevision(), generation = YR::Common::Scenario().generation;
+    const int side = Scen->PlayerSideIndex;
+    if (s.revision != revision || s.generation != generation || s.configRevision != GameModule().DisplayRevision() || s.owner != PlayerPtr ||
+        s.country != PlayerPtr->Class || s.side != side) {
+        s = {};
+        s.revision = revision;
+        s.configRevision = GameModule().DisplayRevision();
+        s.generation = generation;
+        s.owner = PlayerPtr;
+        s.country = PlayerPtr->Class;
+        s.side = side;
+        s.api = static_cast<const PhobosSWBarV1*>(Service("Phobos.SWSidebar", 1, sizeof(PhobosSWBarV1)));
+        if (s.api && s.api->configure && s.api->skin && s.api->eligible && s.api->layout) {
+            const YR_SidebarConfigV2 cfg{SideName(side), nullptr, Read, nullptr};
+            s.api->configure(&cfg, &s.options);
+        }
+    }
+    if (!s.options.enabled) return false;
+    const int width = HudWidth(), height = HudHeight();
+    if (width <= 0 || height <= 0) return false;
+    const bool update = s.dirty || s.width != width || s.height != height ||
+        s.lastCount != PlayerPtr->SuperWeapon.Count();
+    if (update) {
+        s.width = width;
+        s.height = height;
+        Rebuild();
+    }
+    if (s.slots.empty()) return false;
+    const int skin = YardSkin(side);
+    const bool refresh = s.skin != skin || s.columns.empty();
+    if (refresh) Skin(skin);
+    if (update || refresh) Position();
+    return true;
+}
+
+constexpr int None = -1, Toggle = -2, FrameOnly = -3;
+int Find(int x, int y)
+{
+    const auto& s = state;
+    const Point2D p(x, y);
+    if (s.toggle.Is_Point_Within(p)) return Toggle;
+    if (!s.expanded || !s.panel.Is_Point_Within(p)) return None;
+    const int col = x / (60 + s.options.interval);
+    if (unsigned(col) >= s.columns.size()) return None;
+    const auto& c = s.columns[col];
+    if (!c.area.Is_Point_Within(p)) return None;
+    const int row = (y - c.area.Y - Height(s.art.top)) / s.options.height;
+    if (unsigned(row) >= unsigned(c.count)) return FrameOnly;
+    const auto& slot = s.slots[c.first + row];
+    return Rect(slot.x, slot.y, 60, 48).Is_Point_Within(p) ? slot.index : FrameOnly;
+}
+
+void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover)
+{
+    auto* sw = Current(item.index);
+    if (!sw) return;
+    const auto* type = sw->Class;
+    const Point2D at(item.x, item.y);
+    const Rect box(item.x, item.y, 60, 48);
+    YR::Common::LocalCanvas canvas(&surface, Rect(0, 0, item.x + 60, item.y + 48));
+    if (auto* image = type->Icon.Image(false))
+        surface.Blit_From(box, *image, image->Get_Rect(), false, true);
+    else if (auto* cameo = type->CameoData)
+        canvas.Image(AresUI::Palette(type->Icon.palette, CameoDrawer), cameo, 0, at, SHAPE_WIN_REL);
+    else {
+        canvas.Fill(box, DSurface::Build_Hicolor_Pixel(28, 30, 42));
+        canvas.Text(type->UIName, Point2D(item.x + 30, item.y + 18), color, TextPrintType(0x142));
+    }
+    if (sw->Is_Ready() && !sw->CanFire())
+        canvas.Image(SidebarDrawer, Effect(false), 0, at, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_DARKEN));
+    if (auto* text = sw->NameReadiness())
+        canvas.Text(text, Point2D(item.x + 30, item.y + 1), color, TextPrintType(0x142));
+    if (sw->ShouldDrawProgress())
+        canvas.Image(SidebarDrawer, Effect(true), sw->Anim_Stage() + 1, at,
+            ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_TRANSLUCENT50));
+    if (hover == item.index) surface.Draw_Rect(box, color);
+}
+
+void Switch()
+{
+    state.expanded = !state.expanded;
+    Position();
+    if (Rule) VocClass::PlayGlobal(Rule->GUIMainButtonSound, 1.0f, 0x2000);
+}
+
+class Command final : public CommandClass {
+    int row;
+    char name[40]{};
+    std::wstring label, description;
+    std::wstring Format(const wchar_t* text) const {
+        std::wstring result(text);
+        const auto pos = result.find(L"%d");
+        if (pos != std::wstring::npos) result.replace(pos, 2, std::to_wstring(row + 1));
+        return result;
+    }
+public:
+    explicit Command(int index) : row(index) {
+        if (row < 0) {
+            strcpy_s(name, "Toggle Super Weapon Sidebar");
+            label = AresCSF::CommandText("TXT_TOGGLE_SW_SIDEBAR", L"Toggle Super Weapon Sidebar", L"\u5207\u6362\u8d85\u6b66\u4fa7\u8fb9\u680f");
+            description = AresCSF::CommandText("TXT_TOGGLE_SW_SIDEBAR_DESC", L"Toggle the Super Weapon Sidebar.", L"\u663e\u793a\u6216\u9690\u85cf\u8d85\u6b66\u4fa7\u8fb9\u680f");
+        } else {
+            sprintf_s(name, "FireTacticalSW%d", row + 1);
+            label = Format(AresCSF::CommandText("TXT_FIRE_TACTICAL_SW_XX", L"Fire Super Weapon %d", L"\u53d1\u5c04\u8d85\u7ea7\u6b66\u5668 %d"));
+            description = Format(AresCSF::CommandText("TXT_FIRE_TACTICAL_SW_XX_DESC",
+                L"Fire the Super Weapon in slot %d of the first column.", L"\u53d1\u5c04\u8d85\u6b66\u4fa7\u8fb9\u680f\u9996\u5217\u7b2c %d \u9879"));
+        }
+    }
+    const char* Get_Unique_Name() const override { return name; }
+    const wchar_t* Get_Category() const override {
+        return AresCSF::CommandText("TXT_INTERFACE", L"Interface", L"\u754c\u9762");
+    }
+    const wchar_t* Get_Display_Name() const override { return label.c_str(); }
+    const wchar_t* Get_Description() const override { return description.c_str(); }
+    void Execute(int) const override {
+        if (!UIInteractive() || !Prepare()) return;
+        if (row < 0) { Switch(); return; }
+        if (!state.expanded || state.columns.empty() || row >= state.columns.front().count) return;
+        const int id = state.slots[row].index;
+        if (Current(id)) Activate(id);
+    }
+};
+} // namespace
+
+// Register before Init_Hotkeys so KEYBOARDMD.INI and in-game rebinding are native.
+// The per-side UIMDINI is not initialized yet at this point.
+void RegisterCommands()
+{
+    auto* api = static_cast<const PhobosSWBarV1*>(Service("Phobos.SWSidebar", 1, sizeof(PhobosSWBarV1)));
+    if (!api || !api->configure) return;
+    CCINIClass ui;
+    CCFileClass file("UIMD.INI");
+    if (ui.Load(file, false, false)) ui.Load_Includes("UIMD.INI");
+    const YR_SidebarConfigV2 cfg{"", &ui, Read, nullptr};
+    PhobosSWOptionsV1 options{};
+    api->configure(&cfg, &options);
+    if (options.toggle_key) AllCommands.Add(new Command(-1));
+    if (options.fire_keys)
+        for (int i = 0; i < 10; ++i) AllCommands.Add(new Command(i));
+}
+
+void Changed() { state.dirty = true; }
+void Reset() { state = {}; }
+
+void Draw()
+{
+    auto* target = HudSurface();
+    if (!target || !Prepare()) return;
+    const auto& s = state;
+    const auto& art = s.art;
+    const int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
+    const auto mouse = MouseCursor ? MouseCursor->Get_Mouse_Point() : Point2D(-1, -1);
+    const int hover = Find(mouse.X, mouse.Y);
+    if (s.expanded) {
+        const auto& r = s.panel;
+        if (SeparateHud()) target->Fill_Rect(r, 0xf81f);
+        for (const auto& col : s.columns) {
+            Paint(*target, art.top, col.area.X, col.area.Y);
+            Paint(*target, art.bottom, col.area.X, col.area.Y + col.area.Height - Height(art.bottom));
+        }
+        for (const auto& item : s.slots) {
+            Paint(*target, art.center, item.x - s.options.offset, item.y - (s.options.height - 48) / 2);
+            Button(*target, item, color, hover);
+        }
+        PublishHud(r.X, r.Y, r.Width, r.Height, 8);
+    }
+    const auto& t = s.toggle;
+    if (t.Is_Valid()) {
+        if (SeparateHud()) target->Fill_Rect(t, 0xf81f);
+        Paint(*target, s.expanded ? art.on : art.off, t.X, t.Y);
+        if (hover == Toggle) target->Draw_Rect(t, color);
+        PublishHud(t.X, t.Y, t.Width, t.Height, 9);
+    }
+}
+
+void CancelInput() { state.pressed = false; }
+bool Hit(int x, int y) { return Prepare() && Find(x, y) != None; }
+
+bool Mouse(int x, int y, int button, bool down)
+{
+    auto& s = state;
+    if (!Prepare()) { s.pressed = false; return false; }
+    const int id = Find(x, y);
+    if (button == 1 && !down) {
+        const bool wasPressed = s.pressed;
+        s.pressed = false;
+        if (wasPressed && id == Toggle) Switch();
+        return wasPressed || id != None;
+    }
+    if (down && button == 1) s.pressed = id == Toggle;
+    if (id == None) return false;
+    if (down && button == 2) Map.IsTargettingMode = SUPER_NONE;
+    if (down && button == 1 && id >= 0 && Current(id)) Activate(id);
+    return true;
+}
+} // namespace GameExtensions::SWBar

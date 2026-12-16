@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_sidebar.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #endif
 #include "geometry.h"
@@ -1372,8 +1375,17 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 #include "audtimer.h"
 
+static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t const * text,
+    unsigned __int64 * flashtime, bool * flashstate, wchar_t const * value);
+
 // FUNCTION: GAMEMD 0x006D4B50
 void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t const * text, unsigned __int64 * flashtime, bool * flashstate)
+{
+	Draw_Timer_Value(index, scheme, time, text, flashtime, flashstate, NULL);
+}
+
+static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t const * text,
+    unsigned __int64 * flashtime, bool * flashstate, wchar_t const * value)
 {
 	wchar_t buf1[256];
 	wchar_t buf2[256];
@@ -1385,7 +1397,10 @@ void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t cons
 	int seconds = time % 60;
 	int minutes = total_minutes % 60;
 
-	if (hours) {
+	if (value) {
+		_snwprintf_s(buf2, 256, _TRUNCATE, L"%ls  ", text ? text : L"");
+		_snwprintf_s(buf3, 256, _TRUNCATE, L"%ls", value);
+	} else if (hours) {
 		swprintf(buf1, L"%s  %d:%02d:%02d", text, hours, minutes, seconds);
 		swprintf(buf2, L"%s  ", text);
 		swprintf(buf3, L"%d:%02d:%02d", hours, minutes, seconds);
@@ -1413,7 +1428,7 @@ void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t cons
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	{
 		Rect textBounds = CompositeSurface->Get_Rect();
-		Fancy_Text_Print_Wide(buf2, CompositeSurface, &textBounds, &pt1, scheme, 0, TextPrintType(0x4618));
+		Fancy_Text_Print_Wide(L"%ls", CompositeSurface, &textBounds, &pt1, scheme, 0, TextPrintType(0x4618), buf2);
 	}
 #else
 	Fancy_Text_Print_Wide(buf2, CompositeSurface, &CompositeSurface->Get_Rect(), &pt1, scheme, 0, TextPrintType(0x4618));
@@ -1423,7 +1438,8 @@ void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t cons
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	{
 		Rect textBounds = CompositeSurface->Get_Rect();
-		Fancy_Text_Print_Wide(buf3, CompositeSurface, &textBounds, &pt2, flash, 0, TextPrintType(0x4618));
+		// Percentage text already contains a literal '%' and is not a format string.
+		Fancy_Text_Print_Wide(L"%ls", CompositeSurface, &textBounds, &pt2, flash, 0, TextPrintType(0x4618), buf3);
 	}
 #else
 	Fancy_Text_Print_Wide(buf3, CompositeSurface, &CompositeSurface->Get_Rect(), &pt2, flash, 0, TextPrintType(0x4618));
@@ -3970,9 +3986,24 @@ ObjectClass * Tactical::Selectable_Object(int index)
 static inline int Draw_Super_Weapon_Timers(int index)
 {
 	int supers = ShowTimers.Count();
-	for (int s = 0; s < supers; s++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!ShowTimers[s] || !AresSW::TimerVisible(*ShowTimers[s])) continue;
+	const bool styled = supers && PlayerPtr && GameExtensions::PrepareTimers(*PlayerPtr);
+	for (int row = 0; row < supers; ++row) {
+		const int s = styled ? GameExtensions::TimerIndex(row) : row;
+		auto* timer = ShowTimers[s];
+		if (!timer || !AresSW::TimerVisible(*timer)) continue;
+		if (styled && GameExtensions::TimerPercentage(row)) {
+			const int left = timer->Control;
+			const int total = timer->GetRechargeTime();
+			if (!timer->IsSuspended || Session.Type != GAME_NORMAL || left != total) {
+				Draw_Timer_Value(index++, ColorSchemes[timer->House->Scheme], left > 0 && total > 0 ? 1 : 0,
+					timer->Class->UIName, &timer->BlinkTimer, &timer->BlinkState,
+					GameExtensions::TimerText(row, left, total));
+			}
+			continue;
+		}
+#else
+	for (int s = 0; s < supers; s++) {
 #endif
 		bool suspended = ShowTimers[s]->IsSuspended;
 		if (!suspended || Session.Type != GAME_NORMAL || ShowTimers[s]->Control != ShowTimers[s]->GetRechargeTime()) {

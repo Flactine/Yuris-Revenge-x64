@@ -5,8 +5,13 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
 #include "game/frame_cost.h"
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/scenario_display.h"
 #endif
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -466,6 +471,9 @@ void ObjectClass::Unselect(void)
 {
 	if (IsSelected) {
 		CurrentObject.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::SelectionChanged();
+#endif
 		IsSelected = false;
 		if (Map.Object_To_Follow() == this) {
 			Map.Set_To_Follow(NULL);
@@ -476,6 +484,14 @@ void ObjectClass::Unselect(void)
 // FUNCTION: GAMEMD 0x005F4520
 bool ObjectClass::Select(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* filter = GameExtensions::Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
+	if (filter && filter->deny && Fetch_RTTI() == RTTI_BUILDING) {
+		const auto* building = static_cast<const BuildingClass*>(this);
+		if (building->Class && building->Class->Size == BSIZE_00 &&
+			filter->deny(filter->state, nullptr, 1)) return false;
+	}
+#endif
 	if (!Debug_Map && (IsInLimbo || IsSelected || !CanBeSelected())) {
 		return(false);
 	}
@@ -487,6 +503,12 @@ bool ObjectClass::Select(void)
 	if (techno && techno->IsBeingWarpedOut()) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (filter && filter->deny && techno) {
+		const auto* type = techno->Techno_Type_Class();
+		if (type && filter->deny(filter->state, type->Name(), 0)) return false;
+	}
+#endif
 
 	if (Map.PendingObject) {
 		return(false);
@@ -508,6 +530,9 @@ bool ObjectClass::Select(void)
 
 	SetNavCycleMode(0);
 	IsSelected = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::SelectionChanged();
+#endif
 
 	return(true);
 }

@@ -33,6 +33,7 @@ private:
     };
     HudTexture hudTextures[BattleHud::Capacity];
     Microsoft::WRL::ComPtr<ID3D11PixelShader> hudShader;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> hudBlend;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;

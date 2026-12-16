@@ -12,6 +12,8 @@
 #include "game/ares_ui.h"
 #include "scheme.h"
 #include "game/ares_triggers.h"
+#include "game/extensions/cinema.h"
+#include "game/extensions/service_lookup.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -902,6 +904,15 @@ bool TActionClass::TAction_RELINQUISH_BUILDINGS(HouseClass * house, ObjectClass 
 bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
 	char * label = Text[0] ? Text : NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* text = label ? StringTable::LoadString(label, nullptr, "TAction.cpp", __LINE__) : nullptr;
+	if (text && *text && Session.Type == GAME_NORMAL) {
+		const auto* route = GameExtensions::Lookup<YR_TextActionV1>(YR_TEXT_ACTION_SERVICE, 1);
+		if (route && route->show && wcsncmp(text, L"MISSING:", 8) &&
+		    route->show(route->state, GetTickCount(), ScenarioActive && Scen->IsInputLocked, text) == 1)
+			return true;
+	}
+#endif
 	int side = Scen->PlayerSideIndex;
 	int scheme = Session.Color_Index_To_Scheme(side == 0 ? 2 : (side == 1 ? 1 : 5));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -913,7 +924,10 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 	}
 #endif
 	if (label != NULL) {
-		Session.Messages.Add_Message(NULL, 0, StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\TAction.CPP", 1766), scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+		const auto* text = StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\TAction.CPP", 1766);
+#endif
+		Session.Messages.Add_Message(NULL, 0, text, scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
 	}
 	return(true);
 }

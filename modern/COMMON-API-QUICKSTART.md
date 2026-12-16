@@ -9,7 +9,7 @@
 | 你想做的事 | 从这里开始 |
 | --- | --- |
 | 改引擎源码，开发新玩法、AI 条件、生产规则或界面 | 继续往下读。引擎内的 C++ 接口位于 `YR::Common`，与 `yr_game_x64` 一起编译 |
-| 单独开发 x64 DLL，接收启动、停止、离线帧通知并写日志 | 看 [V1 扩展接口](game/extensions/extension.h) 和 [最小 DLL 示例](game/extensions/extension_sample.cpp)。当前 DLL 接口只开放这些能力，不能直接访问引擎的单位和命令 |
+| 单独开发 x64 DLL，接收启动、停止、离线帧通知并写日志 | 看 [V1 扩展接口](game/extensions/extension.h) 和 [最小 DLL 示例](game/extensions/extension_sample.cpp)。[V2](PHOBOS-EXTENSION.md) 还开放侧边栏只读配置、资金显示步长与本地计数文本。可选表尾提供矿车计数、页签进度和计时器样式。通过可选的 YR_Extension_Services 发布和查找版本化服务，支持多 DLL。单位和原生命令仍由引擎管理 |
 | 只改 INI 或迁移已有 MOD | 看 [MOD 迁移指南](MOD-MIGRATION.md)，先确认已有标签能否表达规则 |
 
 ## 1. 先跑通示例
@@ -155,8 +155,8 @@ ctest --preset v145-x64
 若开发的是独立 DLL，配置后可单独执行下面两条命令。测试会同时构建并验证示例 DLL，无需游戏素材。加载方式及限制见 [扩展宿主说明](README.md#native-x64-extension-host)。
 
 ```powershell
-cmake --build --preset v145-x64 --target yr_extension_check
-ctest --preset v145-x64 -R '^yr_extension_check$'
+cmake --build --preset v145-x64 --target yr_extension_check yr_extension_services_check
+ctest --preset v145-x64 -R '^yr_extension(_services)?_check$'
 ```
 
 遇到接口行为和预期不一致时，先核对 [实际调用边界](COMMON-API.md#调用与事件边界)，再查 [完整清单与验收记录](COMMON-API.md)。清单中还列出了候选通知，当前可调用的签名以源码为准。

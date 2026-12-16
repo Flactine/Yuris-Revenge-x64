@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
 #include "game/client_assets.h"
@@ -689,6 +692,11 @@ static void __cdecl Log_Native_Extension(void *, const char * message)
 
 static GameExtensions::Module Game_Extension(Log_Native_Extension);
 
+GameExtensions::Module& GameExtensions::GameModule()
+{
+	return Game_Extension;
+}
+
 void GameExtensions::After_Logic(uint32_t frame)
 {
 	Game_Extension.After_Logic(frame);
@@ -708,6 +716,7 @@ static int Finish_Startup(int exit_status)
 
 	ReadyToQuit = 1;
 	GameActive = false;
+	GameExtensions::ResetUI();
 	Game_Extension.Stop();
 	if (!Stop_Mouse_Polling()) {
 		OutputDebugStringA("Mouse polling did not stop during shutdown.\n");

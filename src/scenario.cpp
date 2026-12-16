@@ -5,6 +5,10 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_sidebar.h"
+#include "game/extensions/service_lookup.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
 #endif
@@ -1059,6 +1063,8 @@ void Post_Load_Game(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	NativeSave::RebuildScenarioIndexes();
+	GameExtensions::ResetDisplay();
+	GameExtensions::RestoreScenarioDisplay(Scen->ScenarioName);
 #endif
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
@@ -1091,6 +1097,8 @@ void Clear_Scenario(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!YR::Common::Engine::CanClear()) return;
 	YR::Common::Engine::ClearingScope clearing;
+	GameExtensions::ClearScenarioDisplay();
+	GameExtensions::ResetDisplay();
 	FrameCost::Flush();
 	BuildingIndex::Clear();
 	ProductionIndex::Clear();
@@ -2083,7 +2091,11 @@ again:
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	LoadProgressMgr::Create()->Draw(&ini);
+#else
 	LoadProgressMgr::Create()->Draw();
+#endif
 	Session.Update_Progress(3);
 
 	if (preview) {
@@ -2333,6 +2345,9 @@ again:
 	Clear_Radar_Events();
 
 	Map.Complete_Radar_Refresh();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!preview) GameExtensions::ConfigureScenarioDisplay(&ini);
+#endif
 
 	return(true);
 }

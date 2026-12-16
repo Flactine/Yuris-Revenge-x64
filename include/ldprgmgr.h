@@ -12,6 +12,8 @@ class MixFileClass;
 class BSurface;
 class SHPStruct;
 class Surface;
+class ConvertClass;
+class CCINIClass;
 
 class LoadProgressMgr : public INoticeSink
 {
@@ -34,7 +36,12 @@ class LoadProgressMgr : public INoticeSink
 		Point2D Text_Origin(void);
 		int Get_Row_Width(void);
 		void Load_Mixes(void);
+#if defined(YR_X64_DX11)
+		void Draw(CCINIClass* map = nullptr);
+		bool Apply_Bar_Art(Surface& target, SHPStruct*& shape, ConvertClass*& drawer, Rect& rect);
+#else
 		void Draw(void);
+#endif
 
 		static LoadProgressMgr * Instance;
 

@@ -289,8 +289,9 @@ ConvertClass* Palette(const char* name, ConvertClass* fallback)
 // These little indexed UI images can be shared by multiple menus. Own their
 // pixels independently of the menu cache, which deletes entries on replacement.
 // Decode once, stopping at scanline boundaries including odd-width PCX padding.
-static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false)
+static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false, bool page = false)
 {
+	if (!name || !*name) return {};
 	const char* ext = strrchr(name, '.');
 	if (!ext || _stricmp(ext, ".pcx")) return {};
 	CCFileClass file(name);
@@ -298,12 +299,19 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false)
 	const int size = file.Size();
 	PCX_HEADER hdr{};
 	constexpr int trailer = 1 + 256 * 3;
-	if (size <= int(sizeof hdr) + trailer || size > 1024 * 1024 ||
+	if (size <= int(sizeof hdr) + trailer || size > (page ? 129 : 1) * 1024 * 1024 ||
 		file.Read(&hdr, sizeof hdr) != sizeof hdr || hdr.id != 10 || hdr.version != 5 ||
 		hdr.encoding != 1 || hdr.pixelsize != 8 || hdr.color_planes != 1) return {};
 	const int width = hdr.width - hdr.x + 1, height = hdr.height - hdr.y + 1;
-	if (width < 1 || width > (icon ? 512 : 440) || height < 1 || height > (icon ? 512 : 96) ||
-		hdr.byte_per_line < width || hdr.byte_per_line > 1024) return {};
+	// Bound transient pages separately from the theater cache. Individual
+	// HUD consumers check their own artwork dimensions before drawing.
+	const int edge = page ? 8192 : 512;
+	if (width < 1 || width > edge || height < 1 || height > edge ||
+		hdr.byte_per_line < width || hdr.byte_per_line > (page ? 8192 : 1024)) return {};
+	// A run cannot cover more than 63 indexed pixels or straddle two rows.
+	const auto payload = size - int(sizeof hdr) - trailer;
+	if (payload < height * ((hdr.byte_per_line + 62) / 63) ||
+		payload > height * int(hdr.byte_per_line) * 2) return {};
 	std::vector<unsigned char> bytes(size - sizeof hdr);
 	if (file.Read(bytes.data(), int(bytes.size())) != int(bytes.size())) return {};
 	const auto end = bytes.size() - trailer;
@@ -335,6 +343,13 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false)
 		if (x != hdr.byte_per_line) return {};
 	}
 	return image;
+}
+
+// Loading pages can exceed the regular cameo dimensions. Page_Bitmap supports
+// up to 8192x8192. Do not share their lifetime with theater-scoped text icons.
+Surface* LoadPagePicture(const char* name)
+{
+	return ReadPicture(name, false, true).release();
 }
 
 Surface* Picture(const char* name)

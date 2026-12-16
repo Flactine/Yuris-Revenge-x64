@@ -2,7 +2,10 @@
 #include "extension_host.h"
 
 #include <cstdlib>
-#include <memory>
+#include <cwchar>
+#include <map>
+#include <string>
+#include <vector>
 
 namespace GameExtensions {
 namespace {
@@ -20,6 +23,131 @@ bool Is_Local_Path(const wchar_t* path)
 
 } // namespace
 
+// The host owns all DLL lifetimes together. Only startup/shutdown walks the
+// loaded modules (one start/stop per DLL); frames only call subscribers.
+// Lookup uses a name/version index. No module scan or allocation on lookup.
+struct Module::Group {
+    struct Resident {
+        YR_ExtensionHostV1 host{};
+        HMODULE library{};
+        const YR_ExtensionApiV1* api{};
+        const YR_ServiceHooksV1* hooks{};
+        void* state{};
+        bool started{}, bound{};
+
+        ~Resident() {
+            if (started) api->stop(state);
+            if (library) FreeLibrary(library);
+        }
+    };
+    struct Service {
+        const void* table;
+        uint32_t bytes;
+    };
+    using Versions = std::map<uint32_t, Service>;
+    std::map<std::string, Versions, std::less<>> registry;
+    std::vector<std::unique_ptr<Resident>> loaded;
+    std::vector<const Resident*> frames;
+    enum Phase { Idle, Publishing, Binding } phase = Idle;
+    bool badPublication = false;
+
+    ~Group() {
+        // Even an unsuccessful connect may already hold references.
+        for (auto it = loaded.rbegin(); it != loaded.rend(); ++it) {
+            auto& dll = **it;
+            if (dll.bound) dll.hooks->disconnect(dll.state);
+        }
+        registry.clear();
+        while (!loaded.empty()) loaded.pop_back();
+    }
+
+    const void* Find(const char* name, uint32_t version, uint32_t minimum) const {
+        if (!name || !*name || !version || !minimum) return nullptr;
+        auto service = registry.find(name);
+        if (service == registry.end()) return nullptr;
+        auto v = service->second.find(version);
+        if (v == service->second.end() || v->second.bytes < minimum) return nullptr;
+        return v->second.table;
+    }
+
+    static int32_t __cdecl Publish(void* context, const char* name, uint32_t version,
+        const void* table, uint32_t bytes) {
+        auto& group = *static_cast<Group*>(context);
+        if (group.phase != Publishing) return 1;
+        if (name && *name && version && table && bytes &&
+            group.registry[name].try_emplace(version, Service{table, bytes}).second) return 0;
+        group.badPublication = true;
+        return 1;
+    }
+
+    static const void* __cdecl FindDuringConnect(void* context, const char* name,
+        uint32_t version, uint32_t minimum) {
+        auto& group = *static_cast<Group*>(context);
+        return group.phase == Binding ? group.Find(name, version, minimum) : nullptr;
+    }
+
+    const char* Start(const wchar_t* path, const YR_ExtensionHostV1& host) {
+        if (!Is_Local_Path(path)) return "Native extension requires an absolute local DLL path";
+        auto entry = std::make_unique<Resident>();
+        entry->library = LoadLibraryExW(path, nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!entry->library) return "Could not load the native extension DLL";
+        // Compare handles, not names. Different spellings may load one DLL.
+        for (const auto& previous : loaded)
+            if (previous->library == entry->library) return "Duplicate native extension DLL";
+
+        const auto query = reinterpret_cast<YR_ExtensionQuery>(
+            GetProcAddress(entry->library, YR_EXTENSION_QUERY_EXPORT));
+        const auto* api = query ? query(YR_EXTENSION_ABI_V2) : nullptr;
+        const bool v2 = api != nullptr;
+        if (!v2 && query) api = query(YR_EXTENSION_ABI_V1);
+        entry->host = host;
+        entry->host.abi_version = v2 ? YR_EXTENSION_ABI_V2 : YR_EXTENSION_ABI_V1;
+        if (!api || api->struct_size < (v2 ? sizeof(YR_ExtensionApiV2) : sizeof(YR_ExtensionApiV1))
+            || api->abi_version != entry->host.abi_version || !api->start || !api->stop)
+            return "Native extension ABI is incompatible";
+        entry->api = api;
+
+        if (auto services = reinterpret_cast<YR_ExtensionServicesQuery>(
+            GetProcAddress(entry->library, YR_SERVICES_QUERY_EXPORT))) {
+            entry->hooks = services(YR_SERVICES_ABI_V1);
+            auto* hooks = entry->hooks;
+            if (!hooks || hooks->struct_size < sizeof(*hooks) || hooks->abi_version != YR_SERVICES_ABI_V1
+                || (hooks->connect && !hooks->disconnect))
+                return "Native extension service ABI is incompatible";
+        }
+        if (api->start(&entry->host, &entry->state)) return "Native extension initialization failed";
+        entry->started = true;
+        if (api->after_logic) frames.push_back(entry.get());
+        loaded.push_back(std::move(entry));
+        return nullptr;
+    }
+
+    const char* Bind() {
+        const YR_ServicesV1 services{sizeof(YR_ServicesV1), YR_SERVICES_ABI_V1, this, Publish, FindDuringConnect};
+        phase = Publishing;
+        for (const auto& dll : loaded) {
+            if (dll->hooks && dll->hooks->publish &&
+                (dll->hooks->publish(dll->state, &services) || badPublication)) {
+                phase = Idle;
+                return "Native extension service registration failed";
+            }
+        }
+        phase = Binding;
+        for (const auto& dll : loaded) {
+            if (dll->hooks && dll->hooks->connect) {
+                dll->bound = true;
+                if (dll->hooks->connect(dll->state, &services)) {
+                    phase = Idle;
+                    return "Native extension service connection failed";
+                }
+            }
+        }
+        phase = Idle;
+        return nullptr;
+    }
+};
+
 Module::Module(Logger logger, void* log_context)
     : Host{sizeof(Host), YR_EXTENSION_ABI_V1, log_context, logger}
 {
@@ -30,64 +158,150 @@ Module::~Module()
     Stop();
 }
 
+const char* Module::Activate(const wchar_t* primary, const wchar_t* companions, bool& retry_primary)
+{
+    retry_primary = false;
+    if (Active) return "Native extension is already loaded";
+    auto group = std::make_unique<Group>();
+    if (auto error = group->Start(primary, Host)) return error;
+    if (companions && *companions) {
+        retry_primary = true;
+        std::wstring paths(companions);
+        wchar_t* next = paths.data();
+        while (next) {
+            wchar_t* path = next;
+            next = std::wcschr(path, L';');
+            if (next) *next++ = L'\0';
+            if (auto error = group->Start(path, Host)) return error;
+        }
+    }
+    if (auto error = group->Bind()) return error;
+    // Preserve a primary sidebar. A service-only primary may instead be paired
+    // with a V2 sidebar provider. Resolve one owner once, never per frame.
+    auto* owner = group->loaded.front().get();
+    for (const auto& candidate : group->loaded) {
+        if (candidate->api->abi_version == YR_EXTENSION_ABI_V2 &&
+            reinterpret_cast<const YR_ExtensionApiV2*>(candidate->api)->configure_sidebar) {
+            owner = candidate.get();
+            break;
+        }
+    }
+    const auto& first = *owner;
+    if (first.api->abi_version == YR_EXTENSION_ABI_V2) {
+        Api = *reinterpret_cast<const YR_ExtensionApiV2*>(first.api);
+        if (first.api->struct_size >= sizeof(YR_ExtensionApiV2Display))
+            Display = reinterpret_cast<const YR_ExtensionApiV2Display*>(first.api)->extras;
+    } else Api.base = *first.api;
+    State = first.state;
+    InvalidateSidebar();
+    ++Revision;
+    ++ServiceEpoch;
+    Active = std::move(group);
+    return nullptr;
+}
+
 const char* Module::Load(const wchar_t* path)
 {
-    if (Library) return "Native extension is already loaded";
-    if (!Is_Local_Path(path)) return "Native extension requires an absolute local DLL path";
-
-    const auto library = LoadLibraryExW(path, nullptr,
-        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!library) return "Could not load the native extension DLL";
-
-    const auto query = reinterpret_cast<YR_ExtensionQuery>(GetProcAddress(library, YR_EXTENSION_QUERY_EXPORT));
-    const auto* api = query ? query(Host.abi_version) : nullptr;
-    if (!api || api->struct_size < sizeof(Api) || api->abi_version != Host.abi_version ||
-        !api->start || !api->stop) {
-        FreeLibrary(library);
-        return "Native extension ABI is incompatible";
-    }
-    void* state = nullptr;
-    if (api->start(&Host, &state) != 0) {
-        FreeLibrary(library);
-        return "Native extension initialization failed";
-    }
-
-    Api = *api;
-    Library = library;
-    State = state;
-    return nullptr;
+    bool unused;
+    return Activate(path, nullptr, unused);
 }
 
 void Module::Load_Configured()
 {
-    wchar_t* setting = nullptr;
+    wchar_t* primary = nullptr;
+    wchar_t* others = nullptr;
     size_t length = 0;
-    const auto result = _wdupenv_s(&setting, &length, L"YR_X64_EXTENSION");
-    const std::unique_ptr<wchar_t, decltype(&std::free)> path(setting, &std::free);
-    const char* message = nullptr;
-    if (result != 0) {
-        message = "Could not read YR_X64_EXTENSION";
-    } else if (path && *path.get()) {
-        const char* error = Load(path.get());
-        message = error ? error : "Native extension loaded";
+    const auto errorPrimary = _wdupenv_s(&primary, &length, L"YR_X64_EXTENSION");
+    const auto errorOthers = _wdupenv_s(&others, &length, L"YR_X64_EXTENSIONS");
+    const std::unique_ptr<wchar_t, decltype(&std::free)> owner(primary, &std::free), list(others, &std::free);
+    if (errorPrimary || errorOthers) {
+        if (Host.log) Host.log(Host.log_context, "Could not read native extension configuration");
+        return;
     }
-    if (message && Host.log) Host.log(Host.log_context, message);
+    if (!primary || !*primary) {
+        if (!others || !*others) return;
+        primary = others;
+        others = std::wcschr(primary, L';');
+        if (others) *others++ = L'\0';
+    }
+
+    bool retry;
+    auto error = Activate(primary, others, retry);
+    if (error && retry) {
+        if (Host.log) {
+            Host.log(Host.log_context, error);
+            Host.log(Host.log_context, "Native extension group rolled back; retrying primary only");
+        }
+        error = Load(primary);
+    }
+    if (Host.log) Host.log(Host.log_context, error ? error : "Native extension loaded");
+}
+
+const void* Module::FindService(const char* name, uint32_t version, uint32_t minimum_bytes) const
+{
+    return Active ? Active->Find(name, version, minimum_bytes) : nullptr;
 }
 
 void Module::After_Logic(uint32_t frame) const
 {
-    if (Library && Api.after_logic) Api.after_logic(State, frame);
+    if (Active) {
+        for (const auto* dll : Active->frames) dll->api->after_logic(dll->state, frame);
+    }
+}
+
+void Module::ConfigureSidebar(uint64_t generation, int side, const YR_SidebarConfigV2& config)
+{
+    ++Revision;
+    Mask = HasSidebar() ? Api.configure_sidebar(State, &config) : 0;
+    if (!Api.credit_step) Mask &= ~YR_UI_CREDITS;
+    if (!Api.sidebar_labels) Mask &= ~(YR_UI_POWER | YR_UI_WEEDS);
+    if (!Display.harvester || !Display.counted) Mask &= ~YR_UI_HARVEST;
+    if (!Display.progress) Mask &= ~YR_UI_PROGRESS;
+    Generation = generation;
+    Side = side;
+    Configured = true;
+    Cached = false;
+    Output = {};
+}
+
+int Module::CreditStep(int distance, int fallback) const
+{
+    if (!(Inputs() & YR_UI_CREDITS) || distance <= 0) return fallback;
+    const int result = Api.credit_step(State, distance);
+    return result > 0 && result <= distance ? result : fallback;
+}
+
+const YR_SidebarLabelsV2& Module::Labels(const YR_SidebarValuesV2& v, bool hidden, bool& changed)
+{
+    changed = false;
+    if (!(Inputs() & (YR_UI_POWER | YR_UI_WEEDS))) {
+        static constexpr YR_SidebarLabelsV2 empty{};
+        return empty;
+    }
+    if (!Cached || Hidden != hidden || Previous.output != v.output || Previous.drain != v.drain ||
+        Previous.blackout != v.blackout || Previous.has_buildings != v.has_buildings ||
+        Previous.weeds != v.weeds) {
+        Output = {};
+        changed = true;
+        Hidden = hidden;
+        if (!hidden) Api.sidebar_labels(State, &v, &Output);
+        Output.power.text[95] = Output.weeds.text[95] = 0;
+        Previous = v;
+        Cached = true;
+    }
+    return Output;
 }
 
 void Module::Stop()
 {
-    if (!Library) return;
-    const auto library = Library;
-    Library = nullptr;
-    Api.stop(State);
+    if (!Active) return;
+    InvalidateSidebar();
     State = nullptr;
     Api = {};
-    FreeLibrary(library);
+    Display = {};
+    ++Revision;
+    ++ServiceEpoch;
+    Active.reset();
 }
 
 } // namespace GameExtensions

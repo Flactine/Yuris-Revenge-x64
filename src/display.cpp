@@ -9,6 +9,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/extensions/mouse_control.h"
 #include "game/phobos_ai.h"
 #include "game/map_pack.h"
 #include "b64pipe.h"
@@ -125,6 +126,28 @@ static bool Modern_Is_Unit_Object(ObjectClass const * object)
 	return object && (object->RTTI == RTTI_UNIT || object->RTTI == RTTI_INFANTRY
 		|| object->RTTI == RTTI_AIRCRAFT);
 }
+
+void Select_Mobile_Type(ObjectClass* object, int range)
+{
+	if (!Modern_Is_Unit_Object(object) || !TacticalMap) return;
+	const auto* type = object->Techno_Type_Class();
+	const Cell center = object->Center_Coord().As_Cell();
+	// Only on a multi-click. Visible selection groups are not an exact type
+	// match and would exclude off-screen units inside the configured bounds.
+	for (int i = 0; i < Technos.Count(); ++i) {
+		auto* t = Technos[i];
+		if (!Modern_Is_Unit_Object(t) || t->IsSelected || !t->IsOwnedByPlayer || t->IsInLimbo
+			|| t->Techno_Type_Class() != type || !t->CanBeSelected() || !t->CanBeSelectedNow()) continue;
+		if (range >= 0) {
+			const Cell cell = t->Center_Coord().As_Cell();
+			if (std::abs(int(cell.X) - center.X) > range || std::abs(int(cell.Y) - center.Y) > range) continue;
+		} else {
+			Point2D pixel;
+			if (!TacticalMap->Coord_To_Pixel(t->Center_Coord(), pixel)) continue;
+		}
+		t->Select();
+	}
+}
 #endif
 
 // SYNTHETIC: GAMEMD 0x004A8420 SYMBOL
@@ -236,6 +259,7 @@ void DisplayClass::Init_Clear(void)
 	CursorSize = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ModernLeftClickTime = 0;
+	if (const auto* service = GameExtensions::MouseControl()) service->clear_clicks(service->state);
 	ModernLeftClickObject = nullptr;
 	ModernLeftClickValid = false;
 	CurrentBuildingCopy = nullptr;
@@ -1323,7 +1347,13 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool DisplayClass::Modern_Right_Click_Orders(void) const
 {
-	if (!Options.RightClickCommand || Debug_Map) return false;
+	const int mode = GameExtensions::MouseMode();
+	if (mode == YR_MOUSE_CLASSIC || Debug_Map) return false;
+	if (mode == YR_MOUSE_RIGHT) {
+		return !Planning_Active() && !IsRepairMode && !IsSellMode && !IsPowerMode && !IsWaypointMode
+			&& !PlaceBeaconMode && IsTargettingMode == SUPER_NONE && !PendingObjectPtr;
+	}
+	if (!Options.RightClickCommand) return false;
 	if (PendingObject != NULL || PendingObjectPtr != NULL) return false;
 	if (IsRepairMode || IsSellMode || IsPowerMode || IsWaypointMode || PlaceBeaconMode ||
 		IsTargettingMode != SUPER_NONE) return false;
@@ -1930,7 +1960,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		object = NULL;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool modern_left_click = !wsmall && Options.RightClickCommand;
+	const bool modern_left_click = !wsmall && Options.RightClickCommand && GameExtensions::MouseMode() == YR_MOUSE_NATIVE;
 	DWORD modern_click_time = 0;
 	DWORD modern_previous_time = 0;
 	ObjectClass * modern_previous_object = nullptr;

@@ -42,5 +42,12 @@ extern "C" __declspec(dllexport) const YR_ExtensionApiV1* __cdecl YR_Extension_Q
 #endif
         YR_EXTENSION_ABI_V1, Start, Stop, After_Logic
     };
+#if defined(YR_EXTENSION_TEST_SHORT_V2)
+    // Returning a valid V1 fallback must not rescue a malformed V2 response.
+    static const YR_ExtensionApiV1 short_v2 = {
+        sizeof(YR_ExtensionApiV1), YR_EXTENSION_ABI_V2, Start, Stop, After_Logic
+    };
+    if (abi_version == YR_EXTENSION_ABI_V2) return &short_v2;
+#endif
     return abi_version == YR_EXTENSION_ABI_V1 ? &api : nullptr;
 }

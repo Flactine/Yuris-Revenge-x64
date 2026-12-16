@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#endif
 #include "geometry.h"
 #include "ares_conversion.h"
 #include "globals.h"
@@ -156,6 +159,7 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     if (from->OpenTopped != to->OpenTopped && object.Cargo.Is_Something_Attached())
         SyncPassengers(foot, to->OpenTopped);
     if (tracked) owner.Tracking_Add(&object);
+    if (object.IsSelected) GameExtensions::SelectionChanged();
     if (active) {
         if (!from->BombSight && to->BombSight) BombListInstance.AddDetector(&object);
         else if (from->BombSight && !to->BombSight) BombListInstance.RemoveDetector(&object);

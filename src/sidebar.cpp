@@ -4,6 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#include "game/extensions/sw_sidebar.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_sidebar.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
 #include "game/sidebar_modules.h"
@@ -765,6 +772,52 @@ ConvertClass * DAT_0087F6D0;
 PaletteClass * __fastcall FUN_0072F4A0(void);
 PaletteClass * __fastcall FUN_0072F4E0(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct ProgressArt {
+	const ShapeSet* shapes[4]{};
+	bool owned[4]{};
+	YR_TabV2 tabs[4]{};
+	bool loaded = false, any = false;
+
+	void Clear() {
+		if (!loaded) return;
+		for (int i = 0; i < 4; ++i)
+			if (owned[i]) delete[] reinterpret_cast<const char*>(shapes[i]);
+		*this = {};
+	}
+
+	bool Update(const HouseClass& player) {
+		if (!GameExtensions::ProgressEnabled(player)) {
+			const bool erase = loaded;
+			Clear();
+			return erase;
+		}
+		const bool fresh = !loaded;
+		if (fresh) {
+			for (int i = 0; i < 4; ++i) {
+				char name[] = "TAB00PP.SHP";
+				name[4] += char(i);
+				shapes[i] = static_cast<const ShapeSet*>(FileSystem::LoadWholeFileEx(name, owned[i]));
+				tabs[i].frames = shapes[i] ? shapes[i]->Get_Count() : 0;
+				any |= tabs[i].frames > 0;
+			}
+			loaded = true;
+		}
+		return any && GameExtensions::UpdateTabs(player, tabs, fresh);
+	}
+
+	void Draw(int i, const Rect& window) const {
+		const auto& t = tabs[i];
+		if (shapes[i] && t.frame >= 0 && t.frame < shapes[i]->Get_Count() &&
+			t.x >= -32768 && t.x <= 32767 && t.y >= -32768 && t.y <= 32767)
+			Draw_Shape(*SidebarSurface, *SidebarDrawer, shapes[i], t.frame, Point2D(t.x, t.y), window, SHAPE_WIN_REL);
+	}
+};
+ProgressArt progressArt;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006A5840
 void SidebarClass::Init_For_House(void)
 {
@@ -774,6 +827,8 @@ void SidebarClass::Init_For_House(void)
 	BASECLASS::Init_For_House();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Sidebar_Grid_Reset_Frame();
+	GameExtensions::ResetUI();
+	progressArt.Clear();
 #endif
 
 	PaletteClass palette = *FUN_0072F4A0();
@@ -856,6 +911,8 @@ void SidebarClass::DisposeOfArt(void)
 	BASECLASS::DisposeOfArt();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Sidebar_Grid_Reset_Frame();
+	GameExtensions::ResetUI();
+	progressArt.Clear();
 #endif
 
 	if (DAT_00B0B488) { delete (unsigned char *)SidebarShape; DAT_00B0B488 = false; }
@@ -1219,8 +1276,12 @@ void SidebarClass::Draw_It(bool complete)
 	Rect window(0, 0, SidebarSurface->Get_Width(), SidebarSurface->Get_Height());
 
 	complete = complete || IsToRedraw || IsForceCompleteRedraw;
-
-	if (IsSidebarActive && complete && !Debug_Map) {
+	bool drawTabs = complete;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A changed tab frame must not force the radar or production grid to refresh.
+	if (IsSidebarActive && !Debug_Map && PlayerPtr && progressArt.Update(*PlayerPtr)) drawTabs = true;
+#endif
+	if (IsSidebarActive && drawTabs && !Debug_Map) {
 		if (IsForceCompleteRedraw) {
 			redrawn = true;
 
@@ -1272,6 +1333,9 @@ void SidebarClass::Draw_It(bool complete)
 #endif
 		for (int index = 0; index < STRIPS; index++) {
 			TabButtons[index].Draw_Me(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (progressArt.any) progressArt.Draw(index, window);
+#endif
 		}
 		Upgrade.Draw_Me(redrawn);
 		Waypoint.Draw_Me(redrawn);
@@ -3009,6 +3073,62 @@ void SidebarClass::StripClass::SelectClass::Set_Owner(StripClass & strip, int in
 	Index = index;
 }
 
+static void Activate_Sidebar_Special(int spc)
+{
+	if ((unsigned)spc < (unsigned)PlayerPtr->SuperWeapon.Count()) {
+		VocClass::PlayGlobal(Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
+		SuperClass *super = PlayerPtr->SuperWeapon[spc];
+		if (super->CanFire()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (super->Class->Action == ACTION_NONE || AresSW::Instant(*super->Class)) {
+				Map.IsTargettingMode = SUPER_NONE;
+#else
+			if (PlayerPtr->SuperWeapon[spc]->Class->Action == ACTION_NONE) {
+#endif
+				Cell cell;
+				cell.X = 0;
+				cell.Y = 0;
+				OutList.Add(EventClass(
+					PlayerPtr->HeapID, EventClass::SPECIAL_PLACE,
+					PlayerPtr->SuperWeapon[spc]->Class->HeapID, cell));
+			} else {
+				Map.PendingObjectPtr = 0;
+				Map.PendingObject = 0;
+				Map.PendingHouse = HOUSE_NONE;
+				Map.Set_Cursor_Shape(NULL);
+				Map.Repair_Mode_Control(0);
+				Map.Sell_Mode_Control(0);
+				Map.IsPowerMode = false;
+				Map.IsWaypointMode = false;
+				Map.PlaceBeaconMode = false;
+				Map.IsTargettingMode = SuperWeaponType(spc);
+				Unselect_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!AresSW::Notify(*super, AresSW::Select))
+					VoxClass::Play("EVA_SelectTarget", -1, -1);
+#else
+				VoxClass::Play("EVA_SelectTarget", -1, -1);
+#endif
+			}
+		} else {
+			super->Impatient_Click();
+		}
+	}
+}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void GameExtensions::SWBar::Activate(int spc)
+{
+	if (PlayerPtr && (unsigned)spc < (unsigned)PlayerPtr->SuperWeapon.Count() &&
+		PlayerPtr->SuperWeapon[spc] && PlayerPtr->SuperWeapon[spc]->IsPresent)
+		Activate_Sidebar_Special(spc);
+}
+const ShapeSet* GameExtensions::SWBar::Effect(bool clock)
+{
+	return static_cast<const ShapeSet*>(clock ? FileSystem::GCLOCK2_SHP : FileSystem::DARKEN_SHP);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006AAD00
 // SidebarClass::StripClass::SelectClass::Action
 int SidebarClass::StripClass::SelectClass::Action(
@@ -3071,45 +3191,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 			Map.IsTargettingMode = SUPER_NONE;
 		}
 		if (flags & LEFTPRESS) {
-			if ((unsigned)spc < (unsigned)PlayerPtr->SuperWeapon.Count()) {
-				VocClass::PlayGlobal(Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
-				SuperClass *super = PlayerPtr->SuperWeapon[spc];
-				if (super->CanFire()) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (super->Class->Action == ACTION_NONE || AresSW::Instant(*super->Class)) {
-						Map.IsTargettingMode = SUPER_NONE;
-#else
-					if (PlayerPtr->SuperWeapon[spc]->Class->Action == ACTION_NONE) {
-#endif
-						Cell cell;
-						cell.X = 0;
-						cell.Y = 0;
-						OutList.Add(EventClass(
-							PlayerPtr->HeapID, EventClass::SPECIAL_PLACE,
-							PlayerPtr->SuperWeapon[spc]->Class->HeapID, cell));
-					} else {
-						Map.PendingObjectPtr = 0;
-						Map.PendingObject = 0;
-						Map.PendingHouse = HOUSE_NONE;
-						Map.Set_Cursor_Shape(NULL);
-						Map.Repair_Mode_Control(0);
-						Map.Sell_Mode_Control(0);
-						Map.IsPowerMode = false;
-						Map.IsWaypointMode = false;
-						Map.PlaceBeaconMode = false;
-						Map.IsTargettingMode = SuperWeaponType(spc);
-						Unselect_All();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (!AresSW::Notify(*super, AresSW::Select))
-							VoxClass::Play("EVA_SelectTarget", -1, -1);
-#else
-						VoxClass::Play("EVA_SelectTarget", -1, -1);
-#endif
-					}
-				} else {
-					super->Impatient_Click();
-				}
-			}
+			Activate_Sidebar_Special(spc);
 		}
 	} else if (choice != 0) {
 		if (flags & LEFTUP) {

@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#include "game/extensions/mouse_control.h"
+#endif
 #include "scroll.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -63,6 +67,8 @@ extern void __fastcall FUN_00731CF0(void);
 extern bool __fastcall Planning_Active(void);
 extern bool __fastcall Is_Planning_Selection_Valid(void);
 extern bool __fastcall Planning_Can_Add(void);
+extern void __fastcall Unselect_All(void);
+extern void Select_Mobile_Type(ObjectClass* object, int range);
 #endif
 
 #define SCROLL_DELAY 1
@@ -459,6 +465,12 @@ void ScrollClass::Scroll_AI(void)
 		Point2D tacti = TacticalRect.Top_Left();
 		Point2D mouse = MouseCursor->Get_Mouse_Point();
 		Point2D point = mouse - tacti;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!IsMouseDown && GameExtensions::UIInput(0, mouse.X, mouse.Y)) {
+			Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
+			return;
+		}
+#endif
 
 		if (Planning_Mouse_Move(point.X, point.Y)) {
 			return;
@@ -546,7 +558,12 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 				if (!Planning_Left_Press(point) && IsMouseDown == false) {
-					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
+					ActionType action = What_Action(cell, object, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Modern_Right_Click_Orders()
+						&& action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT) action = ACTION_NONE;
+#endif
+					Map.Mouse_Left_Up(cell, shadow, object, action);
 					Map.Mouse_Left_Press(point);
 					SetCapture(MainWindow);
 					IsMouseDown = true;
@@ -585,7 +602,29 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 #else
 					Resolve_Point(point, cell, coord, object, fog, shadow);
 #endif
-					Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
+					ActionType action = What_Action(cell, object, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto* service = GameExtensions::MouseControl();
+					const bool custom = service && service->mode(service->state) == YR_MOUSE_RIGHT;
+					ObjectClass* clicked = object;
+					if (custom && Modern_Right_Click_Orders() && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
+						&& (action != ACTION_NONE || CurrentObject.Count())) {
+						Unselect_All();
+						action = ACTION_NONE;
+						// Native ACTION_NONE would immediately reselect the cancelled target.
+						object = nullptr;
+					}
+#endif
+					Map.Mouse_Left_Release(coord, cell, object, action);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (custom) {
+						POINT pos{};
+						int32_t range = -1;
+						if (GetCursorPos(&pos) && service->release(service->state, pos.x, pos.y, GetTickCount(), GetDoubleClickTime(), &range)) {
+							Select_Mobile_Type(clicked, range);
+						}
+					}
+#endif
 				}
 				IsMouseDown = false;
 				ReleaseCapture();
@@ -624,7 +663,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			FUN_0063AB00(pos);
 			if (IsMouseDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (Options.RightClickCommand) {
+				if (Options.RightClickCommand || GameExtensions::MouseMode() == YR_MOUSE_RIGHT) {
 					Map.Mouse_Right_Release(pos);
 				} else {
 					Map.Mouse_Right_Release(point);
@@ -841,6 +880,9 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 // FUNCTION: GAMEMD 0x00693840
 void ScrollClass::Mouse_Right_Release(Point2D const & point)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Map.Is_Coasting_Cursor()) IsDragOperation = true;
+#endif
 	if (IsDragOperation) {
 		Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
 		IsDragOperation = false;
@@ -854,6 +896,11 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 		bool fog = false;
 		bool shadow = false;
 		if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+			if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT) {
+				// Reuse native action dispatch, outside the left-button gesture tracker.
+				Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
+				return;
+			}
 			if (object && ScenarioActive && GameActive && !Debug_Map
 				&& object->Visual_Character() == VISUAL_HIDDEN) {
 				object = NULL;

@@ -5,6 +5,9 @@
 
 #define DIRECTDRAW_VERSION 0x0300
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#endif
 #include "ftimer.h"
 #include <d3d.h>
 #include "rect.h"
@@ -58,6 +61,7 @@ extern bool Debug_Map;
 #if defined(YR_X64_DX11)
 #include "display/battle_presentation.h"
 #include "game/battlefield_camera.h"
+#include "scenario.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "bitfont.h"
@@ -66,10 +70,147 @@ extern bool Debug_Map;
 #include "game/frame_cost.h"
 #include "game/engine_scenario.h"
 #include "game/sidebar_scale.h"
+#include "game/extensions/brief.h"
+#include "game/extensions/cinema.h"
+#include "game/extensions/service_lookup.h"
+#include "game/vector_font.h"
+#include "bsurface.h"
+#include <algorithm>
+#include <vector>
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
 int __fastcall DrawWideText(Surface *, wchar_t const *, LTRBStruct *, BitFont *, unsigned, int, int, int, int, int);
 }
+
+namespace {
+// The service owns the policy and strings. Cache only native text and pixels
+// so neither a plugin unload nor the shared message surface can invalidate them.
+struct BriefPanel {
+	uint64_t epoch{}, revision{};
+	const void* face{};
+	int lineHeight{}, width{}, height{};
+	std::vector<std::wstring> lines;
+	std::vector<unsigned short> pixels;
+	Rect raster{0, 0, 0, 0};
+
+	void Measure(BitFont& font, const YR_BriefTextV1& text)
+	{
+		lines.resize(text.count);
+		width = height = 0;
+		for (unsigned i = 0; i < text.count; ++i) {
+			const auto& src = text.lines[i];
+			auto& line = lines[i];
+			if (src.markup && YR::Text::Enabled()) {
+				line = src.markup;
+				YR::Text::CompileCsf(line);
+				if (line == src.markup) line = src.text;
+			} else line = src.text;
+			int w = 0, h = 0;
+			if (!line.empty() && font.GetTextDimension(line.c_str(), &w, &h, text.max_line_width)) {
+				width = MAX(width, w);
+				height = MAX(height, h);
+			}
+		}
+		face = font.InternalPTR;
+		lineHeight = font.field_1C;
+		epoch = GameExtensions::GameModule().ServiceRevision();
+		revision = text.revision;
+		raster.Set(0, 0, 0, 0);
+	}
+
+	void Paint(Surface& dst, BitFont& font, const Rect& clip, int x, int y, int step)
+	{
+		auto saved = font.Bounds;
+		const auto previous = font.SetClipMode(true);
+		const auto color = font.Color;
+		const int origin = font.field_20;
+		LTRBStruct bounds{clip.X, clip.Y, clip.X + clip.Width, clip.Y + clip.Height};
+		font.SetBounds(&bounds);
+		font.SetColor(0xffff);
+		for (const auto& line : lines) {
+			if (y >= bounds.Bottom) break;
+			if (!line.empty() && y + step > bounds.Top)
+				BitText::Instance->Print(&font, &dst, line.c_str(), x, y, 0, 0);
+			y += step;
+		}
+		font.Set_Tab_Origin(origin);
+		font.SetColor(color);
+		font.SetClipMode(previous);
+		font.SetBounds(&saved);
+	}
+};
+
+void Draw_Brief_Panel(Surface& hud, Rect view)
+{
+	static BriefPanel panel;
+	const auto* service = GameExtensions::Lookup<YR_BriefV1>(YR_BRIEF_SERVICE, 1);
+	const auto* text = service && service->text && service->place ? service->text(service->state) : nullptr;
+	if (!text || !text->count || !text->lines) {
+		if (panel.face) {
+#if defined(YR_X64_DX11)
+			YR::Display::Set_Battle_Hud(nullptr, 0, {}, YR::Display::BattleHud::BriefSlot);
+#endif
+			panel = {};
+		}
+		return;
+	}
+	auto* font = BitFont::Instance;
+	if (!font || !font->InternalPTR || !BitText::Instance) return;
+	if (panel.epoch != GameExtensions::GameModule().ServiceRevision() || panel.revision != text->revision ||
+		panel.face != font->InternalPTR || panel.lineHeight != font->field_1C) panel.Measure(*font, *text);
+
+	const int inset = std::clamp(GameExtensions::CinemaFrame.bar_height, 0, view.Height / 2);
+	view.Y += inset;
+	view.Height -= 2 * inset;
+#if defined(YR_X64_DX11)
+	// Only reserve the right side while a real panel or radar is visible.
+	const auto& active = YR::Display::battleHud;
+	if (&hud != CompositeSurface && (active.mask & (1u << YR::Display::BattleHud::RadarSlot)))
+		view.Width -= MAX(YR::Display::floatingRadar.width, int(YR::Display::battlePresentation.drawerWidth));
+	if (active.mask & (1u << YR::Display::BattleHud::CinemaPanelSlot)) {
+		const auto left = int(active.layers[YR::Display::BattleHud::CinemaPanelSlot].bounds.left);
+		if (left > view.X) view.Width = MIN(view.Width, left - view.X);
+	}
+#endif
+	YR_BriefBoxV1 box{};
+	if (!service->place(service->state, view.Width, view.Height, panel.width, panel.height, &box)) return;
+	if (box.width <= 0 || box.width > view.Width || box.height <= 0 || box.height > view.Height + 4000 ||
+		box.x < 0 || box.x > view.Width || box.y < -4000 || box.y >= view.Height ||
+		box.padding < 0 || box.padding > 4096 || box.advance < 1 || box.advance > 65536) return;
+	const int x = view.X + box.x, y = view.Y + box.y;
+	const int pad = box.padding;
+	const auto rect = Intersect(view, Rect(x - pad, y - pad, box.width + 2 * pad, box.height + 2 * pad));
+	if (!rect.Is_Valid()) return;
+#if defined(YR_X64_DX11)
+	if (&hud != CompositeSurface) {
+		constexpr unsigned slot = YR::Display::BattleHud::BriefSlot;
+		auto& layers = YR::Display::battleHud;
+		auto& layer = layers.layers[slot];
+		const Rect raster(x - rect.X, y - rect.Y, rect.Width, rect.Height);
+		const bool rebuild = raster != panel.raster;
+		if (rebuild) {
+			panel.pixels.assign(size_t(rect.Width) * rect.Height, 0);
+			BSurface target(rect.Width, rect.Height, 2, panel.pixels.data());
+			panel.Paint(target, *font, target.Get_Rect(), raster.X, raster.Y, box.advance);
+			panel.raster = raster;
+		}
+		// The HUD mask is renewed each frame. Retain the upload revision
+		// while only the on-screen location changes (e.g. moving bars).
+		const RECT bounds{rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height};
+		if (rebuild || !layer.data)
+			YR::Display::Set_Battle_Hud(panel.pixels.data(), rect.Width * 2, bounds, slot, box.backdrop_percent);
+		else {
+			layer.bounds = bounds;
+			layers.mask |= 1u << slot;
+		}
+		return;
+	}
+#endif
+	hud.Fill_Rect_Trans(rect, RGBClass(0, 0, 0), box.backdrop_percent);
+	panel.Paint(hud, *font, rect, x, y, box.advance);
+	TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
+}
+} // namespace
 
 static int Draw_Release_Note(const wchar_t *text, Surface& target, const Rect& view)
 {
@@ -305,6 +446,144 @@ bool GScreenClass::Remove_A_Button(GadgetClass & gadget)
 extern bool FUN_0053BAE0(void);
 extern void Multiplayer_Debug_Print(bool);
 
+#if defined(YR_X64_DX11)
+namespace {
+void Begin_Cinema_Frame()
+{
+	using namespace GameExtensions;
+	CinemaFrame = {};
+	if (GameActive && ScenarioActive && TacticalActive && Session.Type == GAME_NORMAL && Scen) {
+		const auto* scene = Lookup<YR_CinemaV1>(YR_CINEMA_SERVICE, 1);
+		if (scene && scene->frame)
+			scene->frame(scene->state, GetTickCount(), Scen->IsInputLocked, VisibleRect.Height, &CinemaFrame);
+	}
+	YR::Display::Set_Full_Width_Presentation(CinemaFrame.hide_hud != 0);
+}
+
+void Cinema_Text(Surface& target, const wchar_t* text, const Rect& r, bool center, int opacity)
+{
+	auto* font = BitFont::Instance;
+	if (!font || !BitText::Instance || !text || !text[0] || r.Width < 2 || r.Height < 16) return;
+	LTRBStruct bounds{r.X, r.Y, r.X + r.Width - 1, r.Y + r.Height - 1};
+	auto saved = font->Bounds;
+	const auto clip = font->SetClipMode(true);
+	const auto color = font->Color;
+	const auto shadow = font->DefaultColor2;
+	const int origin = font->field_20;
+	const int level = 244 * std::clamp(opacity, 0, 1000) / 1000;
+	font->SetBounds(&bounds);
+	font->SetColor(static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(level, level, level)));
+	font->SetShadowColor(0);
+	BitText::Instance->DrawShadow(font, &target, text, r.X, r.Y, r.Width - 1, r.Height, center ? 1 : 0, 0, 0);
+	font->Set_Tab_Origin(origin);
+	font->SetColor(color);
+	font->SetShadowColor(shadow);
+	font->SetClipMode(clip);
+	font->SetBounds(&saved);
+}
+
+void Draw_Cinema_Frame(Surface& target)
+{
+	using namespace YR::Display;
+	const auto& frame = GameExtensions::CinemaFrame;
+	// Each band has its own backing. A later message, subtitle or overlay
+	// may overlap it without overwriting its texture before DX11 submission.
+	struct Raster {
+		std::vector<unsigned short> top, bottom, glyphs;
+		const void* face{};
+		uint64_t epoch{}, text{}, caption{};
+		int width{}, height{}, span{}, rows{}, band{}, lineHeight{};
+		bool title{};
+	};
+	static Raster cache;
+	if (!frame.bar_height && !frame.subtitle) {
+		if (cache.width && !frame.hide_hud) {
+			Set_Battle_Hud(nullptr, 0, {}, BattleHud::CinemaTopSlot);
+			Set_Battle_Hud(nullptr, 0, {}, BattleHud::CinemaBottomSlot);
+			Set_Battle_Hud(nullptr, 0, {}, BattleHud::SubtitleSlot);
+			cache = {};
+		}
+		return;
+	}
+	const bool layer = &target != CompositeSurface;
+	const int width = target.Get_Width(), height = target.Get_Height();
+	if (width < 40 || height < 64) return;
+	auto* font = BitFont::Instance;
+	const auto epoch = GameExtensions::GameModule().ServiceRevision();
+	if (cache.width != width || cache.height != height || epoch != cache.epoch ||
+		(font && (cache.face != font->InternalPTR || cache.lineHeight != font->field_1C))) {
+		cache = {};
+		cache.width = width;
+		cache.height = height;
+		cache.epoch = epoch;
+		if (font) {
+			cache.face = font->InternalPTR;
+			cache.lineHeight = font->field_1C;
+		}
+	}
+	const int bar = std::clamp(frame.bar_height, 0, height / 2);
+	if (bar) {
+		const Rect top(0, 0, width, bar), bottom(0, height - bar, width, bar);
+		const int left = MAX(12, width / 48);
+		auto title = [&](Surface& dst, int y) {
+			Cinema_Text(dst, frame.title, {left, y + 5, width - 2 * left, MIN(21, bar - 5)}, false, 1000);
+			Cinema_Text(dst, frame.location, {left, y + 26, width - 2 * left, MIN(21, bar - 26)}, false, 1000);
+		};
+		if (layer) {
+			const bool titled = frame.title || frame.location;
+			if (cache.band != bar || cache.title != titled || !battleHud.layers[BattleHud::CinemaTopSlot].data ||
+				(titled && cache.caption != frame.revision)) {
+				const auto size = size_t(width) * std::clamp(frame.full_bar_height, bar, height / 2);
+				if (cache.top.size() < size) {
+					cache.top.resize(size);
+					cache.bottom.resize(size);
+				}
+				BSurface raster(width, bar, 2, cache.bottom.data());
+				if (cache.title) raster.Fill_Rect({0, 0, width, MIN(bar, 48)}, 0);
+				if (titled) title(raster, 0);
+				cache.band = bar;
+				cache.title = titled;
+				cache.caption = frame.revision;
+				Set_Battle_Hud(cache.top.data(), width * 2, {0, 0, width, bar}, BattleHud::CinemaTopSlot);
+				Set_Battle_Hud(cache.bottom.data(), width * 2, {0, bottom.Y, width, height}, BattleHud::CinemaBottomSlot);
+			} else battleHud.mask |= (1u << BattleHud::CinemaTopSlot) | (1u << BattleHud::CinemaBottomSlot);
+		} else {
+			target.Fill_Rect(top, 0);
+			target.Fill_Rect(bottom, 0);
+			title(target, bottom.Y);
+			TacticalMap->Register_Dirty_Area(top - TacticalRect.TopLeft);
+			TacticalMap->Register_Dirty_Area(bottom - TacticalRect.TopLeft);
+		}
+	}
+	if (!frame.subtitle || !font) return;
+	const int available = width - 2 * (width / 10), bottom = height - 36;
+	const bool dirty = !cache.rows || cache.text != frame.revision;
+	if (dirty) {
+		int w = 0, h = 0;
+		font->GetTextDimension(frame.subtitle, &w, &h, available - 8);
+		cache.rows = std::clamp(h + 4, 24, bottom);
+		cache.span = std::clamp(w + 8, 8, available);
+		cache.text = frame.revision;
+	}
+	const int rows = cache.rows, span = cache.span;
+	const int y = std::clamp(height - (std::clamp(frame.full_bar_height, 0, height / 2) + rows) / 2, 0, bottom - rows);
+	const Rect r((width - span) / 2, y, span, rows);
+	if (layer) {
+		if (dirty || !battleHud.layers[BattleHud::SubtitleSlot].data) {
+			cache.glyphs.assign(size_t(span) * rows, 0xf81f);
+			BSurface raster(span, rows, 2, cache.glyphs.data());
+			Cinema_Text(raster, frame.subtitle, raster.Get_Rect(), true, 1000);
+			Set_Battle_Hud(cache.glyphs.data(), span * 2, {r.X, y, r.X + span, y + rows}, BattleHud::SubtitleSlot);
+		} else battleHud.mask |= 1u << BattleHud::SubtitleSlot;
+		battleHud.layers[BattleHud::SubtitleSlot].opacity = std::clamp(frame.subtitle_opacity, 0, 1000);
+	} else {
+		Cinema_Text(target, frame.subtitle, r, true, frame.subtitle_opacity);
+		TacticalMap->Register_Dirty_Area(r - TacticalRect.TopLeft);
+	}
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004F4480
 void GScreenClass::Render(void)
 {
@@ -312,6 +591,7 @@ void GScreenClass::Render(void)
     YR::Common::Engine::PresentationScope displayScope;
 #endif
 #if defined(YR_X64_DX11)
+	Begin_Cinema_Frame();
 	const bool drawTactical = !FUN_0053BAE0();
 	if (YR::Display::Battlefield_Active()) {
 		// The radar and sliding strip own snapshots. Text layers are rebuilt below.
@@ -375,6 +655,9 @@ void GScreenClass::Render(void)
 	}
 
 	if (Buttons) Buttons->Draw_All(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::DrawUI();
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Surface* hud = CompositeSurface;
@@ -385,8 +668,12 @@ void GScreenClass::Render(void)
 		view.Width = YR::Display::Battlefield_Screen_Width();
 		view.Height = YR::Display::Battlefield_Screen_Height();
 	}
+	Draw_Cinema_Frame(*hud);
+	GameExtensions::CinemaFrame.title = GameExtensions::CinemaFrame.location =
+		GameExtensions::CinemaFrame.subtitle = nullptr;
 #endif
 	const int noteHeight = AresReleaseNote ? Draw_Release_Note(AresReleaseNote, *hud, view) : 0;
+	if (GameActive && ScenarioActive && TacticalActive && TacticalMap) Draw_Brief_Panel(*hud, view);
 	if (GameActive && ScenarioActive && TacticalActive && TacticalMap && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden) {
 		const Rect panel = YR::PerfHud::Read().Draw(*hud, view, noteHeight);
 #if defined(YR_X64_DX11)

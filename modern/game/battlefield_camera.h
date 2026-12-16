@@ -150,6 +150,7 @@ bool Battlefield_Contains(int x, int y) noexcept;
 void Battlefield_To_Render(int& x, int& y) noexcept;
 bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset) noexcept;
 void Apply_Battlefield_Zoom();
+void Set_Full_Width_Presentation(bool wide);
 void Reset_Battlefield_Zoom(bool resume = false);
 int Battlefield_Bar_Offset() noexcept;
 Surface* Battle_Hud_Surface() noexcept;

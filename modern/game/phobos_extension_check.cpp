@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Links the real host, INI parser and credit display without loading a scenario.
+#include "always.h"
+#include "geometry.h"
+#include "ccini.h"
+#include "credits.h"
+#include "globals.h"
+#include "house.h"
+#include "houstype.h"
+#include "rules.h"
+#include "_rules.h"
+#include "scenario.h"
+#include "xstraw.h"
+#include "game/extensions/extension_host.h"
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/sw_sidebar_api.h"
+#include "game/extensions/selected_display_api.h"
+#include "game/extensions/extension_sidebar.h"
+#include "super.h"
+#include "suprtype.h"
+#include "unit.h"
+#include "unittype.h"
+#include "builtype.h"
+#include "factory.h"
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+extern CCINIClass UIMDINI;
+namespace {
+void Verify(bool ok, const char* message)
+{
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", message);
+    if (!ok) std::exit(1);
+}
+}
+
+#include "pcx_backdrop_check.inc"
+
+int wmain(int argc, wchar_t** argv)
+{
+    CheckPcxBackdrop();
+    Verify(argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
+    std::string text = "[Sidebar]\nCreditsIndicator.MaxStep=60\nPowerDelta.Show=yes\n"
+        "PowerDelta.ConditionYellow=75%\nPowerDelta.ConditionRed=100%\nWeedsCounter.Show=no\nHarvesterCounter.Show=yes\nProducingProgress.Show=yes\n";
+    if (argc == 3) {
+        std::ifstream input(std::filesystem::path(argv[2]), std::ios::binary);
+        Verify(bool(input), "open WoD uimd.ini");
+        text.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    BufferStraw source(text.data(), int(text.size()));
+    Verify(UIMDINI.Load(source, false) && UIMDINI.Get_Int("Sidebar", "CreditsIndicator.MaxStep") == 60,
+        "native INI parsed credit step 60");
+
+    CCINIClass config;
+    RuleINI = &config;
+    config.Put_String("AudioVisual", "SuperWeaponTimer.Percentage", "yes");
+    config.Put_String("P2B", "ShowTimer.Percentage", "no");
+    config.Put_String("P2B", "ShowTimer.Priority", "12");
+    config.Put_String("P2C", "ShowTimer.Priority", "12");
+    config.Put_String("P2MINE", "Harvester.Counted", "yes");
+    RulesClass rules;
+    Rule = &rules;
+    ScenarioClass scenario;
+    Scen = &scenario;
+    HouseTypeClass country("TESTHOUSE");
+    HouseClass player(&country);
+    PlayerPtr = &player;
+    player.Credits = 5000;
+    CreditClass credits;
+    credits.AI(false);
+    Verify(credits.Current == 143, "no plugin uses native credit step");
+    auto& module = GameExtensions::GameModule();
+    Verify(_wputenv_s(L"YR_X64_EXTENSION", argv[1]) == 0, "select native DLL");
+    module.Load_Configured();
+    Verify(module.FindService("Phobos.SelectedDisplay", 1, 1) &&
+        module.FindService("Phobos.SWSidebar", 1, 1) && module.FindService("Phobos.HUD", 1, 1),
+        "native HUD services available");
+    if (argc == 3) {
+        const auto view = GameExtensions::ConfigView(nullptr, "GDI");
+        PhobosSWOptionsV1 bar{};
+        auto* specials = static_cast<const PhobosSWBarV1*>(module.FindService("Phobos.SWSidebar",1,sizeof(PhobosSWBarV1)));
+        Verify(specials && specials->configure, "super sidebar ABI");
+        specials->configure(&view,&bar);
+        Verify(bar.enabled && bar.interval == 20 && bar.offset == 5 && bar.height == 50 && bar.rows == 14 &&
+            bar.columns == 3, "WoD super sidebar options");
+        PhobosSelectedOptions selected{};
+        auto* selection = static_cast<const PhobosSelectedV1*>(module.FindService("Phobos.SelectedDisplay",1,sizeof(PhobosSelectedV1)));
+        Verify(selection && selection->configure, "selection ABI");
+        selection->configure(&view,&selected);
+        Verify(!_stricmp(selected.protocol,"WDPROT.SHP") && !_stricmp(selected.protocolPalette,"WDPROT.PAL"),
+            "WoD protocol art configured");
+    }
+    credits.Current = 0;
+    credits.AI(false);
+    Verify(credits.Current == 60 && player.Credits == 5000 && module.Inputs() == (YR_UI_POWER | YR_UI_CREDITS | YR_UI_HARVEST | YR_UI_PROGRESS),
+        "game credit AI and sidebar flags read through DLL, simulation funds unchanged");
+    bool changed = false;
+    const auto& labels = module.Labels({400, 300, 0, 1, 0}, false, changed);
+    Verify(changed && labels.power.rgb == 0xffff00 && !wcscmp(labels.power.text, L"\u26a1+100") &&
+        !labels.weeds.text[0], "WoD thresholds and power text");
+    credits.AI(true);
+    Verify(credits.Current == 5000, "forced refresh bypasses animation");
+    player.Credits = 0;
+    credits.AI(false);
+    Verify(credits.Current == 4940 && !credits.IsUp, "decreasing uses same limit");
+    UIMDINI.Put_String("Sidebar", "CreditsIndicator.Smooth", "no");
+    UIMDINI.Put_String("Sidebar", "CreditsIndicator.MaxStep", "0");
+    module.InvalidateSidebar();
+    credits.AI(false);
+    Verify(credits.Current == 0, "reload changes credit animation");
+    using namespace GameExtensions;
+    {
+        SuperWeaponTypeClass a("P2A"), b("P2B"), c("P2C");
+        SuperClass first(&a, &player), second(&b, &player), third(&c, &player);
+        ShowTimers.Add(&first);
+        ShowTimers.Add(&second);
+        ShowTimers.Add(&third);
+        Verify(PrepareTimers(player) && TimerIndex(0) == 1 && TimerIndex(1) == 2 && TimerIndex(2) == 0 &&
+            !TimerPercentage(0) && TimerPercentage(1) && !wcscmp(TimerText(1, 75, 100), L"25.00%") &&
+            ShowTimers[0] == &first, "stable local priority, per-type percentage override and original save order");
+        ShowTimers.Delete(&second);
+        ShowTimers.Add(&second);
+        TimersChanged();
+        Verify(PrepareTimers(player) && TimerIndex(0) == 1 && TimerPercentage(0) && !TimerPercentage(1),
+            "timer list invalidation at unchanged size");
+    }
+    {
+        UnitTypeClass mine("P2MINE");
+        BuildingTypeClass dock("P2REF");
+        mine.Dock.Add(&dock);
+        UnitClass unit;
+        unit.Class = &mine;
+        unit.House = &player;
+        unit.Strength = 100;
+        unit.CurrentMission = MISSION_HARVEST;
+        unit.IsUseless = false;
+        unit.IsInLimbo = false;
+        // Find_Entry caches the caller's pointer. Seed it with the same
+        // address but another section to reproduce pooled type ID reuse.
+        char prior[24];
+        strcpy_s(prior, mine.Name());
+        mine.IniName = "P2B";
+        Verify(config.Get_Int(mine.Name(), "ShowTimer.Priority", 0) == 12, "seed previous section");
+        mine.IniName = prior;
+        Placed(player, unit);
+        Placed(player, unit);
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/1") != nullptr, "one placed miner without dock");
+        player.ABQuantity.Increment(dock.Fetch_Heap_ID());
+        ++Frame;
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"1/1") != nullptr, "active miner with owned dock");
+        unit.Deactivated = true;
+        ++Frame;
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/1") != nullptr, "disabled miner is idle");
+        unit.Deactivated = false;
+        unit.IsUseless = true;
+        ++Frame;
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/1") != nullptr, "idle on harvest mission");
+        unit.IsInLimbo = true;
+        unit.IsInTransport = true;
+        ResetDisplay();
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/1") != nullptr, "restore retains transported miner");
+        HouseClass other(&country);
+        unit.Set_Owner(&other);
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/0") != nullptr, "transfer removes transported miner");
+        unit.Set_Owner(&player);
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/1") != nullptr, "transfer back restores transported miner");
+        Removed(player, unit);
+        RefreshHarvesters(player);
+        Verify(wcsstr(HarvesterLabel().text, L"0/0") != nullptr, "miner removed");
+        player.ABQuantity.Decrement(dock.Fetch_Heap_ID());
+        unit.IsInTransport = false;
+        FactoryClass order;
+        order.Set(unit);
+        YR_TabV2 tabs[4]{{10},{10},{10},{10}};
+        player.AircraftFactory = &order;
+        Verify(UpdateTabs(player, tabs, true) && tabs[3].frame == 9 && tabs[2].frame == -1 &&
+            !UpdateTabs(player, tabs, false), "aircraft fallback and unchanged tab");
+        player.AircraftFactory = nullptr;
+        player.Primary_ForDefenses = &order;
+        Verify(UpdateTabs(player, tabs, false) && tabs[3].frame == -1 && tabs[1].frame == 9,
+            "defense and vehicle tabs are independent");
+        player.Primary_ForDefenses = nullptr;
+        Verify(order.Completed() && UpdateTabs(player, tabs, false) && tabs[1].frame == -1,
+            "delivery clears tab");
+        unit.House = nullptr;
+        unit.Class = nullptr;
+    }
+    ResetDisplay();
+    RuleINI = nullptr;
+    module.Stop();
+    Verify(!module.FindService("Phobos.SelectedDisplay",1,1), "native HUD services released");
+    player.Credits = 5000;
+    credits.AI(false);
+    Verify(credits.Current == 143, "stop restores native display");
+    PlayerPtr = nullptr;
+    return 0;
+}

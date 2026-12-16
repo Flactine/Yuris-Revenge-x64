@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#include "gscreen.h"
+#endif
 #include "gadget.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/sidebar_scale.h"
@@ -274,6 +278,13 @@ KeyNumType GadgetClass::Input(void)
 		mousey = MouseCursor->Get_Mouse_Y();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!key && this == GScreenClass::Buttons && !StuckOn && GameExtensions::UIInput(0, mousex, mousey)) {
+		if (DAT_008B3E94) DAT_008B3E94->OnMouseLeave();
+		DAT_008B3E94 = nullptr;
+		return KN_NONE;
+	}
+#endif
 	GadgetClass * over = Extract_Gadget_At(mousex, mousey);
 	if (over != DAT_008B3E94) {
 		if (DAT_008B3E94) {

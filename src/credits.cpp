@@ -5,6 +5,11 @@
 
 #include "always.h"
 #include "credits.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_sidebar.h"
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/scenario_display.h"
+#endif
 #include "_bench.h"
 #include "_map.h"
 #include "_rules.h"
@@ -142,7 +147,15 @@ void CreditClass::Graphic_Logic(bool forced)
 			{
 				Rect textBounds = SidebarSurface->Get_Rect();
 				Point2D textPosition = Point2D(xx, 2);
-				Fancy_Text_Print_Wide(L"%ld", SidebarSurface, &textBounds, &textPosition, color, TBLACK, TextPrintType(flags), Current);
+				const auto* formatter = GameExtensions::Lookup<YR_CreditTextV1>(YR_CREDIT_TEXT_SERVICE, 1);
+				wchar_t amount[32]{};
+				if (formatter && formatter->format && formatter->format(formatter->state, Current, amount, 32) > 0 && amount[0]) {
+					amount[31] = 0;
+					Fancy_Text_Print_Wide(L"%ls", SidebarSurface, &textBounds, &textPosition, color, TBLACK, TextPrintType(flags), amount);
+				} else {
+					Fancy_Text_Print_Wide(L"%ld", SidebarSurface, &textBounds, &textPosition, color, TBLACK, TextPrintType(flags), Current);
+				}
+				GameExtensions::DrawSidebar(*PlayerPtr);
 			}
 #else
 			Fancy_Text_Print_Wide(L"%ld", SidebarSurface, &SidebarSurface->Get_Rect(), &Point2D(xx, 2), color, TBLACK, TextPrintType(flags), Current);
@@ -171,6 +184,9 @@ void CreditClass::AI(bool forced)
 		Map.IsToRedrawCredits = true;
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::RefreshHarvesters(*PlayerPtr);
+#endif
 	Credits = PlayerPtr->Available_Money();
 	Credits = MAX(Credits, 0L);
 
@@ -196,8 +212,12 @@ void CreditClass::AI(bool forced)
 		}
 
 		adder = abs(adder);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		adder = GameExtensions::CreditStep(*PlayerPtr, adder, Bound(adder >> 3, 1, 71+72));
+#else
 		adder >>= 3;
 		adder = Bound(adder, 1, 71+72);
+#endif
 		if (Current > Credits) adder = -adder;
 		Current += adder;
 		if (Current-adder != Current) {

@@ -42,10 +42,17 @@ struct BattleHud {
         UINT pitch;
         RECT bounds;
         std::uint64_t revision;
+        UINT backdropOpacity; // Optional black backing for RGB565 text. Percentage.
+        UINT opacity = 1000; // Keyed foreground opacity in thousandths.
     };
     static constexpr unsigned DrawerSlot = 4;
     static constexpr unsigned RadarSlot = 5;
-    static constexpr unsigned Capacity = RadarSlot + 1;
+    static constexpr unsigned CinemaTopSlot = 12;
+    static constexpr unsigned CinemaBottomSlot = CinemaTopSlot + 1;
+    static constexpr unsigned CinemaPanelSlot = CinemaBottomSlot + 1;
+    static constexpr unsigned SubtitleSlot = CinemaPanelSlot + 1;
+    static constexpr unsigned BriefSlot = SubtitleSlot + 1;
+    static constexpr unsigned Capacity = BriefSlot + 1;
     Layer layers[Capacity]{};
     unsigned mask{};
 };
@@ -58,7 +65,8 @@ inline void Clear_Battle_Hud() noexcept
 
 // Caller retains each RGB565 rectangle until replaced or cleared. Re-publish
 // after changing content, even if the storage was reused.
-inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT bounds, unsigned slot = 0) noexcept
+inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT bounds, unsigned slot = 0,
+    UINT backdropOpacity = 0) noexcept
 {
     if (slot >= BattleHud::Capacity) return;
     if (!data || bounds.left < 0 || bounds.top < 0 || bounds.right <= bounds.left ||
@@ -69,7 +77,7 @@ inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT boun
         return;
     }
     static thread_local std::uint64_t revision = 0;
-    battleHud.layers[slot] = {data, UINT(pitchBytes), bounds, ++revision};
+    battleHud.layers[slot] = {data, UINT(pitchBytes), bounds, ++revision, backdropOpacity > 100 ? 100 : backdropOpacity};
     battleHud.mask |= 1u << slot;
 }
 

@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_sidebar.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
 #include "game/ares_triggers.h"
 #include "game/spawn.h"
@@ -4406,6 +4409,7 @@ void HouseClass::Production_Begun(TechnoClass const * product)
 void HouseClass::Tracking_Remove(TechnoClass const * techno)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Removed(*this, *techno);
 	if (techno->CountedAsOwned) AresTriggers::Track(*this, *techno->TClass, -1);
 #endif
 	((TechnoClass *)techno)->CountedAsOwned = false;
@@ -5538,6 +5542,7 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Placed(*this, *techno);
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Synchronize(static_cast<BuildingClass *>(techno));
 	if (techno->Fetch_RTTI() == RTTI_BUILDING || techno->Techno_Type_Class()->RadarJamRadius > 0)
 		AresRadarJam::Synchronize(*techno);

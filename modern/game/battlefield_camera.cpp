@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/battlefield_camera.h"
+#include "game/extensions/cinema.h"
+#include "game/extensions/service_lookup.h"
 #include "game/sidebar_scale.h"
 #include "game/sidebar_modules.h"
 #include "display/battle_presentation.h"
@@ -95,6 +97,7 @@ std::unique_ptr<DSurface> gridPanel;
 std::unique_ptr<DSurface> gridArt;
 BattleCamera docked;
 bool wantRadar = false;
+bool forcedWide = false;
 
 struct Preparation {
     Planes planes;
@@ -602,6 +605,7 @@ static void UpdateDrawer()
 
 void Apply_Battlefield_Zoom()
 {
+    if (forcedWide && !motion.target) return;
     if ((wantRadar != Floating_Radar() || drawer.Active()) && !motion.target && GameActive && ScenarioActive &&
         TacticalActive && TacticalMap && !Map.Is_Scrolling() && !SpecialDialog &&
         TacticalMap->ZoomFactor == 1.0 && !Map.Is_Playing_Movie()) UpdateDrawer();
@@ -650,6 +654,8 @@ void Apply_Battlefield_Zoom()
 
 void Reset_Battlefield_Zoom(bool resume)
 {
+    forcedWide = false;
+    GameExtensions::CinemaFrame = {};
     if (!resume) {
         wantRadar = false;
         requestedColumns = 0;
@@ -672,6 +678,21 @@ void Reset_Battlefield_Zoom(bool resume)
 }
 
 Surface* Battle_Hud_Surface() noexcept { return hud.get(); }
+
+// Temporarily borrow the full-width planes. Keep the desired panel mode
+// and zoom settings intact, including the player's floating grid choice.
+void Set_Full_Width_Presentation(bool wide)
+{
+    if (forcedWide == wide || motion.target || !TacticalMap || SpecialDialog || Debug_Map) return;
+    if (!Install(camera.percent, TacticalMap->Get_Tactical_Position(), wide || wantRadar)) return;
+    forcedWide = wide;
+    if (!wide && camera.percent == 100 && !Floating_Radar()) ClearMotion();
+    battlePresentation.shift = 0;
+    battleHud.mask = 0;
+    Map.IsForceCompleteRedraw = true;
+    Map.IsToBlitSidebar = true;
+    Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
 
 static bool DrawGrid()
 {
@@ -784,6 +805,26 @@ bool Draw_Floating_Radar(bool changed, int output, int drain)
 {
     const auto& r = floatingRadar;
     if (!radarPanel || !SidebarSurface) return false;
+    if (forcedWide) {
+        const int reveal = std::clamp(GameExtensions::CinemaFrame.sidebar_reveal, 0, 1000);
+        if (!reveal || wantRadar || !hud) return true;
+        const int h = VisibleRect.Height * reveal / 1000;
+        if (h <= 0) return true;
+        const int sourceHeight = (std::max)(1, SidebarSurface->Get_Height() * reveal / 1000);
+        const int x = docked.left ? 0 : VisibleRect.Width - r.width;
+        if (!hud->Blit_From({x, 0, r.width, h}, *SidebarSurface,
+            {0, 0, SidebarDesignWidth, sourceHeight}, false, true)) return false;
+        const auto* scene = GameExtensions::Lookup<YR_CinemaV1>(YR_CINEMA_SERVICE, 1);
+        if (scene && scene->decorate) {
+            auto* pixels = static_cast<uint16_t*>(hud->Lock(Point2D(x, 0)));
+            if (pixels) {
+                scene->decorate(scene->state, GetTickCount(), pixels, hud->Stride() / 2, r.width, h);
+                hud->Unlock();
+            }
+        }
+        Publish_Battle_Hud(x, 0, r.width, h, BattleHud::CinemaPanelSlot);
+        return true;
+    }
     if (buildGrid.columns && !(battleHud.mask & (1u << BattleHud::DrawerSlot)) && !DrawGrid()) return false;
     // Snapshot only on transition entry. The GPU moves the same texture
     // through the whole slide, including mid-flight direction reversals.

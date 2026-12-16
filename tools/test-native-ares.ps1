@@ -6,10 +6,11 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
-    [string]$SyncPerf = 'Off'
+    [string]$SyncPerf = 'Off',
+    [string]$PhobosUI
 )
 $ErrorActionPreference = 'Stop'
 if ($SyncPerf -ne 'Off' -and $Suite -ne 'production') { throw 'Use -Suite production with -SyncPerf.' }
@@ -45,7 +46,17 @@ if ($SyncPerf -ne 'Off') {
     $perfDefine = if ($SyncPerf -eq 'Time') { '/DYR_COMMON_SYNC_PERF=1' } else { '/DYR_COMMON_SYNC_PERF=2' }
 }
 [IO.Directory]::CreateDirectory($outputDir) | Out-Null
+$fixtureArgs = @()
+if ($Suite -eq 'phobos') {
+    if (!$SkipBuild) {
+        & $cmake --build $BuildDir --config $Configuration --target yr_phobos
+        if ($LASTEXITCODE -ne 0) { throw 'Native Phobos build failed.' }
+    }
+    $fixtureArgs += (Resolve-Path -LiteralPath (Join-Path $BuildDir "modern/game/$Configuration/Phobos-x64.dll")).Path
+    if ($PhobosUI) { $fixtureArgs += (Resolve-Path -LiteralPath $PhobosUI).Path }
+}
 $fixtures = switch ($Suite) {
+    'phobos' { 'phobos_extension_check' }
     'original' { 'native_ares_check' }
     'production' { 'native_ares_production_check' }
     'building' { 'native_ares_building_check' }
@@ -95,7 +106,7 @@ foreach ($fixture in $fixtures) {
     # PowerShell quotes a path containing spaces, such as Program Files.
     & $batchFile $devCmd
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture build failed (exit $LASTEXITCODE)." }
-    $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+    $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $fixtureArgs
     $result
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
     if ($fixture -eq 'ai_team_selection_check') {

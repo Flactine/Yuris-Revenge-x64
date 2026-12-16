@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/extensions/extension_sidebar.h"
 #include "game/shroud_changes.h"
 #include "game/spysat_cells.h"
 #include "game/ares_radar_jam.h"
@@ -976,6 +977,7 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 TechnoClass::~TechnoClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Forget(*this);
 	AresRadarJam::Remove(this);
 	if (Effects.Head) Effects.Clear();
 #endif
@@ -5700,6 +5702,9 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 		newowner->PointTotal += Techno_Type_Class()->Cost_Of(House);
 		House->Tracking_Remove(this);
 		newowner->Tracking_Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsInLimbo && (Transporter || IsInTransport)) GameExtensions::Placed(*newowner, *this);
+#endif
 		switch (Fetch_RTTI()) {
 			case 6:
 				if (!Techno_Type_Class()->DontScore) {
@@ -5784,6 +5789,12 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 // FUNCTION: GAMEMD 0x007018C0
 void TechnoClass::Set_Owner(HouseClass * newowner)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (House != newowner) {
+		GameExtensions::Forget(*this);
+		if (newowner && (!IsInLimbo || Transporter || IsInTransport)) GameExtensions::Placed(*newowner, *this);
+	}
+#endif
 	House = newowner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Effects.Head) Effects.OwnerChanged(newowner);

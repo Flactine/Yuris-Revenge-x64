@@ -485,11 +485,141 @@ static Rect Brief_Rect(void)
 
 #include "filesystem.h"
 
+#if defined(YR_X64_DX11)
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/loadscreen.h"
+#include "game/loading_background.h"
+#include "palette.h"
+#include "_rules.h"
+#include <memory>
+
+void __fastcall FUN_0072ADE0(char const*, PaletteClass**, ConvertClass**);
+
+namespace {
+const char* __cdecl Rules_Key(void*, const char* section, int32_t ordinal, const char* name)
+{
+	if (!RuleINI || !section) return nullptr;
+	if (!name) return ordinal < 0 ? nullptr : RuleINI->Get_Entry(section, ordinal);
+	RuleINI->Reset();
+	const bool present = RuleINI->Is_Present(section, name);
+	RuleINI->Reset();
+	return present ? name : nullptr;
+}
+
+// Read only the frame the loading page uses. Keep a private, decoded copy so
+// progress updates need neither file access nor repeated RLE decoding. The
+// regular theater cache is reset during loading and cannot own these layers.
+std::unique_ptr<unsigned char[]> Page_Shape_Data(const char* name, SHPStruct* stock)
+{
+	if (!stock) return {};
+	CCFileClass file(name);
+	if (!file.Is_Available() || !file.Open(FileClass::READ)) return {};
+	unsigned short header[4]{};
+	SHPFrame frame{};
+	const int length = file.Size();
+	if (file.Read(header, sizeof(header)) != sizeof(header) || header[0] || !header[3] ||
+		header[1] != stock->Get_Width() || header[2] != stock->Get_Height() ||
+		file.Read(&frame, sizeof(frame)) != sizeof(frame) ||
+		frame.Width <= 0 || frame.Height <= 0 || frame.Left < 0 || frame.Top < 0 ||
+		frame.Left + frame.Width > header[1] || frame.Top + frame.Height > header[2] ||
+		frame.Offset < int(sizeof(header) + header[3] * sizeof(frame)) || frame.Offset >= length ||
+		file.Seek(frame.Offset, SEEK_SET) != frame.Offset) return {};
+	const int count = frame.Width * frame.Height;
+	constexpr int start = sizeof(header) + sizeof(frame);
+	auto data = std::make_unique<unsigned char[]>(start + count);
+	auto pixels = data.get() + start;
+	if (frame.Flags & 2) {
+		const int limit = (std::min)(length - frame.Offset, 2 * (frame.Width + 1) * frame.Height);
+		auto encoded = std::make_unique<unsigned char[]>(limit);
+		if (file.Read(encoded.get(), limit) != limit ||
+			!YR::Display::Decode_Menu_Shp_Rows(encoded.get(), frame.Width, frame.Height, pixels, true, limit)) return {};
+		frame.Flags = 1;
+	} else if (count > length - frame.Offset || file.Read(pixels, count) != count) return {};
+	header[3] = 1;
+	frame.Offset = start;
+	memcpy(data.get(), header, sizeof(header));
+	memcpy(data.get() + sizeof(header), &frame, sizeof(frame));
+	return data;
+}
+
+struct PageLayer {
+	std::unique_ptr<unsigned char[]> shape;
+	std::unique_ptr<Surface> bitmap;
+	YR::Display::PageCommands softwareImage;
+	std::unique_ptr<PaletteClass> palette;
+	std::unique_ptr<ConvertClass> colors;
+	Point2D offset{0, 0};
+
+	void Load(YR_LoadLayerV1& layer, SHPStruct* stock)
+	{
+		layer.image[sizeof(layer.image) - 1] = layer.palette[sizeof(layer.palette) - 1] = 0;
+		if (layer.dx >= -32768 && layer.dx <= 32767 && layer.dy >= -32768 && layer.dy <= 32767)
+			offset = Point2D(layer.dx, layer.dy);
+		if (*layer.image) {
+			const auto* ext = strrchr(layer.image, '.');
+			if (ext && !_stricmp(ext, ".pcx")) bitmap.reset(AresUI::LoadPagePicture(layer.image));
+			else shape = Page_Shape_Data(layer.image, stock);
+			if (!bitmap && !shape) DebugStringNoPrefix(" Loading layer unavailable, keeping stock image\n");
+		}
+		if (!bitmap && *layer.palette) {
+			CCFileClass file(layer.palette);
+			if (file.Is_Available() && file.Size() >= 768) {
+				PaletteClass* pal = nullptr;
+				ConvertClass* convert = nullptr;
+				FUN_0072ADE0(layer.palette, &pal, &convert);
+				palette.reset(pal);
+				colors.reset(convert);
+			}
+			if (!colors) DebugStringNoPrefix(" Loading palette unavailable, keeping stock colors\n");
+		}
+	}
+
+	bool Apply(Surface& target, SHPStruct*& image, ConvertClass*& drawer, Point2D& origin)
+	{
+		origin += offset;
+		if (shape) image = reinterpret_cast<SHPStruct*>(shape.get());
+		if (colors) drawer = colors.get();
+		if (!bitmap) return false;
+		// PCX::BlitToSurface uses purple as its transparent color. Reuse page
+		// clipping for negative offsets too; DrawTrans assumes an in-bounds rect.
+		constexpr unsigned purple = 0xf81f;
+		if (auto* page = YR::Display::PageCapture::For(&target)) {
+			const Rect dest(origin.X, origin.Y, bitmap->Get_Width(), bitmap->Get_Height());
+			return YR::Display::Page_Bitmap(*page, dest, *bitmap, purple);
+		}
+		if (softwareImage.ops.empty() &&
+			!YR::Display::Page_Bitmap(softwareImage, bitmap->Get_Rect(), *bitmap, purple)) return false;
+		softwareImage.origin = {origin.X, origin.Y};
+		YR::Display::Replay_Page(target, softwareImage);
+		return true;
+	}
+};
+
+// A single page is active. Only the animated overlay outlives Draw().
+std::unique_ptr<PageLayer> campaignBar;
+}
+
+bool LoadProgressMgr::Apply_Bar_Art(Surface& target, SHPStruct*& shape, ConvertClass*& drawer, Rect& rect)
+{
+	if (!campaignBar) return false;
+	Point2D origin = rect.Top_Left();
+	const bool drawn = campaignBar->Apply(target, shape, drawer, origin);
+	rect.X = origin.X;
+	rect.Y = origin.Y;
+	return drawn;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00552D60
+#if defined(YR_X64_DX11)
+void LoadProgressMgr::Draw(CCINIClass* map)
+#else
 void LoadProgressMgr::Draw(void)
+#endif
 {
 	bool low_res = (VideoModeWidth == DAT_007F5BE0);
 #if defined(YR_X64_DX11)
+	campaignBar.reset();
 	// A scenario preview can be followed by a second Draw on the same manager.
 	delete ProgressSurface;
 #endif
@@ -547,6 +677,13 @@ void LoadProgressMgr::Draw(void)
 		char const * loadbar = FUN_0072B310(VideoModeWidth, VideoModeHeight, side);
 		TitleBarSHP = (SHPStruct *)FileSystem::LoadWholeFileEx(titlebar, TitleBarSHP_loaded);
 		LoadBarSHP = (SHPStruct *)FileSystem::LoadWholeFileEx(loadbar, LoadBarSHP_loaded);
+#if defined(YR_X64_DX11)
+		const bool picture = IsPagePCX(background);
+		if (picture) {
+			if (!DrawPagePCX(*ProgressSurface, background, LoadBarSHPRect.Top_Left(), LoadBarSHPRect))
+				DebugStringNoPrefix(" Invalid campaign loading PCX, keeping page backdrop\n");
+		} else
+#endif
 		LoadScreenSHP = (SHPStruct *)FileSystem::LoadWholeFileEx(background, LoadScreenSHP_loaded);
 		ConvertClass * titlebar_drawer = FUN_0072B340();
 		ConvertClass * screen_drawer = FUN_0072B360();
@@ -554,13 +691,31 @@ void LoadProgressMgr::Draw(void)
 
 		Point2D pt(TitleBarRect.X, TitleBarRect.Y);
 #if defined(YR_X64_DX11)
-		if (TitleBarSHP) art(titlebar_drawer, TitleBarSHP, pt);
-		else fill(TitleBarRect);
+		PageLayer titleLayer, frameLayer;
+		auto* svc = GameExtensions::Lookup<YR_LoadScreenV1>(YR_LOADSCREEN_SERVICE, 1);
+		if (svc && svc->configure) {
+			YR_LoadScreenInputV1 input{GameExtensions::ConfigView(map, ""), Scen->PlayerSideIndex, Rules_Key};
+			YR_LoadArtV1 overrides{};
+			if (svc->configure(svc->state, &input, &overrides)) {
+				titleLayer.Load(overrides.title, TitleBarSHP);
+				frameLayer.Load(overrides.frame, LoadBarSHP);
+				auto& bar = overrides.bar;
+				if (Progress.Callback == this && (*bar.image || *bar.palette || bar.dx || bar.dy)) {
+					campaignBar = std::make_unique<PageLayer>();
+					campaignBar->Load(bar, static_cast<SHPStruct*>(Progress.Buffer));
+				}
+			}
+		}
+		auto layer = [&](PageLayer& custom, ConvertClass* colors, SHPStruct* shape, Point2D pos, const Rect& area) {
+			if (custom.Apply(*ProgressSurface, shape, colors, pos)) return;
+			if (shape) art(colors, shape, pos);
+			else fill(area);
+		};
+		layer(titleLayer, titlebar_drawer, TitleBarSHP, pt, TitleBarRect);
 		pt.Y = LoadBarSHPRect.Y;
-		art(screen_drawer, LoadScreenSHP, pt);
+		if (!picture) art(screen_drawer, LoadScreenSHP, pt);
 		pt.Y = LoadScreenSHPRect.Y;
-		if (LoadBarSHP) art(loadbar_drawer, LoadBarSHP, pt);
-		else fill(LoadScreenSHPRect);
+		layer(frameLayer, loadbar_drawer, LoadBarSHP, pt, LoadScreenSHPRect);
 #else
 		if (TitleBarSHP != NULL) {
 			Draw_Shape(*ProgressSurface, *titlebar_drawer, (ShapeSet *)TitleBarSHP, 0, pt, rect, SHAPE_WIN_REL);
@@ -648,6 +803,14 @@ void LoadProgressMgr::Draw(void)
 			}
 			drawer = FUN_0072B500();
 		}
+#if defined(YR_X64_DX11)
+		// Asset() deliberately accepts SHP only. Keep its stock filename as
+		// fallback for a missing or malformed custom PCX.
+		const char* bitmap = found ? name : (!Is_Observer() ? ui.screen : nullptr);
+		const bool picture = DrawPagePCX(*ProgressSurface, bitmap,
+			FUN_0072A9C0(&LoadBarSHPRect), LoadBarSHPRect);
+		if (!picture && !IsPagePCX(name))
+#endif
 		LoadScreenSHP = (SHPStruct *)FileSystem::LoadWholeFileEx(name, LoadScreenSHP_loaded);
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		CCINIClass ini;
@@ -663,7 +826,7 @@ void LoadProgressMgr::Draw(void)
 		Point2D origin = FUN_0072A9C0(&LoadBarSHPRect);
 		if (drawer != NULL && LoadScreenSHP != NULL) {
 #if defined(YR_X64_DX11)
-			art(drawer, LoadScreenSHP, origin);
+			if (!picture) art(drawer, LoadScreenSHP, origin);
 #else
 			Draw_Shape(*ProgressSurface, *drawer, (ShapeSet *)LoadScreenSHP, 0, origin, rect, SHAPE_WIN_REL);
 #endif
@@ -747,6 +910,7 @@ void LoadProgressMgr::FUN_00554350(Surface * target)
 void LoadProgressMgr::FUN_00554370(void)
 {
 #if defined(YR_X64_DX11)
+	campaignBar.reset();
 	if (YR::Display::Loading_Page()) YR::Display::Close_Game_Page();
 #endif
 	if (TitleBarSHP_loaded && TitleBarSHP != NULL) {

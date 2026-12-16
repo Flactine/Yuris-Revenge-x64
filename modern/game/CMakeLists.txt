@@ -54,6 +54,10 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_hijack.cpp
     ares_status.cpp
     ares_ui.cpp
+    extensions/extension_sidebar.cpp
+    extensions/extension_ui.cpp
+    extensions/selected_display.cpp
+    extensions/sw_sidebar.cpp
     ares_effects.cpp
     ares_weapon_options.cpp
     ares_special.cpp
@@ -119,6 +123,11 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     shell32 advapi32 version ws2_32 wsock32 dxguid dsound imm32
     d3d11 dxgi d3dcompiler dwrite)
 
+set(YR_PHOBOS_DIR "${CMAKE_SOURCE_DIR}/../Phobos-x64" CACHE PATH "Optional native Phobos checkout")
+if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
+    add_subdirectory("${YR_PHOBOS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/phobos")
+endif()
+
 if(BUILD_TESTING)
     add_executable(yr_map_pack_check map_pack_check.cpp "${PROJECT_SOURCE_DIR}/src/map_pack.cpp")
     target_compile_definitions(yr_map_pack_check PRIVATE YR_MODERN_BUILD)
@@ -132,19 +141,33 @@ if(BUILD_TESTING)
     endforeach()
     target_sources(yr_performance_check PRIVATE frame_cost.cpp)
     add_test(NAME yr_performance_local_check COMMAND yr_performance_check --local)
-    foreach(extension IN ITEMS sample short_table rejected_start)
+    foreach(extension IN ITEMS sample short_table rejected_start short_v2)
         add_library(yr_extension_${extension} MODULE extensions/extension_sample.cpp)
         target_compile_features(yr_extension_${extension} PRIVATE cxx_std_20)
     endforeach()
     target_compile_definitions(yr_extension_short_table PRIVATE YR_EXTENSION_TEST_SHORT_TABLE)
     target_compile_definitions(yr_extension_rejected_start PRIVATE YR_EXTENSION_TEST_REJECT_START)
+    target_compile_definitions(yr_extension_short_v2 PRIVATE YR_EXTENSION_TEST_SHORT_V2)
     add_executable(yr_extension_check extensions/extension_check.cpp)
     target_link_libraries(yr_extension_check PRIVATE yr_modern_core)
-    add_dependencies(yr_extension_check yr_extension_sample yr_extension_short_table yr_extension_rejected_start)
+    add_dependencies(yr_extension_check yr_extension_sample yr_extension_short_table yr_extension_rejected_start yr_extension_short_v2)
     add_test(NAME yr_extension_check COMMAND yr_extension_check
         $<TARGET_FILE:yr_extension_sample>
         $<TARGET_FILE:yr_extension_short_table>
-        $<TARGET_FILE:yr_extension_rejected_start>)
+        $<TARGET_FILE:yr_extension_rejected_start>
+        $<TARGET_FILE:yr_extension_short_v2>)
+
+    foreach(role IN ITEMS primary secondary fail)
+        add_library(yr_peer_${role} MODULE extensions/extension_peer.cpp)
+        target_compile_features(yr_peer_${role} PRIVATE cxx_std_20)
+        target_compile_definitions(yr_peer_${role} PRIVATE YR_PEER_${role})
+    endforeach()
+    add_executable(yr_extension_services_check extensions/extension_services_check.cpp)
+    target_link_libraries(yr_extension_services_check PRIVATE yr_modern_core)
+    add_dependencies(yr_extension_services_check yr_peer_primary yr_peer_secondary yr_peer_fail)
+    add_test(NAME yr_extension_services_check COMMAND yr_extension_services_check
+        $<TARGET_FILE:yr_peer_primary> $<TARGET_FILE:yr_peer_secondary> $<TARGET_FILE:yr_peer_fail>)
+    set_tests_properties(yr_extension_check PROPERTIES ENVIRONMENT "YR_X64_EXTENSIONS=")
 
     add_executable(yr_blowfish_check blowfish_check.cpp
         "${PROJECT_SOURCE_DIR}/src/blowfish.cpp"

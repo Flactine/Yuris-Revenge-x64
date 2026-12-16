@@ -5,6 +5,12 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_sidebar.h"
+#endif
 #include "ilocos.h"
 #include "rect.h"
 #include "geometry.h"
@@ -161,6 +167,10 @@ SuperClass::~SuperClass(void)
 {
 	DetachAnimation();
 	ShowTimers.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::SupersChanged();
+	GameExtensions::TimersChanged();
+#endif
 	SuperWeapons.Delete(this);
 	AbstractTypePtrTracker.Delete(this);
 	HousePtrTracker.Delete(this);
@@ -218,6 +228,9 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 #endif
 	if (!IsPresent) {
 		IsPresent = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::SupersChanged();
+#endif
 		IsOneTime = oneTime;
 		BlinkState = false;
 		bool charged = false;
@@ -225,6 +238,9 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 		if (!oneTime) SetOnHold(false);
 		if (Class->ShowTimer && !House->Class->IsMultiplayPassive) {
 			ShowTimers.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::TimersChanged();
+#endif
 		}
 		if (Class->IsManualControl) {
 			OldStage = -1;
@@ -270,6 +286,10 @@ bool SuperClass::Lose(void)
 		IsReady = false;
 		IsPresent = false;
 		ShowTimers.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::SupersChanged();
+		GameExtensions::TimersChanged();
+#endif
 		return(true);
 	}
 	return(false);

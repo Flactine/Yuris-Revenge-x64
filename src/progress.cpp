@@ -465,8 +465,17 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 	if (GraphicDrawer != 0) {
 		drawer = GraphicDrawer;
 	}
+	SHPStruct* barImage = static_cast<SHPStruct*>(Buffer);
+	Point2D barOffset(0, 0);
 #if defined(YR_X64_DX11)
 	using namespace YR::Display;
+	if (Callback && !Dialog && Session.Type == GAME_NORMAL) {
+		// Custom art moves the native draw point only. The progress clip is
+		// still measured from the original bar, independent of its artwork.
+		Rect position(0, 0, shape.Width, shape.Height);
+		if (Callback->Apply_Bar_Art(*surface, barImage, drawer, position)) return;
+		barOffset = position.Top_Left();
+	}
 	if (!drawer || (Field71 && !scheme)) return;
 	auto record = [&](PageCommands& page) {
 		if (Field71) {
@@ -475,7 +484,7 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 		}
 		Rect clip = shape;
 		clip.Width = int(shape.Width * ratio);
-		return Page_Shape(page, *drawer, static_cast<SHPStruct*>(Buffer), shape.Top_Left(), clip);
+		return Page_Shape(page, *drawer, barImage, shape.Top_Left() + barOffset, clip);
 	};
 	if (Dialog && surface == AlternateSurface) {
 		const HWND dialog = static_cast<HWND>(Dialog);
@@ -498,7 +507,7 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 	}
 	Rect bar = shape;
 	bar.Width = (int)(shape.Width * ratio);
-	Draw_Shape(*surface, *drawer, (ShapeSet *)Buffer, 0, Point2D(0, 0), bar, ShapeFlags_Type(0x400));
+	Draw_Shape(*surface, *drawer, (ShapeSet *)barImage, 0, barOffset, bar, ShapeFlags_Type(0x400));
 }
 
 // FUNCTION: GAMEMD 0x006435B0

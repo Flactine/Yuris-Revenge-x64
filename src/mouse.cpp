@@ -216,10 +216,83 @@ void MouseClass::AI(KeyNumType &input, Point2D const & xy)
 
 #include "filesystem.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "ccfile.h"
+#include "game/extensions/cursor_art.h"
+#include "game/extensions/service_lookup.h"
+#include <memory>
+
+namespace {
+std::unique_ptr<unsigned char[]> cursorSheet;
+
+// Resolve the fixed table once when a replacement is requested. Slot 86 is
+// the runtime Ares cursor, validated separately by Use_Custom on selection.
+int Required_Cursor_Frames()
+{
+	int frames = 0;
+	for (int i = 0; i < 86; ++i) {
+		const auto c = MouseClass::Stock_Cursor(i);
+		frames = MAX(frames, c.Frame + MAX(1, c.Count));
+		if (c.Mini >= 0) frames = MAX(frames, c.Mini + MAX(1, c.MiniCount));
+	}
+	return frames;
+}
+
+std::unique_ptr<unsigned char[]> Read_Cursor_Sheet(const char* name)
+{
+	CCFileClass file(name);
+	if (!file.Is_Available() || !file.Open(FileClass::READ)) return {};
+	const int size = file.Size();
+	short header[4]{};
+	if (file.Read(header, sizeof(header)) != sizeof(header) || header[0] != 0 ||
+		header[1] < 1 || header[2] < 1 || header[3] < Required_Cursor_Frames()) return {};
+	const int firstPixel = int(sizeof(header) + header[3] * sizeof(SHPFrame));
+	if (firstPixel > size) return {};
+	auto bytes = std::make_unique<unsigned char[]>(size);
+	memcpy(bytes.get(), header, sizeof(header));
+	const int rest = size - int(sizeof(header));
+	if (file.Read(bytes.get() + sizeof(header), rest) != rest) return {};
+
+	// The overlay consumes direct index rows. Check offsets once before the
+	// sheet is visible to the mouse thread, including additional Ares frames.
+	for (int i = 0; i < header[3]; ++i) {
+		SHPFrame frame{};
+		memcpy(&frame, bytes.get() + sizeof(header) + i * sizeof(frame), sizeof(frame));
+		if (!frame.Offset && (!frame.Width || !frame.Height)) continue;
+		if ((frame.Flags & 2) || frame.Left < 0 || frame.Top < 0 || frame.Width <= 0 || frame.Height <= 0 ||
+			frame.Left + frame.Width > header[1] || frame.Top + frame.Height > header[2] ||
+			frame.Offset < firstPixel || frame.Offset > size - frame.Width * frame.Height) return {};
+	}
+	return bytes;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005BDF30
 void MouseClass::One_Time(void)
 {
 	BASECLASS::One_Time();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Options.Load_Settings and the expansion MIX setup both precede Map.One_Time.
+	auto* service = GameExtensions::Lookup<YR_CursorArtV1>(YR_CURSOR_ART_SERVICE, 1);
+	if (service && service->select_image) {
+		const auto cfg = GameExtensions::ConfigView(nullptr, "");
+		char name[136]{};
+		if (service->select_image(service->state, &cfg, name, sizeof(name)) && *name) {
+			name[sizeof(name) - 1] = 0;
+			auto image = Read_Cursor_Sheet(name);
+			if (image) {
+				MouseShapes = reinterpret_cast<ShapeSet const*>(image.get());
+				MouseShapesLoaded = false;
+				if (MouseCursor) MouseCursor->Set_Cursor(Get_Mouse_Hotspot(CurrentMouseShape),
+					MouseShapes, Get_Mouse_Current_Frame(CurrentMouseShape, IsSmall));
+				cursorSheet = std::move(image);
+				return;
+			}
+			OutputDebugStringA("Cursor artwork missing or invalid, using stock sheet.\n");
+		}
+	}
+#endif
 	MouseShapes = (ShapeSet const *)FileSystem::LoadWholeFileEx("MOUSE.SHA", MouseShapesLoaded);
 }
 
@@ -603,6 +676,13 @@ HRESULT MouseClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x005BE940
 void Free_Mouse_Shapes(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (cursorSheet) {
+		if (MouseClass::MouseShapes == reinterpret_cast<ShapeSet const*>(cursorSheet.get()))
+			MouseClass::MouseShapes = nullptr;
+		cursorSheet.reset();
+	}
+#endif
 	if (MouseClass::MouseShapes) {
 		delete (SHPStruct *)MouseClass::MouseShapes;
 		MouseShapesLoaded = false;

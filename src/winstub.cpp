@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#include "keyboard.h"
+#endif
 #include <windows.h>
 #include <imm.h>
 #include "ftimer.h"
@@ -223,6 +227,9 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 	POINT logical = screen;
 	if (!WindowPresentation::GameWindow.Map_Hover_Point(hwnd, logical)) return wheel;
 	if (wheel && YR::Display::Scroll_Build_Grid(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (wheel && GameExtensions::UIWheel(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
+#endif
 	if (!YR::Display::Battlefield_Contains(logical.x, logical.y)) {
 		// Only pass a battlefield wheel event on to the sidebar over its strip.
 		return wheel && logical.x >= YR::Display::Battlefield_Screen_Left() &&
@@ -346,6 +353,15 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Map.Message_Handler acts immediately, before the keyboard queue is
+	// drained. Give HUD presses a single owner and keep map-origin drags.
+	static UINT hudRelease = 0;
+	if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_KILLFOCUS) {
+		const bool owned = hudRelease != 0;
+		hudRelease = 0;
+		GameExtensions::CancelUIInput();
+		if (owned && GetCapture() == hwnd) ReleaseCapture();
+	}
 	LPARAM keyboard_position;
 	WindowPresentation::MappedPoint mouse{};
 	const POINTS client = MAKEPOINTS(lParam);
@@ -354,6 +370,17 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		const bool press = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK
 			|| message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK
 			|| message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK;
+		if (hudRelease && (press || message == WM_LBUTTONUP || message == WM_RBUTTONUP)) {
+			if (message == hudRelease) {
+				hudRelease = 0;
+				if (mouse.inside && !WS_Top_Window())
+					GameExtensions::UIInput((message == WM_LBUTTONUP ? KN_LMOUSE : KN_RMOUSE) | KN_RLSE_BIT,
+						mouse.logical.x, mouse.logical.y);
+				else GameExtensions::CancelUIInput();
+				if (GetCapture() == hwnd) ReleaseCapture();
+			}
+			return 0;
+		}
 		if (press && !mouse.inside) return 0;
 #if defined(YR_X64_DX11)
 		const bool right = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
@@ -362,6 +389,14 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			YR::Display::Pick_Grid_Control(mouse.logical.x, mouse.logical.y,
 				(GetKeyState(VK_MENU) & 0x8000) != 0, right, message == WM_LBUTTONUP)) return 0;
 #endif
+		const bool leftPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
+		if ((leftPress || message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK) &&
+			GameActive && Keyboard && !GetCapture() && !WS_Top_Window() &&
+			GameExtensions::UIInput(leftPress ? KN_LMOUSE : KN_RMOUSE, mouse.logical.x, mouse.logical.y)) {
+			hudRelease = leftPress ? WM_LBUTTONUP : WM_RBUTTONUP;
+			SetCapture(hwnd);
+			return 0;
+		}
 		LPARAM logical_position = MAKELPARAM(mouse.logical.x, mouse.logical.y);
 		Map.Message_Handler(hwnd, message, wParam, logical_position);
 		// Keyboard input maps the client position through WWMouseClass separately.

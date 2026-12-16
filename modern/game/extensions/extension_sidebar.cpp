@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "geometry.h"
+#include "extension_sidebar.h"
+#include "extension_ui.h"
+#include "extension_host.h"
+#include "service_lookup.h"
+#include "scenario_display.h"
+#include "globals.h"
+#include "ccfile.h"
+#include "game/common_house.h"
+#include "ccini.h"
+#include "side.h"
+#include "dialog.h"
+#include "dsurface.h"
+#include "_surface.h"
+#include "_rules.h"
+#include "_map.h"
+#include "map.h"
+#include "stringtable.h"
+#include "color.hh"
+#include "unit.h"
+#include "unittype.h"
+#include "slavemgr.h"
+#include "factory.h"
+#include "super.h"
+#include "suprtype.h"
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <algorithm>
+
+extern RGBClass DAT_00B0FA1C;
+extern CCINIClass RA2MDINI, UIMDINI;
+
+namespace GameExtensions {
+namespace {
+int32_t __cdecl Read(void* context, uint32_t source, const char* section, const char* key,
+    char* buffer, uint32_t size)
+{
+    if (!buffer || !size || size > INT_MAX) return 0;
+    buffer[0] = 0;
+    auto* ini = source == YR_INI_UI ? &UIMDINI : source == YR_INI_PLAYER ? &RA2MDINI :
+        source == YR_INI_RULES ? RuleINI :
+        source == YR_INI_MAP ? static_cast<CCINIClass*>(context) : nullptr;
+    if (!ini) return 0;
+    // Find_Entry keys its one-section cache by caller address. Neither
+    // pooled type names nor strings in an unloadable DLL are permanent.
+    ini->Reset();
+    const int length = ini->Get_String(section, key, "", buffer, int(size));
+    ini->Reset();
+    return length;
+}
+
+const wchar_t* __cdecl Localize(void*, const char* key)
+{
+    const auto* value = StringTable::LoadString(key, nullptr, "extension_sidebar.cpp", __LINE__);
+    return value && wcsncmp(value, L"MISSING:", 8) ? value : nullptr;
+}
+
+Module& Configured(const HouseClass& player)
+{
+    auto& module = GameModule();
+    if (module.HasSidebar()) {
+        const auto generation = YR::Common::Scenario().generation;
+        const int side = player.Class ? int(player.Class->Side) : -1;
+        if (module.NeedsSidebar(generation, side)) {
+            const auto* defaults = player.Side_Defaults();
+            module.ConfigureSidebar(generation, side, {defaults ? defaults->Name() : "", nullptr, Read, Localize});
+        }
+    }
+    return module;
+}
+
+void Draw(const YR_SidebarLabelV2& label)
+{
+    if (!label.text[0] || label.x < -32768 || label.x > 32767 || label.y < -32768 || label.y > 32767) return;
+    const int color = label.rgb == YR_TOOLTIP_RGB ? DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C) :
+        DSurface::Build_Hicolor_Pixel((label.rgb >> 16) & 255, (label.rgb >> 8) & 255, label.rgb & 255);
+    const int align = label.alignment == YR_ALIGN_CENTER ? TPF_CENTER : label.alignment == YR_ALIGN_RIGHT ? TPF_RIGHT : 0;
+    const Rect bounds = SidebarSurface->Get_Rect();
+    const Point2D position(SidebarSurface->Get_Width() / 2 + label.x, label.y);
+    Fancy_Text_Print_Wide(L"%ls", SidebarSurface, &bounds, &position, color, TBLACK,
+        TextPrintType(TPF_USE_GRAD_PAL | TPF_METAL12 | align), label.text);
+}
+} // namespace
+
+namespace {
+struct TimerRow {
+    int index;
+    YR_TimerStyleV2 style;
+    int left = -1, duration = -1;
+    wchar_t text[24]{};
+};
+struct LocalDisplay {
+    const HouseClass* viewer{};
+    uint64_t revision{};
+    std::unordered_map<const TechnoTypeClass*, bool> types;
+    std::unordered_set<const TechnoClass*> miners;
+    int frame = -1, active = -1, total = -1;
+    YR_SidebarLabelV2 label{};
+    std::vector<TimerRow> timers;
+    bool timersDirty = true, rebuild = true;
+    uint64_t tabsRevision{};
+    bool tabsHidden{};
+};
+LocalDisplay ui;
+
+void Sync(const HouseClass& player, Module& module)
+{
+    if (ui.viewer == &player && ui.revision == module.DisplayRevision()) return;
+    ui = {};
+    ui.revision = module.DisplayRevision();
+    ui.viewer = &player;
+}
+
+void RebuildMiners(const HouseClass& player)
+{
+    ui.rebuild = false;
+    // One rebuild on activation or viewer/config change. Production objects
+    // still in a factory have never left limbo and must not count.
+    for (int i = 0; i < Technos.Count(); ++i) {
+        const auto* t = Technos[i];
+        if (t && t->House == &player && (!t->IsInLimbo || t->Transporter || t->IsInTransport))
+            Placed(player, *t);
+    }
+}
+
+bool Working(const TechnoClass& t)
+{
+    if (!t.IsActive || t.Strength <= 0 || t.IsInLimbo || t.TemporalTargetingMe ||
+        t.IsBeingWarpedOut() || t.Deactivated || t.IsUnderEMP()) return false;
+    if (t.SlaveManager && t.SlaveManager->State != 0) return true;
+    if (t.Fetch_RTTI() == RTTI_BUILDING) return t.IsPowerOnline();
+    const auto* u = t.Fetch_RTTI() == RTTI_UNIT ? static_cast<const UnitClass*>(&t) : nullptr;
+    const auto mission = t.Get_Mission();
+    const BuildingTypeClass* required = nullptr;
+    switch (mission) {
+        case MISSION_UNLOAD: break;
+        case MISSION_HARVEST:
+            if (u && u->IsUseless) return false;
+            if (u && u->HasAnyLink()) {
+                auto* link = u->FUN_0065AD40(0);
+                if (!link || link->Fetch_RTTI() != RTTI_BUILDING) return false;
+                required = static_cast<BuildingClass*>(link)->Class;
+            }
+            break;
+        case MISSION_ENTER:
+            if (t.HasAnyLink()) {
+                auto* link = t.FUN_0065AD40(0);
+                if (!link || link->Fetch_RTTI() != RTTI_BUILDING) return false;
+            }
+            break;
+        case MISSION_GUARD:
+            if (!u || !u->ArchiveTarget || u->Storage.Get_Total_Amount() <= 0 ||
+                !u->Locomotion || !u->Locomotion->Is_Moving()) return false;
+            break;
+        default: return false;
+    }
+    const auto& docks = t.Techno_Type_Class()->Dock;
+    bool available = false, linked = !required;
+    for (int i = 0; i < docks.Count(); ++i) {
+        const auto* dock = docks[i];
+        if (!dock) continue;
+        linked |= dock == required;
+        available |= t.House->ABQuantity.Peek(dock->Fetch_Heap_ID()) > 0;
+        if (linked && available) return true;
+    }
+    return false;
+}
+} // namespace
+
+YR_SidebarConfigV2 ConfigView(CCINIClass* map, const char* side)
+{
+    return {side ? side : "", map, Read, Localize};
+}
+
+void ConfigureScenarioDisplay(CCINIClass* map)
+{
+    const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
+    if (!service || !service->configure) return;
+    const auto* defaults = PlayerPtr && PlayerPtr->Class ? PlayerPtr->Side_Defaults() : nullptr;
+    const auto config = ConfigView(map, defaults ? defaults->Name() : "");
+    service->configure(service->state, &config);
+    // Once per scenario / restore, type definitions only. The map is a borrowed
+    // view, no longer available when the player first selects an object.
+    const auto* selection = Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
+    if (selection && selection->configure_type) {
+        for (int i = 0; i < TechnoTypes.Count(); ++i) {
+            if (const auto* type = TechnoTypes[i])
+                selection->configure_type(selection->state, &config, type->Name());
+        }
+    }
+}
+
+void ClearScenarioDisplay()
+{
+    const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
+    if (service && service->configure) service->configure(service->state, nullptr);
+}
+
+void RestoreScenarioDisplay(const char* name)
+{
+    if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1)) return;
+    // Local display metadata is not serialized. Only re-open the map once on load.
+    if (name && *name) {
+        CCFileClass file(name);
+        CCINIClass map;
+        if (file.Is_Available() && map.Load(file, false)) {
+            ConfigureScenarioDisplay(&map);
+            return;
+        }
+    }
+    ConfigureScenarioDisplay(nullptr);
+}
+
+void ResetDisplay() { ResetUI(); ui = {}; GameModule().InvalidateSidebar(); }
+
+void Placed(const HouseClass& owner, const TechnoClass& object)
+{
+    if (ui.viewer != &owner) return;
+    auto& module = GameModule();
+    if (!(module.Inputs() & YR_UI_HARVEST) || ui.revision != module.DisplayRevision()) return;
+    const auto* type = object.Techno_Type_Class();
+    if (!type) return;
+    auto [it, fresh] = ui.types.try_emplace(type);
+    if (fresh) {
+        const bool normal = type->Enslaves || (object.Fetch_RTTI() == RTTI_UNIT &&
+            static_cast<const UnitTypeClass*>(type)->Harvester);
+        const YR_SidebarConfigV2 cfg{"", nullptr, Read, Localize};
+        it->second = module.Extras().counted(module.DisplayState(), &cfg, type->Name(), normal) != 0;
+    }
+    if (it->second && ui.miners.insert(&object).second) ui.frame = -1;
+}
+
+void Removed(const HouseClass& owner, const TechnoClass& object)
+{
+    if (ui.viewer == &owner) Forget(object);
+}
+
+void Forget(const TechnoClass& object)
+{
+    if (!ui.miners.empty() && ui.miners.erase(&object)) ui.frame = -1;
+}
+
+void RefreshHarvesters(const HouseClass& player)
+{
+    auto& module = Configured(player);
+    if (!(module.Inputs() & YR_UI_HARVEST)) return;
+    Sync(player, module);
+    if (ui.rebuild) RebuildMiners(player);
+    if (ui.frame == Frame) return;
+    ui.frame = Frame;
+    int active = 0;
+    // Mission alone does not describe idle, dock, movement, EMP and slave state.
+    for (const auto* t : ui.miners) active += Working(*t);
+    const int total = int(ui.miners.size());
+    if (ui.total == total && ui.active == active) return;
+    ui.total = total;
+    ui.active = active;
+    ui.label = {};
+    module.Extras().harvester(module.DisplayState(), active, total, &ui.label);
+    ui.label.text[95] = 0;
+    Map.IsToRedrawCredits = true;
+}
+
+const YR_SidebarLabelV2& HarvesterLabel() { return ui.label; }
+
+bool ProgressEnabled(const HouseClass& player)
+{
+    return (Configured(player).Inputs() & YR_UI_PROGRESS) != 0;
+}
+
+bool UpdateTabs(const HouseClass& player, YR_TabV2 (&tabs)[4], bool reset)
+{
+    auto& module = Configured(player);
+    if (!(module.Inputs() & YR_UI_PROGRESS)) return false;
+    Sync(player, module);
+    auto* vehicle = player.UnitFactory;
+    if (!vehicle || !vehicle->Get_Object()) vehicle = player.Primary_ForShips;
+    if (!vehicle || !vehicle->Get_Object()) vehicle = player.AircraftFactory;
+    FactoryClass* queues[] = {player.BuildingFactory, player.Primary_ForDefenses, player.InfantryFactory, vehicle};
+    bool changed = reset || ui.tabsRevision != ui.revision || ui.tabsHidden != player.IsDefeated;
+    for (int i = 0; i < 4; ++i) {
+        auto* q = queues[i];
+        const int stage = !player.IsDefeated && q && q->Get_Object() ? q->Completion() : -1;
+        changed |= tabs[i].stage != stage;
+        tabs[i].stage = stage;
+    }
+    if (changed) {
+        const int oldFrames[] = {tabs[0].frame, tabs[1].frame, tabs[2].frame, tabs[3].frame};
+        const bool layout = reset || ui.tabsRevision != ui.revision;
+        ui.tabsRevision = ui.revision;
+        ui.tabsHidden = player.IsDefeated;
+        module.Extras().progress(module.DisplayState(), player.Class ? int(player.Class->Side) : -1, tabs);
+        return layout || oldFrames[0] != tabs[0].frame || oldFrames[1] != tabs[1].frame ||
+            oldFrames[2] != tabs[2].frame || oldFrames[3] != tabs[3].frame;
+    }
+    return false;
+}
+
+void TimersChanged() { ui.timersDirty = true; }
+
+bool PrepareTimers(const HouseClass& player)
+{
+    auto& module = Configured(player);
+    if (!module.Extras().timer_style || !module.Extras().timer_text) return false;
+    Sync(player, module);
+    const int count = ShowTimers.Count();
+    if (!ui.timersDirty && int(ui.timers.size()) == count) return true;
+    ui.timersDirty = false;
+    ui.timers.clear();
+    ui.timers.reserve(count);
+    const YR_SidebarConfigV2 cfg{"", nullptr, Read, Localize};
+    bool sort = false;
+    for (int i = 0; i < count; ++i) {
+        auto* timer = ShowTimers[i];
+        TimerRow row{i, {}};
+        if (timer && timer->Class)
+            module.Extras().timer_style(module.DisplayState(), &cfg, timer->Class->Name(), &row.style);
+        sort |= i && ui.timers.back().style.priority < row.style.priority;
+        ui.timers.push_back(row);
+    }
+    if (sort) std::sort(ui.timers.begin(), ui.timers.end(), [](const TimerRow& a, const TimerRow& b) {
+        return a.style.priority != b.style.priority ? a.style.priority > b.style.priority : a.index < b.index;
+    });
+    return true;
+}
+
+int TimerIndex(int row) { return ui.timers[row].index; }
+bool TimerPercentage(int row) { return ui.timers[row].style.percentage != 0; }
+
+const wchar_t* TimerText(int row, int left, int duration)
+{
+    auto& item = ui.timers[row];
+    if (item.left != left || item.duration != duration || !item.text[0]) {
+        auto& module = GameModule();
+        module.Extras().timer_text(module.DisplayState(), left, duration, item.text, 24);
+        item.text[23] = 0;
+        item.left = left;
+        item.duration = duration;
+    }
+    return item.text;
+}
+
+int CreditStep(const HouseClass& player, int distance, int fallback)
+{
+    return Configured(player).CreditStep(distance, fallback);
+}
+
+void DrawSidebar(const HouseClass& player)
+{
+    auto& module = Configured(player);
+    const auto inputs = module.Inputs();
+    if ((inputs & YR_UI_HARVEST) && !player.IsDefeated && ui.viewer == &player &&
+        ui.revision == module.DisplayRevision()) Draw(ui.label);
+    if (!(inputs & (YR_UI_POWER | YR_UI_WEEDS))) return;
+    YR_SidebarValuesV2 values{};
+    if (!player.IsDefeated) {
+        if (inputs & YR_UI_POWER) {
+            const auto grid = YR::Common::House::Power(player);
+            values.output = grid.output;
+            values.drain = grid.drain;
+            values.blackout = grid.blackout;
+            values.has_buildings = player.Buildings.Count() > 0;
+        }
+        if (inputs & YR_UI_WEEDS) values.weeds = int(player.Weed.Get_Total_Amount());
+    }
+    bool changed = false;
+    const auto& labels = module.Labels(values, player.IsDefeated, changed);
+    if (changed) Map.IsToRedrawCredits = true;
+    Draw(labels.power);
+    Draw(labels.weeds);
+}
+} // namespace GameExtensions

@@ -7,6 +7,7 @@ Alpha and depth buffers. The Win32 preset is for standalone comparison
 tests. Game-port changes target x64.
 
 See the [performance plan and frame-time diagnostics](PERFORMANCE.md) for x64 hot paths, coverage and limitations.
+The [native Phobos DLL plan](PHOBOS-EXTENSION.md) covers optional new features.
 The [Phobos fixes plan](PHOBOS-FIXES.md) tracks corrections and optimizations to existing YR and Ares behavior.
 
 Use Visual Studio 2026 with the Desktop development with C++ workload,
@@ -80,9 +81,13 @@ To return to a default build in the same build tree, reconfigure with
 
 ## Native x64 extension host
 
-The game can load one trusted development DLL explicitly selected through
-`YR_X64_EXTENSION`. Use the absolute path to the DLL on a local drive.
-An unset variable leaves the extension host inactive. Startup diagnostics
+Select a trusted primary DLL with YR_X64_EXTENSION. YR_X64_EXTENSIONS
+adds trusted companion DLLs using semicolon-separated absolute local paths.
+Without a primary, the first path becomes primary. With neither variable
+set, the host stays inactive. Optional YR_Extension_Services hooks publish
+versioned tables before binding peers. On group failure the host disconnects
+and unloads the group before retrying the primary alone. Test this with
+yr_extension_services_check. Startup diagnostics
 and extension log messages are visible in the debugger and in the existing
 `YR_X64_STARTUP_TRACE` log when enabled.
 
@@ -98,9 +103,11 @@ before returning from stop. Callbacks must return normally.
 
 `ctest --preset v145-x64 -R '^yr_extension_check$'` runs the host and sample
 DLL without game assets. The fixture checks activation, incompatible ABI
-and failed initialization, frame delivery, and release. This version
-exposes lifecycle, frame observation, and logging. The unit and command
-interfaces are later ABI work.
+and failed initialization, frame delivery, and release. The host checks V2 first, then V1 if the extension returns null.
+V2 adds read-only sidebar configuration, credit display steps and two local
+labels. The optional display tail adds harvester counters, production tabs
+and timer styles. It does not grant unit or command access. Build and test the
+optional DLL with the [Phobos instructions](PHOBOS-EXTENSION.md).
 
 The `yr_game_x64` target links the standalone engine at
 `build/v145-x64/modern/game/Release/gamemd_x64.exe`. Use a separate copy of

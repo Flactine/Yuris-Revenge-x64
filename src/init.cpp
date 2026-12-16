@@ -5,8 +5,13 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/extension_ui.h"
+#include "game/extensions/sw_sidebar.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/ares_ui_colors.h"
+#include "game/extensions/extension_host.h"
 #include "game/ares_slot_colors.h"
 #include "game/ares_csf.h"
 #include "game/common_presentation.h"
@@ -5235,6 +5240,7 @@ void Init_Commands(void)
 	AresDebug::Register();
 	fpsCommand = new YR::PerfHud::Command;
 	AllCommands.Add(fpsCommand);
+	GameExtensions::SWBar::RegisterCommands();
 #endif
 
 	Init_Hotkeys();
@@ -5453,6 +5459,7 @@ void Delete_All_Objects(void)
 	ScenarioInit++;
 	ObjectsToDelete.Reset_Active();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::ResetUI();
 	AresUI::ResetAssets();
 #endif
 	ObjectsToDelete.Clear();
@@ -5857,6 +5864,10 @@ bool __fastcall Prep_For_Side(int side)
 	FUN_0072F440(disk);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::ResetUI();
+	GameExtensions::GameModule().InvalidateSidebar();
+#endif
 	CCFileClass uimd("UIMD.INI");
 	if (UIMDINI.Load(uimd, false, false)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

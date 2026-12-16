@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "game/spawn.h"
+#include "game/extensions/mouse_control.h"
 #endif
 #include "audattr.h"
 #include "geometry.h"
@@ -255,6 +256,11 @@ void OptionsClass::Load_Settings(void)
 	DebugString("AutoScroll is %s\n", AutoScroll == true ? "ON" : "OFF");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RightClickCommand = RA2MDINI.Get_Bool("Options", "RightClickCommand", RightClickCommand);
+	// Keep the native option separate so saving settings never persists a DLL override.
+	if (const auto* service = GameExtensions::MouseControl()) {
+		const auto config = GameExtensions::ConfigView(nullptr, "");
+		service->configure(service->state, &config, RightClickCommand);
+	}
 	DebugString("RightClickCommand is %s\n", RightClickCommand == true ? "ON" : "OFF");
 
 	HealthBarMode = RA2MDINI.Get_Int("Options", "HealthBarMode", 0);

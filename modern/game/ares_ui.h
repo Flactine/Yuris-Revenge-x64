@@ -74,4 +74,5 @@ ConvertClass* BannerColors();
 ConvertClass* Palette(const char* name, ConvertClass* fallback);
 const void* Shape(const char* name);
 Surface* Picture(const char* name);
+Surface* LoadPagePicture(const char* name); // caller owns the returned surface
 }

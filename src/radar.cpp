@@ -33,6 +33,7 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/extensions/mouse_control.h"
 #endif
 #include "houstype.h"
 #include "incdec.h"
@@ -638,7 +639,12 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 	if (flags & (LEFTPRESS | LEFTRELEASE | LEFTUP | RIGHTPRESS | RIGHTRELEASE | RIGHTUP)) {
 		const unsigned buttons = flags & 0xFFu;
 		if (Map.Modern_Controls_Active()) {
-			flags = (flags & ~0xFFu) | ((buttons & 0x0Fu) << 4) | ((buttons & 0xF0u) >> 4);
+			const auto* service = GameExtensions::MouseControl();
+			if (service && service->mode(service->state) == YR_MOUSE_RIGHT) {
+				flags = service->radar_buttons(service->state, flags);
+			} else {
+				flags = (flags & ~0xFFu) | ((buttons & 0x0Fu) << 4) | ((buttons & 0xF0u) >> 4);
+			}
 		} else if (Map.Modern_Right_Click_Orders()) {
 			// Planning Mode keeps left-click orders and lets right-click issue them too.
 			flags = (flags & ~0xFFu) | ((buttons & 0x0Fu) | ((buttons & 0xF0u) >> 4));

@@ -34,7 +34,7 @@ cbuffer FrameViewport : register(b0) {
     uint shift;
     uint panelWidth;
     uint panelHeight;
-    uint unused;
+    uint backdropOpacity;
 };
 // A sliding steel insert. Texture coordinates follow the leading rail, so
 // revealing another column never stretches the visible part of the plate.
@@ -80,7 +80,11 @@ float4 PS(Vertex input) : SV_TARGET {
     pixel.y += cropOrigin.y;
     if (any(pixel >= worldSize)) discard;
     uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
-    if (color == 0xf81fu) discard;
+    // Opt-in text layers rasterize onto black, so antialiased edges don't
+    // pick up the magenta key. Ordinary keyed layers remain unchanged.
+    if (backdropOpacity) {
+        if (!color) return float4(0, 0, 0, float(backdropOpacity) / 100.0f);
+    } else if (color == 0xf81fu) discard;
 #else
     // Match both integer steps of pointer picking, including letterboxing.
     // The bottom bar and either sidebar are translated, never zoomed.
@@ -111,7 +115,12 @@ float4 PS(Vertex input) : SV_TARGET {
     uint blue = color & 31u;
     uint3 rgb = uint3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
         (blue << 3) | (blue >> 2));
+#ifdef HUD_LAYER
+    // HUD texture dimensions come from worldSize, so frameSize.x is free.
+    return float4(float3(rgb) / 255.0f, float(frameSize.x) / 1000.0f);
+#else
     return float4(float3(rgb) / 255.0f, 1.0f);
+#endif
 }
 )";
 
@@ -128,7 +137,7 @@ struct SceneViewportConstants {
     UINT sourceWorldWidth, sourceWorldHeight;
     UINT outsideX, outsideY;
     UINT cropX, cropY, cropWidth, cropHeight;
-    UINT shift, panelWidth, panelHeight, padding;
+    UINT shift, panelWidth, panelHeight, backdropOpacity;
 };
 
 static_assert(sizeof(SceneViewportConstants) == 96);
@@ -220,6 +229,19 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     if (FAILED(result)) return result;
     result = device.CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(),
         nullptr, hudShader.GetAddressOf());
+    if (FAILED(result)) return result;
+
+    D3D11_BLEND_DESC blend{};
+    auto& rt = blend.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp = D3D11_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+    rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    result = device.CreateBlendState(&blend, hudBlend.GetAddressOf());
     if (FAILED(result)) return result;
 
     D3D11_BUFFER_DESC viewportDesc{};
@@ -429,8 +451,11 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
     HRESULT status = S_OK;
     // Visit only published layers in painter order. Cursor-only redraws
     // reuse each texture. No full-screen layer or CPU resampling is needed.
-    for (unsigned mask = battleHud.mask; mask; mask &= mask - 1) {
-        const unsigned index = std::countr_zero(mask);
+    // Presentation overlays are below native messages and tooltips.
+    constexpr int first = BattleHud::CinemaTopSlot;
+    bool blending = false;
+    for (unsigned mask = std::rotr(battleHud.mask, first); mask; mask &= mask - 1) {
+        const unsigned index = (std::countr_zero(mask) + first) % 32u;
         const auto& layer = battleHud.layers[index];
         auto& cache = hudTextures[index];
         status = cache.Update(device, context, layer);
@@ -443,6 +468,12 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.cropX = index == BattleHud::DrawerSlot
             ? constants.worldWidth - (std::min)(constants.worldWidth, battlePresentation.drawerWidth) : 0;
         constants.cropY = index == BattleHud::RadarSlot ? battlePresentation.radarLift : 0;
+        constants.backdropOpacity = layer.backdropOpacity;
+        constants.sceneWidth = layer.opacity;
+        if (blending != (layer.backdropOpacity || layer.opacity != 1000)) {
+            blending = !blending;
+            context.OMSetBlendState(blending ? hudBlend.Get() : nullptr, nullptr, ~0u);
+        }
         context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
         const UINT x = r.left * constants.width / logical.cx;
         const UINT y = r.top * constants.height / logical.cy;
@@ -457,6 +488,7 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
     context.PSSetShaderResources(0, 1, &nullView);
     ID3D11Buffer* nullBuffer = nullptr;
     context.PSSetConstantBuffers(0, 1, &nullBuffer);
+    if (blending) context.OMSetBlendState(nullptr, nullptr, ~0u);
     return status;
 }
 

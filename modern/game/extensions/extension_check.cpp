@@ -43,10 +43,11 @@ struct Log {
 
 int wmain(int argc, wchar_t** argv)
 {
-    Require(argc == 4, "expected sample, short-table and rejected-start DLL paths");
+    Require(argc == 5, "expected sample, short-table, rejected-start and short-V2 DLL paths");
     const auto sample = std::filesystem::absolute(argv[1]);
     const auto short_table = std::filesystem::absolute(argv[2]);
     const auto rejected_start = std::filesystem::absolute(argv[3]);
+    const auto short_v2 = std::filesystem::absolute(argv[4]);
     Log log;
     GameExtensions::Module module(&Log::Write, &log);
 
@@ -59,6 +60,8 @@ int wmain(int argc, wchar_t** argv)
     Require(module.Load(L"relative.dll") != nullptr, "reject relative paths");
     Require(module.Load(short_table.c_str()) != nullptr, "reject a short ABI table");
     Require(!GetModuleHandleW(short_table.c_str()), "release the incompatible library");
+    Require(module.Load(short_v2.c_str()) != nullptr, "reject malformed V2 without falling back");
+    Require(!GetModuleHandleW(short_v2.c_str()), "release malformed V2 library");
     Require(module.Load(rejected_start.c_str()) != nullptr, "reject failed initialization");
     Require(!GetModuleHandleW(rejected_start.c_str()), "release the rejected library");
     module.After_Logic(1);
