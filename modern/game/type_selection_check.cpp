@@ -5,6 +5,10 @@
 #include "geometry.h"
 #include "_rules.h"
 #include "globals.h"
+#include "event.h"
+#include "queue.h"
+#include "planning.h"
+#include <vector>
 #include "house.h"
 #include "houstype.h"
 #include "rules.h"
@@ -29,6 +33,10 @@ void Type_Select_Key_Up();
 void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into);
 extern bool DAT_00B0FE64;
 extern bool AllowVoice;
+extern QueueClass<EventClass, MAX_EVENTS * 2> MirrorList;
+bool __fastcall Planning_Can_Add();
+bool __fastcall Planning_Add_Order(TechnoClass*, EventClass*);
+int __fastcall Planning_Event_Result(PlanningTokenClass*, EventClass const&);
 
 namespace {
 
@@ -139,6 +147,58 @@ int main()
               && CurrentObject.Count() == 3,
             "the double-click type selection adds without clearing the current selection");
     while (CurrentObject.Count()) CurrentObject[0]->Unselect();
+    {
+        std::vector<std::unique_ptr<SelectionUnit>> group;
+        for (int i = 0; i < 1100; ++i) {
+            group.push_back(std::make_unique<SelectionUnit>(same, player));
+            Require(tactical.Add_To_Selectables(group.back().get(), {10, 21}), "register dense unit group");
+        }
+        tactical.Select_These(Rect(8, 20, 6, 4), nullptr);
+        Require(CurrentObject.Count() == 1100, "rubber band selects the entire group beyond 500 and 1024");
+        PlanningNodeClass::PlanningModeActive = true;
+        Require(Planning_Can_Add(), "more than 128 planners");
+        PlanningNodeClass::PlanningModeActive = false;
+        while (CurrentObject.Count()) CurrentObject[CurrentObject.Count() - 1]->Unselect();
+    }
+
+    // Exercise both event rings across wrap, growth and reset.
+    auto burst = [](auto& queue) {
+        queue.Init();
+        EventClass e;
+        for (unsigned i = 0; i < 1200; ++i) {
+            e.Frame = i;
+            Require(queue.Add(e, i + 100), "enqueue entire group");
+            if (i < 37) queue.Next();
+        }
+        e.Frame = 36;
+        Require(queue.Add_Head(e) && queue.First().Frame == 36, "insert before wrapped batch");
+        queue.Next();
+        for (unsigned i = 37; i < 1200; ++i) {
+            Require(queue.Count && queue.First().Frame == i && queue.Timing(0) == i + 100, "preserve order and timing");
+            queue.Next();
+        }
+        queue.Init();
+        Require(!queue.Count && queue.Add(e) && queue.Next() == 0, "queue reset");
+    };
+    burst(OutList);
+    burst(MirrorList);
+
+    EventClass move;
+    move.Type = EventClass::MEGAMISSION;
+    move.ID = enemy.HeapID;
+    move.Data.MegaMission.Mission = MISSION_MOVE;
+    TargetTracker.Add_Index(visible.Fetch_ID(), &visible);
+    move.Data.MegaMission.Target = TargetClass(&visible);
+    for (unsigned i = 0; i < 64; ++i) {
+        move.Frame = 100 + i;
+        if (i == 15) Require(Planning_Event_Result(seed.PlanningToken, move) == -1, "no early node warning");
+        Require(Planning_Add_Order(&seed, &move), "record order after sixteenth waypoint");
+    }
+    Require(seed.PlanningToken && seed.PlanningToken->Node_Count() == 64 &&
+        seed.PlanningToken->Event_At(63).Frame == 163, "retain the tail of a long plan");
+    delete seed.PlanningToken;
+    TargetTracker.Remove_Index(visible.Fetch_ID());
+    Require(!seed.PlanningToken, "release long plan");
     PlayerPtr = nullptr;
     std::puts("PASS: production type selection stays local, expands on repeat, adds without clearing, and leaves combatant selection working");
 }

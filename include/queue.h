@@ -154,6 +154,67 @@ inline unsigned long & QueueClass<T,size>::Timing(int index)
 	return(Timings[(Head + index) & (size-1)]);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <climits>
+#include <memory>
+#include <type_traits>
+
+class EventClass;
+
+// Only OutList and MirrorList buffer local bursts. DoList and the wire
+// decoder retain their fixed capacity and admission checks.
+template<class T, int size>
+    requires (std::is_same_v<T, EventClass> && (size == 128 || size == 256))
+class QueueClass<T, size>
+{
+    struct Entry { T event; unsigned long time; };
+    Entry local[size];
+    std::unique_ptr<Entry[]> expanded;
+    int head = 0;
+    int capacity = size;
+
+    Entry* Data() { return expanded ? expanded.get() : local; }
+    int Slot(int index) const { return (head + index) & (capacity - 1); }
+
+    void Push(const T& event, unsigned long time, bool front)
+    {
+        if (Count == capacity) {
+            if (capacity > INT_MAX / 2) throw std::bad_alloc();
+            auto next = std::make_unique_for_overwrite<Entry[]>(capacity * 2);
+            // Only on growth, linearize the two live spans once. Keep the old
+            // buffer alive until the incoming event (possibly aliased) is copied.
+            auto* old = Data();
+            auto* first = next.get() + int(front);
+            std::copy_n(old + head, capacity - head, first);
+            std::copy_n(old, head, first + capacity - head);
+            next[front ? 0 : Count] = {event, time};
+            expanded = std::move(next);
+            capacity *= 2;
+            head = 0;
+        } else {
+            if (front) head = Slot(capacity - 1);
+            Data()[front ? head : Slot(Count)] = {event, time};
+        }
+        ++Count;
+    }
+
+public:
+    int Count = 0;
+    void Init() { head = Count = 0; expanded.reset(); capacity = size; }
+    int Add(T const& event, unsigned long time) { Push(event, time, false); return true; }
+    int Add(T const& event) { return Add(event, timeGetTime()); }
+    int Add_Head(T const& event) { Push(event, timeGetTime(), true); return true; }
+    T& operator[](int index) { return Data()[Slot(index)].event; }
+    T& First() { return Data()[head].event; }
+    unsigned long& Timing(int index) { return Data()[Slot(index)].time; }
+    int Next() {
+        if (Count) { head = Slot(1); --Count; }
+        return Count;
+    }
+};
+#endif
+
 bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, TargetClass & destination);
 bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, TargetClass & destination, SpeedType speed, MPHType maxspeed);
 bool Queue_Options(void);

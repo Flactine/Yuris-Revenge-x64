@@ -148,17 +148,15 @@ Tactical::Selectable Tactical::SelectableObjects[Tactical::MAX_SELECTABLE_OBJECT
 
 #if defined(YR_X64_DX11)
 // The inline list fills up on large views. Only grow on a new high-water
-// mark, with a map-sized upper bound. SelectableCount is the live prefix,
+// mark. Several objects may occupy one cell. SelectableCount is the live prefix,
 // reset at each draw and on load. None of the extra storage is serialized.
 static std::vector<Tactical::Selectable> extraSelectables;
 static bool selectableGrowthFailed;
 
 static bool Grow_Selectable_List(int index)
 {
-	if (index >= MAP_CELL_TOTAL || selectableGrowthFailed) return false;
-	// Double from a power of two so the final growth also fits within
-	// the bound without a tiny resize rounding the allocation past it.
-	const int next = (std::min)((std::max)(index * 2, 1024), MAP_CELL_TOTAL);
+	if (selectableGrowthFailed || index == INT_MAX) return false;
+	const int next = index > INT_MAX / 2 ? INT_MAX : (std::max)(index * 2, 1024);
 	try {
 		extraSelectables.resize(next - Tactical::MAX_SELECTABLE_OBJECTS);
 	} catch (const std::bad_alloc &) {

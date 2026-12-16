@@ -1860,11 +1860,13 @@ bool __fastcall Planning_Add_Order(TechnoClass * techno, EventClass * event)
 	if (count == 0) {
 		PlanningTokenClass::Technos.Add(techno);
 		FUN_00639F60(event->ID);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	} else if (count == 16) {
 		if (mine) {
 			Planning_Refuse("MSG:NodeMaximum");
 		}
 		return false;
+#endif
 	}
 	if (!node) {
 		node = new PlanningNodeClass(event->Frame);
@@ -2164,6 +2166,7 @@ AbstractClass * __fastcall First_Target_Object(EventClass * event);
 // FUNCTION: GAMEMD 0x00639130
 bool __fastcall Planning_Can_Add(void)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (PlanningNodeClass::PlanningModeActive) {
 		int used = Planning_Count(PlayerPtr->HeapID);
 		int count = CurrentObject.Count();
@@ -2189,6 +2192,7 @@ bool __fastcall Planning_Can_Add(void)
 			return false;
 		}
 	}
+#endif
 	return true;
 }
 
@@ -2597,9 +2601,11 @@ int __fastcall Planning_Event_Result(PlanningTokenClass * token, EventClass cons
 	if (Planning_Cell_Mission(mission, target)) {
 		return 0;
 	}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (token->Node_Count() == 15) {
 		return 2;
 	}
+#endif
 	return -1;
 }
 

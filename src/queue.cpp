@@ -1131,6 +1131,11 @@ int __fastcall Send_Packets(ConnManClass *net, char *multi_packet_buf, int multi
 	if (cap > (MAX_EVENTS * 64) - DoList.Count) {
 		cap = (MAX_EVENTS * 64) - DoList.Count;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the legacy network send budget. Unsent commands remain in FIFO order.
+	if (cap < 0) cap = 0;
+	if (cap > MAX_EVENTS) cap = MAX_EVENTS;
+#endif
 	cnt = OutList.Count;
 
 	while (1) {
@@ -2826,7 +2831,12 @@ static void Queue_AI_Normal(void)
 {
 	while (OutList.Count) {
 		OutList.First().IsExecuted = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An oversized local order can span more than one execution batch.
+		if (!DoList.Add(OutList.First())) break;
+#else
 		DoList.Add(OutList.First());
+#endif
 		OutList.Next();
 	}
 
@@ -3911,7 +3921,11 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 		OutList.First().ID = PlayerPtr->HeapID;
 		OutList.First().IsExecuted = 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!DoList.Add(OutList.First(), OutList.Timing(0))) {
+#else
 		if (!DoList.Add(OutList.First(), OutList.Get_Timings()[OutList.Get_Head()])) {
+#endif
 			break;
 		}
 
