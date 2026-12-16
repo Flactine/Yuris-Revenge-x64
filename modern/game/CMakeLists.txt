@@ -30,6 +30,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     battlefield_camera.cpp
     spawn.cpp
     spawn_config.cpp
+    spawn_statistics.cpp
     spawn_network.cpp
     spawn_skirmish.cpp
     spawn_load.cpp

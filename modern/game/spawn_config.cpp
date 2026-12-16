@@ -335,6 +335,14 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     }
     read.Text("UIMapName", cfg.mapName);
     read.Flag("SkipScoreScreen", cfg.skipScoreScreen);
+    if (cfg.mode != Mode::Mission) {
+        read.Flag("WriteStatistics", cfg.writeStatistics);
+        if (const auto* hash = read.Get("MapHash")) {
+            if (strlen(hash) >= sizeof cfg.mapHash)
+                return reject(L"Invalid spawn.ini setting [Settings] MapHash.");
+            strcpy_s(cfg.mapHash, hash);
+        }
+    }
     read.Flag("DisableGameSpeed", cfg.disableGameSpeed);
     if (cfg.HasRoster()) {
         read.Flag("AINamesByDifficulty", cfg.aiNamesByDifficulty);

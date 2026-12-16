@@ -358,6 +358,7 @@ ret_addr:
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::PerfHud::Reset();
+		YR::Spawn::BeginStatistics();
 		GameExit::Set_Match_Close_Enabled(!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
 #endif
 		for (;;) {
@@ -386,6 +387,7 @@ ret_addr:
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Spawn::FlushStatistics();
 		const bool exitApplication = GameExit::Is_Application_Exit_Queued();
 		GameExit::Set_Match_Close_Enabled(false);
 #endif

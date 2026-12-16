@@ -20,6 +20,7 @@
 #include "game/ares_emp.h"
 #include "game/ares_sensors.h"
 #include "game/ares_sw.h"
+#include "game/spawn.h"
 #include <bit>
 #endif
 #include "_convert.h"
@@ -4690,7 +4691,11 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		if (Class->NeedsEngineer) {
 			Power_On();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((Session.Type == GAME_INTERNET || YR::Spawn::StatisticsEnabled()) && !Techno_Type_Class()->DontScore) {
+#else
 		if (Session.Type == GAME_INTERNET && !Techno_Type_Class()->DontScore) {
+#endif
 			newowner->CapturedBuildings.Increment_Unit_Total(Class->HeapID);
 		}
 

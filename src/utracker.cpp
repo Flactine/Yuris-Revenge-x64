@@ -26,7 +26,11 @@ UnitTrackerClass::~UnitTrackerClass(void)
 // FUNCTION: GAMEMD 0x00749020
 void UnitTrackerClass::Increment_Unit_Total(int unit_type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(unit_type) < unsigned(Get_Unit_Count())) {
+#else
 	if (unit_type < UnitCount) {
+#endif
 		UnitTotals[unit_type]++;
 	}
 }
@@ -34,7 +38,11 @@ void UnitTrackerClass::Increment_Unit_Total(int unit_type)
 // FUNCTION: GAMEMD 0x00749040
 void UnitTrackerClass::Decrement_Unit_Total(int unit_type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(unit_type) < unsigned(Get_Unit_Count())) {
+#else
 	if (unit_type < UnitCount) {
+#endif
 		UnitTotals[unit_type]--;
 	}
 }
@@ -45,13 +53,21 @@ void UnitTrackerClass::Populate_Unit_Count(int count)
 	UnitCount = 512;
 	Clear_Unit_Total();
 	UnitCount = count;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UnitCount = Get_Unit_Count();
+	InNetworkFormat = 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007490A0
 int UnitTrackerClass::Get_Unit_Total(void)
 {
 	int total = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int i = 0, count = Get_Unit_Count(); i < count; i++) {
+#else
 	for (int i = 0; i < UnitCount; i++) {
+#endif
 		total += UnitTotals[i];
 	}
 	return total;
@@ -66,7 +82,11 @@ int * UnitTrackerClass::Get_All_Totals(void)
 // FUNCTION: GAMEMD 0x007490D0
 void UnitTrackerClass::Clear_Unit_Total(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int i = 0, count = Get_Unit_Count(); i < count; i++) {
+#else
 	for (int i = 0; i < UnitCount; i++) {
+#endif
 		UnitTotals[i] = 0;
 	}
 }
@@ -75,7 +95,11 @@ void UnitTrackerClass::Clear_Unit_Total(void)
 void UnitTrackerClass::To_Network_Format(void)
 {
 	if (!InNetworkFormat) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (int i = 0, count = Get_Unit_Count(); i < count; i++) {
+#else
 		for (int i = 0; i < UnitCount; i++) {
+#endif
 			UnitTotals[i] = htonl(UnitTotals[i]);
 		}
 	}
@@ -86,7 +110,11 @@ void UnitTrackerClass::To_Network_Format(void)
 void UnitTrackerClass::To_PC_Format(void)
 {
 	if (InNetworkFormat) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (int i = 0, count = Get_Unit_Count(); i < count; i++) {
+#else
 		for (int i = 0; i < UnitCount; i++) {
+#endif
 			UnitTotals[i] = ntohl(UnitTotals[i]);
 		}
 	}

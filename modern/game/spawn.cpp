@@ -105,6 +105,11 @@ void ResolveTheaterIni(char (&name)[16], const char* root)
 
 void Enable() { requested = true; }
 bool Enabled() { return requested; }
+bool StatisticsEnabled()
+{
+    return requested && request.writeStatistics && !Session.Play &&
+        (Session.Type == GAME_SKIRMISH || Session.Type == GAME_IPX);
+}
 bool Failed() { return failed; }
 const Config* Current() { return requested ? &request : nullptr; }
 
@@ -136,6 +141,14 @@ bool Prepare()
     if (request.mode != Mode::Network && (request.mode == Mode::Load || !request.disableSaveLoad)
         && !CheckSaveDirectory(request, false))
         return Fail(L"Cannot access [Settings] SavedGameDir. Use a local folder without links or junctions.");
+    if (request.mode != Mode::Mission) {
+        char suffix[3] = "MD", path[16], value[16]{};
+        ReadAssetSuffix(suffix);
+        sprintf_s(path, ".\\RA2%s.INI", suffix);
+        GetPrivateProfileStringA("Debug", "WriteStatistics", "", value, sizeof value, path);
+        request.writeStatistics |= !_stricmp(value, "yes") || !_stricmp(value, "true") ||
+            !_stricmp(value, "on") || !strcmp(value, "1");
+    }
     Session.LoadGame = false;
     Session.Type = request.mode == Mode::Skirmish ? GAME_SKIRMISH : GAME_NORMAL;
     if (request.mode == Mode::Load) return LoadSaved(request);

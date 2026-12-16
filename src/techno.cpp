@@ -5745,6 +5745,15 @@ void TechnoClass::Renovate(void)
 
 extern void __fastcall Planning_Cancel_Token(TechnoClass * techno);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The score screen has a fixed number of slots, independent of the map's houses.
+template <size_t N>
+static void CountKillByHouse(int (&kills)[N], HousesType victim)
+{
+	if (unsigned(victim) < N) ++kills[victim];
+}
+#endif
+
 // FUNCTION: GAMEMD 0x007014A0
 bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 {
@@ -5786,14 +5795,22 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 		switch (Fetch_RTTI()) {
 			case 6:
 				if (!Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					CountKillByHouse(newowner->BuildingsKilled, Owner());
+#else
 					newowner->BuildingsKilled[Owner()]++;
+#endif
 				}
 				break;
 			case 1:
 			case 2:
 			case 15:
 				if (!Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					CountKillByHouse(newowner->UnitsKilled, Owner());
+#else
 					newowner->UnitsKilled[Owner()]++;
+#endif
 				}
 				break;
 			default:
@@ -6492,7 +6509,11 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 					}
 					if (destroyer != NULL && !Techno_Type_Class()->DontScore) {
 						destroyer->House->DestroyedBuildings.Increment_Unit_Total(((BuildingClass *)this)->Class->HeapID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						CountKillByHouse(destroyer->House->BuildingsKilled, Owner());
+#else
 						destroyer->House->BuildingsKilled[Owner()]++;
+#endif
 					}
 					if (Map.Is_Player_Names()) {
 						Map.Redraw_Radar(false);
@@ -6516,7 +6537,11 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 				}
 				House->UnitsLost++;
 				if (destroyer != NULL && !Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					CountKillByHouse(destroyer->House->UnitsKilled, Owner());
+#else
 					destroyer->House->UnitsKilled[Owner()]++;
+#endif
 				}
 				if (Map.Is_Player_Names()) {
 					Map.Redraw_Radar(false);
@@ -6569,7 +6594,11 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 				if (source != NULL) {
 					if (!Techno_Type_Class()->DontScore) {
 						source->DestroyedBuildings.Increment_Unit_Total(((BuildingClass *)this)->Class->HeapID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						CountKillByHouse(source->BuildingsKilled, Owner());
+#else
 						source->BuildingsKilled[Owner()]++;
+#endif
 					}
 				}
 				if (Map.Is_Player_Names()) {
@@ -6594,7 +6623,11 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 			}
 			House->UnitsLost++;
 			if (source != NULL && !Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				CountKillByHouse(source->UnitsKilled, Owner());
+#else
 				source->UnitsKilled[Owner()]++;
+#endif
 			}
 			if (Map.Is_Player_Names()) {
 				Map.Redraw_Radar(false);

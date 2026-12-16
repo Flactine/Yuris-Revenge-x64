@@ -32,12 +32,15 @@ static void SpawnConfigChecks()
     std::wstring error;
     auto parse = [&](std::string_view bytes) { return ParseConfig(bytes, cfg, error); };
     const std::string game = "[Settings]\nScenario=spawnmap.ini\nAIPlayers=1\n";
-    Check(parse(game) && !cfg.disableGameSpeed && !cfg.skipScoreScreen && !cfg.aiNamesByDifficulty &&
+    Check(parse(game + "MapHash=abc123\nWriteStatistics=true\n") && cfg.writeStatistics &&
+        !strcmp(cfg.mapHash, "abc123") && !parse(game + "MapHash=" + std::string(255, 'a') + "\n") &&
+        !parse(game + "WriteStatistics=oops\n"), "client statistics settings validate hash length and flag");
+    Check(parse(game) && !cfg.disableGameSpeed && !cfg.skipScoreScreen && !cfg.aiNamesByDifficulty && !cfg.writeStatistics &&
         cfg.slots[0].handicapDifficulty == -1 && cfg.slots[1].handicapDifficulty == -1,
         "default client controls and unmodified player handicaps");
-    Check(parse(game + "DisableGameSpeed=yes\nSkipScoreScreen=1\nAINamesByDifficulty=true\n"
+    Check(parse(game + "DisableGameSpeed=yes\nSkipScoreScreen=1\nAINamesByDifficulty=true\nWriteStatistics=yes\n"
         "[HouseHandicaps]\nMulti2=0\n[HandicapDifficulty]\nMulti1=2\nMulti2=-1\n") &&
-        cfg.disableGameSpeed && cfg.skipScoreScreen && cfg.aiNamesByDifficulty &&
+        cfg.disableGameSpeed && cfg.skipScoreScreen && cfg.aiNamesByDifficulty && cfg.writeStatistics &&
         cfg.slots[0].handicapDifficulty == 2 && cfg.slots[1].handicapDifficulty == -1 &&
         cfg.slots[1].difficulty == 0, "human override and AI -1 leave the lobby AI difficulty intact");
     Check(!parse(game + "[HandicapDifficulty]\nMulti1=3\n") && error.find(L"Multi1") != error.npos &&

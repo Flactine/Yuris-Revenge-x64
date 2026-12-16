@@ -255,6 +255,9 @@ namespace CopyProtection { bool CheckProtectedData(void); }
 
 static inline void Report_End_Game_Statistics(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Spawn::FinishStatistics(Session.SawGameCompletion || PlayerWins);
+#endif
 	if (Session.Type == GAME_INTERNET && !DAT_00A8F900) {
 		if (WestwoodOnline_Tournament) {
 			Session.SawGameCompletion = true;

@@ -20,7 +20,16 @@ class UnitTrackerClass
 
 		int Get_Unit_Total(void);
 		int * Get_All_Totals(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Get_Unit_Count(void) const
+		{
+			// A restored tracker can bypass Populate_Unit_Count.
+			constexpr int capacity = sizeof(UnitTotals) / sizeof(UnitTotals[0]);
+			return UnitCount < 0 ? 0 : UnitCount > capacity ? capacity : UnitCount;
+		}
+#else
 		int Get_Unit_Count(void) { return(UnitCount); };
+#endif
 
 		void To_Network_Format(void);
 		void To_PC_Format(void);

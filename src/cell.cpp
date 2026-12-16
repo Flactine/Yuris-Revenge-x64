@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/spawn.h"
 #include "game/light_grid.h"
 #include <climits>
 #include <cstdint>
@@ -2558,7 +2559,11 @@ bool CellClass::Goodie_Check(FootClass * object)
 			}
 
 			if (Land == LAND_WATER && !Powerups::Naval[powerup]) powerup = CRATE_MONEY;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Session.Type == GAME_INTERNET || YR::Spawn::StatisticsEnabled()) {
+#else
 			if (Session.Type == GAME_INTERNET) {
+#endif
 				object->House->TotalCrates.Increment_Unit_Total(powerup);
 			}
 		}
