@@ -25,6 +25,7 @@ try {
 } finally { [Console]::OutputEncoding = $encoding }
 if (-not $vsRoot) { throw 'No Visual Studio C++ toolset was found.' }
 $devCmd = Join-Path $vsRoot 'Common7/Tools/VsDevCmd.bat'
+if (-not (Test-Path -LiteralPath $devCmd -PathType Leaf)) { throw "Missing Visual Studio environment script: $devCmd" }
 $cmake = Join-Path $vsRoot 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 if (-not $SkipBuild) {
     & $cmake --build $BuildDir --config $Configuration --target yr_game_x64 --parallel
@@ -90,8 +91,10 @@ foreach ($fixture in $fixtures) {
         'exit /b %errorlevel%'
     )
     [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
-    & $env:ComSpec /d /s /c "`"`"$batchFile`" `"$devCmd`"`""
-    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed to compile/link." }
+    # Keep the two paths separate. Nested cmd /s /c quoting breaks when
+    # PowerShell quotes a path containing spaces, such as Program Files.
+    & $batchFile $devCmd
+    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture build failed (exit $LASTEXITCODE)." }
     $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
     $result
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
