@@ -15,13 +15,28 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 	const Point2D * vertices = shape.Vertices;
 	const int &vertex_count = shape.Count;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	raster.Count = 0;
+	if (vertex_count < 3 || !vertices) return;
+#endif
 	if (vertex_count) {
 		int min_vertex = 0;
 		int max_vertex = 0;
 		int min_y = vertices[0].Y;
 		int max_y = min_y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Each chain must descend exactly once through the scanline range.
+		// Include the closing edge and reuse the existing extrema pass.
+		const int last_y = vertices[vertex_count - 1].Y;
+		long long descent = min_y > last_y ? static_cast<long long>(min_y) - last_y : 0;
+#endif
 
 		for (int i = 1; i < vertex_count; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (vertices[i].Y > vertices[i - 1].Y) {
+				descent += static_cast<long long>(vertices[i].Y) - vertices[i - 1].Y;
+			}
+#endif
 			if (vertices[i].Y < min_y) {
 				min_vertex = i;
 				min_y = vertices[i].Y;
@@ -31,6 +46,9 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (descent != static_cast<long long>(max_y) - min_y) return;
+#endif
 		if (min_y != max_y) {
 			int cur_vertex = min_vertex;
 
@@ -71,7 +89,11 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 			if (raster_point_count > 0) {
 				raster.BaseY = min_y - bottom_span_exists + 1;
 				if (raster.Points == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					raster.Points = new Point2D[raster_point_count];
+#else
 					raster.Points = (Point2D*)new Point2DStruct[raster_point_count + 200];
+#endif
 				}
 				if (raster.Points == NULL) {
 					raster.Count = 0;

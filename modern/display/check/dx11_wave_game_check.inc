@@ -161,5 +161,9 @@ int CheckWaveGame(Device& owner)
     vertices[1] = {20, 11};
     vertices[2] = {5, 11};
     if (!skipped()) return Fail("wave game", "zero scanlines disturbed prior draw");
+    Point2D folded[] = {{0, 0}, {90, 70}, {0, 0}, {0, 0}, {110, 86}, {0, 0}};
+    shape.Vertices = folded;
+    shape.Count = 6;
+    if (!skipped()) return Fail("wave game", "folded sonic polygon disturbed prior draw");
     return 0;
 }
