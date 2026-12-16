@@ -14,6 +14,8 @@
 #include "unit.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_powers.h"
+#include "game/map_unit_rows.h"
+#include <unordered_map>
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
@@ -5043,10 +5045,15 @@ void UnitClass::Read_INI(CCINIClass & ini)
 
 	ini.Reset();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int len = ini.Entry_Count(INI_NAME);
+	std::vector<YR::MapUnitRow> rows(len);
+#else
 	DynamicVectorClass<int> followers;
 	followers.Clear();
 
 	int len = ini.Entry_Count(INI_NAME);
+#endif
 
 	for (int index = 0; index < len; index++) {
 		char const * entry = ini.Get_Entry(INI_NAME, index);
@@ -5107,7 +5114,11 @@ void UnitClass::Read_INI(CCINIClass & ini)
 
 					token = strtok(NULL, ",");
 					if (token != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						rows[index].follower = atoi(token);
+#else
 						followers.Add(atoi(token));
+#endif
 					}
 
 					token = strtok(NULL, ",");
@@ -5121,6 +5132,9 @@ void UnitClass::Read_INI(CCINIClass & ini)
 					}
 
 					if (unit->Unlimbo(coord, dir)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						rows[index].unit = unit;
+#endif
 						unit->Strength = (int)((double)(float)strength * unit->Class->MaxStrength / 256.0);
 						if (unit->Strength > unit->Class->MaxStrength - 3) unit->Strength = unit->Class->MaxStrength;
 						if (unit->Strength == 0) unit->Strength = 1;
@@ -5137,6 +5151,9 @@ void UnitClass::Read_INI(CCINIClass & ini)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::MapUnitRow::Link(rows);
+#else
 	for (int i = 0; i < Units.Count(); i++) {
 		UnitClass * unit = Units[i];
 		int followerid = followers[i];
@@ -5148,12 +5165,30 @@ void UnitClass::Read_INI(CCINIClass & ini)
 			unit->FollowingMe = NULL;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007436E0
 void UnitClass::Write_INI(CCINIClass & ini)
 {
 	ini.Clear(INI_NAME);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Only build the reverse map when a train actually needs it. Source
+	// indices include passengers and limbo objects omitted from the export.
+	std::unordered_map<UnitClass *, int> rowFor;
+	auto followerRow = [&](UnitClass *car) {
+		if (!car) return -1;
+		if (rowFor.empty()) {
+			for (int i = 0; i < Units.Count(); ++i) {
+				auto *unit = Units[i];
+				if (unit && !unit->IsInLimbo && unit->IsActive)
+					rowFor.emplace(unit, int(rowFor.size()));
+			}
+		}
+		auto match = rowFor.find(car);
+		return match == rowFor.end() ? -1 : match->second;
+	};
+#endif
 
 	for (int index = 0; index < Units.Count(); index++) {
 		UnitClass * unit = Units[index];
@@ -5174,7 +5209,11 @@ void UnitClass::Write_INI(CCINIClass & ini)
 				unit->Veterancy.To_Integer(),
 				unit->Group,
 				unit->IsOnBridge,
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				followerRow(unit->FollowingMe),
+#else
 				(unit->FollowingMe != NULL) ? Units.ID(unit->FollowingMe) : -1,
+#endif
 				unit->IsTeamRecruitable,
 				unit->IsAutocreateRecruitable
 				);

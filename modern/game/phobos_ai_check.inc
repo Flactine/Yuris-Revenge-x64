@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/phobos_ai.h"
+#include "game/map_unit_rows.h"
 #include "logic.h"
 #include "script.h"
 #include "taskforc.h"
@@ -113,6 +114,17 @@ struct AIReachability {
             check(c.calls == 2 && e.calls == 2, "D279 the next frame restarts at the first object");
             layer.Remove(&c);
             layer.Remove(&e);
+        }
+        {
+            UnitClass engine, passenger, car, missing, invalid, cycle;
+            std::vector<YR::MapUnitRow> rows{{&engine, 2}, {}, {&car}, {&missing, 1},
+                {&invalid, 6}, {&cycle, 5}};
+            YR::MapUnitRow::Link(rows);
+            check(engine.FollowingMe == &car && car.IsFollowing && !car.FollowingMe &&
+                !passenger.IsFollowing && !passenger.FollowingMe,
+                "D163 failed map rows retain indices and generated passengers take no slot");
+            check(!missing.FollowingMe && !invalid.FollowingMe && !cycle.FollowingMe,
+                "D163 missing, out-of-range and circular follower references are rejected");
         }
         const auto arrayLength = Map.Array.Length();
         const Cell coords[] = {Cell(10,10), Cell(30,30), Cell(12,12), Cell(12,12)};
