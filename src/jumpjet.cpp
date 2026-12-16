@@ -97,10 +97,46 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Link_To_Object(void * object)
 	NoWobbles = foot->TClass->JumpjetNoWobbles;
 	FacingClass turning(TurnRate);
 	Facing = turning;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Facing.Set(foot->PrimaryFacing.Current());
+	Facing.Set_Desired(foot->PrimaryFacing.Desired());
+#else
 	Facing.Set_Desired(DIR_E);
 	Facing.Set(DIR_E);
+#endif
 	return(BASECLASS::Link_To_Object(object));
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+JumpjetLocomotionClass * JumpjetLocomotionClass::From(ILocomotion * motion)
+{
+	// Infantry can switch to walking, and a locomotor warhead can replace the type's locomotor.
+	if (!motion) return nullptr;
+	IPersistPtr persist(motion);
+	CLSID id;
+	return persist && SUCCEEDED(persist->GetClassID(&id)) && id == CLSID_JumpjetLocomotion
+		? static_cast<JumpjetLocomotionClass *>(motion) : nullptr;
+}
+
+void STDMETHODCALLTYPE JumpjetLocomotionClass::Unlimbo(void)
+{
+	Facing.Set(LinkedTo->PrimaryFacing.Current());
+	Facing.Set_Desired(LinkedTo->PrimaryFacing.Desired());
+}
+
+FireErrorType STDMETHODCALLTYPE JumpjetLocomotionClass::Can_Fire(void)
+{
+	return CurrentState == CRASHING ? FIRE_CANT : FIRE_OK;
+}
+
+void JumpjetLocomotionClass::Face_Target(DirType dir)
+{
+	if (CurrentState == CRUISING || CurrentState == CRASHING) return;
+	Facing.Set_Desired(dir);
+	if (CurrentState == GROUNDED) LinkedTo->PrimaryFacing.Set_Desired(dir);
+	LinkedTo->SecondaryFacing.Set_Desired(dir);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0054AE50
 boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Is_Moving(void)
@@ -234,7 +270,12 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Stop_Moving(void)
 // FUNCTION: GAMEMD 0x0054B6E0
 void STDMETHODCALLTYPE JumpjetLocomotionClass::Do_Turn(DirStruct coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Facing.Set_Desired(coord);
+	LinkedTo->PrimaryFacing.Set_Desired(coord);
+#else
 	LinkedTo->PrimaryFacing.Set(coord);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0054B710
@@ -475,6 +516,9 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 		bool down = LinkedTo->IsDown;
 		LinkedTo->IsDown = false;
 		LinkedTo->Set_Coord(position);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (position.As_Cell() != cell && LinkedTo->TClass->SensorsSight > 0) LinkedTo->AddSensorsAt(position.As_Cell());
+#endif
 		LinkedTo->IsDown = down;
 		if (LinkedTo->IsAttackedByLocomotor) {
 			FlightLevel = 0;
@@ -799,6 +843,9 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 			LinkedTo->Get_Cell_Ptr()->TryAssignJumpjet(NULL);
 		}
 		AircraftTracker.Remove(LinkedTo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (LinkedTo->TClass->SensorsSight > 0) LinkedTo->RemoveSensorsAt(CELL_NONE);
+#endif
 		CurrentState = UNKNOWN;
 		TargetSpeed = 0;
 		LinkedTo->INoticeSink_Unknown(0x117C, 0);
@@ -843,7 +890,11 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	}
 	LinkedTo->Set_Speed(CurrentSpeed / Speed);
 	bool at_destination = LinkedTo->Get_Cell() == HeadToCoord.As_Cell();
-	if ((CurrentState == HOVERING || CurrentState == CRUISING) && !NoWobbles) {
+	if ((CurrentState == HOVERING || CurrentState == CRUISING) && !NoWobbles
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !LinkedTo->Deactivated && !LinkedTo->EMPLockRemaining
+#endif
+	) {
 		CurrentWobble += DEG_TO_RAD(360) / (15.0 / Wobbles);
 	} else CurrentWobble = 0;
 
@@ -859,7 +910,11 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	} else height_diff = height - ground_height;
 
 	bool moved = false;
-	if (height_diff < desired_height) {
+	if (height_diff < desired_height
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !LinkedTo->IsCrashing
+#endif
+	) {
 		int height_agl = LinkedTo->HeightAGL;
 		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && !LinkedTo->IsOnBridge) {
 			if (LinkedTo->PositionCoord.Z >= Map.Get_Height_GL(LinkedTo->PositionCoord) + BRIDGE_LEPTON_HEIGHT) height_agl -= BRIDGE_LEPTON_HEIGHT;
@@ -887,7 +942,13 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		if (need_to_mark) LinkedTo->Mark(MARK_UP);
 	}
 	Coord new_coord = Move_Coord(LinkedTo->PositionCoord, Facing.Current(), CurrentSpeed);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool changed_cell = new_coord.As_Cell() != LinkedTo->Get_Cell();
+#endif
 	LinkedTo->Set_Coord(new_coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (changed_cell && LinkedTo->TClass->SensorsSight > 0) LinkedTo->AddSensorsAt(new_coord.As_Cell());
+#endif
 	if (!LinkedTo->IsAttackedByLocomotor) {
 		if (LinkedTo != NULL && LinkedTo->Fetch_RTTI() == RTTI_INFANTRY
 			&& As_Infantry(LinkedTo)->Class->JumpJetTurn

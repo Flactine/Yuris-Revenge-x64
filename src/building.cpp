@@ -4832,7 +4832,14 @@ int BuildingClass::Do_MISSION_GUARD(void)
 				if (Class->IsCanUnitRepair || Class->IsCanUnitReload || Class->Bunker) {
 					for (int index = 0; index < RadioLinks.Length(); index++) {
 						TechnoClass * contact = FUN_0065AD30(index);
-						if (contact != NULL && contact->Is_Techno() && contact->Mission == MISSION_ENTER && Distance_To(contact) < CELL_LEPTON / 4) {
+						if (contact != NULL && contact->Is_Techno() &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							((Class->IsCanUnitReload && contact->Fetch_RTTI() == RTTI_AIRCRAFT &&
+								contact->Strength < contact->TClass->MaxStrength && !contact->In_Air()) ||
+								(contact->Mission == MISSION_ENTER && Distance_To(contact) < CELL_LEPTON / 4))) {
+#else
+							contact->Mission == MISSION_ENTER && Distance_To(contact) < CELL_LEPTON / 4) {
+#endif
 							if (Transmit_Message(RADIO_NEED_TO_MOVE, contact) == RADIO_ROGER) {
 								QueueMission(MISSION_REPAIR, false);
 								return(1);

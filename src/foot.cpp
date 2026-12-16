@@ -7,6 +7,7 @@
 #include "geometry.h"
 #include "foot.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "jumpjet.h"
 #include "game/ares_ore.h"
 #include "game/animation_tick.h"
 #include "game/ares_operator.h"
@@ -463,7 +464,14 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 // FUNCTION: GAMEMD 0x004D4200
 int FootClass::Do_MISSION_MOVE(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Hovering keeps Is_Moving set. Arrival is horizontal and must not discard a queued order.
+	if (MissionQueue == MISSION_NONE && (Locomotion->Is_Moving()
+		? !Locomotion->Is_Moving_Now() && JumpjetLocomotionClass::From(Locomotion) && Planar_Distance(NavCom) <= CELL_LEPTON_W
+		: !NavCom)) {
+#else
 	if (NavCom == NULL && !Locomotion->Is_Moving() && MissionQueue == MISSION_NONE) {
+#endif
 		Enter_Idle_Mode();
 		return(1);
 	}
@@ -2129,7 +2137,20 @@ void FootClass::Assign_Destination(AbstractClass * target, bool)
 		if (unknown_bool_6AC) {
 			unknown_bool_6AC = false;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Coord destination = NavCom->Destination_Coord(this);
+			if (NavCom->Fetch_RTTI() == RTTI_BUILDING && NavCom != SpawnOwner && !TClass->MissileSpawn) {
+				auto *building = static_cast<BuildingClass *>(NavCom);
+				if ((building->Class->IsHelipad || building->Class->IsCanUnitRepair || building->Class->Bunker) &&
+					Transmit_Message(RADIO_CAN_LOAD, building) != RADIO_ROGER) {
+					const Coord center = building->Center_Coord();
+					destination = Coord(center.As_Cell(), center.Z);
+				}
+			}
+			Locomotion->Move_To(destination);
+#else
 			Locomotion->Move_To(NavCom->Destination_Coord(this));
+#endif
 		}
 	} else if (RTTI != RTTI_AIRCRAFT || (CurrentMission != MISSION_ATTACK && MissionQueue != MISSION_ATTACK) || TarCom == NULL) {
 		Locomotion->Stop_Moving();

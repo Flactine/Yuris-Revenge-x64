@@ -1,8 +1,221 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Include at file scope after native game headers.
 #include "crc.h"
+#include "jumpjet.h"
+#include "spawnmgr.h"
 
 namespace YR::Tests {
+struct JumpjetChecks {
+    static void Run(void (*check)(bool,const char *), HouseClass &owner, CellClass &tile, int slot)
+    {
+        using Jet = JumpjetLocomotionClass;
+        UnitTypeClass type("B06JET");
+        type.JumpjetTurnRate = 8;
+        type.JumpjetSpeed = 16;
+        type.JumpjetClimb = 4;
+        type.JumpjetWobbles = 1;
+        type.JumpjetDeviation = 0;
+        type.JumpjetNoWobbles = false;
+        type.BalloonHover = false;
+        struct Vehicle final : UnitClass {
+            bool idle = false, stopped = false, inRange = false;
+            Coord Fire_Coord(int, Point3D) const override { return Position; }
+            bool Enter_Idle_Mode(bool, bool) override { idle = true; return true; }
+            bool Stop_Driver() override { stopped = true; return false; }
+            bool IsCloseEnoughToAttack(AbstractClass *) const override { return inRange; }
+            ~Vehicle() override { NavCom = TarCom = nullptr; Class = nullptr; House = nullptr; IsInLimbo = true; }
+        } unit;
+        unit.Class = &type;
+        unit.House = &owner;
+        unit.IsInLimbo = false;
+        unit.Position = Coord(tile.CellID, 512);
+        unit.PrimaryFacing.Set(DIR_N);
+        struct Motion final : Jet {
+            Coord ordered = COORD_NONE;
+            void STDMETHODCALLTYPE Move_To(CoordStruct coord) override { ordered = coord; }
+        };
+        auto *jet = new Motion;
+        unit.Locomotion = static_cast<ILocomotion *>(jet);
+        jet->Link_To_Object(&unit);
+        check(jet->Facing.Current() == DirType(DIR_N), "B06 linking preserves jumpjet heading");
+        unit.PrimaryFacing.Set(DIR_W);
+        jet->Unlimbo();
+        check(jet->Facing.Current() == DirType(DIR_W), "B06 placement replaces the previous heading");
+        jet->IsMoving = true;
+        jet->CurrentState = Jet::HOVERING;
+        jet->HeadToCoord = unit.Position;
+        jet->FlightLevel = unit.Position.Z;
+        jet->Face_Target(DIR_S);
+        check(jet->Facing.Desired() == DirType(DIR_S) && unit.SecondaryFacing.Desired() == DirType(DIR_S),
+            "B06 stationary jumpjet turns its own locomotor toward a target");
+        unit.NavCom = &tile;
+        unit.Set_Mission(MISSION_MOVE);
+        unit.FootClass::Do_MISSION_MOVE();
+        check(unit.idle && jet->Is_Moving() && !jet->Is_Moving_Now(),
+            "B06 hovering over the destination completes a move at altitude");
+        type.IsTurretEquipped = true;
+        unit.LastFireBulletFrame = Frame - Rule->GuardAreaTargetingDelay - 10;
+        unit.PrimaryFacing.Set(DIR_N);
+        unit.SecondaryFacing.Set(DIR_S);
+        unit.Rotation_AI();
+        check(unit.SecondaryFacing.Desired() == DirType(DIR_N),
+            "B06 idle turret follows the body instead of facing the arrival cell");
+        unit.SecondaryFacing.Set(DIR_W);
+        type.TurretSpins = true;
+        unit.EMPLockRemaining = 1;
+        jet->CurrentWobble = 1;
+        unit.Rotation_AI();
+        jet->Movement_AI();
+        check(unit.SecondaryFacing.Desired() == DirType(DIR_W) && !jet->CurrentWobble,
+            "B06 EMP suspends both turret spin and hover wobble");
+        unit.EMPLockRemaining = 0;
+        unit.Rotation_AI();
+        jet->Movement_AI();
+        check(unit.SecondaryFacing.Desired() != DirType(DIR_W) && jet->CurrentWobble > 0,
+            "B06 turret and wobble resume after EMP");
+        jet->CurrentState = Jet::CRUISING;
+        jet->Facing.Set(DIR_E);
+        jet->Face_Target(DIR_N);
+        check(jet->Facing.Desired() == DirType(DIR_E) && jet->Can_Fire() == FIRE_OK,
+            "B06 cruising preserves travel direction and can fire");
+        unit.Set_Mission(MISSION_HUNT);
+        unit.MissionQueue = MISSION_GUARD;
+        check(unit.Ready_To_Next_Mission(), "B06 moving berserk jumpjet can leave hunt for a stop order");
+        unit.Set_Mission(MISSION_MOVE);
+        check(!unit.Ready_To_Next_Mission(), "B06 ordinary jumpjet move still waits while cruising");
+        type.BalloonHover = true;
+        unit.TarCom = &tile;
+        unit.Assign_Destination(nullptr, true);
+        check(!unit.stopped && unit.Get_Mission() == MISSION_ATTACK,
+            "B06 airborne vehicle pursues an out-of-range target");
+        unit.inRange = true;
+        unit.Assign_Destination(nullptr, true);
+        check(unit.stopped, "B06 airborne vehicle stops when its target comes into range");
+        unit.TarCom = unit.NavCom = nullptr;
+        type.BalloonHover = false;
+        CellClass previous;
+        previous.CellID = tile.CellID + Cell(-1, 0);
+        previous.Ramp = 0;
+        previous.Height = 0;
+        previous.IsUnderBridge = false;
+        auto *saved = Map.Array[slot - 1];
+        Map.Array[slot - 1] = &previous;
+        unit.Position.X = tile.CellID.X * CELL_LEPTON_W - 1;
+        type.SensorsSight = 1;
+        unit.AddSensorsAt(previous.CellID);
+        jet->HeadToCoord = unit.Position;
+        jet->CurrentSpeed = jet->TargetSpeed = 8;
+        jet->Movement_AI();
+        check(tile.Is_Sensed(owner.HeapID) && !previous.Is_Sensed(owner.HeapID),
+            "B06 crossing a cell boundary transfers jumpjet detector coverage");
+        unit.RemoveSensorsAt(CELL_NONE);
+        check(!tile.Is_Sensed(owner.HeapID), "B06 removing a jumpjet clears its last detector cell");
+        Map.Array[slot - 1] = saved;
+        jet->HeadToCoord = unit.Position;
+        jet->CurrentSpeed = jet->TargetSpeed = 0;
+        jet->FlightLevel = unit.Position.Z + 32;
+        unit.IsCrashing = unit.IsAttackedByLocomotor = true;
+        jet->Movement_AI();
+        check(unit.Position.Z == jet->HeadToCoord.Z, "B06 a pulled crashing jumpjet stops climbing");
+        unit.IsCrashing = unit.IsAttackedByLocomotor = false;
+        jet->CurrentState = Jet::CRASHING;
+        check(jet->Can_Fire() == FIRE_CANT, "B06 crashing jumpjet cannot fire");
+
+        struct Rocketeer final : InfantryClass {
+            bool inRange = false, stopped = false;
+            bool Stop_Driver() override { stopped = true; return false; }
+            bool IsCloseEnoughToAttack(AbstractClass *) const override { return inRange; }
+            ~Rocketeer() override { NavCom = TarCom = nullptr; Class = nullptr; House = nullptr; }
+        };
+        InfantryTypeClass infantry("B06INF");
+        infantry.JumpJet = infantry.BalloonHover = true;
+        Rocketeer soldier;
+        soldier.Class = &infantry;
+        soldier.House = &owner;
+        soldier.Locomotion = static_cast<ILocomotion *>(new Motion);
+        soldier.Locomotion->Link_To_Object(&soldier);
+        soldier.NavCom = soldier.TarCom = &tile;
+        soldier.Set_Mission(MISSION_MOVE);
+        soldier.Assign_Destination(nullptr, true);
+        check(!soldier.stopped && soldier.NavCom == &tile && soldier.Get_Mission() == MISSION_ATTACK,
+            "B06 jumpjet infantry keep approaching a distant target");
+        soldier.inRange = true;
+        soldier.Assign_Destination(nullptr, true);
+        check(soldier.stopped, "B06 jumpjet infantry stop within attack range");
+
+        struct Pad final : BuildingClass {
+            using BuildingClass::BuildingClass;
+            bool accept = false;
+            Coord Center_Coord() const override { return Coord(1030, 1050, 10); }
+            Coord Destination_Coord(TechnoClass *) const override { return Coord(1600, 1100, 20); }
+            RadioMessageType Receive_Message(RadioClass *, RadioMessageType msg, RadioMessageParam &) override {
+                return msg == RADIO_CAN_LOAD && accept ? RADIO_ROGER : RADIO_NEGATIVE;
+            }
+        };
+        BuildingTypeClass airfield("B06PAD");
+        airfield.NumberOfDocks = 1;
+        airfield.IsHasStupidGuardMode = false;
+        airfield.IsHelipad = airfield.IsCanUnitReload = true;
+        Pad pad(&airfield, &owner);
+        jet->CurrentState = Jet::HOVERING;
+        unit.FootClass::Assign_Destination(&pad, true);
+        check(jet->ordered == Coord(1152, 1152, 10), "B06 non-docking order uses the building center cell");
+        pad.accept = true;
+        unit.FootClass::Assign_Destination(&pad, true);
+        check(jet->ordered == Coord(1600, 1100, 20), "B06 accepted docking order keeps the pad offset");
+        unit.NavCom = nullptr;
+        struct Plane final : AircraftClass {
+            bool In_Air() const override { return false; }
+            bool Unlimbo(Coord const &, Dir256) override { return true; }
+            void Assign_Destination(AbstractClass *dest, bool) override { NavCom = dest; }
+            RadioMessageType Receive_Message(RadioClass *, RadioMessageType msg, RadioMessageParam &) override {
+                return msg == RADIO_PREPARED || msg == RADIO_NEED_TO_MOVE ? RADIO_ROGER : RADIO_NEGATIVE;
+            }
+            ~Plane() override { Class = nullptr; House = nullptr; }
+        };
+        AircraftTypeClass planeType("B06PLANE");
+        planeType.MaxStrength = 100;
+        Plane plane;
+        plane.Class = &planeType;
+        plane.House = &owner;
+        plane.Strength = 75;
+        plane.CurrentMission = MISSION_GUARD;
+        pad.RadioLinks[0] = &plane;
+        pad.Set_Mission(MISSION_GUARD);
+        pad.Status = 1;
+        pad.Do_MISSION_GUARD();
+        check(pad.MissionQueue == MISSION_REPAIR, "B06 damaged full-ammo aircraft on its original pad requests repair");
+        pad.RadioLinks[0] = nullptr;
+        owner.Tracking_Remove(&pad);
+
+        WeaponTypeClass launcher("B06SPAWN");
+        launcher.Spawner = true;
+        type.Weapons[0].Weapon = &launcher;
+        SpawnManagerClass manager;
+        manager.Owner = &unit;
+        manager.SpawnType = &planeType;
+        manager.Target = &tile;
+        auto *node = new SpawnManagerClass::SpawnControl{};
+        node->Unit = &plane;
+        node->IsSpawnMissile = 1;
+        node->Status = SPAWN_IDLE;
+        manager.SpawnedNodes.Add(node);
+        jet->CurrentState = Jet::CRUISING;
+        manager.AI();
+        check(node->Status == SPAWN_IDLE && !plane.NavCom, "B06 missile carrier waits during cruise");
+        manager.UpdateTimer = 0;
+        manager.Status = 0;
+        jet->CurrentState = Jet::HOVERING;
+        manager.AI();
+        check(node->Status == SPAWN_PREPARING && plane.NavCom == &tile,
+            "B06 stationary hovering carrier sends its missile to the assigned target");
+        node->Status = SPAWN_DEAD;
+        node->Unit = nullptr;
+        plane.NavCom = nullptr;
+        type.Weapons[0].Weapon = nullptr;
+    }
+};
+
 struct DeployCursor {
     struct OneCell final : BuildingTypeClass {
         OneCell() : BuildingTypeClass("F06DEPLOY") {}
@@ -35,6 +248,8 @@ struct DeployCursor {
         ScenarioInit = 0;
         Session.Type = GAME_NORMAL;
         Ground[LAND_CLEAR].Cost[SPEED_TRACK] = 1;
+        tile.IsUnderBridge = false;
+        JumpjetChecks::Run(check, owner, tile, slot);
         UnitTypeClass unitType("F06MCV");
         OneCell foundation;
         foundation.Speed = SPEED_TRACK;

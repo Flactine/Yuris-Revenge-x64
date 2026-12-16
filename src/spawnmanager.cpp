@@ -4,6 +4,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "spawnmgr.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "jumpjet.h"
+#endif
 #include "geometry.h"
 #include "weapon.h"
 #include "animtype.h"
@@ -201,7 +204,8 @@ void SpawnManagerClass::AI()
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					auto *carrier = As_Foot(Owner);
 					if (carrier && carrier->Locomotion &&
-						(carrier->Locomotion->Is_Moving() || carrier->Locomotion->Is_Moving_Now())) break;
+						(carrier->Locomotion->Is_Moving_Now() ||
+							(carrier->Locomotion->Is_Moving() && !JumpjetLocomotionClass::From(carrier->Locomotion)))) break;
 #else
 				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving()) {
 					break;

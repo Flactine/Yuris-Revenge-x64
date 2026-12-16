@@ -8,6 +8,10 @@
 #include "ipiggy.h"
 #include "loco.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Tests { struct JumpjetChecks; }
+#endif
+
 class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 {
 		typedef LocomotionClass BASECLASS;
@@ -34,6 +38,12 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual void STDMETHODCALLTYPE Move_To(CoordStruct to) override;
 		virtual void STDMETHODCALLTYPE Stop_Moving(void) override;
 		virtual void STDMETHODCALLTYPE Do_Turn(DirStruct coord) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual void STDMETHODCALLTYPE Unlimbo(void) override;
+		virtual FireErrorType STDMETHODCALLTYPE Can_Fire(void) override;
+		static JumpjetLocomotionClass * From(ILocomotion * motion);
+		void Face_Target(DirType dir);
+#endif
 		virtual Matrix3DStruct STDMETHODCALLTYPE Draw_Matrix(int * key) override;
 		virtual LayerType STDMETHODCALLTYPE In_Which_Layer(void) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving_Now(void) override;
@@ -59,6 +69,9 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		int Desired_Flight_Level(void) const;
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		friend struct YR::Tests::JumpjetChecks;
+#endif
 
 		int TurnRate;
 		int Speed;

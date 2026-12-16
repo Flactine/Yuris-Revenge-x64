@@ -13,6 +13,7 @@
 #include "rect.h"
 #include "unit.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "jumpjet.h"
 #include "game/ares_powers.h"
 #include "game/map_unit_rows.h"
 #include <unordered_map>
@@ -564,6 +565,9 @@ void UnitClass::AI(void)
 // FUNCTION: GAMEMD 0x00736990
 void UnitClass::Rotation_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining) return;
+#endif
 	if (TarCom != NULL && !IsRotating) {
 		DirType dir = GetTargetDirection(TarCom);
 
@@ -603,7 +607,11 @@ void UnitClass::Rotation_AI(void)
 				if (!(Class->IsSimpleDeployer && Deployed) && ready) {
 					WeaponDataStruct const * weapon = GetTurretWeapon();
 					bool locked = FUN_0070E240(weapon) && ((YRWeaponDataStruct const *)weapon)->TurretLocked;
-					if (NavCom != NULL && !locked) {
+					if (NavCom != NULL && !locked
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						&& (Locomotion->Is_Moving_Now() || !JumpjetLocomotionClass::From(Locomotion))
+#endif
+					) {
 						if (!IsAttackedByLocomotor) {
 							SecondaryFacing.Set_Desired(GetTargetDirection(NavCom));
 						}
@@ -720,6 +728,10 @@ void UnitClass::Firing_AI(void)
 			case FIRE_FACING:
 				if (!Class->HasTurret && Class->IsTurretEquipped) {
 					SecondaryFacing.Set_Desired(GetTargetDirection(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				} else if (auto *jet = JumpjetLocomotionClass::From(Locomotion)) {
+					jet->Face_Target(GetTargetDirection(TarCom));
+#endif
 				} else {
 					if (NavCom == NULL && !Locomotion->Is_Moving()) {
 							PrimaryFacing.Set_Desired(GetTargetDirection(TarCom));
@@ -4651,6 +4663,9 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 		if (NavCom == TarCom
 			|| (Is_Target_Cell(NavCom) && As_Cell(NavCom)->Cell_Occupier() == TarCom)
 			|| GetTargetDirection(TarCom).Is_Complete_Turn(PrimaryFacing.Current(), DirType(0x4000))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (JumpjetLocomotionClass::From(Locomotion) && IsCloseEnoughToAttack(TarCom)) Stop_Driver();
+#endif
 			if (Get_Mission() != MISSION_ATTACK) {
 				Set_Mission(MISSION_ATTACK);
 			}
@@ -5423,6 +5438,9 @@ bool UnitClass::Ready_To_Next_Mission(void) const
 
 	if (MissionQueue != MISSION_ENTER) {
 		if (Locomotion->Is_Moving_Now() && HeightAGL >= 0 &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			(Get_Mission() != MISSION_HUNT || !JumpjetLocomotionClass::From(Locomotion)) &&
+#endif
 			Get_Mission() != MISSION_GUARD && (Get_Mission() != MISSION_ATTACK || TarCom != NULL) && !IsMissionUnloadStandby) {
 
 			return(false);

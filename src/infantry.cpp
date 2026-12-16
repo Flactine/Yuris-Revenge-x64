@@ -701,7 +701,11 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				}
 			}
 
-			if (height > 0) {
+			if (height > 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& Cloak == UNCLOAKED
+#endif
+			) {
 				if (DAT_00A8F244 == NULL) {
 					DAT_00A8F244 = (ShapeSet const *)FileSystem::LoadFile("INFSHDW.SHP", false);
 				}
@@ -1236,6 +1240,13 @@ void InfantryClass::Assign_Destination(
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!target && Class->BalloonHover && NavCom && TarCom && Is_JumpJet()) {
+		if (IsCloseEnoughToAttack(TarCom)) Stop_Driver();
+		Set_Mission(MISSION_ATTACK);
+		return;
+	}
+#endif
 	if (Class->JumpJet && target != NULL) {
 		if (Cell(target->Center_Coord()) == Cell(Center_Coord())) {
 			return;
