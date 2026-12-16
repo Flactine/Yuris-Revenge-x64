@@ -144,4 +144,33 @@ static void ParasiteChecks(RulesClass &rules)
     host.TemporalImUsing = victim.TemporalImUsing = victim.TemporalTargetingMe = nullptr;
     victim.Transporter = nullptr;
     temporal.Target = nullptr;
+    {
+        TemporalClass helper(&host), primary(&host);
+        primary.Target = helper.Target = &victim;
+        primary.PrevTemporal = &helper;
+        helper.NextTemporal = &primary;
+        primary.WarpRemaining = 43;
+        victim.TemporalTargetingMe = &primary;
+        victim.BeingWarpedOut = true;
+        primary.FUN_0071AB60(&victim);
+        Check(!primary.Target && !helper.NextTemporal && victim.TemporalTargetingMe == &helper &&
+            helper.WarpRemaining == 43, "D19 losing one temporal link transfers progress to the remaining link");
+        helper.FUN_0071AB60(&victim);
+        Check(!helper.Target && !victim.TemporalTargetingMe && !victim.BeingWarpedOut,
+            "D19 last target expiry clears both sides before the controller can be deleted");
+        victim.TemporalTargetingMe = &primary;
+        primary.Target = &victim;
+        helper.Target = &victim;
+        helper.FUN_0071AB60(&victim);
+        Check(victim.TemporalTargetingMe == &primary, "D19 stale notification leaves a replacement link intact");
+        primary.FUN_0071AB60(&victim);
+        primary.Detach();
+        Check(!primary.Target && !victim.TemporalTargetingMe, "D152 duplicate release after expiry is harmless");
+        primary.Target = &victim;
+        victim.TemporalTargetingMe = &primary;
+        victim.BeingWarpedOut = true;
+        primary.Detach();
+        Check(!primary.Target && !victim.BeingWarpedOut && !victim.TemporalTargetingMe,
+            "D152 normal release restores a live target");
+    }
 }

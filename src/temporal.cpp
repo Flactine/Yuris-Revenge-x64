@@ -314,6 +314,16 @@ void TemporalClass::FUN_0071AB60(AbstractClass * ptr)
 			Target = NULL;
 		}
 	} else if (ptr == Target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Expiry can notify linked controllers in either order. Drop the
+		// reverse link before the controller forgets its target. Do not
+		// refresh a disappearing building or disturb a replacement owner.
+		if (NextTemporal || PrevTemporal) {
+			LetGo();
+		} else if (Target && Target->TemporalTargetingMe == this) {
+			FUN_0071ACB0();
+		}
+#endif
 		FUN_0071ADB0();
 	}
 }
@@ -323,7 +333,11 @@ void TemporalClass::LetGo(void)
 {
 	if (NextTemporal == NULL) {
 		if (PrevTemporal != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Target && Target->TemporalTargetingMe == this) {
+#else
 			if (Target != NULL) {
+#endif
 				Target->TemporalTargetingMe = PrevTemporal;
 			}
 			PrevTemporal->NextTemporal = NULL;
@@ -423,6 +437,10 @@ void TemporalClass::FUN_0071ADB0(void)
 // FUNCTION: GAMEMD 0x0071ADE0
 void TemporalClass::Detach(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A slave's expiry may already have released this link.
+	if (!Target) return;
+#endif
 	Target->BeingWarpedOut = false;
 	Target->TemporalTargetingMe = NULL;
 	Target = NULL;
