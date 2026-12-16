@@ -197,7 +197,8 @@ int __fastcall Explosion_Damage(
 	int cell_height = Map.Get_Height_GL(cell);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (warhead->Affects_Air(coord.Z - cell_height, cptr->IsUnderBridge, Rule->DamageAirConsiderBridges)) {
+	const bool trackedAir = warhead->Affects_Air(coord.Z - cell_height, cptr->IsUnderBridge, Rule->DamageAirConsiderBridges);
+	if (trackedAir) {
 #else
 	if (cell_height < coord.Z) {
 #endif
@@ -304,9 +305,24 @@ int __fastcall Explosion_Damage(
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The deck and ground have independent occupant chains. Keep the
+		// original 3D distance test and process terrain only once per cell.
+		ObjectClass *deck = cptr->Cell_Bridge_Occupier();
+		for (object = cptr->Cell_Occupier(); object || deck; object = object->Next) {
+			if (!object) {
+				object = deck;
+				deck = nullptr;
+			}
+			// During takeoff a tracked aircraft can still be linked to its cell.
+			// The bin pass already considered it. Don't consume another hit.
+			if (trackedAir && object->Is_Techno() &&
+				static_cast<TechnoClass *>(object)->GetLastFlightMapCoords() != CELL_NONE) continue;
+#else
 		object = cptr->Cell_Occupier(isbridge);
 
 		for (; object; object = object->Next) {
+#endif
 			if ((object != source ||
 				 source->Techno_Type_Class()->DamageSelf ||
 				 crush) &&

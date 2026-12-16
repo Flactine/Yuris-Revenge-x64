@@ -225,6 +225,61 @@ static void AreaChecks(RulesClass& rules)
     }
     b.IsInLimbo = false;
     b.IsDown = b.IsActive = true;
+    {
+        Product deck(type, enemy, RTTI_UNIT);
+        deck.IsDown = deck.IsActive = true;
+        deck.IsInLimbo = false;
+        deck.IsOnBridge = true;
+        center.IsUnderBridge = true;
+        center.OccupierPtr = &b;
+        center.BridgeOccupierPtr = &deck;
+        deck.Strength = b.Strength = 200;
+        b.Position = Coord(center.CellID);
+        deck.Position = Coord(center.CellID, BRIDGE_LEPTON_HEIGHT);
+        wh.PercentAtMax = 1;
+        wh.MaxAffect = -1;
+        wh.SpreadFactor = 4;
+        Explosion_Damage(b.PositionCoord, 10, nullptr, &wh, false, &owner);
+        Check(deck.Strength == 190 && b.Strength == 190, "D223 ground burst reaches the deck exactly once");
+        Explosion_Damage(deck.PositionCoord, 10, nullptr, &wh, false, &owner);
+        Check(deck.Strength == 180 && b.Strength == 180, "D223 deck burst reaches the ground exactly once");
+        wh.SpreadFactor = 0.5;
+        Explosion_Damage(b.PositionCoord, 10, nullptr, &wh, false, &owner);
+        Check(deck.Strength == 180 && b.Strength == 170, "D223 a short radius still respects vertical distance");
+        center.OccupierPtr = nullptr;
+        wh.SpreadFactor = 4;
+        Explosion_Damage(b.PositionCoord, 10, nullptr, &wh, false, &owner);
+        Check(deck.Strength == 170, "D223 an empty lower chain does not hide bridge occupants");
+        struct LowFlyer final : UnitClass {
+            int hits = 0;
+            ResultType Take_Damage(int &, int, WarheadTypeClass const *, TechnoClass *, bool, bool, HouseClass *) override {
+                ++hits;
+                return RESULT_NONE;
+            }
+            ~LowFlyer() override { Class = nullptr; House = nullptr; }
+        } flyer;
+        flyer.Class = &type;
+        flyer.House = &enemy;
+        flyer.Position = Coord(farTile.CellID, BRIDGE_LEPTON_HEIGHT);
+        flyer.IsActive = flyer.IsDown = true;
+        flyer.IsInLimbo = false;
+        flyer.Strength = 100;
+        farTile.IsUnderBridge = true;
+        farTile.BridgeOccupierPtr = &flyer;
+        AircraftTracker.Add(&flyer);
+        Explosion_Damage(flyer.PositionCoord + Coord(0, 0, 256), 10, nullptr, &wh, false, &owner);
+        Check(flyer.hits == 1, "D223 low aircraft registered on the bridge and in the tracker is hit once");
+        AircraftTracker.Remove(&flyer);
+        farTile.BridgeOccupierPtr = nullptr;
+        farTile.IsUnderBridge = false;
+        flyer.IsDown = false;
+        flyer.IsInLimbo = true;
+        center.IsUnderBridge = false;
+        center.BridgeOccupierPtr = nullptr;
+        deck.IsInLimbo = true;
+        deck.IsDown = false;
+        wh.MaxAffect = 1;
+    }
     b.Strength = 150;
     b.Position = Coord(farTile.CellID);
     farTile.OccupierPtr = &b;
