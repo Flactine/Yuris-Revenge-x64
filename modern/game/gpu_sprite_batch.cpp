@@ -1628,12 +1628,10 @@ bool Needs_Earlier_Draw(const PendingDraw& later, const Coverage<SpriteRasterRow
 // draw once, newest first. A newly selected predecessor immediately becomes
 // a possible dependency for the rest of the prefix. Index zero is never
 // inserted (there is nothing before it), so zero terminates each chain.
-std::size_t Select_Predecessors(std::size_t selected)
+std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::size_t last)
 {
     const auto count = batch.pending.size();
     if (!selected || selected == count) return selected;
-    auto last = count - 1;
-    while (!batch.pending[last].replay) --last;
     std::size_t remaining = last + 1 - selected;
     if (!remaining) return selected; // A selected prefix already includes all dependencies.
 
@@ -1653,7 +1651,8 @@ std::size_t Select_Predecessors(std::size_t selected)
             --i;
         }
         if (!i) return selected;
-        batch.pending[i - 1].replay = true;
+        first = i - 1;
+        batch.pending[first].replay = true;
         ++selected;
         remaining = i - 1;
         if (!remaining) return selected;
@@ -1673,6 +1672,7 @@ std::size_t Select_Predecessors(std::size_t selected)
                     const auto& later = batch.pending[next];
                     if (Needs_Earlier_Draw(later, Coverage_On(later, later.dest), draw)) {
                         draw.replay = true;
+                        first = (std::min)(first, i);
                         ++selected;
                         break;
                     }
@@ -1687,28 +1687,39 @@ std::size_t Select_Predecessors(std::size_t selected)
     return selected;
 }
 
-void Replay_Selected(std::size_t selected, const char* reason)
+// Capture both ends while marking commands. Only the dependency pass can
+// extend the range, and only toward earlier submissions.
+struct ReplayRange {
+    std::size_t count{}, first{}, last{};
+    void Include(PendingDraw& draw) {
+        draw.replay = true;
+        last = static_cast<std::size_t>(&draw - batch.pending.data());
+        if (!count++) first = last;
+    }
+};
+
+void Replay_Selected(ReplayRange range, const char* reason)
 {
+    auto selected = range.count;
     FrameCost::Timer cost(FrameCost::ReplaySelected);
     FrameCost::Add(FrameCost::SelectedReplays);
     const auto count = batch.pending.size();
     if (selected != count) {
         FrameCost::Timer dependencies(FrameCost::ReplayDependencies);
-        selected = Select_Predecessors(selected);
+        selected = Select_Predecessors(selected, range.first, range.last);
     }
     FrameCost::Timer paint(FrameCost::ReplayPaint);
     if (selected == count) {
         for (const auto& pending : batch.pending) Replay(pending);
         batch.pending.clear();
     } else {
-        // Preserve submission order while compacting the surviving suffix.
-        std::size_t kept = 0;
-        for (auto& pending : batch.pending) {
+        // No earlier command is marked. Compact only after the first hole,
+        // keeping order and releasing moved-from voxel owners on resize.
+        auto kept = range.first;
+        for (auto i = kept; i < count; ++i) {
+            auto& pending = batch.pending[i];
             if (pending.replay) Replay(pending);
-            else {
-                if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
-                ++kept;
-            }
+            else batch.pending[kept++] = std::move(pending);
         }
         batch.pending.resize(kept);
     }
@@ -2115,15 +2126,21 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
         } else Materialize_Sidebar_Source();
     }
     if (!batch.MayTouch(surface)) return true;
-    std::size_t selected = 0;
-    for (auto& pending : batch.pending) {
-        const auto area = Coverage_On(pending, surface);
-        if (area.bounds.width > 0 && (!region || Overlaps(*region, area))) {
-            pending.replay = true;
-            ++selected;
-        }
+    // MayTouch already matched the sole tracked destination. A whole-surface
+    // read then needs every command, without inspecting individual coverage.
+    if (!region && !batch.targets.mixed && !batch.targets.second) {
+        Replay_Selected({batch.pending.size()}, "unbounded");
+        return true;
     }
-    if (selected) Replay_Selected(selected, region ? "region" : "unbounded");
+    FrameCost::Timer selection(FrameCost::ReplaySelect);
+    ReplayRange selected;
+    for (auto& pending : batch.pending) {
+        if (pending.dest != surface && pending.copy != surface) continue;
+        const auto area = Coverage_On(pending, surface);
+        if (area.bounds.width > 0 && (!region || Overlaps(*region, area))) selected.Include(pending);
+    }
+    selection.Stop();
+    if (selected.count) Replay_Selected(selected, region ? "region" : "unbounded");
     return true;
 }
 
@@ -3175,7 +3192,8 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     if (sourceRect.X == 0 && sourceRect.Y == 0 && destRect.X == 0 && destRect.Y == 0 &&
         sourceRect.Width == source->Get_Width() && sourceRect.Height == source->Get_Height() &&
         sourceRect.Width == dest->Get_Width() && dest->Stride() == 2 * sourceRect.Width) return;
-    std::size_t selected = 0;
+    FrameCost::Timer selection(FrameCost::ReplaySelect);
+    ReplayRange selected;
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
         if ((pending.command.mode == SceneRasterMode::RgbMultiplyingLine ||
@@ -3194,9 +3212,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
             pending.replay = !pan || !Clip_For_Pan(pending, sourceRect);
         }
-        selected += pending.replay;
+        if (pending.replay) selected.Include(pending);
     }
-    if (selected) Replay_Selected(selected, "partial_copy");
+    selection.Stop();
+    if (selected.count) Replay_Selected(selected, "partial_copy");
 }
 
 SpriteCopyScope::~SpriteCopyScope()

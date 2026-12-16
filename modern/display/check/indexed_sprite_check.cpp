@@ -165,6 +165,35 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         || !Read(*visible, actual) || !Check(expected == actual, "published replay mismatch")) return false;
     Flush_Sprite_Batch();
     if (!Read(*target, actual) || !Check(expected == actual, "pending replay mismatch")) return false;
+
+    // Select the later overlapping draw in between two independent draws.
+    // Its predecessor must be replayed as well, leaving both ends in order.
+    batch.frameActive = false;
+    Clear_Batch();
+    target->Fill_Rect(Area, Background);
+    for (unsigned i = 0; i < palette.size(); ++i) palette[i] = static_cast<unsigned short>(0x0400 + i);
+    const auto edge = [&](int x) {
+        indices.fill(1);
+        return Bit_Blit(*target, Rect(x, 3, 1, 1), source, Rect(2, 1, 1, 1), lit, -50, gradient, 2000);
+    };
+    batch.frameActive = true;
+    {
+        SpriteBatchScope scope(target.get());
+        if (!edge(13) || !draw() || !edge(0)) return false;
+    }
+    if (!Check(batch.pending.size() == 4, "expected four deferred draws")) return false;
+    ReplayRange middle;
+    middle.Include(batch.pending[2]);
+    Replay_Selected(middle, "test");
+    if (!Check(batch.pending.size() == 2 && batch.pending.front().command.x == 13
+        && batch.pending.back().command.x == 0, "partial replay changed surviving order")) return false;
+    {
+        SpriteLockScope inspect(target.get());
+        if (!Read(*target, actual) || !Check(expected == actual, "partial replay lost a predecessor")) return false;
+    }
+    if (!Materialize(target.get(), nullptr, "test") || !batch.pending.empty() || !Read(*target, actual)) return false;
+    if (!Check((actual[3 * Width + 13] & 0xffff) == 0x0501 && (actual[3 * Width] & 0xffff) == 0x0501,
+        "whole-surface replay lost an edge")) return false;
     batch.frameActive = false;
     Clear_Batch();
     LogicalSurface = CompositeSurface = nullptr;
