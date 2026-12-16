@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #include "game/ares_ui.h"
+#include "game/building_status.h"
 #endif
 #include "ftimer.h"
 #include "geometry.h"
@@ -1259,6 +1260,18 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool BuildingStatus::Selected_Funds(const BuildingClass &site, int &amount)
+{
+	if (!site.IsSelected || !site.House || !site.Class) return false;
+	const auto &type = *site.Class;
+	// Refineries can credit income directly without any storage capacity.
+	if (type.Capacity <= 0 && !(Session.MultiplayerObserver &&
+		(type.IsRefinery || (type.ResourceGatherer && type.ResourceDestination)))) return false;
+	if (!Session.MultiplayerObserver && !(PlayerPtr && (site.SpiedBy & PlayerPtr->Spy_Mask()))) return false;
+	amount = site.House->Available_Money();
+	return true;
+}
+
 const TechnoClass* AresUI::Selected_Product(const BuildingClass& building)
 {
 	if (!building.Class || !building.House) return nullptr;
@@ -1315,15 +1328,17 @@ void BuildingClass::DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect
 	if (auto* product = AresUI::Selected_Product(*this); product && Draw_Production_Cameo(*product, *location, *rect))
 		return;
 	wchar_t text[128]{};
+	int funds;
 	if (Class->Intelligence.Fake) {
 		if (auto *label = StringTable::LoadString("TXT_FAKE", nullptr, __FILE__, __LINE__))
 			wcsncpy_s(text, label, _TRUNCATE);
 	} else if (Class->Power > 0) {
 		if (auto *format = StringTable::LoadString("TXT_POWER_DRAIN2", nullptr, __FILE__, __LINE__))
 			_snwprintf_s(text, _TRUNCATE, format, House->Power_Output(), House->Power_Drain());
-	} else if (Class->Capacity > 0) {
+	} else if (BuildingStatus::Selected_Funds(*this, funds)) {
 		if (auto *format = StringTable::LoadString("TXT_MONEY_FORMAT_1", nullptr, __FILE__, __LINE__))
-			_snwprintf_s(text, _TRUNCATE, format, House->Available_Money());
+			_snwprintf_s(text, _TRUNCATE, format, funds);
+		if (!*text) _snwprintf_s(text, _TRUNCATE, L"$%d", funds);
 	}
 	if (*text) {
 		const int color = DSurface::Build_Hicolor_Pixel(House->RemapColorRGB);
@@ -3740,10 +3755,14 @@ void BuildingClass::Grand_Opening(bool captured)
 
 		if (!ActuallyPlacedOnMap) {
 			if (Class->IsRefinery) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int level = Storage_Level();
+#else
 				int level = (int)Storage.Get_Total_Amount();
 				if (level != 0) {
 					level = (4 * (int)Storage.Get_Total_Amount()) / Class->Capacity;
 				}
+#endif
 				StorageFilledSlots = level;
 				if (StorageFilledSlots >= 3) {
 					Replay_Anim(this, BANIM_ACTIVE_FOUR, HealthRatio <= Rule->ConditionYellow);
@@ -7552,10 +7571,14 @@ void BuildingClass::Animation_AI(void)
 	}
 
 	if (Class->IsRefinery) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int level = Storage_Level();
+#else
 		int level = (int)Storage.Get_Total_Amount();
 		if (level != 0) {
 			level = (4 * (int)Storage.Get_Total_Amount()) / Class->Capacity;
 		}
+#endif
 		if (StorageFilledSlots != level) {
 			if (StorageFilledSlots >= 3) {
 				End_Anim(BANIM_ACTIVE_FOUR);
@@ -7567,10 +7590,12 @@ void BuildingClass::Animation_AI(void)
 				End_Anim(BANIM_ACTIVE_ONE);
 			}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			level = (int)Storage.Get_Total_Amount();
 			if (level != 0) {
 				level = (4 * (int)Storage.Get_Total_Amount()) / Class->Capacity;
 			}
+#endif
 			StorageFilledSlots = level;
 			if (StorageFilledSlots >= 3) {
 				Replay_Anim(this, BANIM_ACTIVE_FOUR, HealthRatio <= Rule->ConditionYellow);
@@ -10590,10 +10615,16 @@ Matrix3D BuildingClass::Get_Barrel_Matrix(void) const
 // FUNCTION: GAMEMD 0x004589C0
 int BuildingClass::Storage_Level(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Capacity <= 0) return 0;
+	const int amount = (int)Storage.Get_Total_Amount();
+	return int(4LL * amount / Class->Capacity);
+#else
 	if ((int)Storage.Get_Total_Amount() == 0) {
 		return(0);
 	}
 	return((int)Storage.Get_Total_Amount() * 4 / Class->Capacity);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00458A00

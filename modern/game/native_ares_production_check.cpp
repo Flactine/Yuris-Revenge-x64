@@ -4,6 +4,7 @@
 #include "audbag.h"
 #include "msanim.h"
 #include "game/ares_ui.h"
+#include "game/building_status.h"
 #include "geometry.h"
 #include "preview.h"
 #include "tooltip.h"
@@ -338,6 +339,38 @@ void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
         Check(huge.Can_Build(&core, true, false) == 1 && !queue.Add(core),
             "the last pending order reaches the wide mobile lifetime limit without overflow");
     }
+}
+
+void RefineryFunds()
+{
+    const auto observer = Session.MultiplayerObserver;
+    BuildingTypeClass type("OBSMILL");
+    HouseTypeClass country("OBSCOUNTRY");
+    HouseClass owner(&country);
+    BuildingClass site(&type, &owner);
+    type.IsRefinery = type.ResourceDestination = true;
+    type.Capacity = 0;
+    site.IsSelected = true;
+    site.SpiedBy = 0;
+    owner.Credits = 12345;
+    int amount = -1;
+    Session.MultiplayerObserver = false;
+    Check(!BuildingStatus::Selected_Funds(site, amount), "refinery balance is private outside observation");
+    Session.MultiplayerObserver = true;
+    Check(BuildingStatus::Selected_Funds(site, amount) && amount == 12345,
+        "observer reads owner funds from a refinery without storage");
+    owner.Credits = 0;
+    Check(BuildingStatus::Selected_Funds(site, amount) && amount == 0, "observer sees zero funds after spending");
+    type.IsRefinery = false;
+    type.ResourceGatherer = true;
+    Check(BuildingStatus::Selected_Funds(site, amount), "observer sees deployed resource gatherer funds");
+    type.ResourceGatherer = type.ResourceDestination = false;
+    Check(!BuildingStatus::Selected_Funds(site, amount), "unrelated buildings do not disclose funds");
+    type.Capacity = 200;
+    Check(BuildingStatus::Selected_Funds(site, amount), "original storage buildings still show funds");
+    site.IsSelected = false;
+    Check(!BuildingStatus::Selected_Funds(site, amount), "unselected refinery does not show funds");
+    Session.MultiplayerObserver = observer;
 }
 
 void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
@@ -1195,6 +1228,7 @@ int main()
     PowersChecks(rules);
     SWChecks(rules);
     PhobosBridgeChecks();
+    RefineryFunds();
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }
