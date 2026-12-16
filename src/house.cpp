@@ -24,6 +24,7 @@ extern float DAT_007E2AC8;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/phobos_ai.h"
 #include "game/ares_radar_jam.h"
 #endif
 #include "_logic.h"
@@ -3416,6 +3417,16 @@ Coord HouseClass::Find_Build_Location(BuildingClass * building) const
 	return(COORD_NONE);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool YR::AI::Valid_Start_Position(Coord const &position)
+{
+	// Check the original leptons before As_Cell narrows to a pair of shorts.
+	// The playable diamond, not the current mission's camera limits, applies.
+	return unsigned(position.X) < MAP_CELL_W * CELL_LEPTON_W &&
+		unsigned(position.Y) < MAP_CELL_H * CELL_LEPTON_H && Map.In_Radar(position);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004FD150
 void HouseClass::Recalc_Center(void)
 {
@@ -3427,13 +3438,29 @@ void HouseClass::Recalc_Center(void)
 		ZoneInfo[zone].InfantryDefense = 0;
 	}
 	if (CurBuildings > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto eligible = [](BuildingClass const *b) {
+			return b && !b->IsInLimbo && b->Strength > 0 && YR::AI::Valid_Start_Position(b->PositionCoord);
+		};
+		long long x = 0, y = 0, count = 0;
+#else
 		int x = 0;
 		int y = 0;
 		int count = 0;
+#endif
 		int index;
 		int bcount = Buildings.Count();
 		for (index = 0; index < bcount; index++) {
 			BuildingClass const * b = Buildings[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (eligible(b)) {
+				const long long weight = b->Class->Cost_Of(this) / 1000 + 1;
+				if (weight <= 0) continue;
+				const Coord center = b->Center_Coord();
+				x += center.X * weight;
+				y += center.Y * weight;
+				count += weight;
+#else
 			if (b != NULL && !b->IsInLimbo && b->Strength > 0) {
 				int weight = (b->Class->Cost_Of(this) / 1000) + 1;
 				for (int i = 0; i < weight; i++) {
@@ -3441,30 +3468,51 @@ void HouseClass::Recalc_Center(void)
 					y += b->Center_Coord().Y;
 					count++;
 				}
+#endif
 			}
 		}
 		if (count > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell cell = Coord(int(x / count), int(y / count)).As_Cell();
+#else
 			x /= count;
 			y /= count;
 			Cell cell = Coord(x, y).As_Cell();
+#endif
 			cell = Map.Nearby_Location(cell, SPEED_FOOT, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, false, true, Cell(0, 0), false, false);
 			BaseSpawnCell = cell;
 		}
 		if (count > 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			long long radius = 0;
+#else
 			int radius = 0;
+#endif
 			int index;
 			int bcount = Buildings.Count();
 			for (index = 0; index < bcount; index++) {
 				BuildingClass const * b = Buildings[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (eligible(b)) {
+#else
 				if (b != NULL && !b->IsInLimbo && b->Strength > 0) {
+#endif
 					radius += FUN_0050DF30().Distance_To(b->Center_Coord());
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Radius = MAX(int(radius / count), 2 * CELL_LEPTON_W);
+#else
 			Radius = MAX(radius / count, 2 * CELL_LEPTON_W);
+#endif
 			bcount = Buildings.Count();
 			for (int index3 = 0; index3 < bcount; index3++) {
 				BuildingClass const * b = Buildings[index3];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (eligible(b)) {
+#else
 				if (b != NULL && !b->IsInLimbo && b->Strength > 0) {
+#endif
 					ZoneType z = Which_Zone(b->Center_Coord());
 					if (z != ZONE_NONE) {
 						ZoneInfo[z].ArmorDefense += b->Anti_Armor();
@@ -3480,7 +3528,6 @@ void HouseClass::Recalc_Center(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/phobos_ai.h"
 HouseClass *YR::AI::Closest_Enemy(HouseClass const &owner)
 {
     const Coord center = owner.FUN_0050DF30();

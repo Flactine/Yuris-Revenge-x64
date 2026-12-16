@@ -9,6 +9,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/phobos_ai.h"
 #include "game/map_pack.h"
 #include "b64pipe.h"
 #include <stdexcept>
@@ -2288,12 +2289,22 @@ void DisplayClass::Mouse_Left_Held(Point2D const & point)
 // FUNCTION: GAMEMD 0x004AC4F0
 void DisplayClass::Compute_Start_Pos(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	long long x = 0, y = 0;
+#endif
 	Coord coord(0, 0, 0);
 	int num = 0;
 	for (int i = 0; i < Technos.Count(); i++) {
 		TechnoClass * tech = Technos[i];
 		if (!tech->IsInLimbo && tech->IsOwnedByPlayer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const Coord pos = tech->PositionCoord;
+			if (!YR::AI::Valid_Start_Position(pos)) continue;
+			x += pos.X;
+			y += pos.Y;
+#else
 			coord += tech->PositionCoord;
+#endif
 			num++;
 		}
 	}
@@ -2301,7 +2312,11 @@ void DisplayClass::Compute_Start_Pos(void)
 	coord.Z = 0;
 
 	if (num != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		coord = Coord(int(x / num), int(y / num));
+#else
 		coord /= num;
+#endif
 	} else {
 		coord.X = PlayerPtr->FUN_0050DF30().X;
 		coord.Y = PlayerPtr->FUN_0050DF30().Y;
