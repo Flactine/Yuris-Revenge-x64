@@ -15,6 +15,9 @@
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/sw_sidebar_api.h"
 #include "game/extensions/selected_display_api.h"
+#include "game/extensions/cameo_order.h"
+#include "game/extensions/tooltip_api.h"
+#include "game/extensions/tooltip_ui.h"
 #include "game/extensions/extension_sidebar.h"
 #include "super.h"
 #include "suprtype.h"
@@ -80,6 +83,12 @@ int wmain(int argc, wchar_t** argv)
         "native HUD services available");
     if (argc == 3) {
         const auto view = GameExtensions::ConfigView(nullptr, "GDI");
+        auto* tips = GameExtensions::Lookup<PhobosTooltipV1>("Phobos.Tooltips",1);
+        Verify(tips && tips->configure && tips->format, "native tooltip ABI");
+        PhobosTipOptions style{};
+        tips->configure(&view,&style);
+        Verify(style.enabled && style.anchored && style.descriptions && !wcscmp(style.cost,L"$") &&
+            !wcscmp(style.time,L"\u231a"), "WoD extended tooltip settings and fallback labels");
         PhobosSWOptionsV1 bar{};
         auto* specials = static_cast<const PhobosSWBarV1*>(module.FindService("Phobos.SWSidebar",1,sizeof(PhobosSWBarV1)));
         Verify(specials && specials->configure, "super sidebar ABI");
@@ -112,6 +121,24 @@ int wmain(int argc, wchar_t** argv)
     credits.AI(false);
     Verify(credits.Current == 0, "reload changes credit animation");
     using namespace GameExtensions;
+    {
+        UnitTypeClass alpha("P3ALPHA"), beta("P3BETA");
+        SuperWeaponTypeClass special("P3SPECIAL");
+        config.Put_String("P3ALPHA","CameoPriority","2");
+        config.Put_String("P3SPECIAL","CameoPriority","3");
+        CCINIClass map;
+        map.Put_String("P3ALPHA","CameoPriority","-1");
+        map.Put_String("P3SPECIAL","CameoPriority","0");
+        ConfigureScenarioDisplay(&map);
+        Verify(CameoOrder::Priority(alpha,beta,0) > 0 && !CameoOrder::Priority(special,beta,0),
+            "map changes and clears cameo priorities");
+        ClearScenarioDisplay();
+        Verify(!CameoOrder::Priority(alpha,beta,0), "scenario clear drops ordering");
+        RestoreScenarioDisplay(nullptr);
+        Verify(CameoOrder::Priority(alpha,beta,0) < 0 && CameoOrder::Priority(special,alpha,0) < 0,
+            "restore rebuilds rules priorities for units and specials");
+        ClearScenarioDisplay();
+    }
     {
         SuperWeaponTypeClass a("P2A"), b("P2B"), c("P2C");
         SuperClass first(&a, &player), second(&b, &player), third(&c, &player);
@@ -198,6 +225,7 @@ int wmain(int argc, wchar_t** argv)
     ResetDisplay();
     RuleINI = nullptr;
     module.Stop();
+    Verify(!Tips::Available() && !CameoOrder::Available(), "release clears tooltip and sorting services");
     Verify(!module.FindService("Phobos.SelectedDisplay",1,1), "native HUD services released");
     player.Credits = 5000;
     credits.AI(false);
