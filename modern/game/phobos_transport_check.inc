@@ -55,6 +55,33 @@ struct PassengerReferences {
         check(!TemporaryReferences::Credit(*shot) && !site->WhomToRepay && !site->SpawnOwner && !planted.Owner,
             "F06 subsequent full removal clears all four credit references");
         list.Bombs.Delete(&planted);
+
+        // A full detach can leave the object alive. The next list update
+        // reclaims the expired entry before that object returns to the map.
+        auto* expired = new BombClass;
+        expired->Target = &passenger;
+        expired->TickSound = -1;
+        passenger.AttachedBomb = expired;
+        passenger.BombVisible = true;
+        list.Add_Bomb(expired);
+        list.PointerGotInvalid(&passenger);
+        check(!passenger.AttachedBomb && !passenger.BombVisible &&
+            !expired->Target && expired->Harmless, "expiry unlinks both ends before the list frees the attachment");
+        list.Update();
+        check(!passenger.AttachedBomb && !list.Bombs.Count(),
+            "a returning unit has no stale attachment after reclamation");
+        passenger.AttachedBomb = nullptr;
+        passenger.BombVisible = false;
+
+        BombClass replacement;
+        planted.Target = &passenger;
+        replacement.Target = &passenger;
+        passenger.AttachedBomb = &replacement;
+        passenger.BombVisible = true;
+        planted.Disarm();
+        check(passenger.AttachedBomb == &replacement && passenger.BombVisible,
+            "cleanup of an old entry cannot unlink a newer attachment");
+        replacement.Disarm();
         Technos.Delete(site);
         delete [] reinterpret_cast<unsigned char*>(site);
         delete [] reinterpret_cast<unsigned char*>(shot);

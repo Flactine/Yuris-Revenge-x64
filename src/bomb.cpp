@@ -165,7 +165,12 @@ void BombClass::Detonate(void)
 // FUNCTION: GAMEMD 0x004389B0
 void BombClass::Disarm(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A delayed cleanup must not clear an attachment installed later.
+	if (Target && Target->AttachedBomb == this) {
+#else
 	if (Target != NULL) {
+#endif
 		Target->AttachedBomb = NULL;
 		Target->BombVisible = false;
 	}
@@ -432,8 +437,11 @@ void BombListClass::PointerGotInvalid(AbstractClass * target)
 		if (bomb && bomb->SourceWeapon == target) bomb->SourceWeapon = nullptr;
 		if (bomb && bomb->OwnerHouse == target) bomb->OwnerHouse = nullptr;
 		if (bomb && bomb->Target == target) {
-			bomb->Target = nullptr;
-			bomb->Harmless = true;
+			// Full detach also happens on limbo. The unit can return after
+			// Update() has freed this entry, so clear its back-link now.
+			// Detonate already unlinked itself before dispatching damage.
+			if (bomb->Harmless) bomb->Target = nullptr;
+			else bomb->Disarm();
 		}
 #endif
 		if (bomb != NULL && bomb->Owner == target) {
