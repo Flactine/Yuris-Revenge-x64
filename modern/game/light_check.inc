@@ -32,8 +32,50 @@ static void LooseWaveChecks()
         bank->ReadSample(data, sizeof(data)) == 4 && data[0] == 1 && data[3] == 4,
         "loose samples skip RIFF padding and read only the payload");
     bank->ClearCurrentSample();
+    // A single loose sample exercises invalidation while its old generation
+    // is still referenced. Releasing it must not remove the replacement.
+    auto *cache = AudioCacheCreate(bank, 4096, 2, 256);
+    auto *first = AudioCacheLoadItem(cache, id);
+    Check(first && AudioCacheLoadItem(cache, id) == first, "cached WAV ID hit");
+    if (first) {
+        AudioCacheItemLock(first);
+        AudioCacheInvalidate(cache);
+        Check(!AudioCacheGetItem(cache, id) && !AudioCacheFreeOldestItem(cache), "invalidated playing sample stays locked");
+        auto *second = AudioCacheLoadItem(cache, id);
+        AudioCacheItemUnlock(first);
+        Check(second && first != second && AudioCacheFreeOldestItem(cache) &&
+            AudioCacheGetItem(cache, id) == second, "old generation eviction preserves new ID");
+    }
+    Check(!AudioCacheLoadItem(cache, -1) && !AudioCacheLoadItem(cache, INT_MAX), "invalid IDs never enter the index");
+    AudioChannelDriver driver{};
+    driver.openChannel = driver.closeChannel = driver.lock = driver.unlock = [](AudioChannel *) { return 0; };
+    AudioDevice device{};
+    device.driver = &driver;
+    ListInit(&device.channelList);
+    for (int limit : {100, 32, 15}) {
+        device.maxChannels = limit;
+        Check(AudioCreateGameChannels(&device) == (limit >= 16) && device.channels == (limit > 64 ? 64 : limit),
+            "channel creation honors requested capacity and partial driver capacity");
+        AudioDeviceDestroyAllChannels(&device, AUDIO_CHANNEL_TYPE_ALL);
+        Check(!device.channels, "channel release allows device reopen");
+    }
+    auto *savedBank = AudioIDXData::Instance;
+    Check(AudioEventSetUp(&device, bank) != 0, "initialize event pool without live sound");
+    auto *type = Audio_Event_Type_Find("TestAudioCapacity");
+    int added = 0;
+    while (added < 129 && type->Audio_Event_Type_Add_Sample(name)) ++added;
+    Check(added == 128 && type->NumSamples == 128 && type->SampleIndex[127] == id, "128 samples and bounded overflow");
+    int count = 0;
+    while (count < 1025 && AudioEventCreate(type)) ++count;
+    Check(count == 1024, "1024 pooled events and bounded overflow");
+    AudioEventCloseDown();
+    AudioIDXData::Instance = savedBank;
     Check(!bank->CurrentSampleFile && !bank->ExternalFile && DeleteFileA(path),
         "loose sample close releases the file");
+    Check(AudioCacheLoadItem(cache, id) != nullptr, "warm cache avoids reopening a removed WAV");
+    AudioCacheInvalidate(cache);
+    Check(!AudioCacheLoadItem(cache, id) && !AudioCacheGetItem(cache, id), "failed reload leaves the slot empty");
+    AudioCacheDestroy(cache);
     Check(!bank->OpenSample(id) && !bank->CurrentSampleFile && !bank->CurrentSampleSize &&
         !bank->OpenSample(-1) && !bank->OpenSample(2), "missing WAV and invalid sample IDs fail cleanly");
     bank->Destroy();

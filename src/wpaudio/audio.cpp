@@ -102,6 +102,15 @@ AudioAttribs * AudioGroupAttribs1;
 int AudioServiceBusy;
 TimeStamp AudioServiceLast;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool AudioCreateGameChannels(AudioDevice *device)
+{
+	// The driver may stop before the requested count. Keep the successfully
+	// created channels if they meet the original minimum, including on reopen.
+	return device && AudioDeviceCreateChannels(device, 64) >= 16;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00406B10
 int __fastcall FUN_00406B10(int enable)
 {
@@ -137,7 +146,11 @@ int __fastcall FUN_00406B10(int enable)
 		AudioFormatUpdate(&format);
 
 		AudioMainDevice = AudioOpenDevice(-1, &format);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AudioCreateGameChannels(AudioMainDevice)) {
+#else
 		if (!AudioMainDevice || AudioDeviceCreateChannels(AudioMainDevice, 0x10) != 0x10) {
+#endif
 			enable = 0;
 		} else {
 			Audio_Global_Levels = &AudioMainDevice->Attribs;
@@ -209,7 +222,11 @@ int Audio_Open_Device(void)
 	AudioFormatUpdate(&format);
 
 	AudioMainDevice = AudioOpenDevice(-1, &format);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AudioCreateGameChannels(AudioMainDevice)) {
+#else
 	if (AudioMainDevice && AudioDeviceCreateChannels(AudioMainDevice, 0x10) == 0x10) {
+#endif
 		return 1;
 	}
 	return 0;

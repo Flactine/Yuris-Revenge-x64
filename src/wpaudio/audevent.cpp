@@ -147,6 +147,9 @@ static inline int AudioRandomPick(int lo, int hi)
 
 static void eventLoadItem(AudioEvent * event, int sampleIndex)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (event->numItems >= MAX_AUDIO_EVENT_SAMPLES || sampleIndex < 0 || sampleIndex >= event->eclass->NumSamples) return;
+#endif
 	if ((event->item[event->numItems] = AudioCacheLoadItem(audioCache, event->eclass->SampleIndex[sampleIndex]))) {
 		AudioCacheItemLock(event->item[event->numItems]);
 		event->numItems++;
@@ -166,7 +169,12 @@ int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 	initialized = 1;
 	eventsOn = 1;
 	if (AudioIDXData::Instance) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A bounded sound working set shared by packed and loose samples.
+		audioCache = AudioCacheCreate(AudioIDXData::Instance, 16 * 1024 * 1024, 768, 0x2000);
+#else
 		audioCache = AudioCacheCreate(AudioIDXData::Instance, 0x100000, 200, 0x2000);
+#endif
 		audioEventPool = MemoryPoolCreate(AUDIO_MAX_EVENTS, sizeof(AudioEvent));
 		FUN_004068E0("event mempool size = %d\n", AUDIO_MAX_EVENTS * sizeof(AudioEvent));
 	}
@@ -1112,8 +1120,17 @@ AudioChannel * __fastcall audioPrepareChannel(int pri, int flags)
 {
 	AudioChannel * chan = NULL;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer prepare(FrameCost::AudioChannelPrepare);
+	if (FrameCost::active && audioDevice)
+		FrameCost::metrics[FrameCost::AudioChannels] = audioDevice->channels;
+#endif
 	if (audioDevice && (chan = AudioDeviceGetChannel(audioDevice, AUDIO_CHANNEL_TYPE_STD))) {
 		if (!(chan->Control.Status & (mAUDIO_CTRL_PLAYING | mAUDIO_CTRL_PAUSED | mAUDIO_CTRL_INUSE)) || chan->Control.Priority <= pri) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (chan->Control.Status & (mAUDIO_CTRL_PLAYING | mAUDIO_CTRL_PAUSED | mAUDIO_CTRL_INUSE))
+				FrameCost::Add(FrameCost::AudioPreemptions);
+#endif
 			AudioChannelStop(chan);
 			chan->GroupAttribs = AudioSoundAttribs;
 			chan->FadeAttribs = AudioGroupAttribs1;
@@ -1124,9 +1141,15 @@ AudioChannel * __fastcall audioPrepareChannel(int pri, int flags)
 				chan->Control.LoopCount = 0;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Add(FrameCost::AudioRejected);
+#endif
 			return NULL;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!chan) FrameCost::Add(FrameCost::AudioRejected);
+#endif
 	return chan;
 }
 

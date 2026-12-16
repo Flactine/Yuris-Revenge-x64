@@ -50,6 +50,60 @@ struct Dx11Presenter::State {
     Dx11FrameRenderer renderer;
     Dx11Cursor cursor;
     Dx11SpriteRaster spriteRaster;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    // Profile one scene in 17 (coprime with the 8/120 tick groups). One
+    // outstanding triplet per device. Never flush or wait for the GPU.
+    ComPtr<ID3D11Query> disjoint, start, finish;
+    FrameCost::SceneSample sample{};
+    unsigned cooldown = 0;
+    bool pending = false;
+    bool disabled = false;
+
+    bool BeginTiming()
+    {
+        if (!FrameCost::active || disabled) return false;
+        if (pending && cooldown <= 13) {
+            constexpr auto flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT status{};
+            const auto result = context->GetData(disjoint.Get(), &status, sizeof(status), flags);
+            if (result == S_FALSE) return false;
+            pending = false;
+            UINT64 first{}, last{};
+            if (result == S_OK && !status.Disjoint && status.Frequency &&
+                context->GetData(start.Get(), &first, sizeof(first), flags) == S_OK &&
+                context->GetData(finish.Get(), &last, sizeof(last), flags) == S_OK && last >= first) {
+                const double us = (last - first) * 1.0e6 / status.Frequency;
+                if (us <= UINT_MAX) FrameCost::RecordScene(sample, static_cast<unsigned>(us));
+            }
+        }
+        if (cooldown) {
+            --cooldown;
+            return false;
+        }
+        if (!disjoint) {
+            const D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+            const D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP, 0};
+            if (FAILED(device->CreateQuery(&range, disjoint.GetAddressOf())) ||
+                FAILED(device->CreateQuery(&stamp, start.GetAddressOf())) ||
+                FAILED(device->CreateQuery(&stamp, finish.GetAddressOf()))) {
+                disabled = true;
+                return false;
+            }
+        }
+        sample = FrameCost::CaptureScene();
+        context->Begin(disjoint.Get());
+        context->End(start.Get());
+        return true;
+    }
+
+    void EndTiming()
+    {
+        context->End(finish.Get());
+        context->End(disjoint.Get());
+        pending = true;
+        cooldown = 16;
+    }
+#endif
     ID3D11ShaderResourceView* scene = nullptr;
     UINT sceneWidth = 0;
     UINT sceneHeight = 0;
@@ -183,12 +237,14 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     // A later software frame must include changes made during scene rendering.
     state->renderer.Invalidate_Base();
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    const bool timing = state->BeginTiming();
     FrameCost::Timer raster_cost(FrameCost::SceneRaster);
 #endif
     RasterFailure failure;
     state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
+    if (timing) state->EndTiming();
 #endif
     if (!state->scene) {
         const HRESULT reason = state->device->GetDeviceRemovedReason();

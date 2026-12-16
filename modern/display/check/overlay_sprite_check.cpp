@@ -145,7 +145,10 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
     const int bodyX = pan ? 0 : dirty ? 14 : 12;
     const int bodyY = dirty ? 10 : 9;
     const Rect strip = pan ? Rect(0, 0, 7, Height) : RECT_NONE;
-    if (dirty && !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(14, 10, 6, 2), false))) return false;
+    // A full pass supersedes dirty clips. Submitting them twice produces
+    // additional body/shadow commands even when the final Z test hides it.
+    if ((dirty || (!cliff && pass == Pass::Full)) &&
+        !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(14, 10, 6, 2), false))) return false;
     if (pan) {
         tactical.TacPixelX += 14;
         DepthBuffer->Pan(-14, 0, 0xffff);

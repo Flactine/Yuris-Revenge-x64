@@ -5,6 +5,9 @@
 #pragma once
 
 #include "audioctl.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "audevent.h"
+#endif
 #include "audlist.h"
 #include "audlevel.h"
 #include "coord.h"
@@ -93,7 +96,11 @@ class VocClass
 		int maxPri;
 		ListNode nodeVol;
 		unsigned maxVol;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int SampleIndex[MAX_AUDIO_EVENT_SAMPLES];
+#else
 		int SampleIndex[32];
+#endif
 		int NumSamples;
 		int Attack;
 		int Decay;

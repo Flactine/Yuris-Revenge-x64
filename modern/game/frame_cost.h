@@ -17,7 +17,8 @@ enum Stage {
     FxSpotlight, FxLaser, FxBolt, FxTrail, FxBeam,
     TileBase, TileFog, TileOverlay, TileTerrain, TileShadow, ReplaySelect,
     BlitSetup, BlitCopy, BlitFallback, BlitPublish, PublishPlanes, PublishCommands, InputControls, InputScreenAI,
-    AudioSort, AudioService, AudioCleanup, AudioStart, AudioSamples, SpotlightReplay, AnimReplay, Count
+    AudioSort, AudioService, AudioCleanup, AudioStart, AudioSamples, SpotlightReplay, AnimReplay,
+    AudioChannelPrepare, AudioCacheMiss, OverlayResource, OverlayOther, OverlayShadow, OverlayReplay, GpuScene, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -26,9 +27,12 @@ enum Metric {
     ClientLaunch, GameSpeed, ProcessCpus, DDrawLoaded, WarpPresents,
     CpuTimeValid, EventsExecuted, PeakEventType, PeakEventUs, AiCalls, PeakAiRtti, PeakAiUs, ShadowCulls,
     TerrainBudgetDrops, TerrainReused, VisibleComparedPixels, VisibleFallbacks, PeakAiAnimIndexPlusOne,
-    SpotlightQueued, SpotlightFallback, PeakDrawAnimIndexPlusOne, PeakDrawAnimUs, AudioEventCount, MetricCount
+    SpotlightQueued, SpotlightFallback, PeakDrawAnimIndexPlusOne, PeakDrawAnimUs, AudioEventCount,
+    AudioHits, AudioMisses, AudioEvictions, AudioFailures, PeakSampleIdPlusOne, PeakSampleUs,
+    AudioChannels, AudioPreemptions, AudioRejected, OverlayResources, OverlayOthers, OverlayShadows, RedrawReasons, MetricCount
 };
-constexpr unsigned SlowUs = 33000;
+constexpr unsigned SlowUs = 20000;
+enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };
 struct Distribution {
     // 0.1 ms buckets through 100 ms. Keep the true maximum even for overflow.
     unsigned bins[1001]{};
@@ -70,6 +74,10 @@ struct ReplayScope {
     explicit ReplayScope(Stage parent) : previous(replayParent) { replayParent = parent; }
     ~ReplayScope() { replayParent = previous; }
 };
+struct SceneSample { unsigned batch, frame, slot; };
+SceneSample CaptureScene();
+void RecordScene(SceneSample sample, unsigned us);
+void RecordAudioMiss(int id, long long start);
 void EndWork();
 void Finish();
 void Flush();

@@ -18,12 +18,17 @@ struct AudioController;
 
 #define AUDIO_INVALID_STAMP 0
 #define vNO_ERROR 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#define AUDIO_MAX_EVENTS 1024
+#define MAX_AUDIO_EVENT_SAMPLES 128
+#else
 #define AUDIO_MAX_EVENTS 300
+#define MAX_AUDIO_EVENT_SAMPLES 32
+#endif
 #define EVENT_MIN_DELAY 33
 #define NUM_BUCKETS_PRI 7
 #define NUM_BUCKETS_VOL 10
 #define VOLUME_QUANTIZE (AUDIO_LEVEL_MAX / NUM_BUCKETS_VOL)
-#define MAX_AUDIO_EVENT_SAMPLES 32
 
 enum AudioEventState
 {

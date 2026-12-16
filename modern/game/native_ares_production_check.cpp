@@ -2,6 +2,13 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "audbag.h"
+#include "audcache.h"
+#include "auddev.h"
+#include "voc.h"
+bool AudioCreateGameChannels(AudioDevice *);
+int __fastcall AudioEventSetUp(AudioDevice *, AudioIDXData *);
+void AudioEventCloseDown();
+VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "msanim.h"
 #include "game/ares_ui.h"
 #include "game/building_status.h"

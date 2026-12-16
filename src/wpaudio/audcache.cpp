@@ -5,6 +5,29 @@
 #include "always.h"
 #include "audcache.h"
 #include <string.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/frame_cost.h"
+#include <algorithm>
+#include <vector>
+
+namespace {
+// Only AudioCacheCreate owns this runtime object. IDs are dense across the
+// sorted BAG and appended loose WAVs. Keep LRU order independent of lookup.
+struct IndexedAudioCache final : AudioCache {
+	std::vector<AudioCacheItem *> byId;
+	int pages;
+};
+struct SampleMiss {
+	int id;
+	long long start = FrameCost::active ? FrameCost::Now() : 0;
+	bool loaded = false;
+	~SampleMiss() {
+		if (!loaded) FrameCost::Add(FrameCost::AudioFailures);
+		if (start) FrameCost::RecordAudioMiss(id, start);
+	}
+};
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004019E0
 AudioCache * __fastcall AudioCacheCreate(AudioIDXData * bag, int cacheSize, int maxItems, int frameSize)
@@ -13,13 +36,20 @@ AudioCache * __fastcall AudioCacheCreate(AudioIDXData * bag, int cacheSize, int 
 	int frameBytes;
 	int pages;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	cache = new IndexedAudioCache{};
+#else
 	cache = new AudioCache;
 	memset(cache, 0, sizeof(AudioCache));
+#endif
 
 	cache->bag = bag;
 	cache->frameSize = frameSize;
 	frameBytes = sizeof(AudioFrame) + frameSize;
 	pages = cacheSize / frameBytes;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static_cast<IndexedAudioCache *>(cache)->pages = pages;
+#endif
 	cache->framePool = MemoryPoolCreate(pages, frameBytes);
 	cache->itemPool = MemoryPoolCreate(maxItems, sizeof(AudioCacheItem));
 	ListInit(&cache->items);
@@ -45,12 +75,20 @@ void __fastcall AudioCacheDestroy(AudioCache * cache)
 	if (cache->itemPool) {
 		MemoryPoolDestroy(cache->itemPool);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete static_cast<IndexedAudioCache *>(cache);
+#else
 	delete cache;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00401BB0
 AudioCacheItem * __fastcall AudioCacheGetItem(AudioCache * cache, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto &slots = static_cast<IndexedAudioCache *>(cache)->byId;
+	return static_cast<size_t>(id) < slots.size() ? slots[id] : nullptr;
+#else
 	AudioCacheItem * item;
 	AudioCacheItem * head;
 
@@ -61,6 +99,7 @@ AudioCacheItem * __fastcall AudioCacheGetItem(AudioCache * cache, int id)
 		}
 	}
 	return 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00401BE0
@@ -71,6 +110,9 @@ void __fastcall AudioCacheInvalidate(AudioCache * cache)
 
 	item = head = (AudioCacheItem *)&cache->items;
 	while ((item = (AudioCacheItem *)item->nd.next) != head) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static_cast<IndexedAudioCache *>(cache)->byId[item->id] = nullptr;
+#endif
 		item->valid = 0;
 	}
 }
@@ -82,12 +124,32 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 	int error;
 
 	if ((item = AudioCacheGetItem(cache, id))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Add(FrameCost::AudioHits);
+		if (cache->items.next == &item->nd) return item;
+#endif
 		ListNodeRemove(&item->nd);
 		ListNodeAppend(&cache->items, &item->nd);
 		return item;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SampleMiss miss{id};
+	auto &indexed = *static_cast<IndexedAudioCache *>(cache);
+#endif
 	if (cache->bag->OpenSample(id)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Reject an impossible request before it ejects every unlocked sound.
+		const int size = cache->bag->CurrentSampleSize;
+		if (size <= 0 || (size - 1) / cache->frameSize >= indexed.pages) {
+			cache->bag->ClearCurrentSample();
+			return nullptr;
+		}
+		// Grow only after the bank has validated the ID, never on a cache hit.
+		if (static_cast<size_t>(id) >= indexed.byId.size()) {
+			indexed.byId.resize((std::max)(size_t(cache->bag->SampleCount), size_t(id) + 256));
+		}
+#endif
 		item = (AudioCacheItem *)MemoryPoolGetItem(cache->itemPool);
 		if (!item) {
 			AudioCacheFreeOldestItem(cache);
@@ -99,6 +161,9 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 		}
 
 		item->id = id;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		item->valid = 0;
+#endif
 		item->cache = cache;
 		ListNodeInit(&item->nd);
 		LockInit(&item->lock);
@@ -151,6 +216,10 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 			cache->bag->GetSampleInformation(item->id, &item->format);
 			ListNodeAppend(&cache->items, &item->nd);
 			item->valid = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			indexed.byId[id] = item;
+			miss.loaded = true;
+#endif
 			cache->bag->ClearCurrentSample();
 			return item;
 		}
@@ -170,6 +239,9 @@ int __fastcall AudioCacheFreeOldestItem(AudioCache * cache)
 	item = (AudioCacheItem *)ListNodePrev(&cache->items);
 	while (item) {
 		if (!AudioCacheItemInUse(item)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Add(FrameCost::AudioEvictions);
+#endif
 			AudioCacheItemFree(item);
 			return 1;
 		}
@@ -199,6 +271,12 @@ int __fastcall AudioCacheItemInUse(AudioCacheItem * item)
 // FUNCTION: GAMEMD 0x00401FC0
 void __fastcall AudioCacheItemFree(AudioCacheItem * item)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A locked invalidated item can outlive its replacement with the same ID.
+	if (item->valid) {
+		static_cast<IndexedAudioCache *>(item->cache)->byId[item->id] = nullptr;
+	}
+#endif
 	if (ListNodeInList(&item->nd)) {
 		ListNodeRemove(&item->nd);
 	}

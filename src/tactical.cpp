@@ -625,10 +625,15 @@ void Tactical::Render_Tile_Shadows(Rect const & xpanrect, Rect const & ypanrect,
 void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
 #if defined(YR_X64_DX11)
+	FrameCost::ReplayScope replay(FrameCost::OverlayReplay);
 	YR::Display::SpriteBatchScope sprites(TileSurface);
 #endif
 	if (fullredraw) {
 		Draw_Overlays(TacticalRect);
+#if defined(YR_X64_DX11)
+		// Just like Render_Tiles, don't resubmit dirty subrectangles after a full pass.
+		return;
+#endif
 	} else {
 		if (xpanrect.Is_Valid()) {
 			Draw_Overlays(xpanrect);
@@ -957,6 +962,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 	SelectableCount = 0;
 #if defined(YR_X64_DX11)
+	unsigned redrawReasons = fullredraw ? FrameCost::Requested : 0u;
 	selectableGrowthFailed = false;
 #else
 	bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);
@@ -974,7 +980,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		}
 #if defined(YR_X64_DX11)
 		// Propagate a lost background to the following pass just like a large pan.
+		if (scrolled_off_screen) redrawReasons |= FrameCost::LargePan;
 		if (YR::Display::Begin_Terrain_Frame(TacticalRect, fullredraw)) {
+			if (!fullredraw) redrawReasons |= FrameCost::LostTerrain;
 			fullredraw = true;
 			scrolled_off_screen = true;
 		}
@@ -982,6 +990,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #endif
 	} else {
 		if (scrolled_off_screen) {
+#if defined(YR_X64_DX11)
+			redrawReasons |= FrameCost::PreviousPan;
+#endif
 			fullredraw = true;
 		}
 	}
@@ -1040,6 +1051,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 						surface = CompositeSurface;
 						LogicalSurface = surface;
 					} else {
+#if defined(YR_X64_DX11)
+						redrawReasons |= FrameCost::CopyFailed;
+#endif
 						scrolled_off_screen = fullredraw = true;
 						xoffset = yoffset = 0;
 						panwidth = panheight = 0;
@@ -1128,6 +1142,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				FrameCost::Add(FrameCost::DirtyRects, DirtyAreas.Count());
 				FrameCost::Add(FrameCost::DirtyCells, CellRedrawCount);
 				FrameCost::Add(FrameCost::FullRedraws, fullredraw ? 1 : 0);
+#if defined(YR_X64_DX11)
+				if (FrameCost::active) FrameCost::metrics[FrameCost::RedrawReasons] |= redrawReasons;
+#endif
 #endif
 				Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
 #if defined(YR_X64_DX11)
@@ -2097,15 +2114,32 @@ void Tactical::Draw_Overlays(Rect const & area)
 	base.X -= 4;
 	base.Y -= 2;
 
+#if defined(YR_X64_DX11)
+	if (!cliprect.Is_Valid()) return;
+	// Only capacity survives this draw. A shadow can hit the clip even
+	// when its body misses it. Preserve the original band order.
+	static thread_local std::vector<CellClass *> shadowCells;
+	shadowCells.clear();
+#endif
 	int ix, iy;
 	for (iy = ycount + 1; iy >= 0; iy--) {
 		Cell step(iy / 2, (iy + 1) / 2);
 		Cell cell = base + step;
 
-		for (ix = xcount; ix > 0; ix--) {
+		for (ix = xcount; ix > 0; ix--, ++cell.X, --cell.Y) {
 			if (Map.In_Radar(cell)) {
 				CellClass * cellptr = &Map[cell];
 				if (cellptr->Overlay != OVERLAY_NONE) {
+#if defined(YR_X64_DX11)
+					const auto *type = OverlayTypes[cellptr->Overlay];
+					// A rubble placeholder with no associated ruin draws neither
+					// layer. Don't look up its SHP once for every blocking cell.
+					if (type->IsRubble && !cellptr->Rubble && !type->IsTiberium && !type->IsCrate)
+						continue;
+					shadowCells.push_back(cellptr);
+					FrameCost::Timer body(type->IsTiberium ? FrameCost::OverlayResource : FrameCost::OverlayOther);
+					FrameCost::Add(type->IsTiberium ? FrameCost::OverlayResources : FrameCost::OverlayOthers);
+#endif
 					Rect render = cellptr->Overlay_Render_Rect();
 					Rect visible = Intersect(cliprect, render);
 					if (visible.Is_Valid()) {
@@ -2117,12 +2151,22 @@ void Tactical::Draw_Overlays(Rect const & area)
 					}
 				}
 			}
-			++cell.X;
-			--cell.Y;
 		}
 	}
 
 	// Draw shadows after all overlays in the band.
+#if defined(YR_X64_DX11)
+	FrameCost::Timer shadows(FrameCost::OverlayShadow, !shadowCells.empty());
+	for (auto *cellptr : shadowCells) {
+		if (!Intersect(cliprect, cellptr->Overlay_Shadow_Render_Rect()).Is_Valid()) continue;
+		Point2D pixel;
+		Coord_To_Pixel(Coord_Whole(Coord(cellptr->Fetch_CellID())), pixel);
+		pixel.X -= ISO_TILE_PIXEL_W / 2;
+		cellptr->Draw_Overlay_Shadow(pixel, cliprect);
+		FrameCost::Add(FrameCost::OverlayShadows);
+	}
+	shadowCells.clear();
+#else
 	for (iy = ycount + 1; iy >= 0; iy--) {
 		Cell step(iy / 2, (iy + 1) / 2);
 		Cell cell = base + step;
@@ -2146,6 +2190,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 			--cell.Y;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D71E0

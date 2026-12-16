@@ -46,13 +46,23 @@ FrameCost=1
 
 ### 长帧明细
 
-本地配置启用时，超过 33,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v3.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行（66 KiB），满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
+本地配置启用时，超过 20,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v5.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行，满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
 
 - frame_us 从输入前到下次同一位置，含同步等待、消息处理和帧末清理。失焦等待、场景挂起、外层菜单及结算前结束当前帧。采样器在两帧之间批量写盘。面板在输入后计时，帧边界略有差别。
 - input_us 包含输入、迷雾对象更新和性能面板更新。sync_us 记录 Sync_Delay，联机时可能含额外重绘。render_us 含缩放更新和常规 Map.Render。pan、background、sidebar、foreground、overlay、blit 分别定位平移、背景、Draw_It、前景、界面叠加和画面复制。
 - draw_shroud、tiles、buildings 细分背景更新。dirty_rects、dirty_cells、full_redraws 记录脏区、脏格和完整重绘次数。draw_objects 和 effects 分别计前景物体和后续光效。draw_units、draw_anims、draw_particles、draw_buildings、draw_other 与对应次数只覆盖 ObjectClass::Render 进入 Draw_It 的调用。
 - cpu_voxel 和 cpu_voxels 记录软件体素绘制耗时与次数，含阴影。voxel_queued 记录成功排队的体素。cpu_rle、rle_fallbacks 和 terrain_cpu 排查 RLE 与地形的 CPU 路径。queued_commands 是追加的命令数，scene_commands 是提交成功的场景命令数，两者受裁剪、复用和回放影响。
-- replay_selected、replay_published、replay_flush 计局部、已发布场景和显式清空时的 CPU 回放耗时。对应 replays 记录次数，replay_commands 含侧栏局部回放。submit_us 是 DX11 绘制回调的主线程耗时，present_us 是交换链 Present 调用耗时，含可能的等待。只记录游戏线程上的调用，无法直接计算 GPU 执行时间。阶段可以嵌套或在消息泵中触发，不可直接相加。
+- replay_selected、replay_published、replay_flush 计局部、已发布场景和显式清空时的 CPU 回放耗时。对应 replays 记录次数，replay_commands 含侧栏局部回放。submit_us 是 DX11 绘制回调的主线程耗时，present_us 是交换链 Present 调用耗时，含可能的等待。这两个计时只覆盖游戏线程上的调用。阶段可以嵌套或在消息泵中触发，不可直接相加。
+
+### x64 战场绘制和音效
+
+- `scene_raster_us` 计主线程调用时间。开启采样后，DX11 每 17 次场景提交抽取一次时间戳，避开 8 帧和 120 帧周期。每个设备只保留一组查询，延后读取时禁止刷新命令队列，未就绪则推迟下次采样。时钟不连续、设备重建或已经结批的结果丢弃。`gpu_scene_sample` 汇总只含有效样本，明细中的 `gpu_scene_sample_us` 回填到原帧，零值不代表 GPU 空闲。时间戳覆盖场景命令区间，不含后续呈现。
+- `redraw_reasons` 是位掩码。1 表示调用方要求完整重绘，2 表示滚动超出视口，4 表示需要恢复地形底图，8 表示延续上一绘制阶段的重绘，16 表示平移复制失败。完整重绘已覆盖脏区。局部绘制保持原有裁剪顺序。
+- `overlay_resources` 和 `overlay_others` 分别计资源和其他候选格次数，包含绘制前的裁剪判断。`overlay_shadows` 计可见阴影调用。对应耗时为 `overlay_resource_us`、`overlay_other_us`、`overlay_shadow_us`，其中触发的局部回放另记 `overlay_replay_us`。一个裁剪区只扫描一次可见格带，按原序暂存有覆盖物的格子。阴影必须在全部主体之后独立裁剪，所以第二遍只访问这些候选格。每格临时存一个指针，每次调用结束清空，跨帧只复用容量。
+- CPU 回放对非别名、写深度、行内没有环形缓冲跨界的普通着色和阴影使用专用绘制路径。保留地形的等深测试，依赖先前写入的 RLE、混合、扭曲和跨界行仍走原路径。
+- 音频设备初次打开和重新打开均请求 64 条通道，允许设备只提供 16 至 63 条。音乐和语音可以占用通道。`Limit=` 仍按音效单独限制。待处理事件池为 1,024 个，每个音效可登记 128 个样本。音频池和音效定义是运行时数据，不写入存档。音效缓存预算 16 MiB、最多 768 项。样本编号连续，每个索引槽占一个指针，命中时无需查链表。仅未命中且空间不足时从旧到新选择未锁定项，不能释放正在播放的样本。失效时随原有失效流程清除索引。
+- `audio_channels` 为本帧请求通道时设备已创建的通道总数，无请求时为零。分配耗时、抢占次数和拒绝次数分别为 `audio_channel_prepare_us`、`audio_preemptions`、`audio_rejected`。同类音效的 `Limit=` 淘汰不计入这两个次数。`audio_hits`、`audio_misses`、`audio_evictions`、`audio_failures` 记录缓存命中、未命中、淘汰及加载失败次数。`audio_cache_miss_us` 是未命中的总耗时，`peak_sample_us` 是最慢单次耗时，`peak_sample_id_plus_one` 减一得到该音频库的样本编号，零表示没有有效编号。
+- 与旧采样比较时，先用 `frame_us > 33000` 统一阈值，再单独看 20 至 33 毫秒区间。硬件帧率、1% Low 和音频竞争仍需同一地图、视角和速度的实机采样。
 
 ### 客户端启动与长帧定位
 

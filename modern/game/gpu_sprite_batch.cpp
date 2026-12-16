@@ -942,6 +942,17 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
     VoxelPixels voxelPixels;
     const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
+    // Ordinary opaque writes do not read the destination or sample it as
+    // live RLE input. Hoist mode, table and ring checks out of their pixels.
+    const bool direct = pending.depth && command.depthWrite && !command.Ordered_RLE();
+    const bool shadow = direct && command.mode == SceneRasterMode::ShadowSprite;
+    const bool opaque = direct && pending.alpha && !Is_Hud_Art(command) &&
+        (command.mode == SceneRasterMode::LitSprite || command.mode == SceneRasterMode::IndexedSprite ||
+         command.mode == SceneRasterMode::Voxel || Is_Terrain(command.mode));
+    const auto* palette = opaque ? batch.tables.data() + command.paletteOffset : nullptr;
+    const auto* shades = opaque ? batch.tables.data() + command.shadeOffset : nullptr;
+    const bool equal = Has_Terrain_Depth(command.mode);
+    const auto rowBytes = static_cast<RasterBufferAddress>(command.width) * sizeof(unsigned short);
     unsigned cursor = 0;
     for (int y = 0; y < command.height; ++y) {
         auto* dest = pixels + pitch * y;
@@ -949,6 +960,27 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
         auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
+        if ((opaque || shadow) &&
+            reinterpret_cast<RasterBufferAddress>(depth) + rowBytes <= DepthBuffer->Get_Buffer_End() &&
+            (shadow || reinterpret_cast<RasterBufferAddress>(alpha) + rowBytes <= AlphaBuffer->Get_Buffer_End())) {
+            auto* mirror = copyPixels ? copyPixels + stride * y : nullptr;
+            if (shadow) {
+                Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned, int incoming) {
+                    if (incoming >= depth[x]) return;
+                    dest[x] = static_cast<unsigned short>((dest[x] >> 1) & command.tint);
+                    if (mirror) mirror[x] = dest[x];
+                    depth[x] = static_cast<unsigned short>(incoming);
+                });
+            } else {
+                Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
+                    if (equal ? incoming > depth[x] : incoming >= depth[x]) return;
+                    dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
+                    if (mirror) mirror[x] = dest[x];
+                    depth[x] = static_cast<unsigned short>(incoming);
+                });
+            }
+            continue;
+        }
         const unsigned distance = warp ? row.firstColumn : 0;
         Decode_Scene_Row(command, row, bytes, voxelRow, y, dest, pitch, cursor,
             [&](int x, unsigned index, int incoming, const unsigned char* sample = nullptr) {

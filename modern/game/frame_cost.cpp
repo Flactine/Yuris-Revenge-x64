@@ -26,7 +26,8 @@ constexpr const char* names[] = {
     "fx_spotlight", "fx_laser", "fx_bolt", "fx_trail", "fx_beam",
     "tile_base", "tile_fog", "tile_overlay", "tile_terrain", "tile_shadow", "replay_select",
     "blit_setup", "blit_copy", "blit_fallback", "blit_publish", "publish_planes", "publish_commands", "input_controls", "input_screen_ai",
-    "audio_sort", "audio_service", "audio_cleanup", "audio_start", "audio_samples", "spotlight_replay", "anim_replay"
+    "audio_sort", "audio_service", "audio_cleanup", "audio_start", "audio_samples", "spotlight_replay", "anim_replay",
+    "audio_channel_prepare", "audio_cache_miss", "overlay_resource", "overlay_other", "overlay_shadow", "overlay_replay", "gpu_scene_sample"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -36,7 +37,9 @@ constexpr const char* counters[] = {
     "client_launch", "game_speed", "process_cpus", "ddraw_loaded", "warp_presents",
     "cpu_time_valid", "events_executed", "peak_event_type", "peak_event_us", "ai_calls", "peak_ai_rtti", "peak_ai_us", "shadow_culls",
     "terrain_budget_drops", "terrain_reused", "visible_compared_pixels", "visible_fallbacks", "peak_ai_anim_index_plus_one",
-    "spotlight_queued", "spotlight_fallback", "peak_draw_anim_index_plus_one", "peak_draw_anim_us", "audio_event_count"
+    "spotlight_queued", "spotlight_fallback", "peak_draw_anim_index_plus_one", "peak_draw_anim_us", "audio_event_count",
+    "audio_hits", "audio_misses", "audio_evictions", "audio_failures", "peak_sample_id_plus_one", "peak_sample_us",
+    "audio_channels", "audio_preemptions", "audio_rejected", "overlay_resources", "overlay_others", "overlay_shadows", "redraw_reasons"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -108,8 +111,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",audio_event_count,peak_ai_anim_name,peak_draw_anim_name"))
-                    swprintf_s(details, L"%ls.slow-v4.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",redraw_reasons,peak_ai_anim_name,peak_draw_anim_name"))
+                    swprintf_s(details, L"%ls.slow-v5.csv", path);
                 std::fclose(old);
             }
         }
@@ -224,6 +227,25 @@ void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexP
         peak = elapsed;
         metrics[event ? PeakEventType : PeakAiRtti] = kind;
         if (!event) metrics[PeakAiAnimIndexPlusOne] = animIndexPlusOne;
+    }
+}
+SceneSample CaptureScene() {
+    return {report->match, report->frame, report->used};
+}
+void RecordScene(SceneSample sample, unsigned us) {
+    // The query finishes later. Never charge the receiving frame or the next match.
+    if (!report || sample.batch != report->match) return;
+    report->data[Group(sample.frame)][GpuScene].Record(us);
+    if (sample.slot < report->used && report->slow[sample.slot].frame == sample.frame)
+        report->slow[sample.slot].us[GpuScene] = us;
+}
+void RecordAudioMiss(int id, long long start) {
+    if (!start || !active) return;
+    const auto elapsed = Record(AudioCacheMiss, start) - start;
+    const auto us = static_cast<unsigned>(elapsed * 1000000 / report->frequency);
+    if (++metrics[AudioMisses] == 1 || us > metrics[PeakSampleUs]) {
+        metrics[PeakSampleUs] = us;
+        metrics[PeakSampleIdPlusOne] = id >= 0 ? static_cast<unsigned>(id) + 1 : 0;
     }
 }
 void EndWork() {
