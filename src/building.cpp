@@ -3745,6 +3745,23 @@ static inline void Replay_Anim(BuildingClass * building, BAnimType anim, bool da
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Super_Uses_Charged_Art(BuildingClass const &site)
+{
+	// SuperWeapon indexes the owner's list. Type only identifies the behavior
+	// and several independent timers can share it.
+	const auto slot = site.Class->SuperWeapon;
+	if (!site.House || unsigned(slot) >= unsigned(site.House->SuperWeapon.Count())) return false;
+	const auto *power = site.House->SuperWeapon[slot];
+	if (!power || !power->IsPresent) return false;
+	if (power->IsReady) return true;
+	const float minutes = site.Class->ChargedAnimTime;
+	if (minutes > 990.0f) return false; // No advance animation configured.
+	const int left = power->Control.Value();
+	return left > 0 && left <= minutes * TICKS_PER_MINUTE;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00445F80
 void BuildingClass::Grand_Opening(bool captured)
 {
@@ -3796,6 +3813,10 @@ void BuildingClass::Grand_Opening(bool captured)
 			}
 
 			if (Class->SuperWeapon != SUPER_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Begin_Anim(Super_Uses_Charged_Art(*this) ? BANIM_SUPER_THREE : BANIM_SUPER_ONE,
+					HealthRatio <= Rule->ConditionYellow);
+#else
 				for (int i = 0; i < House->SuperWeapon.Count(); i++) {
 					SuperClass * super = House->SuperWeapon[i];
 					if (super->Class->Type == Class->SuperWeapon) {
@@ -3806,6 +3827,7 @@ void BuildingClass::Grand_Opening(bool captured)
 						}
 					}
 				}
+#endif
 			}
 
 			if (Is_Turret_Equipped() && !Class->IsTurretAnimAVoxel) {
@@ -7609,6 +7631,22 @@ void BuildingClass::Animation_AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->SuperWeapon != SUPER_NONE && Get_Mission() != MISSION_CONSTRUCTION &&
+		Get_Mission() != MISSION_DECONSTRUCTION && MissionQueue != MISSION_DECONSTRUCTION &&
+		(Anim_Active(BANIM_SUPER_ONE) || Anim_Active(BANIM_SUPER_THREE))) {
+		const bool charged = Super_Uses_Charged_Art(*this);
+		const auto previous = charged ? BANIM_SUPER_ONE : BANIM_SUPER_THREE;
+		if (Anim_Active(previous)) {
+			const bool damaged = HealthRatio <= Rule->ConditionYellow;
+			const auto transition = charged ? BANIM_SUPER_TWO : BANIM_SUPER_FOUR;
+			End_Anim(previous);
+			Replay_Anim(this, transition, damaged);
+			if (!Anim_Active(transition))
+				Replay_Anim(this, charged ? BANIM_SUPER_THREE : BANIM_SUPER_ONE, damaged);
+		}
+	}
+#else
 	if (Class->SuperWeapon != SUPER_NONE && Get_Mission() != MISSION_CONSTRUCTION && Get_Mission() != MISSION_DECONSTRUCTION && Class->ChargedAnimTime <= 990.0f) {
 		for (int i = 0; i < House->SuperWeapon.Count(); i++) {
 			SuperClass * super = House->SuperWeapon[i];
@@ -7627,6 +7665,7 @@ void BuildingClass::Animation_AI(void)
 			}
 		}
 	}
+#endif
 
 	if (!Is_Turret_Equipped() || Get_Mission() == MISSION_CONSTRUCTION || Get_Mission() == MISSION_DECONSTRUCTION) {
 		if (stagechange) {
@@ -7909,6 +7948,15 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 						}
 						break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					case BANIM_SUPER_TWO:
+					case BANIM_SUPER_FOUR:
+						// A launch, reset or capture may occur during the transition.
+						if (anim->TimeToDie && Can_Restore_Active_Anim(*this))
+							Replay_Anim(this, Super_Uses_Charged_Art(*this) ? BANIM_SUPER_THREE : BANIM_SUPER_ONE,
+								HealthRatio <= Rule->ConditionYellow);
+						break;
+#else
 					case BANIM_SUPER_TWO:
 						if (anim->TimeToDie) {
 							Replay_Anim(this, BANIM_SUPER_THREE, HealthRatio <= Rule->ConditionYellow);
@@ -7920,6 +7968,7 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 							Replay_Anim(this, BANIM_SUPER_ONE, HealthRatio <= Rule->ConditionYellow);
 						}
 						break;
+#endif
 				}
 				break;
 			}

@@ -64,6 +64,57 @@ static void PowersChecks(RulesClass &rules)
     HouseTypeClass country("PCTEST");
     HouseClass owner(&country);
     {
+        struct Station final : BuildingClass {
+            using BuildingClass::BuildingClass;
+            CellClass cell;
+            CellClass *Get_Cell_Ptr() const override { return const_cast<CellClass *>(&cell); }
+            LightConvertClass *GetRemapColour() const override { return nullptr; }
+        };
+        BuildingTypeClass station("SWART");
+        station.MaxStrength = 100;
+        station.ChargedAnimTime = 1;
+        Station b(&station, &owner);
+        b.IsActive = true;
+        b.Strength = 100;
+        b.CurrentMission = MISSION_GUARD;
+        station.SuperWeapon = dom.HeapID;
+        auto &primary = *owner.SuperWeapon[dom.HeapID];
+        auto &duplicate = *owner.SuperWeapon[backup.HeapID];
+        const auto oldType = backup.Type;
+        // A separate entry with a zero timer happens to have the matching behavior ID.
+        backup.Type = dom.HeapID;
+        auto tick = [&](BAnimType slot) {
+            b.Anims[slot] = new AnimClass;
+            b.Animation_AI();
+            const bool retained = b.Anim_Active(slot);
+            b.End_Anim(slot);
+            return retained;
+        };
+        Check(tick(BANIM_SUPER_ONE), "super art stays idle before the first grant");
+        primary.IsPresent = true;
+        primary.Control = 9000;
+        Check(tick(BANIM_SUPER_ONE), "super art ignores an ungranted duplicate behavior with a zero timer");
+        primary.Control = 901;
+        Check(tick(BANIM_SUPER_ONE), "super art stays idle above the configured threshold");
+        primary.Control = 900;
+        Check(!tick(BANIM_SUPER_ONE), "super art opens at the configured minute");
+        primary.Control = 0;
+        primary.IsReady = true;
+        duplicate.IsPresent = true;
+        duplicate.Control = 9000;
+        Check(tick(BANIM_SUPER_THREE), "super art ignores another entry recharging while ready");
+        primary.IsReady = false;
+        primary.Control = 9000;
+        duplicate.Control = 0;
+        Check(!tick(BANIM_SUPER_THREE), "super art closes after use despite an unrelated zero timer");
+        b.CurrentMission = MISSION_DECONSTRUCTION;
+        Check(tick(BANIM_SUPER_THREE), "super art does not restart during sale");
+        station.SuperWeapon = SUPER_NONE;
+        backup.Type = oldType;
+        duplicate.IsPresent = primary.IsPresent = false;
+        primary.Control = 0;
+    }
+    {
         struct Emitter final : BuildingClass {
             using BuildingClass::BuildingClass;
             Coord Fire_Coord(int, Point3D) const override { return Coord(1300, 1700, 480); }
