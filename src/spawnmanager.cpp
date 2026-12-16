@@ -6,6 +6,7 @@
 #include "spawnmgr.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "jumpjet.h"
+#include "game/passenger_limbo.h"
 #endif
 #include "geometry.h"
 #include "weapon.h"
@@ -332,7 +333,13 @@ void SpawnManagerClass::AI()
 				SpawnedNodes[i]->Unit->QueueMission(MISSION_ATTACK, false);
 			} else if (unit->Get_Cell() == Owner->Get_Cell() &&
 					   unit->PositionCoord.Z - Owner->PositionCoord.Z < 20) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Docking sends a full detach just like deletion. Keep this live
+				// plane associated with its bay during that notification only.
+				YR::Game::PassengerLimbo::Enter(*unit);
+#else
 				unit->Limbo();
+#endif
 				SpawnedNodes[i]->Status = 6;
 				SpawnedNodes[i]->SpawnTimer = ReloadRate;
 			} else {
@@ -498,8 +505,15 @@ bool SpawnManagerClass::UpdateTarget(void)
 }
 
 // FUNCTION: GAMEMD 0x006B7C60
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr, bool removed)
+#else
 void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ptr) return;
+#endif
 	if (ptr == Target) {
 		Target = 0;
 		if (!NewTarget) {
@@ -514,7 +528,12 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 	for (int index = SpawnedNodes.Count() - 1; index >= 0; index--) {
 		if (ptr == SpawnedNodes[index]->Unit) {
 			SpawnControl * node = SpawnedNodes[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// The final expiry notification precedes strength/active-state changes.
+			if (!removed && node->Unit->Strength > 0 && !node->Unit->IsKamikaze && node->IsSpawnMissile != 1) {
+#else
 			if (node->Unit->Strength > 0 && !node->Unit->IsKamikaze && node->IsSpawnMissile != 1) {
+#endif
 				return;
 			}
 			node->Unit = 0;

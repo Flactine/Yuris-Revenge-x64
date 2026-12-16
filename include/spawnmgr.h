@@ -65,7 +65,11 @@ class SpawnManagerClass : public AbstractClass
 		void KillNodes(bool preserveDocked);
 #endif
 		bool UpdateTarget(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void UnlinkPointer(AbstractClass * ptr, bool removed = false);
+#else
 		void UnlinkPointer(AbstractClass * ptr);
+#endif
 		void SetTarget(AbstractClass * target);
 		void ResetTarget(void);
 		int CountLaunchingSpawns(void);

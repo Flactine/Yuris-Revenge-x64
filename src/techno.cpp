@@ -7720,8 +7720,9 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 
 	if (SpawnManager != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (target != this || (all && !YR::Game::PassengerLimbo::Boarding(target)))
-			SpawnManager->UnlinkPointer((AbstractClass *)target);
+		const bool removed = all && !YR::Game::PassengerLimbo::Boarding(target);
+		if (target != this || removed)
+			SpawnManager->UnlinkPointer((AbstractClass *)target, removed);
 #else
 		SpawnManager->UnlinkPointer((AbstractClass *)target);
 #endif

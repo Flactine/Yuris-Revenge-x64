@@ -166,6 +166,10 @@ struct JumpjetChecks {
         unit.NavCom = nullptr;
         struct Plane final : AircraftClass {
             bool In_Air() const override { return false; }
+            bool Limbo() override {
+                SpawnOwner->Detach(this, true);
+                return IsInLimbo = true;
+            }
             bool Unlimbo(Coord const &, Dir256) override { return true; }
             void Assign_Destination(AbstractClass *dest, bool) override { NavCom = dest; }
             RadioMessageType Receive_Message(RadioClass *, RadioMessageType msg, RadioMessageParam &) override {
@@ -209,6 +213,28 @@ struct JumpjetChecks {
         manager.AI();
         check(node->Status == SPAWN_PREPARING && plane.NavCom == &tile,
             "B06 stationary hovering carrier sends its missile to the assigned target");
+        manager.UpdateTimer = 0;
+        manager.Status = 0;
+        manager.Target = manager.NewTarget = nullptr;
+        manager.ReloadRate = 14;
+        manager.RegenRate = 37;
+        unit.SpawnManager = &manager;
+        plane.SpawnOwner = &unit;
+        plane.Position = unit.Position;
+        plane.IsInLimbo = plane.IsKamikaze = false;
+        node->IsSpawnMissile = 0;
+        node->Status = SPAWN_RETURNING;
+        manager.AI();
+        check(node->Unit == &plane && node->Status == SPAWN_RELOADING && node->SpawnTimer.Value() == 14,
+            "D212 returning aircraft remains attached while entering reload limbo");
+        unit.Detach(&plane, false);
+        check(node->Unit == &plane && node->Status == SPAWN_RELOADING,
+            "D212 temporary disappearance preserves the living aircraft");
+        unit.Detach(&plane, true);
+        check(!node->Unit && node->Status == SPAWN_DEAD && node->SpawnTimer.Value() == 37,
+            "D212 final expiry releases even a full-health spawn and starts regeneration");
+        unit.SpawnManager = nullptr;
+        plane.SpawnOwner = nullptr;
         node->Status = SPAWN_DEAD;
         node->Unit = nullptr;
         plane.NavCom = nullptr;
