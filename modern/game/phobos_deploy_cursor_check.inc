@@ -191,6 +191,15 @@ struct JumpjetChecks {
         pad.Do_MISSION_GUARD();
         check(pad.MissionQueue == MISSION_REPAIR, "B06 damaged full-ammo aircraft on its original pad requests repair");
         pad.RadioLinks[0] = nullptr;
+        infantry.Occupier = true;
+        soldier.Set_Mission(MISSION_CAPTURE);
+        pad.Strength = 100;
+        pad.IsActive = true;
+        soldier.NavCom = &pad;
+        soldier.Detach(&pad, false);
+        check(soldier.NavCom == &pad, "D211 temporary disappearance preserves a pending garrison order");
+        soldier.Detach(&pad, true);
+        check(!soldier.NavCom, "D211 final removal clears a garrison destination even at full health");
         owner.Tracking_Remove(&pad);
 
         WeaponTypeClass launcher("B06SPAWN");
