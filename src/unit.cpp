@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/building_status.h"
 #endif
 #include "ftimer.h"
 #include "geometry.h"
@@ -1843,7 +1844,11 @@ void UnitClass::Per_Cell_Process(PCPType why)
 
 		BuildingClass * building = Get_Cell_Ptr()->Cell_Building();
 
-		if (Get_Mission() == MISSION_EATEN && building != NULL && (building == NavCom || building == TarCom)) {
+		if (Get_Mission() == MISSION_EATEN && building != NULL && (building == NavCom || building == TarCom)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& (!building->Class->Grinding || BuildingStatus::Can_Grind(*building, *this))
+#endif
+			) {
 			if (building->Tag != NULL) {
 				building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 			}
@@ -4003,6 +4008,12 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 	if (action == ACTION_SELECT && House->Is_Player_Control() &&
 		techno != NULL && techno->House->Is_Ally(this) &&
 		!techno->IsBeingWarpedOut()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (object->Fetch_RTTI() == RTTI_BUILDING) {
+			const auto &site = *static_cast<const BuildingClass *>(object);
+			if (site.Class->Grinding) return BuildingStatus::Can_Grind(site, *this) ? ACTION_EATEN : ACTION_NO_ENTER;
+		}
+#endif
 		if (object->Fetch_RTTI() == RTTI_BUILDING &&
 			((UnitClass *)this)->Transmit_Message(
 				RADIO_CAN_LOAD, (RadioClass *)object) == RADIO_ROGER) {

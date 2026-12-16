@@ -9,6 +9,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "jumpjet.h"
 #include "game/ares_ore.h"
+#include "game/building_status.h"
 #include "game/animation_tick.h"
 #include "game/ares_operator.h"
 #include "game/ares_hijack.h"
@@ -685,6 +686,16 @@ int FootClass::Do_MISSION_CAPTURE(void)
 // FUNCTION: GAMEMD 0x004D4CB0
 int FootClass::Do_MISSION_EATEN(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *destination = NavCom ? NavCom : TarCom;
+	if (destination && destination->RTTI == RTTI_BUILDING) {
+		const auto &site = *static_cast<const BuildingClass *>(destination);
+		if (site.Class->Grinding && !BuildingStatus::Can_Grind(site, *this)) {
+			Assign_Target(NULL);
+			Assign_Destination(NULL);
+		}
+	}
+#endif
 	InfantryClass * inf = (this == NULL) ? NULL : (RTTI == RTTI_INFANTRY) ? (InfantryClass *)this : NULL;
 
 	if (TarCom != NULL && TarCom->RTTI == RTTI_BUILDING && NavCom == NULL && inf != NULL && (inf->Class->IsBomber || inf->Has_Ability(ABILITY_C4) || inf->Class->IsEngineer)) {
@@ -4631,6 +4642,9 @@ bool FootClass::EnterGrinder(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = House->Grinders.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Grinders[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!BuildingStatus::Can_Grind(*building, *this)) continue;
+#endif
 		int dist = (Center_Coord() - building->Center_Coord()).Length();
 		if (dist < bestdist) {
 			bestdist = dist;

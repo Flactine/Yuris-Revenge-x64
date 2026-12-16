@@ -1230,6 +1230,7 @@ int main()
     PhobosBridgeChecks();
     RefineryFunds();
     PhobosDockChecks(owner);
+    PhobosGrinderChecks(owner);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

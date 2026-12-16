@@ -34,6 +34,91 @@ static void PhobosDockChecks(HouseClass &owner)
     --ScenarioInit;
 }
 
+static void PhobosGrinderChecks(HouseClass &owner)
+{
+    UnitTypeClass tank("D59TANK");
+    InfantryTypeClass soldier("D59INF");
+    BuildingTypeClass grinder("D59MILL");
+    struct Mill final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        Coord Center_Coord() const override { return Position; }
+        bool CanBeSelected() const override { return true; }
+    } site(&grinder, &owner);
+    struct Vehicle final : UnitClass {
+        ~Vehicle() override { Class = nullptr; House = nullptr; }
+    } unit;
+    struct Troop final : InfantryClass {
+        ~Troop() override { Class = nullptr; House = nullptr; }
+    } man;
+    const auto human = owner.IsHuman;
+    const auto debug = Debug_Map;
+    auto *player = PlayerPtr;
+    const int init = ScenarioInit;
+    owner.IsHuman = Debug_Map = true;
+    PlayerPtr = &owner;
+    ScenarioInit = 0;
+    CellClass cell;
+    cell.CellID = Cell(8, 8);
+    const int length = Map.Array.Length(), slot = 8 + 8 * MAP_CELL_H;
+    if (length <= slot) Map.Array.Resize(slot + 1);
+    auto *old = slot < length ? Map.Array[slot] : nullptr;
+    Map.Array[slot] = &cell;
+    cell.IsMapped = true;
+    site.Position = unit.Position = man.Position = Coord(cell.CellID);
+    unit.Class = &tank;
+    man.Class = &soldier;
+    unit.House = man.House = &owner;
+    site.BState = BSTATE_IDLE;
+    site.IsOn = true;
+    site.CurrentMission = MISSION_GUARD;
+    site.Strength = grinder.MaxStrength = 100;
+    grinder.Grinding = grinder.IsRepairable = true;
+    grinder.MaxPassengers = 0;
+    grinder.InfantryAbsorb = true;
+    grinder.UnitAbsorb = false;
+    tank.MZone = soldier.MZone = MZONE_NORMAL;
+    RadioMessageParam param = 0;
+    const auto accepted = [&](RadioClass &from) {
+        return site.Receive_Message(&from, RADIO_CAN_LOAD, param) == RADIO_ROGER;
+    };
+    Check(!site.IsAbsorbAllowed(), "D59 grinder filters do not enable passenger storage");
+    Check(accepted(man) && !accepted(unit), "D59 infantry-only grinder needs no passenger capacity");
+    Check(unit.What_Action(&site, true) == ACTION_NO_ENTER, "D60 rejected vehicle has a no-enter cursor");
+    Check(man.What_Action(&site, true) == ACTION_EATEN, "D59 accepted infantry use the grind command");
+    grinder.InfantryAbsorb = false;
+    grinder.UnitAbsorb = true;
+    Check(!accepted(man) && accepted(unit), "D59 vehicle-only grinder rejects infantry");
+    Check(unit.What_Action(&site, true) == ACTION_EATEN, "D60 accepted vehicles can enter a grinder");
+    Check(man.What_Action(&site, true) == ACTION_NO_ENTER, "D59 rejected infantry have a no-enter cursor");
+    soldier.IsEngineer = true;
+    Check(man.What_Action(&site, true) == ACTION_NO_GREPAIR, "D61 full vehicle-only grinder refuses engineers");
+    site.Strength = 50;
+    Check(man.What_Action(&site, true) == ACTION_GREPAIR, "D61 damaged grinder still accepts repairs");
+    site.Strength = 100;
+    grinder.UnitAbsorb = false;
+    Check(accepted(man) && accepted(unit), "D59 default grinders admit both categories");
+    {
+        HouseClass ally(owner.Class);
+        ally.IsHuman = true;
+        ally.Add_Starting_Allies(1u << owner.HeapID);
+        PlayerPtr = man.House = &ally;
+        Check(man.What_Action(&site, true) == ACTION_NO_GREPAIR && !BuildingStatus::Can_Grind(site, man),
+            "D61 engineers cannot be recycled at a full allied grinder");
+        PlayerPtr = man.House = &owner;
+    }
+    site.CurrentMission = MISSION_DECONSTRUCTION;
+    Check(!accepted(unit) && !accepted(man), "D59 selling grinders refuse both categories");
+    site.CurrentMission = MISSION_GUARD;
+    site.IsOn = false;
+    Check(!accepted(unit) && !accepted(man), "D59 disabled grinder refuses both categories");
+    Map.Array[slot] = old;
+    if (length <= slot) Map.Array.Resize(length);
+    PlayerPtr = player;
+    owner.IsHuman = human;
+    Debug_Map = debug;
+    ScenarioInit = init;
+}
+
 static void PhobosBoardingChecks(HouseClass &owner)
 {
     UnitTypeClass vehicle("D207BUS");

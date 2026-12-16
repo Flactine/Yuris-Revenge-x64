@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/building_status.h"
 #endif
 #include "geometry.h"
 #include "infantry.h"
@@ -821,7 +822,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 
 		if (Mission == MISSION_EATEN) {
 			building = cellptr->Cell_Building();
-			if (building != NULL && (building == NavCom || building == TarCom)) {
+			if (building != NULL && (building == NavCom || building == TarCom)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& (!building->Class->Grinding || BuildingStatus::Can_Grind(*building, *this))
+#endif
+			) {
 				if (building->Tag) {
 					building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 				}
@@ -2602,7 +2607,11 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		if (!AresDefence::Repairable(*bldg->Class)) goto not_engineer_building;
 #endif
 		if (bldg->HealthRatio == Rule->ConditionGreen) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return BuildingStatus::Can_Grind(*bldg, *this) ? ACTION_EATEN : ACTION_NO_GREPAIR;
+#else
 			return(bldg->Class->Grinding ? ACTION_EATEN : ACTION_NO_GREPAIR);
+#endif
 		}
 		return(ACTION_GREPAIR);
 	}
@@ -2722,10 +2731,10 @@ not_engineer_building:
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class->Ivan && House->Is_Player_Control() && action == ACTION_ATTACK && !control && object->Fetch_RTTI() == RTTI_BUILDING &&
-		House->Is_Ally(object) && ((BuildingClass const *)object)->Class->Grinding &&
-		!object->IsBeingWarpedOut()) {
-		return ACTION_EATEN;
+	if ((action == ACTION_SELECT || (Class->Ivan && action == ACTION_ATTACK && !control)) &&
+		object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control() && House->Is_Ally(object)) {
+		const auto &site = *static_cast<const BuildingClass *>(object);
+		if (site.Class->Grinding) return BuildingStatus::Can_Grind(site, *this) ? ACTION_EATEN : ACTION_NO_ENTER;
 	}
 #endif
 	if (House->Is_Player_Control() && action == ACTION_ATTACK && Class->Ivan) {
@@ -2847,9 +2856,11 @@ not_engineer_building:
 		}
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (action == ACTION_SELECT && object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control() && !object->IsStrange() && ((BuildingClass const *)object)->Class->Grinding) {
 		return((object->Owner_HouseClass() == PlayerPtr) ? ACTION_EATEN : ACTION_NO_ENTER);
 	}
+#endif
 
 	if (House->Is_Player_Control() && action == ACTION_NONE) {
 		if (Can_Player_Move()) {

@@ -525,6 +525,24 @@ static bool Compatible_Dock(const BuildingTypeClass &dock, const TechnoTypeClass
 	return dock.Naval == entrant.Naval || entrant.MZone == MZONE_AMPHIBIOUS ||
 		entrant.MZone == MZONE_AMPHIBIOUS_DESTROYER || entrant.MZone == MZONE_AMPHIBIOUS_CRUSHER;
 }
+
+bool BuildingStatus::Can_Grind(const BuildingClass &site, const RadioClass &entrant)
+{
+	const auto &type = *site.Class;
+	const auto kind = entrant.Fetch_RTTI();
+	if (!type.Grinding || (kind != RTTI_UNIT && kind != RTTI_INFANTRY) ||
+		!site.House || site.House != entrant.Owner_HouseClass() || !site.IsOn || site.Strength <= 0 ||
+		site.BState == BSTATE_CONSTRUCTION || site.IsBeingWarpedOut() || site.IsWarpingIn()) return false;
+	const auto mission = site.Get_Mission();
+	if (mission == MISSION_CONSTRUCTION || mission == MISSION_DECONSTRUCTION) return false;
+
+	// On grinders these flags filter entrants, not passenger slots.
+	if ((type.UnitAbsorb || type.InfantryAbsorb) &&
+		!(kind == RTTI_UNIT ? type.UnitAbsorb : type.InfantryAbsorb)) return false;
+	const auto *mobile = entrant.Techno_Type_Class();
+	return mobile && !mobile->BalloonHover && !(kind == RTTI_UNIT && mobile->MZone == MZONE_FLYER) &&
+		Compatible_Dock(type, *mobile);
+}
 #endif
 
 // FUNCTION: GAMEMD 0x0043C2D0
@@ -535,6 +553,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 		case RADIO_CAN_LOAD:
 			BASECLASS::Receive_Message(from, message, param);
 			if (!House->Is_Ally(from)) return(RADIO_STATIC);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->Grinding) return BuildingStatus::Can_Grind(*this, *from) ? RADIO_ROGER : RADIO_NEGATIVE;
+#endif
 			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION || (!ScenarioInit && !HasFreeLink((TechnoClass *)from) && !Class->UnitAbsorb && !Class->InfantryAbsorb)) return(RADIO_NEGATIVE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!Compatible_Dock(*Class, *from->Techno_Type_Class())) return RADIO_NEGATIVE;
@@ -11052,6 +11073,9 @@ void BuildingClass::Absorb_Passenger(FootClass *passenger)
 
 bool BuildingClass::IsAbsorbAllowed(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Grinding) return false;
+#endif
 	return(Class->UnitAbsorb || Class->InfantryAbsorb);
 }
 
