@@ -35,6 +35,8 @@ extern bool DAT_00B0FE64;
 extern bool AllowVoice;
 extern QueueClass<EventClass, MAX_EVENTS * 2> MirrorList;
 bool __fastcall Planning_Can_Add();
+int __fastcall Add_Compressed_Events(void*, int, int, int, int, int*);
+int __fastcall Extract_Compressed_Events(void*, int);
 bool __fastcall Planning_Add_Order(TechnoClass*, EventClass*);
 int __fastcall Planning_Event_Result(PlanningTokenClass*, EventClass const&);
 
@@ -182,6 +184,54 @@ int main()
     };
     burst(OutList);
     burst(MirrorList);
+
+    // A compressed run only sends Whom for subsequent orders. Check both ends.
+    Session.FrameSendRate = 1;
+    auto roundTrip = [](char planning, bool follow, bool same, bool differentLeader = false) {
+        OutList.Init();
+        DoList.Init();
+        EventClass first;
+        first.Type = EventClass::MEGAMISSION;
+        first.Data.MegaMission = {};
+        first.Data.MegaMission.Whom = {101, RTTI_UNIT};
+        first.Data.MegaMission.Mission = MISSION_MOVE;
+        first.Data.MegaMission.Slot = -1; // sender owns this byte
+        EventClass second = first;
+        second.Data.MegaMission.Whom = {102, RTTI_UNIT};
+        second.Data.MegaMission.IsPlanningEvent = planning;
+        if (follow) second.Data.MegaMission.Follow = {103, RTTI_UNIT};
+        if (differentLeader) first.Data.MegaMission.Follow = {104, RTTI_UNIT};
+        if (same) {
+            first.Data.MegaMission.IsPlanningEvent = planning;
+            first.Data.MegaMission.Follow = second.Data.MegaMission.Follow;
+        }
+        Require(OutList.Add(first) && OutList.Add(second), "enqueue pair of orders");
+        unsigned char packet[256] = {};
+        EventClass header;
+        header.Type = EventClass::FRAMESYNC;
+        header.ID = 0;
+        header.Frame = 1;
+        header.Data.FrameInfo = {};
+        constexpr int prefix = offsetof(EventClass, Data) + sizeof(header.Data.FrameInfo);
+        std::memcpy(packet, &header, prefix);
+        int added = 0;
+        int size = Add_Compressed_Events(packet, sizeof(packet), 1, prefix, 2, &added);
+        Require(added == 2 && DoList.Count == 2 && packet[prefix + 1] == (same ? 2 : 1),
+                "only merge orders with matching planning and follow state");
+        DoList.Init();
+        Require(Extract_Compressed_Events(packet, size) == 2, "decode both orders with valid cache slots");
+        Require(DoList[0].Data.MegaMission.IsPlanningEvent == first.Data.MegaMission.IsPlanningEvent &&
+                DoList[1].Data.MegaMission.IsPlanningEvent == planning &&
+                DoList[0].Data.MegaMission.Follow == first.Data.MegaMission.Follow &&
+                DoList[1].Data.MegaMission.Follow == second.Data.MegaMission.Follow &&
+                DoList[1].Data.MegaMission.Whom == second.Data.MegaMission.Whom, "preserve order state on peer");
+        DoList.Init();
+    };
+    roundTrip(1, false, false);
+    roundTrip(2, false, false);
+    roundTrip(0, true, false);
+    roundTrip(0, true, false, true);
+    roundTrip(1, true, true);
 
     EventClass move;
     move.Type = EventClass::MEGAMISSION;

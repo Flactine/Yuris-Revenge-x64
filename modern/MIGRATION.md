@@ -57,6 +57,14 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 
 直连时 Port 表示 UDP 端口。设置 `[Tunnel]` 的 Ip 与 Port 时，各玩家的 Port 表示中转编号，客户端使用临时本地端口。对局双方需使用相同的 x64 协议。每次开局按阵营顺序计算一次配置摘要，分块读取一次地图以区分同名文件，同时比较规则、AI 和美术标识。最多等待 30 秒，每 250 毫秒向最多 7 个指定对端重发确认。所有人双向确认且主机唯一后才加载地图。对战重用游戏的局域网进度、命令和同步流程。每局只建一次按阵营编号索引的端点表，收发单播不扫描玩家，广播按目的地各发送一次。
 
+对照 CnCNet/yrpp-spawner 的 b07c14f，当前仍有以下差异。客户端写出配置不代表 x64 已执行对应逻辑。
+
+- 尚未接入按席位设置的 CreditsFactor，以及 DefeatedBecomesObserver 和 ContinueWithoutHumans 对出局流程的控制。开局旁观与战败转旁观需分别验证。
+- 尚未接入客户端 AutoSaveInterval、AutoSaveCount 和 NextAutoSaveNumber 的自动存档轮换。单机读档只接受本地存档文件名。
+- 启动器会拒绝 ReplayFile 和联机读档。联机新局只支持同协议的 x64 客户端。
+
+联机压缩命令仅在任务、目标、目的地、跟随对象和路径点状态都相同时复用首条命令。每次只比较相邻命令，不增加队列扫描。用 `modern/game/check_type_selection.ps1` 验证实际编码和解码。
+
 回归可从 `modern/network/check` 运行 `spawn_handshake`，从 x64 开发环境运行 `modern/game/check_skirmish_seed_preparation.ps1` 复核席位。双端对照使用 XMP29U2.MAP、种子 12345、两名玩家和相反的本机排列。只在一端选择并展开基地车，核对两端建筑数首次增加的帧号。比较共同对战区间的 F2 帧头、所有 O 记录及 H 记录，分别确认双方本机控制位指向各自阵营。E 摘要包含本机控制位，退出帧的本地中止标记也可能不同。
 
 ## 首批可并行领取的任务

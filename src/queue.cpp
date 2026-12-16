@@ -3846,15 +3846,25 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 		if (prevevent.Type == 4) {
 			if (eventtype == 4) {
 				#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!cached && numunits < 128 &&
+				// Only Whom survives compression for later units in this run.
+				auto same_target = [](const xTargetClass &a, const xTargetClass &b) {
+					return a.RTTI == b.RTTI && (!a.Is_Valid() || a.ID == b.ID);
+				};
+				const auto &next = OutList.First().Data.MegaMission;
+				const auto &prev = prevevent.Data.MegaMission;
+				mission = next.Mission;
+				if (!cached && numunits < 128 && mission == prev.Mission &&
+					next.IsPlanningEvent == prev.IsPlanningEvent &&
+					same_target(next.Target, prev.Target) && same_target(next.Destination, prev.Destination) &&
+					same_target(next.Follow, prev.Follow)) {
 #else
 				if (!cached &&
-#endif
 					(mission = OutList.First().Data.MegaMission.Mission) ==
 						(char)prevevent.Data.MegaMission.Mission &&
 					(OutList.First().Data.MegaMission.Target == prevevent.Data.MegaMission.Target) &&
 					(OutList.First().Data.MegaMission.Destination ==
 					 prevevent.Data.MegaMission.Destination)) {
+#endif
 					if (Debug_Print_Events) {
 						DebugString("      adding Whom:%x Mission:%s Target:%x Dest:%x\n",
 									OutList.First().Data.MegaMission.Whom.Encode(), MissionClass::Mission_Name((MissionType)mission),
@@ -3954,6 +3964,10 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 				*((char *)buf + size) = 4;
 				whom = (char *)buf + size + 2;
 				memcpy(whom, &OutList.First().Data, datasize);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Single orders have no cache entry. The decoder still validates Slot.
+				whom[offsetof(EventClass::EventData::MegaMissionData, Slot)] = 0;
+#endif
 				units = whom + datasize;
 				size += datasize + 2;
 			}
