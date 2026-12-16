@@ -1142,13 +1142,27 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				FrameCost::Timer tiles_cost(FrameCost::Tiles);
+				FrameCost::Timer tile_part(FrameCost::TileBase);
 #endif
 				Render_Tiles(xpanrect, ypanrect, fullredraw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tile_part.Next(FrameCost::TileFog);
+#endif
 				Render_Fogged_Objects(xpanrect, ypanrect, fullredraw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tile_part.Next(FrameCost::TileOverlay);
+#endif
 				Render_Overlays(xpanrect, ypanrect, fullredraw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tile_part.Next(FrameCost::TileTerrain);
+#endif
 				Render_Terrain(xpanrect, ypanrect, fullredraw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tile_part.Next(FrameCost::TileShadow);
+#endif
 				Render_Tile_Shadows(xpanrect, ypanrect, fullredraw);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tile_part.Stop();
 				tiles_cost.Stop();
 				FrameCost::Timer costBuildings(FrameCost::Buildings);
 #endif
@@ -1157,9 +1171,14 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				costBuildings.Stop();
 #endif
 
+#if defined(YR_X64_DX11)
+				// All clips have been consumed. Retain capacity for the next frame.
+				Reset_Dirty_Rectangles();
+#else
 				for (int index = DirtyAreas.Count() - 1; index >= 0; index--) {
 					DirtyAreas.Delete_Index(index);
 				}
+#endif
 
 				LogicalSurface->Unlock();
 				LogicalSurface = prevlogical;
@@ -1214,13 +1233,27 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		costDrawObjects.Stop();
 		FrameCost::Timer costEffects(FrameCost::Effects);
+		FrameCost::Timer fx_part(FrameCost::FxSpotlight);
 #endif
 		SpotLightClass::Draw_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		fx_part.Next(FrameCost::FxLaser);
+#endif
 		LaserDrawClass::Draw_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		fx_part.Next(FrameCost::FxBolt);
+#endif
 		EBolt::FUN_004C2830();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		fx_part.Next(FrameCost::FxTrail);
+#endif
 		LineTrail::Process_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		fx_part.Next(FrameCost::FxBeam);
+#endif
 		RadBeam::Update_All();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		fx_part.Stop();
 		costEffects.Stop();
 #endif
 		Draw_Radial_Indicators();
@@ -2205,13 +2238,23 @@ void Tactical::Draw_Tiles(Rect const & area, Rect const & cliprect)
 			if (Map.In_Radar(cell)) {
 				CellClass * cellptr = &Map[cell];
 				Rect render = cellptr->Cell_Render_Rect();
+#if defined(YR_X64_DX11)
+				// Test the complete bounds (including smudges and tile extras)
+				// before projecting the draw point for off-screen cells.
+				if (!render.Is_Valid() || !Intersect(area, render).Is_Valid()) continue;
+#else
 				Rect inter = Intersect(area, render);
+#endif
 				Point2D pixel;
 				Coord_To_Pixel(Coord_Whole(Coord(cell)), pixel);
 				pixel.X -= ISO_TILE_PIXEL_W / 2;
+#if defined(YR_X64_DX11)
+				cellptr->Draw_It(pixel, cliprect, 0);
+#else
 				if (render.Is_Valid() && inter.Is_Valid()) {
 					cellptr->Draw_It(pixel, cliprect, 0);
 				}
+#endif
 			}
 		}
 	}
@@ -2347,11 +2390,28 @@ void Tactical::Draw_Tile_Shadows(Rect const & area, Rect const & cliprect)
 
 		for (ix = xcount; ix > 0; ix--) {
 			if (Map.In_Radar(cell)) {
+#if defined(YR_X64_DX11)
+				// Fetch_Icon uses the cell's tile type for every subtile. Leave
+				// unassigned tiles to the original clear-tile fallback.
+				auto &tile = Map[cell];
+				const auto id = tile.ITType;
+				if (id != ISOTILE_NONE && id != ISOTILE_NONE_LEGACY &&
+					unsigned(id) < unsigned(IsometricTileTypes.Count()) &&
+					IsometricTileTypes[id] && !IsometricTileTypes[id]->IsShadowCaster) {
+					FrameCost::Add(FrameCost::ShadowCulls);
+				} else {
+					Point2D pixel;
+					Coord_To_Pixel(Coord_Whole(Tile_Center(cell)), pixel);
+					pixel.X -= ISO_TILE_PIXEL_W / 2;
+					tile.Draw_Shadow_Cast(pixel, cliprect);
+				}
+#else
 				Coord coord = Coord_Whole(Tile_Center(cell));
 				Point2D pixel;
 				Coord_To_Pixel(coord, pixel);
 				pixel.X += ISO_TILE_PIXEL_W / -2;
 				Map[cell].Draw_Shadow_Cast(pixel, cliprect);
+#endif
 			}
 			++cell.X;
 			--cell.Y;
