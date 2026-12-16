@@ -69,7 +69,8 @@
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
 #include "animtype.h"
-#include "game/spawn.h"
+#include "game/spawn_save.h"
+#include "stringtable.h"
 #include "game/engine_commands.h"
 #include "game/performance_hud.h"
 #include "game_exit.h"
@@ -464,6 +465,30 @@ static inline void Do_Record_Playback()
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Client_Autosave(const YR::Spawn::Config& cfg)
+{
+	static YR::Spawn::AutoSaveRotation rotation;
+	if (!cfg.autoSaveInterval || !cfg.autoSaveCount || Session.Play ||
+		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)) return;
+	const auto slot = rotation.Due(cfg, YR::Common::Scenario().generation, unsigned(Frame));
+	if (!slot) return;
+
+	FrameCost::Timer cost(FrameCost::AutoSave);
+	char file[32];
+	wchar_t label[128];
+	sprintf_s(file, "AUTOSAVE%u.SAV", slot);
+	const auto *title = Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description;
+	swprintf_s(label, L"[Autosave %u] %.44ls", slot, title);
+	const bool ok = Save_Game(file, label, false);
+	if (ok) rotation.Saved(cfg);
+	const auto *message = StringTable::LoadString(ok ? "TXT_GAME_WAS_SAVED" : "TXT_ERROR_SAVING_GAME",
+		nullptr, __FILE__, __LINE__);
+	if (message) Session.Messages.Add_Message(nullptr, 0, message, PlayerPtr->Scheme, TPF_TEXT,
+		int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055D360
 bool Main_Loop(void)
 {
@@ -654,8 +679,11 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	sort_cost.Stop();
-#endif
+	if (const auto* request = YR::Spawn::Current()) Client_Autosave(*request);
+	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved && !YR::Spawn::SaveLoadDisabled()) {
+#else
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer save_cost(FrameCost::AutoSave);
 #endif

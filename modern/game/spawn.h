@@ -42,6 +42,8 @@ struct Config {
     int gameMode = 1, gameSpeed = 0, aiPlayers = 0, aiDifficulty = 1;
     int credits = 10000, unitCount = 0, techLevel = 10;
     int campaignID = -1, humanDifficulty = 1, computerDifficulty = 1, customMissionID = 0;
+    unsigned autoSaveInterval = 7200, autoSaveCount = 5, nextAutoSaveNumber = 0;
+    bool disableSaveLoad = false;
     bool bases = true, bridgeDestroy = true, crates = false, shortGame = false;
     bool superweapons = true, buildOffAlly = false, multiEngineer = false;
     bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
@@ -90,6 +92,11 @@ bool Failed();
 void Enable();
 const Config* Current();
 bool Prepare();
+inline bool SaveLoadDisabled()
+{
+    const auto* config = Current();
+    return config && config->disableSaveLoad && config->mode != Mode::Load;
+}
 const char* MissionFile(const char* fallback);
 const char* MissionSection(const char* scenario);
 }

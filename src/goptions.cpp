@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "dialog_paint_budget.h"
+#include "game/spawn.h"
 #endif
 #include "goptions.h"
 #include "_keyboar.h"
@@ -150,6 +151,10 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 	static CDTimerClass<SystemTimerClass> SpeedTimer;
 	static CDTimerClass<SystemTimerClass> LatencyTimer;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::SaveLoadDisabled() && (LOWORD(wparam) == IDC_SAVE_GAME ||
+		LOWORD(wparam) == IDC_LOAD_GAME || LOWORD(wparam) == IDC_DELETE_GAME)) return TRUE;
+#endif
 	switch (LOWORD(wparam)) {
 
 		case IDC_DELETE_GAME:
@@ -333,6 +338,14 @@ void Game_Options_On_INITDIALOG(HWND window)
 	HWND handle;
 
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::SaveLoadDisabled()) {
+			if (auto button = GetDlgItem(window, IDC_SAVE_GAME)) EnableWindow(button, FALSE);
+			if (auto button = GetDlgItem(window, IDC_LOAD_GAME)) EnableWindow(button, FALSE);
+			if (auto button = GetDlgItem(window, IDC_DELETE_GAME)) EnableWindow(button, FALSE);
+			return;
+		}
+#endif
 		bool present = LoadOptionsClass().Files_Present();
 
 		handle = GetDlgItem(window, IDC_LOAD_GAME);

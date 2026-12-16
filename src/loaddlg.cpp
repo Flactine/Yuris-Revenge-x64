@@ -856,6 +856,9 @@ int __cdecl LoadOptionsClass::Compare(const void * p1, const void * p2)
 // FUNCTION: GAMEMD 0x00559D60
 bool LoadOptionsClass::Load_File(const char * file_name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::SaveLoadDisabled()) return false;
+#endif
 	int hidden = Get_Mouse_State();
 	HWND dialog = OwnerDraw::Custom_Message_Box(StringTable::LoadString("TXT_LOADING", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x41C), NULL, NULL);
 	Hide_Mouse();

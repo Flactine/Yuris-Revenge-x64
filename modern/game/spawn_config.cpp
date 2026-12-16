@@ -327,6 +327,13 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
     }
     read.Text("UIMapName", cfg.mapName);
+    if (!network) {
+        read.Flag("DisableSaveLoad", cfg.disableSaveLoad);
+        read.Number("AutoSaveInterval", cfg.autoSaveInterval, 0, INT_MAX);
+        read.Number("AutoSaveCount", cfg.autoSaveCount, 0, INT_MAX);
+        read.Number("NextAutoSaveNumber", cfg.nextAutoSaveNumber, 0, INT_MAX);
+        if (cfg.autoSaveCount) cfg.nextAutoSaveNumber %= cfg.autoSaveCount;
+    }
     if (cfg.mode == Mode::Mission) cfg.gameSpeed = 2; // Stock default when the client omits the speed.
     read.Number("GameSpeed", cfg.gameSpeed, 0, 6);
     read.Number("Seed", cfg.seed, INT32_MIN, UINT32_MAX);

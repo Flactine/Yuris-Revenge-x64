@@ -299,7 +299,7 @@ bool Put_All(IStream * stream, int save_net);
 bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!YR::Common::Engine::CanSave()) return false;
+	if (!YR::Common::Engine::CanSave() || YR::Spawn::SaveLoadDisabled()) return false;
     NativeSave::PendingFile pending;
 	const auto target = YR::Spawn::SavePath(file_name);
 	if (YR::Spawn::Enabled() && !CreateDirectoryA(YR::Spawn::SaveDirectory, nullptr) &&
