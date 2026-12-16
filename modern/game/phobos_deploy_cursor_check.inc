@@ -147,7 +147,8 @@ struct JumpjetChecks {
         struct Pad final : BuildingClass {
             using BuildingClass::BuildingClass;
             bool accept = false;
-            Coord Center_Coord() const override { return Coord(1030, 1050, 10); }
+            Coord center{1030, 1050, 10};
+            Coord Center_Coord() const override { return center; }
             Coord Destination_Coord(TechnoClass *) const override { return Coord(1600, 1100, 20); }
             RadioMessageType Receive_Message(RadioClass *, RadioMessageType msg, RadioMessageParam &) override {
                 return msg == RADIO_CAN_LOAD && accept ? RADIO_ROGER : RADIO_NEGATIVE;
@@ -195,6 +196,9 @@ struct JumpjetChecks {
         soldier.Set_Mission(MISSION_CAPTURE);
         pad.Strength = 100;
         pad.IsActive = true;
+        // Detach(false) queries the destination cell's sensors. The offset
+        // test above uses a synthetic coordinate outside the populated tile.
+        pad.center = Coord(tile.CellID);
         soldier.NavCom = &pad;
         soldier.Detach(&pad, false);
         check(soldier.NavCom == &pad, "D211 temporary disappearance preserves a pending garrison order");
