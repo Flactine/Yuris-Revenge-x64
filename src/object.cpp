@@ -47,6 +47,9 @@
 #include "objtype.h"
 #include "rules.h"
 #include "session.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#endif
 #include "shapeset.h"
 #include "swizzle.h"
 #include "tactical.h"
@@ -804,6 +807,20 @@ void ObjectClass::Detach(AbstractClass const * target, bool all)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Other partial detachments (e.g. entering a tunnel) must still deselect.
+// Scope this exception to the exact object across virtual Detach_All calls.
+static const ObjectClass* CloakSelection = nullptr;
+
+void YR::View::DetachForCloak(TechnoClass& object)
+{
+	const auto* previous = CloakSelection;
+	CloakSelection = object.IsSelected && SharesCloak(object) ? &object : nullptr;
+	object.Detach_All(false);
+	CloakSelection = previous;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F5280
 void ObjectClass::Detach_All(bool all)
 {
@@ -826,7 +843,11 @@ void ObjectClass::Detach_All(bool all)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unselect && (all || CloakSelection != this)) {
+#else
 	if (unselect) {
+#endif
 		Unselect();
 	}
 
@@ -1726,7 +1747,11 @@ bool ObjectClass::Considered_Vehicle(void) const
 // FUNCTION: GAMEMD 0x005F6C30
 bool ObjectClass::CanBeSelected(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Session.MultiplayerObserver && IsDisguisedAs(PlayerPtr)) {
+#else
 	if (IsDisguisedAs(PlayerPtr)) {
+#endif
 		if (GetDisguiseHouse(true) == NULL) {
 			return(false);
 		}

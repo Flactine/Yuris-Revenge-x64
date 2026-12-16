@@ -70,6 +70,9 @@
 #include "weapon.h"
 #endif
 #include "session.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#endif
 #include "smudtype.h"
 #include "sidebar.h"
 #include "suprtype.h"
@@ -2151,7 +2154,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 	if ((action == ACTION_SELECT && object != NULL) ||
 		(action == ACTION_NONE && object && object->CanBeSelected() && !object->IsSelected)) {
 		BuildingClass * building = (BuildingClass *)object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (object->RTTI != RTTI_BUILDING || YR::View::VisibleToPointer(*building)) {
+#else
 		if (building->RTTI != RTTI_BUILDING || building->House->Is_Player_Control() || building->TranslucencyLevel != 15 || building->Is_Sensed_By_Player()) {
+#endif
 			Unselect_All();
 			if (IsTypeSelecting()) {
 				Game::UICommands_TypeSelect_7327D0(object->Selection_Group());
@@ -3348,6 +3355,9 @@ char const * DisplayClass::Help_Text(int id)
 		return(NULL);
 	}
 	TechnoClass * techno = As_Techno(object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno && !YR::View::VisibleToPointer(*techno)) return NULL;
+#else
 	if (techno != NULL && !techno->IsOwnedByPlayer) {
 		if (techno->Cloak == CLOAKED && !Map[techno->Center_Coord()].Is_Sensed(PlayerPtr->HeapID)) {
 			return(NULL);
@@ -3356,6 +3366,7 @@ char const * DisplayClass::Help_Text(int id)
 			return(NULL);
 		}
 	}
+#endif
 
 	if (object != NULL) {
 		wchar_t const * text = object->Full_Name();

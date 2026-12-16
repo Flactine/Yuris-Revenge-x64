@@ -6273,7 +6273,11 @@ clear:
 // FUNCTION: GAMEMD 0x00746B20
 wchar_t const * UnitClass::Full_Name(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Session.MultiplayerObserver && IsDisguisedAs(PlayerPtr)) {
+#else
 	if (IsDisguisedAs(PlayerPtr)) {
+#endif
 		if (GetDisguise(true) != NULL) {
 			if (GetDisguiseHouse(true) == NULL) {
 				return(NULL);

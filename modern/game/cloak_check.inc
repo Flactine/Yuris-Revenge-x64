@@ -5,6 +5,8 @@
 #include "cell.h"
 #include "parasite.h"
 #include "walk.h"
+#include "game/observer_visibility.h"
+#include "win.h"
 
 static void CloakChecks(RulesClass &rules)
 {
@@ -12,6 +14,7 @@ static void CloakChecks(RulesClass &rules)
     const bool hasHeight = rules.HasCloakHeight;
     const auto cloak = rules.CloakSound, decloak = rules.DecloakSound;
     HouseTypeClass side("CLHOUSE");
+    side.Side = static_cast<SideType>(0); // Keep the fixture independent of an unregistered Civilian side.
     HouseClass owner(&side);
     InfantryTypeClass type("CLINF");
     CCINIClass ini;
@@ -53,6 +56,97 @@ static void CloakChecks(RulesClass &rules)
     if (!length) Map.Array.Resize(1);
     auto *saved = length ? Map.Array[0] : nullptr;
     Map.Array[0] = &tile;
+    {
+        HouseClass viewer(&side);
+        const auto savedPlayer = PlayerPtr;
+        const auto savedWindow = MainWindow;
+        const auto savedSession = Session.Type;
+        const auto savedObserver = Session.MultiplayerObserver;
+        const auto savedDebug = Debug_Map;
+        const auto savedOwned = unit.IsOwnedByPlayer;
+        MainWindow = reinterpret_cast<HWND>(1); // Exercise the non-headless visual branch.
+        PlayerPtr = &viewer;
+        Debug_Map = false;
+        Session.Type = GAME_SKIRMISH;
+        Session.MultiplayerObserver = false;
+        unit.IsOwnedByPlayer = false;
+        unit.Cloak = CLOAKED;
+        ++ScenarioInit;
+        viewer.Make_Ally(&owner, false);
+        --ScenarioInit;
+        Check(viewer.Is_Ally(&owner) && !owner.Is_Ally(&viewer) &&
+            !YR::View::VisibleToPointer(unit) && unit.Visual_Character(false) == VISUAL_HIDDEN,
+            "one-way ally cannot reveal a cloaked unit");
+        tile.Sensed_By(viewer.HeapID);
+        Check(YR::View::VisibleToPointer(unit) && unit.Visual_Character(false) == VISUAL_SHADOWY,
+            "real sensors still allow player inspection");
+        tile.Unsensed_By(viewer.HeapID);
+        ++ScenarioInit;
+        owner.Make_Ally(&viewer, false);
+        --ScenarioInit;
+        Check(owner.Is_Ally(&viewer) && YR::View::VisibleToPointer(unit) &&
+            unit.Visual_Character(false) == VISUAL_SHADOWY,
+            "mutual allies can inspect the cloak they see");
+        HouseClass spectator(&side);
+        PlayerPtr = &spectator;
+        Session.MultiplayerObserver = true;
+        Check(YR::View::VisibleToPointer(unit) && unit.Visual_Character(false) == VISUAL_SHADOWY &&
+            !unit.Is_Sensed_By_Player() && !unit.Is_Sensed_By_House(&spectator) &&
+            unit.Visual_Character(true, &spectator) == VISUAL_HIDDEN,
+            "observer vision does not provide combat detection");
+        type.IsInvisible = true;
+        Check(!YR::View::VisibleToPointer(unit) && unit.Visual_Character(false) == VISUAL_HIDDEN,
+            "intrinsically invisible objects stay hidden");
+        type.IsInvisible = false;
+        unit.Cloak = UNCLOAKED;
+        unit.IsSelected = true;
+        unit.Do_Cloak(true);
+        Check(unit.IsSelected, "observer retains selection as cloaking starts");
+        unit.Cloak = CLOAKED;
+        unit.Sensed();
+        Check(unit.IsSelected, "observer retains selection outside detection");
+        YR::View::DetachForCloak(unit);
+        Check(unit.IsSelected, "observer keeps a unit through final cloak detach");
+        unit.Detach_All(false);
+        Check(!unit.IsSelected, "unrelated detach still deselects an observed unit");
+        unit.Cloak = UNCLOAKED;
+        unit.IsOwnedByPlayer = savedOwned;
+
+        InfantryTypeClass mask("CLMASK");
+        const auto savedName = type.UIName;
+        type.UIName = L"Real";
+        mask.UIName = L"Cover";
+        unit.Disguise = &mask;
+        unit.Disguised = true;
+        unit.DisguiseCreationFrame = Frame;
+        Check(unit.IsClearlyVisibleTo(&spectator) && unit.Full_Name() == type.UIName &&
+            unit.IsDisguisedAs(&spectator), "observer sees real name without removing the disguise");
+        Session.MultiplayerObserver = false;
+        Check(unit.Full_Name() == mask.UIName && !unit.IsClearlyVisibleTo(&spectator),
+            "enemy sees the disguise again outside observer mode");
+        Session.MultiplayerObserver = true;
+        unit.Disguised = false;
+        unit.Disguise = nullptr;
+        type.UIName = savedName;
+
+        BuildingTypeClass kind("CLVIEW");
+        BuildingClass site(&kind, &owner);
+        site.IsOwnedByPlayer = false;
+        site.TranslucencyLevel = 15;
+        Check(YR::View::VisibleToPointer(site) && site.Visual_Character(false) == VISUAL_SHADOWY &&
+            site.Visual_Character(true, &spectator) == VISUAL_HIDDEN, "observer can inspect a translucent building");
+        kind.IsInvisibleInGame = true;
+        Check(!YR::View::VisibleToPointer(site), "hidden building helpers are not clickable");
+        kind.IsInvisibleInGame = false;
+        Session.MultiplayerObserver = false;
+        Check(!YR::View::VisibleToPointer(site) && site.Visual_Character(false) == VISUAL_HIDDEN,
+            "leaving observation restores normal building visibility");
+        Session.MultiplayerObserver = savedObserver;
+        Session.Type = savedSession;
+        PlayerPtr = savedPlayer;
+        MainWindow = savedWindow;
+        Debug_Map = savedDebug;
+    }
     type.VeteranAbilities[ABILITY_CLOAK] = true;
     unit.Veterancy.Experience = 1;
     Check(!unit.Is_Ready_To_Cloak(), "undeployed infantry cannot self-cloak even with veteran cloak");

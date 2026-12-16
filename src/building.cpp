@@ -94,6 +94,9 @@
 #include "rules.h"
 #include "scheme.h"
 #include "session.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#endif
 #include "shapeset.h"
 #include "smudtype.h"
 #include "stimer.h"
@@ -9307,7 +9310,11 @@ VisualType BuildingClass::Visual_Character(bool raw, HouseClass const * house) c
 					}
 				}
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (YR::View::SharesCloak(*this) || !MainWindow || Is_Sensed_By_Player()) {
+#else
 				if (IsOwnedByPlayer || Is_Sensed_By_Player() || !MainWindow || (Session.Type != GAME_NORMAL && House != NULL && PlayerPtr != NULL && PlayerPtr->Is_Ally(House) && House->Is_Ally(PlayerPtr))) {
+#endif
 					return(VISUAL_SHADOWY);
 				}
 			}
@@ -10227,6 +10234,10 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 		if (Cloak != CLOAKED && TranslucencyLevel != 15 && !IsFogged && !shrouded) {
 			return(true);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!IsFogged && !shrouded && !Class->IsInvisibleInGame && YR::View::SharesCloak(*this))
+			return true;
+#endif
 		if (!Is_Sensed_By_Player()) {
 			return(false);
 		}

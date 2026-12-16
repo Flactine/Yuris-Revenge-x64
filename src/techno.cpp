@@ -108,6 +108,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "rules.h"
 #include "scheme.h"
 #include "session.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#endif
 #include "shapeset.h"
 #include "slavemgr.h"
 #include "spawnmgr.h"
@@ -1281,13 +1284,41 @@ static bool In_Cloak_Field(CellClass const & cell, HouseClass const & house)
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool YR::View::SharesCloak(const TechnoClass& object)
+{
+	const auto* owner = object.House;
+	return Session.MultiplayerObserver || object.IsOwnedByPlayer ||
+		(Session.Type != GAME_NORMAL && owner && PlayerPtr &&
+		 PlayerPtr->Is_Ally(owner) && owner->Is_Ally(PlayerPtr));
+}
+
+bool YR::View::VisibleToPointer(const TechnoClass& object)
+{
+	if (object.IsOwnedByPlayer) return true;
+	if (object.Techno_Type_Class()->IsInvisible) return false;
+	bool cloaked = object.Cloak == CLOAKED;
+	if (object.RTTI == RTTI_BUILDING) {
+		const auto& building = static_cast<const BuildingClass&>(object);
+		if (building.Class->IsInvisibleInGame) return false;
+		cloaked |= building.TranslucencyLevel == 15;
+	}
+	return !cloaked || SharesCloak(object) || object.Is_Sensed_By_Player();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F4EB0
 void TechnoClass::Sensed(void)
 {
 	int i;
 
 	CellClass & cell = Map[Center_Coord().As_Cell()];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Cloak == CLOAKED && IsSelected && PlayerPtr && House != PlayerPtr &&
+		!YR::View::SharesCloak(*this) && !cell.Is_Sensed(PlayerPtr->HeapID)) {
+#else
 	if (Cloak == CLOAKED && PlayerPtr != NULL && House != PlayerPtr && !cell.Is_Sensed(PlayerPtr->HeapID)) {
+#endif
 		Unselect();
 	}
 
@@ -1486,7 +1517,7 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool disguised = IsDisguisedAs(PlayerPtr);
+	const bool disguised = !Session.MultiplayerObserver && IsDisguisedAs(PlayerPtr);
 	const bool visibleMarker = !disguised && Visual_Character() != VISUAL_HIDDEN;
 	if (visibleMarker) {
 #else
@@ -3543,7 +3574,11 @@ void TechnoClass::Cloaking_AI(bool)
 									}
 								}
 							}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							YR::View::DetachForCloak(*this);
+#else
 							Detach_All(false);
+#endif
 							for (i = targeting_me.Count() - 1; i >= 0; i--) {
 								targeting_me[i]->Assign_Target(this);
 							}
@@ -6614,7 +6649,11 @@ void TechnoClass::Do_Uncloak(bool silent)
 void TechnoClass::Do_Cloak(bool silent)
 {
 	if (Cloak == UNCLOAKED || Cloak == UNCLOAKING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::View::DetachForCloak(*this);
+#else
 		Detach_All(false);
+#endif
 		Cloak = CLOAKING;
 		CloakingDevice.Set_Stage(0);
 		CloakingDevice.Set_Rate(Techno_Type_Class()->CloakingSpeed);
@@ -6626,7 +6665,11 @@ void TechnoClass::Do_Cloak(bool silent)
 			VocClass::PlayAt(Rule->CloakSound, PositionCoord);
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsSelected && House != PlayerPtr && !YR::View::SharesCloak(*this)) {
+#else
 		if (House != PlayerPtr && IsSelected) {
+#endif
 			Unselect();
 		}
 	}
@@ -6646,10 +6689,15 @@ VisualType TechnoClass::Visual_Character(bool raw, HouseClass const * house) con
 	if (Cloak == UNCLOAKED || Debug_Map || Fetch_RTTI() == RTTI_BUILDING) return(VISUAL_NORMAL);
 	if (Cloak == CLOAKED) {
 		if (raw && house != NULL && Map[PositionCoord.As_Cell()].Is_Sensed(house->HeapID)) return(VISUAL_SHADOWY);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!raw && (!MainWindow || YR::View::SharesCloak(*this) ||
+			(PlayerPtr && Map[PositionCoord.As_Cell()].Is_Sensed(PlayerPtr->HeapID)))) return(VISUAL_SHADOWY);
+#else
 		if (!raw && !MainWindow) return(VISUAL_SHADOWY);
 		if (!raw && IsOwnedByPlayer) return(VISUAL_SHADOWY);
 		if (!raw && Map[PositionCoord.As_Cell()].Is_Sensed(PlayerPtr->HeapID)) return(VISUAL_SHADOWY);
 		if (!raw && (Session.Type != GAME_NORMAL && House != NULL && PlayerPtr != NULL && PlayerPtr->Is_Ally(House) && House->Is_Ally(PlayerPtr))) return(VISUAL_SHADOWY);
+#endif
 		return(VISUAL_HIDDEN);
 	}
 	int stage = CloakingDevice.Fetch_Stage();
@@ -6664,7 +6712,11 @@ VisualType TechnoClass::Visual_Character(bool raw, HouseClass const * house) con
 	if (stage < 0x0040) return(VISUAL_INDISTINCT);
 	if (stage < 0x0080) return(VISUAL_DARKEN);
 	if (stage < 0x00C0) return(VISUAL_SHADOWY);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!raw && YR::View::SharesCloak(*this)) return(VISUAL_SHADOWY);
+#else
 	if (!raw && IsOwnedByPlayer) return(VISUAL_SHADOWY);
+#endif
 	if (stage < 0x00FF) return(VISUAL_RIPPLE);
 	return(VISUAL_HIDDEN);
 }
@@ -10293,6 +10345,10 @@ bool TechnoClass::Is_Radar_Visible(DetectedType & detected) const
 		return(true);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Cloak == CLOAKED && !is_fogged && !is_shrouded && height >= -20 &&
+		!ability_radar_invisible && YR::View::SharesCloak(*this)) return true;
+#endif
 	if (!Is_Sensed_By_Player()) {
 		return(false);
 	}
@@ -11230,8 +11286,13 @@ bool TechnoClass::IsClearlyVisibleTo(HouseClass * house) const
 	if (DisguiseBlinkTimer.Value() != 0 && !House->Is_Player_Control()) {
 		return(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((House->Is_Player_Control() || (Session.MultiplayerObserver && house == PlayerPtr)) && IsDisguised()) {
+		int phase = (Frame - (int)DisguiseCreationFrame + 64) % 256;
+#else
 	if (House->Is_Player_Control() && IsDisguised()) {
 		int phase = (Frame - (int)DisguiseCreationFrame + 64) % 256;
+#endif
 		if (phase >= 72 && phase <= 119) {
 			return(false);
 		}

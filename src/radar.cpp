@@ -386,6 +386,13 @@ void RadarClass::Init_IO(void)
 class SHPStruct;
 extern SHPStruct * RadarFrameShape;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Initial_Observer_Radar()
+{
+	return Session.MultiplayerObserver && YR::Spawn::Enabled() && YR::Spawn::IsInitialObserver(PlayerPtr);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00653100
 void RadarClass::Draw_It(bool forced)
 {
@@ -427,7 +434,11 @@ void RadarClass::Draw_It(bool forced)
 						RadarAnimFrame = 0;
 					}
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Initial_Observer_Radar() || ++RadarAnimFrame >= 32) {
+#else
 					if (++RadarAnimFrame >= 32) {
+#endif
 						unknown_14C0.EndLooping();
 						RadarState = RSTATE_ACTIVE;
 						FullRedraw = true;
@@ -1953,6 +1964,12 @@ void RadarClass::Set_Radar_State(bool on, bool sound)
 		if (RadarState == RSTATE_INACTIVE || RadarState == RSTATE_DEACTIVATING) {
 			RadarState = RSTATE_ACTIVATING;
 			unknown_14C0.EndLooping();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Initial_Observer_Radar()) {
+				RadarAnimTimer = 0;
+				sound = false;
+			}
+#endif
 			if (sound) {
 				VocType voc = Rule->RadarOn;
 				VocClass::PlayGlobal(voc, 1.0f, 0x2000);

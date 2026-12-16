@@ -63,6 +63,9 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "session.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#endif
 #include "shapeset.h"
 #include "stimer.h"
 #include "stringtable.h"
@@ -3291,9 +3294,13 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 
 			if (tech != NULL) {
 				if (obj->IsActive && !tech->IsInLimbo) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					pass = true; // Only test visibility for candidates within pointer range.
+#else
 					if (tech->IsOwnedByPlayer || tech->Cloak != CLOAKED || Map[tech->Center_Coord()].Is_Sensed(PlayerPtr->HeapID)) {
 						pass = true;
 					}
+#endif
 				}
 			}
 
@@ -3310,6 +3317,9 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 				Point2D pos = sel.Position - Point2D(pixelx, pixely);
 				unsigned int dist = int(double(pos.X * pos.X) + double(pos.Y * pos.Y) * 0.5);
 				if (dist < bestdist && dist < 200) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (tech && !YR::View::VisibleToPointer(*tech)) continue;
+#endif
 					bestdist = dist;
 					best = obj;
 				}

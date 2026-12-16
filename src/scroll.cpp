@@ -38,6 +38,9 @@
 #include "special.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "session.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#endif
 #include "game/ares_toggle_power.h"
 #include "game/sidebar_scale.h"
 #endif
@@ -172,6 +175,9 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 			object = TacticalMap->Get_Selectable_Object(local);
 
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (techno && !YR::View::VisibleToPointer(*techno)) object = NULL;
+#else
 			if (techno != NULL) {
 				if (!techno->IsOwnedByPlayer && ((techno->Cloak == CLOAKED && !Map[techno->Center_Coord()].Is_Sensed(PlayerPtr->HeapID)) || techno->TClass->IsInvisible)) {
 					object = NULL;
@@ -184,6 +190,7 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 					object = NULL;
 				}
 			}
+#endif
 		}
 		return(true);
 	}
@@ -225,6 +232,9 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		visible = true;
 		techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)object);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (techno && !YR::View::VisibleToPointer(*techno)) visible = false;
+#else
 		if (techno != NULL && !techno->IsOwnedByPlayer && ((techno->Cloak == CLOAKED && !Map[techno->Center_Coord()].Is_Sensed(PlayerPtr->HeapID)) || techno->TClass->IsInvisible)) {
 			visible = false;
 		}
@@ -235,6 +245,7 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 				visible = false;
 			}
 		}
+#endif
 
 		if (visible) {
 			if (object != NULL && object->CanBeSelected() && (object->RTTI != RTTI_BUILDING || !((BuildingClass *)object)->IsFogged) && (techno == NULL || !techno->IsALoaner)) {

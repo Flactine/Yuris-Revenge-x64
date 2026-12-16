@@ -2967,7 +2967,11 @@ wchar_t const * InfantryClass::Full_Name(void) const
 		return(StringTable::LoadString("TXT_TECHNICIAN", NULL, __FILE__, __LINE__));
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Session.MultiplayerObserver && IsDisguised() && !House->Is_Ally(PlayerPtr)) {
+#else
 	if (IsDisguised() && !House->Is_Ally(PlayerPtr)) {
+#endif
 		return(GetDisguise(true)->UIName);
 	}
 

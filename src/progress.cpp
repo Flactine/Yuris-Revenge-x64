@@ -258,12 +258,16 @@ ColorScheme * ProgressScreenClass::Loading_Scheme(void) const
 ColorScheme * ProgressScreenClass::Player_Scheme(int index)
 {
 	ColorScheme * result = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Is_Spectator(index)) return ColorSchemes[Session.Color_Index_To_Scheme(-2)];
+#else
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 		if (Session.Players[index]->Slot.SpectatorFlag == -1) {
 			int scheme = Session.Color_Index_To_Scheme(-2);
 			return ColorSchemes[scheme];
 		}
 	}
+#endif
 	if (index >= 0 && index < MAX_PLAYERS) {
 		int color = Session.Players[index]->Get_Color();
 		int scheme = Session.Color_Index_To_Scheme(color);

@@ -4398,7 +4398,11 @@ void const * FootClass::Get_Image_Data(void) const
 	Cell cell = Center_Coord().As_Cell();
 	CellClass * cptr = &Map[cell];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Session.MultiplayerObserver && !House->Is_Ally(PlayerPtr) && IsDisguised() && !cptr->Is_Disguise_Sensed(PlayerPtr->HeapID)) {
+#else
 	if (!House->Is_Ally(PlayerPtr) && IsDisguised() && !cptr->Is_Disguise_Sensed(PlayerPtr->HeapID)) {
+#endif
 		return(GetDisguise(false)->ImageData);
 	}
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
