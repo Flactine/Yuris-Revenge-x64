@@ -68,6 +68,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "animtype.h"
 #include "game/spawn.h"
 #include "game/performance_hud.h"
 #include "game_exit.h"
@@ -582,7 +583,10 @@ bool Main_Loop(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FrameCost::Begin(Frame);
+	FrameCost::Begin(Frame, [](unsigned index) -> const char* {
+		if (index >= static_cast<unsigned>(AnimTypes.Count()) || !AnimTypes[index]) return nullptr;
+		return AnimTypes[index]->IniName;
+	});
 	if (FrameCost::active) {
 		FrameCost::Add(FrameCost::ClientLaunch, YR::Spawn::Enabled());
 		FrameCost::Add(FrameCost::GameSpeed, Options.GameSpeed);

@@ -168,10 +168,16 @@ void ParticleSystemClass::Draw_It(Point2D const & point, Rect const & cliprect) 
 			float cap = (float)SystemParticles.Count() / (float)Class->ParticleCap;
 			float fullness = MAX(0.4, MIN(1, cap));
 			int spotsize = (int)(fullness * Class->LightSize);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SpotLightClass light(PositionCoord, spotsize, 0);
+			light.Set_Radius(SparkRadius);
+			light.Draw_It();
+#else
 			SpotLightClass * spotlight = new SpotLightClass(PositionCoord, spotsize);
 			spotlight->Set_Radius(SparkRadius);
 			spotlight->Draw_It();
 			delete spotlight;
+#endif
 		}
 	}
 }

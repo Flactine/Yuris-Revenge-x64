@@ -52,13 +52,20 @@ static int LocalCapture() {
     const unsigned cpus = std::popcount(allowed);
     const unsigned ddraw = GetModuleHandleW(L"ddraw.dll") != nullptr;
     for (unsigned i = 2400; i < 2529; ++i) {
-        Begin(i);
+        Begin(i, [](unsigned index) { return index == 72 ? "TEST_AI" : "TEST,DRAW"; });
         if (i == 2400) {
             RecordCall(ExecuteEvent, 17, Now() - hz.QuadPart / 500);
             RecordCall(ExecuteEvent, 8, Now());
             RecordCall(AiAnims, 4, Now() - hz.QuadPart / 100, 73);
             Record(BlitPublish, Now() - hz.QuadPart / 500);
             Add(TerrainReused, 2601);
+            RecordCall(DrawAnims, 4, Now() - hz.QuadPart / 1000, 74);
+            {
+                ReplayScope anim(AnimReplay);
+                { ReplayScope light(SpotlightReplay); Record(ReplaySelected, Now() - hz.QuadPart / 500); }
+                Record(ReplaySelected, Now() - hz.QuadPart / 1000);
+            }
+            CHECK(replayParent == Count);
             RecordCall(AiBuildings, 6, Now());
             Record(ReplaySelect, Now() - hz.QuadPart / 1000);
             Timer chain(QueueAI);
@@ -98,7 +105,7 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.ends_with(",cpu_time_valid,events_executed,peak_event_type,peak_event_us,ai_calls,peak_ai_rtti,peak_ai_us,shadow_culls,terrain_budget_drops,terrain_reused,visible_compared_pixels,visible_fallbacks,peak_ai_anim_index_plus_one"));
+    CHECK(line.ends_with(",cpu_time_valid,events_executed,peak_event_type,peak_event_us,ai_calls,peak_ai_rtti,peak_ai_us,shadow_culls,terrain_budget_drops,terrain_reused,visible_compared_pixels,visible_fallbacks,peak_ai_anim_index_plus_one,spotlight_queued,spotlight_fallback,peak_draw_anim_index_plus_one,peak_draw_anim_us,audio_event_count,peak_ai_anim_name,peak_draw_anim_name"));
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
     CHECK(csv.find(",3,interval120,ai_anims,1,") != std::string::npos);
@@ -108,9 +115,15 @@ static int LocalCapture() {
         std::istringstream record(line);
         std::string field;
         std::vector<unsigned> values;
-        while (std::getline(record, field, ',')) values.push_back(std::stoul(field));
+        while (values.size() < 3 + Count + MetricCount && std::getline(record, field, ','))
+            values.push_back(std::stoul(field));
         CHECK(values.size() == 3 + Count + MetricCount);
         if (values[1] < 3) continue;
+        CHECK(std::getline(record, field, ',') && field == (rows ? "-" : "TEST_AI"));
+        CHECK(std::getline(record, field, ',') && field == (rows ? "-" : "TEST_DRAW"));
+        CHECK(values[3 + Count + PeakDrawAnimIndexPlusOne] == (rows ? 0u : 74u));
+        CHECK(rows ? !values[3 + SpotlightReplay] : values[3 + SpotlightReplay] >= 1999);
+        CHECK(rows ? !values[3 + AnimReplay] : values[3 + AnimReplay] >= 999);
         CHECK(values[1] == 3 && values[2] == 2400 + rows);
         CHECK(values[3 + FrameSpan] >= 50000 && values[3 + Sync] >= 50000);
         CHECK(rows ? values[3 + DrawUnits] == 0 : values[3 + DrawUnits] >= 1999);
@@ -251,7 +264,7 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v3.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v4.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
     std::ofstream(legacy) << "pid,match,frame,work_us\n";
     const auto oldSize = std::filesystem::file_size(legacy);

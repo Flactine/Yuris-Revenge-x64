@@ -257,7 +257,7 @@ bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color, bool gray = false);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
-    const Surface& mask, const Rect& maskClip, Rect maskRect);
+    const Surface& mask, const Rect& maskClip, Rect maskRect, unsigned flags);
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,
     const Rect& sourceBounds);
 void Flush_Sprite_Batch();

@@ -594,8 +594,15 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 				case RTTI_BUILDING: stage = DrawBuildings; Add(BuildingDraws); break;
 				default: stage = DrawOther; Add(OtherDraws); break;
 				}
-				FrameCost::Timer draw_cost(stage);
-				Draw_It(point, cliprect);
+				if (stage == DrawAnims) {
+					const auto *type = static_cast<const AnimClass *>(this)->Type;
+					FrameCost::ReplayScope scope(AnimReplay);
+					FrameCost::CallTimer draw_cost(stage, RTTI_ANIM, type ? unsigned(type->HeapID) + 1 : 0);
+					Draw_It(point, cliprect);
+				} else {
+					FrameCost::Timer draw_cost(stage);
+					Draw_It(point, cliprect);
+				}
 			} else
 #endif
 			Draw_It(point, cliprect);

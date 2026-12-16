@@ -3,6 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/frame_cost.h"
+#endif
 #include <string.h>
 #include <stdio.h>
 #include "ccrand.h"
@@ -355,6 +358,9 @@ void AudioServiceAllEvents(void)
 	frameStamp++;
 	head = (AudioEvent *)&audioEvents;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer part(FrameCost::AudioSort);
+#endif
 	// Sort each class by volume and enforce its event limit.
 	event = (AudioEvent *)head->nd.next;
 	while (event != head) {
@@ -370,6 +376,9 @@ void AudioServiceAllEvents(void)
 		event = (AudioEvent *)event->nd.next;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part.Next(FrameCost::AudioService);
+#endif
 	// Service events before measuring the active channels.
 	event = (AudioEvent *)head->nd.next;
 	while (event != head) {
@@ -380,6 +389,10 @@ void AudioServiceAllEvents(void)
 		event = (AudioEvent *)event->nd.next;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part.Next(FrameCost::AudioCleanup);
+	FrameCost::Add(FrameCost::AudioEventCount, processedEvents);
+#endif
 	// Remove dead events and compute volume compression.
 	event = (AudioEvent *)head->nd.next;
 	loudness = 0;
@@ -407,11 +420,17 @@ void AudioServiceAllEvents(void)
 	}
 	AudioAttribsUpdate(&audioCompressionAttribs);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part.Next(FrameCost::AudioStart);
+#endif
 	// Load samples and start events at the new compression level.
 	event = (AudioEvent *)head->nd.next;
 	while (event != head) {
 		next = (AudioEvent *)event->nd.next;
 		if (event->state == AUDIO_EVENT_START_PLAYING && !AudioEventIsPaused(event)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Timer samples(FrameCost::AudioSamples);
+#endif
 			eventLoadAndLockSamples(event);
 			while (!(event->startSample = eventFirstSample(event))) {
 				if (eventClassSacrifice(event)) {
@@ -421,6 +440,9 @@ void AudioServiceAllEvents(void)
 					break;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			samples.Stop();
+#endif
 			if (!(event->startSample = eventFirstSample(event)) || !audioEventStart(event)) {
 				AudioEventKill(event);
 				audioEventDestroy(event);

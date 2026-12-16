@@ -149,6 +149,31 @@ struct Fixture {
             && Read_CPU(*target, actual) && Compare(expected, actual);
     }
 
+    bool Masked_Lights(ID3D11Device& device, ID3D11DeviceContext& context)
+    {
+        if (!Reset(false, Height)) return false;
+        RleFramePixels expected{};
+        if (!Read_CPU(*target, expected)) return false;
+        batch.frameActive = true;
+        const SpriteBatchScope scope(target.get());
+        auto mask = encoded;
+        BSurface light(ShapeWidth, ShapeHeight, 1, mask.data());
+        // Overlap tinted and dim lights, with a nonzero source origin and
+        // clipped left/top edges. Each packed mask row has 13 bytes.
+        for (unsigned flags : {2u, 5u, 12u}) {
+            if (!Try_Queue_Spotlight(*target, Screen, {-2, -1, 15, 5},
+                    light, Shape, {3, 1, 15, 5}, flags)) return false;
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 13; ++x) {
+                    auto& value = expected[y * Width + x];
+                    value = (value & 0xffff0000u) | Spotlight565(value, mask[y + 2][x + 5], flags);
+                }
+            }
+        }
+        mask.fill({});
+        return batch.pending.size() == 3 && Publish_Shared(3) && Check_Shared(device, context, expected);
+    }
+
     bool Raw_Effects(ID3D11Device& device, ID3D11DeviceContext& context, const unsigned short* palette)
     {
         BlitTransDarkenZRead<unsigned short> shadow(HalfMask);
@@ -1125,6 +1150,7 @@ int main(int argc, char** argv)
         }
     }
     Fixture<> fixture;
+    if (!Require(fixture.Masked_Lights(*device.Get(), *context.Get()), "cropped spotlight replay failed")) return 1;
     std::array<unsigned short, 512> palette;
     for (unsigned i = 0; i < 256; ++i) {
         palette[i] = i * 1979u;

@@ -213,7 +213,8 @@ void AlphaShapeClass::Update_All(void)
 		}
 		const auto *type = owner->Class_Of();
 		const auto *image = type ? static_cast<const SHPStruct *>(type->AlphaImageData) : nullptr;
-		int frame = image && image->Get_Count() > 0 ? 0 : -1;
+		const int frames = image ? image->Get_Count() : 0;
+		int frame = frames > 0 ? 0 : -1;
 		if (frame >= 0 && owner->Is_Techno()) {
 			auto *techno = static_cast<TechnoClass *>(owner);
 			auto *mask = techno->IsDisguised() ? techno->GetDisguise(true) : nullptr;
@@ -221,16 +222,19 @@ void AlphaShapeClass::Update_All(void)
 				techno->Get_Height_AGL() < 0 ||
 				(mask && mask->Fetch_RTTI() == RTTI_TERRAINTYPE)) {
 				frame = -1;
-			} else if (image->Get_Count() > 1) {
-				frame = AlphaFacingFrame(image->Get_Count(), techno->PrimaryFacing.Current().Facing);
+			} else if (frames > 1) {
+				frame = AlphaFacingFrame(frames, techno->PrimaryFacing.Current().Facing);
 			}
 		}
-		if (frame >= 0 && image->HasCompression(frame)) frame = -1;
+		// An unchanged visible frame was already validated. Check visibility
+		// first so a stationary unit can still cloak, enter a tube or change type.
+		const bool sameFrame = frame == light->LightFrame && image == light->ImageData;
+		if (!sameFrame && frame >= 0 && image->HasCompression(frame)) frame = -1;
 		Rect next = light->DrawRect;
 		if (frame >= 0) {
 			// DrawRect is in absolute map pixels. Stationary buildings are
 			// removed and resubmitted when relocated through a chronosphere.
-			if (owner->RTTI == RTTI_BUILDING && frame == light->LightFrame && image == light->ImageData) continue;
+			if (owner->RTTI == RTTI_BUILDING && sameFrame) continue;
 			const auto center = TacticalMap->Coord_To_Pixel_Absolute(owner->Center_Coord());
 			next = Rect(center.X - image->Width / 2, center.Y - image->Height / 2, image->Width, image->Height);
 		}

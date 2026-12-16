@@ -1247,8 +1247,12 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
         return;
     }
     if (command.mode == SceneRasterMode::Spotlight) {
-        Brighten_Color_565(const_cast<unsigned char*>(mask), dest, command.width,
-            command.width * sizeof(*dest), command.width, 1);
+        if (!command.tint) {
+            Brighten_Color_565(const_cast<unsigned char*>(mask), dest, command.width,
+                command.width * sizeof(*dest), command.width, 1);
+        } else {
+            for (int x = 0; x < command.width; ++x) dest[x] = Spotlight565(dest[x], mask[x], command.tint);
+        }
         return;
     }
     for (int x = 0; x < command.width; ++x) {
@@ -1569,11 +1573,10 @@ void Replay(const PendingDraw& pending)
 // Two projections of 32-pixel cells. Bits identify later draws, not surfaces.
 // Folding a coordinate or reusing a bit can only add candidates: the exact
 // depth, destination, copy and opaque row tests below remain authoritative.
-struct ReplayIndex {
+struct ReplayPage {
     using Mask = std::uint64_t;
-    Mask columns[64]{}, rows[64]{};
-    unsigned head[64]{};
-    unsigned slot = 0;
+    Mask columns[64], rows[64];
+    unsigned head[64];
 
     static Mask Axis(const Mask* bins, int at, int length)
     {
@@ -1593,9 +1596,8 @@ struct ReplayIndex {
         for (unsigned i = 0; i <= (std::min)(span, 63u); ++i) bins[(first + i) & 63] |= bit;
     }
 
-    void Add(unsigned index, PendingDraw& draw)
+    void Add(unsigned index, PendingDraw& draw, unsigned bucket)
     {
-        const unsigned bucket = slot++ & 63;
         draw.nextReplay = head[bucket];
         head[bucket] = index;
         const Mask bit = Mask{1} << bucket;
@@ -1611,6 +1613,22 @@ struct ReplayIndex {
     {
         const Mask y = Axis(rows, r.y, r.height);
         return y ? y & Axis(columns, r.x, r.width) : 0;
+    }
+};
+
+// A single 64-bit projection saturates on a full terrain redraw. Give the
+// first 1024 dependencies distinct bits, then chain collisions as before.
+// Only initialize pages actually reached; no allocation or cross-frame state.
+struct ReplayIndex {
+    static constexpr unsigned Pages = 16;
+    ReplayPage pages[Pages];
+    unsigned slot = 0, used = 0;
+
+    void Add(unsigned index, PendingDraw& draw)
+    {
+        const unsigned page = (slot / 64) % Pages;
+        if (page == used) pages[used++] = {};
+        pages[page].Add(index, draw, slot++ & 63);
     }
 };
 
@@ -1664,21 +1682,26 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
         auto& draw = batch.pending[i];
         if (!draw.replay) {
             --remaining;
-            auto bits = index.Candidates(Coverage_On(draw, draw.dest).bounds);
-            if (draw.copy) bits |= index.Candidates(Coverage_On(draw, draw.copy).bounds);
-            while (bits && !draw.replay) {
-                auto next = index.head[std::countr_zero(bits)];
-                do {
-                    const auto& later = batch.pending[next];
-                    if (Needs_Earlier_Draw(later, Coverage_On(later, later.dest), draw)) {
-                        draw.replay = true;
-                        first = (std::min)(first, i);
-                        ++selected;
-                        break;
-                    }
-                    next = later.nextReplay;
-                } while (next);
-                bits &= bits - 1;
+            const auto dest = Coverage_On(draw, draw.dest).bounds;
+            const auto copy = draw.copy ? Coverage_On(draw, draw.copy).bounds : TerrainRect{};
+            for (auto page = index.used; page && !draw.replay;) {
+                const auto& bins = index.pages[--page];
+                auto bits = bins.Candidates(dest);
+                if (draw.copy) bits |= bins.Candidates(copy);
+                while (bits && !draw.replay) {
+                    auto next = bins.head[std::countr_zero(bits)];
+                    do {
+                        const auto& later = batch.pending[next];
+                        if (Needs_Earlier_Draw(later, Coverage_On(later, later.dest), draw)) {
+                            draw.replay = true;
+                            first = (std::min)(first, i);
+                            ++selected;
+                            break;
+                        }
+                        next = later.nextReplay;
+                    } while (next);
+                    bits &= bits - 1;
+                }
             }
         }
         if (!remaining) break;
@@ -5069,7 +5092,7 @@ bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int
 }
 
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
-    const Surface& mask, const Rect& maskClip, Rect maskRect)
+    const Surface& mask, const Rect& maskClip, Rect maskRect, unsigned flags)
 {
     if (!Sprites_Enabled() || !batch.frameActive || batch.capturing
         || (&dest != CompositeSurface && &dest != TileSurface)
@@ -5089,14 +5112,20 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     const auto width = static_cast<unsigned>(destRect.Width);
     BatchAppend append;
     try {
-        for (int y = 0; y < destRect.Height; ++y) {
-            const auto offset = Store_Bytes(pixels + y * pitch, width);
+        // Allocate the clipped mask in one append, with no per-row padding.
+        const auto size = std::size_t(width) * destRect.Height;
+        batch.bytes.resize(append.bytesBefore + (size + 3) / 4);
+        auto* out = reinterpret_cast<unsigned char*>(batch.bytes.data() + append.bytesBefore);
+        unsigned offset = static_cast<unsigned>(append.bytesBefore * sizeof(unsigned));
+        for (int y = 0; y < destRect.Height; ++y, offset += width) {
+            std::memcpy(out + y * width, pixels + y * pitch, width);
             batch.rows.push_back({offset, width, SpriteRasterRow::FlatDepth});
         }
         const SpriteRasterCommand command{destPoint.X, destPoint.Y, destRect.Width, destRect.Height,
-            append.firstRow, 0, 0, 0, 0, SceneRasterMode::Spotlight, 0};
+            append.firstRow, 0, 0, 0, flags, SceneRasterMode::Spotlight, 0};
         batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
+        FrameCost::Add(FrameCost::SpotlightQueued);
     } catch (const std::bad_alloc&) {
         mask.Unlock();
         return false;

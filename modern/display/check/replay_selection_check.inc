@@ -58,7 +58,7 @@ bool Check_Partial_Paint(Surface& first, Surface& second, bool benchmark)
                 Reference_Predecessors(1);
                 for (const auto& draw : batch.pending) if (draw.replay) Replay(draw);
                 std::erase_if(batch.pending, [](const auto& draw) { return draw.replay; });
-            } else Replay_Selected(1, "fixture");
+            } else Replay_Selected({1, 959, 959}, "fixture");
             QueryPerformanceCounter(&end);
             return (end.QuadPart - start.QuadPart) * 1e6 / freq.QuadPart;
         };
@@ -125,7 +125,17 @@ bool Check_Replay_Selection()
         const auto expected = Reference_Predecessors(reset());
         std::vector<bool> flags;
         for (const auto& draw : queue) flags.push_back(draw.replay);
-        const auto actual = Select_Predecessors(reset());
+        const auto selected = reset();
+        auto first = queue.size();
+        auto last = std::size_t{};
+        for (std::size_t i = 0; i < queue.size(); ++i) {
+            if (!queue[i].replay) continue;
+            first = (std::min)(first, i);
+            last = i;
+        }
+        const auto actual = Select_Predecessors(selected, first, last);
+        if (actual && (first >= flags.size() || !flags[first] ||
+            std::find(flags.begin(), flags.begin() + first, true) != flags.begin() + first)) return false;
         if (expected != actual) return false;
         for (std::size_t i = 0; i < queue.size(); ++i)
             if (queue[i].replay != flags[i]) return false;
@@ -139,6 +149,17 @@ bool Check_Replay_Selection()
         batch.pending.push_back(draw);
     }
     if (!verify(240) || !batch.pending.front().replay || !verify(240, 239) || !verify(1, 240)) return false;
+
+    // More than 1024 selected commands share index bits. The earliest
+    // draw must still match the older member of a collision chain.
+    batch.pending.clear();
+    for (int i = 0; i <= 2050; ++i) {
+        PendingDraw draw{};
+        draw.dest = first.get();
+        draw.command = {i == 1 ? 2050 : i, 0, 1, 1};
+        batch.pending.push_back(draw);
+    }
+    if (!verify(2) || !batch.pending[1].replay) return false;
 
     // Both surfaces, shared Z, terrain holes, Warp row wrap, and coordinates
     // separated by the width of the folded index. Repeat with fresh queues.
@@ -197,7 +218,10 @@ bool Check_Replay_Selection()
                 return std::pair{(end.QuadPart - start.QuadPart) * 1e6 / freq.QuadPart / repeats, total / repeats};
             };
             auto before = measure(Reference_Predecessors);
-            auto after = measure(Select_Predecessors);
+            auto after = measure([&](std::size_t n) {
+                std::size_t first = 2499 % stride;
+                return Select_Predecessors(n, first, 2499);
+            });
             std::printf("replay n=2500 stride=%u closure=%u/%u old=%.2fus new=%.2fus\n",
                 stride, before.second, after.second, before.first, after.first);
         }

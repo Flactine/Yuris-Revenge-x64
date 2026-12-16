@@ -16,7 +16,8 @@ enum Stage {
     AiUnits, AiInfantry, AiAircraft, AiBuildings, AiAnims, AiBullets, AiParticles, AiOther,
     FxSpotlight, FxLaser, FxBolt, FxTrail, FxBeam,
     TileBase, TileFog, TileOverlay, TileTerrain, TileShadow, ReplaySelect,
-    BlitSetup, BlitCopy, BlitFallback, BlitPublish, PublishPlanes, PublishCommands, InputControls, InputScreenAI, Count
+    BlitSetup, BlitCopy, BlitFallback, BlitPublish, PublishPlanes, PublishCommands, InputControls, InputScreenAI,
+    AudioSort, AudioService, AudioCleanup, AudioStart, AudioSamples, SpotlightReplay, AnimReplay, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -24,7 +25,8 @@ enum Metric {
     FlushReplays, SidebarReplays, ReplayCommands, Presents, CpuVoxels, RleFallbacks, QueuedCommands,
     ClientLaunch, GameSpeed, ProcessCpus, DDrawLoaded, WarpPresents,
     CpuTimeValid, EventsExecuted, PeakEventType, PeakEventUs, AiCalls, PeakAiRtti, PeakAiUs, ShadowCulls,
-    TerrainBudgetDrops, TerrainReused, VisibleComparedPixels, VisibleFallbacks, PeakAiAnimIndexPlusOne, MetricCount
+    TerrainBudgetDrops, TerrainReused, VisibleComparedPixels, VisibleFallbacks, PeakAiAnimIndexPlusOne,
+    SpotlightQueued, SpotlightFallback, PeakDrawAnimIndexPlusOne, PeakDrawAnimUs, AudioEventCount, MetricCount
 };
 constexpr unsigned SlowUs = 33000;
 struct Distribution {
@@ -59,7 +61,15 @@ inline thread_local unsigned metrics[MetricCount]{};
 inline void Add(Metric metric, unsigned n = 1) {
     if (active) metrics[metric] += n;
 }
-void Begin(unsigned frame);
+using AnimLookup = const char* (*)(unsigned index);
+void Begin(unsigned frame, AnimLookup lookup = nullptr);
+// Attribute nested CPU replays without a new clock query or a second draw walk.
+inline thread_local Stage replayParent = Count;
+struct ReplayScope {
+    Stage previous;
+    explicit ReplayScope(Stage parent) : previous(replayParent) { replayParent = parent; }
+    ~ReplayScope() { replayParent = previous; }
+};
 void EndWork();
 void Finish();
 void Flush();

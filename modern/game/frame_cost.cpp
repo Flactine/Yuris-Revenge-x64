@@ -25,7 +25,8 @@ constexpr const char* names[] = {
     "ai_units", "ai_infantry", "ai_aircraft", "ai_buildings", "ai_anims", "ai_bullets", "ai_particles", "ai_other",
     "fx_spotlight", "fx_laser", "fx_bolt", "fx_trail", "fx_beam",
     "tile_base", "tile_fog", "tile_overlay", "tile_terrain", "tile_shadow", "replay_select",
-    "blit_setup", "blit_copy", "blit_fallback", "blit_publish", "publish_planes", "publish_commands", "input_controls", "input_screen_ai"
+    "blit_setup", "blit_copy", "blit_fallback", "blit_publish", "publish_planes", "publish_commands", "input_controls", "input_screen_ai",
+    "audio_sort", "audio_service", "audio_cleanup", "audio_start", "audio_samples", "spotlight_replay", "anim_replay"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -34,7 +35,8 @@ constexpr const char* counters[] = {
     "cpu_voxels", "rle_fallbacks", "queued_commands",
     "client_launch", "game_speed", "process_cpus", "ddraw_loaded", "warp_presents",
     "cpu_time_valid", "events_executed", "peak_event_type", "peak_event_us", "ai_calls", "peak_ai_rtti", "peak_ai_us", "shadow_culls",
-    "terrain_budget_drops", "terrain_reused", "visible_compared_pixels", "visible_fallbacks", "peak_ai_anim_index_plus_one"
+    "terrain_budget_drops", "terrain_reused", "visible_compared_pixels", "visible_fallbacks", "peak_ai_anim_index_plus_one",
+    "spotlight_queued", "spotlight_fallback", "peak_draw_anim_index_plus_one", "peak_draw_anim_us", "audio_event_count"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -43,12 +45,14 @@ struct SlowFrame {
     unsigned frame;
     unsigned us[Count];
     unsigned counts[MetricCount];
+    char aiName[128], drawName[128];
 };
 struct Report {
     long long ticks[Count]{};
     unsigned long long measured[(Count + 63) / 64]{};
     long long cpuStart{};
-    long long peakAi{}, peakEvent{};
+    long long peakAi{}, peakEvent{}, peakDraw{};
+    AnimLookup lookup{};
 
     void Accumulate(Stage stage, long long elapsed) {
         ticks[stage] += elapsed;
@@ -104,8 +108,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",visible_fallbacks,peak_ai_anim_index_plus_one"))
-                    swprintf_s(details, L"%ls.slow-v3.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",audio_event_count,peak_ai_anim_name,peak_draw_anim_name"))
+                    swprintf_s(details, L"%ls.slow-v4.csv", path);
                 std::fclose(old);
             }
         }
@@ -123,11 +127,11 @@ struct Report {
             std::fputs("pid,match,frame", out);
             for (auto name : names) fprintf(out, ",%s_us", name);
             for (auto name : counters) fprintf(out, ",%s", name);
-            std::fputc('\n', out);
+            std::fputs(",peak_ai_anim_name,peak_draw_anim_name\n", out);
         }
         for (unsigned i = 0; i < used; ++i) {
             // One buffered write per row. Ten decimal digits plus delimiter per field.
-            char row[11 * (3 + Count + MetricCount)];
+            char row[11 * (3 + Count + MetricCount) + 2 * sizeof(slow[i].aiName) + 2];
             char* next = row;
             const auto append = [&](unsigned value) {
                 next = std::to_chars(next, std::end(row), value).ptr;
@@ -138,6 +142,10 @@ struct Report {
             append(slow[i].frame);
             for (auto us : slow[i].us) append(us);
             for (auto n : slow[i].counts) append(n);
+            for (const char* field : {slow[i].aiName, slow[i].drawName}) {
+                for (; *field; ++field) *next++ = std::strchr(",\"\r\n", *field) ? '_' : *field;
+                *next++ = ',';
+            }
             next[-1] = '\n';
             std::fwrite(row, 1, next - row, out);
         }
@@ -164,7 +172,7 @@ long long Now() {
     QueryPerformanceCounter(&ticks);
     return ticks.QuadPart;
 }
-void Begin(unsigned frame) {
+void Begin(unsigned frame, AnimLookup lookup) {
     static Report stats;
     if (!stats.frequency) return;
     // Keep the sample open through the message pump and frame pacing. Close it
@@ -172,6 +180,7 @@ void Begin(unsigned frame) {
     if (active) Finish();
     report = &stats;
     active = true;
+    stats.lookup = lookup;
     stats.frame = frame;
     stats.group = Group(frame);
     // Sample after the client has applied its renderer policy. Never query
@@ -192,6 +201,8 @@ long long Record(Stage stage, long long start) {
     if (!active) return 0;
     const auto end = Now();
     report->Accumulate(stage, end - start);
+    if (stage == ReplaySelected && replayParent != Count)
+        report->Accumulate(replayParent, end - start);
     return end;
 }
 void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne) {
@@ -199,6 +210,13 @@ void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexP
     const auto elapsed = Now() - start;
     auto& r = *report;
     r.Accumulate(stage, elapsed);
+    if (stage == DrawAnims) {
+        if (elapsed > r.peakDraw) {
+            r.peakDraw = elapsed;
+            metrics[PeakDrawAnimIndexPlusOne] = animIndexPlusOne;
+        }
+        return;
+    }
     const bool event = stage == ExecuteEvent;
     auto& peak = event ? r.peakEvent : r.peakAi;
     auto& calls = metrics[event ? EventsExecuted : AiCalls];
@@ -235,9 +253,17 @@ void Finish() {
         std::copy_n(metrics, MetricCount, detail->counts);
         detail->counts[PeakAiUs] = static_cast<unsigned>(r.peakAi * 1000000 / r.frequency);
         detail->counts[PeakEventUs] = static_cast<unsigned>(r.peakEvent * 1000000 / r.frequency);
+        detail->counts[PeakDrawAnimUs] = static_cast<unsigned>(r.peakDraw * 1000000 / r.frequency);
+        // Resolve only on slow frames, while the scenario still owns the types.
+        const auto name = [&](unsigned id, auto& dest) {
+            const char* value = id && r.lookup ? r.lookup(id - 1) : nullptr;
+            strncpy_s(dest, value ? value : "-", _TRUNCATE);
+        };
+        name(metrics[PeakAiAnimIndexPlusOne], detail->aiName);
+        name(metrics[PeakDrawAnimIndexPlusOne], detail->drawName);
     }
     // Each visited stage contributes one sample, even for many draws per frame.
-    r.peakAi = r.peakEvent = 0;
+    r.peakAi = r.peakEvent = r.peakDraw = 0;
     for (unsigned word = 0; word < std::size(r.measured); ++word) {
         auto& bits = r.measured[word];
         while (bits) {

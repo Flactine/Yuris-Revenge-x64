@@ -22,6 +22,9 @@
 
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "spotlight_brighten.h"
+#include "game/frame_cost.h"
+static SpotlightBounds lightBounds[SpotLightClass::SPOTLIGHT_SURFACE_COUNT + SpotLightClass::SPOTLIGHT_EXTRA_SURFACE_COUNT];
 #endif
 
 // SYNTHETIC: GAMEMD 0x005FEFC0 SYMBOL
@@ -127,7 +130,17 @@ void SpotLightClass::One_Time(void)
 	int i;
 	int j;
 	static bool _one_time = false;
+#if defined(YR_X64_DX11)
+	if (!_one_time || !SpotLightSurfaces[0]) {
+		const auto measure = [](int index) {
+			auto *surface = SpotLightSurfaces[index];
+			auto *pixels = static_cast<const unsigned char *>(surface->Lock(Point2D(0, 0)));
+			lightBounds[index] = pixels ? MeasureSpotlight(pixels, surface->Stride()) : SpotlightBounds{0, 0, 255, 127};
+			if (pixels) surface->Unlock();
+		};
+#else
 	if (!_one_time) {
+#endif
 		for (i = 0; i < 64; i++) {
 			if (SpotLightSurfaces[i] == 0) SpotLightSurfaces[i] = new BSurface(256,128,1);
 			SpotLightSurfaces[i]->Fill(0);
@@ -143,6 +156,9 @@ void SpotLightClass::One_Time(void)
 			}
 			for (j = 0; j < 128; j++)
 				SpotLightSurfaces[i]->Blit_From(Rect(0,j,255,1),surface,Rect(0,2*j,255,1),false,true);
+#if defined(YR_X64_DX11)
+			measure(i);
+#endif
 		}
 		for (i = 0; i < 10; i++) {
 			if (SpotLightSurfaces[i+64] == 0) SpotLightSurfaces[i+64] = new BSurface(256,128,1);
@@ -155,6 +171,9 @@ void SpotLightClass::One_Time(void)
 			surface.Draw_Circle(center,i-int(radius/-358.4),bounds,128-i*6);
 			for (j = 0; j < 128; j++)
 				SpotLightSurfaces[i+64]->Blit_From(Rect(0,j,255,1),surface,Rect(0,2*j,255,1),false,true);
+#if defined(YR_X64_DX11)
+			measure(i+64);
+#endif
 		}
 		_one_time = true;
 	}
@@ -215,20 +234,34 @@ void SpotLightClass::Draw_It(void)
 			Surface *dsurf = LogicalSurface;
 			Rect drect(drawpoint.X - 128, drawpoint.Y - 64, 255, 127);
 			Rect dcliprect = TacticalRect;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (static_cast<unsigned>(Radius) >= sizeof(_index_table) || flags == 0xE) return;
+#endif
 			int index = _index_table[Radius];
 			if (index < SpotLightClass::SPOTLIGHT_SURFACE_COUNT) {
 				index = index * Size / SpotLightClass::SPOTLIGHT_SURFACE_COUNT;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (static_cast<unsigned>(index) >= SPOTLIGHT_SURFACE_COUNT + SPOTLIGHT_EXTRA_SURFACE_COUNT ||
+				!SpotLightSurfaces[index]) return;
+#endif
 			Surface * ssurf = SpotLightSurfaces[index];
 			int stride = dsurf->Stride();
 			bool overlapped = false;
 			Rect srect(0, 0, 255, 127);
 			Rect scliprect(0, 0, 255, 127);
 #if defined(YR_X64_DX11)
-			if (flags == 0 && SpotLightColorMode == COLORMODE_565 &&
-				YR::Display::Try_Queue_Spotlight(*dsurf, dcliprect, drect, *ssurf, scliprect, srect)) {
+			// Static mask bounds are reusable. The underlying scene is not.
+			const auto &box = lightBounds[index];
+			if (!box.width) return;
+			if (SpotLightColorMode == COLORMODE_565 &&
+				YR::Display::Try_Queue_Spotlight(*dsurf, dcliprect,
+					Rect(drect.X + box.x, drect.Y + box.y, box.width, box.height),
+					*ssurf, scliprect, Rect(box.x, box.y, box.width, box.height), flags)) {
 				return;
 			}
+			FrameCost::Add(FrameCost::SpotlightFallback);
+			FrameCost::ReplayScope lightReplay(FrameCost::SpotlightReplay);
 #endif
 			void * dbuffer;
 			void * sbuffer;

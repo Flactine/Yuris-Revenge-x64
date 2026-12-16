@@ -227,6 +227,38 @@ int Check_Spotlight(ID3D11Device& device, ID3D11DeviceContext& context)
     if (Compare_Spotlight_Scene(device, context, raster.Render(device, context, lightOnly),
             lightOnly, expected)) return 1;
 
+    // Compare every Ares switch combination against the original expanded RGB calculation.
+    for (unsigned flags = 0; flags < 16; ++flags) {
+        auto colored = spotlight;
+        colored.tint = flags;
+        auto reference = pixels;
+        for (int y = 0; y < visibleHeight; ++y) {
+            for (int x = 0; x < visibleWidth; ++x) {
+                auto& p = reference[pixel(left + x, top + y)];
+                const int amount = maskRows[y][x];
+                const auto channel = [&](int shift, int padding, int disable) {
+                    const int input = ((p >> shift) << padding) & 255;
+                    const int factor = (flags & 1) ? 256 - amount : (flags & disable) ? 256 : 256 + amount;
+                    const int scaled = (input * factor) >> 8;
+                    return (((scaled > 255) ? 255 : scaled) >> padding) << shift;
+                };
+                const unsigned rgb = channel(11, 3, 2) | channel(5, 2, 4) | channel(0, 3, 8);
+                if (Spotlight565(p, amount, flags) != rgb) return Fail("Spotlight CPU replay");
+                p = (p & 0xffff0000u) | rgb;
+            }
+        }
+        const SpriteRasterInput scene{width, height, pixels, {}, std::span(&colored, 1), rows, bytes, {}};
+        if (Compare_Spotlight_Scene(device, context, raster.Render(device, context, scene),
+                scene, reference)) return 1;
+    }
+    std::array<unsigned char, 256 * 128> boundsMask{};
+    boundsMask[255] = boundsMask[127 * 256] = 255;
+    if (MeasureSpotlight(boundsMask.data(), 256).width) return Fail("Spotlight mask padding");
+    boundsMask[3 * 256 + 23] = boundsMask[126 * 256 + 254] = 1;
+    const auto cropped = MeasureSpotlight(boundsMask.data(), 256);
+    if (cropped.x != 23 || cropped.y != 3 || cropped.width != 232 || cropped.height != 124)
+        return Fail("Spotlight mask borders");
+
     // Before the light, a unit contributes its visible color. After the light,
     // a near unit replaces the color while a unit at the original depth is occluded.
     constexpr std::array commands{

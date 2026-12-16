@@ -238,11 +238,17 @@ uint ReadByte(uint index) {
     return (spriteBytes.Load(index & ~3u) >> ((index & 3u) * 8u)) & 255u;
 }
 
-uint Brighten565(uint pixel, uint mask) {
-    uint factor = 256u + mask;
-    uint red = min(31u, (((pixel >> 11u) & 31u) * factor) >> 8u);
-    uint green = min(63u, (((pixel >> 5u) & 63u) * factor) >> 8u);
-    uint blue = min(31u, ((pixel & 31u) * factor) >> 8u);
+uint Brighten565(uint pixel, uint mask, uint flags) {
+    bool dim = (flags & 1u) != 0u;
+    uint factor = dim ? 256u - mask : 256u + mask;
+    uint3 limit = uint3(31u, 63u, 31u);
+    uint3 rgb = (pixel >> uint3(11u, 5u, 0u)) & limit;
+    uint3 scaled = min(limit, (rgb * factor) >> 8u);
+    // DisableColor takes precedence over individual channel switches.
+    uint keep = dim ? 0u : flags;
+    uint red = (keep & 2u) ? rgb.x : scaled.x;
+    uint green = (keep & 4u) ? rgb.y : scaled.y;
+    uint blue = (keep & 8u) ? rgb.z : scaled.z;
     return (red << 11u) | (green << 5u) | blue;
 }
 
@@ -462,7 +468,7 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                 } else {
                     uint mask = ReadByte(data.rleOffset + (column - x));
                     if (mask == 0u) continue;
-                    color = Brighten565(packed, mask);
+                    color = Brighten565(packed, mask, command.tint);
                 }
                 colorDepth[offset] = (packed & 0xffff0000u) | color;
             }
