@@ -3,6 +3,7 @@
 #include "frame_cost.h"
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -94,7 +95,18 @@ struct Report {
             const auto prefix = int(wcsrchr(path, L'\\') + 1 - path);
             swprintf_s(details, L"%.*lslong-frames-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
         }
-        if (!details[0]) swprintf_s(details, L"%ls.slow.csv", path);
+        if (!details[0]) {
+            swprintf_s(details, L"%ls.slow.csv", path);
+            // Explicit paths can span upgrades. Do not append a wider row under
+            // a previous build's header. Local captures already have unique names.
+            FILE* old = nullptr;
+            if (_wfopen_s(&old, details, L"r") == 0) {
+                char header[4096];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",peak_ai_us,shadow_culls"))
+                    swprintf_s(details, L"%ls.slow-v2.csv", path);
+                std::fclose(old);
+            }
+        }
         frequency = f.QuadPart;
     }
     void WriteDetails() {

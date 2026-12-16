@@ -245,10 +245,18 @@ int main(int argc, char** argv) {
     wchar_t dir[MAX_PATH], file[MAX_PATH];
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
+    const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v2.csv");
+    CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
+    std::ofstream(legacy) << "pid,match,frame,work_us\n";
+    const auto oldSize = std::filesystem::file_size(legacy);
+    LARGE_INTEGER freq{};
+    CHECK(QueryPerformanceFrequency(&freq));
     for (int n = 0; n < 2; ++n) {
         for (unsigned f = 0; f < 120; ++f) {
             Begin(f);
             { Timer logic(Logic); }
+            if (!n && !f) Record(FrameSpan, Now() - freq.QuadPart / 20);
             Finish();
         }
         Flush();
@@ -264,7 +272,10 @@ int main(int argc, char** argv) {
     // Header plus two batches of three groups, each with frame, work, CPU and logic.
     CHECK(std::count(report.begin(), report.end(), '\n') == 1 + 2 * 3 * 4);
     CHECK(report.find(",1,ordinary,work_thread_cpu,105,") != std::string::npos);
-    std::filesystem::remove(std::wstring(file) + L".slow.csv");
+    CHECK(std::filesystem::file_size(legacy) == oldSize);
+    CHECK(std::filesystem::file_size(expanded) > oldSize);
+    std::filesystem::remove(legacy);
+    std::filesystem::remove(expanded);
     CHECK(report.find(",1,ordinary,work,105,") != std::string::npos);
     CHECK(report.find(",2,interval8,logic,14,") != std::string::npos);
     CHECK(report.find(",2,interval120,logic,1,") != std::string::npos);
