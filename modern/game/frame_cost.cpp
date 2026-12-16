@@ -17,16 +17,23 @@ constexpr const char* names[] = {
     "buildings", "draw_objects", "effects", "draw_units", "draw_anims", "draw_particles",
     "draw_buildings", "draw_other", "replay_selected", "replay_published", "replay_flush",
     "submit", "present", "cpu_voxel", "cpu_rle", "tiles", "draw_shroud", "replay_dependencies", "replay_paint",
-    "logic_triggers", "logic_environment", "logic_resources", "logic_effects", "logic_map", "logic_factories", "scene_raster"
+    "logic_triggers", "logic_environment", "logic_resources", "logic_effects", "logic_map", "logic_factories", "scene_raster",
+    "work_thread_cpu", "input_map", "input_keys", "input_fog", "input_hud",
+    "playback", "layer_sort", "auto_save", "after_logic", "map_scroll", "planning_messages", "queue_ai", "planning_cleanup", "execute_list", "execute_event", "callback",
+    "audio_update", "audio_events", "sound_service", "speak_ai", "theme_ai", "mouse_service",
+    "ai_units", "ai_infantry", "ai_aircraft", "ai_buildings", "ai_anims", "ai_bullets", "ai_particles", "ai_other",
+    "fx_spotlight", "fx_laser", "fx_bolt", "fx_trail", "fx_beam",
+    "tile_base", "tile_fog", "tile_overlay", "tile_terrain", "tile_shadow", "replay_select"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
     "building_draws", "other_draws", "voxel_queued", "scene_commands", "terrain_cpu",
     "selected_replays", "published_replays", "flush_replays", "sidebar_replays", "replay_commands", "presents",
     "cpu_voxels", "rle_fallbacks", "queued_commands",
-    "client_launch", "game_speed", "process_cpus", "ddraw_loaded", "warp_presents"
+    "client_launch", "game_speed", "process_cpus", "ddraw_loaded", "warp_presents",
+    "cpu_time_valid", "events_executed", "peak_event_type", "peak_event_us", "ai_calls", "peak_ai_rtti", "peak_ai_us", "shadow_culls"
 };
-static_assert(std::size(names) == Count && Count <= 64 && std::size(counters) == MetricCount);
+static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
 struct SlowFrame {
     unsigned batch;
@@ -36,7 +43,14 @@ struct SlowFrame {
 };
 struct Report {
     long long ticks[Count]{};
-    unsigned long long measured{};
+    unsigned long long measured[(Count + 63) / 64]{};
+    long long cpuStart{};
+    long long peakAi{}, peakEvent{};
+
+    void Accumulate(Stage stage, long long elapsed) {
+        ticks[stage] += elapsed;
+        measured[stage / 64] |= 1ull << (stage % 64);
+    }
     unsigned frame{};
     SlowFrame slow[128]{};
     unsigned used{};
@@ -119,6 +133,17 @@ struct Report {
     ~Report() { Flush(); }
 };
 Report* report;
+
+// Kernel and user time for this thread only, in 100 ns units. Windows can
+// account in coarse increments, so do not infer exact waits on short frames.
+long long ThreadTime() {
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return -1;
+    const auto ticks = [](FILETIME time) {
+        return (static_cast<long long>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    return ticks(kernel) + ticks(user);
+}
 }
 long long Now() {
     LARGE_INTEGER ticks;
@@ -146,20 +171,43 @@ void Begin(unsigned frame) {
     }
     metrics[ProcessCpus] = stats.processCpus;
     metrics[DDrawLoaded] = stats.ddrawLoaded;
+    stats.cpuStart = ThreadTime();
     stats.start = Now();
 }
-void Record(Stage stage, long long start) {
+long long Record(Stage stage, long long start) {
+    if (!active) return 0;
+    const auto end = Now();
+    report->Accumulate(stage, end - start);
+    return end;
+}
+void RecordCall(Stage stage, unsigned kind, long long start) {
     if (!active) return;
-    report->ticks[stage] += Now() - start;
-    report->measured |= 1ull << stage;
+    const auto elapsed = Now() - start;
+    auto& r = *report;
+    r.Accumulate(stage, elapsed);
+    const bool event = stage == ExecuteEvent;
+    auto& peak = event ? r.peakEvent : r.peakAi;
+    auto& calls = metrics[event ? EventsExecuted : AiCalls];
+    if (++calls == 1 || elapsed > peak) {
+        peak = elapsed;
+        metrics[event ? PeakEventType : PeakAiRtti] = kind;
+    }
 }
 void EndWork() {
-    if (active) Record(Work, report->start);
+    if (!active || (report->measured[0] & (1ull << Work))) return;
+    auto& r = *report;
+    r.Accumulate(Work, Now() - r.start);
+    const auto end = ThreadTime();
+    if (r.cpuStart >= 0 && end >= r.cpuStart) {
+        const auto cpu = end - r.cpuStart;
+        r.Accumulate(WorkThreadCpu, cpu / 10000000 * r.frequency + cpu % 10000000 * r.frequency / 10000000);
+        metrics[CpuTimeValid] = 1;
+    }
 }
 void Finish() {
     if (!active) return;
     auto& r = *report;
-    if (!(r.measured & (1ull << Work))) EndWork();
+    EndWork();
     Record(FrameSpan, r.start);
     active = false;
     const auto micros = [&](Stage s) { return static_cast<unsigned>(r.ticks[s] * 1000000 / r.frequency); };
@@ -170,15 +218,21 @@ void Finish() {
         detail->batch = r.match + 1;
         detail->frame = r.frame;
         std::copy_n(metrics, MetricCount, detail->counts);
+        detail->counts[PeakAiUs] = static_cast<unsigned>(r.peakAi * 1000000 / r.frequency);
+        detail->counts[PeakEventUs] = static_cast<unsigned>(r.peakEvent * 1000000 / r.frequency);
     }
     // Each visited stage contributes one sample, even for many draws per frame.
-    while (r.measured) {
-        const auto s = static_cast<Stage>(std::countr_zero(r.measured));
-        const unsigned us = micros(s);
-        r.data[r.group][s].Record(us);
-        if (detail) detail->us[s] = us;
-        r.ticks[s] = 0;
-        r.measured &= r.measured - 1;
+    r.peakAi = r.peakEvent = 0;
+    for (unsigned word = 0; word < std::size(r.measured); ++word) {
+        auto& bits = r.measured[word];
+        while (bits) {
+            const auto s = static_cast<Stage>(word * 64 + std::countr_zero(bits));
+            const unsigned us = micros(s);
+            r.data[r.group][s].Record(us);
+            if (detail) detail->us[s] = us;
+            r.ticks[s] = 0;
+            bits &= bits - 1;
+        }
     }
     std::fill_n(metrics, MetricCount, 0u);
     if (detail && r.used == std::size(r.slow)) r.WriteDetails();

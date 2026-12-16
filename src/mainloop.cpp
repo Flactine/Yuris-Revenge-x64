@@ -594,7 +594,13 @@ bool Main_Loop(void)
 #if defined(YR_X64_DX11)
 			YR::Display::SidebarInputScope sidebar_input(GameActive && ScenarioActive && TacticalActive);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Timer input_part(FrameCost::InputMap);
+#endif
 			Map.Input(input, x, y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			input_part.Next(FrameCost::InputKeys);
+#endif
 			Keyboard_Process(input);
 			if (Session.EnableMultiplayerDebug) {
 				Multiplayer_Debug_Print(false);
@@ -602,13 +608,18 @@ bool Main_Loop(void)
 			if ((Frame & 7) == 7 && Session.Type == GAME_INTERNET) {
 				Ipx.Store_Stats();
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			input_part.Next(FrameCost::InputFog);
+#endif
 			Update_Fogged_Objects();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			input_part.Next(FrameCost::InputHud);
 			// Count game frames once, excluding extra network wait redraws and menu presents.
 			const bool netRate = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2;
 			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
 				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
 			YR::PerfHud::Tick(targetFps);
+			input_part.Stop();
 			input_cost.Stop();
 			FrameCost::Timer render_cost(FrameCost::Render);
 #endif
@@ -625,12 +636,24 @@ bool Main_Loop(void)
 	drag_select_aborted = false;
 
 	if (Session.Record || Session.Play) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Timer playback_cost(FrameCost::Playback);
+#endif
 		Do_Record_Playback();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer sort_cost(FrameCost::LayerSort);
+#endif
 	DisplayClass::Layer[2].Sort();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	sort_cost.Stop();
+#endif
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Timer save_cost(FrameCost::AutoSave);
+#endif
 		wchar_t description[56];
 		char name[261];
 		ScenarioClass::WasGameSaved = true;
@@ -653,8 +676,10 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
 	if (!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+		FrameCost::Timer extension_cost(FrameCost::AfterLogic);
 		GameExtensions::After_Logic(static_cast<uint32_t>(Frame));
 	}
+	FrameCost::Timer tail_cost(FrameCost::MapScroll);
 #endif
 
 	int scroll = DAT_0082A030;
@@ -677,6 +702,9 @@ bool Main_Loop(void)
 		Map.Scroll_Map(FACING_S, scroll, true);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tail_cost.Next(FrameCost::PlanningMessages);
+#endif
 	Planning_Free_Nodes();
 	Session.Messages.Manage();
 
@@ -691,10 +719,20 @@ bool Main_Loop(void)
 	Session.ProcessTicks += min<int>(1000, timeGetTime() - Session.ProcessTimer);
 	Session.ProcessFrames++;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tail_cost.Next(FrameCost::QueueAI);
+#endif
 	Queue_AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tail_cost.Next(FrameCost::PlanningCleanup);
+#endif
 	Planning_Free_Nodes();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tail_cost.Next(FrameCost::Callback);
+#endif
 	Call_Back();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tail_cost.Stop();
 	FrameCost::EndWork();
 	GameTrace::Capture_Frame();
 #endif

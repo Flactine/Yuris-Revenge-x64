@@ -9,13 +9,20 @@ enum Stage {
     Buildings, DrawObjects, Effects, DrawUnits, DrawAnims, DrawParticles,
     DrawBuildings, DrawOther, ReplaySelected, ReplayPublished, ReplayFlush,
     Submit, Present, CpuVoxel, CpuRle, Tiles, DrawShroud, ReplayDependencies, ReplayPaint,
-    LogicTriggers, LogicEnvironment, LogicResources, LogicEffects, LogicMap, LogicFactories, SceneRaster, Count
+    LogicTriggers, LogicEnvironment, LogicResources, LogicEffects, LogicMap, LogicFactories, SceneRaster,
+    WorkThreadCpu, InputMap, InputKeys, InputFog, InputHud,
+    Playback, LayerSort, AutoSave, AfterLogic, MapScroll, PlanningMessages, QueueAI, PlanningCleanup, ExecuteList, ExecuteEvent, Callback,
+    AudioUpdate, AudioEvents, SoundService, SpeakAI, ThemeAI, MouseService,
+    AiUnits, AiInfantry, AiAircraft, AiBuildings, AiAnims, AiBullets, AiParticles, AiOther,
+    FxSpotlight, FxLaser, FxBolt, FxTrail, FxBeam,
+    TileBase, TileFog, TileOverlay, TileTerrain, TileShadow, ReplaySelect, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
     OtherDraws, VoxelQueued, SceneCommands, TerrainCpu, SelectedReplays, PublishedReplays,
     FlushReplays, SidebarReplays, ReplayCommands, Presents, CpuVoxels, RleFallbacks, QueuedCommands,
-    ClientLaunch, GameSpeed, ProcessCpus, DDrawLoaded, WarpPresents, MetricCount
+    ClientLaunch, GameSpeed, ProcessCpus, DDrawLoaded, WarpPresents,
+    CpuTimeValid, EventsExecuted, PeakEventType, PeakEventUs, AiCalls, PeakAiRtti, PeakAiUs, ShadowCulls, MetricCount
 };
 constexpr unsigned SlowUs = 33000;
 struct Distribution {
@@ -55,11 +62,24 @@ void EndWork();
 void Finish();
 void Flush();
 long long Now();
-void Record(Stage stage, long long start);
+long long Record(Stage stage, long long start);
+// Snapshot the ID before dispatch. AI and event handlers may remove their own object.
+void RecordCall(Stage stage, unsigned kind, long long start);
+struct CallTimer {
+    Stage stage;
+    unsigned kind;
+    long long start;
+    CallTimer(Stage s, unsigned id) : stage(s), kind(id), start(active ? Now() : 0) {}
+    ~CallTimer() { if (start) RecordCall(stage, kind, start); }
+};
 struct Timer {
     Stage stage;
     long long start;
     explicit Timer(Stage s, bool enabled = true) : stage(s), start(active && enabled ? Now() : 0) {}
+    void Next(Stage next) {
+        if (start) start = Record(stage, start);
+        stage = next;
+    }
     void Stop() {
         if (start) {
             Record(stage, start);

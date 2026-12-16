@@ -54,6 +54,13 @@ static int LocalCapture() {
     for (unsigned i = 2400; i < 2529; ++i) {
         Begin(i);
         if (i == 2400) {
+            RecordCall(ExecuteEvent, 17, Now() - hz.QuadPart / 500);
+            RecordCall(ExecuteEvent, 8, Now());
+            RecordCall(AiUnits, 1, Now() - hz.QuadPart / 100);
+            RecordCall(AiBuildings, 6, Now());
+            Record(ReplaySelect, Now() - hz.QuadPart / 1000);
+            Timer chain(QueueAI);
+            chain.Next(Callback);
             Add(ClientLaunch);
             Add(GameSpeed, 2);
             Add(WarpPresents);
@@ -88,7 +95,12 @@ static int LocalCapture() {
     CHECK(std::getline(slow, line) && line.starts_with("pid,match,frame,work_us,render_us,"));
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
-    CHECK(line.ends_with(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents"));
+    CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
+    CHECK(line.ends_with(",cpu_time_valid,events_executed,peak_event_type,peak_event_us,ai_calls,peak_ai_rtti,peak_ai_us,shadow_culls"));
+    CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,ai_units,1,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,callback,1,") != std::string::npos);
     unsigned rows = 0;
     while (std::getline(slow, line)) {
         std::istringstream record(line);
@@ -106,6 +118,14 @@ static int LocalCapture() {
         CHECK(values[3 + Count + ReplayCommands] == (rows ? 0u : 4321u));
         CHECK(rows ? values[3 + SceneRaster] == 0 : values[3 + SceneRaster] >= 1999);
         CHECK(rows ? values[3 + LogicMap] == 0 : values[3 + LogicMap] >= 1999);
+        CHECK(values[3 + Count + CpuTimeValid] == 1);
+        CHECK(values[3 + Count + EventsExecuted] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + AiCalls] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + PeakEventType] == (rows ? 0u : 17u));
+        CHECK(values[3 + Count + PeakAiRtti] == (rows ? 0u : 1u));
+        CHECK(rows ? values[3 + Count + PeakEventUs] == 0 : values[3 + Count + PeakEventUs] >= 1999);
+        CHECK(rows ? values[3 + Count + PeakAiUs] == 0 : values[3 + Count + PeakAiUs] >= 9999);
+        CHECK(rows ? values[3 + ReplaySelect] == 0 : values[3 + ReplaySelect] >= 999);
         CHECK(values[3 + Count + ProcessCpus] == cpus);
         CHECK(values[3 + Count + DDrawLoaded] == ddraw);
         CHECK(values[3 + Count + ClientLaunch] == (rows ? 0u : 1u));
@@ -241,7 +261,9 @@ int main(int argc, char** argv) {
     while (std::fgets(line, sizeof line, in)) report += line;
     std::fclose(in);
     CHECK(DeleteFileW(file));
-    CHECK(std::count(report.begin(), report.end(), '\n') == 19);
+    // Header plus two batches of three groups, each with frame, work, CPU and logic.
+    CHECK(std::count(report.begin(), report.end(), '\n') == 1 + 2 * 3 * 4);
+    CHECK(report.find(",1,ordinary,work_thread_cpu,105,") != std::string::npos);
     std::filesystem::remove(std::wstring(file) + L".slow.csv");
     CHECK(report.find(",1,ordinary,work,105,") != std::string::npos);
     CHECK(report.find(",2,interval8,logic,14,") != std::string::npos);
