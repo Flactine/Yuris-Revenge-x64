@@ -68,6 +68,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "game/spawn.h"
 #include "game/performance_hud.h"
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
@@ -582,6 +583,10 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Begin(Frame);
+	if (FrameCost::active) {
+		FrameCost::Add(FrameCost::ClientLaunch, YR::Spawn::Enabled());
+		FrameCost::Add(FrameCost::GameSpeed, Options.GameSpeed);
+	}
 	FrameCost::Timer input_cost(FrameCost::Input);
 #endif
 	if (!Session.Play) {

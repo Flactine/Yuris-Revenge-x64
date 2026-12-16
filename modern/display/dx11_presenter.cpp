@@ -182,7 +182,13 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     if (!state) return E_UNEXPECTED;
     // A later software frame must include changes made during scene rendering.
     state->renderer.Invalidate_Base();
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    FrameCost::Timer raster_cost(FrameCost::SceneRaster);
+#endif
     state->scene = state->spriteRaster.Render(*state->device.Get(), *state->context.Get(), scene);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    raster_cost.Stop();
+#endif
     if (!state->scene) {
         const HRESULT reason = state->device->GetDeviceRemovedReason();
         return FAILED(reason) ? reason : E_FAIL;
@@ -266,6 +272,7 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
     if (FAILED(reason)) return reason;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     FrameCost::Add(FrameCost::Presents);
+    if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
     FrameCost::Timer present_cost(FrameCost::Present);
 #endif
     return swapChain->Present(1, 0);
@@ -300,6 +307,7 @@ HRESULT Dx11Presenter::Redraw()
     }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     FrameCost::Add(FrameCost::Presents);
+    if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
     FrameCost::Timer present_cost(FrameCost::Present);
 #endif
     return state->swapChain->Present(1, 0);

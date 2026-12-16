@@ -38,7 +38,7 @@ FrameCost=1
 
 同一阶段多次调用先累加计时器刻度，一帧只产生一个样本。每帧只处理位图中实际计时的阶段，清零固定 20 个计数器。物体分类和队列计数挂在原有绘制入口，无需额外扫描对象或命令。开启采样后，每次通过 ObjectClass::Render 裁剪的 Draw_It 多一次类型读取和两次计时，应在相同采样条件下比较。未开启时不读取计时器。
 
-三组各 34 阶段，每阶段 1001 个计数，直方图约 401 KiB。只在汇总时扫描直方图计算分位数。阶段样本数 n 只计执行过该阶段的帧。百分位列为 100 微秒宽的分桶下界，100000 表示 100 毫秒及以上，最大值与平均值独立统计。
+三组各 43 阶段，每阶段 1001 个计数，含汇总字段约 507 KiB。只在汇总时扫描直方图计算分位数。阶段样本数 n 只计执行过该阶段的帧。百分位列为 100 微秒宽的分桶下界，100000 表示 100 毫秒及以上，最大值与平均值独立统计。
 
 - ordinary 为非 8 倍数帧，interval8 不含 120 倍数，interval120 包含第 0 帧。三组互斥。首帧可能包含开局存档等一次性工作，不能单凭最大值判定周期卡顿。
 - work 覆盖常规输入前到帧追踪前的主循环工作，排除 Sync_Delay。render 计缩放更新和常规 Map.Render，logic 包含 Logic.AI。shroud、teams、light_queue、objects、houses 是逻辑循环内的子项，不能把父项与子项相加。light_queue 仅统计定时处理，其他阶段的同步光照仍归入调用方。暂停、回放和窗口失焦可能不经过常规渲染。
@@ -46,13 +46,22 @@ FrameCost=1
 
 ### 长帧明细
 
-本地配置启用时，超过 33,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。没有长帧就不创建明细文件。缓存 128 行（约 28 KiB），满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
+本地配置启用时，超过 33,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。没有长帧就不创建明细文件。缓存 128 行（35 KiB），满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
 
 - frame_us 从输入前到下次同一位置，含同步等待、消息处理和帧末清理。失焦等待、场景挂起、外层菜单及结算前结束当前帧。采样器在两帧之间批量写盘。面板在输入后计时，帧边界略有差别。
 - input_us 包含输入、迷雾对象更新和性能面板更新。sync_us 记录 Sync_Delay，联机时可能含额外重绘。render_us 含缩放更新和常规 Map.Render。pan、background、sidebar、foreground、overlay、blit 分别定位平移、背景、Draw_It、前景、界面叠加和画面复制。
 - draw_shroud、tiles、buildings 细分背景更新。dirty_rects、dirty_cells、full_redraws 记录脏区、脏格和完整重绘次数。draw_objects 和 effects 分别计前景物体和后续光效。draw_units、draw_anims、draw_particles、draw_buildings、draw_other 与对应次数只覆盖 ObjectClass::Render 进入 Draw_It 的调用。
 - cpu_voxel 和 cpu_voxels 记录软件体素绘制耗时与次数，含阴影。voxel_queued 记录成功排队的体素。cpu_rle、rle_fallbacks 和 terrain_cpu 排查 RLE 与地形的 CPU 路径。queued_commands 是追加的命令数，scene_commands 是提交成功的场景命令数，两者受裁剪、复用和回放影响。
 - replay_selected、replay_published、replay_flush 计局部、已发布场景和显式清空时的 CPU 回放耗时。对应 replays 记录次数，replay_commands 含侧栏局部回放。submit_us 是 DX11 绘制回调的主线程耗时，present_us 是交换链 Present 调用耗时，含可能的等待。只记录游戏线程上的调用，无法直接计算 GPU 执行时间。阶段可以嵌套或在消息泵中触发，不可直接相加。
+
+### 客户端启动与长帧定位
+
+部分 CnCNet 客户端会按当前渲染器配置把整个游戏进程限制到一个逻辑处理器。即使 x64 只通过 DX11 显示，驱动工作线程、音频线程和游戏线程也会受到这个限制。按 [客户端配置](../README.zh-CN.md#从-cncnet-客户端启动游戏)关闭单核绑定后，完全重启客户端。用相同的单人对局做两次对比，一次由客户端启动，一次在游戏目录直接运行同一份 `gamemd_x64.exe -SPAWN`。两次均使用同一个 spawn.ini，不连接联机房间。
+
+- `client_launch` 表示启用了 -SPAWN 流程，两种启动方式都会是 1。用进程号、时间和客户端日志区分两次运行。`game_speed` 是帧开始时引擎内部档位，0 最快。战役可以从游戏控制面板调速。对比时保持档位相同。
+- `process_cpus` 是进程亲和掩码中的逻辑处理器数量，0 表示查询失败或掩码不可用。`ddraw_loaded` 只记录进程内是否有同名模块，不能据此推断游戏使用它绘制。每批开始前各查一次，关闭采样时不查询。引擎不修改系统或进程亲和性。
+- `warp_presents` 是本帧通过 WARP 软件设备发起的 Present 次数，与 `presents` 对照。`scene_raster_us` 记录提交精灵场景的 CPU 墙钟耗时，含可能的驱动等待。它可能包含在 `submit_us`、`input_us` 等上层计时中。
+- 逻辑细分依次为触发与计时器、环境与遮蔽、矿物及定时对象、小队之后的特效、冲击波及地图更新、工厂生产。列名为 `logic_triggers_us`、`logic_environment_us`、`logic_resources_us`、`logic_effects_us`、`logic_map_us`、`logic_factories_us`。`shroud_us` 已包含在环境计时中。新增计时每个执行阶段读取两次时钟，复用原有收集和批量写盘流程，不扫描游戏对象。
 
 ### P1 至 P7 的改动与成本
 

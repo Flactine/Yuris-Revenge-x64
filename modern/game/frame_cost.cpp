@@ -16,13 +16,15 @@ constexpr const char* names[] = {
     "frame", "input", "sync", "pan", "background", "sidebar", "foreground", "overlay", "blit",
     "buildings", "draw_objects", "effects", "draw_units", "draw_anims", "draw_particles",
     "draw_buildings", "draw_other", "replay_selected", "replay_published", "replay_flush",
-    "submit", "present", "cpu_voxel", "cpu_rle", "tiles", "draw_shroud", "replay_dependencies", "replay_paint"
+    "submit", "present", "cpu_voxel", "cpu_rle", "tiles", "draw_shroud", "replay_dependencies", "replay_paint",
+    "logic_triggers", "logic_environment", "logic_resources", "logic_effects", "logic_map", "logic_factories", "scene_raster"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
     "building_draws", "other_draws", "voxel_queued", "scene_commands", "terrain_cpu",
     "selected_replays", "published_replays", "flush_replays", "sidebar_replays", "replay_commands", "presents",
-    "cpu_voxels", "rle_fallbacks", "queued_commands"
+    "cpu_voxels", "rle_fallbacks", "queued_commands",
+    "client_launch", "game_speed", "process_cpus", "ddraw_loaded", "warp_presents"
 };
 static_assert(std::size(names) == Count && Count <= 64 && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -42,6 +44,9 @@ struct Report {
     Distribution data[3][Count]{};
     unsigned group{};
     unsigned match{};
+    unsigned sampledBatch = ~0u;
+    unsigned processCpus{};
+    bool ddrawLoaded{};
     long long start{};
     long long frequency{};
     wchar_t path[MAX_PATH]{};
@@ -130,6 +135,17 @@ void Begin(unsigned frame) {
     active = true;
     stats.frame = frame;
     stats.group = Group(frame);
+    // Sample after the client has applied its renderer policy. Never query
+    // process or loader state on every frame or include it in the frame time.
+    if (stats.sampledBatch != stats.match) {
+        DWORD_PTR allowed{}, system{};
+        stats.processCpus = GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system)
+            ? std::popcount(allowed) : 0;
+        stats.ddrawLoaded = GetModuleHandleW(L"ddraw.dll") != nullptr;
+        stats.sampledBatch = stats.match;
+    }
+    metrics[ProcessCpus] = stats.processCpus;
+    metrics[DDrawLoaded] = stats.ddrawLoaded;
     stats.start = Now();
 }
 void Record(Stage stage, long long start) {

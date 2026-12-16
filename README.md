@@ -69,6 +69,8 @@ CompatibilityCheckExecutables=WDLauncher.exe,gamemd_x64.exe
 
 Restart the client. It writes `spawn.ini` and passes `-SPAWN` automatically. Run `.\gamemd_x64.exe -SPAWN` in the same directory to retest that request. The process exits after one game so the client can resume. Double-clicking the executable still opens the main menu.
 
+Some older clients pin the game to a single logical processor. If the game stutters only when launched by the client, set `SingleCoreAffinity=false` in the active renderer section (for example, `[CnC_DDraw]`) in `Resources\Renderers.ini`. Fully exit and restart the client. The client applies this setting even though the x64 engine uses DX11.
+
 - Skirmishes support one local player or observer and up to seven AI opponents, with countries, colors, handicaps, teams, starts and common match settings. Native lobby-dependent cooperative and siege modes and unavailable modes fall back to Battle.
 - Campaign launches play one requested mission. Client launches save and load `Saved Games\*.SAV` in the current x64 save format. Standalone launches keep using the game directory.
 - New multiplayer games require the same x64 build, map and rules on every machine. Use `Protocol=2`, a shared seed and game ID, and assigned countries and colors. The launcher can specify direct IPv4 endpoints or a tunnel. Two local clients have been tested. Separate machines and public servers still need verification.

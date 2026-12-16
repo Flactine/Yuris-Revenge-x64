@@ -163,6 +163,7 @@ void LogicClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Timer logic_cost(FrameCost::Logic);
+	FrameCost::Timer trigger_cost(FrameCost::LogicTriggers);
 #endif
 	FramesThisSecond++;
 
@@ -202,6 +203,10 @@ void LogicClass::AI(void)
 	Scen->IsBridgeChanged = false;
 	Scen->IsAmbientLightChanged = false;
 	Scen->IsCrateBeenPickedUp = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	trigger_cost.Stop();
+	FrameCost::Timer environment_cost(FrameCost::LogicEnvironment);
+#endif
 
 	if (Rule->IsShroudGrow && Rule->ShroudRate != 0 && Scen->ShroudTimer == 0) {
 		Scen->ShroudTimer = TICKS_PER_MINUTE * Rule->ShroudRate;
@@ -245,12 +250,17 @@ void LogicClass::AI(void)
 		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	environment_cost.Stop();
+	FrameCost::Timer resource_cost(FrameCost::LogicResources);
+#endif
 	TiberiumClass::Tiberium_Growth();
 	TiberiumClass::Tiberium_Spread();
 	BombListInstance.Update();
 	KamikazeInstance.Update();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	resource_cost.Stop();
 	FrameCost::Timer team_cost(FrameCost::Teams);
 	// Snapshot first: TeamClass::AI can mutate Teams. Small games stay on the stack.
 	TeamClass* local[128];
@@ -273,6 +283,7 @@ void LogicClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	team_cost.Stop();
+	FrameCost::Timer effect_cost(FrameCost::LogicEffects);
 #endif
 	for (index = DiskLasers.Count() - 1; index >= 0; index--) {
 		DiskLasers[index]->AI();
@@ -287,6 +298,7 @@ void LogicClass::AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	effect_cost.Stop();
 	FrameCost::Timer lighting_cost(FrameCost::Lighting);
 #endif
 	LightSourceClass::Process_Lighting(6);
@@ -312,6 +324,7 @@ void LogicClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	object_cost.Stop();
+	FrameCost::Timer map_cost(FrameCost::LogicMap);
 #endif
 	IonBlastClass::Update_All();
 	AlphaShapeClass::Update_All();
@@ -319,12 +332,17 @@ void LogicClass::AI(void)
 	Map.Logic();
 
 	TacticalMap->AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	map_cost.Stop();
+	FrameCost::Timer factory_cost(FrameCost::LogicFactories);
+#endif
 
 	for (index = 0; index < Factories.Count(); index++) {
 		Factories[index]->AI();
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	factory_cost.Stop();
 	FrameCost::Timer house_cost(FrameCost::Houses);
 #endif
 	for (HousesType house = HOUSE_FIRST; house < Houses.Count(); house++) {

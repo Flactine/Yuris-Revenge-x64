@@ -4,6 +4,7 @@
 #include "path_edges.h"
 #include "shroud_changes.h"
 #include <cstdio>
+#include <bit>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -46,9 +47,18 @@ static int LocalCapture() {
     // the bounded buffer, the last is closed by the match-end flush.
     LARGE_INTEGER hz;
     CHECK(QueryPerformanceFrequency(&hz));
+    DWORD_PTR allowed{}, system{};
+    CHECK(GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system));
+    const unsigned cpus = std::popcount(allowed);
+    const unsigned ddraw = GetModuleHandleW(L"ddraw.dll") != nullptr;
     for (unsigned i = 2400; i < 2529; ++i) {
         Begin(i);
         if (i == 2400) {
+            Add(ClientLaunch);
+            Add(GameSpeed, 2);
+            Add(WarpPresents);
+            Record(SceneRaster, Now() - hz.QuadPart / 500);
+            Record(LogicMap, Now() - hz.QuadPart / 500);
             Add(UnitDraws, 5);
             Add(UnitDraws, 2);
             Add(ReplayCommands, 4321);
@@ -77,7 +87,8 @@ static int LocalCapture() {
     std::string line;
     CHECK(std::getline(slow, line) && line.starts_with("pid,match,frame,work_us,render_us,"));
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
-    CHECK(line.ends_with(",replay_commands,presents,cpu_voxels,rle_fallbacks,queued_commands"));
+    CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
+    CHECK(line.ends_with(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents"));
     unsigned rows = 0;
     while (std::getline(slow, line)) {
         std::istringstream record(line);
@@ -93,6 +104,13 @@ static int LocalCapture() {
         CHECK(rows ? values[3 + ReplayPaint] == 0 : values[3 + ReplayPaint] >= 1999);
         CHECK(values[3 + Count + UnitDraws] == (rows ? 0u : 7u));
         CHECK(values[3 + Count + ReplayCommands] == (rows ? 0u : 4321u));
+        CHECK(rows ? values[3 + SceneRaster] == 0 : values[3 + SceneRaster] >= 1999);
+        CHECK(rows ? values[3 + LogicMap] == 0 : values[3 + LogicMap] >= 1999);
+        CHECK(values[3 + Count + ProcessCpus] == cpus);
+        CHECK(values[3 + Count + DDrawLoaded] == ddraw);
+        CHECK(values[3 + Count + ClientLaunch] == (rows ? 0u : 1u));
+        CHECK(values[3 + Count + GameSpeed] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + WarpPresents] == (rows ? 0u : 1u));
         ++rows;
     }
     CHECK(rows == 129);

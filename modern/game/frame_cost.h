@@ -8,12 +8,14 @@ enum Stage {
     FrameSpan, Input, Sync, Pan, Background, Sidebar, Foreground, Overlay, Blit,
     Buildings, DrawObjects, Effects, DrawUnits, DrawAnims, DrawParticles,
     DrawBuildings, DrawOther, ReplaySelected, ReplayPublished, ReplayFlush,
-    Submit, Present, CpuVoxel, CpuRle, Tiles, DrawShroud, ReplayDependencies, ReplayPaint, Count
+    Submit, Present, CpuVoxel, CpuRle, Tiles, DrawShroud, ReplayDependencies, ReplayPaint,
+    LogicTriggers, LogicEnvironment, LogicResources, LogicEffects, LogicMap, LogicFactories, SceneRaster, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
     OtherDraws, VoxelQueued, SceneCommands, TerrainCpu, SelectedReplays, PublishedReplays,
-    FlushReplays, SidebarReplays, ReplayCommands, Presents, CpuVoxels, RleFallbacks, QueuedCommands, MetricCount
+    FlushReplays, SidebarReplays, ReplayCommands, Presents, CpuVoxels, RleFallbacks, QueuedCommands,
+    ClientLaunch, GameSpeed, ProcessCpus, DDrawLoaded, WarpPresents, MetricCount
 };
 constexpr unsigned SlowUs = 33000;
 struct Distribution {
