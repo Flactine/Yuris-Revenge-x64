@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "light.h"
 #endif
 #include "ftimer.h"
 #include "fastmath.h"
@@ -883,8 +884,14 @@ void __fastcall UpdateHashPalLighting(int r, int g, int b, bool tint)
 {
 	HashIterator it = {0, 0, false};
 	DynamicVectorClass<ColorScheme *> * schemes;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Acquire the library before taking its iterator, even on a map without schemes.
+	const int count = SchemeLibrary_Count();
+#endif
 	while ((schemes = GetPaletteSchemesFromIterator(&it)) != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		int count = SchemeLibrary_Count();
+#endif
 		for (int i = 0; i < count; i++) {
 			(*schemes)[i]->Converter->Apply_Tint(r, g, b, tint);
 		}
@@ -895,7 +902,20 @@ void __fastcall UpdateHashPalLighting(int r, int g, int b, bool tint)
 void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 {
 	int i;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A permanent change needs the local tint of each cell. Do not overwrite
+	// the normal RGB keys of shared terrain converters with a single value.
+	const bool retint = !tint && r != -1;
+	if (retint) LightSourceClass::Process_Lighting(0, true);
+#endif
 	for (i = 0; i < TileDrawers.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!TileDrawers[i]) continue; // Loading clears slots before the terrain drawers are rebuilt.
+		if (retint) {
+			if (TileDrawers[i]->UseIonLighting) TileDrawers[i]->Apply_Tint(-1, -1, -1, false);
+			continue;
+		}
+#endif
 		TileDrawers[i]->Apply_Tint(r, g, b, tint);
 	}
 	for (i = 0; i < ColorSchemes.Count(); i++) {
@@ -905,7 +925,11 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 		}
 	}
 	UpdateHashPalLighting(r, g, b, tint);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Map.Update_Cell_Colors(retint);
+#else
 	Map.Update_Cell_Colors();
+#endif
 	Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 }
 

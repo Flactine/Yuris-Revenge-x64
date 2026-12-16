@@ -128,7 +128,11 @@ class DisplayClass: public MapClass
 		void Set_To_Follow(ObjectClass * object);
 		void Break_Follow_Mode(void) { Set_To_Follow(NULL); }
 		void Reinit_Cell_Drawers(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Update_Cell_Colors(bool retint = false);
+#else
 		void Update_Cell_Colors(void);
+#endif
 
 		LRESULT Windows_Message_Proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 		void Active_Click(ObjectClass * object, Cell cell, ActionType action);

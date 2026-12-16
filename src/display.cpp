@@ -3223,12 +3223,20 @@ void DisplayClass::Reinit_Cell_Drawers(void)
 }
 
 // FUNCTION: GAMEMD 0x004AE4C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void DisplayClass::Update_Cell_Colors(bool retint)
+#else
 void DisplayClass::Update_Cell_Colors(void)
+#endif
 {
 	Map.Reset_Iterator();
 	CellClass * cptr = Map.Iterate();
 	while (cptr != NULL) {
-		cptr->Recalc_Light();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (retint) cptr->Init_Drawer();
+		else
+#endif
+			cptr->Recalc_Light();
 		cptr = Map.Iterate();
 	}
 }

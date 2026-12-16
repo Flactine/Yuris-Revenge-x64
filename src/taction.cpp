@@ -1831,24 +1831,39 @@ bool TActionClass::TAction_SET_AMBIENT_RATE(HouseClass * , ObjectClass * , Trigg
 // FUNCTION: GAMEMD 0x006E2E60
 bool TActionClass::TAction_SET_TINT_RED(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Scen->NormalLighting.RedTint = Data.Value;
+	FUN_0053AD00(Data.Value * 10, Scen->NormalLighting.GreenTint * 10, Scen->NormalLighting.BlueTint * 10, 0);
+#else
 	FUN_0053AD00(Data.Value * 10, Scen->NormalLighting.GreenTint * 10, Scen->NormalLighting.BlueTint * 10, 0);
 	Scen->NormalLighting.RedTint = Data.Value;
+#endif
 	return(true);
 }
 
 // FUNCTION: GAMEMD 0x006E2EB0
 bool TActionClass::TAction_SET_TINT_GREEN(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Scen->NormalLighting.GreenTint = Data.Value;
+	FUN_0053AD00(Scen->NormalLighting.RedTint * 10, Data.Value * 10, Scen->NormalLighting.BlueTint * 10, 0);
+#else
 	FUN_0053AD00(Scen->NormalLighting.RedTint * 10, Data.Value * 10, Scen->NormalLighting.BlueTint * 10, 0);
 	Scen->NormalLighting.GreenTint = Data.Value;
+#endif
 	return(true);
 }
 
 // FUNCTION: GAMEMD 0x006E2F00
 bool TActionClass::TAction_SET_TINT_BLUE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Scen->NormalLighting.BlueTint = Data.Value;
+	FUN_0053AD00(Scen->NormalLighting.RedTint * 10, Scen->NormalLighting.GreenTint * 10, Data.Value * 10, 0);
+#else
 	FUN_0053AD00(Scen->NormalLighting.RedTint * 10, Scen->NormalLighting.GreenTint * 10, Data.Value * 10, 0);
 	Scen->NormalLighting.BlueTint = Data.Value;
+#endif
 	return(true);
 }
 
