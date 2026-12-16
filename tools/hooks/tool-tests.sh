@@ -2,7 +2,12 @@
 # Runs the tool test suite before a commit that changes a Python file under tools/.
 set -euo pipefail
 
-git diff --cached --name-only --diff-filter=ACMRD -- 'tools/*.py' 'tools/**/*.py' | grep -q . || exit 0
+if git diff --cached --quiet --diff-filter=ACMRD -- 'tools/*.py' 'tools/**/*.py'; then
+  exit 0
+else
+  status=$?
+  [[ $status == 1 ]] || exit "$status"
+fi
 
 cd "$(git rev-parse --show-toplevel)"
 # Test fixtures must use their own repository and index.
@@ -10,7 +15,9 @@ while IFS= read -r name; do
   unset "$name"
 done < <(git rev-parse --local-env-vars)
 
-if command -v uv >/dev/null 2>&1; then
+if [[ -x .venv/Scripts/python.exe ]]; then
+  run=(.venv/Scripts/python.exe)
+elif command -v uv >/dev/null 2>&1; then
   run=(uv run python)
 else
   run=(python3)

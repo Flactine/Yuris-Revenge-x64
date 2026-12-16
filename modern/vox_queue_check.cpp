@@ -102,6 +102,10 @@ void CheckLayoutAndDuplicates()
 	VoxClass repeat("Repeat");
 	DAT_00B1D4C0 = 99;
 	Queue(repeat, 1, 2);
+	Check(!Speech_Find(&repeat) && LiveNodeCount == 0 && repeat.State == 2,
+		"a voice without a filename should not be queued");
+	SetFile(repeat, "REPEAT");
+	Queue(repeat, 1, 2);
 	VoxNode * node = Speech_Find(&repeat);
 	ListHead * head = &DAT_00B1D450[2];
 	Check(node && node->Vox == &repeat && node->Type == 1 && node->Priority == 2
@@ -170,6 +174,8 @@ void CheckOrdinarySlot()
 	VoxClass rejected("Rejected");
 	VoxClass replacement("Replace");
 	VoxClass queued("Queued");
+	SetFile(pending, "PENDING");
+	SetFile(rejected, "REJECT");
 	SetFile(replacement, "REPLACE");
 	SetFile(queued, "QUEUED");
 
@@ -193,6 +199,7 @@ void CheckOrdinaryDiscard(int type, int priority)
 {
 	VoxClass pending("Pending");
 	VoxClass preferred("Preferred");
+	SetFile(pending, "PENDING");
 	SetFile(preferred, "PREFER");
 	Queue(pending, 0, 1);
 	Queue(preferred, type, priority);
@@ -208,6 +215,10 @@ void CheckCleanup()
 	VoxClass queued("Queued");
 	VoxClass critical("Critical");
 	VoxClass interrupt("Interrupt");
+	SetFile(pending, "PENDING");
+	SetFile(queued, "QUEUED");
+	SetFile(critical, "CRITICAL");
+	SetFile(interrupt, "INTR");
 
 	Queue(pending, 0, 1);
 	Queue(queued, 1, 2);
@@ -322,6 +333,10 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * streamer, char const * filen
 double fastmath::sqrt(double x) { return std::sqrt(x); }
 double fastmath::tan(double x) { return std::tan(x); }
 double fastmath::atan(double x) { return std::atan(x); }
+
+// Play_Taunt shares vox.cpp with the queue. Speech must never request a taunt.
+AresUI::Country const & AresUI::ForCountry(int) { std::abort(); }
+bool AresUI::Country::Taunt(int, Name &) const { std::abort(); }
 
 // Voices are constructed directly, so INI loading should never be called.
 char DAT_00889F64[] = "";

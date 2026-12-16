@@ -36,7 +36,7 @@ $updated = foreach ($source in $sources) {
 
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
-$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+$objects = Get-X64GameObjects $build
 $replaced = @($updated | ForEach-Object { Split-Path -Leaf $_ })
 $inputs = foreach ($file in $objects) {
     if ($file.Name -notin $replaced) { '"' + $file.FullName + '"' }

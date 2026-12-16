@@ -9,6 +9,7 @@ build/
 *.pdb
 __pycache__/
 .venv/
+.ra2-tables.lock
 
 # Game assets and extracted game data: the player brings the game.
 *.mix

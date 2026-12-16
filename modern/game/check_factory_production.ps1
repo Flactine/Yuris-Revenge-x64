@@ -20,7 +20,8 @@ $fixture = Join-Path $output 'factory_production_check.obj'
     "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'factory_production_check.cpp')
 if ($LASTEXITCODE) { throw 'Factory regression compilation failed.' }
 
-$objects = Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj'
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$objects = Get-X64GameObjects $build
 $inputs = foreach ($object in $objects) {
     if ($ObjectOverlay -and $object.Name -in 'factory.obj', 'house.obj') {
         '"' + (Resolve-Path -LiteralPath (Join-Path $ObjectOverlay $object.Name)).Path + '"'
@@ -28,7 +29,6 @@ $inputs = foreach ($object in $objects) {
         '"' + $object.FullName + '"'
     }
 }
-. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'factory_production_check.exe'
 $response = Join-Path $output 'link.rsp'

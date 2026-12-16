@@ -82,7 +82,7 @@ try {
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Game probe build failed' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
-    $objects = foreach ($obj in Get-ChildItem "$build/modern/game/yr_game_x64.dir/Release" -Recurse -Filter '*.obj') {
+    $objects = foreach ($obj in Get-X64GameObjects $build) {
         if ($obj.Name -notin $local -and $obj.Name.Replace('.cpp.obj','.obj') -notin $local) { '"' + $obj.FullName + '"' }
     }
     foreach ($fixture in 'rle_warp_check','terrain_smudge_check') {

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,6 +36,7 @@ class ReceiptTests(unittest.TestCase):
                     receipt.gate(root, False, {"inputs": recorded, "objects": {"src/unit.cpp.obj": "old"}})
                 report.assert_not_called()
 
+    @patch.dict(os.environ, CL="", _CL_="", ML="", _ML_="")
     def test_source_changes_invalidate_only_that_unit_unless_sources_include_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -53,6 +55,7 @@ class ReceiptTests(unittest.TestCase):
             (root / "src/b.cpp").write_text("float b;")
             self.assertFalse(receipt.can_reuse(included, receipt.inputs(root), "src/a.cpp.obj"))
 
+    @patch.dict(os.environ, CL="", _CL_="", ML="", _ML_="")
     def test_transitive_shadow_and_unknown_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

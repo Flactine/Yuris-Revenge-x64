@@ -51,7 +51,19 @@ def grouped_profile(list_file, all_sources):
     if list_file is None:
         return paths.OBJDIR, set()
     available = {p.relative_to(paths.ROOT).as_posix() for p in all_sources if p.suffix == ".cpp"}
-    selected = available if list_file == "*" else set(Path(list_file).read_text(encoding="utf-8").split())
+    if list_file == "*":
+        selected = available
+    else:
+        # Parse the selection once per build. Prefer a whole source path, but
+        # keep accepting older lists with several whitespace-separated names.
+        selected = set()
+        with Path(list_file).open(encoding="utf-8") as entries:
+            for line in entries:
+                name = line.strip()
+                if name in available:
+                    selected.add(name)
+                else:
+                    selected.update(name.split())
     unknown = selected - available
     if unknown:
         raise ValueError("unknown C++ sources: " + ", ".join(sorted(unknown)))

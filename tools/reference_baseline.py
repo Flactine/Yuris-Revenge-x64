@@ -3,7 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
+
+from file_ops import atomic_output
 
 
 class ReferenceBaseline:
@@ -28,10 +29,5 @@ class ReferenceBaseline:
         if not self.output:
             return
         path = Path(self.output)
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
-            try:
-                json.dump(dict(version=1, exe=self.exe, sites=sorted(self.sites)), tmp)
-                tmp.flush()
-                os.link(tmp.name, path)
-            finally:
-                os.unlink(tmp.name)
+        with atomic_output(path, mode="w") as tmp:
+            json.dump(dict(version=1, exe=self.exe, sites=sorted(self.sites)), tmp)

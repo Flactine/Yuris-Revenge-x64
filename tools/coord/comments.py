@@ -1,5 +1,14 @@
-import subprocess, re, sys
-files = subprocess.run("(git diff HEAD --name-only -- src include; git ls-files --others --exclude-standard -- src include) | sort -u", shell=True, capture_output=True, text=True).stdout.split()
+import os
+import re
+import subprocess
+
+
+def source_paths(*args):
+    names = subprocess.check_output(["git", *args, "-z", "--", "src", "include"])
+    return set(os.fsdecode(names).split("\0")) - {""}
+
+
+files = source_paths("diff", "HEAD", "--name-only") | source_paths("ls-files", "--others", "--exclude-standard")
 MARK = re.compile(r"^\s*// (FUNCTION|TEMPLATE|SYNTHETIC|LIBRARY|GLOBAL|VTABLE|STRING|SYMBOL)|^\s*// [?_]")
 def runs(text):
     out, cur = [], []
@@ -10,7 +19,7 @@ def runs(text):
         cur = []
     if len(cur) >= 3: out.append(tuple(cur))
     return out
-for f in files:
+for f in sorted(files):
     try: new = open(f).read()
     except FileNotFoundError: continue
     old = subprocess.run(["git", "show", f"HEAD:{f}"], capture_output=True, text=True).stdout

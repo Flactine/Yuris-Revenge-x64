@@ -1,5 +1,50 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+function Get-X64GameObjects(
+    [string]$BuildDirectory,
+    [ValidateSet('Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')][string]$Configuration = 'Release'
+) {
+    $game = Join-Path $BuildDirectory 'modern/game'
+    $directory = Join-Path $game "yr_game_x64.dir/$Configuration"
+    $manifest = Join-Path $game "yr_game_x64-$Configuration.objects"
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
+        # Older VS builds record source;object pairs, including disambiguated
+        # names for sources with identical basenames.
+        $manifest = Join-Path $directory 'yr_game_x64.tlog/Cl.items.tlog'
+    }
+
+    # Rebase copied snapshots onto their own directory, never the donor tree.
+    # Leave existence checks to LINK after fixtures have applied replacements.
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        $entries = [IO.File]::ReadAllLines($manifest)
+    } elseif (Test-Path -LiteralPath "$game/yr_game_x64.vcxproj" -PathType Leaf) {
+        # Some VS snapshots omit tracking logs. CMake overrides the default
+        # basename only for collisions, using an explicit $(IntDir) path.
+        $manifest = Join-Path $game 'yr_game_x64.vcxproj'
+        [xml]$project = [IO.File]::ReadAllText($manifest)
+        $entries = @(foreach ($source in $project.Project.ItemGroup.ClCompile) {
+            if (!$source.Include) { continue }
+            if ($source.ObjectFileName) {
+                $source.ObjectFileName.Replace('$(IntDir)', "$directory/")
+            } else {
+                [IO.Path]::Combine($directory, [IO.Path]::GetFileNameWithoutExtension($source.Include) + '.obj')
+            }
+        })
+    } else {
+        # Object-only snapshots have no target metadata.
+        Write-Warning "No object list for $directory. Use a clean legacy snapshot."
+        return Get-ChildItem -LiteralPath $directory -Recurse -File -Filter '*.obj'
+    }
+    if (!$entries.Count) { throw "Empty object list: $manifest" }
+    foreach ($entry in $entries) {
+        if ($entry -notmatch "[\\/]yr_game_x64[.]dir[\\/]$Configuration[\\/](.+[.]obj)$" -or
+            $Matches[1] -match '(^|[\\/])[.][.]([\\/]|$)|^[/\\]|:') {
+            throw "Invalid object path in $manifest - $entry"
+        }
+        [IO.FileInfo]::new([IO.Path]::Combine($directory, $Matches[1]))
+    }
+}
+
 function Get-X64RegressionDependencies(
     [string]$BuildDirectory,
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')][string]$Configuration = 'Release'
@@ -18,7 +63,7 @@ function Get-X64RegressionDependencies(
         if (!$dependencies) { throw "$Configuration x64 link dependencies are absent from $projectFile." }
 
         $libraries = foreach ($dependency in ($dependencies -split ';' | Select-Object -Unique)) {
-            $library = $dependency.Trim()
+            $library = $dependency.Trim().Trim('"')
             if (!$library -or $library -eq '%(AdditionalDependencies)' -or
                 [IO.Path]::GetFileName($library) -eq 'yr_modern_core.lib') {
                 continue
@@ -29,10 +74,10 @@ function Get-X64RegressionDependencies(
                 if ([IO.Path]::GetFileName($library) -match '^(lib)?avformat[.]lib$') {
                     $runtimeDirectory = Join-Path (Split-Path (Split-Path $library -Parent) -Parent) 'bin'
                 }
-                '"' + $library + '"'
-            } else {
-                $library
             }
+            # LINK splits response files on whitespace, including bare names
+            # looked up via LIB. Emit exactly one pair of quotes per library.
+            '"' + $library + '"'
         }
     } else {
         # Retain support for older builds saved as an object and header snapshot.
@@ -40,8 +85,7 @@ function Get-X64RegressionDependencies(
             'oleaut32.lib', 'uuid.lib', 'comsuppw.lib', 'comctl32.lib', 'shell32.lib',
             'advapi32.lib', 'version.lib', 'ws2_32.lib', 'wsock32.lib', 'dxguid.lib',
             'dsound.lib', 'imm32.lib'
-        $objects = Join-Path $gameDir "yr_game_x64.dir/$Configuration"
-        if (Get-ChildItem -LiteralPath $objects -Recurse -File -Filter 'game_display*.obj' |
+        if (Get-X64GameObjects $BuildDirectory $Configuration |
             Where-Object Name -in 'game_display.obj', 'game_display.cpp.obj' | Select-Object -First 1) {
             $libraries += 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib', 'dwrite.lib'
         } else {

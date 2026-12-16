@@ -73,13 +73,13 @@ foreach ($source in $updated) {
 }
 
 # Link each local object once, excluding its counterpart from the donor build.
-$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$objects = Get-X64GameObjects $build
 $inputs = foreach ($object in $objects) {
     if ($object.Name -notin $replaced) {
         '"' + $object.FullName + '"'
     }
 }
-. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies (Resolve-Path -LiteralPath $LinkMetadataDirectory).Path
 $exe = Join-Path $output "$Fixture.exe"
 $response = Join-Path $output 'link.rsp'

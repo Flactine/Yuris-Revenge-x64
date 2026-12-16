@@ -22,10 +22,10 @@ foreach ($entry in @(@('facing', 'src/facing.cpp'), @('startup', 'src/startup.cp
     & cl.exe @flags "/Fo$output/$($entry[0]).obj" "$repo/$($entry[1])"
     if ($LASTEXITCODE) { throw "$($entry[0]) compilation failed." }
 }
-$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+. "$repo/modern/game/x64_regression_dependencies.ps1"
+$objects = Get-X64GameObjects $build
 if ($objects.Count -lt 100) { throw 'Supply a matching compiled Release x64 game snapshot.' }
 $inputs = $objects | Where-Object Name -notin 'facing.obj', 'startup.obj' | ForEach-Object { '"' + $_.FullName + '"' }
-. "$repo/modern/game/x64_regression_dependencies.ps1"
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'exception_report_game_check.exe'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO', '/DEBUG',

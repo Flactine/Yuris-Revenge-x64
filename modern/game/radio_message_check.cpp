@@ -20,6 +20,7 @@ static_assert(std::is_signed_v<RadioMessageParam>);
 class RadioClass;
 class TechnoClass;
 class BuildingClass;
+struct TechnoTypeClass {};
 enum { RTTI_NONE, RTTI_BUILDING, RTTI_CELL };
 constexpr int COORD_NONE = 0;
 struct Cell {
@@ -32,6 +33,7 @@ public:
     virtual ~ObjectClass() = default;
     virtual int Center_Coord() const { return 1; }
     virtual int Fetch_RTTI() const { return RTTI_NONE; }
+    virtual TechnoTypeClass const * Techno_Type_Class() const { return nullptr; }
     virtual RadioMessageType Receive_Message(RadioClass *, RadioMessageType, RadioMessageParam &) { return RADIO_STATIC; }
 };
 using AbstractClass = ObjectClass;
@@ -43,6 +45,7 @@ int LParam = 0;
 class RadioClass : public ObjectClass {
 public:
     Links RadioLinks;
+    int RadioLinkCount() const { return RadioLinks.Length(); }
     virtual RadioMessageType Transmit_Message(RadioMessageType, RadioMessageParam &, RadioClass * = nullptr);
     virtual RadioMessageType Transmit_Message(RadioMessageType, RadioClass *);
     virtual RadioMessageType Transmit_Message(RadioMessageType);
@@ -52,7 +55,10 @@ public:
 };
 class TechnoClass : public RadioClass {
 public:
+    TechnoTypeClass const * Techno_Type_Class() const override { return &type; }
     void Unselect() {}
+private:
+    TechnoTypeClass type;
 };
 class BuildingClass : public TechnoClass {};
 template<class T> T Dynamic_Cast(ObjectClass * p) { return static_cast<T>(p); }
@@ -90,17 +96,22 @@ struct MapStub {
     CellClass cell;
     CellClass & operator[](int) { return cell; }
 } Map;
+struct CargoStub {
+    int count = 0;
+    int How_Many() const { return count; }
+    bool Is_Something_Attached() const { return count != 0; }
+    AbstractClass * Attached_Object() const { return nullptr; }
+};
 struct AircraftType {
     int MaxAmmo = 8;
     int DeployTime = 1;
     bool IsAirportBound = false;
     bool IsCarryall = false;
     int Max_Passengers() const { return 4; }
-};
-struct CargoStub {
-    int How_Many() const { return 0; }
-    bool Is_Something_Attached() const { return false; }
-    AbstractClass * Attached_Object() const { return nullptr; }
+    bool Has_Room(CargoStub const & cargo, TechnoTypeClass const * candidate) const
+    {
+        return candidate && cargo.How_Many() < Max_Passengers();
+    }
 };
 struct DoorStub { void Open_Door(int) {} void Close_Door(int) {} };
 struct HouseStub { bool Is_Ally(RadioClass *) const { return true; } };
@@ -153,6 +164,10 @@ int main()
     aircraft->RadioLinks[0] = passenger;
     RadioMessageParam param = 0;
     ObjectClass * receiver = aircraft;
+    aircraft->Cargo.count = aircraft->Class->Max_Passengers();
+    CHECK(receiver->Receive_Message(passenger, RADIO_CAN_LOAD, param) == RADIO_NEGATIVE);
+    aircraft->Cargo.count = 0;
+    CHECK(receiver->Receive_Message(passenger, RADIO_CAN_LOAD, param) == RADIO_ROGER);
     CHECK(receiver->Receive_Message(passenger, RADIO_DOCKING, param) == RADIO_ROGER);
     CHECK(passenger->NavCom == aircraft);
     CHECK(param == reinterpret_cast<RadioMessageParam>(aircraft));

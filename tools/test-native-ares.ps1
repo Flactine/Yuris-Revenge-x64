@@ -34,8 +34,8 @@ if (-not $SkipBuild) {
 }
 . (Join-Path $repoRoot 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $BuildDir $Configuration
-$objectsDir = Join-Path $BuildDir "modern/game/yr_game_x64.dir/$Configuration"
-$gameObjects = @(Get-ChildItem -LiteralPath $objectsDir -Recurse -Filter '*.obj' | Sort-Object FullName)
+$gameObjects = @(Get-X64GameObjects $BuildDir $Configuration)
+$configFlags = if ($Configuration -eq 'Debug') { '/MDd /Od /Z7' } else { '/MD /O2 /DNDEBUG' }
 if ($gameObjects.Count -lt 100) { throw 'Full native game objects were not found. Build yr_game_x64 first.' }
 $core = Join-Path $BuildDir "$Configuration/yr_modern_core.lib"
 if (-not (Test-Path -LiteralPath $core)) { throw "Missing $core" }
@@ -75,8 +75,12 @@ foreach ($fixture in $fixtures) {
     $response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
     $response += $dependencies.Libraries
     [IO.File]::WriteAllLines($responseFile, [string[]]$response, [Text.Encoding]::Unicode)
-    # Pass the VS path via the Unicode command line, outside the batch file's code page.
-    $compileFlags = "/nologo /EHsc /MD /std:c++20 /Zc:strictStrings- /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL $perfDefine /I`"$headers`" /I`"$modern`""
+    # Keep paths out of the batch code page. CL and LINK read UTF-16 response
+    # files next to the script, and cmd expands %~dp0 at execution time.
+    $compileFlags = "/nologo /EHsc $configFlags /std:c++20 /Zc:strictStrings- /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL $perfDefine /I`"$headers`" /I`"$modern`""
+    $compileFile = Join-Path $outputDir "$fixture.compile.rsp"
+    $compile = @($compileFlags, "/c /Fo`"$testObject`" `"$testSource`"")
+    [IO.File]::WriteAllLines($compileFile, [string[]]$compile, [Text.Encoding]::Unicode)
     $batch = @(
         '@echo off',
         'call "%~1" -no_logo -arch=x64 -host_arch=x64',
@@ -92,16 +96,19 @@ foreach ($fixture in $fixtures) {
             if (!$publicHeaders -or !$engineHeaders -or !$saveHeaders) { throw 'Missing common, engine or persistence headers.' }
             $leaks = Select-String -LiteralPath $publicHeaders.FullName -Pattern '^\s*#\s*include\s*[<"](?:game/)?engine_'
             if ($leaks) { throw "Engine-only include in a public header: $leaks" }
-            $sources = (($publicHeaders + $engineHeaders + $saveHeaders) | ForEach-Object { '"' + $_.FullName + '"' }) -join ' '
-            "cl $compileFlags /Zs /TP $sources"
+            $headerFile = Join-Path $outputDir "$fixture.headers.rsp"
+            $sources = @($compileFlags, '/Zs /TP')
+            $sources += ($publicHeaders + $engineHeaders + $saveHeaders) | ForEach-Object { '"' + $_.FullName + '"' }
+            [IO.File]::WriteAllLines($headerFile, [string[]]$sources, [Text.Encoding]::Unicode)
+            "cl @`"%~dp0$fixture.headers.rsp`""
             'if errorlevel 1 exit /b %errorlevel%'
         }
-        "cl $compileFlags /c /O2 /Fo`"$testObject`" `"$testSource`"",
+        "cl @`"%~dp0$fixture.compile.rsp`"",
         'if errorlevel 1 exit /b %errorlevel%',
-        "link @`"$responseFile`"",
+        "link @`"%~dp0$fixture.rsp`"",
         'exit /b %errorlevel%'
     )
-    [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
+    [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::ASCII)
     # Keep the two paths separate. Nested cmd /s /c quoting breaks when
     # PowerShell quotes a path containing spaces, such as Program Files.
     & $batchFile $devCmd

@@ -18,7 +18,8 @@ $fixture = Join-Path $output 'type_selection_check.obj'
     "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'type_selection_check.cpp')
 if ($LASTEXITCODE) { throw 'Type selection fixture compilation failed.' }
 
-$objects = @(Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj')
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$objects = @(Get-X64GameObjects $build)
 $existing = @($objects | Where-Object Name -In 'uicmnds.obj', 'uicmnds.cpp.obj')
 if ($existing.Count -ne 1) { throw 'Expected one uicmnds object in the Release build.' }
 if ($CommandObject) { $CommandObject = (Resolve-Path -LiteralPath $CommandObject).Path }
@@ -26,7 +27,6 @@ $inputs = foreach ($object in $objects) {
     $path = if ($CommandObject -and $object.FullName -eq $existing[0].FullName) { $CommandObject } else { $object.FullName }
     '"' + $path + '"'
 }
-. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'type_selection_check.exe'
 $response = Join-Path $output 'link.rsp'

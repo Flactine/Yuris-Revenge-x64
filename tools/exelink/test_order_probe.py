@@ -4,10 +4,16 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from order_probe import compare, placements
+from order_probe import compare, map_symbols, placements
 
 
 class OrderProbeTests(unittest.TestCase):
+    def test_map_keeps_paths_and_object_names_with_spaces(self):
+        text = r" 0001:00000000 _draw 10001000 f Z:\test folder\menu page.obj"
+        key = ("menu page.obj", "_draw")
+        self.assertEqual(placements(text)[key], 0x10001000)
+        self.assertEqual(map_symbols(text)[key], [0x10001000])
+
     def test_source_qualified_spacing_and_missing_starts(self):
         text = """ 0001:00000000 _$E2 10001000 f a.obj
  0001:00000020 _$E2 10001020 f i support:b.obj
@@ -42,6 +48,18 @@ class OrderProbeTests(unittest.TestCase):
             selection.write_text("src/c.asm")
             with self.assertRaisesRegex(ValueError, "unknown C\\+\\+ sources"):
                 build.grouped_profile(selection, sources)
+
+    def test_grouped_profile_accepts_one_path_with_spaces_per_line(self):
+        import tempfile
+        import build
+        import paths
+
+        names = ["src/game code/menu page.cpp", "src/b.cpp", "src/c.cpp"]
+        with tempfile.TemporaryDirectory() as tmp:
+            selection = Path(tmp) / "group list.txt"
+            selection.write_text("src/game code/menu page.cpp\n\nsrc/b.cpp src/c.cpp\n")
+            _, selected = build.grouped_profile(selection, [paths.ROOT / name for name in names])
+            self.assertEqual(selected, set(names))
 
     def test_grouped_flags_invalidate_both_object_profiles(self):
         import tempfile

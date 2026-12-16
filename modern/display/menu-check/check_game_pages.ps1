@@ -28,7 +28,7 @@ try {
         "/I$build/legacy-headers/vqalib", "/I$repo/modern", "/I$repo/src/resources")
     & cl.exe @flags "$PSScriptRoot/dx11_page_check.cpp"
     if ($LASTEXITCODE) { throw 'Game page compilation failed.' }
-    $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+    $objects = Get-X64GameObjects $build
     $inputs = foreach ($file in $objects) {
         $path = $file.FullName
         if ($overrides.ContainsKey($file.Name)) { $path = $overrides[$file.Name] }

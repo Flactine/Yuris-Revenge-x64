@@ -18,7 +18,8 @@ $fixture = Join-Path $output 'ai_team_selection_check.obj'
     "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'ai_team_selection_check.cpp')
 if ($LASTEXITCODE) { throw 'AI selection fixture compilation failed.' }
 
-$objects = @(Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj')
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$objects = @(Get-X64GameObjects $build)
 $existing = @($objects | Where-Object Name -In 'teamtype.obj', 'teamtype.cpp.obj')
 if ($existing.Count -ne 1) { throw 'Expected one teamtype object in the Release build.' }
 if ($TeamObject) { $TeamObject = (Resolve-Path -LiteralPath $TeamObject).Path }
@@ -26,7 +27,6 @@ $inputs = foreach ($object in $objects) {
     $path = if ($TeamObject -and $object.FullName -eq $existing[0].FullName) { $TeamObject } else { $object.FullName }
     '"' + $path + '"'
 }
-. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'ai_team_selection_check.exe'
 $response = Join-Path $output 'link.rsp'

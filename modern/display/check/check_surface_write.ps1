@@ -30,7 +30,7 @@ try {
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
-    $inputs = foreach ($object in Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj') {
+    $inputs = foreach ($object in Get-X64GameObjects $build) {
         if ($Fixture -eq 'menu_scene_check' -and $object.Name -eq 'game_display.obj') { continue }
         if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $local) { '"' + $object.FullName + '"' }
     }

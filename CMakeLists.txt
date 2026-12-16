@@ -23,6 +23,39 @@ file(GLOB_RECURSE game_headers CONFIGURE_DEPENDS RELATIVE "${game_header_dir}"
     "${game_header_dir}/*.hh" "${game_header_dir}/*.inl")
 set(headers ${inherited_headers} ${game_headers})
 list(REMOVE_DUPLICATES headers)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    # Use the CRT's assert.h. The legacy shim requires the absent dbgprint.cpp
+    # handler and passes string literals to mutable char* parameters.
+    list(REMOVE_ITEM headers "assert.h")
+    # These _DEBUG blocks require the old map editor, dbgprint.cpp or
+    # monochrome console methods. The game defines Map as MouseClass in all
+    # configurations. Keep _DEBUG itself for the CRT, STL and assertions.
+    set(legacy_debug_headers _map.h dbgprint.h vqalib/vqadebug.h
+        connmgr.h nullmgr.h abstract.h aircraft.h building.h foot.h house.h
+        infantry.h mission.h object.h radio.h team.h techno.h terrain.h)
+    if(EXISTS "${legacy_headers}/assert.h" AND EXISTS "${TIBSUN_CODE_DIR}/assert.h")
+        # Upgrade trees configured before generated headers were tracked.
+        file(SHA256 "${legacy_headers}/assert.h" old_assert)
+        file(SHA256 "${TIBSUN_CODE_DIR}/assert.h" legacy_assert)
+        if(old_assert STREQUAL legacy_assert)
+            file(REMOVE "${legacy_headers}/assert.h")
+        endif()
+    endif()
+endif()
+# A reference checkout can change without cleaning the build directory.
+# Compare only our previous outputs, never glob/delete other files in the tree.
+set(header_manifest "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/legacy-headers.txt")
+if(EXISTS "${header_manifest}")
+    file(STRINGS "${header_manifest}" stale_headers ENCODING UTF-8)
+    list(REMOVE_ITEM stale_headers ${headers})
+    foreach(header IN LISTS stale_headers)
+        if(IS_ABSOLUTE "${header}" OR header MATCHES "(^|/)\\.\\.(/|$)|[:\\\\]" OR
+                NOT header MATCHES "[.](h|hh|hpp|inl)$")
+            message(FATAL_ERROR "Invalid generated header path in ${header_manifest}: ${header}")
+        endif()
+        file(REMOVE "${legacy_headers}/${header}")
+    endforeach()
+endif()
 foreach(header IN LISTS headers)
     if(EXISTS "${game_header_dir}/${header}")
         set(source "${game_header_dir}/${header}")
@@ -39,6 +72,12 @@ foreach(header IN LISTS headers)
                 always_header "${always_header}")
         endif()
         file(CONFIGURE OUTPUT "${legacy_headers}/always.h" CONTENT "${always_header}" @ONLY)
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8 AND header IN_LIST legacy_debug_headers)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(READ "${source}" native_header)
+        string(REPLACE "#ifdef _DEBUG" "#if defined(_DEBUG) && !defined(_WIN64)"
+            native_header "${native_header}")
+        file(CONFIGURE OUTPUT "${legacy_headers}/${header}" CONTENT "${native_header}" @ONLY)
     elseif(header STREQUAL "crc.h" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
         file(READ "${source}" crc_header)
@@ -113,6 +152,8 @@ foreach(header IN LISTS headers)
         configure_file("${source}" "${legacy_headers}/${header}" COPYONLY)
     endif()
 endforeach()
+list(JOIN headers "\n" header_list)
+file(CONFIGURE OUTPUT "${header_manifest}" CONTENT "${header_list}\n" @ONLY)
 
 add_library(yr_modern_core STATIC
     modern/iso_extra_blit.cpp

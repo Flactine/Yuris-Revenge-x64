@@ -971,7 +971,9 @@ int GetINIHash(void)
 	return g_RuleCRC ^ g_AICRC ^ g_ArtCRC;
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 extern int DAT_00B76B14;
+#endif
 struct ChannelUserInfo {
 	char Name[20];
 	int Color;
@@ -989,6 +991,9 @@ bool Seated_Observer(void);
 // FUNCTION: GAMEMD 0x0077E7A0
 void __fastcall Encode_Channel_ExInfo(char * out)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+	// The unused legacy house mask reads a retail-only global. Optimized
+	// builds already discard it. It is never part of the encoded string.
 	int i = 0;
 	int house1_count = 0;
 	int house0_count = 0;
@@ -1006,6 +1011,7 @@ void __fastcall Encode_Channel_ExInfo(char * out)
 	if (house0_count < DAT_00B76B14 / 2) {
 		i++;
 	}
+#endif
 	sprintf(out, "%d,%d,%d,%d,%d,%s", Channel_Version(), GetINIHash(), Count_AI_Slots(), Seated_Observer(), !No_Observer_Slot(), Session.ScenarioFileName);
 }
 

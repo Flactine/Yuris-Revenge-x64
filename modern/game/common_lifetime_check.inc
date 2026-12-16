@@ -622,7 +622,7 @@ void CheckDetach(HouseClass& owner)
         RTTIType Fetch_RTTI() const override { return RTTI_BUILDING; }
     } tagged;
     const int saved = tagged.ID;
-    tagged.ID = Scen->UniqueID++;
+    tagged.ID = Scen->Get_Unique_ID();
     const bool registered = TargetTracker.Add_Index(tagged.ID, &tagged);
     const auto* node = registered ? TargetTracker.Find_Index(tagged.ID) : nullptr;
     Check(node && Resolve({ref.generation, tagged.ID, RTTI_BUILDING, node->Registration}).status ==

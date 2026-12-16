@@ -22,8 +22,10 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 $sources = @("$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/unit_voxel_check.cpp", "$repo/src/unit.cpp", "$repo/src/techno.cpp",
     "$repo/src/objtype.cpp", "$repo/src/blit.cpp", "$repo/src/voxlib.cpp", "$repo/src/power.cpp",
     "$repo/modern/display/dx11_voxel_raster.cpp", "$repo/modern/display/dx11_sprite_raster.cpp")
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$objects = Get-X64GameObjects $build
 if ((Test-Path "$repo/modern/game/gpu_shroud.cpp") -and
-    !(Test-Path "$build/modern/game/yr_game_x64.dir/Release/gpu_shroud.obj")) {
+    $objects.Name -notcontains 'gpu_shroud.obj' -and $objects.Name -notcontains 'gpu_shroud.cpp.obj') {
     $sources += @("$repo/modern/game/gpu_shroud.cpp", "$repo/modern/display/dx11_shroud_mask.cpp",
         "$repo/modern/shroud_blit.cpp")
 }
@@ -31,11 +33,9 @@ if ((Test-Path "$repo/modern/game/gpu_shroud.cpp") -and
 if ($LASTEXITCODE) { throw 'Vehicle fixture compilation failed.' }
 
 $recompiled = @($sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
-$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
 $inputs = foreach ($object in $objects) {
     if ($object.Name -notin $recompiled) { '"' + $object.FullName + '"' }
 }
-. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'unit_voxel_check.exe'
 $response = Join-Path $output 'link.rsp'

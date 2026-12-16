@@ -22,9 +22,9 @@ $fixtureObjects = foreach ($stem in 'frame_trace_capture_check', 'frame_trace_ca
     if ($LASTEXITCODE) { throw "Failed to compile $stem." }
     '"' + $object + '"'
 }
-$gameInputs = Get-ChildItem -LiteralPath $gameObjects -Recurse -File -Filter '*.obj' |
-    ForEach-Object { '"' + $_.FullName + '"' }
 . (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$gameInputs = Get-X64GameObjects $build |
+    ForEach-Object { '"' + $_.FullName + '"' }
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'frame_trace_capture_check.exe'
 $response = Join-Path $output 'capture-link.rsp'

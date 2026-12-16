@@ -154,9 +154,12 @@ void Registry::Read(CCINIClass const &ini)
     if (Names.Length() < limit) Names.Resize(limit);
     // Register names first so forward references and map overrides retain stable IDs.
     for (auto *p = section->EntryList.First(); p && p->Is_Valid(); p = p->Next()) {
-        if (!*p->Entry || std::strlen(p->Entry) >= sizeof(Definition::Name) || Find(p->Entry) >= 0) continue;
+        const auto length = std::strlen(p->Entry);
+        if (!length || length >= sizeof(Definition::Name) || Find(p->Entry) >= 0) continue;
         Definition def{};
-        strcpy_s(def.Name, p->Entry);
+        // The saved field must stay zero-padded. Debug strcpy_s fills the
+        // remainder with 0xFE, which fails the loader's final-byte check.
+        std::memcpy(def.Name, p->Entry, length);
         def.Parent = -1;
         def.Value = 1;
         Types.Add(def);

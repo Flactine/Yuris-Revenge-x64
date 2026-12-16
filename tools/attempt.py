@@ -21,6 +21,7 @@ from pathlib import Path
 
 from check import ROOT, FLAGS
 from checkall import LINE, SUMMARY
+from file_ops import atomic_output
 
 HEADERS = {".h", ".hpp", ".hh", ".inl"}
 
@@ -174,13 +175,8 @@ def save(args):
             "source_sha256": digest(candidate), "patch": source_patch(original, candidate),
             "overlay": overlay, "expected": verdict(src, address, args.overlay, module)}
     reproduce(data)
-    with tempfile.NamedTemporaryFile(dir=args.bundle.parent, delete=False) as tmp:
-        try:
-            tmp.write((json.dumps(data, indent=2) + "\n").encode())
-            tmp.flush()
-            os.link(tmp.name, args.bundle)
-        finally:
-            os.unlink(tmp.name)
+    with atomic_output(args.bundle, mode="wb") as tmp:
+        tmp.write((json.dumps(data, indent=2) + "\n").encode())
     return data["expected"]
 
 

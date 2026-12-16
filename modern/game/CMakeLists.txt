@@ -78,6 +78,10 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     window_pixels.manifest
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
+# Regression fixtures replace selected translation units and supply their own
+# entry point. Keep the generator's per-configuration paths, excluding the RC.
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/yr_game_x64-$<CONFIG>.objects"
+    CONTENT "$<JOIN:$<FILTER:$<TARGET_OBJECTS:yr_game_x64>,INCLUDE,[.]obj$>,\n>\n")
 
 # Compile the same SM5 programs as the standalone checks, once per build.
 # Keep the tool out of the shipped game directory and isolate configurations.
@@ -131,6 +135,10 @@ if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME yr_regression_paths_check
+        COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/check_regression_paths.ps1"
+            -OutputDirectory "${CMAKE_CURRENT_BINARY_DIR}/regression paths/$<CONFIG>")
     add_executable(yr_map_pack_check map_pack_check.cpp "${PROJECT_SOURCE_DIR}/src/map_pack.cpp")
     target_compile_definitions(yr_map_pack_check PRIVATE YR_MODERN_BUILD)
     target_link_libraries(yr_map_pack_check PRIVATE yr_modern_core)

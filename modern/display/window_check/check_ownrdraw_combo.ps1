@@ -18,7 +18,7 @@ try {
         "/I$build/legacy-headers/vqalib", "/I$repo/modern", "/I$repo/src/resources")
     & cl.exe @flags "$PSScriptRoot/ownrdraw_combo_check.cpp"
     if ($LASTEXITCODE) { throw 'Combo fixture compilation failed.' }
-    $inputs = foreach ($file in Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj') {
+    $inputs = foreach ($file in Get-X64GameObjects $build) {
         if ($file.Name -ne 'ownrdraw.obj') { '"' + $file.FullName + '"' }
     }
     $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',

@@ -39,6 +39,11 @@ class LinkDiagTests(unittest.TestCase):
         self.assertIsNone(self.unresolved["_strlen"]["text"])
         self.assertEqual(self.duplicates, {"?Twice@@3HA": {"a.obj", "c.obj"}})
 
+    def test_duplicate_with_spaces_in_both_object_paths(self):
+        first, second = r"Z:\build dir\first.obj", r"Z:\build dir\second file.obj"
+        _, duplicates = link_diag.parse_link_log(f"{first} : error LNK2005: _draw already defined in {second}")
+        self.assertEqual(duplicates, {"_draw": {first, second}})
+
     def kind(self, sym, libs=()):
         return link_diag.classify(sym, self.unresolved[sym]["text"], set(libs), ())
 

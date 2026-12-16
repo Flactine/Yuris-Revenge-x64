@@ -14,7 +14,7 @@ $flags = '/nologo','/c','/std:c++20','/O2','/EHsc','/MD','/DNDEBUG','/DWIN32',
     '/D_CRT_NONSTDC_NO_WARNINGS','/Zc:strictStrings-',"/I$build/legacy-headers",
     "/I$build/legacy-headers/vqalib","/I$repo/modern","/I$repo/modern/game","/I$out"
 # Each executable links the Release objects once, replacing only the batch TU.
-$objects = foreach ($obj in Get-ChildItem "$build/modern/game/yr_game_x64.dir/Release" -Recurse -Filter '*.obj') {
+$objects = foreach ($obj in Get-X64GameObjects $build) {
     if ($obj.Name -notin 'gpu_sprite_batch.obj','gpu_sprite_batch.cpp.obj') { '"' + $obj.FullName + '"' }
 }
 $sourcePath = "$repo/modern/game/gpu_sprite_batch.cpp"

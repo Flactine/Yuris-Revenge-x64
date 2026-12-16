@@ -19,7 +19,8 @@ $fixture = Join-Path $output 'skirmish_seed_preparation_check.obj'
     "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'skirmish_seed_preparation_check.cpp')
 if ($LASTEXITCODE) { throw 'Skirmish seed regression compilation failed.' }
 
-$objects = Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj'
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$objects = Get-X64GameObjects $build
 $inputs = foreach ($object in $objects) {
     $path = $object.FullName
     if ($ObjectOverlay -and $object.Name -in 'init.obj', 'skirmish.obj') {
@@ -28,7 +29,6 @@ $inputs = foreach ($object in $objects) {
     '"' + $path + '"'
 }
 
-. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'skirmish_seed_preparation_check.exe'
 $response = Join-Path $output 'link.rsp'

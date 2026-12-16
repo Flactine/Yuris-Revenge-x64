@@ -30,7 +30,7 @@ try {
     $localObjects = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Terrain smudge compilation failed.' }
-    $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+    $objects = Get-X64GameObjects $build
     $inputs = foreach ($object in $objects) {
         if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $localObjects) {
             '"' + $object.FullName + '"'

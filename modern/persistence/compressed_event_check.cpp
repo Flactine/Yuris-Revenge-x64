@@ -31,7 +31,11 @@ int main() {
     NetworkEvents::Cache cache;
     std::vector<NetworkEvents::Decoded> events;
     {
-        EventClass ordinary{}; ordinary.Type = EventClass::FRAMEINFO;
+        // EventClass's default constructor initializes only Type. Store_Header
+        // copies the entire record, including the validated player ID.
+        EventClass ordinary;
+        std::memset(&ordinary, 0, sizeof(ordinary));
+        ordinary.Type = EventClass::FRAMEINFO;
         std::array<std::uint8_t, sizeof(EventClass) * 2> bytes{};
         EventPacket::Store_Header(bytes.data(), ordinary);
         EventPacket::Store_Header(bytes.data() + sizeof(EventClass), ordinary);

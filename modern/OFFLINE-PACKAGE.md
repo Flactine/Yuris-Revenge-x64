@@ -21,8 +21,21 @@ For an executable outside the CMake build tree, pass the same SDK used to link i
 
 The ZIP contains `gamemd_x64.exe` and the SDK's `avcodec`, `avformat`, `avutil`,
 `swresample`, and `swscale` runtime DLLs beside it. It also includes the project
-license files, `FFmpeg-LICENSE.txt`, and `README.txt`. The script checks the
-AMD64 PE32+ headers and verifies the SHA-256 of every ZIP entry before publishing.
+license files, `FFmpeg-LICENSE.txt`, and `README.txt`. Before writing a ZIP, the
+script checks the AMD64 headers and the FFmpeg DLL names imported by the game
+and the five runtime libraries. It also checks embedded original filenames and
+major versions when present. Use the SDK that built the game even when two
+builds use the same DLL names. Import names alone cannot distinguish patch releases.
+
+The packager reads each binary's section table and import descriptors once per
+package and reuses the current section for adjacent DLL names. This checks
+transitive dependencies without loading DLLs or requiring Visual Studio on the
+packaging machine. The same files remain open through compression. Every ZIP
+entry is checked against its source SHA-256 before publication.
+
+To check rejection of mismatched runtimes, run `tools/test-package-x64.ps1`
+with `-ExecutablePath` and `-FFmpegRoot` as above. It uses private copies of
+the SDK files and leaves the original SDK and existing packages unchanged.
 
 Extract the ZIP and copy its EXE and DLLs into a test copy of your installed
 Yuri's Revenge game directory. See the [native Bink setup](../README.md#optional-bink-video-playback)

@@ -38,7 +38,7 @@ $sources += "$repo/modern/game/gpu_sprite_batch.cpp", "$repo/modern/display/dx11
 if ($LASTEXITCODE) { throw 'Movie fixture compilation failed.' }
 
 # The fixture includes game_display.cpp to inspect the render target before Present.
-$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+$objects = Get-X64GameObjects $build
 $inputs = foreach ($file in $objects) {
     if ($file.BaseName -in $units) { '"' + (Join-Path $output $file.Name) + '"' }
     elseif ($file.Name -ne 'game_display.obj') { '"' + $file.FullName + '"' }

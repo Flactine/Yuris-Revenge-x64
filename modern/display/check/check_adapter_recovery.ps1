@@ -24,7 +24,7 @@ try {
     & cl.exe @flags "$repo/modern/game/gpu_sprite_batch.cpp" "$PSScriptRoot/adapter_recovery_check.cpp" "$PSScriptRoot/../dx11_shroud_mask.cpp" "$PSScriptRoot/../dx11_sprite_raster.cpp"
     if ($LASTEXITCODE) { throw 'Adapter recovery compilation failed.' }
     $replaced = 'game_display.obj', 'dx11_presenter.obj', 'gpu_sprite_batch.obj', 'dx11_shroud_mask.obj', 'dx11_sprite_raster.obj'
-    $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+    $objects = Get-X64GameObjects $build
     $inputs = foreach ($object in $objects) {
         if ($object.Name -notin $replaced) { '"' + $object.FullName + '"' }
     }

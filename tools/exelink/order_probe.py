@@ -21,7 +21,7 @@ from coff import CoffObject, STORAGE_EXTERNAL
 
 # Read both the public and static symbol tables. Names like _$E2 are object-local.
 MAP_ROW = re.compile(r"^\s*[0-9a-f]+:[0-9a-f]+\s+(\S+)\s+([0-9a-f]{8})\s+"
-                     r"(?:[fi]\s+)*(\S+\.obj)\s*$", re.I)
+                     r"(?:[fi]\s+)*(.+\.obj)\s*$", re.I)
 
 
 def placements(map_text):

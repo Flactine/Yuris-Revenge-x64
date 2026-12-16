@@ -88,6 +88,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Reject mismatched x64 FFmpeg runtimes
+        run: |
+          & ./tools/test-package-x64.ps1 -ExecutablePath build/v145-x64/modern/game/RelWithDebInfo/gamemd_x64.exe -FFmpegRoot $env:FFMPEG_ROOT
+
       - name: Package executable and matching x64 FFmpeg runtime
         run: |
           & ./modern/package_x64.ps1 -ExecutablePath build/v145-x64/modern/game/RelWithDebInfo/gamemd_x64.exe -FFmpegRoot $env:FFMPEG_ROOT -OutputDirectory build/ci-package |

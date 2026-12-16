@@ -1,0 +1,56 @@
+#Requires -Version 5.1
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Negative cases for the shared SDK used in the Windows build workflow.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$ExecutablePath,
+    [Parameter(Mandatory)][string]$FFmpegRoot
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$package = Join-Path $repo 'modern/package_x64.ps1'
+$scratch = Join-Path $repo ('build/package check ' + [guid]::NewGuid().ToString('N'))
+$bin = Join-Path $scratch 'bin'
+$output = Join-Path $scratch 'output'
+
+function Assert-PackageRejected([string]$Expected) {
+    try {
+        & $package -ExecutablePath $ExecutablePath -FFmpegRoot $scratch -OutputDirectory $output | Out-Null
+    } catch {
+        if (!$_.Exception.Message.Contains($Expected)) { throw }
+        if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -Force)) {
+            throw "Invalid input left package files in $output."
+        }
+        Write-Output "PASS rejected mismatch: $Expected"
+        return
+    }
+    throw "Packaging unexpectedly accepted a mismatch: $Expected"
+}
+
+$null = New-Item -ItemType Directory -Path $bin
+try {
+    Copy-Item -LiteralPath (Join-Path $FFmpegRoot 'LICENSE.txt') -Destination $scratch
+    # Keep the real DLL bytes, including their PE headers, in an isolated SDK.
+    foreach ($component in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
+        $dll = @(Get-ChildItem -LiteralPath (Join-Path $FFmpegRoot 'bin') -Filter "$component-*.dll" -File)
+        if ($dll.Count -ne 1) { throw "Expected one $component DLL for the test." }
+        Copy-Item -LiteralPath $dll[0].FullName -Destination $bin
+    }
+    foreach ($component in 'avcodec', 'swresample') {
+        $file = Get-ChildItem -LiteralPath $bin -Filter "$component-*.dll" -File
+        $wrong = Join-Path $bin "$component-0.dll"
+        [IO.File]::Move($file.FullName, $wrong)
+        Assert-PackageRejected "requires $($file.Name),"
+        [IO.File]::Move($wrong, $file.FullName)
+    }
+    $scale = Get-ChildItem -LiteralPath $bin -Filter 'swscale-*.dll' -File
+    $util = Get-ChildItem -LiteralPath $bin -Filter 'avutil-*.dll' -File
+    Copy-Item -LiteralPath $util.FullName -Destination $scale.FullName -Force
+    Assert-PackageRejected "metadata does not match $($scale.Name)"
+} finally {
+    $resolved = (Resolve-Path -LiteralPath $scratch).Path
+    if ($resolved -ne $scratch -or (Split-Path -Parent $resolved) -ne (Join-Path $repo 'build')) {
+        throw "Unexpected package test directory: $resolved"
+    }
+    Remove-Item -LiteralPath $resolved -Force -Recurse
+}

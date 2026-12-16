@@ -34,10 +34,10 @@ try {
     Remove-Item -LiteralPath $headerDir
 }
 
-$inputs += foreach ($object in (Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj')) {
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$inputs += foreach ($object in (Get-X64GameObjects $build)) {
     if ($object.Name -notin $replaced) { '"' + $object.FullName + '"' }
 }
-. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'rle_warp_check.exe'
 $response = Join-Path $output ([IO.Path]::GetRandomFileName() + '.rsp')

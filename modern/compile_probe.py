@@ -94,6 +94,11 @@ def probe(source, output, tools, headers, tibsun, arch, env):
 def configure(output, arch, tibsun, env):
     build = output / "configure"
     command = ["cmake", "--preset", PRESETS[arch], "-B", build, "-DBUILD_TESTING=OFF", f"-DTIBSUN_CODE_DIR={tibsun}"]
+    # MSBuild's compiler discovery output can lose non-ASCII characters when
+    # decoded by CMake. Pass the developer shell's path as one Unicode argument.
+    cl = shutil.which("cl.exe", path=env.get("PATH"))
+    if cl and not cl.isascii():
+        command.append(f"-DCMAKE_CXX_COMPILER:FILEPATH={cl}")
     exit_code, log = run(command, env)
     (output / "configure.log").write_text(log, encoding="utf-8")
     if exit_code != 0:

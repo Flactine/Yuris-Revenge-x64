@@ -27,7 +27,7 @@ try {
     & cl.exe @flags /MP3 "$engine/modern/game/gpu_sprite_batch.cpp" "$PSScriptRoot/unit_hud_check.cpp" "$game/tactical.cpp" "$game/techno.cpp"
     if ($LASTEXITCODE) { throw 'Unit HUD compilation failed.' }
     # The fixture includes the queue source matching the linked renderer for inspection.
-    $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+    $objects = Get-X64GameObjects $build
     $inputs = foreach ($object in $objects) {
         if ($object.Name -notin 'tactical.obj', 'techno.obj', 'gpu_sprite_batch.obj') {
             '"' + $object.FullName + '"'

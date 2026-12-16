@@ -29,6 +29,28 @@ class LibraryOrderTests(unittest.TestCase):
         self.assertEqual(set(link.IMPORT_LIBS) - set(libs), set())
 
 
+class LinkResponseTests(unittest.TestCase):
+    def test_paths_with_spaces_stay_single_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "link output"
+            out.mkdir()
+            obj, lib = out / "game code.obj", out / "game library.lib"
+            with patch.object(link.subprocess, "run") as run:
+                run.return_value.stdout = b""
+                run.return_value.returncode = 0
+                link.link([obj], ["KERNEL32.LIB", lib], out)
+            rsp = out / "link.rsp"
+            wp = link_diag.wine_path
+            self.assertEqual(run.call_args.args[0][-1], "@" + wp(rsp))
+            lines = rsp.read_text(encoding="latin-1").splitlines()
+            self.assertEqual(lines[len(link.LINK_FLAGS):], [
+                f'"/ORDER:@{wp(out / "stubs/order.txt")}"',
+                f'"/OUT:{wp(out / "image.exe")}"',
+                f'"/MAP:{wp(out / "image.map")}"',
+                f'"{wp(obj)}"', '"KERNEL32.LIB"', f'"{wp(lib)}"',
+            ])
+
+
 class HybridExitStatus(unittest.TestCase):
     def test_successful_link_returns_image_comparison_status(self):
         with tempfile.TemporaryDirectory() as tmp:

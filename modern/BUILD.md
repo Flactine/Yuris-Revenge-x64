@@ -39,6 +39,48 @@ Use `cmake --build <directory> --config Release` and
 `ctest --test-dir <directory> -C Release --output-on-failure` for that directory.
 Use a separate directory for each architecture.
 
+## Native regression builds
+
+For a configured x64 build, choose the configuration that produced the game
+objects. The native Ares script builds the game first unless given `-SkipBuild`.
+Debug uses the debug runtime and keeps assertions enabled.
+
+```powershell
+.\tools\test-native-ares.ps1 -BuildDir build/v145-x64 -Configuration Debug
+```
+
+For a copied build, keep the matching `modern/game/yr_game_x64-<configuration>.objects`
+file. It lists the target's object files so an old OBJ left in the directory
+cannot enter the link. Older builds can use the MSBuild tracking log or project
+instead. If a snapshot only has objects, use a clean snapshot.
+
+To run the standalone speech, radio and glyph tests, use an x64 Visual Studio
+developer shell after building `yr_game_x64` in Release.
+
+```powershell
+$build = 'build/v145-x64'
+.\modern\vox_queue_check.ps1 -LegacyHeaders "$build/legacy-headers" -OutputDirectory "$build/voice-check"
+.\modern\game\check_radio_messages.ps1 -BuildDirectory $build
+.\modern\display\check\check_battlefield_anim.ps1 -BuildDirectory $build -OutputDirectory "$build/glyph-check" -Fixture glyph_mask_check
+```
+
+## Python tool tests on Windows
+
+When a commit changes Python files under `tools/`, the repository hook runs
+the same unit tests as the Windows and Ubuntu jobs. On Windows the hook uses
+`.venv/Scripts/python.exe` when present, then tries `uv` or `python3`.
+To set up a checkout with Python 3.12, run these commands from the repository root.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install capstone pefile tree-sitter tree-sitter-cpp
+.\.venv\Scripts\python.exe -m unittest discover -s tools
+```
+
+Journal imports and landing share a writer lock. On Windows the ignored
+`.ra2-tables.lock` file can stay in the table directory between runs. The
+operating system releases the lock when the writer closes its handle.
+
 ## Verified baseline
 
 At `dff6501b`, both presets configured and built from empty directories with

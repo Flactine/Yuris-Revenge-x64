@@ -27,7 +27,16 @@ function Get-LocalPath([string]$Path) {
     return $resolved
 }
 
-function Assert-X64Image([IO.FileStream]$Stream, [switch]$Dll) {
+function Find-ImageSection($Sections, [long]$Rva, [long]$Length) {
+    foreach ($section in $Sections) {
+        if ($Rva -ge $section.Start -and $Rva + $Length -le $section.End) {
+            return $section
+        }
+    }
+    throw "Import data outside the image sections at RVA $Rva."
+}
+
+function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runtime, [switch]$Dll) {
     $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::ASCII, $true)
     try {
         if ($Stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) {
@@ -53,6 +62,52 @@ function Assert-X64Image([IO.FileStream]$Stream, [switch]$Dll) {
             $reader.ReadUInt16() -ne 0x20b -or ($flags -band 0x0002) -eq 0 -or $isDll -ne $Dll.IsPresent) {
             throw "Wrong PE32+ image type or invalid headers: $($Stream.Name)"
         }
+
+        # Read the PE32+ import directory from the same open file that goes
+        # into the ZIP. Offline packaging needs no VS tools or DLL loading.
+        $optional = $peOffset + 24
+        $Stream.Position = $optional + 108
+        if ($optionalSize -lt 128 -or $reader.ReadUInt32() -lt 2) {
+            throw "Missing import directory: $($Stream.Name)"
+        }
+        $Stream.Position = $optional + 120
+        $importRva = $reader.ReadUInt32()
+        $importSize = $reader.ReadUInt32()
+        if (!$importRva -or $importSize -lt 20) { throw "Invalid import directory: $($Stream.Name)" }
+        $regions = for ($i = 0; $i -lt $sections; $i++) {
+            $Stream.Position = $optional + $optionalSize + $i * 40 + 12
+            $start = [long]$reader.ReadUInt32()
+            $size = [long]$reader.ReadUInt32()
+            $offset = [long]$reader.ReadUInt32()
+            if ($offset + $size -gt $Stream.Length) { throw "Truncated section: $($Stream.Name)" }
+            if ($size) { @{ Start = $start; End = $start + $size; Bias = $offset - $start } }
+        }
+        $region = Find-ImageSection $regions $importRva $importSize
+        $directory = $region.Bias + $importRva
+        $terminated = $false
+        $hasFFmpeg = $false
+        for ($pos = 0; $pos + 20 -le $importSize; $pos += 20) {
+            $Stream.Position = $directory + $pos + 12
+            $nameRva = $reader.ReadUInt32()
+            if (!$nameRva) { $terminated = $true; break }
+            # Import names normally share a section. Reuse that mapping.
+            if ($nameRva -lt $region.Start -or $nameRva -ge $region.End) {
+                $region = Find-ImageSection $regions $nameRva 1
+            }
+            $Stream.Position = $region.Bias + $nameRva
+            $bytes = $reader.ReadBytes([Math]::Min(260L, $region.End - $nameRva))
+            $end = [Array]::IndexOf($bytes, [byte]0)
+            if ($end -le 0) { throw "Invalid import name: $($Stream.Name)" }
+            $name = [Text.Encoding]::ASCII.GetString($bytes, 0, $end)
+            if ($name -match '^(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice|postproc)(?:-\d+)?\.dll$') {
+                $hasFFmpeg = $true
+                if (!$Runtime.Contains($name)) {
+                    throw "$([IO.Path]::GetFileName($Stream.Name)) requires $name, missing from the selected FFmpeg runtime."
+                }
+            }
+        }
+        if (!$terminated) { throw "Unterminated import directory: $($Stream.Name)" }
+        if (!$Dll -and !$hasFFmpeg) { throw 'Game has no FFmpeg imports. Rebuild with FFmpeg_ROOT set.' }
     } finally {
         $reader.Dispose()
     }
@@ -145,12 +200,13 @@ if (!$FFmpegRoot) {
 
 $sdk = Get-LocalPath $FFmpegRoot
 $bin = Join-Path $sdk 'bin'
-$runtime = foreach ($component in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
+$runtime = [ordered]@{}
+foreach ($component in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
     $dlls = @(Get-ChildItem -LiteralPath $bin -Filter "$component-*.dll" -File)
     if ($dlls.Count -ne 1) {
         throw "Expected exactly one $component runtime DLL in $bin."
     }
-    $dlls[0]
+    $runtime[$dlls[0].Name] = $dlls[0]
 }
 $ffmpegLicense = Join-Path $sdk 'LICENSE.txt'
 $sdkName = Split-Path -Leaf $sdk
@@ -172,9 +228,20 @@ See FFmpeg-LICENSE.txt for the license included with the FFmpeg SDK.
 $readmeBytes = [Text.Encoding]::UTF8.GetBytes(($readme -replace '\r?\n', "`r`n") + "`r`n")
 
 $source = [IO.File]::OpenRead($exe)
+$binaries = [ordered]@{}
 $temporary = $null
 try {
-    Assert-X64Image $source
+    Assert-X64Image $source $runtime
+    foreach ($dll in $runtime.Values) {
+        $binary = [IO.File]::OpenRead($dll.FullName)
+        $binaries[$dll.Name] = $binary
+        Assert-X64Image $binary $runtime -Dll
+        $info = $dll.VersionInfo
+        if (($info.OriginalFilename -and $info.OriginalFilename -ne $dll.Name) -or
+            ($info.FileMajorPart -and !$dll.Name.EndsWith("-$($info.FileMajorPart).dll", [StringComparison]::OrdinalIgnoreCase))) {
+            throw "FFmpeg version metadata does not match $($dll.Name)."
+        }
+    }
     [IO.Directory]::CreateDirectory($output) | Out-Null
     $candidate = Join-Path $output ('.ra2-x64-' + [guid]::NewGuid().ToString('N') + '.tmp')
     $stream = [IO.File]::Open($candidate, [IO.FileMode]::CreateNew)
@@ -184,14 +251,8 @@ try {
         $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
         try {
             $expected['gamemd_x64.exe'] = Add-CheckedEntry $archive 'gamemd_x64.exe' $source
-            foreach ($dll in $runtime) {
-                $binary = [IO.File]::OpenRead($dll.FullName)
-                try {
-                    Assert-X64Image $binary -Dll
-                    $expected[$dll.Name] = Add-CheckedEntry $archive $dll.Name $binary
-                } finally {
-                    $binary.Dispose()
-                }
+            foreach ($name in $binaries.Keys) {
+                $expected[$name] = Add-CheckedEntry $archive $name $binaries[$name]
             }
             $license = [IO.File]::OpenRead($ffmpegLicense)
             try {
@@ -241,6 +302,7 @@ try {
         ExecutableSHA256 = $expected['gamemd_x64.exe'].Hash
     }
 } finally {
+    foreach ($binary in $binaries.Values) { $binary.Dispose() }
     $source.Dispose()
     if ($temporary) {
         [IO.File]::Delete($temporary)

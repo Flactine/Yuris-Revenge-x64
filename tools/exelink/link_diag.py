@@ -60,13 +60,18 @@ KINDS = ["function", "data", "vtable", "crt", "import"]
 UNRESOLVED = re.compile(r'^(?P<obj>.*?) : (?:error|warning) LNK20(?:01|19): unresolved external symbol '
                         r'(?:"(?P<text>.*)" \((?P<msym>[^()]+)\)|(?P<sym>\S+))\s*$')
 DUPLICATE = re.compile(r'^(?P<obj>.*?) : (?:error|warning) LNK2005: (?:"(?P<text>.*)" \((?P<msym>[^()]+)\)|(?P<sym>\S+)) '
-                       r'already defined in (?P<other>\S+)\s*$')
+                       r'already defined in (?P<other>.+)$')
 CALLCONV_FN = re.compile(r"__(?:thiscall|cdecl|stdcall|fastcall) [^(*]*\(")
 REL32 = 0x14
 
 
 def wine_path(path):
-    return "Z:" + str(Path(path).resolve()).replace("/", "\\")
+    path = Path(path)
+    # A POSIX root maps to Wine's Z: drive. Never prepend Z: to a
+    # native Windows drive or let resolve() attach one to a POSIX path.
+    if os.name == "nt":
+        return "Z:" + str(path) if path.root and not path.drive else str(path.resolve())
+    return "Z:" + str(path.resolve()).replace("/", "\\")
 
 
 def toolenv():
@@ -272,7 +277,7 @@ def run_link(objdir, out, strict=False, artwork_from=None, retail_order=False, o
     if retail_order:   # the original's tail starts with the game's import thunks, then the runtime
         libraries = IMPORT_LIBS + [f'"{wine_path(bink)}"'] + TOOL_LIBS
     lines += libraries
-    rsp.write_text("\r\n".join(lines) + "\r\n", encoding="latin-1")
+    rsp.write_text("\n".join(lines) + "\n", encoding="latin-1", newline="\r\n")
     proc = subprocess.run(["wine", str(paths.BIN / "LINK.EXE"), "@" + wine_path(rsp)],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = proc.stdout.decode("latin-1")
