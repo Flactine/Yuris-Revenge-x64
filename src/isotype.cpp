@@ -210,9 +210,11 @@ ShapeSet * SlopeZShapes[4];
 
 void * IsometricTileTypeClass::CellShadowShapes;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int TileSetLookupCount;
 
 int TileSetIDLookup[255];
+#endif
 
 PaletteClass IsoTilePalette;
 
@@ -591,14 +593,18 @@ void IsometricTileTypeClass::Init_Drawers(void)
 void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_ccfile)
 {
 	int i;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int j;
+#endif
 
 	CCINIClass ini;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	IsometricTileTypeClass * tile = NULL;
 	CDTimerClass<SystemTimerClass> callback_timer;
 	int shadow_casters = 0;
 
 	memset(ShadowCasterTiles, 0, sizeof(ShadowCasterTiles));
+#endif
 
 	CCFileClass cshadow("C_SHADOW.SHP");
 	if (CellShadowShapes) {
@@ -670,6 +676,18 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 #endif
 	CCFileClass inifile(ininame);
 	ini.Load(inifile, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Read_Tile_Sets(ini, theater, from_ccfile);
+}
+
+void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater, bool from_ccfile)
+{
+	int i, j;
+	IsometricTileTypeClass * tile = NULL;
+	CDTimerClass<SystemTimerClass> callback_timer;
+	int shadow_casters = 0;
+	memset(ShadowCasterTiles, 0, sizeof(ShadowCasterTiles));
+#endif
 
 	int setid = 0;
 	int heapid = 0;
@@ -784,7 +802,14 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	BridgeMiddle1 = (IsometricTileType)ini.Get_Int("General", "BridgeMiddle1", ISOTILE_INVALID);
 	BridgeMiddle2 = (IsometricTileType)ini.Get_Int("General", "BridgeMiddle2", ISOTILE_INVALID);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Forward and reverse Marble Madness links use set numbers until the final
+	// fixup. Include the terminal probe so even the last set has an end bound.
+	std::vector<int> tile_bases;
+	tile_bases.reserve(256);
+#else
 	TileSetLookupCount = 0;
+#endif
 	callback_timer = 4;
 
 	while (true) {
@@ -793,7 +818,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 			callback_timer = 4;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		tile_bases.push_back(heapid);
+#else
 		TileSetIDLookup[TileSetLookupCount++] = (IsometricTileType)heapid;
+#endif
 
 		if (setid == _RampStart) RampStart = (IsometricTileType)heapid;
 		if (setid == _RampSmooth) RampSmooth = (IsometricTileType)heapid;
@@ -876,6 +905,9 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		IsometricTileType _ToTemperateTheater = (IsometricTileType)ini.Get_Int(section, "ToTemperateTheater", ISOTILE_INVALID);
 
 		bool is_shadow_caster = ini.Get_Bool(section, "ShadowCaster", false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (shadow_casters >= ARRAY_SIZE(ShadowCasterTiles)) is_shadow_caster = false;
+#endif
 		if (is_shadow_caster) {
 			ShadowCasterTiles[shadow_casters++] = (IsometricTileType)heapid;
 		}
@@ -937,7 +969,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					if (from_ccfile) {
 						tile->IsFileLoaded = true;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					tile->TileSetBaseID = tile_bases.back();
+#else
 					tile->TileSetBaseID = TileSetIDLookup[TileSetLookupCount - 1];
+#endif
 					tile->PreviewTiles.Clear();
 					if (has_section) {
 
@@ -1054,7 +1090,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					if (is_shadow_caster && shadow_tiles) {
 						tile->IsShadowCaster = is_shadow_caster;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					tile->TileSetBaseID = tile_bases.back();
+#else
 					tile->TileSetBaseID = TileSetIDLookup[TileSetLookupCount - 1];
+#endif
 					tail_tile->NextTileTypeInSet = tile;
 					tile->PreviewTiles.Clear();
 					tail_tile = tile;
@@ -1103,12 +1143,22 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	for (j = 0; j < IsometricTileTypes.Count(); ++j) {
 		IsometricTileTypeClass * isotype = IsometricTileTypes[j];
 		int offset = isotype->HeapID - isotype->TileSetBaseID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto resolve = [&](IsometricTileType set) {
+			if (set == ISOTILE_NONE || set < 0 || set >= setid || offset < 0 ||
+				offset >= tile_bases[set + 1] - tile_bases[set]) return ISOTILE_NONE;
+			return (IsometricTileType)(tile_bases[set] + offset);
+		};
+		isotype->MarbleMadness = resolve(isotype->MarbleMadness);
+		isotype->NonMarbleMadness = resolve(isotype->NonMarbleMadness);
+#else
 		if (isotype->MarbleMadness != ISOTILE_NONE) {
 			isotype->MarbleMadness = (IsometricTileType)(TileSetIDLookup[isotype->MarbleMadness] + offset);
 		}
 		if (isotype->NonMarbleMadness != ISOTILE_NONE) {
 			isotype->NonMarbleMadness = (IsometricTileType)(TileSetIDLookup[isotype->NonMarbleMadness] + offset);
 		}
+#endif
 	}
 
 	if (theater == THEATER_LUNAR) {

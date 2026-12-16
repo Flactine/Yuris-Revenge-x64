@@ -54,6 +54,10 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		static bool Free_Unused_Drawers(int time_budget_ms, bool force);
 		static void Init_Drawers(void);
 		static void Read_Control_File(TheaterType theater, bool from_ccfile);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Load into the empty tile registry after theater resource initialization.
+		static void Read_Tile_Sets(CCINIClass &ini, TheaterType theater, bool from_ccfile);
+#endif
 		static void Load_Tiles(bool,bool);
 		int Load_Tile_Data(void);
 		static void Clear_Use_Counts(void);
