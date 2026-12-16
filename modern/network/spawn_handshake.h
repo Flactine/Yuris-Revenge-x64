@@ -62,6 +62,8 @@ class Handshake {
         add(cfg.specialHouseIsAlly);
         add(cfg.continueWithoutHumans);
         add(cfg.defeatedBecomesObserver);
+        add(cfg.connTimeout);
+        add(cfg.reconnectTimeout);
         add(cfg.playerCount);
         add(cfg.aiPlayers);
         add(cfg.aiDifficulty);

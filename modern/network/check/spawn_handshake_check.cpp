@@ -133,7 +133,7 @@ void NegativeCases()
         return recipient.Accept(1, packet.bytes, packet.size) && recipient.Failed() && !recipient.Complete();
     };
     Handshake future(guest, 1, 2, 3);
-    Check(rejectVersion(local, 0x6401000au), "reject engine without separate house handicaps");
+    Check(rejectVersion(local, 0x6401000bu), "reject engine without synchronized wait settings");
     Check(rejectVersion(future, NetworkProtocol::Version + 1u), "reject unknown future engine");
     Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Make(stale.bytes, 64),
         "failure cannot be cleared by a later packet");
@@ -163,6 +163,8 @@ void NegativeCases()
         changed([](Config& c) { ++c.slots[1].start; }) &&
         changed([](Config& c) { --c.slots[2].difficulty; }) &&
         changed([](Config& c) { c.shortGame = true; }), "seed, timing, name, house or match settings differ");
+    Check(changed([](Config& c) { ++c.connTimeout; }) &&
+        changed([](Config& c) { ++c.reconnectTimeout; }), "load or reconnect timeout differs");
     Check(changed([](Config& c) { ++c.slots[0].startingCredits; }) &&
         changed([](Config& c) { ++c.slots[2].startingCredits; }) &&
         changed([](Config& c) { c.continueWithoutHumans = true; }) &&

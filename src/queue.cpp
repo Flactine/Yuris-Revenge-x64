@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4482,6 +4485,13 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 	CDTimerClass<SystemTimerClass> resync_timer = dialog_time * 2;
 	CDTimerClass<SystemTimerClass> check_timer = dialog_time / 2;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!first_time) {
+		if (const auto* config = YR::Spawn::NetworkConfig()) {
+			timeout = config->reconnectTimeout;
+		}
+	}
+#endif
 	num_ready = 0;
 	retry_timer = resend_delta;
 	dialog_timer = dialog_time;

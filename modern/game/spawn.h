@@ -38,6 +38,7 @@ struct Config {
     bool continueWithoutHumans = false, defeatedBecomesObserver = false;
     std::uint32_t gameID = 0;
     int protocol = 2, frameSendRate = 4, maxAhead = 24;
+    int connTimeout = 3600, reconnectTimeout = 2400; // 60 Hz system ticks.
     char tunnelIp[16]{};
     std::uint16_t tunnelPort = 0;
     std::uint32_t seed = 0;
@@ -100,6 +101,11 @@ bool Enabled();
 bool Failed();
 void Enable();
 const Config* Current();
+inline const Config* NetworkConfig()
+{
+    const auto* cfg = Current();
+    return cfg && cfg->mode == Mode::Network ? cfg : nullptr;
+}
 bool Prepare();
 inline bool SaveLoadDisabled()
 {

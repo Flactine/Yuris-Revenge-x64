@@ -148,6 +148,15 @@ static void SpawnConfigChecks()
     const std::string houses = "[HouseCountries]\nMulti3=1\n[HouseHandicaps]\nMulti3=2\n"
         "[HouseColors]\nMulti3=0\nMulti4=7\n[SpawnLocations]\nMulti1=2\nMulti2=0\nMulti3=0\n"
         "[Multi1_Alliances]\nHouseAllyOne=2\n[Multi3_Alliances]\nHouseAllyTwo=0\n";
+    const auto withNetworkSettings = [&](const std::string& settings) {
+        return parse(room + settings + "Host=True\n" + first + peer + second + houses);
+    };
+    Check(withNetworkSettings("ConnTimeout=1200\nReconnectTimeout=600\n") &&
+        cfg.connTimeout == 1200 && cfg.reconnectTimeout == 600 &&
+        withNetworkSettings("") && cfg.connTimeout == 3600 && cfg.reconnectTimeout == 2400,
+        "custom and default network waits");
+    Check(!withNetworkSettings("ConnTimeout=0\n") && !withNetworkSettings("ReconnectTimeout=-1\n") &&
+        !withNetworkSettings("ConnTimeout=2147483648\n"), "reject invalid network waits");
     const auto direct = room + "Host=True\n" + first + peer + second + houses;
     Check(parse(direct + "[HandicapDifficulty]\nMulti1=2\nMulti2=1\nMulti3=0\n") &&
         cfg.slots[cfg.players[0].house].handicapDifficulty == 1 &&

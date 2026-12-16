@@ -674,6 +674,11 @@ bool Wait_For_Players_To_Load(void)
 	CDTimerClass<SystemTimerClass> timer = TIMER_SECOND * 5;
 
 	wait_timeout = 60 * TIMER_SECOND;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* config = YR::Spawn::NetworkConfig()) {
+		wait_timeout = config->connTimeout;
+	}
+#endif
 	double last_progress = Progress.Get_Current_Progress();
 
 	for (;;) {

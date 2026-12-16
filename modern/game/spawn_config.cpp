@@ -136,6 +136,8 @@ bool ReadNetwork(const Reader& read, Config& cfg)
     read.Flag("Host", cfg.host);
     read.Number("GameID", cfg.gameID, 0, UINT32_MAX);
     read.Number("Protocol", cfg.protocol, 0, INT_MAX);
+    read.Number("ConnTimeout", cfg.connTimeout, 1, INT_MAX);
+    read.Number("ReconnectTimeout", cfg.reconnectTimeout, 1, INT_MAX);
     // Timing events enforce at least three send intervals. FrameInfo.Delay
     // carries that many frames in a single byte.
     read.Number("FrameSendRate", cfg.frameSendRate, 1, UINT8_MAX / 3);
