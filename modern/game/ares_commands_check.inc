@@ -121,6 +121,7 @@ static void AresCommandChecks(RulesClass &rules)
     ini.Put_Int(name, "EliteStage1", 6);
     ini.Put_Int(name, "EliteStage2", 14);
     ini.Put_Int(name, "RateUp", 1);
+    ini.Put_Int(name, "RateDown", 2);
     Check(type.TechnoTypeClass::Read_INI(ini) && medic.TechnoTypeClass::Read_INI(ini) &&
         type.NoManualEnter && type.NoManualFire && type.NoManualUnload && medic.NoSelfGuardArea &&
         type.OmniCrusher && !type.OmniCrusherAggressive && type.CrushDamage[0] == 3 &&
@@ -173,6 +174,17 @@ static void AresCommandChecks(RulesClass &rules)
     Check(unit.GattlingValue == 14 && unit.CurrentGattlingStage == 1, "elite uses its own final threshold");
     unit.GattlingRateUp(1);
     Check(!unit.GattlingValue && !unit.CurrentGattlingStage && unit.TarCom == &site, "elite gattling cycles");
+    unit.CurrentGattlingStage = 1;
+    unit.GattlingValue = 9;
+    unit.IsGattlingSoundPlaying = true;
+    warhead.DisableWeaponsDuration = 12;
+    unit.Apply_Hit_Effects(warhead, true, false);
+    unit.GattlingRateUp(2);
+    Check(unit.GattlingValue == 5 && !unit.CurrentGattlingStage && !unit.IsGattlingSoundPlaying &&
+        unit.TarCom == &site, "DisableWeapons winds down gattling for all elapsed ticks and retains target");
+    unit.WeaponLock = 0;
+    unit.GattlingRateUp(1);
+    Check(unit.GattlingValue == 6 && unit.TarCom == &site, "gattling resumes after weapon lock ends");
     unit.TarCom = nullptr;
 
     site.IsInLimbo = false;

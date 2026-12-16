@@ -865,7 +865,12 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			}
 #endif
 			if (oldstrength != Strength) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Applying the stock seven frames first masks shorter repair flashes.
+				Clicked_As_Target(warhead && warhead->FlashDuration > 0 ? warhead->FlashDuration : 7);
+#else
 				Clicked_As_Target(7);
+#endif
 			}
 			return(RESULT_NONE);
 		}

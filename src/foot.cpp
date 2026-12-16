@@ -3998,7 +3998,7 @@ void FootClass::RemovePassenger(FootClass * passenger)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 // Ares 3.0p1, new/survivors. Only the dying transport's own seats are
-// consumed. A single adjacent cell is sampled per configured passenger.
+// consumed. Probe alternative cells before committing to one placement.
 void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, bool select)
 {
 	const bool first = !SurvivorsDone;
@@ -4015,25 +4015,40 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 	const bool stock = passengerChance == -1 && Fetch_RTTI() == RTTI_UNIT &&
 		!type->Crashable && !type->JumpJet && !airborne && !IsToExplode;
 
-	auto place = [&](FootClass &person, bool passenger) {
-		Coord pos = PositionCoord;
-		if (passenger && !stock) {
-			const auto cell = ::Adjacent_Cell(pos.As_Cell(), FacingType(Scen->RandomNumber(0, 7)));
-			pos = Coord(cell, pos.Z);
-		}
-		const Cell dest = pos.As_Cell();
+	auto available = [&](FootClass &person, Cell dest, Coord &pos) {
 		if (unsigned(dest.X) >= MAP_CELL_W || unsigned(dest.Y) >= MAP_CELL_H ||
 			!Map.Is_Valid(dest) || !Map.In_Local_Radar(dest)) return false;
-		auto &cell = Map[pos];
+		auto &cell = Map[dest];
+		if (person.Fetch_RTTI() == RTTI_UNIT) pos = Coord(dest, pos.Z);
 		person.IsOnBridge = (airborne || IsOnBridge) && cell.IsUnderBridge && cell.IsBridgeTraversable;
 		if (!airborne) {
 			const auto move = person.Can_Enter_Cell(&cell);
 			if (move != MOVE_OK && move != MOVE_MOVING_BLOCK) return false;
-			pos.Z = Map.Get_Height_GL(pos) + (person.IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			pos.Z = cell.Get_Height(pos) + (person.IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0);
 			if (person.Fetch_RTTI() == RTTI_INFANTRY) {
 				pos = cell.Closest_Free_Spot(pos, false, person.IsOnBridge);
 				if (pos == COORD_NONE) return false;
 			}
+		}
+		return true;
+	};
+	auto place = [&](FootClass &person, bool passenger) {
+		Coord pos = PositionCoord;
+		const bool adjacent = passenger && !stock;
+		const Cell origin = pos.As_Cell();
+		if (adjacent || !available(person, origin, pos)) {
+			// Keep the default transport terrain check and the airborne pilot's landing cell.
+			if (!adjacent && (passenger || airborne)) return false;
+			// Preserve the normal direction roll. Only a blocked choice requires
+			// more probes, bounded by the eight neighbours, with no extra rolls.
+			const int start = adjacent ? Scen->RandomNumber(0, 7) : 0;
+			int n = 0;
+			for (; n < 8; ++n) {
+				const Cell dest = ::Adjacent_Cell(origin, FacingType((start + n) & 7));
+				pos = Coord(dest, PositionCoord.Z);
+				if (available(person, dest, pos)) break;
+			}
+			if (n == 8) return false;
 		}
 		++ScenarioInit;
 		const bool placed = airborne ? person.Paradrop(pos) :

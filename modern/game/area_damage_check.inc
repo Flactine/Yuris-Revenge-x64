@@ -222,6 +222,16 @@ static void AreaChecks(RulesClass& rules)
     wh.EffectsRequireDamage = true;
     a.Apply_Hit_Effects(wh, false, false);
     Check(!int(a.WeaponLock) && !int(a.SonarLock), "expired effects stay off when actual damage is required");
+    wh.FlashDuration = 3;
+    a.Flashing.FlashCount = 0;
+    damage = -5;
+    a.Take_Damage(damage, 0, &wh);
+    Check(a.Strength == 155 && a.Flashing.FlashCount == 3, "repair flash honors a duration below seven frames");
+    wh.FlashDuration = 0;
+    damage = -5;
+    a.Take_Damage(damage, 0, &wh);
+    Check(a.Strength == 160 && a.Flashing.FlashCount == 7, "ordinary repairs retain the default flash");
+    a.WeaponLock = a.SonarLock = 0;
     wh.Modifier[type.Armor] = 0.0;
     a.Apply_Hit_Effects(wh, true, false);
     Check(!int(a.WeaponLock), "zero versus rejects effects by default");

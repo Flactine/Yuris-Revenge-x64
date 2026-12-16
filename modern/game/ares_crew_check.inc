@@ -82,6 +82,18 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         ~Vehicle() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
         int Get_Height_AGL() const override { return 0; }
         TechnoClass *credit = nullptr;
+        Cell open = CELL_NONE;
+        int placements = 0;
+        MoveType Can_Enter_Cell(CellClass const *cell, FacingType, int, CellClass const *, bool) const override {
+            return cell->CellID == open ? MOVE_OK : MOVE_NO;
+        }
+        bool Unlimbo(Coord const &pos, Dir256) override {
+            ++placements;
+            Position = pos;
+            return true;
+        }
+        void Scatter(Coord const &, bool, bool) override {}
+        void QueueMission(MissionType, bool) override {}
         void RegisterDestruction(TechnoClass *killer) override { credit = killer; }
         void Delete_Me() override { IsActive = false; }
         bool Limbo() override { IsInLimbo = true; return true; }
@@ -186,6 +198,58 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
     bus.Spawn_Survivors(&target, false, false, false);
     Check(bus.SurvivorsDone && !bus.Cargo.How_Many() && !passenger.Transporter &&
         passenger.credit == &target && !passenger.IsActive, "zero passenger chance credits killer and drains cargo");
+    {
+        const auto play = Map.PlayRect, local = Map.LocalRect;
+        Map.PlayRect = Map.LocalRect = Rect(0, 0, 10, 10);
+        const int length = Map.Array.Length();
+        if (length < MAP_CELL_TOTAL) Map.Array.Resize(MAP_CELL_TOTAL);
+        CellClass cells[9];
+        CellClass *saved[9]{};
+        for (int i = 0; i < 9; ++i) {
+            const Cell c(7 + i % 3, 7 + i / 3);
+            cells[i].CellID = c;
+            const int index = c.X + c.Y * MAP_CELL_H;
+            if (index < length) saved[i] = Map.Array[index];
+            Map.Array[index] = &cells[i];
+        }
+        const auto random = Scen->RandomNumber;
+        bus.Position = Coord(cells[4].CellID) + Coord(30, 40, 0);
+        auto eject = [&](int chance, Cell open) {
+            transport.PassengerChance[1] = chance;
+            passenger.open = open;
+            passenger.placements = 0;
+            passenger.credit = nullptr;
+            passenger.IsActive = true;
+            passenger.Transporter = &bus;
+            bus.Cargo.Attach(&passenger);
+            bus.SurvivorsDone = false;
+            bus.Spawn_Survivors(&target, false, false, false);
+        };
+        transport.Crashable = transport.JumpJet = bus.IsToExplode = false;
+        eject(-1, cells[4].CellID);
+        Check(passenger.placements == 1 && passenger.Position == Coord(cells[4].CellID) && !passenger.Transporter,
+            "a vehicle survivor from a moving transport uses the destination cell center");
+        auto expected = Scen->RandomNumber;
+        expected(1, 100);
+        const int direction = expected(0, 7);
+        expected(0, 7);
+        const Cell free = cells[direction == FACING_N ? 7 : 1].CellID;
+        eject(100, free);
+        Check(passenger.placements == 1 && passenger.Position == Coord(free) && !passenger.Transporter &&
+            !passenger.credit && Scen->RandomNumber.Diagnostic_State_Hash() == expected.Diagnostic_State_Hash(),
+            "a blocked first direction finds the only legal neighbour with one placement and no reroll");
+        eject(100, CELL_NONE);
+        Check(!passenger.placements && !passenger.IsActive && passenger.credit == &target && !bus.Cargo.How_Many(),
+            "a fully blocked survivor is credited to the killer without a placement attempt");
+        Scen->RandomNumber = random;
+        for (int i = 0; i < 9; ++i) {
+            const auto c = cells[i].CellID;
+            Map.Array[c.X + c.Y * MAP_CELL_H] = saved[i];
+        }
+        if (length < MAP_CELL_TOTAL) Map.Array.Resize(length);
+        Map.PlayRect = play;
+        Map.LocalRect = local;
+    }
     country.Side = previous;
 
     TiberiumClass ore("CRGEM");

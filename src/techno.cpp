@@ -10380,6 +10380,11 @@ void TechnoClass::GattlingRateUp(int rate)
 	int stages = type->WeaponStages;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (stages <= 0 || stages > int(_countof(type->WeaponStage))) return;
+	// Both building and vehicle firing AI normally spin up during FIRE_REARM.
+	if ((int)WeaponLock > 0) {
+		GattlingRateDown(rate);
+		return;
+	}
 #endif
 	int threshold;
 	if (Veterancy.Is_Elite()) {

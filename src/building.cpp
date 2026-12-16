@@ -2387,7 +2387,13 @@ void BuildingClass::Do_Destruction(TechnoClass * last_contact, TechnoClass * sou
 	}
 
 	if (Get_Mission() == MISSION_DECONSTRUCTION || Class->IsExploding) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Take_Damage retires the original building immediately for a positive
+		// countdown. Zero defers cleanup to a later building AI tick.
+		CountDown = Class->IsExploding && Class->Fort.Destroyed.Enabled() ? 1 : 0;
+#else
 		CountDown = 0;
+#endif
 		Animation.Set_Rate(0);
 	} else {
 		CountDown = 8;
@@ -6602,6 +6608,15 @@ int BuildingClass::Online_Drain() const
 #endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Can_Restore_Active_Anim(BuildingClass const &building)
+{
+	return building.IsActive && building.Strength > 0 && !building.IsInLimbo &&
+		!building.IsBeingWarpedOut() && building.Get_Mission() != MISSION_DECONSTRUCTION &&
+		building.MissionQueue != MISSION_DECONSTRUCTION;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0044E8F0
 void BuildingClass::Detach(AbstractClass const * target, bool all)
 {
@@ -6636,7 +6651,11 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 	if (Anims[BANIM_PRODUCTION] == target) {
 		Replay_Anim(this, BANIM_IDLE, HealthRatio <= Rule->ConditionYellow);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Grinding && Anims[BANIM_SPECIAL_ONE] == target && Can_Restore_Active_Anim(*this)) {
+#else
 	if (Class->Grinding && Anims[BANIM_SPECIAL_ONE] == target) {
+#endif
 		Replay_Anim(this, BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
 	}
 	if (target != NULL && ((AbstractClass *)target)->What_Am_I() == RTTI_ANIM) {
@@ -7841,6 +7860,9 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 								Replay_Anim(this, BANIM_IDLE, HealthRatio <= Rule->ConditionYellow);
 							}
 						} else if (Class->IsAnimDelayedFire && anim->TimeToDie) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!Can_Restore_Active_Anim(*this)) break;
+#endif
 							Begin_Anim(BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
 						}
 						break;
@@ -9056,6 +9078,9 @@ void BuildingClass::FUN_004547C0(void)
 				End_Anim((BAnimType)i);
 				if (i == BANIM_SPECIAL_ONE) {
 					if (Class->IsAnimDelayedFire && Class->AnimData[BANIM_ACTIVE_ONE].Powered) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!Can_Restore_Active_Anim(*this)) continue;
+#endif
 						Replay_Anim(this, BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
 					}
 				}

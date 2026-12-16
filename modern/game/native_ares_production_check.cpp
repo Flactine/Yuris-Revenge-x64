@@ -84,6 +84,8 @@
 #include "light.h"
 #include "game/light_grid.h"
 #include "tracker.h"
+HRESULT __fastcall Speech_Save(IStream *);
+HRESULT __fastcall Speech_Load(IStream *);
 #include "phobos_astar_check.inc"
 #include "phobos_wave_check.inc"
 #include "phobos_terrain_image_check.inc"

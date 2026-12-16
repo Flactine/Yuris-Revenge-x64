@@ -115,6 +115,67 @@ static void DefenceChecks(RulesClass &rules)
     };
     auto savedA = place(a, left, 7);
     auto savedB = place(b, middle, 8);
+    {
+        // PlayAnim changes the damage state before looking up art. Unregistered
+        // names let the test observe a replay without allocating a render object.
+        AnimClass special;
+        special.TimeToDie = special.IsBuildingAnim = true;
+        pad.IsAnimDelayedFire = true;
+        auto &active = pad.AnimData[BANIM_ACTIVE_ONE];
+        strcpy_s(active.AnimDamaged, "B05DAMAGED");
+        strcpy_s(active.Anim, "B05NORMAL");
+        const auto yellow = rules.ConditionYellow;
+        rules.ConditionYellow = 0.5;
+        auto finish = [&]() {
+            a.Anims[BANIM_SPECIAL_ONE] = &special;
+            a.Detach_Anim(&special);
+            return !a.Anims[BANIM_SPECIAL_ONE] && a.IsDamagedAnims;
+        };
+        a.Strength = 20;
+        Check(finish(), "special animation completion restores damaged active art");
+        a.Strength = 100;
+        Check(!finish(), "after repair the active animation uses normal art");
+        a.Strength = 20;
+        a.CurrentMission = MISSION_DECONSTRUCTION;
+        Check(!finish(), "selling suppresses active animation restoration");
+        a.CurrentMission = MISSION_GUARD;
+        a.BeingWarpedOut = true;
+        Check(!finish(), "temporal erasure suppresses active animation restoration");
+        a.BeingWarpedOut = false;
+        a.Strength = 0;
+        Check(!finish() && !a.Anims[BANIM_SPECIAL_ONE], "destruction releases special art without replay");
+        a.Strength = 100;
+        active.Anim[0] = active.AnimDamaged[0] = 0;
+        pad.IsAnimDelayedFire = false;
+        rules.ConditionYellow = yellow;
+    }
+    {
+        const auto shake = rules.ShakeScreen;
+        rules.ShakeScreen = INT_MAX;
+        BuildingTypeClass explosive("B05BOOM");
+        explosive.IsExploding = true;
+        const auto activeGame = GameActive;
+        const int buildings = owner.CurBuildings, keep = owner.KeepAliveCount;
+        GameActive = true;
+        {
+            Site original(&explosive, &owner);
+            original.Position = b.Position;
+            const Cell end = REFRESH_EOL;
+            original.Do_Destruction(nullptr, nullptr, true, &end);
+            Check(!original.CountDown.Value(), "ordinary explosions retain the original countdown");
+            explosive.Fort.Destroyed.Remove = true;
+            original.Do_Destruction(nullptr, nullptr, true, &end);
+            const bool removed = original.CountDown.Value() == 1 && Replace(original, false);
+            // Drain only this fixture's deferred deletion. Its destructor owns the counts.
+            const bool queued = ObjectsToDelete.Delete(&original);
+            Check(removed && queued && !original.IsActive && owner.CurBuildings == buildings + 1 &&
+                owner.KeepAliveCount == keep + 1, "exploding rubble queues the original building for immediate cleanup");
+        }
+        Check(owner.CurBuildings == buildings && owner.KeepAliveCount == keep,
+            "rubble removal releases both normal and short-game defeat counts");
+        GameActive = activeGame;
+        rules.ShakeScreen = shake;
+    }
     auto running = GameActive;
     GameActive = true;
     auto transparent = rules.AlliedSolidTransparency;

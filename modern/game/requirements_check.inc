@@ -33,6 +33,30 @@ static void RequirementsChecks(RulesClass &rules)
     Check(item.TechnoTypeClass::Read_INI(ini) && item.Prerequisite.Count() == 2 &&
         item.Requirements.Alternatives.Count() == 2, "List0 replaces primary prerequisites and keeps independent clauses");
     auto available = [&]() { return owner.Can_Build(&item, false, false) == 1; };
+    {
+        BuildingTypeClass factory("RQFACT"), deployed("RQDEPLOY");
+        factory.ToBuild = RTTI_UNITTYPE;
+        deployed.UndeploysInto = &item;
+        deployed.IsTrainable = true;
+        deployed.AltCameoData = &item;
+        BuildingClass target(&factory, &rival);
+        auto *savedPlayer = PlayerPtr;
+        PlayerPtr = &owner;
+        Check(!deployed.Use_Alternate_Icon() && deployed.Get_Cameo_Data() == deployed.CameoData,
+            "an undeployable building starts with its ordinary cameo");
+        PlayerPtr = nullptr; // No radar surface in the headless world.
+        target.Infiltrate(&owner);
+        PlayerPtr = &owner;
+        Check(owner.WarFactoryInfiltrated && deployed.Use_Alternate_Icon() &&
+            deployed.Get_Cameo_Data() == deployed.AltCameoData,
+            "vehicle factory infiltration enables both alternate PCX and SHP for undeployable buildings");
+        deployed.UndeploysInto = nullptr;
+        Check(!deployed.Use_Alternate_Icon() && deployed.Get_Cameo_Data() == deployed.CameoData,
+            "ordinary buildings ignore vehicle factory infiltration");
+        deployed.AltCameoData = nullptr;
+        owner.WarFactoryInfiltrated = false;
+        PlayerPtr = savedPlayer;
+    }
     owner.ABQuantity.Increment(first.HeapID);
     owner.ABQuantity.Increment(second.HeapID);
     owner.StolenTechs = 1;

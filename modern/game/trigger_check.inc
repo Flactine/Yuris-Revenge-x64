@@ -209,4 +209,16 @@ static void TriggerChecks(RulesClass&)
     };
     Check(!strcmp(voice(1), "R1") && !*voice(-1) && !strcmp(voice(0), "A1"),
         "Ares EVA action selects, silences and restores voice");
+    auto restoreVoice = [&](int id, const char *expected) {
+        IStream *stream = nullptr;
+        voice(id);
+        const bool saved = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+            Speech_Save(stream) == S_OK && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+        voice(0);
+        const bool restored = saved && Speech_Load(stream) == S_OK && !strcmp(line.GetFilename(), expected);
+        if (stream) stream->Release();
+        return restored;
+    };
+    Check(restoreVoice(1, "R1") && restoreVoice(-1, ""), "speech load restores the selected EVA index and silence");
+    voice(0);
 }
