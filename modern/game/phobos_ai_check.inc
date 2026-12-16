@@ -126,6 +126,26 @@ struct AIReachability {
             check(!missing.FollowingMe && !invalid.FollowingMe && !cycle.FollowingMe,
                 "D163 missing, out-of-range and circular follower references are rejected");
         }
+        {
+            struct CargoProbe final : UnitClass {
+                TechnoClass *credit = nullptr;
+                int deaths = 0;
+                bool Limbo() override { return true; }
+                void RegisterDestruction(TechnoClass *killer) override { credit = killer; }
+                void Delete_Me() override { ++deaths; }
+            } source, carrier, nested, passenger;
+            carrier.Cargo.Attach(&nested);
+            nested.Cargo.Attach(&passenger);
+            carrier.Kill_Cargo(&source);
+            check(nested.credit == &source && passenger.credit == &source &&
+                passenger.deaths == 1 && nested.deaths == 1,
+                "D77 nested cargo keeps the original destruction credit");
+            carrier.Cargo.Attach(&nested);
+            nested.Cargo.Attach(&passenger);
+            carrier.Kill_Cargo(nullptr);
+            check(!nested.credit && !passenger.credit && passenger.deaths == 2,
+                "D77 source-free destruction cannot award credit to a transport");
+        }
         const auto arrayLength = Map.Array.Length();
         const Cell coords[] = {Cell(10,10), Cell(30,30), Cell(12,12), Cell(12,12)};
         CellClass cells[3];

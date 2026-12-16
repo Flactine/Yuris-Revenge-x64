@@ -7784,7 +7784,11 @@ void TechnoClass::Kill_Cargo(TechnoClass * source)
 		Cargo.Attached_Object()->Remove_From_Team();
 		FootClass * foot = Cargo.Detach_Object();
 		if (foot != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			foot->Kill_Cargo(source);
+#else
 			foot->Kill_Cargo(foot);
+#endif
 			foot->RegisterDestruction(source);
 			foot->Delete_Me();
 		}
