@@ -63,7 +63,11 @@ class ScenarioClass {
 		int First_Unused_Local(void) const;
 		int Local_From_Name(char const * variable_name);
 		bool Read_Local_INI(CCINIClass const & ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool ReadStartPoints(CCINIClass const & ini, bool loadingScenario = false);
+#else
 		bool ReadStartPoints(CCINIClass const & ini);
+#endif
 		bool Write_Local_INI(CCINIClass & ini) const;
 
 		bool Read_INI(CCINIClass & ini);

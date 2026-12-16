@@ -801,6 +801,42 @@ static void FactionDefaults(RulesClass &rules)
 
 static void PreviewChanges()
 {
+    CCINIClass header;
+    header.Put_String("Header", "Waypoint1", "17");
+    const TPoint2D<int> fallback(9, 13);
+    Check(header.Get_Point("Header", "Waypoint1", fallback) == fallback,
+        "D124 incomplete waypoint coordinates return the entire fallback");
+    const TPoint3D<int> offset(3, 4, 5);
+    const TPoint3D<float> position(1.5f, 2.5f, 3.5f);
+    header.Put_String("Header", "Short", "1,2");
+    Check(header.Get_Point("Header", "Short", offset) == offset &&
+        header.Get_Point("Header", "Short", position) == position,
+        "D124 partial triples never use an uninitialized component");
+    {
+        const auto oldSession = Session.Type;
+        ScenarioClass map;
+        header.Put_Int("Header", "NumberStartingPoints", 2);
+        header.Put_String("Header", "Waypoint2", " 17 , -13");
+        header.Put_Int("Header", "NumCoopHumanStartSpots", 2);
+        map.NumberStartingPoints = 0;
+        Session.Type = GAME_NORMAL;
+        map.ReadStartPoints(header, true);
+        Check(map.NumberStartingPoints == 0, "D124 campaign loading ignores multiplayer header positions");
+        map.ReadStartPoints(header);
+        Check(map.NumberStartingPoints == 2 && map.StartingPoints[0] == Point2D(0, 0) &&
+            map.StartingPoints[1] == Point2D(17, -13), "D124 preview still reads valid positions before selecting a mode");
+        Session.Type = GAME_SKIRMISH;
+        header.Put_String("Header", "Waypoint1", "9,13");
+        map.ReadStartPoints(header, true);
+        Check(map.StartingPoints[0] == Point2D(9, 13) && map.NumCoopHumanStartSpots == 2,
+            "D124 skirmish loading preserves valid map starting points");
+        header.Put_Int("Header", "NumberStartingPoints", 9);
+        header.Put_Int("Header", "NumCoopHumanStartSpots", 0);
+        map.ReadStartPoints(header);
+        Check(!map.NumberStartingPoints && map.NumCoopHumanStartSpots == 4,
+            "D124 invalid header counts do not overflow the start array or leave zero co-op slots");
+        Session.Type = oldSession;
+    }
     MapPreviewClass preview;
     auto load = [&](int width, unsigned char shade) {
         CCINIClass ini;

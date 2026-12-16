@@ -3240,20 +3240,34 @@ int ScenarioClass::First_Unused_Local(void) const
 }
 
 // FUNCTION: GAMEMD 0x00689D30
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool ScenarioClass::ReadStartPoints(CCINIClass const & ini, bool loadingScenario)
+#else
 bool ScenarioClass::ReadStartPoints(CCINIClass const & ini)
+#endif
 {
 	char const * const SECTION = "Header";
 	char buffer[12];
 
-	StartX = -1;
-	StartY = -1;
-	Width = -1;
-	Height = -1;
-	NumberStartingPoints = -1;
-	int j;
-	for (j = 0; j < ARRAY_SIZE(StartingPoints); j++) {
-		StartingPoints[j] = Point2D(0, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Campaign maps use [Waypoints]. [Header] belongs to the multiplayer
+	// preview, which may also be opened before the session type is set.
+	if (loadingScenario && Session.Type == GAME_NORMAL) return true;
+	if (!loadingScenario) {
+		NumCoopHumanStartSpots = 4;
+#endif
+		StartX = -1;
+		StartY = -1;
+		Width = -1;
+		Height = -1;
+		NumberStartingPoints = -1;
+		int j;
+		for (j = 0; j < ARRAY_SIZE(StartingPoints); j++) {
+			StartingPoints[j] = Point2D(0, 0);
+		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	}
+#endif
 
 	StartX = ini.Get_Int(SECTION, "StartX", StartX);
 	StartY = ini.Get_Int(SECTION, "StartY", StartY);
@@ -3264,6 +3278,10 @@ bool ScenarioClass::ReadStartPoints(CCINIClass const & ini)
 	if (NumberStartingPoints > static_cast<int>(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = 0;
 #endif
 	NumCoopHumanStartSpots = ini.Get_Int(SECTION, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (NumCoopHumanStartSpots < 1 || NumCoopHumanStartSpots > static_cast<int>(ARRAY_SIZE(StartingPoints)))
+		NumCoopHumanStartSpots = 4;
+#endif
 	for (int i = 0; i < NumberStartingPoints; i++) {
 		sprintf(buffer, "Waypoint%d", i + 1);
 		StartingPoints[i] = ini.Get_Point(SECTION, buffer, StartingPoints[i]);
@@ -3283,21 +3301,22 @@ bool ScenarioClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	Special.Read_INI(ini);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ReadStartPoints(ini, true);
+#else
 	char const * const HEADER = "Header";
 	StartX = ini.Get_Int(HEADER, "StartX", StartX);
 	StartY = ini.Get_Int(HEADER, "StartY", StartY);
 	Width = ini.Get_Int(HEADER, "Width", Width);
 	Height = ini.Get_Int(HEADER, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(HEADER, "NumberStartingPoints", NumberStartingPoints);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (NumberStartingPoints > static_cast<int>(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = 0;
-#endif
 	NumCoopHumanStartSpots = ini.Get_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	char name[12];
 	for (i = 0; i < NumberStartingPoints; i++) {
 		sprintf(name, "Waypoint%d", i + 1);
 		StartingPoints[i] = ini.Get_Point(HEADER, name, StartingPoints[i]);
 	}
+#endif
 
 	ini.Get_String(BASIC, "NextScenario", NextScenarioName, NextScenarioName, sizeof(NextScenarioName));
 	ini.Get_String(BASIC, "AltNextScenario", AltNextScenarioName, AltNextScenarioName, sizeof(AltNextScenarioName));

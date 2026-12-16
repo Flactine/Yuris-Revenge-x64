@@ -765,6 +765,9 @@ int INIClass::Get_Int(char const * section, char const * entry, int defvalue) co
 
 	INIEntry * entryptr = Find_Entry(section, entry);
 	if (entryptr != NULL && entryptr->Value != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!*entryptr->Value) return defvalue;
+#endif
 		if (*entryptr->Value == '$') {
 			sscanf(entryptr->Value, "$%x", &defvalue);
 		} else {
@@ -1184,7 +1187,11 @@ TPoint2D<int> const INIClass::Get_Point(char const * section, char const * entry
 	char buffer[64];
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
 		int x,y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (sscanf(buffer, "%d , %d", &x, &y) != 2) return defvalue;
+#else
 		sscanf(buffer, "%d,%d", &x, &y);
+#endif
 		return(TPoint2D<int>(x, y));
 	}
 	return(defvalue);
@@ -1221,7 +1228,11 @@ TPoint3D<int> const INIClass::Get_Point(char const * section, char const * entry
 	char buffer[64];
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
 		int x,y,z;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (sscanf(buffer, "%d , %d , %d", &x, &y, &z) != 3) return defvalue;
+#else
 		sscanf(buffer, "%d,%d,%d", &x, &y, &z);
+#endif
 		return(TPoint3D<int>(x, y, z));
 	}
 	return(defvalue);
@@ -1258,7 +1269,11 @@ TPoint3D<float> const INIClass::Get_Point(char const * section, char const * ent
 	char buffer[64];
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
 		float x,y,z;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (sscanf(buffer, "%f , %f , %f", &x, &y, &z) != 3) return defvalue;
+#else
 		sscanf(buffer, "%f,%f,%f", &x, &y, &z);
+#endif
 		return(TPoint3D<float>(x, y, z));
 	}
 	return(defvalue);
