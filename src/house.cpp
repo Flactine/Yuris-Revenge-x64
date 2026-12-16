@@ -3083,6 +3083,10 @@ void HouseClass::MPlayer_Defeated(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* lobby = YR::Spawn::Current();
+	if (lobby && !lobby->HasRoster()) lobby = nullptr;
+	// An initial observer has no starting units. Its first defeat only
+	// initializes the spectator UI, even with several observers on frame 1.
+	if (lobby && lobby->Observer(HeapID)) return;
 	const bool watchingAI = lobby && lobby->aiOnly;
 	YR::Spawn::ObservedTeams survivors;
 #endif
@@ -3092,6 +3096,7 @@ void HouseClass::MPlayer_Defeated(void)
 		hptr = Houses[i];
 		if (hptr && !hptr->IsDefeated && !hptr->Class->IsMultiplayPassive) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (lobby && lobby->Observer(hptr->HeapID)) continue;
 			if (watchingAI) survivors.Include(*lobby, hptr->HeapID);
 #endif
 			if (hptr->Is_Human_Player()) {
@@ -3115,8 +3120,14 @@ void HouseClass::MPlayer_Defeated(void)
 		if (!hptr || hptr->IsDefeated || hptr->Class->IsMultiplayPassive) {
 			continue;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (lobby && lobby->Observer(hptr->HeapID)) continue;
+#endif
 		for (j = 0; j < Houses.Count(); j++) {
 			hptr2 = Houses[j];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (lobby && lobby->Observer(j)) continue;
+#endif
 			if (!hptr2 || hptr2->IsDefeated || hptr2->Class->IsMultiplayPassive) {
 				continue;
 			}
@@ -3138,11 +3149,13 @@ void HouseClass::MPlayer_Defeated(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// All peers must agree to continue an observed AI battle, independent
-	// of which observer is local. The remaining AI teams decide the outcome.
-	if (num_alive > 1 && Session.Type == GAME_SKIRMISH && PlayerPtr == DAT_00AC1198) return;
-	if (num_alive > 1 && !num_humans && Session.Type == GAME_IPX && DAT_00AC1198 &&
-		YR::Spawn::Enabled()) return;
+	if (lobby) {
+		const auto action = lobby->AfterDefeat(num_alive, num_humans, PlayerPtr == this);
+		// The normal defeat path already reveals the map. Only a local
+		// promotion changes the full observer UI, never the starting roster.
+		if (action == YR::Spawn::DefeatAction::Observe) DAT_00AC1198 = this;
+		if (action != YR::Spawn::DefeatAction::Finish) return;
+	} else if (num_alive > 1 && Session.Type == GAME_SKIRMISH && PlayerPtr == DAT_00AC1198) return;
 #endif
 	if (num_alive == 1 || num_humans == 0) {
 		if (DAT_00824410) {
@@ -3153,6 +3166,9 @@ void HouseClass::MPlayer_Defeated(void)
 			bool has_mode = mode != NULL;
 			bool net = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && has_mode && mode->vt_entry_04() && mode->vt_entry_08();
 			if (num_alive == 1 && net) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const bool humans_left = num_humans > 0;
+#else
 				bool humans_left = false;
 				for (i = 0; i < Houses.Count(); i++) {
 					hptr = Houses[i];
@@ -3160,6 +3176,7 @@ void HouseClass::MPlayer_Defeated(void)
 						humans_left = true;
 					}
 				}
+#endif
 				if (humans_left) {
 					FUN_004068E0("MPlayer_Defeated() - Allies win, Flag_To_Win\n");
 					PlayerPtr->Flag_To_Win(false);
@@ -5051,6 +5068,22 @@ void HouseClass::Computer_Paranoid(void)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Disconnects can hand human slots to the AI. Check just the original
+	// human slots before forming an anti-human alliance, never the local UI.
+	if (const auto* lobby = YR::Spawn::Current(); lobby && lobby->HasRoster() &&
+		(lobby->continueWithoutHumans || lobby->hasSpectators)) {
+		bool opponent = false;
+		for (int i = 0; i < lobby->playerCount && i < Houses.Count(); ++i) {
+			auto *player = Houses[i];
+			if (player && !lobby->Observer(i) && player->IsHuman && !player->IsDefeated) {
+				opponent = true;
+				break;
+			}
+		}
+		if (!opponent) return;
+	}
+#endif
 	for (HousesType house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass * hptr = Houses[house];
 		if (hptr != NULL && !hptr->IsDefeated && !hptr->Is_Human_Player()) {

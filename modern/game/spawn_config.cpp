@@ -6,6 +6,7 @@
 #include "ares_slot_colors.h"
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -230,7 +231,21 @@ void ReadSlots(const Reader& read, Config& cfg)
             usedColors |= 1u << slot.color;
         }
         if (!network || i >= cfg.playerCount) read.Flag(key, slot.spectator, "IsSpectator");
+        slot.startingCredits = cfg.credits;
+        if (const char* text = read.Get(key, "CreditsFactor")) {
+            double factor = 0;
+            const auto end = text + strlen(text);
+            const auto parsed = std::from_chars(text, end, factor);
+            const double balance = cfg.credits * factor;
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(factor) ||
+                factor < 0 || !(balance < double(INT_MAX) + 1.0)) {
+                read.Invalid("CreditsFactor", key);
+                return;
+            }
+            slot.startingCredits = static_cast<int>(balance);
+        }
         if (slot.spectator) {
+            cfg.hasSpectators = true;
             if (i >= cfg.playerCount) read.Invalid("IsSpectator", key);
             --participants;
         }
@@ -340,6 +355,8 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Flag("HarvesterTruce", cfg.harvesterTruce);
         read.Flag("FogOfWar", cfg.fogOfWar);
         read.Flag("MCVRedeploy", cfg.mcvRedeploy);
+        read.Flag("ContinueWithoutHumans", cfg.continueWithoutHumans);
+        read.Flag("DefeatedBecomesObserver", cfg.defeatedBecomesObserver);
         if (!error.empty()) return false;
         if (network && !ReadNetwork(read, cfg)) return false;
         ReadSlots(read, cfg);

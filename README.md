@@ -76,6 +76,8 @@ Some older clients pin the game to a single logical processor. If the game stutt
 - Skirmishes support one local player or observer and up to seven AI opponents, with countries, colors, handicaps, teams, starts and common match settings. Native lobby-dependent cooperative and siege modes and unavailable modes fall back to Battle.
 - Campaign launches play one requested mission. Client launches save and load `Saved Games\*.SAV` in the current x64 save format. Standalone launches keep using the game directory.
 - New multiplayer games require the same x64 build, map and rules on every machine. Use `Protocol=2`, a shared seed and game ID, and assigned countries and colors. The launcher can specify direct IPv4 endpoints or a tunnel. Two local clients have been tested. Separate machines and public servers still need verification.
+- In `[CreditsFactor]`, `Multi2=1.5` gives the second slot 1.5 times the starting `Credits`, rounded down. Network games order humans by ascending color ID, followed by AI players.
+- In `[Settings]`, `DefeatedBecomesObserver=yes` promotes a defeated player to observer if play continues. `ContinueWithoutHumans=yes` keeps the remaining AI players fighting after the last human falls. Both default to off. Initial spectators can still watch the AI finish.
 - Hosts and guests can observe the same match. Each observer counts toward the eight slots and joins synchronization without reserving a map start or appearing in the score table. Multiple observers still need live multiplayer testing.
 - This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, multiplayer saves, replay playback and client achievement reporting are unsupported.
 

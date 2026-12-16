@@ -19,7 +19,9 @@ struct Slot {
     int country = -1, color = -1, start = -1, difficulty = -1;
     unsigned allies = 0; // bit n refers to Multi(n+1)
     bool spectator = false;
+    int startingCredits = 0; // Final whole credits, resolved once after MultiN ordering.
 };
+enum class DefeatAction { Finish, Continue, Observe };
 struct Config {
     Mode mode = Mode::Skirmish;
     char scenario[260] = "spawnmap.ini", saveGame[260]{};
@@ -30,6 +32,8 @@ struct Config {
     int playerCount = 1;
     bool host = false;
     bool aiOnly = false; // All human slots are spectators, independent of local peer order.
+    bool hasSpectators = false;
+    bool continueWithoutHumans = false, defeatedBecomesObserver = false;
     std::uint32_t gameID = 0;
     int protocol = 2, frameSendRate = 4, maxAhead = 24;
     char tunnelIp[16]{};
@@ -42,6 +46,15 @@ struct Config {
     bool superweapons = true, buildOffAlly = false, multiEngineer = false;
     bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
     bool specialHouseIsAlly = true, readMissionSection = false;
+    bool HasRoster() const { return mode == Mode::Skirmish || mode == Mode::Network; }
+    // Initial spectators can stay for the AI battle. Promoting one defeated
+    // player must never change the shared decision on that peer alone.
+    DefeatAction AfterDefeat(int alive, int humans, bool localDefeat) const
+    {
+        if (alive <= 1 || (!humans && !continueWithoutHumans && !hasSpectators))
+            return DefeatAction::Finish;
+        return localDefeat && defeatedBecomesObserver ? DefeatAction::Observe : DefeatAction::Continue;
+    }
     bool Observer(unsigned house) const
     {
         return house < 8 && house < unsigned(playerCount) && slots[house].spectator;

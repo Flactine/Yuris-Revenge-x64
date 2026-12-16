@@ -60,6 +60,8 @@ class Handshake {
         add(cfg.fogOfWar);
         add(cfg.mcvRedeploy);
         add(cfg.specialHouseIsAlly);
+        add(cfg.continueWithoutHumans);
+        add(cfg.defeatedBecomesObserver);
         add(cfg.playerCount);
         add(cfg.aiPlayers);
         add(cfg.aiDifficulty);
@@ -74,6 +76,7 @@ class Handshake {
             add(slot.country);
             add(slot.color);
             add(slot.start);
+            add(slot.startingCredits);
             add(slot.difficulty);
             add(slot.allies);
             add(slot.spectator);

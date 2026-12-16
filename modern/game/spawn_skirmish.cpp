@@ -35,7 +35,7 @@ bool IsInitialObserver(const HouseClass* house)
 {
     if (!house) return false;
     const auto* config = Current();
-    if (config && config->mode == Mode::Network)
+    if (config && config->HasRoster())
         return config->Observer(house->HeapID);
     return house == DAT_00AC1198;
 }

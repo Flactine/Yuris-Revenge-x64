@@ -130,8 +130,8 @@ static void Sync(HouseClass& owner, HouseClass& other, BuildingClass& subject, B
     DAT_00AC51FC = savedCRC;
     DAT_00AFA26C = savedRandom;
     Scen->RandomNumber = random;
-    Check(NetworkProtocol::Matches_Build(0x64010009u) &&
-        !NetworkProtocol::Matches_Build(0x64010008u) && !NetworkProtocol::Matches_Build(0x6401000au) &&
+    Check(NetworkProtocol::Matches_Build(0x6401000au) &&
+        !NetworkProtocol::Matches_Build(0x64010009u) && !NetworkProtocol::Matches_Build(0x6401000bu) &&
         !NetworkProtocol::Matches_Build(0xffffffffu), "command handshake rejects prior and unknown builds");
 }
 }

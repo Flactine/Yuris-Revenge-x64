@@ -1781,8 +1781,7 @@ static void Remove_AI_Players(void)
 static const YR::Spawn::Config* SpawnRoster()
 {
 	const auto* spawn = YR::Spawn::Current();
-	return spawn && (spawn->mode == YR::Spawn::Mode::Skirmish ||
-		spawn->mode == YR::Spawn::Mode::Network) ? spawn : nullptr;
+	return spawn && spawn->HasRoster() ? spawn : nullptr;
 }
 #endif
 
@@ -2419,7 +2418,12 @@ void Assign_Houses(void)
 		wcsncpy(housep->UIName, player->Name, 21);
 		housep->UIName[20] = 0;
 		housep->IsHuman = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		housep->Init_Data(player->Player.Color, (HousesType)player->Player.House,
+			spawn ? spawn->slots[i].startingCredits : Session.Options.Credits);
+#else
 		housep->Init_Data(player->Player.Color, (HousesType)player->Player.House, Session.Options.Credits);
+#endif
 
 		housep->Scheme = Session.Color_Index_To_Scheme(player->Player.Color);
 		housep->FUN_0050B840();
@@ -2467,7 +2471,12 @@ void Assign_Houses(void)
 
 			housep->Control.TechLevel = BuildLevel;
 			housep->IsHuman = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			housep->Init_Data(color, (HousesType)country,
+				spawn ? spawn->slots[count + ai_count - 1].startingCredits : Session.Options.Credits);
+#else
 			housep->Init_Data(color, (HousesType)country, Session.Options.Credits);
+#endif
 			housep->Scheme = Session.Color_Index_To_Scheme(color);
 			housep->FUN_0050B840();
 			housep->Update_Laser_Color();

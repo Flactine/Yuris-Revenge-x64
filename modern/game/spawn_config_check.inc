@@ -152,6 +152,42 @@ static void SpawnConfigChecks()
         cfg.slots[0].country == 5 && cfg.slots[0].start == 2 && cfg.slots[1].country == 3 &&
         cfg.slots[0].allies == 4 && cfg.slots[2].allies == 1,
         "spawn network guest resolves the same houses even with the local and remote players reversed");
+    const std::string factors = "[CreditsFactor]\nMulti1=0.50\nMulti2=1.25\nMulti3=0\nMulti4=bad\n";
+    const auto balances = [&] {
+        return cfg.slots[0].startingCredits == 8000 && cfg.slots[1].startingCredits == 20000 &&
+            cfg.slots[2].startingCredits == 0;
+    };
+    Check(parse(direct + factors) && balances() && cfg.players[0].house == 1 &&
+        parse(room + "Host=False\n" + second + peer + first + houses + factors) &&
+        balances() && cfg.players[0].house == 0, "whole credits use color-ranked MultiN on both peers");
+    const std::string cash = "[Settings]\nScenario=spawnmap.ini\nCredits=501\nAIPlayers=2\n";
+    Check(parse(cash + "[CreditsFactor]\nMulti2=0.5\n") && cfg.slots[0].startingCredits == 501 &&
+        cfg.slots[1].startingCredits == 250 && cfg.slots[2].startingCredits == 501,
+        "fraction truncation and reset missing multipliers");
+    for (const char* bad : {"nan", "-1", "inf", "1.25x", "1e999", "4294968"}) {
+        Check(!parse(cash + "[CreditsFactor]\nMulti2=" + bad + "\n") &&
+            error.find(L"[CreditsFactor] Multi2") != std::wstring::npos &&
+            cfg.slots[1].startingCredits == 250, "reject invalid balance without mutating the last roster");
+    }
+    Check(parse(cash + "[CreditsFactor]\nMulti2=\n") && cfg.slots[1].startingCredits == 501,
+        "empty INI entry follows the engine default");
+    Check(parse(cash) && !cfg.hasSpectators &&
+        cfg.AfterDefeat(2, 0, true) == DefeatAction::Finish &&
+        cfg.AfterDefeat(2, 1, true) == DefeatAction::Continue, "default defeat behavior");
+    Check(parse(cash + "DefeatedBecomesObserver=yes\n") &&
+        cfg.AfterDefeat(2, 0, true) == DefeatAction::Finish &&
+        cfg.AfterDefeat(2, 1, true) == DefeatAction::Observe &&
+        cfg.AfterDefeat(2, 1, false) == DefeatAction::Continue, "only promote a local loser in a live match");
+    Check(parse(cash + "ContinueWithoutHumans=1\n") &&
+        cfg.AfterDefeat(2, 0, true) == DefeatAction::Continue &&
+        cfg.AfterDefeat(1, 0, true) == DefeatAction::Finish, "AI continuation independent of promotion");
+    Check(parse(cash + "ContinueWithoutHumans=yes\nDefeatedBecomesObserver=true\n") &&
+        cfg.AfterDefeat(2, 0, true) == DefeatAction::Observe && !cfg.Observer(0) &&
+        cfg.AfterDefeat(2, 0, false) == DefeatAction::Continue &&
+        cfg.AfterDefeat(1, 0, true) == DefeatAction::Finish &&
+        cfg.AfterDefeat(0, 0, true) == DefeatAction::Finish, "promotion does not change participation or settlement");
+    Check(!parse(cash + "DefeatedBecomesObserver=maybe\n") && !parse(cash + "ContinueWithoutHumans=2\n"),
+        "reject malformed defeat policy");
     const std::string watching = "IsSpectator=True\n";
     const std::string starts = "[HouseCountries]\nMulti3=1\n[HouseColors]\nMulti3=0\n"
         "[IsSpectator]\nMulti2=True\n[SpawnLocations]\nMulti1=0\nMulti2=90\n"
@@ -182,7 +218,8 @@ static void SpawnConfigChecks()
         !StartError(cfg, 2) && StartError(cfg, 1), "two observers watch two AIs on a two-start map");
     ObservedTeams networkTeams;
     for (unsigned id : {0u, 1u, 2u, 3u}) networkTeams.Include(cfg, id);
-    Check(cfg.aiOnly && networkTeams.alive == 12 && !networkTeams.Finished(),
+    Check(cfg.aiOnly && cfg.hasSpectators && cfg.AfterDefeat(2, 0, false) == DefeatAction::Continue &&
+        networkTeams.alive == 12 && !networkTeams.Finished(),
         "two observers cannot settle an ongoing AI battle");
     Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSpectator=True\nAIPlayers=7\nAlliesAllowed=True\n"
                 "[SpawnLocations]\nMulti1=90\n") && cfg.aiOnly, "seven AI free-for-all");
