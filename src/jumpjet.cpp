@@ -752,6 +752,38 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 		if (LinkedTo->IsBeingManipulated) {
 			bool landed = false;
 			Cell cell = LinkedTo->Center_Coord().As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A magnetic drop can hit a mixed chain. Unlinking a victim clears
+			// its Next, and a blocker does not shield infantry farther along.
+			for (ObjectClass *obj = Map[cell].Cell_Occupier(hit_bridge || LinkedTo->IsOnBridge), *next; obj; obj = next) {
+				next = obj->Next;
+				if (obj == LinkedTo) continue;
+				const auto kind = obj->RTTI;
+				if (kind == RTTI_UNIT || kind == RTTI_BUILDING || kind == RTTI_AIRCRAFT) {
+					destroyed = true;
+					continue;
+				}
+				if (kind == RTTI_TERRAIN && obj->Class_Of()->IsImmune) continue;
+
+				auto *attacker = LinkedTo->BeingManipulatedBy;
+				auto *house = LinkedTo->ChronoWarpedByHouse;
+				if (kind == RTTI_INFANTRY) {
+					VocClass::PlayAt(obj->Class_Of()->CrushSound, obj->Get_Coord());
+					if (attacker) obj->RegisterDestruction(attacker);
+					else if (house) obj->Record_The_Kill(house);
+					else obj->RegisterDestruction(LinkedTo);
+					obj->Mark(MARK_UP);
+					obj->Limbo();
+					obj->Delete_Me();
+				} else {
+					int damage = obj->Strength;
+					obj->Take_Damage(damage, 0, Rule->CrushWarhead, attacker ? attacker : LinkedTo,
+						true, false, attacker ? attacker->House : (house ? house : LinkedTo->House));
+				}
+			}
+			if (!destroyed) {
+				landed = true;
+#else
 			ObjectClass * obj = Map[cell].Cell_Occupier();
 			if (obj == LinkedTo) {
 				obj = obj->Next;
@@ -791,6 +823,7 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 					}
 				}
 
+#endif
 				CellClass * cellptr = &Map[LinkedTo->Get_Coord()];
 				bool water = cellptr->Land_Type() == LAND_WATER && !hit_bridge;
 				bool beach = cellptr->Land_Type() == LAND_BEACH && !hit_bridge;
