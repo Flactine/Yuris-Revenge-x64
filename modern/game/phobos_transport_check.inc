@@ -39,7 +39,7 @@ struct PassengerReferences {
         list.Bombs.Add(&planted);
         planted.Owner = &passenger;
         planted.Target = site;
-        TemporaryReferences::Credit(*shot) = &passenger;
+        TemporaryReferences::SetCredit(*shot, &passenger);
         site->WhomToRepay = &passenger;
         site->SpawnOwner = &passenger;
         site->ArchivedTarget = &passenger;

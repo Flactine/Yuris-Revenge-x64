@@ -109,8 +109,40 @@ struct BattleView {
     static constexpr int Duration = 150;
 };
 
+// Reversing changes only the direction of the clock. Repeated scroll
+// messages cannot restart the easing curve or advance it twice per frame.
+struct BattleSlide {
+    static constexpr int Duration = 220;
+    int elapsed{};
+    bool opening{};
+    std::int64_t last{};
+    constexpr bool Active() const noexcept { return opening || elapsed; }
+    constexpr void Aim(bool open, std::int64_t now) noexcept
+    {
+        if (opening == open) return;
+        opening = open;
+        last = now;
+    }
+    constexpr int Advance(std::int64_t now, int width) noexcept
+    {
+        const int step = int(std::clamp<std::int64_t>(now - last, 0, Duration));
+        last = now;
+        elapsed = std::clamp(elapsed + (opening ? step : -step), 0, Duration);
+        constexpr int total = Duration * Duration * Duration;
+        const int weight = elapsed * elapsed * (3 * Duration - 2 * elapsed);
+        return int((std::int64_t(width) * weight + total / 2) / total);
+    }
+};
+
+bool Battlefield_Edge_Scroll(bool east, bool apply) noexcept;
+BattleView Battlefield_Visible_View() noexcept;
 BattleView Battlefield_View() noexcept;
 bool Battlefield_Active() noexcept;
+void Toggle_Floating_Radar() noexcept;
+void Change_Build_Grid(bool toggleQuick) noexcept;
+bool Scroll_Build_Grid(int x, int y, bool up) noexcept;
+bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept;
+bool Draw_Floating_Radar(bool changed, int output, int drain);
 int Battlefield_Screen_Left() noexcept;
 int Battlefield_Screen_Width() noexcept;
 int Battlefield_Screen_Height() noexcept;

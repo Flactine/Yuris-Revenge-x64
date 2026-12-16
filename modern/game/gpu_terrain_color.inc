@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Included inside the scene queue's anonymous namespace.
+// Included inside the scene queue's SpriteDetail namespace.
 
 struct ColorRows {
     unsigned short* pixels{};

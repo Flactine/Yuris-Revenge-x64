@@ -16,10 +16,21 @@ class RadioClass : public MissionClass
 		typedef MissionClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 
 		RadioMessageType Old[3];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		VectorClass<TechnoClass*> link_RadioLinks;
+		TechnoClass* ReadDock(int i) const { return link_RadioLinks[i]; }
+		void WriteDock(int i, TechnoClass* p) {
+			if (link_RadioLinks[i] != p) { link_RadioLinks[i] = p; ObjectLinks::Changed(this); }
+		}
+		__declspec(property(get=ReadDock, put=WriteDock)) TechnoClass* RadioLinks[];
+#else
 		VectorClass<TechnoClass *> RadioLinks;
+#endif
+		int RadioLinkCount() const { return YR_RAW_LINK(RadioLinks).Length(); }
 
 #ifdef _DEBUG
 

@@ -20,6 +20,9 @@
 #include "temporal.h"
 #include "bomb.h"
 #include "bomblist.h"
+#include "kamikaze.h"
+#include "revent.h"
+#include "vein.h"
 #include "tevent.h"
 #include "game/ares_conversion.h"
 #include "game/ares_hijack.h"
@@ -34,6 +37,8 @@
 #include "lzopipe.h"
 #include "xpipe.h"
 #include <memory>
+#include "persistence/load_reference.h"
+#include "persistence/load_scenario.h"
 #include "airctype.h"
 #include "builtype.h"
 #include "building.h"
@@ -41,6 +46,13 @@
 #include "factory.h"
 #include "globals.h"
 #include "house.h"
+#include "common_counts.h"
+#include "common_object.h"
+#include "game/engine_commands.h"
+#include "game/engine_combat.h"
+#include "game/engine_lifetime.h"
+#include "game/engine_production.h"
+#include "game/engine_super.h"
 #include "tmission.h"
 #include "team.h"
 #include "vox.h"
@@ -60,10 +72,17 @@
 #include "blight.h"
 #include "map.h"
 #include "_map.h"
+#include "_logic.h"
+#include "logic.h"
+#include "_tactica.h"
 #include "cell.h"
 #include "taction.h"
 #include "suprtype.h"
 #include "super.h"
+#include "slavemgr.h"
+#include "spawnmgr.h"
+#include "tevent.h"
+#include "waypoint.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_prism.h"
 #include "houstype.h"
@@ -109,6 +128,10 @@ HRESULT __fastcall Speech_Load(IStream *);
 #include "ares_tunnels_check.inc"
 #include "ares_debug_keys_check.inc"
 #include "performance_hud_check.inc"
+void Init_Random(void);
+void Reset_Radar_Event_Cells(void);
+Cell Recall_Radar_Event_Cell(void);
+Cell Recall_Previous_Radar_Event_Cell(void);
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -169,6 +192,10 @@ void PositiveLimit(HouseClass& owner, TechnoTypeClass& type, const char* name)
     std::printf("CASE %s\n", name);
     type.BuildLimit = 3;
     Queue queue(owner, type);
+    const auto key = YR::Common::TypeKey::From(type);
+    Check(YR::Common::CurrentProduct(queue.factory, type) && YR::Common::Owned(owner, key) == 1 &&
+        YR::Common::Active(owner, key) == 0 && YR::Common::Produced(owner, key) == 0,
+        "current product is owned but neither active nor delivered");
     Check(queue.Add(type), "positive limit accepts the second order");
     Check(queue.Add(type), "positive limit accepts the last permitted order");
     Check(!queue.Add(type) && queue.factory.Total(&type) == 3,
@@ -1014,6 +1041,17 @@ static void CountriesChecks()
 #include "effect_check.inc"
 #include "area_damage_check.inc"
 #include "conversion_check.inc"
+#include "common_lifetime_check.inc"
+#include "common_contract_check.inc"
+#include "common_sync_check.inc"
+#include "common_runtime_check.inc"
+#include "common_config_check.inc"
+#include "common_world_check.inc"
+#include "common_house_check.inc"
+#include "common_restore_check.inc"
+#include "common_production_check.inc"
+#include "common_combat_check.inc"
+#include "scenario_lifecycle_check.inc"
 #include "emp_check.inc"
 #include "hijack_check.inc"
 #include "ares_crew_check.inc"
@@ -1047,6 +1085,7 @@ int main()
     rules.MaximumQueuedObjects = 20;
     ScenarioClass scenario;
     Scen = &scenario;
+    RestoreFailures::UnownedRecords();
     SpawnConfigChecks();
     SpawnLoadChecks();
     YR::Tests::TerrainImageOwnership::Run(Check);
@@ -1219,6 +1258,17 @@ int main()
     StructureSettingsCheck();
     EMPChecks(rules);
     CheckTypeConversion(owner);
+    CheckCommonContract();
+    LifetimeChecks::Run(owner);
+    CheckCommonSync(owner);
+    CheckCommonRuntime(owner);
+    CheckCommonConfig(owner);
+    CheckCommonWorld(owner);
+    CheckCommonCombat(owner);
+    CheckCommonHouse(owner);
+    CheckCommonRestore(owner);
+    CheckCommonProduction(owner);
+    ScenarioLifecycleChecks::Run(owner);
     FoundationChecks(rules);
     FirestormChecks(rules);
     DefenceChecks(rules);

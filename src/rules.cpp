@@ -8,6 +8,9 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/common_config.h"
+#include "game/common_rule_config.h"
+#include "game/production_index.h"
 #include "game/client_assets.h"
 #include <climits>
 #include <cmath>
@@ -979,14 +982,13 @@ void RulesClass::Initialize(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ArmorTypes.Clear();
+	YR::Common::Config::ResetLayeredRules(*this);
 	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
 	AllowParallelAIQueues = true;
-	TogglePowerAllowed = false;
 	DebugKeysEnabled = true;
 	FixDestroyableCliffs = true;
 	FixCratesOnLoad = true;
 	AresTunnels::Reset();
-	TogglePowerDelay = 45;
 	IQTogglePower = -1;
 #endif
 	while (ColorSchemes.Count()) {
@@ -1652,12 +1654,9 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		SupressRadius = ini.Get_Lepton(COMBATDAMAGE, "FireSupress", SupressRadius);
 		HomingScatter = ini.Get_Lepton(COMBATDAMAGE, "HomingScatter", HomingScatter);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		char recovery[64];
 		BerserkROFMultiplier = ini.Get_Float(COMBATDAMAGE, "BerserkROFMultiplier", BerserkROFMultiplier);
-		if (ini.Get_String(COMBATDAMAGE, "EMPAIRecoverMission", "", recovery, sizeof(recovery))) {
-			auto mission = MissionClass::Mission_From_Name(recovery);
-			if (mission != MISSION_NONE) EMPAIRecoverMission = mission;
-		}
+		EMPAIRecoverMission = YR::Common::Config::Key{ini, COMBATDAMAGE, "EMPAIRecoverMission"}
+			.Enumeration(EMPAIRecoverMission, MISSION_NONE, MissionClass::Mission_From_Name);
 #endif
 		MaxDamage = ini.Get_Int(COMBATDAMAGE, "MaxDamage", MaxDamage);
 		MinDamage = ini.Get_Int(COMBATDAMAGE, "MinDamage", MinDamage);
@@ -1776,18 +1775,19 @@ bool RulesClass::Read_ColorAdd(CCINIClass const & ini)
 bool RulesClass::General(CCINIClass const & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const int deployFacing = ini.Get_Int("General", "DeployDir", DeployDir >> 5);
+	using YR::Common::Config::Key;
+	const int deployFacing = Key{ini, "General", "DeployDir"}.Integer(DeployDir >> 5, 0, 7);
 	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
 	DebugKeysEnabled = ini.Get_Bool("GlobalControls", "DebugKeysEnabled", DebugKeysEnabled);
 	FixDestroyableCliffs = ini.Get_Bool("General", "Ares.FixDestroyableCliffs", FixDestroyableCliffs);
 	FixCratesOnLoad = ini.Get_Bool("General", "Ares.FixCratesOnLoad", FixCratesOnLoad);
-	TogglePowerAllowed = ini.Get_Bool("General", "TogglePowerAllowed", TogglePowerAllowed);
-	TogglePowerDelay = ini.Get_Int("General", "TogglePowerDelay", TogglePowerDelay);
+	TogglePowerAllowed = Key{ini, "General", "TogglePowerAllowed"}.Boolean(TogglePowerAllowed);
+	TogglePowerDelay = Key{ini, "General", "TogglePowerDelay"}.Frames(TogglePowerDelay);
 	ReturnStructures = ini.Get_Bool("General", "ReturnStructures", ReturnStructures);
 	EnemyWrench = ini.Get_Bool("General", "EnemyWrench", EnemyWrench);
 	DegradeEnabled = ini.Get_Bool("General", "Degrade.Enabled", DegradeEnabled);
-	DegradePercentage = ini.Get_Float("General", "Degrade.Percentage", DegradePercentage);
+	DegradePercentage = Key{ini, "General", "Degrade.Percentage"}.Ratio(DegradePercentage);
 	DegradeNormal = ini.Get_Int("General", "Degrade.AmountNormal", DegradeNormal);
 	DegradeConsumer = ini.Get_Int("General", "Degrade.AmountConsumer", DegradeConsumer);
 	char label[sizeof(SilosNeededMessage)];
@@ -1951,7 +1951,11 @@ bool RulesClass::General(CCINIClass const & ini)
 		WheeledUphill = ini.Get_Float(GENERAL, "WheeledUphill", WheeledUphill);
 		WheeledDownhill = ini.Get_Float(GENERAL, "WheeledDownhill", WheeledDownhill);
 		WindDirection = (FacingType)ini.Get_Int(GENERAL, "WindDirection", WindDirection);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CameraRange = Key{ini, GENERAL, "CameraRange"}.Distance(CameraRange);
+#else
 		CameraRange = ini.Get_Lepton(GENERAL, "CameraRange", CameraRange);
+#endif
 		FlightLevel = ini.Get_Int(GENERAL, "FlightLevel", FlightLevel);
 		ParachuteMaxFallRate = ini.Get_Int(GENERAL, "ParachuteMaxFallRate", ParachuteMaxFallRate);
 		NoParachuteMaxFallRate = ini.Get_Int(GENERAL, "NoParachuteMaxFallRate", NoParachuteMaxFallRate);
@@ -1974,6 +1978,9 @@ bool RulesClass::General(CCINIClass const & ini)
 		BaseUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "BaseUnit", BaseUnit);
 		HarvesterUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "HarvesterUnit", HarvesterUnit);
 		PadAircraft = TGet_TypeList<AircraftTypeClass>(ini, GENERAL, "PadAircraft", PadAircraft);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionIndex::InvalidatePads();
+#endif
 		Paratrooper = TGet_Class(ini, GENERAL, "Paratrooper", Paratrooper);
 
 		SecretInfantry = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "SecretInfantry", SecretInfantry);
@@ -1993,7 +2000,11 @@ bool RulesClass::General(CCINIClass const & ini)
 		SpyMoneyStealPercent = ini.Get_Float(GENERAL, "SpyMoneyStealPercent", SpyMoneyStealPercent);
 		AttackCursorOnDisguise = ini.Get_Bool(GENERAL, "AttackCursorOnDisguise", AttackCursorOnDisguise);
 		PurifierBonus = ini.Get_Float(GENERAL, "PurifierBonus", PurifierBonus);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Engineer = Key{ini, GENERAL, "Engineer"}.Register(Engineer);
+#else
 		Engineer = TGet_Class(ini, GENERAL, "Engineer", Engineer);
+#endif
 		Technician = TGet_Class(ini, GENERAL, "Technician", Technician);
 		Pilot = TGet_Class(ini, GENERAL, "Pilot", Pilot);
 		AlliedCrew = TGet_Class(ini, GENERAL, "AlliedCrew", AlliedCrew);
@@ -2001,7 +2012,11 @@ bool RulesClass::General(CCINIClass const & ini)
 		ThirdCrew = TGet_Class(ini, GENERAL, "ThirdCrew", ThirdCrew);
 		IsCurleyShuffle = ini.Get_Bool(GENERAL, "CurleyShuffle", IsCurleyShuffle);
 		IsFineDifficulty = ini.Get_Bool(GENERAL, "FineDiffControl", IsFineDifficulty);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Key{ini, GENERAL, "TeamDelays"}.Difficulties(TeamDelays);
+#else
 		TeamDelays = ini.Get_IntList(GENERAL, "TeamDelays", TeamDelays);
+#endif
 		AIHateDelays = ini.Get_IntList(GENERAL, "AIHateDelays", AIHateDelays);
 		AIAlternateProductionCreditCutoff = ini.Get_Int(GENERAL, "AIAlternateProductionCreditCutoff", AIAlternateProductionCreditCutoff);
 		AIUseTurbineUpgradeChance = ini.Get_Float(GENERAL, "AIUseTurbineUpgradeProbability", AIUseTurbineUpgradeChance);
@@ -3670,6 +3685,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	BuildDummy.Delete((BuildingTypeClass const *)target);
 	NeutralTechBuildings.Delete((BuildingTypeClass const *)target);
 	PadAircraft.Delete((AircraftTypeClass const *)target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionIndex::InvalidatePads();
+#endif
 	DeadBodies.Delete((AnimTypeClass const *)target);
 	DropPod.Delete((AnimTypeClass const *)target);
 	MetallicDebris.Delete((AnimTypeClass const *)target);

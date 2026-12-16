@@ -15,6 +15,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "eventpacket.h"
 #include "network/compressed_events.h"
+#include "game/engine_scenario.h"
+#include "game/common_orders.h"
 #include <memory>
 #endif
 #include "_keyboar.h"
@@ -319,10 +321,28 @@ QueueRecord QueueRecords[256];
 
 
 extern QueueClass<EventClass, 128> OutList;
+extern QueueClass<EventClass, (MAX_EVENTS * 2)> MirrorList;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Standalone persistence checks have no game queues. Install this once
+// in the game, independent of the command source (UI, network or replay).
+namespace {
+const auto bindScenarioQueues = YR::Common::Engine::discardCommands = []() noexcept {
+	OutList.Init();
+	DoList.Init();
+	MirrorList.Init();
+	TargetTracker.ResetPowerCommands();
+};
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00646E90
 bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, TargetClass & destination)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *actor = whom.As_Techno();
+	if (!actor || !YR::Common::Orders::CanOrder(*actor)) return false;
+#endif
 	if (! OutList.Add(EventClass(PlayerPtr->HeapID, whom, mission, target, destination, TargetClass()))) {
 		return(false);
 	} else {
@@ -333,6 +353,10 @@ bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, 
 // FUNCTION: GAMEMD 0x00646F70
 bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, TargetClass & destination, SpeedType speed, MPHType maxspeed)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *actor = whom.As_Techno();
+	if (!actor || !YR::Common::Orders::CanOrder(*actor)) return false;
+#endif
 	if (! OutList.Add(EventClass(PlayerPtr->HeapID, whom, mission, target, destination, speed, maxspeed))) {
 		return(false);
 	} else {
@@ -1703,7 +1727,6 @@ bool __fastcall Compress_Megamission_List(unsigned char * type, int * size, Even
 	return(found);
 }
 
-extern QueueClass<EventClass, (MAX_EVENTS * 2)> MirrorList;
 unsigned int DAT_008373A0 = 0xffffffff;
 int CountOtherUndefeatedHumanHouses(HouseClass * house);
 void __fastcall Spread_Units_Around_Cell(int start, int count);
@@ -1893,6 +1916,10 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 					if (DoList[j].Type == EventClass::MEGAMISSION) {
 						MirrorList.Add(DoList[j]);
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        // Exclude network waits, input and the local-only exit branch.
+                        YR::Common::Engine::SimulationBatch batch;
+#endif
 						DoList[j].Execute();
 					}
 				}
@@ -1934,6 +1961,9 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 				}
 			}
 			while (MirrorList.Count) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                YR::Common::Engine::SimulationBatch batch;
+#endif
 				MirrorList.First().Execute();
 				MirrorList.Next();
 			}
@@ -2098,6 +2128,10 @@ void __fastcall Queue_Record(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/common_house_sync.h"
+#include "game/common_rule_config.h"
+#endif
 extern unsigned int DAT_00AC51FC;
 void __fastcall Fill_Sync_State(int frame);
 
@@ -2107,7 +2141,25 @@ void Compute_Game_CRC(void)
 	int i, j;
 	ObjectClass *objp;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Check once for the entire batch, before reading any live objects.
+	if (!YR::Common::OnSimulationThread()) return;
+#endif
 	DAT_00AC51FC = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Fixed-size sample of the effective rules, including live overrides.
+	if (Rule) {
+		CRCEngine rulesCRC;
+		YR::Common::Config::AddSimulationRules(rulesCRC, *Rule);
+		Add_CRC(&DAT_00AC51FC, rulesCRC());
+	}
+	Add_CRC(&DAT_00AC51FC, TargetTracker.PowerSequence());
+	// Replace the three category passes with the existing registration
+	// order. Every sync sample needs the live poses and settlement bits,
+	// including aircraft outside Logic. No parallel registry or dirty list.
+	for (i = 0; i < Technos.Count(); ++i)
+		Add_CRC(&DAT_00AC51FC, YR::Common::HouseSync::Detail::TechnoWord(*Technos[i]));
+#else
 	for (i = 0; i < Infantry.Count(); i++) {
 		InfantryClass *infp = Infantry[i];
 		Add_CRC(&DAT_00AC51FC, (int)infp->PositionCoord.As_Int() + (int)infp->PrimaryFacing.Current().As_Dir256());
@@ -2124,8 +2176,17 @@ void Compute_Game_CRC(void)
 		Add_CRC(&DAT_00AC51FC, (int)bldgp->PositionCoord.As_Int() + (int)bldgp->PrimaryFacing.Current().As_Dir256());
 	}
 
+#endif
 	for (i = 0; i < Houses.Count(); i++) {
 		Add_CRC(&DAT_00AC51FC, Houses[i]->MapIsClear);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto& house = *Houses[i];
+		Add_CRC(&DAT_00AC51FC, house.Allied_House_Mask());
+		Add_CRC(&DAT_00AC51FC, house.Credits);
+		Add_CRC(&DAT_00AC51FC, house.Power);
+		Add_CRC(&DAT_00AC51FC, house.Drain);
+		Add_CRC(&DAT_00AC51FC, house.TogglePowerCountdown);
+#endif
 	}
 
 	for (i = 0; i < LAYER_COUNT; i++) {
@@ -2832,7 +2893,9 @@ static void Queue_AI_Normal(void)
 	while (OutList.Count) {
 		OutList.First().IsExecuted = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// An oversized local order can span more than one execution batch.
+		// Leave the unsent suffix in FIFO order for the next offline tick.
+		// Queue_Record writes only events stamped for their execution tick.
+		if (OutList.First().Frame < Frame) OutList.First().Frame = Frame;
 		if (!DoList.Add(OutList.First())) break;
 #else
 		DoList.Add(OutList.First());

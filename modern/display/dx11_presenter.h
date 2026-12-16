@@ -51,6 +51,8 @@ public:
 
     // The source is native-endian RGB565, top down, and borrowed only for the call.
     HRESULT Submit(Rgb565FrameView frame, FrameDamage damage = FrameDamage::Full());
+    // Only this failure permits resubmitting with the retained bar attached.
+    static constexpr HRESULT MissingSpriteOutput = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x601);
     HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
     HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.

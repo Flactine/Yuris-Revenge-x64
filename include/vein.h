@@ -23,6 +23,10 @@ struct VeinholeLogic {
 	CDTimerClass<FrameTimerClass> GrowthTimer;
 	bool * GrowthState;
 	VeinholeLogic(void) {}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	explicit VeinholeLogic(const NoInitClass &x) :
+		GrowthQueue(nullptr), GrowthNodes(nullptr), GrowthTimer(x), GrowthState(nullptr) {}
+#endif
 	VeinholeLogic(bool rules);
 };
 
@@ -32,6 +36,10 @@ class VeinholeMonsterClass : public ObjectClass
 
 	public:
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An unplaced destination for ObjectClass::Load.
+		VeinholeMonsterClass();
+#endif
 		VeinholeMonsterClass(NoInitClass const & x);
 		VeinholeMonsterClass(Cell const & cell);
 		~VeinholeMonsterClass(void);

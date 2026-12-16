@@ -15,6 +15,10 @@
 #include "unit.h"
 #include "unittype.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#include "persistence/load_reference.h"
+#endif
 #include "partsys.h"
 #include "rules.h"
 #include "scenario.h"
@@ -103,6 +107,10 @@ CaptureManagerClass::CaptureManagerClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x004719A0
 CaptureManagerClass::~CaptureManagerClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A cancelled restore has no resolved units to release these links.
+	NativeSave::ClearOwnedNodes(ControlNodes);
+#endif
 	CaptureManagerArray.Delete(this);
 }
 
@@ -199,6 +207,9 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 	}
 
 	HouseClass * previous = techno->Owner_HouseClass();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::OwnerTransfer transfer(*techno, Owner->Owner_HouseClass(), YR::Common::OwnerReason::Control);
+#endif
 	if (!techno->Captured(Owner->Owner_HouseClass(), true)) {
 		return false;
 	}
@@ -207,6 +218,7 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 	node->Unit = techno;
 	node->OriginalOwner = previous;
 	ControlNodes.Add(node);
+	YR_LINKS_CHANGED(Owner);
 	techno->MindControlledBy = Owner;
 	node->LinkDrawTimer = Rule->MindControlAttackLineFrames;
 
@@ -234,6 +246,9 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 			techno->MindControlRingAnim->ZAdjust = -1024;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	transfer.Commit();
+#endif
 	return true;
 }
 
@@ -245,6 +260,7 @@ bool CaptureManagerClass::FUN_00471F90(AbstractClass * ptr)
 		if (node->Unit == ptr) {
 			delete node;
 			ControlNodes.Delete_Index(index);
+			YR_LINKS_CHANGED(Owner);
 		}
 	}
 	return true;
@@ -269,11 +285,20 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 			} else if (Rule->MindClearedSound != -1) {
 				VocClass::PlayAt(Rule->MindClearedSound, techno->PositionCoord);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Common::Engine::OwnerTransfer transfer(*techno, node->OriginalOwner, YR::Common::OwnerReason::Release);
+			const bool transferred = techno->Captured(node->OriginalOwner, true);
+#else
 			techno->Captured(node->OriginalOwner, true);
+#endif
 			DecideUnitFate(techno);
 			techno->MindControlledBy = NULL;
 			delete ControlNodes[index];
 			ControlNodes.Delete_Index(index);
+			YR_LINKS_CHANGED(Owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (transferred) transfer.Commit();
+#endif
 		}
 	}
 	return true;
@@ -538,9 +563,12 @@ void CaptureManagerClass::Compute_CRC(CRCEngine & crc) const
 HRESULT STDMETHODCALLTYPE CaptureManagerClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::ClearOwnedNodes(ControlNodes);
 	HRESULT result = BASECLASS::Load(stream);
 	if (FAILED(result)) return result;
 	new (this) CaptureManagerClass(NoInitClass());
+	result = Swizzler.Swizzle(reinterpret_cast<void **>(&Owner));
+	if (FAILED(result)) return result;
 
 	int count;
 	result = Read_Object_Count(stream, count);
@@ -561,8 +589,6 @@ HRESULT STDMETHODCALLTYPE CaptureManagerClass::Load(IStream * stream)
 		if (!ControlNodes.Resize(count)) return E_OUTOFMEMORY;
 
 		// Register only complete records. The nodes keep stable addresses when transferred.
-		result = Swizzler.Swizzle(reinterpret_cast<void **>(&Owner));
-		if (FAILED(result)) return result;
 		for (const auto &node : nodes) {
 			result = Swizzler.Swizzle(reinterpret_cast<void **>(&node->OriginalOwner));
 			if (FAILED(result)) return result;

@@ -6,7 +6,7 @@
 #include "dsurface.h"
 #include "rlerle.h"
 
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 
 #include <d3d11sdklayers.h>
 
@@ -143,6 +143,15 @@ struct Fixture {
 
     bool Check_Shared(ID3D11Device& device, ID3D11DeviceContext& context, const RleFramePixels& expected)
     {
+        // The live ring has a different physical origin. Check every logical
+        // sample used by these three paths before replay consumes the snapshot.
+        if (published.alpha.size() != expected.size()) return Require(false, "missing shared lighting");
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto live = *reinterpret_cast<const unsigned short*>(alpha.Get_Buffer_Offset({x, y}));
+                if (published.alpha[y * Width + x] != live) return Require(false, "shared lighting mismatch");
+            }
+        }
         RleFramePixels actual{};
         return Readback(device, context, actual) && Compare(expected, actual)
             && Read_CPU(*visible, actual, true) && Compare(expected, actual)

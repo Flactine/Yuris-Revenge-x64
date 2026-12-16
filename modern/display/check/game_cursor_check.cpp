@@ -17,7 +17,11 @@
 #include "../dx11_frame_renderer.h"
 #include "../game_display.h"
 #include "../window_presentation.h"
-#include "game/gpu_sprite_batch.cpp"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 
 extern HWND MainWindow;
 extern HANDLE DAT_00B78168;

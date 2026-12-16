@@ -1026,25 +1026,26 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 			if (xoffset != 0 || yoffset != 0) {
 				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
 #if defined(YR_X64_DX11)
-					if (!YR::Display::Pan_Terrain_Frame(destrect, sourcerect)) {
-						CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
-					}
+					const bool copied = YR::Display::Move_Terrain_Color(destrect, sourcerect);
 #else
 					CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
+					constexpr bool copied = true;
 #endif
-				}
-				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-					DepthBuffer->Pan(-xoffset, -yoffset, 0xFFFF);
-				}
-				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-					AlphaBuffer->Pan(-xoffset, -yoffset, 0x7F);
-				}
-				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-					Surface * oldcomp = CompositeSurface;
-					CompositeSurface = static_cast<DSurface *>(TileSurface);
-					TileSurface = oldcomp;
-					surface = CompositeSurface;
-					LogicalSurface = surface;
+					if (copied) {
+						DepthBuffer->Pan(-xoffset, -yoffset, 0xFFFF);
+						AlphaBuffer->Pan(-xoffset, -yoffset, 0x7F);
+						Surface * oldcomp = CompositeSurface;
+						CompositeSurface = static_cast<DSurface *>(TileSurface);
+						TileSurface = oldcomp;
+						surface = CompositeSurface;
+						LogicalSurface = surface;
+					} else {
+						scrolled_off_screen = fullredraw = true;
+						xoffset = yoffset = 0;
+						panwidth = panheight = 0;
+						DepthBuffer->Fill(0xFFFF);
+						AlphaBuffer->Fill(0x7F);
+					}
 				}
 			} else {
 				if (fullredraw && (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL)) {

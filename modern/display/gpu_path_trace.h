@@ -26,13 +26,30 @@ inline FILE* Gpu_Path_Output() noexcept
     return stream.get();
 }
 
+// Optional throughput mode keeps caller/rectangle fields but omits stack walks
+// and lets the CRT flush at buffer boundaries or normal shutdown. Default
+// diagnostics must survive an abrupt exit as far as possible.
+inline bool Fast_Gpu_Trace() noexcept
+{
+    static const bool enabled = [] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"YR_X64_GPU_TRACE_FAST", value, 2) == 1 && value[0] == L'1';
+    }();
+    return enabled;
+}
+
 // Opt-in event log. A single fprintf keeps game and paint thread events intact.
 // Count commands at the operation itself, including work between presentations.
 inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_t commands = 0,
     std::size_t pixels = 0, long result = 0, const GpuReplayAccess* access = nullptr) noexcept
 {
     if (auto* stream = Gpu_Path_Output()) {
-        if (access) {
+        const bool fast = Fast_Gpu_Trace();
+        if (access && fast) {
+            std::fprintf(stream, "%s,%s,%zu,%zu,%08lx,%s,%d,%d,%d,%d,\n", operation, reason,
+                commands, pixels, static_cast<unsigned long>(result), access->caller,
+                access->x, access->y, access->width, access->height);
+        } else if (access) {
             // Only a traced published replay unwinds the stack. Limit the
             // diagnostic to 12 frames so a PDB can locate an indirect Lock.
             void* frames[12]{};
@@ -52,7 +69,7 @@ inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_
             std::fprintf(stream, "%s,%s,%zu,%zu,%08lx,,,,,,\n", operation, reason, commands, pixels,
                 static_cast<unsigned long>(result));
         }
-        std::fflush(stream);
+        if (!fast) std::fflush(stream);
     }
 }
 

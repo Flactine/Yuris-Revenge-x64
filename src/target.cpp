@@ -62,6 +62,17 @@
 // _$E131
 IndexClass<int, AbstractClass *> TargetTracker;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Only simulation buildings participate. Local tracker serials include
+// unrelated registrations and process history, so cannot go on the wire.
+unsigned IndexClass<int, AbstractClass *>::NextPowerStamp(int id, const AbstractClass *object)
+{
+	if (id <= 0 || !Is_Target_Building(object)) return 0;
+	// Do not wrap into an earlier building's identity, even on a forced ID rewind.
+	return lastPowerStamp == 0x7fffffffu ? 0 : ++lastPowerStamp;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006E6AB0
 TargetClass::TargetClass(AbstractClass const * ptr)
 {

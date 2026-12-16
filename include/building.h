@@ -33,6 +33,7 @@ class BuildingClass : public TechnoClass
 		typedef TechnoClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 
 		BuildingTypeClass * Class;
 
@@ -45,11 +46,11 @@ class BuildingClass : public TechnoClass
 
 		HousesType WhoLastHurtMe;
 
-		AbstractClass * WhomToRepay;
+		YR_OBJECT_LINK(AbstractClass, WhomToRepay);
 
 		int LastStrength;
 
-		AbstractClass * AnimToTrack;
+		YR_OBJECT_LINK(AbstractClass, AnimToTrack);
 		AnimClass * PsiWarnAnim;
 
 		CDTimerClass<FrameTimerClass> PlacementDelay;
@@ -74,7 +75,7 @@ class BuildingClass : public TechnoClass
 
 		int TurretIndex;
 
-		BuildingLightClass *BuildingLight;
+		YR_OBJECT_LINK(BuildingLightClass, BuildingLight);
 
 		ProgressTimerClass<FrameTimerClass> GateTimer;
 
@@ -99,7 +100,7 @@ class BuildingClass : public TechnoClass
 
 		int SupportingPrisms;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		BuildingClass * PrismSupportTarget;
+		YR_OBJECT_LINK(BuildingClass, PrismSupportTarget);
 		AresPrism::Link Prism;
 		void Begin_Prism_Charge();
 		int Count_Prism_Support(bool clear);
@@ -107,11 +108,11 @@ class BuildingClass : public TechnoClass
 		bool HasExtraPowerBonus;
 		bool HasExtraPowerDrain;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		DynamicVectorClass<TechnoClass *> Overpowerers;
+		YR_LINK_LIST(BuildingClass, TechnoClass, Overpowerers, );
 #else
 		DynamicVectorClass<InfantryClass *> Overpowerers;
 #endif
-		DynamicVectorClass<InfantryClass *> Occupants;
+		YR_LINK_LIST(BuildingClass, InfantryClass, Occupants, );
 		int FiringOccupantIndex;
 		AudioController Audio7;
 		AudioController Audio8;
@@ -290,7 +291,7 @@ class BuildingClass : public TechnoClass
 
 		virtual void Death_Announcement(TechnoClass const * source=0) const override;
 		virtual FireErrorType Can_Fire(AbstractClass *, int which, bool check_range) const override;
-		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
+		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) YR_THREAT_CONST override;
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false, HouseClass * = 0) override;
 		virtual bool Captured(HouseClass * newowner, bool announce = true) override;
 		virtual WeaponDataStruct const * Get_Class_Weapon_Data(int which=0) const override;

@@ -12,9 +12,21 @@
 #include "dsurface.h"
 #include "msanim.h"
 #include "rlerle.h"
-#include "game/gpu_sprite_batch.cpp"
-
+#include "blitblit.h"
+#include "game/gpu_shroud.h"
+#include "terrain/dx11_tile.h"
+#include "display/dx11_presenter.h"
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "_surface.h"
+#include "game/gpu_sprite_test.h"
+#include <d3d11.h>
+#include <wrl/client.h>
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 
 #ifdef YR_DX11_SHROUD_CHECK
 namespace YR::Display {

@@ -12,6 +12,9 @@
 #include "cell.h"
 #include "map.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persistence/load_reference.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0054E050 SYMBOL
 // _$E2
@@ -140,6 +143,12 @@ void Kamikaze::Clear(void)
 // FUNCTION: GAMEMD 0x0054E750
 long Kamikaze::Save(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Frame is restored before this list. Only the remaining delay matters.
+	const int remaining = UpdateTimer.Value();
+	const HRESULT result = Write_Exact(stream, &remaining, sizeof(remaining));
+	return FAILED(result) ? result : NativeSave::SaveOwnedNodes(stream, Nodes);
+#else
 	int count = Nodes.Count();
 	long result = stream->Write(&count, sizeof(count), 0);
 	if (result >= 0) {
@@ -151,11 +160,26 @@ long Kamikaze::Save(IStream * stream)
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0054E7B0
 long Kamikaze::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear();
+	int remaining;
+	HRESULT result = Read_Exact(stream, &remaining, sizeof(remaining));
+	if (FAILED(result)) return Swizzler.Fail(result);
+	if (remaining < 0) return Swizzler.Fail(STG_E_INVALIDHEADER);
+	result = NativeSave::LoadOwnedNodes(stream, Nodes, [](KamikazeControl &node) -> HRESULT {
+		if (!node.Item) return STG_E_INVALIDHEADER;
+		HRESULT hr = NativeSave::RequestReference(node.Item, RTTI_AIRCRAFT);
+		return FAILED(hr) ? hr : NativeSave::RequestReference(node.Cell, RTTI_CELL);
+	});
+	if (SUCCEEDED(result)) UpdateTimer = remaining;
+	return result;
+#else
 	int count;
 	long result = stream->Read(&count, sizeof(count), 0);
 	if (result < 0) {
@@ -172,6 +196,7 @@ long Kamikaze::Load(IStream * stream)
 		Nodes.Add(control);
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0054E890

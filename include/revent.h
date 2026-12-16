@@ -27,6 +27,10 @@ template<class T> class DynamicVectorClass;
 
 class RadarEventClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Loading a record must not publish a new radar event or move the cursor.
+		RadarEventClass() = default;
+#endif
 	public:
 		static bool Save(IStream * stream);
 		static bool Load(IStream * stream);

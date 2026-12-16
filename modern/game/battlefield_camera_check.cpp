@@ -12,6 +12,22 @@ static void Require(bool condition)
 
 int main()
 {
+    BattleSlide edge;
+    Require(!edge.Active());
+    edge.Aim(true, 1000);
+    Require(edge.Advance(1000, 168) == 0);
+    edge.Aim(true, 1050);
+    Require(edge.Advance(1110, 168) == 84);
+    edge.Aim(false, 1110);
+    Require(edge.Advance(1110, 168) == 84);
+    Require(edge.Advance(1220, 168) == 0 && !edge.Active());
+    edge.Aim(true, 1500);
+    Require(edge.Advance(2000, 336) == 336);
+    edge.Aim(false, 2100);
+    Require(edge.Advance(2210, 336) == 168);
+    edge.Aim(true, 2210);
+    Require(edge.Advance(2320, 336) == 336);
+
     BattleZoomRequest q;
     q.Queue(20, 31, -60, false);
     Require(q.target == 100 && q.wheel == -60);

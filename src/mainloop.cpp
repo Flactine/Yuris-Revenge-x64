@@ -70,6 +70,7 @@
 #include "game/frame_cost.h"
 #include "animtype.h"
 #include "game/spawn.h"
+#include "game/engine_commands.h"
 #include "game/performance_hud.h"
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
@@ -676,7 +677,15 @@ bool Main_Loop(void)
 	const bool first_skirmish_frame = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
 	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic entered", S_OK);
 #endif
-	Logic.AI();
+	{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Engine::SimulationBatch batch;
+#endif
+		Logic.AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Engine::DrainCaptures();
+#endif
+	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
 	if (!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
@@ -729,6 +738,7 @@ bool Main_Loop(void)
 	Queue_AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	tail_cost.Next(FrameCost::PlanningCleanup);
+	YR::Common::Engine::DrainCaptures();
 #endif
 	Planning_Free_Nodes();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -773,6 +783,9 @@ bool Main_Loop(void)
 // FUNCTION: GAMEMD 0x0055DEE0
 void Keyboard_Process(KeyNumType & input)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    YR::Common::Engine::InputScope localInput;
+#endif
 	Message_Input(input);
 	if (input == KN_NONE) {
 		return;

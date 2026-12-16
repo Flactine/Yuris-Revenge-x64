@@ -2,7 +2,7 @@
 // Draw the radar header and the separate side-specific animation at their
 // original positions. Each part has its own palette and an immutable visible
 // copy. The spare is reusable after the next successful sidebar replacement.
-namespace {
+namespace SpriteDetail {
 thread_local std::shared_ptr<RadarPanel> spareHeader, spareAnimation;
 
 bool Queue_Radar_Part(Surface& target, ConvertClass& convert, const ShapeSet* shape,

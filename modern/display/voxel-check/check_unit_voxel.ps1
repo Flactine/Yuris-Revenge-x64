@@ -19,7 +19,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 
 # The batch is compiled into this fixture. Rebuild its HUD caller as well
 # when linking against a donor predating the inline sidebar pip wrapper.
-$sources = @("$PSScriptRoot/unit_voxel_check.cpp", "$repo/src/unit.cpp", "$repo/src/techno.cpp",
+$sources = @("$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/unit_voxel_check.cpp", "$repo/src/unit.cpp", "$repo/src/techno.cpp",
     "$repo/src/objtype.cpp", "$repo/src/blit.cpp", "$repo/src/voxlib.cpp", "$repo/src/power.cpp",
     "$repo/modern/display/dx11_voxel_raster.cpp", "$repo/modern/display/dx11_sprite_raster.cpp")
 if ((Test-Path "$repo/modern/game/gpu_shroud.cpp") -and
@@ -30,7 +30,7 @@ if ((Test-Path "$repo/modern/game/gpu_shroud.cpp") -and
 & cl.exe @flags /MP4 "/Fo$output/" @sources
 if ($LASTEXITCODE) { throw 'Vehicle fixture compilation failed.' }
 
-$recompiled = @('gpu_sprite_batch.obj') + @($sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
+$recompiled = @($sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
 $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
 $inputs = foreach ($object in $objects) {
     if ($object.Name -notin $recompiled) { '"' + $object.FullName + '"' }

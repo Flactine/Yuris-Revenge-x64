@@ -133,7 +133,7 @@ struct ObservedPresenter final : YR::Display::Dx11Presenter {
 #include "_rect.h"
 #include "dsurface.h"
 #include "wwmous.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 
 namespace YR::Display {
 extern thread_local std::size_t shroudUploadBytes;
@@ -445,6 +445,12 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     display.recovery.retryAt = UINT64_MAX;
     const auto delayed = Present_Game_Frame(&display, MainWindow, {Width, Height}, unexpectedRead);
     CHECK(!delayed.cx && !delayed.cy && !reads && rejectedWarp == 1 && display.recovery.retryAt == UINT64_MAX);
+    display.recovery.retryAt = 1;
+    const auto repeated = Present_Game_Frame(&display, MainWindow, {Width, Height}, unexpectedRead);
+    CHECK(!repeated.cx && !repeated.cy && !reads && rejectedWarp == 2 &&
+        display.recovery.rebuild && display.recovery.delay == 1000 &&
+        !display.presenter.Get_Device(device, context) && !published.uploaded &&
+        !published.changes.previousRevision && published.shroud.Source() && published.commands.size() == 1);
     std::printf("%s rejectedHardware=%u rejectedWarp=%u device released, retry deferred, snapshot retained\n",
         stage, rejectedHardware, rejectedWarp);
     fault = Fault::None;

@@ -10,7 +10,10 @@
 #include "tiberium.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "persiststream.h"
 #include "warhead.h"
+#include <cmath>
+#include <memory>
 #endif
 #include "_map.h"
 #include "animtype.h"
@@ -39,6 +42,81 @@ static int Tiberium_Cell_Index(Cell const &cell, bool require_cell = true)
     if (require_cell && (slot >= Map.Array.Length() || !Map.Array[slot])) return -1;
     const int index = Map_Cell_Index(cell);
     return index >= 0 && index < Map_Cell_Count() ? index : -1;
+}
+
+namespace {
+// Recalculating from the map loses delays, tie order and cancelled spread
+// flags. Store only active heap entries. The image retains the arena high
+// water mark so that the next capacity-triggered recalculation stays in sync.
+struct OreTask {
+    Cell cell;
+    float score;
+    int marked;
+};
+static_assert(sizeof(OreTask) == 12);
+constexpr int TaskBatch = 128;
+using OreQueue = PriorityQueueClass<CellNode>;
+
+HRESULT SaveOreQueue(IStream *stream, const OreQueue *queue, const bool *state, int used)
+{
+    const int count = queue ? queue->Count() : -1;
+    if (queue && (!state || count > used || used > Map_Cell_Count())) return STG_E_INVALIDHEADER;
+    HRESULT result = Write_Exact(stream, &count, sizeof(count));
+    if (FAILED(result)) return result;
+    OreTask tasks[TaskBatch];
+    for (int start = 0; start < count; start += TaskBatch) {
+        const int size = MIN(count - start, TaskBatch);
+        for (int i = 0; i < size; ++i) {
+            const auto &node = queue->Heap_Entry(start + i);
+            const int index = Tiberium_Cell_Index(node.Element, false);
+            if (index < 0 || !std::isfinite(node.Score)) return STG_E_INVALIDHEADER;
+            tasks[i] = {node.Element, node.Score, state[index]};
+        }
+        result = Write_Exact(stream, tasks, size * sizeof(OreTask));
+        if (FAILED(result)) return result;
+    }
+    return S_OK;
+}
+
+HRESULT LoadOreQueue(IStream *stream, OreQueue *&queue, CellNode *&nodes, bool *&state, int used)
+{
+    int count;
+    HRESULT result = Read_Exact(stream, &count, sizeof(count));
+    if (FAILED(result)) return result;
+    if (count == -1) return used == 0 ? S_OK : STG_E_INVALIDHEADER;
+    if (Map.PlayRect.Width <= 0 || Map.PlayRect.Width > MAP_CELL_W ||
+        Map.PlayRect.Height <= 0 || Map.PlayRect.Height > MAP_CELL_H) return STG_E_INVALIDHEADER;
+    const int capacity = Map_Cell_Count();
+    if (count < 0 || count >= capacity || count > used || used > capacity) return STG_E_INVALIDHEADER;
+    try {
+        auto heap = std::make_unique<OreQueue>(capacity);
+        std::unique_ptr<CellNode[]> arena(new CellNode[capacity]);
+        auto flags = std::make_unique<bool[]>(capacity);
+        OreTask tasks[TaskBatch];
+        for (int start = 0; start < count; start += TaskBatch) {
+            const int size = MIN(count - start, TaskBatch);
+            result = Read_Exact(stream, tasks, size * sizeof(OreTask));
+            if (FAILED(result)) return result;
+            for (int i = 0; i < size; ++i) {
+                const auto &task = tasks[i];
+                const int index = Tiberium_Cell_Index(task.cell, false);
+                const int pos = start + i;
+                // Parent first, in saved heap order. Insert never bubbles
+                // a valid entry, including ties, and costs O(1) per task.
+                if (index < 0 || unsigned(task.marked) > 1 || !std::isfinite(task.score) ||
+                    (pos && arena[(pos - 1) / 2].Score > task.score)) return STG_E_INVALIDHEADER;
+                arena[pos].Element = task.cell;
+                arena[pos].Score = task.score;
+                flags[index] = task.marked != 0;
+                if (!heap->Insert(arena[pos])) return STG_E_INVALIDHEADER;
+            }
+        }
+        nodes = arena.release();
+        state = flags.release();
+        queue = heap.release();
+        return S_OK;
+    } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
+}
 }
 #endif
 
@@ -308,18 +386,31 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Load(IStream * stream)
 		Swizzle_Pointer(&ExplosionWarhead);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = Debris.Load(stream);
+		if (SUCCEEDED(result)) result = LoadOreQueue(stream, SpreadQueue, SpreadNodes, SpreadState, SpreadCount);
+		if (SUCCEEDED(result)) result = LoadOreQueue(stream, GrowthQueue, GrowthNodes, GrowthState, GrowthCount);
+		if (FAILED(result)) {
+			Clear_Spread();
+			Clear_Growth();
+			Debris.Clear();
+			return Swizzler.Fail(result);
+		}
+#else
 		Debris.Load(stream);
+#endif
 		for (int i = 0; i < Debris.Count(); i++) {
 			Swizzle_Pointer(&Debris[i]);
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		GrowthQueue = NULL;
 		GrowthState = NULL;
 		GrowthNodes = NULL;
 		SpreadQueue = NULL;
 		SpreadState = NULL;
 		SpreadNodes = NULL;
-
+#endif
 		result = S_OK;
 	}
 	return(result);
@@ -331,6 +422,10 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::GetSizeMax(ULARGE_INTEGER *pcbSize)
 	HRESULT res = BASECLASS::GetSizeMax(pcbSize);
 	if (SUCCEEDED(res)) {
 		pcbSize->u.LowPart += sizeof(int) + (Debris.Count() * sizeof(Debris[0]));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		pcbSize->QuadPart += 2 * sizeof(int) + sizeof(OreTask) *
+			((SpreadQueue ? SpreadQueue->Count() : 0) + (GrowthQueue ? GrowthQueue->Count() : 0));
+#endif
 		res = S_OK;
 	}
 	return(res);
@@ -341,9 +436,15 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = Debris.Save(stream);
+		if (SUCCEEDED(result)) result = SaveOreQueue(stream, SpreadQueue, SpreadState, SpreadCount);
+		if (SUCCEEDED(result)) result = SaveOreQueue(stream, GrowthQueue, GrowthState, GrowthCount);
+#else
 		Debris.Save(stream);
 
 		result = S_OK;
+#endif
 	}
 	return(result);
 }

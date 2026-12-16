@@ -23,7 +23,7 @@
 #include "rules.h"
 #include "smudtype.h"
 #include "tactical.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
 
 #include <string>
@@ -635,6 +635,7 @@ bool Check_Dense_Window(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(!published.surface.load() && !published.commands.empty());
     VisibleSurface = &visible.emplace(width, height);
     CHECK(visible->Fill(0x5021));
+    CHECK(published.commands.empty() && !published.bar && !published.chrono);
     published.Restore_Color();
     CHECK(!published.window.active && visible->Get_Pixel(screen.Top_Left()) == 0x5021);
     expected.front() = 0xffff5021u;

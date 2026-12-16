@@ -55,7 +55,9 @@
 // _$E41
 // SYNTHETIC: GAMEMD 0x007252D0 SYMBOL
 // _$E128
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 DynamicVectorClass<AbstractClass *> ObjectPtrTracker;
+#endif
 
 // SYNTHETIC: GAMEMD 0x00725310 SYMBOL
 // _$E126
@@ -141,6 +143,9 @@ DynamicVectorClass<AbstractClass *> ObjectsToDelete;
 #include "disklaser.h"
 #include "foot.h"
 #include "kamikaze.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/object_links.inc"
+#endif
 
 void __fastcall Detach_From_Command_List(AbstractClass * target);
 
@@ -179,9 +184,17 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 	}
 
 	if (target->Is_Object()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::Dispatch(target, all);
+		if (all && rtti == RTTI_BULLET) {
+			auto* bullet = static_cast<BulletClass*>(const_cast<AbstractClass*>(target));
+			if (bullet->Class && bullet->Class->Scalable) BulletClass::ScalableBullets.Delete(bullet);
+		}
+#else
 		for (index = 0; index < ObjectPtrTracker.Count(); index++) {
 			ObjectPtrTracker[index]->Detach(target, all);
 		}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (all) BombListInstance.PointerGotInvalid((AbstractClass *)target);
 #else

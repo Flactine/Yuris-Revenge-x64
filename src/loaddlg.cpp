@@ -939,7 +939,7 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!SaveFormat::Accepts(savever.Get_Version(), savever.Get_Internal_Version())) {
+		if (!savever.MatchesNativeFormat()) {
 #else
 		if (savever.Get_Internal_Version() != ExpectedGameVersion) {
 #endif

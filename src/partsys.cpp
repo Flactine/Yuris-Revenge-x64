@@ -25,6 +25,9 @@
 #include "scenario.h"
 #include "sun.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "techno.h"
 #include "tracker.h"
 #include "vector.h"
@@ -71,8 +74,8 @@ ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, C
 	CoordOffset(0, 0, 0),
 	SystemParticles(),
 	SpawnCoord(COORD_NONE),
-	Source(NULL),
-	Target(NULL),
+	YR_RAW_LINK(Source)(NULL),
+	YR_RAW_LINK(Target)(NULL),
 	SpawnFrames(Class->SpawnFrames),
 	Lifetime(Class->Lifetime),
 	SparkSpawnFrames(Class->SparkSpawnFrames),
@@ -118,7 +121,9 @@ ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, C
 		CoordOffset = Coord(Position) - Source->Center_Coord();
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	ObjectPtrTracker.Add(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062DF20
@@ -127,8 +132,8 @@ ParticleSystemClass::ParticleSystemClass(void) :
 	Class(NULL),
 	SystemParticles(),
 	SpawnCoord(COORD_NONE),
-	Source(NULL),
-	Target(NULL),
+	YR_RAW_LINK(Source)(NULL),
+	YR_RAW_LINK(Target)(NULL),
 	SpawnFrames(0),
 	Lifetime(0),
 	SparkSpawnFrames(0),
@@ -138,7 +143,9 @@ ParticleSystemClass::ParticleSystemClass(void) :
 {
 	SystemParticles.Clear();
 	ParticleSystems.Add(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	ObjectPtrTracker.Add(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062E070
@@ -147,17 +154,34 @@ ParticleSystemClass::~ParticleSystemClass(void)
 	Detach_This_From_All(this);
 	Limbo();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Each particle invalidates itself. Withdraw the entire list before the
+	// first callback so it cannot shift the next entry or rebuild the list.
+	const int count = SystemParticles.Count();
+	if (count) {
+		auto** slots = &SystemParticles[0];
+		SystemParticles.Reset_Active();
+		for (int i = 0; i < count; ++i) {
+			if (!slots[i]) continue; // Discarded load, no resolved child.
+			slots[i]->System = nullptr;
+			delete slots[i];
+		}
+	}
+#else
 	while (SystemParticles.Count()) {
 		delete SystemParticles[0];
 		ObjectsToDelete.Delete(SystemParticles[0]);
 		SystemParticles.Delete(SystemParticles[0]);
 	}
+#endif
 
 	Class = NULL;
 
 	ParticleSystems.Delete(this);
 	AbstractTypePtrTracker.Delete(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	ObjectPtrTracker.Delete(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062E280
@@ -250,12 +274,22 @@ ParticleClass * ParticleSystemClass::Spawn_Held_Particle_Random(Coord const & co
 // FUNCTION: GAMEMD 0x0062E5D0
 bool ParticleSystemClass::Delete_Particle(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index < 0 || index >= SystemParticles.Count()) return false;
+	auto* particle = SystemParticles[index];
+	SystemParticles.Delete_Index(index);
+	if (!particle) return false;
+	particle->System = nullptr;
+	particle->Delete_Me();
+	return true;
+#else
 	if (index < SystemParticles.Count()) {
 		SystemParticles[index]->Delete_Me();
 		SystemParticles.Delete(SystemParticles[index]);
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062E650
@@ -290,7 +324,11 @@ void ParticleSystemClass::Gas_AI(void)
 					npart->GasDrift = spart->GasDrift;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Delete_Particle(i);
+#else
 			spart->Delete_Me();
+#endif
 		} else {
 			spart->Motion_AI();
 		}
@@ -402,7 +440,11 @@ void ParticleSystemClass::Spark_AI(void)
 	for (int j = SystemParticles.Count() - 1; j >= 0; j--) {
 		ParticleClass * particle = SystemParticles[j];
 		if (particle->IsToDie) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Delete_Particle(j);
+#else
 			particle->Delete_Me();
+#endif
 		}
 	}
 }
@@ -456,7 +498,11 @@ void ParticleSystemClass::Smoke_AI(void)
 					ppart->Translucency = spart->Translucency + (Scen->RandomNumber % 6 != 0 ? 25 : 0);
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Delete_Particle(i);
+#else
 			spart->Delete_Me();
+#endif
 		} else {
 			spart->Motion_AI();
 		}
@@ -604,7 +650,11 @@ void ParticleSystemClass::Railgun_AI(void)
 #endif
 	for (int j = SystemParticles.Count() - 1; j >= 0; j--) {
 		ParticleClass *particle = SystemParticles[j];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (particle->IsToDie) Delete_Particle(j);
+#else
 		if (particle->IsToDie) particle->Delete_Me();
+#endif
 	}
 }
 
@@ -622,7 +672,11 @@ void ParticleSystemClass::Fire_AI(void)
 	for (i = SystemParticles.Count()-1; i >= 0; i--) {
 		ParticleClass *spart = SystemParticles[i];
 		if (spart->IsToDie) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Delete_Particle(i);
+#else
 			spart->Delete_Me();
+#endif
 		}
 	}
 
@@ -716,7 +770,14 @@ LayerType ParticleSystemClass::In_Which_Layer(void) const
 void ParticleSystemClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && target->RTTI == RTTI_PARTICLE) {
+		auto* particle = (ParticleClass*)target;
+		if (particle->System == this && SystemParticles.Delete(particle)) particle->System = nullptr;
+	}
+#else
 	SystemParticles.Delete((ParticleClass *)target);
+#endif
 	if (target == Class) {
 		Class = NULL;
 	}
@@ -737,9 +798,15 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::Load(IStream * stream)
 		new (this) ParticleSystemClass(NoInitClass());
 
 		Swizzle_Pointer(&Class);
-		Swizzle_Pointer(&Target);
-		Swizzle_Pointer(&Source);
+		Swizzle_Pointer(&YR_RAW_LINK(Target));
+		Swizzle_Pointer(&YR_RAW_LINK(Source));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = Load_Reference_Vector(stream, SystemParticles);
+		// A failed fixup can leave saved IDs in the unread tail. The
+		// destructor must never treat those slots as owned children.
+		if (FAILED(result)) SystemParticles.Reset_Active();
+#else
 		int count = 0;
 		result = stream->Read(&count, sizeof(count), NULL);
 		if (FAILED(result)) {
@@ -761,6 +828,7 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::Load(IStream * stream)
 		}
 
 		result = S_OK;
+#endif
 	}
 	return(result);
 }
@@ -770,6 +838,9 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::Save(IStream * stream, BOOL clear
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = Save_Reference_Vector(stream, SystemParticles);
+#else
 		int count = SystemParticles.Count();
 		result = stream->Write(&count, sizeof(count), NULL);
 		if (FAILED(result)) {
@@ -782,6 +853,7 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::Save(IStream * stream, BOOL clear
 				return(result);
 			}
 		}
+#endif
 	}
 	return(result);
 }

@@ -9,6 +9,7 @@
 #include "game/ares_ui_colors.h"
 #include "game/ares_slot_colors.h"
 #include "game/ares_csf.h"
+#include "game/common_presentation.h"
 #endif
 #include "init.h"
 #include "firewall.h"
@@ -16,6 +17,7 @@
 #include "dialog_data.h"
 #include "msgloop.h"
 #include "game/skirmish_seed.h"
+#include "network/protocol.h"
 #include "game/spawn.h"
 #include "game/client_assets.h"
 #include "game/sidebar_scale.h"
@@ -1459,8 +1461,7 @@ restart:
 	if (!Debug_Map) {
 
 		if (Session.Play && Session.RecordFile.Is_Available()) {
-			if (Session.RecordFile.Open(FileClass::READ)) {
-				Load_Recording_Values(Session.RecordFile);
+			if (Session.RecordFile.Open(FileClass::READ) && Load_Recording_Values(Session.RecordFile)) {
 				process = false;
 				Theme.Stop(true);
 			} else {
@@ -1518,8 +1519,7 @@ restart:
 					if (Session.Attract && Session.RecordFile.Is_Available()) {
 						Session.Play = true;
 
-						if (Session.RecordFile.Open(FileClass::READ)) {
-							Load_Recording_Values(Session.RecordFile);
+						if (Session.RecordFile.Open(FileClass::READ) && Load_Recording_Values(Session.RecordFile)) {
 							process = false;
 							Theme.Stop(true);
 						} else {
@@ -1917,7 +1917,7 @@ restart:
 		Seed = std::bit_cast<int>(*skirmish_seed);
 		Scen->RandomNumber = *skirmish_seed;
 		NonCriticalRandomNumber = *skirmish_seed;
-	} else if (!spawn)
+	} else if (!spawn && !gameloaded && !Session.LoadGame)
 #endif
 	Init_Random();
 	Planning_Reset_State();
@@ -1975,9 +1975,7 @@ restart:
 		}
 
 		if (Session.Record) {
-			if (Session.RecordFile.Open(FileClass::WRITE)) {
-				Save_Recording_Values(Session.RecordFile);
-			} else {
+			if (!Session.RecordFile.Open(FileClass::WRITE) || !Save_Recording_Values(Session.RecordFile)) {
 				Session.Record = false;
 			}
 		}
@@ -2638,6 +2636,10 @@ extern int DAT_00A8ED98;
 // FUNCTION: GAMEMD 0x0052FC20
 void Init_Random(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A loaded scenario already owns the generator at the saved frame.
+	if (Session.LoadGame) return;
+#endif
 	FUN_004068E0("Init random number\n");
 	if (Session.LoadGame || Session.Play || FUN_0053E720()) {
 		Scen->RandomNumber = Seed;
@@ -3288,10 +3290,40 @@ bool Init_Bulk_Data(void)
 
 int DAT_00A8EC90;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// RECORD.BIN embeds full EventClass images. A previous image has the same
+// size but no power stamp. Validate the whole header before applying settings.
+constexpr unsigned RecordingMagic = 0x34365259u; // YR64
+struct RecordingHeader {
+	unsigned magic;
+	std::int32_t protocol;
+	unsigned size;
+	int buildLevel, seed, scenario;
+	char name[sizeof(Scen->ScenarioName)];
+	int extra;
+	unsigned special;
+	unsigned char options[sizeof(OptionsClass)];
+};
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005318C0
 bool Save_Recording_Values(CCFileClass & file)
 {
 	FUN_004068E0("Saving recording values for scenario : %s\n", Scen->ScenarioName);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RecordingHeader header{RecordingMagic, NetworkProtocol::Version, sizeof(RecordingHeader),
+		BuildLevel, Seed, Scen->Scenario};
+	memcpy(header.name, Scen->ScenarioName, sizeof(header.name));
+	header.extra = DAT_00A8EC90;
+	memcpy(&header.special, &Special, sizeof(header.special));
+	memcpy(header.options, &Options, sizeof(header.options));
+	if (file.Write(&header, sizeof(header)) != sizeof(header)) {
+		file.Close();
+		return false;
+	}
+#else
 	file.Write(&BuildLevel, sizeof(BuildLevel));
 	file.Write(&Seed, sizeof(Seed));
 	file.Write(&Scen->Scenario, sizeof(Scen->Scenario));
@@ -3299,12 +3331,29 @@ bool Save_Recording_Values(CCFileClass & file)
 	file.Write(&DAT_00A8EC90, sizeof(DAT_00A8EC90));
 	file.Write(&Special, 4);
 	file.Write(&Options, sizeof(OptionsClass));
+#endif
 	return(true);
 }
 
 // FUNCTION: GAMEMD 0x00531960
 bool Load_Recording_Values(CCFileClass & file)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RecordingHeader header;
+	if (file.Read(&header, sizeof(header)) != sizeof(header) || header.magic != RecordingMagic ||
+		header.protocol != NetworkProtocol::Version || header.size != sizeof(header) ||
+		!memchr(header.name, 0, sizeof(header.name))) {
+		file.Close();
+		return false;
+	}
+	BuildLevel = header.buildLevel;
+	Seed = header.seed;
+	Scen->Scenario = header.scenario;
+	memcpy(Scen->ScenarioName, header.name, sizeof(header.name));
+	DAT_00A8EC90 = header.extra;
+	memcpy(&Special, &header.special, sizeof(header.special));
+	memcpy(&Options, header.options, sizeof(header.options));
+#else
 	file.Read(&BuildLevel, sizeof(BuildLevel));
 	file.Read(&Seed, sizeof(Seed));
 	file.Read(&Scen->Scenario, sizeof(Scen->Scenario));
@@ -3312,6 +3361,7 @@ bool Load_Recording_Values(CCFileClass & file)
 	file.Read(&DAT_00A8EC90, sizeof(DAT_00A8EC90));
 	file.Read(&Special, 4);
 	file.Read(&Options, sizeof(OptionsClass));
+#endif
 	FUN_004068E0("Loaded recording values for scenario : %s\n", Scen->ScenarioName);
 	return(true);
 }
@@ -4434,7 +4484,7 @@ class TogglePowerCommandClass final : public CommandClass
 		char const * Get_Unique_Name() const override { return "TogglePower"; }
 		wchar_t const * Get_Display_Name() const override
 		{
-			return AresCSF::CommandText("TXT_TOGGLE_POWER", L"Toggle Power", L"\u5207\u6362\u5efa\u7b51\u4f9b\u7535");
+			return YR::Common::LocalText("TXT_TOGGLE_POWER", L"Toggle Power", L"\u5207\u6362\u5efa\u7b51\u4f9b\u7535");
 		}
 		wchar_t const * Get_Category() const override
 		{
@@ -4442,7 +4492,7 @@ class TogglePowerCommandClass final : public CommandClass
 		}
 		wchar_t const * Get_Description() const override
 		{
-			return AresCSF::CommandText("TXT_TOGGLE_POWER_DESC",
+			return YR::Common::LocalText("TXT_TOGGLE_POWER_DESC",
 				L"Click one of your buildings to switch its power off or on.",
 				L"\u70b9\u51fb\u5df1\u65b9\u5efa\u7b51\uff0c\u5173\u95ed\u6216\u6062\u590d\u4f9b\u7535\u3002");
 		}

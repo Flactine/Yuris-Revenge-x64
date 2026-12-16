@@ -6,7 +6,8 @@
 
 namespace YR::Tests {
 struct TemporaryReferences {
-    static TechnoClass*& Credit(BulletClass& shot) { return shot.Payback; }
+    static TechnoClass* Credit(const BulletClass& shot) { return shot.Payback; }
+    static void SetCredit(BulletClass& shot, TechnoClass* source) { shot.Payback = source; }
 
     static void Run(void (*check)(bool, const char*), HouseClass &owner)
     {
@@ -39,8 +40,6 @@ struct TemporaryReferences {
         wave->Detach(source, true);
         check(!wave->Target, "F06 final removal clears a wave target");
         // NoInit fixtures are outside the map and cannot run map-dependent destructors.
-        Technos.Delete(source);
-        Technos.Delete(building);
         delete [] reinterpret_cast<unsigned char*>(source);
         delete [] reinterpret_cast<unsigned char*>(projectile);
         delete [] reinterpret_cast<unsigned char*>(building);

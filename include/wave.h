@@ -24,6 +24,7 @@ class WaveClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		WaveClass(NoInitClass const & x) : BASECLASS(x), WaveShape(x), DrawData(x), AffectedCells() {}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target, int slot, WeaponTypeClass *weapon);
@@ -80,7 +81,7 @@ class WaveClass : public ObjectClass
 
 	private:
 
-		TechnoClass * Target;
+		YR_OBJECT_LINK(TechnoClass, Target);
 
 		WaveType Type;
 
@@ -135,7 +136,7 @@ class WaveClass : public ObjectClass
 
 		int LaserEC;
 
-		TechnoClass * Source;
+		YR_OBJECT_LINK(TechnoClass, Source);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int WeaponSlot;
 		WeaponTypeClass *FiringWeapon;

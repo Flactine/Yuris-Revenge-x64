@@ -122,10 +122,14 @@ void NegativeCases()
     stale.bytes[8] ^= 1;
     Check(local.Accept(0, stale.bytes, stale.size) && local.Accept(8, stale.bytes, stale.size) &&
         local.HostIndex() == -1 && !local.Failed(), "ignore self and unknown peer");
-    stale.bytes[4] ^= 1;
-    Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Complete(),
-        "consume and reject another engine version");
-    stale.bytes[4] ^= 1;
+    auto rejectVersion = [&](Handshake& recipient, std::uint32_t version) {
+        Message packet = stale;
+        std::memcpy(packet.bytes + 4, &version, sizeof version);
+        return recipient.Accept(1, packet.bytes, packet.size) && recipient.Failed() && !recipient.Complete();
+    };
+    Handshake future(guest, 1, 2, 3);
+    Check(rejectVersion(local, 0x64010008u), "reject engine with prior simulation and command rules");
+    Check(rejectVersion(future, NetworkProtocol::Version + 1u), "reject unknown future engine");
     Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Make(stale.bytes, 64),
         "failure cannot be cleared by a later packet");
     auto rejects = [&](Handshake other) {

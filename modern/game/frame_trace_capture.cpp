@@ -26,7 +26,7 @@ public:
                 OutputDebugStringA("x64 frame trace: cannot open YR_X64_FRAME_TRACE output.\n");
             }
         }
-        std::free(path);
+        ::free(path);
     }
     ~TraceOutput() { if (file) std::fclose(file); }
     void Fail()

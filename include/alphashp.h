@@ -15,6 +15,7 @@ class AlphaShapeClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 
 		AlphaShapeClass(ObjectClass * owner, int x, int y);
 		AlphaShapeClass(void);
@@ -37,7 +38,7 @@ class AlphaShapeClass : public AbstractClass
 
 	public:
 
-		ObjectClass * Owner;
+		YR_OBJECT_LINK(ObjectClass, Owner);
 
 		Rect DrawRect;
 

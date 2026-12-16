@@ -47,6 +47,7 @@
 #include "suprtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_delivery.h"
+#include "game/engine_relations.h"
 #include "game/ares_triggers.h"
 #endif
 #include "swizzle.h"
@@ -196,18 +197,18 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	IsLeaveMap(false),
 	Suspended(false),
 	Succeeded(false),
-	Zone(NULL),
-	ClosestMember(NULL),
-	MissionTarget(NULL),
-	Target(NULL),
+	YR_RAW_LINK(Zone)(NULL),
+	YR_RAW_LINK(ClosestMember)(NULL),
+	YR_RAW_LINK(MissionTarget)(NULL),
+	YR_RAW_LINK(Target)(NULL),
 	Total(0),
 	Risk(0),
 	SuspendTimer(0),
 	TimeOut(0),
-	Member(0),
+	YR_RAW_LINK(Member)(0),
 	Script(NULL),
 	HouseToScout(NULL),
-	UnusedPtr1(unknown),
+	YR_RAW_LINK(UnusedPtr1)(unknown),
 	CreationFrame(Frame),
 	Tag(NULL),
 	IsDeleteTypeWhenDone(false),
@@ -217,7 +218,12 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	Teams.Add(this);
 	AbstractTypePtrTracker.Add(this);
 	TagPtrTracker.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+	ObjectLinks::Changed(this);
+#else
 	ObjectPtrTracker.Add(this);
+#endif
 	NeuronPtrTracker.Add(this);
 
 	memset(Quantity, 0, sizeof(Quantity));
@@ -269,7 +275,11 @@ TeamClass::~TeamClass(void)
 	Detach_This_From_All(this);
 
 	NeuronPtrTracker.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Unregister(this);
+#else
 	ObjectPtrTracker.Delete(this);
+#endif
 	AbstractTypePtrTracker.Delete(this);
 	TagPtrTracker.Delete(this);
 	Teams.Delete(this);
@@ -349,7 +359,7 @@ void TeamClass::AI(void)
 	}
 
 	if (IsReforming || IsMoving || Zone == NULL || ClosestMember == NULL) {
-		Calc_Center(Zone, ClosestMember);
+		Update_Center();
 	}
 
 	if ((!IsMoving || (!IsFullStrength && Class->IsReinforcable)) && (!House->Is_Human_Player() || !IsHasBeen)) {
@@ -554,7 +564,7 @@ void TeamClass::Regroup(void)
 	IsMoving = false;
 	Script->Stop_Script();
 	if (Total > 0) {
-		Calc_Center(Zone, ClosestMember);
+		Update_Center();
 		if (Zone == NULL) {
 			if (ClosestMember == NULL) {
 				return;
@@ -667,7 +677,11 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 	if (!Can_Add(obj, typeindex, flag)) return(false);
 
 	if (obj->Team != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Relations::Engine::Leave(*obj);
+#else
 		obj->Team->Remove(obj);
+#endif
 	}
 
 	if (!flag) {
@@ -686,7 +700,7 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 	Total++;
 	Risk += obj->Risk();
 	if (Zone == NULL) {
-		Calc_Center(Zone, ClosestMember);
+		Update_Center();
 	}
 
 	IsAltered = JustAltered = true;
@@ -1492,19 +1506,22 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::Restoring(this);
+#endif
 		new (this) TeamClass(NoInitClass());
 
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&Script);
 		Swizzle_Pointer(&House);
 		Swizzle_Pointer(&Tag);
-		Swizzle_Pointer(&Member);
-		Swizzle_Pointer(&ClosestMember);
-		Swizzle_Pointer(&Target);
-		Swizzle_Pointer(&Zone);
-		Swizzle_Pointer(&MissionTarget);
+		Swizzle_Pointer(&YR_RAW_LINK(Member));
+		Swizzle_Pointer(&YR_RAW_LINK(ClosestMember));
+		Swizzle_Pointer(&YR_RAW_LINK(Target));
+		Swizzle_Pointer(&YR_RAW_LINK(Zone));
+		Swizzle_Pointer(&YR_RAW_LINK(MissionTarget));
 		Swizzle_Pointer(&HouseToScout);
-		Swizzle_Pointer(&UnusedPtr1);
+		Swizzle_Pointer(&YR_RAW_LINK(UnusedPtr1));
 
 		result = S_OK;
 	}
@@ -1845,7 +1862,11 @@ void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 	FootClass * unit = Member;
 	while (unit != NULL) {
 		Remove(unit);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Relations::Engine::Join(*team, *unit);
+#else
 		team->AddMember(unit, false);
+#endif
 		unit = Member;
 	}
 	delete this;
@@ -1866,7 +1887,7 @@ void TeamClass::TMission_SCRIPT(TeamMissionClass * mission, bool)
 void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool)
 {
 	if (MissionTarget == NULL && Member != NULL) {
-		FootClass const * candidate = Fetch_A_Leader();
+		FootClass * candidate = Fetch_A_Leader();
 
 		ThreatType threat = FUN_00645BB0(mission->Data.Quarry);
 		AbstractClass * found = candidate->Greatest_Threat(threat, candidate->PositionCoord, Class->OnlyTargetHouseEnemy);
@@ -2055,7 +2076,7 @@ void TeamClass::TMission_CLEAR_LOCAL(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006EDB50
 void TeamClass::TMission_HOUND_DOG(TeamMissionClass * mission, bool)
 {
-	Calc_Center(Zone, ClosestMember);
+	Update_Center();
 	Target = Zone;
 	Coordinate_Move();
 

@@ -123,9 +123,7 @@ static void PhobosLightSaveChecks()
         Scen->NormalLighting = oldLighting;
     }
     LightSourceClass::Recalc = recalc;
-    // NoInit registers Technos, and Load registers the target ID. Remove both
-    // before freeing the zero-world fixture without its map-dependent destructor.
-    Technos.Delete(building);
+    // Only Load registers the target ID on this raw NoInit fixture.
     TargetTracker.Remove_Index(building->Fetch_ID());
     delete [] reinterpret_cast<unsigned char *>(building);
 }

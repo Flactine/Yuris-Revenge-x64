@@ -81,7 +81,7 @@ unsigned char AlphaShapeClass::BrightnessTable[256][256];
 // FUNCTION: GAMEMD 0x00420960
 AlphaShapeClass::AlphaShapeClass(ObjectClass * owner, int x, int y) :
 	BASECLASS(),
-	Owner(owner),
+	YR_RAW_LINK(Owner)(owner),
 	ImageData(NULL),
 	IsToDelete(false)
 {
@@ -89,7 +89,12 @@ AlphaShapeClass::AlphaShapeClass(ObjectClass * owner, int x, int y) :
 	ImageData = image;
 	DrawRect = Rect(x, y, image->Get_Width(), image->Get_Height());
 	AlphaShapes.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+	ObjectLinks::Changed(this);
+#else
 	ObjectPtrTracker.Add(this);
+#endif
 
 	if (!BrightnessCalculated) {
 		Calculate_Brightness_Table();
@@ -99,13 +104,18 @@ AlphaShapeClass::AlphaShapeClass(ObjectClass * owner, int x, int y) :
 // FUNCTION: GAMEMD 0x00420AF0
 AlphaShapeClass::AlphaShapeClass(void) :
 	BASECLASS(),
-	Owner(NULL),
+	YR_RAW_LINK(Owner)(NULL),
 	DrawRect(0, 0, 0, 0),
 	ImageData(NULL),
 	IsToDelete(false)
 {
 	AlphaShapes.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+	ObjectLinks::Changed(this);
+#else
 	ObjectPtrTracker.Add(this);
+#endif
 
 	if (!BrightnessCalculated) {
 		Calculate_Brightness_Table();
@@ -122,7 +132,11 @@ AlphaShapeClass::AlphaShapeClass(NoInitClass const & x) :
 AlphaShapeClass::~AlphaShapeClass(void)
 {
 	AlphaShapes.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Unregister(this);
+#else
 	ObjectPtrTracker.Delete(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00420D40
@@ -160,9 +174,12 @@ HRESULT STDMETHODCALLTYPE AlphaShapeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::Restoring(this);
+#endif
 		new (this) AlphaShapeClass(NoInitClass());
 
-		Swizzle_Pointer(&Owner);
+		Swizzle_Pointer(&YR_RAW_LINK(Owner));
 		ImageData = NULL;
 	}
 	return(result);

@@ -25,9 +25,10 @@ class AnimClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		StageClass Animation;
 		AnimTypeClass * Type;
-		ObjectClass * OwnerObject;
+		YR_OBJECT_LINK(ObjectClass, OwnerObject);
 		unsigned int unknown_D0;
 		LightConvertClass * LightConvert;
 		int LightConvertIndex;
@@ -48,7 +49,7 @@ class AnimClass : public ObjectClass
 
 		char TranslucencyLevel;
 		bool TimeToDie;
-		BulletClass * AttachedBullet;
+		YR_OBJECT_LINK(BulletClass, AttachedBullet);
 		HouseClass * Owner;
 		int LoopDelay;
 		double Accum;

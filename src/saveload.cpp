@@ -15,10 +15,18 @@
 #include "saveformat.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
+#include "game/engine_scenario.h"
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
+#include "game/building_index.h"
+#include "game/production_index.h"
+#include "game/ares_sw.h"
+#include "game/ares_radar_jam.h"
+#include "game/ares_bounty.h"
+#include "game/common_rule_config.h"
 #include "game/spawn_save.h"
 #include "game/sidebar_scale.h"
+#include "tracker.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -175,6 +183,9 @@ CRCEngine Object_CRCs(void)
 	int i;
 	CRCEngine crc;
 	Scen->Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Config::AddSimulationRules(crc, *Rule);
+#endif
 
 #define DO_OBJ_CRC(VECTOR) \
 	for (i = 0; i < VECTOR.Count(); i++) { \
@@ -288,7 +299,8 @@ bool Put_All(IStream * stream, int save_net);
 bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	NativeSave::PendingFile pending;
+	if (!YR::Common::Engine::CanSave()) return false;
+    NativeSave::PendingFile pending;
 	const auto target = YR::Spawn::SavePath(file_name);
 	if (YR::Spawn::Enabled() && !CreateDirectoryA(YR::Spawn::SaveDirectory, nullptr) &&
 		GetLastError() != ERROR_ALREADY_EXISTS) return false;
@@ -411,7 +423,7 @@ bool Put_All(IStream * stream, int save_net)
 	HRESULT res;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (FAILED(Scen->Save(stream))) return false;
+	if (!YR::Common::Engine::CanSave() || FAILED(Scen->Save(stream))) return false;
 #else
 	Scen->Save(stream);
 #endif
@@ -773,12 +785,23 @@ bool Put_All(IStream * stream, int save_net)
 
 
 void __fastcall Free_Interface_Art(void);
-bool Get_All(IStream * stream, bool save_net);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+NativeSave::RandomState NativeSave::CaptureRandom()
+{
+	return {Scen->RandomNumber, ::Seed};
+}
+
+void NativeSave::RestoreRandom(const RandomState &state)
+{
+	Scen->RandomNumber = state.generator;
+	::Seed = state.seed;
+}
+
 void NativeSave::BeginScenarioLoad(int gameType)
 {
 #if defined(YR_X64_DX11)
+	YR::Display::quickBar = {};
 	YR::Display::Reset_Battlefield_Zoom();
 #endif
 	static_assert(GAME_NORMAL == NativeSave::Campaign && GAME_SKIRMISH == NativeSave::Skirmish);
@@ -789,20 +812,78 @@ void NativeSave::BeginScenarioLoad(int gameType)
 	Progress.Initialize(100.0, 0, 0);
 }
 
-bool NativeSave::ReadScenario(IStream *stream)
+bool NativeSave::ValidateScenarioRoots()
 {
-	return Get_All(stream, false);
+	return ValidRoot(PlayerPtr, Houses, Presence::Required)
+		&& ValidRoot(GasSystem, ParticleSystems, Presence::Optional);
+}
+
+void NativeSave::DiscardScenarioReferences()
+{
+	// Idempotent when the file loader has already left its swizzle scope.
+	Swizzler.Discard();
+	PlayerPtr = nullptr;
+	GasSystem = nullptr;
+	// Failed fixups leave null elements with nonzero counts. These lists
+	// borrow their entries, so discard the slots without visiting objects.
+	CurrentObject.Clear();
+	LogicTags.Clear();
+	MapTags.Clear();
+	ShowTimers.Clear();
+	DAT_008B41E0.Clear();
+	Logic.Init();
+	for (auto &layer : Map.Layer) layer.Init();
+	BuildingIndex::Clear();
+	ProductionIndex::Clear();
+	AresSW::ResetHover();
+	AresRadarJam::Clear();
+	AresBounty::Clear();
+}
+
+void NativeSave::DiscardUnownedRecords()
+{
+	// Bullets, parasites and supers subscribe before their animation slots
+	// are fixed up. With null slots their destructors cannot infer membership.
+	// No subscriptions from the failed world may run during animation teardown.
+	AnimPtrTracker.Clear();
+	// Normal cleanup reaches these records through their owners. Failed
+	// fixups left the owning slots empty. Each destructor unregisters itself.
+	auto discardOrphans = [](auto &records) {
+		while (records.Count()) delete records[records.Count() - 1];
+	};
+	discardOrphans(Actions);
+	discardOrphans(Events);
+	discardOrphans(WaypointPaths);
+	discardOrphans(SuperWeapons);
+	discardOrphans(SlaveManagers);
+}
+
+void NativeSave::DiscardScenarioRestore()
+{
+	// ReadScenario has already retired the previous world. Unresolved objects
+	// were never active, so their destructors must not run gameplay logic.
+	struct InactiveWorld {
+		bool active = GameActive;
+		InactiveWorld() { GameActive = false; }
+		~InactiveWorld() { GameActive = active; }
+	} inactive;
+	DiscardScenarioReferences();
+	DiscardUnownedRecords();
+	Clear_Scenario();
+	UserInputLocked = false;
+	ScenarioClass::WasGameSaved = false;
+	::Frame = 0;
 }
 
 void NativeSave::FinishScenarioLoad()
 {
+	// Post_Load_Game owns the single building and radar jam rebuilds.
 	Post_Load_Game();
 
 	Map.Init_IO();
 	Map.Activate(1);
 	Map.Reposition_Sidebar();
-	TiberiumClass::Init_Tiberium_Growth_System();
-	TiberiumClass::Init_Tiberium_Spread_System();
+	// TiberiumClass::Load restored both scheduled queues in their saved order.
 	Map.Complete_Radar_Refresh();
 	ScenarioActive = true;
 	TacticalActive = true;
@@ -810,6 +891,8 @@ void NativeSave::FinishScenarioLoad()
 	Free_Interface_Art();
 }
 #else
+bool Get_All(IStream * stream, bool save_net);
+
 // FUNCTION: GAMEMD 0x0067E440
 bool Load_Game(const char * file_name)
 {
@@ -866,7 +949,11 @@ bool Load_Game(const char * file_name)
 #endif
 
 // FUNCTION: GAMEMD 0x0067E730
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool NativeSave::ReadScenario(IStream *stream, std::optional<RandomState> &saved)
+#else
 bool Get_All(IStream * stream, bool save_net)
+#endif
 {
 	int i;
 	HRESULT res;
@@ -874,6 +961,10 @@ bool Get_All(IStream * stream, bool save_net)
 	Clear_Scenario();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(Scen->Load(stream))) return false;
+	// Capture before legacy constructors consume any game randomness.
+	// Keep this checkpoint until post-load initialization has also finished.
+	saved = CaptureRandom();
+	const int savedID = Scen->UniqueID;
 #else
 	Scen->Load(stream);
 #endif
@@ -1229,12 +1320,16 @@ bool Get_All(IStream * stream, bool save_net)
 		return(false);
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	KamikazeInstance.Clear();
+#endif
 	if (FAILED(KamikazeInstance.Load(stream))) {
 		return(false);
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	BombListInstance.Clear();
+#endif
 	if (FAILED(BombListInstance.Load(stream))) {
 		return(false);
 	}
@@ -1284,6 +1379,9 @@ bool Get_All(IStream * stream, bool save_net)
 		ScenarioClass::WasGameSaved = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Scen->UniqueID = savedID;
+#endif
 	return(true);
 }
 
@@ -1465,9 +1563,11 @@ int Load_Misc_Values(IStream * stream)
 	HRESULT res;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	res = NativeSave::ReadSwizzledReference(stream, GasSystem);
+	// Reject invalid roots while the OLE objects are still owned by the
+	// restore transaction, before publishing links or derived indexes.
+	res = NativeSave::ReadSwizzledReference(stream, GasSystem, RTTI_PARTICLESYSTEM);
 	if (FAILED(res)) return res;
-	res = NativeSave::ReadSwizzledReference(stream, PlayerPtr);
+	res = NativeSave::ReadSwizzledReference(stream, PlayerPtr, RTTI_HOUSE, NativeSave::Presence::Required);
 	if (FAILED(res)) return res;
 #else
 	res = stream->Read(&GasSystem, sizeof(GasSystem), NULL);

@@ -42,9 +42,12 @@ void Run(void (*check)(bool, const char *))
     }
     UnitTypeClass car("TCAR");
     struct Passenger final : UnitClass {
+        int losses = 0, removals = 0;
         Passenger(UnitTypeClass &type, HouseClass &owner) { Class = &type; House = &owner; }
         ~Passenger() override { Class = nullptr; House = nullptr; }
         bool Limbo() override { IsInLimbo = true; return true; }
+        void RegisterDestruction(TechnoClass*) override { ++losses; }
+        void Delete_Me() override { ++removals; }
     } passenger(car, owner);
     car.Size = 2.6;
     check(!north.Accepts_Passenger(&passenger), "network size limit blocks oversized vehicles");
@@ -66,12 +69,43 @@ void Run(void (*check)(bool, const char *))
     auto *last = host == &north ? &south : &north;
     check(host && host->Cargo.How_Many() == 1 && last->Cargo.How_Many() == 0,
         "reverse-order rebuild reuses one serialized passenger chain");
+    ObjectLinks::Dispatch(&other, true); // publish the original host before the move
+    if (host) host->Cargo.OperatorPresent = 1;
+    last->Cargo.OperatorPresent = 0;
     if (host) host->Kill_Cargo(nullptr);
-    check(host && !host->Cargo.Is_Something_Attached() && last->Pip_Count() == 1,
+    check(host && !host->Cargo.Is_Something_Attached() && last->Pip_Count() == 1 &&
+        host->Cargo.OperatorPresent < 0 && last->Cargo.OperatorPresent < 0,
         "explosion at one entrance passes cargo and pips to the surviving building");
+    check(ObjectLinks::Dispatch(&passenger, true) == 1 && host && !host->Cargo.How_Many() &&
+        !last->Cargo.How_Many() && !last->Cargo.Attached_Object() && !last->Pip_Count() &&
+        !ObjectLinks::Dispatch(&passenger, true), "only the new tunnel host retires the transferred passenger");
+    if (!last->Cargo.How_Many()) last->Absorb_Passenger(&passenger);
     check(last->Passenger_Cargo().Detach_Object() == &passenger && !last->Cargo.How_Many(),
         "removing the host preserves occupants and allows ejection through another entrance");
     check(!last->Has_Deploy_Occupants(), "empty tunnel no longer offers Deploy");
+    if (host) {
+        // The saved chain can register either before or after an empty lower ID.
+        for (bool occupiedFirst : {false, true}) {
+            BuildingIndex::Clear();
+            last->Cargo.Attach(&passenger);
+            ObjectLinks::Dispatch(&other, true);
+            BuildingIndex::Synchronize(occupiedFirst ? last : host);
+            BuildingIndex::Synchronize(occupiedFirst ? host : last);
+            check(BuildingIndex::TunnelHost(*last) == host && host->Cargo.Attached_Object() == &passenger &&
+                !last->Cargo.Attached_Object() && ObjectLinks::Dispatch(&passenger, true) == 1 &&
+                !host->Cargo.How_Many() && !last->Cargo.How_Many() && !ObjectLinks::Dispatch(&passenger, true),
+                "both tunnel restore orders publish exactly one current passenger owner");
+        }
+        host->Absorb_Passenger(&passenger);
+        ObjectLinks::Dispatch(&other, true);
+        last->Kill_Cargo(nullptr);
+        check(BuildingIndex::TunnelHost(*host) == host && host->Cargo.How_Many() == 1 &&
+            !passenger.losses && !passenger.removals, "removing a non-host preserves the occupied network");
+        host->Kill_Cargo(nullptr);
+        check(!BuildingIndex::TunnelHost(*host) && !host->Cargo.How_Many() && !last->Cargo.How_Many() &&
+            passenger.losses == 1 && passenger.removals == 1 && !ObjectLinks::Dispatch(&passenger, true),
+            "the final entrance retires its passenger once and leaves no reverse link");
+    }
     for (auto *site : { &north, &south, &other, &rival }) {
         BuildingIndex::Remove(site);
         site->IsDown = false;

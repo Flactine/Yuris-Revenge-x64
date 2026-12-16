@@ -5,6 +5,7 @@
 #pragma once
 
 #include "coord.h"
+#include "objectlinks.h"
 #include "face.h"
 #include "globals.h"
 #include "irtti.h"
@@ -82,6 +83,9 @@ class AbstractClass : public IPersistStream, public IRTTITypeInfo, public INotic
 		virtual void Init(void);
 		void BecomeUntargetable(void);
 		virtual void Detach(AbstractClass const * target, bool all = true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual void Collect_Object_Links(ObjectLinks::Collector&) const {}
+#endif
 
 		virtual RTTIType Fetch_RTTI(void) const = 0;
 		virtual int Fetch_Object_Size(void) const = 0;

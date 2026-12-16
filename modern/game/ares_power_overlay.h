@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "game/common_presentation.h"
 #include "building.h"
 #include "rules.h"
 #include "shapeset.h"
@@ -16,11 +17,7 @@ struct Markers {
     template<class Emit>
     void Draw(Point2D center, unsigned tick, int period, Emit emit) const
     {
-        if (period < 2) period = 2;
-        const auto phase = tick % period;
-        const auto frame = [=](ShapeSet const *shape) {
-            return int(static_cast<unsigned long long>(shape->Get_Count()) * phase / period);
-        };
+        const auto frame = [=](const ShapeSet* shape) { return Common::LocalFrame(shape, tick, period); };
         // Ares offsets apply only when the viewer actually sees both shapes.
         if (wrench) emit(wrench, frame(wrench), power ? center - Point2D(7, 7) : center);
         if (power) emit(power, frame(power), wrench ? center + Point2D(18, 18) : center);

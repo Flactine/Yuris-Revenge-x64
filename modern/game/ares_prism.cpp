@@ -309,9 +309,13 @@ void StyleLaser(LaserDrawClass &laser, BuildingClass const &tower, WeaponTypeCla
 void Connect(BuildingClass &sender, BuildingClass &receiver)
 {
     if (&sender == &receiver || sender.Prism.Root) return;
-    if (!receiver.Prism.Root) receiver.Prism.Root = &receiver;
+    if (!receiver.Prism.Root) {
+        receiver.Prism.Root = &receiver;
+        ObjectLinks::Changed(&receiver);
+    }
     auto &p = sender.Prism;
     p.Root = receiver.Prism.Root;
+    ObjectLinks::Changed(&sender);
     p.Depth = receiver.Prism.Depth + 1;
     sender.PrismStage = 2;
     sender.PrismSupportTarget = &receiver;
@@ -333,6 +337,7 @@ void Cancel(BuildingClass &tower)
         auto *parent = b->PrismSupportTarget;
         Unlink(*b);
         b->Prism = {};
+        ObjectLinks::Changed(b);
         b->DelayBeforeFiring = b->PrismStage = b->SupportingPrisms = 0;
         if (b == &tower) break;
         b = parent;
@@ -348,6 +353,7 @@ void Start(BuildingClass &tower)
     tower.PrismTargetCoords.X = tower.IsOverpowered && tower.Get_Secondary_Weapon() ? 1 : 0;
     tower.PrismStage = 1;
     p.Root = &tower;
+    ObjectLinks::Changed(&tower);
     p.Depth = 0;
     std::vector<BuildingClass *> tree{&tower};
     if (tower.PrismSupportTarget) {
@@ -362,6 +368,7 @@ void Start(BuildingClass &tower)
                     !Allowed(*child, parent, tower)) Cancel(*child);
                 else {
                     child->Prism.Root = &tower;
+                    ObjectLinks::Changed(child);
                     child->Prism.Depth = parent.Prism.Depth + 1;
                     tree.push_back(child);
                     --budget;

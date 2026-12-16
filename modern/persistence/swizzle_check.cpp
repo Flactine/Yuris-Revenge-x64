@@ -168,8 +168,19 @@ int main()
 	static_assert(!SaveFormat::Accepts(2, 0x6400001D));
 	static_assert(!SaveFormat::Accepts(2, 0x6400001E));
 	static_assert(!SaveFormat::Accepts(2, 0x6400001F));
-	static_assert(SaveFormat::Accepts(2, 0x64000020));
+	static_assert(!SaveFormat::Accepts(2, 0x64000020));
 	static_assert(!SaveFormat::Accepts(2, 0x64000021));
+	static_assert(!SaveFormat::Accepts(3, 0x64000020));
+	static_assert(!SaveFormat::Accepts(3, 0x64000021));
+	static_assert(!SaveFormat::Accepts(3, 0x64000022));
+	static_assert(!SaveFormat::Accepts(4, 0x64000021));
+	static_assert(!SaveFormat::Accepts(4, 0x64000022));
+	static_assert(!SaveFormat::Accepts(4, 0x64000023));
+	static_assert(!SaveFormat::Accepts(5, 0x64000022));
+	static_assert(!SaveFormat::Accepts(5, 0x64000023));
+	static_assert(SaveFormat::Accepts(5, 0x64000024));
+	static_assert(!SaveFormat::Accepts(5, 0x64000025));
+	static_assert(!SaveFormat::Accepts(6, 0x64000024));
 	static_assert(!SaveFormat::Accepts(1, 178328));
 	static_assert(!SaveFormat::Accepts(2, 0x64000001));
 	static_assert(!SaveFormat::Accepts(2, 0x64000002));
@@ -196,6 +207,17 @@ int main()
 	manager.Here_I_Am(5, token(99));
 	manager.Here_I_Am(5, token(100));
 	Require(FAILED(manager.Reset()), "conflicting mapping must fail");
+	for (int category : {-1, 7, 8}) {
+		void *typed = token(5), *plain = token(5);
+		Require(manager.Request(&typed, 7) == S_OK && manager.Swizzle(&plain) == S_OK &&
+			manager.Announce(5, token(100), category) == S_OK, "register typed request and alias");
+		const auto result = manager.Reset();
+		Require(category == 7 ? result == S_OK && typed == token(100) && plain == typed :
+			result == DISP_E_TYPEMISMATCH && !typed && !plain, "category checked before publishing either slot");
+	}
+	manager.Announce(5, token(100), 7);
+	manager.Announce(5, token(100), 7);
+	Require(manager.Reset() == E_INVALIDARG, "duplicate typed announcement fails even at the same address");
 	Require(manager.Swizzle(nullptr) == E_POINTER && FAILED(manager.Reset()), "registration error is latched");
 	void* reference = token(5);
 	manager.Swizzle(&reference);

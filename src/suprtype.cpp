@@ -150,6 +150,9 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x006CE740
 SuperWeaponTypeClass::~SuperWeaponTypeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresSW::ResetHover();
+#endif
 	SuperWeaponTypes.Delete(this);
 }
 
@@ -391,7 +394,7 @@ ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * ob
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (PlayerPtr && unsigned(HeapID) < unsigned(PlayerPtr->SuperWeapon.Count()))
-		return (SW.Shroud || !Map.Is_Shrouded(Coord(cell))) && AresSW::Valid(*PlayerPtr->SuperWeapon[HeapID], cell, false) ? Action : ACTION_NO_FORCE_SHIELD;
+		return (SW.Shroud || !Map.Is_Shrouded(Coord(cell))) && AresSW::PreviewTarget(*PlayerPtr->SuperWeapon[HeapID], cell) ? Action : ACTION_NO_FORCE_SHIELD;
 #endif
 	if (Type == 10) {
 		if (Is_Target_Building(object)) {
@@ -418,5 +421,11 @@ void SuperWeaponTypeClass::Detach(AbstractClass const *target, bool all)
 	Powers.Detach(target);
 	SW.Designators.DetachType(*target);
 	SW.Inhibitors.DetachType(*target);
+	switch (target->Fetch_RTTI()) {
+		case RTTI_UNITTYPE: case RTTI_INFANTRYTYPE: case RTTI_AIRCRAFTTYPE: case RTTI_BUILDINGTYPE:
+			AresSW::ResetHover();
+			break;
+		default: break;
+	}
 }
 #endif

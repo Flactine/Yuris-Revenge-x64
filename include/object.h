@@ -54,6 +54,7 @@ class ObjectClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		enum {
 			PARACHUTE_MAX_FALL_RATE = -3,
 			NO_PARACHUTE_MAX_FALL_RATE = -100,
@@ -61,7 +62,7 @@ class ObjectClass : public AbstractClass
 
 		Coord Riser;
 
-		ObjectClass * Next;
+		YR_OBJECT_LINK(ObjectClass, Next);
 
 		TagClass * Tag;
 

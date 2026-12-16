@@ -19,6 +19,7 @@
 #include "animtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
+#include "game/common_config.h"
 #include "game/ares_emp.h"
 #include "warhead.h"
 #endif
@@ -966,7 +967,11 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		LandTargeting = ini.Get_Int(IniName, "LandTargeting", LandTargeting);
 		NavalTargeting = ini.Get_Int(IniName, "NavalTargeting", NavalTargeting);
 		Speed = ini.Get_SpeedType(IniName, "SpeedType", Speed);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CanBeHidden = YR::Common::Config::Key{ArtINI, IniName, "CanBeHidden"}.Boolean(CanBeHidden);
+#else
 		CanBeHidden = ArtINI.Get_Bool(IniName, "CanBeHidden", CanBeHidden);
+#endif
 		IsTypeImmune = ini.Get_Bool(IniName, "TypeImmune", IsTypeImmune);
 		WalkRate = ini.Get_Int(IniName, "WalkRate", WalkRate);
 		IdleRate = ini.Get_Int(IniName, "IdleRate", IdleRate);
@@ -1377,15 +1382,15 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		PassengerChance[2] = ini.Get_Int(IniName, "Survivor.ElitePassengerChance", PassengerChance[2]);
 		// Probe the registered side keys once per INI layer. Allocate only up to the last override.
 		for (int side = 0; side < Sides.Count(); ++side) {
-			char key[40], name[128];
+			char key[40];
 			sprintf_s(key, "Survivor.Side%d", side);
-			if (!ini.Get_String(IniName, key, "", name, sizeof(name))) continue;
-			const int id = InfantryTypeClass::From_Name(name);
-			if (id < 0 && side >= SurvivorBySide.Count()) continue;
+			InfantryTypeClass *survivor = nullptr;
+			if (!YR::Common::Config::Key{ini, IniName, key}.Existing(InfantryTypes, survivor)) continue;
+			if (!survivor && side >= SurvivorBySide.Count()) continue;
 			while (SurvivorBySide.Count() <= side) {
 				if (!SurvivorBySide.Add(nullptr)) return false;
 			}
-			SurvivorBySide[side] = id >= 0 ? InfantryTypes[id] : nullptr;
+			SurvivorBySide[side] = survivor;
 		}
 		PromotePassengers = ini.Get_Bool(IniName, "Promote.IncludePassengers", PromotePassengers);
 		ProtectedDriver = ini.Get_Bool(IniName, "ProtectedDriver", ProtectedDriver);

@@ -14,6 +14,9 @@
 #include "globals.h"
 #include "geometry.h"
 #include "cell.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/common_coverage.h"
+#endif
 #include "lightstorm.h"
 #include "_alpha.h"
 #include "_bench.h"
@@ -4501,7 +4504,7 @@ void CellClass::ReduceShroudCounter(void)
 reveal:
 		if (ShroudCounter <= 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!IsMapped || !IsVisible) ShroudChanges::state.Changed(CellID);
+			if (!YR::Common::Coverage::Revealed(*this)) ShroudChanges::state.Changed(CellID);
 #endif
 			IsMapped = true;
 			IsVisible = true;
@@ -4538,7 +4541,7 @@ void CellClass::IncreaseShroudCounter(void)
 void CellClass::Unshroud(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!IsMapped || !IsVisible) ShroudChanges::state.Changed(CellID);
+	if (!YR::Common::Coverage::Revealed(*this)) ShroudChanges::state.Changed(CellID);
 #endif
 	IsMapped = true;
 	IsVisible = true;

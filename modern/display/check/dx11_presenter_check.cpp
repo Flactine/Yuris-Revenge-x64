@@ -687,6 +687,20 @@ int CheckSpritePresentation(Dx11Presenter& presenter, Rgb565FrameView input)
     tables[257] = 0x07e0;
     const SpriteRasterInput scene{3, 2, pixels, alpha, commands, rows, bytes, tables};
 
+    // Only a valid request that depends on an unavailable previous output
+    // can be retried with the retained overlay expanded into commands.
+    constexpr std::array<unsigned short, 6> base{};
+    constexpr std::array identity{SpriteRasterCommand::Base_Update(0, 0, 0)};
+    SpriteRasterInput retained{3, 2, {}, {}, identity, rows, {}, {}};
+    retained.planes = {base.data(), 6, {}, {}, {2, 1}};
+    retained.planes.keepColor = {1, 1, 3, 2};
+    if (presenter.Submit_Sprite_Scene(retained) != Dx11Presenter::MissingSpriteOutput)
+        return Fail("Unrecognized missing retained output");
+    retained.commands = {};
+    const auto invalid = presenter.Submit_Sprite_Scene(retained);
+    if (!FAILED(invalid) || invalid == Dx11Presenter::MissingSpriteOutput)
+        return Fail("Invalid input requested a retained overlay retry");
+
     HRESULT result = presenter.Submit_Sprite_Scene(scene);
     if (FAILED(result) || result == S_FALSE) return Fail("Submit a GPU-resident scene", result);
     result = presenter.Redraw();
@@ -927,8 +941,15 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
         const std::array<unsigned short, 4> upper{0xffff, key, key, 0xffff};
         Set_Battle_Hud(lower.data(), 8, {11, 8, 14, 10}, 0);
         Set_Battle_Hud(upper.data(), 4, {12, 8, 14, 10}, 3);
+        // A compact top-right panel must leave the pixels just below it intact,
+        // including on retained redraw and after returning to the normal HUD.
+        const std::array<unsigned short, 4> radar{0xf800, 0x07e0, 0x001f, 0xffff};
+        Set_Battle_Hud(radar.data(), 4, {15, 0, 17, 2}, BattleHud::RadarSlot);
+        Set_Battle_Hud(radar.data(), 4, {15, 3, 17, 5}, BattleHud::DrawerSlot);
         std::array<unsigned, client.cx * client.cy> expected{};
-        for (unsigned phase = 0; phase < 4; ++phase) {
+        for (unsigned phase = 0; phase < 7; ++phase) {
+            battlePresentation.drawerWidth = phase < 2 ? 2 - phase : 0;
+            battlePresentation.radarLift = phase == 1 ? 1 : 0;
             if (phase == 1) {
                 lower[0] = 0x001f;
                 Set_Battle_Hud(lower.data(), 8, {11, 8, 14, 10});
@@ -939,6 +960,11 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
                 battlePresentation.outside = {2, 3};
             }
             if (phase == 3) battlePresentation.crop = {2, 1, world.cx - 1, world.cy - 1};
+            if (phase >= 4) {
+                battlePresentation.panelWidth = 2;
+                battlePresentation.shift = phase == 6 ? 0 : phase - 3;
+                Set_Battle_Hud(radar.data(), 4, {15, 0, 17, 2}, BattleHud::RadarSlot);
+            }
             for (LONG y = 0; y < client.cy; ++y) for (LONG x = 0; x < client.cx; ++x) {
                 auto& pixel = expected[y * client.cx + x];
                 const auto hit = Map_Viewport_Point(viewport, logical, {x, y});
@@ -947,12 +973,21 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
                 POINT src = p;
                 if (PtInRect(&dest, p)) {
                     src = Map_Viewport_Point(dest, world, p).logical;
-                    if (phase == 3) {
-                        src = Map_Viewport_Point(dest, {world.cx - 3, world.cy - 2}, p).logical;
+                    if (phase >= 3) {
+                        const POINT moved{p.x + LONG(battlePresentation.shift), p.y};
+                        if (moved.x >= dest.right) {
+                            if (p.x >= 15 && p.y < 2)
+                                pixel = p.y ? (p.x == 15 ? 0xff0000ff : 0xffffffff)
+                                            : (p.x == 15 ? 0xffff0000 : 0xff00ff00);
+                            else pixel = 0xff10141d;
+                            continue;
+                        }
+                        src = Map_Viewport_Point(dest, {world.cx - 3, world.cy - 2}, moved).logical;
                         src.x += 2;
                         src.y++;
                     }
-                    if (phase >= 2 && (src.x < 1 || src.x >= world.cx - 1 || src.y < 1 || src.y >= world.cy - 2)) {
+                    if (phase >= 2 && !(phase >= 4 && p.x >= 15 && p.y < 2) &&
+                        (src.x < 1 || src.x >= world.cx - 1 || src.y < 1 || src.y >= world.cy - 2)) {
                         pixel = 0xff000000;
                         continue;
                     }
@@ -960,6 +995,10 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
                 } else if (p.x >= dest.right) src.x += source.cx - logical.cx;
                 else if (p.x >= left) src.y += world.cy - 9;
                 unsigned c = pixels[src.y * source.cx + src.x];
+                const int radarY = p.y + int(battlePresentation.radarLift);
+                if ((phase < 2 || phase >= 4) && p.x >= 15 && radarY < 2) c = radar[radarY * 2 + p.x - 15];
+                if (phase < 2 && p.x >= 15 + LONG(phase) && p.y >= 3 && p.y < 5)
+                    c = radar[(p.y - 3) * 2 + p.x - 15 - phase];
                 if (phase < 2 && p.x >= 11 && p.x < 14 && p.y >= 8 && p.y < 10) {
                     const auto under = lower[(p.y - 8) * 4 + p.x - 11];
                     if (under != key) c = under;

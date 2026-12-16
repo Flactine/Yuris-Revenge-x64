@@ -172,7 +172,7 @@ HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LONG references = RefCount;
-	HRESULT result = Read_Native_Object(stream, this, Fetch_Object_Size());
+	HRESULT result = Read_Native_Object(stream, this, Fetch_Object_Size(), Fetch_RTTI());
 	if (FAILED(result)) return result;
 	RefCount = references;
 	return S_OK;

@@ -5,11 +5,12 @@
 #include "house.h"
 #include "rules.h"
 #include "_rules.h"
+#include "game/common_orders.h"
 
 namespace YR::TogglePower {
 inline bool Eligible(BuildingClass const &b)
 {
-    if (!b.Class || !b.IsActive || b.IsInLimbo || !b.IsDown || b.Strength <= 0 ||
+    if (!Common::Orders::CanOrder(b) || !b.Class || !b.IsDown ||
         b.EMPLockRemaining || b.IsBeingWarpedOut() || b.IsWarpingIn() ||
         b.Class->IsFirestormWall || !b.Class->IsCanTogglePower ||
         !(b.Class->Drain > 0 || b.Class->IsPowered)) return false;

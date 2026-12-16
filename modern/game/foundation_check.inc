@@ -116,6 +116,43 @@ static void FoundationChecks(RulesClass &)
         Check(!tile.OccupierPtr && !last.OccupierPtr &&
             tile.OccupyHeightsCoveringMe == 2 && last.OccupyHeightsCoveringMe == 0,
             "map removal frees the tail and preserves cover from other buildings");
+
+        auto retiring = std::make_unique<BuildingTypeClass>("F_RETIRING");
+        retiring->IsFootprint = retiring->CanHideThings = true;
+        retiring->OccupyHeight = 3;
+        retiring->Read_Foundation(art, image, retiring->Name());
+        const int drawn = Map.Layer[LAYER_GROUND].Count();
+        const int active = Logic.Count();
+        auto placed = [&] {
+            auto site = std::make_unique<BuildingClass>(retiring.get(), &owner);
+            site->IsDiscoveredByPlayer = site->IsDown = true;
+            site->IsInLimbo = false;
+            site->Position = Coord(128, 128, 0);
+            Map.AddContentAt(&origin, site.get());
+            Map.Submit(site.get());
+            Logic.Submit(site.get());
+            Check(last.OccupierPtr == site.get() && Map.Layer[LAYER_GROUND].Count() == drawn + 1 &&
+                Logic.Count() == active + 1, "building registered on custom cells, ground and logic layers");
+            if (!GameActive && site->CountedAsOwned) owner.Tracking_Remove(site.get());
+            return site;
+        };
+        auto released = [&] {
+            return !tile.OccupierPtr && !last.OccupierPtr && tile.OccupyHeightsCoveringMe == 2 &&
+                last.OccupyHeightsCoveringMe == 0 && Map.Layer[LAYER_GROUND].Count() == drawn &&
+                Logic.Count() == active;
+        };
+        {
+            auto site = placed();
+            StreamFixture empty;
+            SwizzleLoadScope scope;
+            Check(FAILED(site->Load(&empty)), "reject an empty image over a placed building");
+        }
+        Check(released(), "failed in-place restore frees old map and logic registrations exactly once");
+        {
+            auto site = placed();
+            retiring.reset();
+        }
+        Check(released(), "type-first destruction clears the original footprint and layers exactly once");
         Map.CellZones = zones;
         Map.CellSubzones = subzones;
         Map.CellZoneCount = zoneCount;

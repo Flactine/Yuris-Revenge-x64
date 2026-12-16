@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "geometry.h"
+#include "production_index.h"
+#include "engine_production.h"
+#include "globals.h"
+#include "_rules.h"
+#include "rules.h"
+#include "house.h"
+#include "factory.h"
+#include "unit.h"
+#include "airctype.h"
+#include <map>
+#include <optional>
+#include <unordered_map>
+#include <tuple>
+
+namespace ProductionIndex {
+namespace {
+using Order = std::uint64_t;
+using Key = std::tuple<HouseClass const *, ObjectTypeClass const *, Order>;
+struct Record {
+    Order order{};
+    TechnoClass const *product{};
+    HouseClass const *owner{};
+    TechnoTypeClass const *type{};
+    bool gatherer{};
+    // MSVC allocates buckets even for a default-constructed empty table.
+    // Factories without a waiting list need no such allocation.
+    std::optional<std::unordered_map<TechnoTypeClass const *, int>> waiting;
+    std::int64_t queuedPads{};
+    Order padRevision{};
+};
+Order lastOrder{};
+std::unordered_map<FactoryClass const *, Record> records;
+// Factories is append-only except for stable erases. The ordinal breaks
+// ties exactly as that vector does, even if a later factory starts first.
+// Pointers partition keys only. No decision depends on address order.
+std::map<Key, FactoryClass *> products;
+std::unordered_map<TechnoClass const *, FactoryClass *> byProduct;
+std::unordered_map<HouseClass const *, std::unordered_map<int, int>> hidden;
+
+struct PadRules {
+    RulesClass const *rules{};
+    int count{};
+    Order revision{};
+    std::unordered_map<int, int> weights;
+    std::unordered_map<CounterClass const *, std::int64_t> active;
+    int Weight(int id) const {
+        auto it = weights.find(id);
+        return it == weights.end() ? 0 : it->second;
+    }
+    int Weight(TechnoTypeClass const *type) const {
+        return type && type->Fetch_RTTI() == RTTI_AIRCRAFTTYPE ? Weight(type->Fetch_Heap_ID()) : 0;
+    }
+    void Ensure() {
+        if (rules == Rule && count == Rule->PadAircraft.Count()) return;
+        rules = Rule;
+        count = rules->PadAircraft.Count();
+        ++revision;
+        active.clear();
+        weights.clear();
+        // Once per rule revision. Preserve duplicate INI entries, which
+        // multiply both the active and the reserved count in the old sum.
+        for (int i = 0; i < count; ++i)
+            if (auto *type = rules->PadAircraft[i]) ++weights[type->Fetch_Heap_ID()];
+    }
+    void Adjust(CounterClass const *counts, int id, int delta) {
+        if (auto it = active.find(counts); it != active.end())
+            it->second += std::int64_t(delta) * Weight(id);
+    }
+} pads;
+
+void Unlink(Record &r) {
+    if (!r.product) return;
+    products.erase({r.owner, r.type, r.order});
+    if (r.gatherer) products.erase({r.owner, nullptr, r.order});
+    byProduct.erase(r.product);
+    r.product = nullptr;
+    r.owner = nullptr;
+    r.type = nullptr;
+}
+FactoryClass *First(HouseClass const *owner, ObjectTypeClass const *type) {
+    auto it = products.lower_bound({owner, type, 0});
+    if (it == products.end() || std::get<0>(it->first) != owner || std::get<1>(it->first) != type) return nullptr;
+    return it->second;
+}
+void AddThief(HouseClass const *owner, int id) {
+    if (owner && id >= 0) ++hidden[owner][id];
+}
+void RemoveThief(HouseClass const *owner, int id) {
+    auto house = hidden.find(owner);
+    if (house == hidden.end()) return;
+    auto &counts = house->second;
+    auto it = counts.find(id);
+    if (it != counts.end() && !--it->second) counts.erase(it);
+    if (counts.empty()) hidden.erase(house);
+}
+}
+
+int Hidden(HouseClass const &owner, int id) {
+    auto house = hidden.find(&owner);
+    if (house == hidden.end()) return 0;
+    auto it = house->second.find(id);
+    return it == house->second.end() ? 0 : it->second;
+}
+void Register(FactoryClass &factory) {
+    records[&factory].order = ++lastOrder;
+}
+void Remove(FactoryClass &factory) {
+    auto it = records.find(&factory);
+    if (it == records.end()) return;
+    Unlink(it->second);
+    records.erase(it);
+}
+void ProductChanged(FactoryClass &factory) {
+    auto it = records.find(&factory);
+    if (it == records.end()) return;
+    auto &r = it->second;
+    Unlink(r);
+    auto *product = factory.Get_Object();
+    if (!product || !factory.Get_House()) return;
+    auto *type = product->TClass;
+    if (!type) return;
+    r.product = product;
+    r.type = type;
+    r.owner = factory.Get_House();
+    r.gatherer = product->Fetch_RTTI() == RTTI_UNIT && r.type->ResourceGatherer;
+    products.emplace(Key{r.owner, r.type, r.order}, &factory);
+    if (r.gatherer) products.emplace(Key{r.owner, nullptr, r.order}, &factory);
+    byProduct[product] = &factory;
+}
+void Converted(TechnoClass &product) {
+    if (auto it = byProduct.find(&product); it != byProduct.end()) ProductChanged(*it->second);
+}
+FactoryClass *Producing(HouseClass const &owner, ObjectTypeClass const *type) {
+    return type ? First(&owner, type) : nullptr;
+}
+FactoryClass *Gatherer(HouseClass const &owner) { return First(&owner, nullptr); }
+bool InProduction(TechnoClass const &product) {
+    auto it = byProduct.find(&product);
+    return it != byProduct.end() && it->second->Is_Building();
+}
+void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta) {
+    // Teardown can remove queued entries after the indexes are retired.
+    auto it = records.find(&factory);
+    if (it == records.end()) return;
+    auto &r = it->second;
+    if (!r.waiting) r.waiting.emplace();
+    auto &value = (*r.waiting)[&type];
+    value += delta;
+    if (!value) r.waiting->erase(&type);
+    if (r.padRevision == pads.revision && pads.rules)
+        r.queuedPads += std::int64_t(delta) * pads.Weight(&type);
+}
+int Waiting(FactoryClass const &factory, TechnoTypeClass const *type) {
+    auto it = records.find(&factory);
+    if (it == records.end() || !it->second.waiting) return 0;
+    auto &waiting = *it->second.waiting;
+    auto count = waiting.find(type);
+    return count == waiting.end() ? 0 : count->second;
+}
+void InvalidatePads() { pads.rules = nullptr; }
+std::int64_t Pads(HouseClass const &owner, FactoryClass const *factory) {
+    pads.Ensure();
+    auto [it, inserted] = pads.active.try_emplace(&owner.AAQuantity);
+    // First use per house after rule change or restore. No events exist
+    // for a restored counter image. Later edits use the per-type delta.
+    if (inserted) for (auto [id, weight] : pads.weights)
+        it->second += std::int64_t(owner.AAQuantity.Peek(id)) * weight;
+    auto found = records.find(factory);
+    if (found == records.end()) return it->second;
+    auto &r = found->second;
+    if (r.padRevision != pads.revision) {
+        r.queuedPads = 0;
+        // Once per factory/rule revision, distinct waiting types only.
+        if (r.waiting) for (auto [type, n] : *r.waiting)
+            r.queuedPads += std::int64_t(n) * pads.Weight(type);
+        r.padRevision = pads.revision;
+    }
+    return it->second + r.queuedPads + pads.Weight(r.type);
+}
+void Forget(HouseClass const &owner) {
+    hidden.erase(&owner);
+    pads.active.erase(&owner.AAQuantity);
+    // Only this house's surviving orders on teardown. Unlink also erases
+    // the optional gatherer alias, so reacquire the first remaining key.
+    while (true) {
+        auto it = products.lower_bound({&owner, nullptr, 0});
+        if (it == products.end() || std::get<0>(it->first) != &owner) break;
+        Unlink(records.at(it->second));
+    }
+}
+void Clear() {
+    records.clear();
+    products.clear();
+    byProduct.clear();
+    hidden.clear();
+    pads = {};
+    lastOrder = 0;
+}
+void Rebuild() {
+    Clear();
+    // Only after the swizzle barrier. The save contains neither hidden
+    // counts nor reverse product links. Read each source exactly once.
+    for (int i = 0; i < Units.Count(); ++i)
+        AddThief(Units[i]->House, Units[i]->EnteredByInfType);
+    for (int i = 0; i < Factories.Count(); ++i) {
+        auto &f = *Factories[i];
+        Register(f);
+        ProductChanged(f);
+        for (int n = 0; auto *type = YR::Common::Production::Engine::Orders::Queued(f, n); ++n)
+            AdjustQueue(f, *type, 1);
+    }
+}
+}
+
+void TechnoClass::Change_Hidden_Infantry(HouseClass *owner, InfantryType type) {
+    // Original ownership counts include vehicles temporarily in limbo,
+    // but not aircraft or buildings carrying the same passenger field.
+    if (Fetch_RTTI() != RTTI_UNIT) return;
+    ProductionIndex::RemoveThief(House, EnteredByInfType);
+    ProductionIndex::AddThief(owner, type);
+}
+int HouseClass::AircraftCounter::Increment(int id) {
+    const int before = Peek(id);
+    const int result = CounterClass::Increment(id);
+    ProductionIndex::pads.Adjust(this, id, Peek(id) - before);
+    return result;
+}
+int HouseClass::AircraftCounter::Decrement(int id) {
+    const int before = Peek(id);
+    const int result = CounterClass::Decrement(id);
+    ProductionIndex::pads.Adjust(this, id, Peek(id) - before);
+    return result;
+}
+void HouseClass::AircraftCounter::Clear() {
+    ProductionIndex::pads.active.erase(this);
+    CounterClass::Clear();
+}
+void HouseClass::AircraftCounter::ReleaseStorage() {
+    ProductionIndex::pads.active.erase(this);
+    CounterClass::ReleaseStorage();
+}
+HRESULT HouseClass::AircraftCounter::Load(IStream *stream) {
+    ProductionIndex::pads.active.erase(this);
+    return CounterClass::Load(stream);
+}

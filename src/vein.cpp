@@ -37,6 +37,10 @@
 #include "stimer.h"
 #include "sun.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#include <memory>
+#endif
 #include "tactical.h"
 #include "geometry.h"
 #include "terrtype.h"
@@ -96,13 +100,24 @@ inline VeinholeLogic::VeinholeLogic(bool) :
 // _$E201
 DynamicVectorClass<VeinholeMonsterClass *> VeinholeMonsterClass::VeinholeMonsters;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+VeinholeMonsterClass::VeinholeMonsterClass() :
+	GrowthLogic(true), CurrentState(IDLE), DesiredState(IDLE), CellID(CELL_NONE),
+	ShapeFrame(0), IsDead(false), IsToPuffGas(false), VeinCount(0)
+{
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0074C420
 VeinholeMonsterClass::VeinholeMonsterClass(NoInitClass const & x) :
 	BASECLASS(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GrowthLogic(x),
+#endif
 	Control(x),
 	LogicTimer(x)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	VeinholeMonsters.Add(this);
 	GrowthLogic.GrowthNodes = new CellNode[Rule->MaxVeinholeGrowth];
 	GrowthLogic.GrowthQueue = new PriorityQueueClass<CellNode>(Rule->MaxVeinholeGrowth);
@@ -111,6 +126,7 @@ VeinholeMonsterClass::VeinholeMonsterClass(NoInitClass const & x) :
 		GlobalGrowthState = new bool [Map_Cell_Count()];
 	}
 	GrowthLogic.GrowthState = new bool [Map_Cell_Count()];
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0074C5B0
@@ -186,12 +202,20 @@ static inline void Clear_Growth_Data(VeinholeMonsterClass * monster)
 	}
 
 	if (monster->GrowthLogic.GrowthNodes) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete[] monster->GrowthLogic.GrowthNodes;
+#else
 		delete monster->GrowthLogic.GrowthNodes;
+#endif
 		monster->GrowthLogic.GrowthNodes = NULL;
 	}
 
 	if (monster->GrowthLogic.GrowthState) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete[] monster->GrowthLogic.GrowthState;
+#else
 		delete monster->GrowthLogic.GrowthState;
+#endif
 		monster->GrowthLogic.GrowthState = NULL;
 	}
 
@@ -201,6 +225,16 @@ static inline void Clear_Growth_Data(VeinholeMonsterClass * monster)
 // FUNCTION: GAMEMD 0x0074C9F0
 VeinholeMonsterClass::~VeinholeMonsterClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Unresolved objects have never occupied the map in this process.
+	if (ObjectLinks::Unresolved(this) || CellID == CELL_NONE) {
+		IsSubmittedToLayer = false;
+		Clear_Growth_Data(this);
+		VeinholeMonsters.Delete(this);
+		if (ID != -1 && TargetTracker[ID] == this) TargetTracker.Remove_Index(ID);
+		return;
+	}
+#endif
 	for (int x = -2; x <= 2; x++) {
 		for (int y = -2; y <= 2; y++) {
 			Cell cell(CellID + Cell(x,y));
@@ -785,6 +819,51 @@ bool VeinholeMonsterClass::Load_All(IStream * stream)
 {
 	Reset();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear_Global_Data();
+	const int cells = Map_Cell_Count();
+	const int capacity = Rule->MaxVeinholeGrowth;
+	auto abort = [](HRESULT result) {
+		Swizzler.Fail(result);
+		Reset();
+		Clear_Global_Data();
+		return false;
+	};
+	int count;
+	HRESULT result = Read_Object_Count(stream, count);
+	if (FAILED(result)) return abort(result);
+	if (cells <= 0 || count > cells || (count && (capacity <= 0 || capacity > INT_MAX / sizeof(CellNode))))
+		return abort(STG_E_INVALIDHEADER);
+	try {
+		GlobalGrowthState = new bool[cells];
+		if (FAILED(result = Read_Exact(stream, GlobalGrowthState, cells))) return abort(result);
+		for (int i = 0; i < count; ++i) {
+			auto monster = std::make_unique<VeinholeMonsterClass>();
+			// Use the regular object loader to restore inherited references and
+			// keep incomplete records out of the live map and target registry.
+			ObjectLinks::Restoring(monster.get(), true);
+			result = monster->ObjectClass::Load(stream);
+			if (FAILED(result)) return abort(result);
+			new (monster.get()) VeinholeMonsterClass(NoInitClass());
+			auto &growth = monster->GrowthLogic;
+			if (growth.GrowthCount < 0 || growth.GrowthCount > capacity ||
+				unsigned(monster->CurrentState) >= STATE_COUNT || unsigned(monster->DesiredState) >= STATE_COUNT)
+				return abort(STG_E_INVALIDHEADER);
+			growth.GrowthState = new bool[cells];
+			if (FAILED(result = Read_Exact(stream, growth.GrowthState, cells))) return abort(result);
+			growth.GrowthNodes = new CellNode[capacity];
+			if (growth.GrowthCount && FAILED(result = Read_Exact(stream, growth.GrowthNodes,
+					ULONG(sizeof(CellNode) * growth.GrowthCount)))) return abort(result);
+			growth.GrowthQueue = new PriorityQueueClass<CellNode>(capacity);
+			if (!growth.GrowthQueue->Load(stream, growth.GrowthNodes, growth.GrowthCount))
+				return abort(STG_E_INVALIDHEADER);
+			if (!TargetTracker.Add_Index(monster->ID, monster.get()) || !VeinholeMonsters.Add(monster.get()))
+				return abort(E_OUTOFMEMORY);
+			monster.release();
+		}
+	} catch (const std::bad_alloc &) { return abort(E_OUTOFMEMORY); }
+	return true;
+#else
 	int cell_count = Map_Cell_Count();
 
 	int monster_count;
@@ -800,11 +879,7 @@ bool VeinholeMonsterClass::Load_All(IStream * stream)
 	for (int i = 0; i < monster_count; i++) {
 		VeinholeMonsterClass * monster = (VeinholeMonsterClass *)new char[sizeof(VeinholeMonsterClass)];
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		SwizzleID id;
-#else
 		LONG id;
-#endif
 		if (FAILED(stream->Read(&id, sizeof(id), NULL))) {
 			return(false);
 		}
@@ -841,12 +916,29 @@ bool VeinholeMonsterClass::Load_All(IStream * stream)
 	}
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0074ED60
 bool VeinholeMonsterClass::Save_All(IStream * stream)
 {
 	int monster_count = VeinholeMonsters.Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int cells = Map_Cell_Count();
+	if (FAILED(Write_Exact(stream, &monster_count, sizeof(monster_count))) ||
+		FAILED(Write_Exact(stream, GlobalGrowthState, cells))) return false;
+	for (int i = 0; i < monster_count; ++i) {
+		auto *monster = VeinholeMonsters[i];
+		auto &growth = monster->GrowthLogic;
+		if (!growth.GrowthQueue || growth.GrowthCount < 0 || growth.GrowthCount > Rule->MaxVeinholeGrowth ||
+			FAILED(Write_Native_Object(stream, monster, sizeof(*monster))) ||
+			FAILED(Write_Exact(stream, growth.GrowthState, cells)) ||
+			(growth.GrowthCount && FAILED(Write_Exact(stream, growth.GrowthNodes,
+				ULONG(sizeof(CellNode) * growth.GrowthCount)))) ||
+			!growth.GrowthQueue->Save(stream, growth.GrowthNodes)) return false;
+	}
+	return true;
+#else
 	if (FAILED(stream->Write(&monster_count, sizeof(monster_count), NULL))) {
 		return(false);
 	}
@@ -857,11 +949,7 @@ bool VeinholeMonsterClass::Save_All(IStream * stream)
 	}
 
 	for (int i = 0; i < monster_count; i++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		SwizzleID id = reinterpret_cast<SwizzleID>(VeinholeMonsters[i]);
-#else
 		LONG id = (LONG)VeinholeMonsters[i];
-#endif
 		if (FAILED(stream->Write(&id, sizeof(id), NULL))) {
 			return(false);
 		}
@@ -884,6 +972,7 @@ bool VeinholeMonsterClass::Save_All(IStream * stream)
 	}
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0074EEE0

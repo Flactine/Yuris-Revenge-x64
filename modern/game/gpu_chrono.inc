@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included inside YR::Display after the scene publication helpers.
 
-namespace {
-struct ChronoCue {
-    std::shared_ptr<FrozenScene> frozen;
-    int height = 0;
-    float factor = 0;
-    unsigned alpha = 0;
-    bool white = false;
-    bool chop = false;
-};
-
+namespace SpriteDetail {
 thread_local ChronoCue chronoCue;
 
 bool Queue_Transition(Surface& dest, SpriteRasterCommand cmd, const std::shared_ptr<FrozenScene>& source,
@@ -21,7 +12,7 @@ bool Queue_Transition(Surface& dest, SpriteRasterCommand cmd, const std::shared_
     try {
         cmd.firstRow = append.firstRow;
         batch.rows.push_back({});
-        batch.pending.push_back({cmd, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({cmd, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         if (source) batch.chrono = source;
         append.committed = true;
         return true;
@@ -45,7 +36,12 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
     const SpritePresentScope guard(&source);
     if (!guard || (!batch.frameActive && (!Get_Game_D3D11_Device(batch.device, batch.context) ||
         batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()))) return false;
-    if (batch.chrono) Flush_Sprite_Batch(); // Restarting a transition must not retain a chain of scenes.
+    if (batch.chrono) {
+        // A failed flush still references the previous cut. Never freeze
+        // that suffix into a second scene with nested replay dependencies.
+        Flush_Sprite_Batch();
+        if (!batch.pending.empty()) return false;
+    }
     try {
         auto frozen = std::make_shared<FrozenScene>();
         auto& image = frozen->scene;
@@ -61,8 +57,7 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
             image.height = bounds.Height;
             image.depth.assign(count, 0xffff);
             image.alpha.assign(count, 127);
-            image.commands.push_back({0, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0});
-            image.rows.push_back({});
+            image.Dispatch_Base(0, 0);
         }
         image.surface = nullptr; // The temporary surface may be destroyed before presentation.
         const SpriteLockScope suppress(&source);
@@ -95,6 +90,20 @@ bool Set_Chrono_White()
     return true;
 }
 
+static bool Render_Chrono(Surface& dest, const SpriteRasterCommand& command,
+    const std::shared_ptr<FrozenScene>& frozen, bool restore)
+{
+    if (Queue_Transition(dest, command, frozen, restore)) return true;
+    if (!Contains(dest.Get_Rect(), Bounds(command))) return false;
+    const auto* source = frozen->Software();
+    if (!source) return false;
+    auto* pixels = static_cast<unsigned short*>(dest.Lock());
+    if (!pixels) return false;
+    Replay_Transition(command, source, pixels, dest.Stride() / 2);
+    dest.Unlock();
+    return true;
+}
+
 void Draw_Chrono(Surface& dest, const Rect& tactical)
 {
     if (chronoCue.white) {
@@ -106,12 +115,7 @@ void Draw_Chrono(Surface& dest, const Rect& tactical)
     const SpriteRasterCommand command{0, 0, int(frozen->scene.width), chronoCue.height, 0,
         std::bit_cast<unsigned>(chronoCue.factor), unsigned(chronoCue.chop), 0, chronoCue.alpha,
         SceneRasterMode::Chrono, 0};
-    if (Queue_Transition(dest, command, frozen)) return;
-    if (!Contains(dest.Get_Rect(), Bounds(command))) return;
-    if (auto* pixels = static_cast<unsigned short*>(dest.Lock())) {
-        Replay_Transition(command, frozen.get(), pixels, dest.Stride() / 2);
-        dest.Unlock();
-    }
+    Render_Chrono(dest, command, frozen, false);
 }
 
 bool Restore_Chrono(Surface& dest)
@@ -122,13 +126,7 @@ bool Restore_Chrono(Surface& dest)
     // command for a legacy surface borrower between the tick and the redraw.
     const SpriteRasterCommand command{0, 0, int(frozen->scene.width), int(frozen->scene.height),
         0, 0, 0, 0, 0, SceneRasterMode::Chrono, 0};
-    if (!Queue_Transition(dest, command, frozen, true) && Contains(dest.Get_Rect(), Bounds(command))) {
-        if (auto* pixels = static_cast<unsigned short*>(dest.Lock())) {
-            Replay_Transition(command, frozen.get(), pixels, dest.Stride() / 2);
-            dest.Unlock();
-        }
-    }
-    return true;
+    return Render_Chrono(dest, command, frozen, true);
 }
 
 bool Try_Queue_White_Blend(Surface& dest, int height, unsigned alpha)

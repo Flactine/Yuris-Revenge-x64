@@ -60,6 +60,19 @@ static void CheckTypeConversion(HouseClass &owner)
     unit.IsInLimbo = true;
     unit.IsActive = true;
     owner.Tracking_Add(&unit);
+    YR::Common::Engine::Transition start(YR::Common::Phase::Initializing);
+    start.Begin(GAME_NORMAL);
+    Check(!YR::Common::Reference(unit).generation, "initialization hides construction");
+    start.Commit();
+    const auto ref = YR::Common::Reference(unit);
+    auto wrong = ref;
+    wrong.kind = RTTI_AIRCRAFT;
+    Check(YR::Common::Resolve(ref).object == &unit &&
+        YR::Common::Resolve(wrong).status == YR::Common::LookupStatus::WrongKind,
+        "registered vehicle resolves only under its expected kind");
+    wrong.kind = RTTI_CELL;
+    Check(YR::Common::Resolve(wrong).status == YR::Common::LookupStatus::Invalid,
+        "cell encoding is not a techno identity");
     owner.IsRecalcNeeded = false;
     AresStatus::Promotion(unit);
     Check(unit.CurrentRanking == 2 && unit.Class == &base, "first rank observation does not promote");
@@ -70,6 +83,10 @@ static void CheckTypeConversion(HouseClass &owner)
         "veteran conversion preserves health fraction, clips ammo and applies the original experience offset");
     Check(owner.IsRecalcNeeded && !owner.FUN_0050B370(&base) && owner.UQuantity.Peek(veteran.HeapID) == 1 &&
         !owner.AUQuantity.Peek(veteran.HeapID), "limbo conversion releases original build limit without adding active units");
+    Check(YR::Common::Resolve(ref).object == &unit &&
+        YR::Common::Owned(owner, YR::Common::TypeKey::From(veteran)) == 1 &&
+        YR::Common::Active(owner, YR::Common::TypeKey::From(veteran)) == 0,
+        "conversion preserves identity and updates only the owned counter in limbo");
     const auto locomotor = base.Locomotor;
     base.Locomotor.Data1 ^= 1;
     Check(!Ares_Convert_Script(unit) && unit.Class == &veteran && owner.UQuantity.Peek(veteran.HeapID) == 1,
@@ -180,6 +197,16 @@ static void CheckTypeConversion(HouseClass &owner)
     owner.Tracking_Active_Remove(&unit, false);
     unit.IsInLimbo = true;
     owner.Tracking_Remove(&unit);
+    Check(TargetTracker.Remove_Index(ref.id) &&
+        YR::Common::Resolve(ref).status == YR::Common::LookupStatus::NotRegistered &&
+        !YR::Common::Reference(unit).generation, "removed registration closes reference lookup");
+    YR::Common::Engine::Transition reload(YR::Common::Phase::Loading);
+    reload.Begin(GAME_NORMAL);
+    Check(TargetTracker.Add_Index(unit.Fetch_ID(), &unit) &&
+        YR::Common::Resolve(ref).status == YR::Common::LookupStatus::WrongPhase, "restore hides registered objects");
+    reload.Commit();
+    Check(YR::Common::Resolve(ref).status == YR::Common::LookupStatus::Expired &&
+        YR::Common::Resolve(YR::Common::Reference(unit)).object == &unit, "same ID after restore expires old reference");
     Check(!owner.UQuantity.Peek(veteran.HeapID) && !owner.AUQuantity.Peek(veteran.HeapID),
         "removing the converted unit releases its final counters");
     Ares_Convert_Script(unit);
@@ -199,6 +226,17 @@ static void CheckTypeConversion(HouseClass &owner)
     soldier.House = plane.House = &owner;
     soldier.IsInLimbo = plane.IsInLimbo = true;
     soldier.Strength = plane.Strength = 1;
+    const auto footRef = YR::Common::Reference(soldier);
+    const auto airRef = YR::Common::Reference(plane);
+    YR::Common::TechnoRef buildingRef;
+    {
+        BuildingTypeClass type("CV_REF");
+        BuildingClass site(&type, &owner);
+        buildingRef = YR::Common::Reference(site);
+        Check(YR::Common::Resolve(buildingRef).object == &site, "live building identity");
+    }
+    Check(YR::Common::Resolve(buildingRef).status == YR::Common::LookupStatus::NotRegistered,
+        "building destructor retires its identity");
     soldier.Member = &plane;
     AresStatus::TeamAction(&soldier, 69, 40);
     AresStatus::TeamAction(&soldier, 70, 55);
@@ -213,6 +251,9 @@ static void CheckTypeConversion(HouseClass &owner)
     Check(soldier.Class == &scout && soldier.Strength == 1 &&
         plane.Class == &jet && plane.Strength == 1 && !plane.CountedAsOwned,
         "infantry and aircraft keep at least one health and do not gain ownership registration");
+    Check(YR::Common::Resolve(footRef).object == &soldier && YR::Common::Resolve(airRef).object == &plane,
+        "infantry and aircraft retain identity after conversion");
+    { YR::Common::Engine::ClearingScope clear; }
     soldier.Class = nullptr;
     plane.Class = nullptr;
 

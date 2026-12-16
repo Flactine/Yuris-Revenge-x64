@@ -34,7 +34,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include <string>
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 
 extern Rect TacticalDimensions;
 extern const char Keys[];

@@ -14,6 +14,26 @@ namespace YR::Display {
 struct TerrainDiamond;
 enum class SceneRasterMode : unsigned;
 
+#ifdef YR_SPRITE_OFFSCREEN_CHECK
+struct SpriteRasterInput;
+struct SpriteRasterCommand;
+
+// Exercise the linked production queue without a window or presenter.
+// The fixture supplies an isolated thread and owns all surfaces and rings.
+class OffscreenSpriteFrame {
+public:
+    OffscreenSpriteFrame();
+    ~OffscreenSpriteFrame();
+    OffscreenSpriteFrame(const OffscreenSpriteFrame&) = delete;
+    OffscreenSpriteFrame& operator=(const OffscreenSpriteFrame&) = delete;
+    std::size_t Pending_Count() const;
+    const SpriteRasterCommand& Pending_Command(std::size_t index) const;
+    bool Replay_Pending(std::size_t index) const;
+    // Borrow only through the current surface lock, before replay or republish.
+    SpriteRasterInput Borrow_Scene(const void* pixels, std::size_t pitch) const;
+};
+#endif
+
 class SpriteFrameScope {
 public:
     explicit SpriteFrameScope(bool eligible);
@@ -39,14 +59,15 @@ public:
     // A failed preparation cannot authorize this or any nested pixel lock.
     void Require_Access(const Surface* surface)
     {
-        if (first == surface) first = nullptr;
-        if (second == surface) second = nullptr;
+        if (first == surface) retryFirst = true;
+        if (second == surface) retrySecond = true;
     }
 
 private:
     const SpriteLockScope* parent;
     const Surface* first;
     const Surface* second;
+    bool retryFirst = false, retrySecond = false;
 };
 
 class SpriteAccessScope {
@@ -111,6 +132,7 @@ void Invalidate_Terrain_Frame() noexcept;
 // Only between frames, after committing replacement of the primary and both
 // world surfaces with their matching depth/alpha rings.
 void Discard_Battlefield_Frame() noexcept;
+bool Move_Terrain_Color(const Rect& destRect, const Rect& sourceRect);
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect);
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
@@ -261,6 +283,7 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,
     const Rect& sourceBounds);
 void Flush_Sprite_Batch();
+void Flush_Before_Plane_Release();
 bool Flush_Before_Surface_Access(const Surface* surface);
 enum class PixelAccess { Read, Write };
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access);

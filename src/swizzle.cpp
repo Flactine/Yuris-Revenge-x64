@@ -6,6 +6,7 @@
 #include "always.h"
 #include "swizzle.h"
 #include "vector.h"
+#include <new>
 
 SwizzleManagerClass Swizzler;
 
@@ -36,7 +37,25 @@ SwizzleManagerClass::~SwizzleManagerClass(void)
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Reset(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return ResolveChecked(nullptr);
+}
+
+HRESULT SwizzleManagerClass::ResolveChecked(bool (*validate)())
+{
 	HRESULT result = FAILED(Status) ? Status : Process_Tables();
+	if (SUCCEEDED(result) && validate && !validate()) {
+		// The validator reads the fixed-up graph without modifying it. On
+		// rejection every slot must be cleared before any owner is destroyed.
+		for (int i = 0; i < RequestTable.Count(); ++i) {
+			*static_cast<void **>(RequestTable[i].Pointer) = nullptr;
+		}
+		result = STG_E_INVALIDHEADER;
+	}
+	if (FinishObjectLinks) {
+		auto finish = FinishObjectLinks;
+		FinishObjectLinks = nullptr;
+		finish(SUCCEEDED(result));
+	}
 	Discard();
 	return result;
 }
@@ -47,6 +66,11 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Reset(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void SwizzleManagerClass::Discard(void)
 {
+	if (FinishObjectLinks) {
+		auto finish = FinishObjectLinks;
+		FinishObjectLinks = nullptr;
+		finish(false);
+	}
 	RequestTable.Clear();
 	PointerTable.Clear();
 	Status = S_OK;
@@ -58,6 +82,13 @@ void SwizzleManagerClass::Discard(void)
 // FUNCTION: GAMEMD 0x006CF240
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Request(pointer, -1);
+}
+
+HRESULT SwizzleManagerClass::Request(void **pointer, int type)
+{
+#endif
 	if (pointer == NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		return(Status = E_POINTER);
@@ -75,16 +106,16 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 		return(S_OK);
 	}
 
-	SwizzlePointerClass pair(id, pointer);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!RequestTable.Add(pair)) {
-		return(Status = E_OUTOFMEMORY);
-	}
+	*pointer = nullptr;
+	try {
+		if (!RequestTable.Add({id, pointer, type})) return Fail(E_OUTOFMEMORY);
+	} catch (const std::bad_alloc &) { return Fail(E_OUTOFMEMORY); }
 #else
+	SwizzlePointerClass pair(id, pointer);
 	RequestTable.Add(pair);
-#endif
-
 	*pointer = NULL;
+#endif
 
 	return(S_OK);
 }
@@ -92,6 +123,11 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 // FUNCTION: GAMEMD 0x006CF2C0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(SwizzleID id, void *pointer)
+{
+	return Announce(id, pointer, -1);
+}
+
+HRESULT SwizzleManagerClass::Announce(SwizzleID id, void *pointer, int type)
 #else
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(LONG id, void *pointer)
 #endif
@@ -105,9 +141,10 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(LONG id, void *pointer)
 	pair.Pointer = pointer;
 	pair.ID = id;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!PointerTable.Add(pair)) {
-		return(Status = E_OUTOFMEMORY);
-	}
+	pair.Type = type;
+	try {
+		if (!PointerTable.Add(pair)) return Fail(E_OUTOFMEMORY);
+	} catch (const std::bad_alloc &) { return Fail(E_OUTOFMEMORY); }
 #else
 	PointerTable.Add(pair);
 #endif
@@ -145,8 +182,11 @@ void SwizzleManagerClass::Process_Tables(void)
 		qsort(&RequestTable[0], RequestTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
 	}
 	for (int i = 1; i < PointerTable.Count(); ++i) {
+		// The legacy untyped interface permits identical aliases. A native
+		// object ID must be announced by exactly one object record.
 		if (PointerTable[i - 1].ID == PointerTable[i].ID &&
-			PointerTable[i - 1].Pointer != PointerTable[i].Pointer) {
+			(PointerTable[i - 1].Type != -1 || PointerTable[i].Type != -1 ||
+			 PointerTable[i - 1].Pointer != PointerTable[i].Pointer)) {
 			return E_INVALIDARG;
 #else
 	if (RequestTable.Count() != 0) {
@@ -170,6 +210,9 @@ void SwizzleManagerClass::Process_Tables(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (mapping == PointerTable.Count() || PointerTable[mapping].ID != RequestTable[i].ID) {
 			return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+		}
+		if (RequestTable[i].Type != -1 && RequestTable[i].Type != PointerTable[mapping].Type) {
+			return DISP_E_TYPEMISMATCH;
 #else
 
 		int pointer_count = PointerTable.Count();

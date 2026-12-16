@@ -38,8 +38,9 @@ static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& source)
     // before inserting art at its location.
     if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(draw.dest)) ||
         sidebarPips->Hits_Radar_Art(draw.dest) ||
-        (sidebarPips->Radar_Bounds().Is_Valid() && draw.dest.Is_Overlapping(sidebarPips->Radar_Bounds()))))
-        Resolve_Sidebar_Area(draw.dest);
+        (sidebarPips->Radar_Bounds().Is_Valid() && draw.dest.Is_Overlapping(sidebarPips->Radar_Bounds())))) {
+        if (!Resolve_Sidebar_Area(draw.dest)) return false;
+    }
     if (!sidebarPips) sidebarPips.emplace().target = &target;
     auto& pass = *sidebarPips;
     auto& panels = pass.panels;
@@ -57,7 +58,7 @@ static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& source)
             // A custom transparent skin may keep depending on the old pixels.
             // Bound that history by resolving the oldest dependency.
             if (panels->runs.size() >= SidebarPanels::Limit) {
-                Resolve_Panels(panels->runs.front()->bounds);
+                if (!Resolve_Panels(panels->runs.front()->bounds)) return false;
                 if (!sidebarPips || !panels || panels->runs.size() >= SidebarPanels::Limit) return false;
             }
             auto run = std::make_shared<SidebarHudShapes>();
@@ -82,7 +83,7 @@ static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& source)
 
 // Color-only overlays can cross the command bar above the tactical Z/A
 // rings. They sample neither ring, including during clipped software replay.
-static bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
+bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
 {
     if (&target != CompositeSurface || target.Is_Direct_Draw() || !DepthBuffer || !AlphaBuffer ||
         !art.palette || batch.capturing || (target.Is_Locked() && !PrimitiveBatchScope::Covers(&target))) return false;
@@ -91,7 +92,7 @@ static bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
         if (!Append_Hud_Shape_Rows(art, Store_Bytes, [](auto row) { batch.rows.push_back(row); })) return false;
         const auto command = Hud_Shape_Command(art, append.firstRow, SpriteRasterCommand::NoShade,
             Store_Table(art.palette, 256));
-        batch.pending.push_back({command, &target, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, &target, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {

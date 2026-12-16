@@ -1,81 +1,67 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Inside the scene queue's anonymous namespace.
+// Inside the scene queue's SpriteDetail namespace.
 
 bool Replay_Published(unsigned short* pixels, int pitch, const char* reason = "explicit",
     PublishedScene& scene = published, const GpuReplayAccess* access = nullptr);
 
-struct FrozenScene {
-    PublishedScene scene;
-    ID3D11Device* owner = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
-    bool replayed = false;
-
-    void Release_Device() noexcept
-    {
-        view.Reset();
-        owner = nullptr;
-        scene.shroud.Release_Device();
-    }
-
-    ChronoView Resolve(Dx11Presenter& presenter)
-    {
-        ID3D11Device* device = nullptr;
-        ID3D11DeviceContext* context = nullptr;
-        return presenter.Get_Device(device, context) ? Resolve(*device, *context) : ChronoView{};
-    }
-
-    ChronoView Resolve(ID3D11Device& device, ID3D11DeviceContext& context)
-    {
-        if (!view || &device != owner) {
-            auto* mask = scene.shroud.Source();
-            const SpriteRasterInput input{scene.width, scene.height, {}, {},
-                scene.commands, scene.rows, scene.bytes, scene.tables, scene.projections,
-                {scene.fallback.data(), scene.width * sizeof(unsigned short), scene.depth,
-                    mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(scene.alpha),
-                    {}, mask, scene.depthContent, scene.World_Rect()}};
-            // Only the resulting view must outlive this dispatch. Release
-            // transient uploads, bins, UAVs and projection workspaces now.
-            Dx11SpriteRaster raster;
-            view = raster.Render(device, context, input);
-            owner = &device;
-        }
-        return {view.Get(), {sin_tab, 10240}, scene.width, scene.height};
-    }
-
-    const unsigned short* Software()
-    {
-        if (!replayed) {
-            // Only a CPU borrower or renderer failure needs a software image.
-            // Flatten at most once. A replacement device can use the flattened
-            // base with an identity blend, without applying the scene twice.
-            if (!Replay_Published(scene.fallback.data(), int(scene.width), "frozen", scene)) return nullptr;
-            scene.shroud.Reset();
-            scene.voxels.clear();
-            scene.projections.clear();
-            scene.commands.resize(1);
-            scene.commands[0] = {0, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0};
-            scene.rows.resize(1);
-            scene.rows[0] = {};
-            scene.bytes.clear();
-            scene.tables.clear();
-            scene.depthContent = {0, 0, scene.width, scene.height};
-            replayed = true;
-        }
-        return scene.fallback.data();
-    }
-};
-
-bool Is_Transition(SceneRasterMode mode)
+void FrozenScene::Release_Device() noexcept
 {
-    return mode == SceneRasterMode::Chrono || mode == SceneRasterMode::WhiteBlend;
+    view.Reset();
+    owner = nullptr;
+    scene.shroud.Release_Device();
 }
 
-void Replay_Transition(const SpriteRasterCommand& cmd, FrozenScene* frozen, unsigned short* dest, int pitch)
+ChronoView FrozenScene::Resolve(Dx11Presenter& presenter)
+{
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    return presenter.Get_Device(device, context) ? Resolve(*device, *context) : ChronoView{};
+}
+
+ChronoView FrozenScene::Resolve(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    if (!view || &device != owner) {
+        auto* mask = scene.shroud.Source();
+        const SpriteRasterInput input{scene.width, scene.height, {}, {},
+            scene.commands, scene.rows, scene.bytes, scene.tables, scene.projections,
+            {scene.fallback.data(), scene.width * sizeof(unsigned short), scene.depth,
+                mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(scene.alpha),
+                {}, mask, scene.depthContent, scene.World_Rect()}};
+        // Only the resulting view must outlive this dispatch. Release
+        // transient uploads, bins, UAVs and projection workspaces now.
+        Dx11SpriteRaster raster;
+        view = raster.Render(device, context, input);
+        owner = &device;
+    }
+    return {view.Get(), {sin_tab, 10240}, scene.width, scene.height};
+}
+
+const unsigned short* FrozenScene::Software()
+{
+    if (!replayed) {
+        // Only a CPU borrower or renderer failure needs a software image.
+        // Flatten at most once. A replacement device can use the flattened
+        // base with an identity blend, without applying the scene twice.
+        if (!Replay_Published(scene.fallback.data(), int(scene.width), "frozen", scene)) return nullptr;
+        scene.shroud.Reset();
+        scene.voxels.clear();
+        scene.projections.clear();
+        scene.commands.resize(1);
+        scene.commands[0] = SpriteRasterCommand::Base_Update(0, 0, 0);
+        scene.rows.resize(1);
+        scene.rows[0] = {};
+        scene.bytes.clear();
+        scene.tables.clear();
+        scene.depthContent = {0, 0, scene.width, scene.height};
+        replayed = true;
+    }
+    return scene.fallback.data();
+}
+
+void Replay_Transition(const SpriteRasterCommand& cmd, const unsigned short* source, unsigned short* dest, int pitch)
 {
     const bool rotate = cmd.mode == SceneRasterMode::Chrono;
-    if (rotate && !frozen) return;
-    const auto* source = rotate ? frozen->Software() : nullptr;
-    if (rotate && !source) return;
+    assert(!rotate || source);
     const auto saved = _mm_getcsr();
     if (rotate) _mm_setcsr((saved & ~_MM_ROUND_MASK) |
         (cmd.paletteOffset ? _MM_ROUND_TOWARD_ZERO : _MM_ROUND_NEAREST));
@@ -87,7 +73,7 @@ void Replay_Transition(const SpriteRasterCommand& cmd, FrozenScene* frozen, unsi
     for (int y = 0; y < cmd.height; ++y) {
         for (int x = 0; x < cmd.width; ++x) {
             unsigned pixel;
-            if (source) {
+            if (rotate) {
                 const float u = x - cx, v = y - cy;
                 const float falloff = radius ? (1.0f - (u * u + v * v) / radius) * 5.0f : 0;
                 const float angle = factor * falloff * falloff;

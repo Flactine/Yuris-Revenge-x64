@@ -111,6 +111,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 
 	public:
+		YR_COLLECT_LINKS;
 
 		struct StartingTechnoStruct {
 			TechnoTypeClass const * Type;
@@ -123,17 +124,17 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		DynamicVectorClass<TagClass *> HouseTags;
 
-		DynamicVectorClass<BuildingClass *> ConYards;
-		DynamicVectorClass<BuildingClass *> Buildings;
-		DynamicVectorClass<BuildingClass *> UnitRepairStations;
-		DynamicVectorClass<BuildingClass *> Grinders;
-		DynamicVectorClass<BuildingClass *> Absorbers;
-		DynamicVectorClass<BuildingClass *> Bunkers;
-		DynamicVectorClass<BuildingClass *> Occupiables;
-		DynamicVectorClass<BuildingClass *> CloningVats;
-		DynamicVectorClass<BuildingClass *> SecretLabs;
-		DynamicVectorClass<BuildingClass *> PsychicDetectionBuildings;
-		DynamicVectorClass<BuildingClass *> FactoryPlants;
+		YR_BUILDING_ROSTER(ConYards, 0);
+		YR_BUILDING_ROSTER(Buildings, 1);
+		YR_BUILDING_ROSTER(UnitRepairStations, 2);
+		YR_BUILDING_ROSTER(Grinders, 3);
+		YR_BUILDING_ROSTER(Absorbers, 4);
+		YR_BUILDING_ROSTER(Bunkers, 5);
+		YR_BUILDING_ROSTER(Occupiables, 6);
+		YR_BUILDING_ROSTER(CloningVats, 7);
+		YR_BUILDING_ROSTER(SecretLabs, 8);
+		YR_BUILDING_ROSTER(PsychicDetectionBuildings, 9);
+		YR_BUILDING_ROSTER(FactoryPlants, 10);
 
 		int CountResourceGatherers;
 		int CountResourceDestinations;
@@ -363,7 +364,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		int LATime;
 		HousesType LAEnemy;
-		AbstractClass * ToCapture;
+		YR_OBJECT_LINK(AbstractClass, ToCapture);
 		int RadarSpied;
 		int PointTotal;
 		QuarryType PreferredTarget;
@@ -381,7 +382,21 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		CounterClass ABQuantity;
 		CounterClass AUQuantity;
 		CounterClass AIQuantity;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Same persisted counters. Only the derived pad total lives outside
+		// the image, including for direct counter edits in scenario setup.
+		struct AircraftCounter : CounterClass {
+			int Increment(int id);
+			int Decrement(int id);
+			void Clear();
+			void ReleaseStorage();
+			HRESULT Load(IStream *stream);
+		};
+		static_assert(sizeof(AircraftCounter) == sizeof(CounterClass));
+		AircraftCounter AAQuantity;
+#else
 		CounterClass AAQuantity;
+#endif
 
 		CounterClass PBQuantity;
 		CounterClass PUQuantity;
@@ -641,7 +656,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		float Give_Tiberium(float amount, int slot);
 		BuildingClass * Emptiest_Silo(void) const;
 		void Harvested_Weed(int weed, int slot);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Spend_Money(int money);
+#else
 		void Spend_Money(int money);
+#endif
 		void Refund_Money(int money);
 		void Attacked(BuildingClass * source);
 		void Adjust_Power(int adjust);

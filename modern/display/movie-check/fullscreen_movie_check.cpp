@@ -36,6 +36,7 @@ extern "C" {
 #include <libavutil/cpu.h>
 }
 #include <vector>
+#include <optional>
 #include <string>
 
 extern const char Keys[];
@@ -804,14 +805,15 @@ void Check_Fallback(bool captions, bool hidden = false)
 
 int main(int argc, char** argv)
 {
-    if ((argc != 3 && argc != 4) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    if (argc < 2 || argc > 4 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     if (!(av_get_cpu_flags() & AV_CPU_FLAG_SSSE3)) return 77;
     CD::Override_Swap(true);
     RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
     INIClass ini;
     ini.Load(keys);
     const auto key = ini.Get_PKey(true);
-    MixFileClass movies(argv[2], &key);
+    std::optional<MixFileClass> movies;
+    if (argc >= 3) movies.emplace(argv[2], &key);
     KeyboardClass keyboard;
     Keyboard = &keyboard;
     GameInFocus = true;
@@ -830,15 +832,17 @@ int main(int argc, char** argv)
     primary->Set_As_Window_Surface();
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
     Check_Vqa_Playback(driver);
-    Run("A00_F00E.BIK");
-    Run("A01_F00E.BIK");
-    Check_Recovery(driver);
-    Check_Menu_Ownership();
-    Check_Radar(driver);
-    Check_Captions(driver);
-    Check_Fallback(false);
-    Check_Fallback(true);
-    Check_Fallback(true, true);
+    if (movies) {
+        Run("A00_F00E.BIK");
+        Run("A01_F00E.BIK");
+        Check_Recovery(driver);
+        Check_Menu_Ownership();
+        Check_Radar(driver);
+        Check_Captions(driver);
+        Check_Fallback(false);
+        Check_Fallback(true);
+        Check_Fallback(true, true);
+    }
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
     if (argc == 4) {
         MixFileClass language(argv[3], &key);
@@ -862,6 +866,7 @@ int main(int argc, char** argv)
     DestroyWindow(MainWindow);
     MainWindow = nullptr;
     Keyboard = nullptr;
-    std::printf("PASS %s: centered crop, device recovery and fallback, menu, radar, opt-out and captions.\n", argv[1]);
+    if (movies) std::printf("PASS %s: centered crop, device recovery and fallback, menu, radar, opt-out and captions.\n", argv[1]);
+    else std::printf("PASS %s: synthetic fullscreen and radar VQA only.\n", argv[1]);
     return 0;
 }

@@ -100,6 +100,9 @@ class DisplayClass: public MapClass
 		virtual MouseType Get_Mouse_Shape(void) const = 0;
 		virtual bool Scroll_Map(FacingType facing, int & distance, bool really);
 		virtual void Set_View_Dimensions(Rect const & dimensions);
+#if defined(YR_X64_DX11)
+		static void Set_Tactical_Input_Rect(Rect const & area);
+#endif
 
 		virtual void Put_Place_Back(TechnoClass * ) {};
 		void Cursor_Mark(Cell const & pos, bool on);

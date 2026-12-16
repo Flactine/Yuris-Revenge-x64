@@ -110,8 +110,8 @@ static void FactoriesChecks(RulesClass &rules)
         otherPad.ToBuild = RTTI_AIRCRAFTTYPE;
         otherPad.NumberOfDocks = 1;
         plane.Dock.Add(&pad);
-        Site full(&pad, &owner), incompatible(&otherPad, &owner), free(&pad, &owner);
-        activate(full); activate(incompatible); activate(free);
+        Site full(&pad, &owner), incompatible(&otherPad, &owner), availablePad(&pad, &owner);
+        activate(full); activate(incompatible); activate(availablePad);
         full.RadioLinks[0] = &source;
         owner.Credits = 1000;
         owner.IsStarted = true;
@@ -126,38 +126,38 @@ static void FactoriesChecks(RulesClass &rules)
         full.Factory_AI();
         incompatible.Factory_AI();
         Check(!incompatible.Factory, "a shared AI order respects the aircraft dock list");
-        free.Factory_AI();
-        Check(!full.Factory && free.Factory && *slot == free.Factory,
+        availablePad.Factory_AI();
+        Check(!full.Factory && availablePad.Factory && *slot == availablePad.Factory,
             "shared AI aircraft order skips a full airport");
-        cancel(full); cancel(incompatible); cancel(free);
+        cancel(full); cancel(incompatible); cancel(availablePad);
         owner.IsStarted = false;
         auto* completed = new FactoryClass;
         completed->Set(*new Product(plane, owner, RTTI_AIRCRAFT));
         full.Factory = *slot = completed;
-        free.EMPLockRemaining = 1;
+        availablePad.EMPLockRemaining = 1;
         full.Factory_AI();
-        Check(full.Factory == completed && *slot == completed && !full.Calls && !free.Calls,
+        Check(full.Factory == completed && *slot == completed && !full.Calls && !availablePad.Calls,
             "completed aircraft waits when the only free pad is disabled");
-        free.EMPLockRemaining = 0;
-        free.CurrentMission = MISSION_CONSTRUCTION;
+        availablePad.EMPLockRemaining = 0;
+        availablePad.CurrentMission = MISSION_CONSTRUCTION;
         full.PlacementDelay = 0;
         full.Factory_AI();
-        Check(full.Factory == completed && !free.Factory && *slot == completed && full.PlacementDelay > 0,
+        Check(full.Factory == completed && !availablePad.Factory && *slot == completed && full.PlacementDelay > 0,
             "completed aircraft waits for the new airport to finish construction");
-        free.CurrentMission = MISSION_GUARD;
-        free.MissionQueue = MISSION_DECONSTRUCTION;
+        availablePad.CurrentMission = MISSION_GUARD;
+        availablePad.MissionQueue = MISSION_DECONSTRUCTION;
         full.PlacementDelay = 0;
         full.Factory_AI();
-        Check(full.Factory == completed && !free.Factory && *slot == completed,
+        Check(full.Factory == completed && !availablePad.Factory && *slot == completed,
             "shared aircraft orders avoid a pad queued for sale");
-        free.MissionQueue = MISSION_NONE;
+        availablePad.MissionQueue = MISSION_NONE;
         full.PlacementDelay = 0;
         full.Factory_AI();
-        Check(!full.Factory && free.Factory == completed && *slot == completed && !full.Calls && !free.Calls,
+        Check(!full.Factory && availablePad.Factory == completed && *slot == completed && !full.Calls && !availablePad.Calls,
             "completed aircraft and shared queue move together to the free pad");
-        cancel(full); cancel(free);
+        cancel(full); cancel(availablePad);
         full.RadioLinks[0] = nullptr;
-        full.IsInLimbo = incompatible.IsInLimbo = free.IsInLimbo = true;
+        full.IsInLimbo = incompatible.IsInLimbo = availablePad.IsInLimbo = true;
         plane.Dock.Delete(&pad);
         rules.AllowParallelAIQueues = parallel;
     }

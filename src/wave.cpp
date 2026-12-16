@@ -96,7 +96,7 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target) :
 #endif
 	BASECLASS(),
-	Target(target),
+	YR_RAW_LINK(Target)(target),
 	Type(type),
 	IsWaveActive(true),
 	ShouldEnd(false),
@@ -105,13 +105,16 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 	WaveProgress(0),
 	FadeProgress(0),
 	LaserEC(0),
-	Source(source),
+	YR_RAW_LINK(Source)(source),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	WeaponSlot(slot),
 	FiringWeapon(weapon),
 #endif
 	AffectedCells(5)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Changed(this);
+#endif
 	int dx = source_coord.X - target_coord.X;
 	int dy = source_coord.Y - target_coord.Y;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -172,14 +175,14 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 // FUNCTION: GAMEMD 0x0075EBE0
 WaveClass::WaveClass(void) :
 	BASECLASS(),
-	Target(NULL),
+	YR_RAW_LINK(Target)(NULL),
 	IsWaveActive(true),
 	ShouldEnd(false),
 	WaveEC(100),
 	WaveProgress(0),
 	FadeProgress(0),
 	LaserEC(0),
-	Source(NULL),
+	YR_RAW_LINK(Source)(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	WeaponSlot(0),
 	FiringWeapon(nullptr),
@@ -456,8 +459,8 @@ HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 			WaveShape.Vertices = &ActiveWave.StartMiddle;
 		}
 
-		Swizzle_Pointer(&Target);
-		Swizzle_Pointer(&Source);
+		Swizzle_Pointer(&YR_RAW_LINK(Target));
+		Swizzle_Pointer(&YR_RAW_LINK(Source));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&FiringWeapon);
 #endif

@@ -3,6 +3,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_sw.h"
+#include "game/engine_super.h"
+namespace SWAPI = YR::Common::SuperWeapons;
 #include "ares_triggers.h"
 #include "ares_firestorm.h"
 #include "globals.h"
@@ -23,6 +25,7 @@
 #include "anim.h"
 #include "animtype.h"
 #include "warhead.h"
+#include "game/common_counts.h"
 #include "_warhead.h"
 #include "combat.h"
 #include "lightstorm.h"
@@ -59,6 +62,7 @@ Config::Config() : Settings{}, AnyDesignator(false), AnyInhibitor(false)
 
 void Config::Clear()
 {
+    ResetHover();
     Required.Clear(); Forbidden.Clear(); Aux.Clear(); Negative.Clear();
     Designators.Words.Clear(); Inhibitors.Words.Clear();
 }
@@ -132,6 +136,7 @@ void ReadProviders(TypeList<int> &list, CCINIClass const &ini, char const *secti
 
 void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
 {
+    ResetHover();
     auto s = type.Name();
     char value[128];
     auto flags = [&](char const *key, int &out, auto const &bits) {
@@ -264,8 +269,8 @@ bool Available(SuperClass const &sw)
     int country = owner.Class->HeapID;
     if ((cfg.Required.Count() && !cfg.Required.Is_In_List(country)) || cfg.Forbidden.Is_In_List(country)) return false;
     if (auto aux = sw.Class->AuxBuilding; aux && !owner.Has_Building_Prerequisite(aux->HeapID)) return false;
-    for (int i = 0; i < cfg.Negative.Count(); ++i) if (owner.ABQuantity.Peek(cfg.Negative[i]) > 0) return false;
-    for (int i = 0; i < cfg.Aux.Count(); ++i) if (owner.ABQuantity.Peek(cfg.Aux[i]) > 0) return true;
+    for (int i = 0; i < cfg.Negative.Count(); ++i) if (YR::Common::Active(owner, {RTTI_BUILDINGTYPE, cfg.Negative[i]}) > 0) return false;
+    for (int i = 0; i < cfg.Aux.Count(); ++i) if (YR::Common::Active(owner, {RTTI_BUILDINGTYPE, cfg.Aux[i]}) > 0) return true;
     return !cfg.Aux.Count();
 }
 
@@ -377,17 +382,47 @@ static bool Online(BuildingClass const &b)
 struct Coverage {
     struct Disk { Cell Center; float Radius; bool Enemy; };
     std::vector<Disk> Sources;
-    bool Built = false;
-    bool Allows(Cell const &cell, bool need) const {
-        for (auto &disk : Sources) {
-            if (!InArea(cell,disk.Center,disk.Radius,0)) continue;
-            if (disk.Enemy) return false;
-            need = false;
+    int Next = 0;
+    void Clear() { Sources.clear(); Next = 0; }
+};
+// Only for cursor feedback. An index is stable while Technos appends.
+// Removal, conversion, rule edits and scenario teardown invalidate it.
+// Keep inactive and airborne candidates. Recheck all mutable eligibility
+// and geometry when the pointer moves, even within a single frame.
+struct CursorSources {
+    int Slot = -1, Next = 0;
+    std::vector<int> Candidates;
+    Coverage Broad;
+    std::uint64_t Input = 0;
+    int Owner = -1;
+    void Reset() {
+        Slot = -1;
+        Next = 0;
+        Input = 0;
+        Owner = -1;
+        Candidates.clear();
+        Broad.Clear();
+    }
+    int Candidate(int offset, Config const &cfg) {
+        if (offset < int(Candidates.size())) return Candidates[offset];
+        // Extend only as far as the next possible witness. A nearby hit
+        // need not classify the remainder. Appends cost one new test each.
+        while (Next < Technos.Count()) {
+            const int index = Next++;
+            auto *obj = Technos[index];
+            auto *type = obj ? obj->Techno_Type_Class() : nullptr;
+            if (type && (cfg.Designators.ContainsType(*type) || cfg.Inhibitors.ContainsType(*type))) {
+                Candidates.push_back(index);
+                return index;
+            }
         }
-        return !need;
+        return -1;
     }
 };
-static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = nullptr)
+static CursorSources cursor;
+void ResetHover() { cursor.Reset(); }
+
+static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = nullptr, bool preview = false)
 {
     auto &cfg = sw.Class->SW;
     if (sw.Class->Type != SUPER_EMPULSE && (cfg.MinRange > 0 || cfg.MaxRange >= 0)) {
@@ -407,32 +442,67 @@ static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = 
     bool need = cfg.AnyDesignator || cfg.Designators.Any();
     bool blocked = cfg.AnyInhibitor || cfg.Inhibitors.Any();
     if (!need && !blocked) return true;
-    if (coverage && coverage->Built) return coverage->Allows(cell,need);
+    const bool filtered = preview && !cfg.AnyDesignator && !cfg.AnyInhibitor;
+    if (preview) {
+        if (cursor.Slot != sw.Class->HeapID || cursor.Next > Technos.Count()) {
+            cursor.Reset();
+            cursor.Slot = sw.Class->HeapID;
+        }
+        // Wildcards can include every type. Reuse numeric disks only
+        // inside one read-only input pass. Never feed them to execution.
+        using namespace YR::Common::Detail;
+        if (!filtered && (localAccess & Input)) {
+            if (cursor.Input != inputPass || cursor.Owner != sw.House->ID) {
+                cursor.Input = inputPass;
+                cursor.Owner = sw.House->ID;
+                cursor.Broad.Clear();
+            } else {
+                // A single hover probe cannot amortize collecting ranges.
+                // Begin collecting only on repeat probes in this pass.
+                coverage = &cursor.Broad;
+            }
+        }
+    }
+    // Reuse the examined prefix. A nearby witness should not force an
+    // all-map collection just because a later probe might need more.
+    const bool collectFriendly = coverage && need;
+    if (coverage) {
+        for (const auto &disk : coverage->Sources) {
+            if (!InArea(cell, disk.Center, disk.Radius, 0)) continue;
+            if (disk.Enemy) return false;
+            if (!blocked) return true;
+            need = false;
+        }
+    }
     // Only configured shots require this query. Include airborne units, which
     // are not necessarily on the map cell's ground occupancy chain.
-    for (int i = 0; i < Technos.Count(); ++i) {
-        auto obj = Technos[i];
+    for (int i = coverage ? coverage->Next : 0; i < Technos.Count(); ++i) {
+        const int index = filtered ? cursor.Candidate(i, cfg) : i;
+        if (index < 0) break;
+        auto obj = Technos[index];
         if (!Live(obj)) continue;
         bool own = obj->House == sw.House;
-        if (own ? !need : (!blocked || sw.House->Is_Ally(obj))) continue;
-        auto &type = *obj->Techno_Type_Class();
+        if (own ? !(need || collectFriendly) : (!blocked || sw.House->Is_Ally(obj))) continue;
+        auto *source = obj->Techno_Type_Class();
+        if (!source) continue;
+        auto &type = *source;
         if (own ? !cfg.AnyDesignator && !cfg.Designators.ContainsType(type) :
                   !cfg.AnyInhibitor && !cfg.Inhibitors.ContainsType(type)) continue;
         if (!own && obj->Fetch_RTTI() == RTTI_BUILDING && !Online(*static_cast<BuildingClass *>(obj))) continue;
         int range = own ? type.DesignatorRange : type.InhibitorRange;
         float radius = float(range < 0 ? type.SightRange : range);
         Cell center = obj->Center_Coord().As_Cell();
-        if (coverage) coverage->Sources.push_back({center,radius,!own});
-        else if (InArea(cell,center,radius,0)) {
+        if (coverage) {
+            coverage->Sources.push_back({center,radius,!own});
+            coverage->Next = i + 1;
+        }
+        if (InArea(cell,center,radius,0)) {
             if (!own) return false;
             need = false;
-            if (!blocked) break;
+            if (!blocked) return true;
         }
     }
-    if (coverage) {
-        coverage->Built = true;
-        return coverage->Allows(cell,need);
-    }
+    if (coverage) coverage->Next = Technos.Count();
     return !need;
 }
 
@@ -469,6 +539,11 @@ bool Valid(SuperClass const &sw, Cell const &cell, bool ai)
 {
     if (!Map.In_Radar(cell)) return false;
     return Eligible(sw,cell,ai,nullptr) && Ranged(sw,cell);
+}
+
+bool PreviewTarget(SuperClass const &sw, Cell const &cell)
+{
+    return Map.In_Radar(cell) && Eligible(sw, cell, false, nullptr) && Ranged(sw, cell, nullptr, true);
 }
 
 static int Conditions(int mode)
@@ -706,8 +781,38 @@ void Announce(SuperClass &sw, Cell const &cell, bool on)
 
 void Stop(SuperClass &sw)
 {
-    if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return;
-    if (sw.Class->Type == SUPER_FIRESTORM) { AresFirestorm::Stop(sw); return; }
+    SWAPI::Engine::End(sw);
+}
+}
+
+namespace YR::Common::SuperWeapons {
+bool Held(SuperClass const &sw) { return YR::Common::OnSimulationThread() && sw.IsPresent; }
+bool Available(SuperClass const &sw) {
+    return YR::Common::OnSimulationThread() && (sw.IsOneTime || AresSW::Available(sw));
+}
+bool Ready(SuperClass const &sw)
+{
+    if (!YR::Common::OnSimulationThread()) return false;
+    return sw.IsReady && sw.Control.Is_Active() && sw.DeliveryFrame < 0 &&
+        (sw.Class->UseChargeDrain || sw.Class->SW.Shots < 0 || sw.ShotsFired < sw.Class->SW.Shots);
+}
+bool Target(SuperClass const &sw, Cell const &cell, bool ai) {
+    return YR::Common::OnSimulationThread() && AresSW::Valid(sw, cell, ai);
+}
+
+bool Engine::CancelSelection(SuperClass &sw)
+{
+    if (!sw.Class || sw.Class->Type != SUPER_CHRONO_SPHERE || !sw.House || sw.Class->HeapID < 0 ||
+        sw.House->ChronoSourceIndex != sw.Class->HeapID) return false;
+    sw.House->ChronoSourceIndex = -1;
+    sw.DetachAnimation();
+    return true;
+}
+
+bool Engine::End(SuperClass &sw)
+{
+    if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return false;
+    if (sw.Class->Type == SUPER_FIRESTORM) { AresFirestorm::Stop(sw); return true; }
     int duration = AresFirestorm::Duration(sw);
     int spent = (std::max)(0,duration-int(sw.Control));
     sw.Control = int((static_cast<long long>(spent)*sw.GetRechargeTime()+duration-1)/duration);
@@ -715,10 +820,13 @@ void Stop(SuperClass &sw)
     sw.IsReady = false;
     sw.OldStage = -1;
     if (sw.Class->Type == SUPER_BATTERY) AresPowers::Battery(sw,false);
-    Announce(sw,sw.ChronoMapCoords,false);
+    AresSW::Announce(sw,sw.ChronoMapCoords,false);
     if (sw.IsOneTime) { sw.IsOneTime = false; sw.Lose(); }
+    return true;
 }
 
+}
+namespace AresSW {
 static bool Execute(SuperClass &sw, Cell const &cell, bool player)
 {
     if (AresDelivery::Handles(*sw.Class)) return AresDelivery::Launch(sw,cell,player);
@@ -739,59 +847,60 @@ static void Activated(SuperClass &sw, Cell const &cell)
     Notify(sw,Activate);
 }
 
-static bool TryFire(SuperClass &action, Cell cell, bool player, bool automatic)
+}
+namespace YR::Common::SuperWeapons {
+Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player, bool automatic)
 {
+    using namespace AresSW;
+    Cell cell = target;
     bool warp = action.Class->Type == SUPER_CHRONO_WARP;
     auto source = warp ? AresPowers::ChronoSource(action) : &action;
-    if (!source || source->Firing || !source->IsPresent || source->IsSuspended) return false;
+    if (!source || source->Firing || !Held(*source) || source->IsSuspended) return Result::Rejected;
     auto &sw = *source;
     auto &cfg = sw.Class->SW;
-    if (!automatic && cfg.Auto && !cfg.Manual) return false;
+    if (!automatic && cfg.Auto && !cfg.Manual) return Result::Rejected;
     if (sw.ChargeDrainState == SuperClass::FIRESTORM_ON) {
-        if (automatic || sw.Class->SWUnstoppable) return false;
-        Stop(sw);
-        return true;
+        if (automatic || sw.Class->SWUnstoppable) return Result::Rejected;
+        return End(sw) ? Result::Ended : Result::Rejected;
     }
-    if (!sw.IsReady || !sw.Control.Is_Active() || sw.DeliveryFrame >= 0 ||
-        (!sw.Class->UseChargeDrain && cfg.Shots >= 0 && sw.ShotsFired >= cfg.Shots) ||
-        (!sw.IsOneTime && !Available(sw))) return false;
+    if (!Ready(sw) || !SWAPI::Available(sw)) return Result::Rejected;
     if (!Affordable(sw)) {
         if (player) Notify(sw,NoFunds);
-        return false;
+        return Result::Rejected;
     }
     bool pick = !warp && (automatic || (cfg.UseAI && sw.House->Is_Human_Player()));
     // A two-step target requires a paired warp command. Never generate
     // repeated source selections in the automatic update loop.
-    if (automatic && sw.Class->Type == SUPER_CHRONO_SPHERE) return false;
+    if (automatic && sw.Class->Type == SUPER_CHRONO_SPHERE) return Result::Rejected;
     if (pick && !Pick(sw,cell)) {
         if (player) Notify(sw,CannotFire);
-        return false;
+        return Result::Rejected;
     }
     bool firestorm = sw.Class->Type == SUPER_FIRESTORM;
     bool battery = sw.Class->Type == SUPER_BATTERY;
     bool noCell = battery || firestorm || sw.Class->Type == SUPER_HUNTER_SEEKER ||
         (sw.Class->Type == SUPER_EMPULSE && sw.Class->Powers.Self) ||
         ((sw.Class->Type == SUPER_PSYCHIC_REVEAL || sw.Class->Type == SUPER_SONAR_PULSE) && cfg.Radius == -1);
-    if (!noCell && (!Map.In_Radar(cell) || (!pick && !Valid(action,cell,!sw.House->Is_Human_Player())))) return false;
+    if (!noCell && (!Map.In_Radar(cell) || (!pick && !Target(action,cell,!sw.House->Is_Human_Player())))) return Result::Rejected;
     struct Guard {
         SuperClass &Source;
         ~Guard() { Source.Firing = false; }
     } guard{sw};
     sw.Firing = true;
-    if (!warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player);
+    if (!warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player) ? Result::Selected : Result::Rejected;
 
     bool deferred = sw.Class->Type == SUPER_UNIT_DELIVERY && cfg.Deferment != 0;
     if (firestorm) {
         AresFirestorm::Click(sw);
-        if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return false;
+        if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return Result::Rejected;
     } else if (deferred) {
-        if (!sw.Class->Delivery.Delivery.Count()) return false;
+        if (!sw.Class->Delivery.Delivery.Count()) return Result::Rejected;
         sw.DeliveryFrame = Frame + (cfg.Deferment < 0 ? 20 : cfg.Deferment);
         sw.DeliveryX = cell.X;
         sw.DeliveryY = cell.Y;
     } else if (!battery && !Execute(action,cell,player)) {
         if (player) Notify(sw,Abort);
-        return false;
+        return Result::Rejected;
     }
     if (warp) sw.House->ChronoSourceIndex = -1;
     Money(*sw.House,cfg.Amount);
@@ -816,24 +925,26 @@ static bool TryFire(SuperClass &action, Cell cell, bool player, bool automatic)
         }
     }
     Visual(sw,cell);
-    Notify(sw,Launch);
+    Notify(sw,AresSW::Launch);
     if (!deferred && sw.Class->Type != SUPER_LIGHTNING_STORM && sw.Class->Type != SUPER_PSYCHIC_DOMINATOR)
         Activated(sw,cell);
     if (sw.Class->AIDefendAgainst && Map.In_Radar(cell))
         for (int i = Houses.Count()-1; i >= 0; --i)
             if (Houses[i]) Houses[i]->FUN_004FAF00(&sw,&cell);
     Announce(sw,cell,true);
-    return true;
+    return deferred ? Result::Deferred : Result::Activated;
 }
 
+}
+namespace AresSW {
 bool Fire(SuperClass &sw, Cell const &cell, bool player)
 {
-    return TryFire(sw,cell,player,false);
+    return SWAPI::Engine::ExecuteOrder(sw,cell,player,false) != SWAPI::Result::Rejected;
 }
 bool AutoFire(SuperClass &sw)
 {
     if (Frame < sw.NextAuto) return false;
-    if (TryFire(sw,CELL_NONE,false,true)) return true;
+    if (SWAPI::Engine::ExecuteOrder(sw,CELL_NONE,false,true) != SWAPI::Result::Rejected) return true;
     sw.NextAuto = Frame + 15;
     return false;
 }

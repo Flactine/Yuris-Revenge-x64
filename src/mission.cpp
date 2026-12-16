@@ -16,6 +16,9 @@
 #include "incdec.h"
 #include "mono.h"
 #include "bench.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/common_orders.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x005B2B90 SYMBOL
 // _$E2
@@ -247,7 +250,11 @@ void MissionClass::Set_Mission(MissionType mission)
 // FUNCTION: GAMEMD 0x005B3040
 MissionType MissionClass::Get_Mission(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::Common::Orders::Read(*this).Effective();
+#else
 	return(CurrentMission == MISSION_NONE ? MissionQueue : CurrentMission);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3060
@@ -311,6 +318,15 @@ void MissionClass::AI(void)
 bool MissionClass::Commence(void)
 {
 	if (MissionQueue != MISSION_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Initial placement can set up a mission in limbo. A world
+		// actor that died between QueueMission and Commence cannot start it.
+		if (YR::Common::Orders::Settled(*this) ||
+			(Is_Techno() && !IsInLimbo && (!IsActive || Strength <= 0))) {
+			MissionQueue = MISSION_NONE;
+			return false;
+		}
+#endif
 		CurrentMission = MissionQueue;
 		MissionQueue = MISSION_NONE;
 		Timer = 0;
@@ -326,12 +342,16 @@ bool MissionClass::Commence(void)
 // FUNCTION: GAMEMD 0x005B35E0
 void MissionClass::QueueMission(MissionType mission, bool start)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Orders::Accepts(*this, mission)) return;
+#else
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;
 	}
 	if (CurrentMission == MISSION_DECONSTRUCTION) {
 		return;
 	}
+#endif
 	if (mission != MISSION_NONE && (CurrentMission != mission || MissionQueue != mission && MissionQueue != MISSION_NONE)) {
 		MissionQueue = mission;
 		IsMissionUnloadStandby = false;
@@ -344,12 +364,16 @@ void MissionClass::QueueMission(MissionType mission, bool start)
 // FUNCTION: GAMEMD 0x005B3650
 void MissionClass::Override_Mission(MissionType mission, AbstractClass *, AbstractClass *)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Orders::Accepts(*this, mission)) return;
+#else
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;
 	}
 	if (CurrentMission == MISSION_DECONSTRUCTION) {
 		return;
 	}
+#endif
 	if (MissionQueue != MISSION_NONE) {
 		SuspendedMission = MissionQueue;
 	} else {

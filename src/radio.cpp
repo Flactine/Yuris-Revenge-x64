@@ -11,6 +11,9 @@
 #include "house.h"
 #include "mono.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "techno.h"
 #include <new.h>
 #include <cmath>
@@ -48,9 +51,9 @@
 // FUNCTION: GAMEMD 0x0065A750
 RadioClass::RadioClass(void) :
 	BASECLASS(),
-	RadioLinks(1)
+	YR_RAW_LINK(RadioLinks)(1)
 {
-	RadioLinks[0] = NULL;
+	YR_RAW_LINK(RadioLinks)[0] = NULL;
 	for (int i = 0; i < 3; i++) {
 		Old[i] = RADIO_STATIC;
 	}
@@ -59,7 +62,7 @@ RadioClass::RadioClass(void) :
 // FUNCTION: GAMEMD 0x0065A7E0
 RadioClass::RadioClass(NoInitClass const & x) :
 	BASECLASS(x),
-	RadioLinks(x)
+	YR_RAW_LINK(RadioLinks)(x)
 {
 }
 
@@ -73,7 +76,7 @@ RadioMessageType RadioClass::Receive_Message(RadioClass * from, RadioMessageType
 	}
 
 	if (message == RADIO_OVER_OUT) {
-		for (int i = 0; i < RadioLinks.Length(); i++) {
+		for (int i = 0; i < RadioLinkCount(); i++) {
 			if ((TechnoClass *)from == RadioLinks[i]) {
 				BASECLASS::Receive_Message(from, RADIO_OVER_OUT, param);
 				RadioLinks[i] = NULL;
@@ -84,7 +87,7 @@ RadioMessageType RadioClass::Receive_Message(RadioClass * from, RadioMessageType
 		if (!((TechnoClass *)from)->House->Is_Ally(this)) return RADIO_NEGATIVE;
 		if (this != NULL && (AbstractFlags & 1) && !((TechnoClass *)this)->House->Is_Ally(from)) return RADIO_NEGATIVE;
 		if (ContainsLink((TechnoClass *)from)) return RADIO_ROGER;
-		for (int i = 0; i < RadioLinks.Length(); i++) {
+		for (int i = 0; i < RadioLinkCount(); i++) {
 			if (RadioLinks[i] == NULL) {
 				RadioLinks[i] = (TechnoClass *)from;
 				return RADIO_ROGER;
@@ -104,7 +107,7 @@ RadioMessageType RadioClass::Transmit_Message(RadioMessageType message, RadioMes
 	}
 
 	if (message == RADIO_OVER_OUT) {
-		for (int i = 0; i < RadioLinks.Length(); i++) {
+		for (int i = 0; i < RadioLinkCount(); i++) {
 			if (RadioLinks[i] == (TechnoClass *)to) {
 				RadioLinks[i] = NULL;
 			}
@@ -112,7 +115,7 @@ RadioMessageType RadioClass::Transmit_Message(RadioMessageType message, RadioMes
 	} else if (message == RADIO_HELLO) {
 		int slot = -1;
 		int i;
-		for (i = 0; i < RadioLinks.Length(); i++) {
+		for (i = 0; i < RadioLinkCount(); i++) {
 			if (slot == -1 && RadioLinks[i] == NULL) slot = i;
 			if (RadioLinks[i] == (TechnoClass *)to) return RADIO_ROGER;
 		}
@@ -154,7 +157,7 @@ RadioMessageType RadioClass::Transmit_Message(RadioMessageType message, RadioCla
 void RadioClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
-	for (int i = 0; i < RadioLinks.Length(); i++) {
+	for (int i = 0; i < RadioLinkCount(); i++) {
 		if (RadioLinks[i] == (TechnoClass const *)target && all) {
 			RadioLinks[i] = NULL;
 		}
@@ -165,8 +168,8 @@ void RadioClass::Detach(AbstractClass const * target, bool all)
 void RadioClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
-	crc(RadioLinks.Length());
-	for (int i = 0; i < RadioLinks.Length(); i++) {
+	crc(RadioLinkCount());
+	for (int i = 0; i < RadioLinkCount(); i++) {
 		if (RadioLinks[i] != NULL) {
 			crc(RadioLinks[i]->Fetch_ID());
 			crc((int)RadioLinks[i]->Fetch_RTTI());
@@ -177,25 +180,43 @@ void RadioClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x0065AB80
 HRESULT STDMETHODCALLTYPE RadioClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR_RAW_LINK(RadioLinks).Clear();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		int count;
-		new (&RadioLinks) VectorClass<TechnoClass *>(0);
+		new (&YR_RAW_LINK(RadioLinks)) VectorClass<TechnoClass *>(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Read_Object_Count(stream, count))) return Swizzler.Fail(result);
+		if (!count) return S_OK;
+		auto &links = YR_RAW_LINK(RadioLinks);
+		try {
+			if (!links.Resize(count)) return Swizzler.Fail(E_OUTOFMEMORY);
+		} catch (const std::bad_alloc &) { return Swizzler.Fail(E_OUTOFMEMORY); }
+		result = Read_Exact(stream, &links[0], ULONG(count * sizeof(links[0])));
+		if (SUCCEEDED(result)) result = Swizzle_Slots(&links[0], count);
+		if (FAILED(result)) {
+			links.Clear();
+			return Swizzler.Fail(result);
+		}
+#else
 		result = stream->Read(&count, sizeof(count), NULL);
 		if (SUCCEEDED(result)) {
-			RadioLinks.Resize(count);
+			YR_RAW_LINK(RadioLinks).Resize(count);
 			int i;
 			for (i = 0; i < count; i++) {
 				TechnoClass * link;
 				result = stream->Read(&link, sizeof(link), NULL);
 				if (FAILED(result)) return result;
-				RadioLinks[i] = link;
+				YR_RAW_LINK(RadioLinks)[i] = link;
 			}
 			for (i = 0; i < count; i++) {
-				Swizzle_Pointer(&RadioLinks[i]);
+				Swizzle_Pointer(&YR_RAW_LINK(RadioLinks)[i]);
 			}
 			result = S_OK;
 		}
+#endif
 	}
 	return result;
 }
@@ -205,15 +226,21 @@ HRESULT STDMETHODCALLTYPE RadioClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
-		int count = RadioLinks.Length();
+		int count = RadioLinkCount();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (count < 0 || count > 1048576) return STG_E_INVALIDHEADER;
+		if (FAILED(result = Write_Exact(stream, &count, sizeof(count))) || !count) return result;
+		return Write_Exact(stream, &YR_RAW_LINK(RadioLinks)[0], ULONG(count * sizeof(TechnoClass *)));
+#else
 		result = stream->Write(&count, sizeof(count), NULL);
 		if (SUCCEEDED(result)) {
 			for (int i = 0; i < count; i++) {
-				result = stream->Write(&RadioLinks[i], sizeof(TechnoClass *), NULL);
+				result = stream->Write(&YR_RAW_LINK(RadioLinks)[i], sizeof(TechnoClass *), NULL);
 				if (FAILED(result)) return result;
 			}
 			result = S_OK;
 		}
+#endif
 	}
 	return result;
 }
@@ -237,7 +264,7 @@ void RadioClass::SendToEachLink(RadioMessageType command)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RadioMessageParam param = LParam;
 #endif
-	for (int i = 0; i < RadioLinks.Length(); i++) {
+	for (int i = 0; i < RadioLinkCount(); i++) {
 		if (RadioLinks[i] != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Transmit_Message(command, param, (RadioClass *)RadioLinks[i]);
@@ -270,7 +297,7 @@ bool RadioClass::ContainsLink(TechnoClass const * techno) const
 int RadioClass::FindLinkIndex(TechnoClass const * techno) const
 {
 	if (techno != NULL) {
-		for (int i = 0; i < RadioLinks.Length(); i++) {
+		for (int i = 0; i < RadioLinkCount(); i++) {
 			if (RadioLinks[i] == techno) return i;
 		}
 	}
@@ -280,7 +307,7 @@ int RadioClass::FindLinkIndex(TechnoClass const * techno) const
 // FUNCTION: GAMEMD 0x0065ADC0
 bool RadioClass::HasFreeLink(void) const
 {
-	for (int i = 0; i < RadioLinks.Length(); i++) {
+	for (int i = 0; i < RadioLinkCount(); i++) {
 		if (RadioLinks[i] == NULL) return true;
 	}
 	return false;
@@ -289,7 +316,7 @@ bool RadioClass::HasFreeLink(void) const
 // FUNCTION: GAMEMD 0x0065ADF0
 bool RadioClass::HasFreeLink(TechnoClass const * ignore) const
 {
-	for (int i = 0; i < RadioLinks.Length(); i++) {
+	for (int i = 0; i < RadioLinkCount(); i++) {
 		if (RadioLinks[i] == NULL || RadioLinks[i] == ignore) return true;
 	}
 	return false;
@@ -298,7 +325,7 @@ bool RadioClass::HasFreeLink(TechnoClass const * ignore) const
 // FUNCTION: GAMEMD 0x0065AE30
 bool RadioClass::HasAnyLink(void) const
 {
-	for (int i = 0; i < RadioLinks.Length(); i++) {
+	for (int i = 0; i < RadioLinkCount(); i++) {
 		if (RadioLinks[i] != NULL) return true;
 	}
 	return false;
@@ -307,11 +334,11 @@ bool RadioClass::HasAnyLink(void) const
 // FUNCTION: GAMEMD 0x0065AE60
 void RadioClass::SetLinkCount(int count)
 {
-	int old = RadioLinks.Length();
+	int old = RadioLinkCount();
 	if (count > old) {
-		RadioLinks.Resize(count, NULL);
+		YR_RAW_LINK(RadioLinks).Resize(count, NULL);
 		for (int i = old; i < count; i++) {
-			RadioLinks[i] = NULL;
+			YR_RAW_LINK(RadioLinks)[i] = NULL;
 		}
 	}
 }

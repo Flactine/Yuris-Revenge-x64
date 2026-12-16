@@ -4,7 +4,17 @@
 #include "always.h"
 #include "geometry.h"
 #include "bitfont.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "dsurface.h"
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "_surface.h"
+#include "game/gpu_sprite_test.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 
 namespace {
 using namespace YR::Display;

@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "keyboard.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/common_input.h"
+#endif
 #include "_xmouse.h"
 #include "msgloop.h"
 #include "session.h"
@@ -353,7 +356,11 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 		case WM_SYSKEYDOWN:
 		case WM_KEYDOWN:
 			if (wParam == VK_SCROLL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (YR::Common::InitialKeyPress(lParam)) {
+#else
 			} else if (!(lParam & (1 << 30))) {
+#endif
 				Put_Key_Message((unsigned short)wParam);
 			}
 			processed = true;

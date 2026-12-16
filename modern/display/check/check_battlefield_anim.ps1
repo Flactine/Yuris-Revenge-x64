@@ -28,14 +28,16 @@ Copy-Item -LiteralPath "$repo/include/rlerle.h" -Destination "$output/rlerle.h"
 $fixtureObject = Join-Path $output "$Fixture.obj"
 $tactical = Join-Path $output 'tactical.obj'
 $blit = Join-Path $output 'blit.obj'
-$replaced = @('tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj')
+$replaced = @('tactical.obj', 'blit.obj')
 $extra = @()
-$updated = @('modern/display/dx11_sprite_raster')
+# Always replace the donor queue with one separately compiled production object.
+$updated = @('modern/game/gpu_sprite_batch', 'modern/display/dx11_sprite_raster')
+if ($Fixture -eq 'indexed_sprite_check') { $flags += '/DYR_SPRITE_OFFSCREEN_CHECK' }
 if ($Fixture -eq 'battlefield_anim_check') {
     $updated += 'src/building'
 }
 if ($Fixture -eq 'dx11_scene_planes_check') {
-    $updated += 'modern/game/gpu_shroud'
+    $updated += 'modern/game/gpu_shroud', 'modern/display/dx11_presenter'
 }
 if ($Fixture -eq 'game_shroud_check') {
     # The offscreen build measures bytes uploaded to the actual mask atlas.
@@ -50,10 +52,6 @@ if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
 if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
 
 if ($Fixture -eq 'primitive_line_check') {
-    # The fixture includes the production queue after legacy headers. Also
-    # compile it standalone so fixture-only includes cannot hide dependencies.
-    & cl.exe @flags "/Fo$output/gpu_sprite_batch.obj" "$repo/modern/game/gpu_sprite_batch.cpp"
-    if ($LASTEXITCODE) { throw 'Production GPU queue compilation failed.' }
     $updated += 'src/dsurface', 'src/xsurface', 'modern/display/dx11_presenter',
         'modern/display/dx11_frame_renderer', 'modern/display/game_display'
 }
@@ -61,9 +59,11 @@ foreach ($source in $updated) {
     $name = [IO.Path]::GetFileName($source) + '.obj'
     $object = Join-Path $output $name
     $sourceFlags = $flags
-    if ($Fixture -eq 'dx11_scene_planes_check' -and $source -eq 'modern/display/dx11_sprite_raster') {
+    if ($Fixture -eq 'dx11_scene_planes_check' -and $source -eq 'modern/game/gpu_sprite_batch') {
+        # The fixture owns the fault switch. Keep the queue on the game code path.
+        $sourceFlags += '/DYR_DX11_REPLAY_CHECK'
+    } elseif ($Fixture -eq 'dx11_scene_planes_check' -and $source -eq 'modern/display/dx11_sprite_raster') {
         # Only the raster object needs standalone upload and allocation hooks.
-        # Keep the game queue, publication checks and OOM injection in the fixture.
         $sourceFlags = ($flags -ne '/DYR_MODERN_BUILD') + @('/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX')
     }
     & cl.exe @sourceFlags "/Fo$object" "$repo/$source.cpp"
@@ -72,8 +72,7 @@ foreach ($source in $updated) {
     $extra += '"' + $object + '"'
 }
 
-# The fixture includes the unmodified production queue to inspect off-screen
-# submission. Relink the changed files and the queue against the remaining game objects.
+# Link each local object once, excluding its counterpart from the donor build.
 $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
 $inputs = foreach ($object in $objects) {
     if ($object.Name -notin $replaced) {

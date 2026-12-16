@@ -7,9 +7,11 @@
 #include <cstdlib>
 
 using Bytes = std::vector<std::uint8_t>;
-constexpr std::array<unsigned char, EventClass::LAST_EVENT> lengths{
-    0,5,5,4,23,24,5,5,0,5,5,16,0,4,12,12,12,5,8,0,16,5,5,4,
-    4,0,0,1,7,0,10,4,5,2,0,4,4,104,64,0,4,5,10,0,5,4,12};
+constexpr auto& lengths = EventClass::EventLength;
+static_assert(lengths[EventClass::MEGAMISSION] == sizeof(EventClass{}.Data.MegaMission));
+static_assert(lengths[EventClass::POWERON] == sizeof(EventClass{}.Data.Power));
+static_assert(lengths[EventClass::POWEROFF] == sizeof(EventClass{}.Data.Power));
+static_assert(lengths[EventClass::TOGGLE_POWER] == sizeof(EventClass{}.Data.Power));
 void Check(bool value) { if (!value) { std::puts("compressed event check failed"); std::exit(1); } }
 void Append(Bytes &bytes, const void *p, size_t size) {
     auto begin = static_cast<const std::uint8_t *>(p); bytes.insert(bytes.end(), begin, begin + size);
@@ -46,6 +48,30 @@ int main() {
         QueueClass<EventClass, 1024> large;
         for (int i = 0; i < 600; ++i) Check(large.Add(ordinary));
         Check(NetworkEvents::Enqueue(events, large) == 2 && large.Count == 602);
+    }
+    {
+        auto toggles = Header();
+        EventClass command{};
+        command.Data.Power.Whom.ID = 817;
+        command.Data.Power.Whom.RTTI = RTTI_ABSTRACT;
+        command.Data.Power.Stamp = 0x12345678u;
+        for (auto type : {EventClass::TOGGLE_POWER, EventClass::TOGGLE_POWER, EventClass::POWERON, EventClass::POWEROFF}) {
+            toggles.push_back(type);
+            Append(toggles, &command.Data.Power, lengths[type]);
+            ++command.Data.Power.Stamp;
+        }
+        Check(NetworkEvents::Decode(toggles, lengths, cache, events) && events.size() == 5 &&
+            events[1].event.Type == EventClass::TOGGLE_POWER && events[2].event.Type == EventClass::TOGGLE_POWER &&
+            events[3].event.Type == EventClass::POWERON && events[4].event.Type == EventClass::POWEROFF);
+        for (unsigned i = 1; i <= 4; ++i) {
+            const auto& e = events[i].event;
+            Check(e.Data.Power.Whom.ID == 817 && e.Data.Power.Whom.RTTI == RTTI_ABSTRACT &&
+                e.Data.Power.Stamp == 0x12345677u + i && e.Frame == 234);
+        }
+        toggles.pop_back();
+        Check(!NetworkEvents::Decode(toggles, lengths, cache, events) && events.size() == 5);
+        toggles.resize(Header().size() + 1 + sizeof(xTargetClass));
+        Check(!NetworkEvents::Decode(toggles, lengths, cache, events) && events.size() == 5);
     }
     auto packet = Header(); auto headerSize = packet.size();
     EventClass::EventData::MegaMissionData mission{};

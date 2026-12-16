@@ -20,6 +20,7 @@
 #include "crc.h"
 #include "globals.h"
 #include "house.h"
+#include "game/engine_lifetime.h"
 #include "houstype.h"
 #include "inline.h"
 #include "anim.h"
@@ -615,6 +616,7 @@ void Dominate(SuperClass &sw, Cell const &cell)
             (!p.PermanentMind && victim->MindControlledByAUnit) || !AresSW::Affects(sw, *victim)) continue;
         auto previous = victim->MindControlledBy;
         if (previous && previous->CaptureManager) previous->CaptureManager->FreeUnit(victim);
+        YR::Common::Engine::OwnerTransfer transfer(*victim, sw.House, p.Permanent ? YR::Common::OwnerReason::PermanentControl : YR::Common::OwnerReason::Control);
         if (victim->House != sw.House && !victim->Captured(sw.House, true)) continue;
         if (victim->MindControlRingAnim) {
             victim->MindControlRingAnim->Delete_Me();
@@ -628,6 +630,7 @@ void Dominate(SuperClass &sw, Cell const &cell)
             ring->Attach_To(victim);
         }
         if (!sw.House->Is_Human_Player() && victim->Is_Foot()) victim->QueueMission(MISSION_HUNT, false);
+        transfer.Commit();
     }
 }
 

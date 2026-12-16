@@ -21,15 +21,15 @@ Push-Location -LiteralPath $out
 try {
     # The fixture compiles the presenter, display recovery and scene queue in its
     # own translation unit. Only the mask object needs the upload counter.
-    & cl.exe @flags "$PSScriptRoot/adapter_recovery_check.cpp" "$PSScriptRoot/../dx11_shroud_mask.cpp"
+    & cl.exe @flags "$repo/modern/game/gpu_sprite_batch.cpp" "$PSScriptRoot/adapter_recovery_check.cpp" "$PSScriptRoot/../dx11_shroud_mask.cpp" "$PSScriptRoot/../dx11_sprite_raster.cpp"
     if ($LASTEXITCODE) { throw 'Adapter recovery compilation failed.' }
-    $replaced = 'game_display.obj', 'dx11_presenter.obj', 'gpu_sprite_batch.obj', 'dx11_shroud_mask.obj'
+    $replaced = 'game_display.obj', 'dx11_presenter.obj', 'gpu_sprite_batch.obj', 'dx11_shroud_mask.obj', 'dx11_sprite_raster.obj'
     $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
     $inputs = foreach ($object in $objects) {
         if ($object.Name -notin $replaced) { '"' + $object.FullName + '"' }
     }
     $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-        '/OUT:adapter_recovery_check.exe', 'adapter_recovery_check.obj', 'dx11_shroud_mask.obj') +
+        '/OUT:adapter_recovery_check.exe', 'adapter_recovery_check.obj', 'gpu_sprite_batch.obj', 'dx11_shroud_mask.obj', 'dx11_sprite_raster.obj') +
         $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
     $response = Join-Path $out 'adapter_recovery_link.rsp'
     [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)

@@ -75,7 +75,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "super.h"
 #include "game/ares_sw.h"
-#include "game/ares_toggle_power.h"
+#include "game/common_sync.h"
+#include "game/common_presentation.h"
 #endif
 #include "surface.h"
 #include "tactical.h"
@@ -267,6 +268,13 @@ void DisplayClass::Init_IO(void)
 }
 
 // FUNCTION: GAMEMD 0x004A8960
+#if defined(YR_X64_DX11)
+void DisplayClass::Set_Tactical_Input_Rect(Rect const & area)
+{
+	TacButton.Set_Position(area.X, area.Y);
+	TacButton.Set_Size(area.Width, area.Height);
+}
+#endif
 void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 {
 	DebugString("Set_View_Dimensions(%d,%d,%d,%d)\n", dimensions.X, dimensions.Y, dimensions.Width, dimensions.Height);
@@ -682,6 +690,15 @@ bool DisplayClass::Scroll_Map(FacingType facing, int & distance, bool really)
 {
 	if (distance == 0 && !really) return(false);
 
+#if defined(YR_X64_DX11)
+	const bool east = facing == FACING_E || facing == FACING_NE || facing == FACING_SE;
+	const bool west = facing == FACING_W || facing == FACING_NW || facing == FACING_SW;
+	if (distance > 0 && (east || west) && YR::Display::Battlefield_Edge_Scroll(east, really)) {
+		if (!really || facing == FACING_E || facing == FACING_W) return true;
+		// Keep the vertical part of diagonal scrolling while the trim moves.
+		facing = facing == FACING_NE || facing == FACING_NW ? FACING_N : FACING_S;
+	}
+#endif
 	if (!really) {
 		return(TacticalMap->Scroll_Dir(facing) != FACING_NONE);
 	}
@@ -1291,6 +1308,9 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 
 	pixel -= TacticalRect.Top_Left();
 
+#if defined(YR_X64_DX11)
+	if (YR::Display::Battlefield_Active() && !YR::Display::Battlefield_Contains(x, y)) return false;
+#endif
 	Map.Resolve_Point(pixel, cell, coord, object, fog, shadow);
 
 	if (cell != Map.ZoneCell) {
@@ -1514,7 +1534,8 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	waypoint_action = (ActionType)Attack_Move_Action(waypoint_action, cell, object);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Keep cursor ownership separate from the action recipient. No second selection scan.
-	auto *actor = CurrentObject.Count() ? CurrentObject[0]->Techno_Type_Class() : nullptr;
+	auto *selected = YR::Common::PrimarySelection();
+	auto *actor = selected ? selected->Techno_Type_Class() : nullptr;
 	auto *hover = !shadow && object ? object->Techno_Type_Class() : nullptr;
 	auto named = [wsmall](int id) { return MouseClass::Use_Custom(AresNamedCursor::At(id), wsmall); };
 	auto custom = [wsmall](AresCursorRef ref) { return ref.Id && MouseClass::Use_Custom(ref, wsmall); };
@@ -2000,10 +2021,10 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 	// group selected by hotkey after entering the mode.
 	if (action == ACTION_TOGGLE_POWER || action == ACTION_NO_TOGGLE_POWER) {
 		if (IsPowerMode && action == ACTION_TOGGLE_POWER &&
-			YR::TogglePower::CanClick(PlayerPtr, object, Session.MultiplayerObserver)) {
+			object && object->RTTI == RTTI_BUILDING) {
 			auto *site = static_cast<BuildingClass *>(object);
-			OutList.Add(EventClass(PlayerPtr->HeapID, site->IsOn ? EventClass::POWEROFF : EventClass::POWERON,
-				TargetClass(site)));
+			if (YR::Common::QueueTogglePower(PlayerPtr, YR::Common::Reference(*site)) ==
+				YR::Common::CommandResult::QueueFull) DebugString("Power command queue full\n");
 		}
 		IsTentative = false;
 		FUN_00731CF0();
@@ -2144,6 +2165,10 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				goto done;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((action == ACTION_REPAIR || action == ACTION_SELL || action == ACTION_SELL_UNIT) &&
+			object && object->Is_Techno() && !YR::Common::Orders::CanOrder(*static_cast<TechnoClass *>(object))) goto done;
+#endif
 		Active_Click(object, cell, action);
 		TechnoClass::Reset_Action_Line_Timer();
 

@@ -30,6 +30,10 @@
 #include "fastmath.h"
 #include "findmake.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#include "persistence/techno_load.h"
+#endif
 #include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -154,7 +158,7 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	IsToSpendAmmo(false),
 	Passenger(false),
 	IsKamikaze(false),
-	DockNowHeadingTo(NULL),
+	YR_RAW_LINK(DockNowHeadingTo)(NULL),
 	unknown_bool_6D0(false),
 	unknown_bool_6D1(false),
 	IsLockedStraight(false),
@@ -162,7 +166,9 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	IsCarryallNotLanding(true),
 	IsReturningFromAttackRun(true)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Create_ID();
+#endif
 
 	if (Class != NULL) {
 		Locomotion.CreateInstance(Class->Locomotor, NULL, CLSCTX_ALL);
@@ -173,7 +179,11 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 
 	Aircraft.Add(this);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::RegisterNew(*this);
+#else
 	TargetTracker.Add_Index(Fetch_ID(), this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00413F80
@@ -214,6 +224,9 @@ void AircraftClass::Init(void)
 // FUNCTION: GAMEMD 0x00414080
 AircraftClass::~AircraftClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Engine::Removal removal(*this);
+#endif
 	if (GameActive && Class) {
 		if (House->Can_Build(Class, false, false) == -1) {
 			House->IsRecalcNeeded = true;
@@ -234,7 +247,11 @@ AircraftClass::~AircraftClass(void)
 
 	Detach_This_From_All(this);
 	Aircraft.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	removal.Unregister(Fetch_ID());
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
+#endif
 	IsActive = false;
 }
 
@@ -276,6 +293,9 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::EnteredWorld);
+#endif
 	if (BASECLASS::Unlimbo(ucoord, dir)) {
 
 		if (!Class->IsSelectable || !Class->IsLandable ||
@@ -297,6 +317,9 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 		} else {
 			Set_Speed(0);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		change.Commit();
+#endif
 		return(true);
 	}
 	return(false);
@@ -1130,6 +1153,7 @@ void AircraftClass::Drop_Off_Cargo(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	TeamClass *previousTeam = unit->Team;
+	const YR::Common::Engine::UnloadScope unloading(unit);
 	if (!unit->Unlimbo(coord, SecondaryFacing.Current().As_Dir256())) {
 		unit->IsOnBridge = false;
 		Cargo.Attach(unit);
@@ -2571,7 +2595,7 @@ int AircraftClass::Do_MISSION_ENTER(void)
 						}
 						break;
 
-					case RADIO_ATTACH:
+					case RADIO_ATTACH: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						// Limbo itself releases radio contact.
 						if (auto* carrier = FUN_0065AD30(0)) {
@@ -2582,6 +2606,7 @@ int AircraftClass::Do_MISSION_ENTER(void)
 						FUN_0065AD30(0)->Cargo.Attach(this);
 #endif
 						break;
+					}
 
 					default:
 						Enter_Idle_Mode();
@@ -3050,6 +3075,12 @@ void AircraftClass::Read_INI(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x0041B430
 HRESULT STDMETHODCALLTYPE AircraftClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_AIRCRAFTTYPE);
+	if (FAILED(result)) return result;
+	const HRESULT dock = NativeSave::RequestReference(YR_RAW_LINK(DockNowHeadingTo), RTTI_BUILDING);
+	return FAILED(dock) ? dock : NativeSave::RegisterLoadedTechno(*this);
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -3063,11 +3094,12 @@ HRESULT STDMETHODCALLTYPE AircraftClass::Load(IStream * stream)
 		TargetTracker.Add_Index(Fetch_ID(), this);
 
 		Swizzle_Pointer(&Class);
-		Swizzle_Pointer(&DockNowHeadingTo);
+		Swizzle_Pointer(&YR_RAW_LINK(DockNowHeadingTo));
 
 		result = S_OK;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0041B5C0

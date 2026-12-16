@@ -24,7 +24,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 
 Push-Location -LiteralPath $out
 try {
-    & cl.exe @flags /MP3 "$PSScriptRoot/unit_hud_check.cpp" "$game/tactical.cpp" "$game/techno.cpp"
+    & cl.exe @flags /MP3 "$engine/modern/game/gpu_sprite_batch.cpp" "$PSScriptRoot/unit_hud_check.cpp" "$game/tactical.cpp" "$game/techno.cpp"
     if ($LASTEXITCODE) { throw 'Unit HUD compilation failed.' }
     # The fixture includes the queue source matching the linked renderer for inspection.
     $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
@@ -35,7 +35,7 @@ try {
     }
     $exe = Join-Path $out 'unit_hud_check.exe'
     $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-        '/OUT:unit_hud_check.exe', 'unit_hud_check.obj', 'tactical.obj', 'techno.obj') +
+        '/OUT:unit_hud_check.exe', 'unit_hud_check.obj', 'gpu_sprite_batch.obj', 'tactical.obj', 'techno.obj') +
         $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
     $response = Join-Path $out 'unit_hud_link.rsp'
     [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)

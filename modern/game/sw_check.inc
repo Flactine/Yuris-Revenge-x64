@@ -1,5 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
+#ifdef YR_COMMON_SYNC_PERF
+// Compare the manual path (including cold classification and invalidation)
+// with the uncached execution check over identical moving cells.
+static void BenchmarkCursor(SuperClass &sw)
+{
+    using Clock = std::chrono::steady_clock;
+    using namespace CommonSyncChecks;
+    auto ns = [](auto delta) { return std::chrono::duration_cast<std::chrono::nanoseconds>(delta).count(); };
+    constexpr int requests = 1024;
+    auto &cfg = sw.Class->SW;
+    VehicleOrder idle("SWIDLE");
+    AircraftOrder plane("SWAIR");
+    idle.DesignatorRange = 0;
+    plane.DesignatorRange = 2;
+    for (int count : {32, 512}) {
+        Product air(plane, *sw.House, RTTI_AIRCRAFT);
+        air.Position = Coord(Cell(8,8));
+        air.Position.Z = 3 * CELL_LEPTON;
+        air.IsActive = true;
+        air.IsInLimbo = false;
+        air.Strength = 100;
+        std::vector<std::unique_ptr<Product>> units;
+        for (int i = 0; i < count; ++i) {
+            auto &unit = *units.emplace_back(std::make_unique<Product>(idle, *sw.House, RTTI_UNIT));
+            unit.Position = Coord(Cell(3,3));
+            unit.IsActive = true;
+            unit.IsInLimbo = false;
+            unit.Strength = 100;
+        }
+        for (int probes : {1, 16}) for (int mode = 0; mode < 5; ++mode) {
+            const int passes = requests / probes;
+            const bool hit = mode == 1 || mode == 3;
+            cfg.AnyDesignator = mode >= 3;
+            cfg.Designators.Words.Clear();
+            if (mode == 1 || mode == 2) {
+                CCINIClass ini;
+                ini.Put_String(sw.Class->Name(), "SW.Designators", plane.Name());
+                cfg.Designators.Read(ini, sw.Class->Name(), "SW.Designators", true);
+            }
+            int indexed = 0, direct = 0;
+            const auto cell = [&](int n) { return hit ? Cell(8 + (n & 1),8) : Cell(13 + (n & 1),12); };
+            allocations = requested = 0;
+            const auto begin = Clock::now();
+            AresSW::ResetHover();
+            for (int i = 0; i < passes; ++i) {
+                YR::Common::Engine::InputScope input;
+                for (int n = 0; n < probes; ++n) indexed += AresSW::PreviewTarget(sw, cell(i * probes + n));
+            }
+            AresSW::ResetHover();
+            const auto end = Clock::now();
+            const auto calls = allocations, bytes = requested;
+            for (int i = 0; i < passes; ++i)
+                for (int n = 0; n < probes; ++n) direct += AresSW::Valid(sw, cell(i * probes + n), false);
+            const auto plain = ns(Clock::now() - end);
+            Check(indexed == direct && indexed == (mode == 0 || hit ? requests : 0),
+                "cursor benchmark agrees with fresh launch checks");
+            std::printf("CURSOR_PERF mode=%d other_units=%d passes=%d probes=%d hits=%d "
+                "preview_ns=%lld direct_ns=%lld cpp_new_calls=%lld cpp_requested_bytes=%lld\n",
+                mode, count, passes, probes, indexed, ns(end - begin), plain,
+                YR_COMMON_SYNC_PERF == 2 ? static_cast<long long>(calls) : -1LL,
+                YR_COMMON_SYNC_PERF == 2 ? static_cast<long long>(bytes) : -1LL);
+        }
+        cfg.AnyDesignator = false;
+        cfg.Designators.Words.Clear();
+        for (auto &unit : units) unit->IsInLimbo = true;
+        air.IsInLimbo = true;
+    }
+}
+#endif
+
 static void SWChecks(RulesClass &)
 {
     HouseTypeClass country("SWNAT"), other("SWOTHER");
@@ -85,6 +155,19 @@ static void SWChecks(RulesClass &)
     Check(!owner.Place_Special_Blast(invalid.HeapID,Cell(8,8)) && failed.IsReady &&
         !failed.ShotsFired && owner.Credits == 15 && !owner.Place_Special_Blast(SUPER_NONE,CELL_NONE),
         "failed launches and invalid indices cannot consume charge or credits");
+    auto *savedPlayer = PlayerPtr;
+    PlayerPtr = &owner;
+    const bool shroud = invalid.SW.Shroud;
+    invalid.SW.Shroud = true;
+    auto preview = [&](Cell cell) {
+        const bool allowed = invalid.What_Action(cell, nullptr) == invalid.Action;
+        Check(allowed == AresSW::Valid(failed, cell, false), "cursor and uncached launch eligibility agree");
+        return allowed;
+    };
+    Check(preview(Cell(9,8)), "manual targeting without coverage rules");
+#ifdef YR_COMMON_SYNC_PERF
+    BenchmarkCursor(failed);
+#endif
     {
         VehicleOrder beacon("SWBEACON");
         beacon.DesignatorRange = 2;
@@ -101,12 +184,72 @@ static void SWChecks(RulesClass &)
         invalid.SW.Read(targets,invalid);
         Check(AresSW::Valid(failed,Cell(9,8),false) && !AresSW::Valid(failed,Cell(10,8),false),
             "enemy inhibition overrides a friendly designator at the inclusive boundary");
+        Check(preview(Cell(9,8)) && !preview(Cell(10,8)) && !preview(Cell(14,12)),
+            "moving pointer distinguishes a nearby hit, inhibitor and uncovered area");
+        blocker.Position = Coord(Cell(9,8));
+        Check(!preview(Cell(9,8)), "moving inhibitor invalidates the old result in the same frame");
+        blocker.House = &owner;
+        Check(preview(Cell(9,8)), "captured inhibitor can become a designator");
+        blocker.House = &rival;
+        blocker.IsActive = false;
+        Check(preview(Cell(9,8)), "inactive sources stop inhibiting");
+        blocker.IsActive = true;
         blocker.IsInLimbo = true;
         Check(AresSW::Valid(failed,Cell(10,8),false) && !AresSW::Valid(failed,Cell(11,8),false),
             "a removed inhibitor restores only the area covered by the designator");
         scout.IsInLimbo = true;
         Check(!AresSW::Valid(failed,Cell(9,8),false), "removing the last designator revokes its coverage");
+        Check(!preview(Cell(9,8)), "limbo designator is not a live source");
+        AircraftOrder plane("SWPLANE");
+        plane.DesignatorRange = 2;
+        targets.Put_String(invalid.Name(), "SW.Designators", plane.Name());
+        targets.Put_String(invalid.Name(), "SW.Inhibitors", provider.Name());
+        invalid.SW.Read(targets, invalid);
+        invalid.SW.Shroud = true;
+        Check(!preview(Cell(9,8)), "changed masks discard the old candidates");
+        {
+            Product air(plane, owner, RTTI_AIRCRAFT);
+            air.Strength = 100;
+            air.IsActive = true;
+            air.IsInLimbo = false;
+            air.Position = Coord(Cell(8,8));
+            air.Position.Z = 3 * CELL_LEPTON;
+            Check(preview(Cell(9,8)), "airborne designator works without ground occupancy");
+            air.Position = Coord(Cell(14,12));
+            Check(!preview(Cell(9,8)), "moving away immediately revokes coverage");
+            air.Position = Coord(Cell(8,8));
+            BuildingClass jammer(&provider, &rival);
+            jammer.IsInLimbo = false;
+            jammer.IsActive = jammer.IsOn = true;
+            jammer.Strength = 100;
+            jammer.CurrentMission = MISSION_GUARD;
+            jammer.Position = Coord(Cell(9,8));
+            provider.InhibitorRange = 3;
+            Check(!preview(Cell(9,8)), "new hostile building overrides the airborne designator");
+            jammer.EMPLockRemaining = 5;
+            Check(preview(Cell(9,8)), "disabled inhibitor loses coverage");
+            jammer.EMPLockRemaining = 0;
+            Check(!preview(Cell(9,8)), "recovered inhibitor regains coverage");
+            jammer.IsInLimbo = true;
+            invalid.SW.Inhibitors.Words.Clear();
+            invalid.SW.AnyDesignator = true;
+            {
+                YR::Common::Engine::InputScope pass;
+                Check(preview(Cell(9,8)) && preview(Cell(10,8)) && !preview(Cell(14,12)) && preview(Cell(9,8)),
+                    "wildcard coverage resumes after an early hit and retains the prefix");
+            }
+            air.IsInLimbo = true;
+            {
+                YR::Common::Engine::InputScope pass;
+                Check(!preview(Cell(9,8)) && !preview(Cell(9,8)) && !preview(Cell(9,8)),
+                    "a new input pass discards coverage from a retired airborne source");
+            }
+            invalid.SW.AnyDesignator = false;
+        }
+        Check(!preview(Cell(9,8)), "destroying sources drops cached registry positions");
     }
+    invalid.SW.Shroud = shroud;
+    PlayerPtr = savedPlayer;
     Map.PlayRect = oldRect;
     TActionClass change;
     change.Action = TActionType(129);

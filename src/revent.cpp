@@ -15,6 +15,11 @@
 #include "mouse.h"
 #include "rules.h"
 #include "vector.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#include <memory>
+void Reset_Radar_Event_Cells(void);
+#endif
 #if defined(YR_X64_DX11)
 #include "game/gpu_radar_overlays.h"
 #endif
@@ -136,6 +141,14 @@ RadarEventClass::RadarEventClass(RadarEventType type, Cell cell):
 // FUNCTION: GAMEMD 0x0065FD00
 RadarEventClass::~RadarEventClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Bulk clear always destroys the tail. Avoid searching for it each time.
+	const int last = RadarEvents.Count() - 1;
+	if (last >= 0 && RadarEvents[last] == this) {
+		RadarEvents.Delete_Index(last);
+		return;
+	}
+#endif
 	RadarEvents.Delete(this);
 }
 
@@ -337,6 +350,16 @@ bool RadarEventClass::Save(IStream * stream)
 {
 	int count = RadarEvents.Count();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Write_Exact(stream, &count, sizeof(count)))) return false;
+	for (int i = 0; i < count; ++i) {
+		if (FAILED(Write_Exact(stream, RadarEvents[i], sizeof(RadarEventClass)))) return false;
+	}
+	// The history also contains expired events and the user's recall position.
+	return SUCCEEDED(Write_Exact(stream, DAT_00B04D48, sizeof(DAT_00B04D48))) &&
+		SUCCEEDED(Write_Exact(stream, &DAT_00B04D88, sizeof(DAT_00B04D88))) &&
+		SUCCEEDED(Write_Exact(stream, &DAT_00B04DD8, sizeof(DAT_00B04DD8)));
+#else
 	if (FAILED(stream->Write(&count, sizeof(count), NULL))) {
 		return(S_OK);
 	}
@@ -353,11 +376,39 @@ bool RadarEventClass::Save(IStream * stream)
 	}
 
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00660840
 bool RadarEventClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear();
+	Reset_Radar_Event_Cells();
+	int count;
+	if (FAILED(Read_Object_Count(stream, count))) return false;
+	auto abort = [] {
+		Clear();
+		Reset_Radar_Event_Cells();
+		return false;
+	};
+	try {
+		if (count > RadarEvents.Length() && !RadarEvents.Resize(count)) return false;
+		for (int i = 0; i < count; ++i) {
+			std::unique_ptr<RadarEventClass> event(new RadarEventClass);
+			if (FAILED(Read_Exact(stream, event.get(), sizeof(*event))) ||
+				unsigned(event->Type) >= RADAREVENT_COUNT || !RadarEvents.Add(event.get())) return abort();
+			event.release();
+		}
+	} catch (const std::bad_alloc &) { return abort(); }
+	constexpr int capacity = ARRAY_SIZE(DAT_00B04D48);
+	if (FAILED(Read_Exact(stream, DAT_00B04D48, sizeof(DAT_00B04D48))) ||
+		FAILED(Read_Exact(stream, &DAT_00B04D88, sizeof(DAT_00B04D88))) ||
+		FAILED(Read_Exact(stream, &DAT_00B04DD8, sizeof(DAT_00B04DD8))) ||
+		DAT_00B04D88 < -1 || DAT_00B04D88 >= capacity || DAT_00B04DD8 < -1 || DAT_00B04DD8 >= capacity ||
+		(DAT_00B04D88 == -1) != (DAT_00B04DD8 == -1)) return abort();
+	return true;
+#else
 	for (int i = RadarEvents.Count() - 1; i >= 0; i--) {
 		delete RadarEvents[i];
 		RadarEvents.Delete_Index(i);
@@ -382,6 +433,7 @@ bool RadarEventClass::Load(IStream * stream)
 	}
 
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00660950

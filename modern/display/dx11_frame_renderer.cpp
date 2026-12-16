@@ -31,7 +31,33 @@ cbuffer FrameViewport : register(b0) {
     uint2 outside;
     uint2 cropOrigin;
     uint2 cropSize;
+    uint shift;
+    uint panelWidth;
+    uint panelHeight;
+    uint unused;
 };
+// A sliding steel insert. Texture coordinates follow the leading rail, so
+// revealing another column never stretches the visible part of the plate.
+float4 Steel(uint x, uint y) {
+    uint edge = min(x, panelWidth - 1u - x);
+    if (edge == 0u) return float4(16, 20, 29, 255) / 255.0;
+    if (edge == 1u) return float4(158, 169, 186, 255) / 255.0;
+    float scale = 168.0 / float(panelWidth);
+    float u = edge * scale;
+    float v = (y - min(y, panelHeight)) * scale;
+    float row = v % 112.0;
+    float seam = min(row, 112.0 - row);
+    float grain = frac(floor(v) * 0.618 + floor(u * 0.08) * 0.071);
+    float light = 0.15 + grain * 0.023 + 0.085 * saturate(1.0 - u / 65.0);
+    if (u < 8.0) light = 0.22 + 0.42 * saturate(1.0 - abs(u - 4.0) / 3.0);
+    else if (u < 10.0 || seam < 1.0) light = 0.045;
+    else if (u < 11.0 || row < 2.0) light = 0.36;
+    else if (u > 28.0 && u < 76.0 && abs(row - 56.0) < 12.0)
+        light = (row % 6.0) < 3.0 ? 0.055 : 0.26;
+    float2 bolt = float2(u - 17.0, seam - 8.0);
+    if (dot(bolt, bolt) < 7.0) light = bolt.y < 0 ? 0.43 : 0.08;
+    return float4(light * float3(0.87, 0.95, 1.10), 1);
+}
 struct Vertex {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
@@ -50,6 +76,8 @@ float4 PS(Vertex input) : SV_TARGET {
         pixel = ((pixel * 2u + 1u) * logicalSize) / (viewportSize * 2u);
 #ifdef HUD_LAYER
     pixel -= worldOrigin;
+    pixel.x -= cropOrigin.x;
+    pixel.y += cropOrigin.y;
     if (any(pixel >= worldSize)) discard;
     uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
     if (color == 0xf81fu) discard;
@@ -60,6 +88,8 @@ float4 PS(Vertex input) : SV_TARGET {
         uint2 p = pixel - worldOrigin;
         if (p.x < worldSize.x && pixel.y >= worldOrigin.y) {
             if (p.y < worldSize.y) {
+                p.x += shift;
+                [branch] if (p.x >= worldSize.x) return Steel(p.x - worldSize.x, p.y);
                 uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (worldSize * 2u);
                 if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
                 pixel = worldOrigin + source;
@@ -98,9 +128,10 @@ struct SceneViewportConstants {
     UINT sourceWorldWidth, sourceWorldHeight;
     UINT outsideX, outsideY;
     UINT cropX, cropY, cropWidth, cropHeight;
+    UINT shift, panelWidth, panelHeight, padding;
 };
 
-static_assert(sizeof(SceneViewportConstants) == 80);
+static_assert(sizeof(SceneViewportConstants) == 96);
 
 HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** shader)
 {
@@ -139,6 +170,11 @@ void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         constants.worldY = d.top;
         constants.worldWidth = d.right - d.left;
         constants.worldHeight = d.bottom - d.top;
+        if (layout.shift <= layout.panelWidth && layout.panelWidth < constants.worldWidth) {
+            constants.shift = layout.shift;
+            constants.panelWidth = layout.panelWidth;
+            constants.panelHeight = layout.panelHeight;
+        }
         constants.sourceWorldWidth = s.right - s.left;
         constants.sourceWorldHeight = s.bottom - s.top;
         constants.outsideX = layout.outside.cx;
@@ -404,6 +440,9 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.worldY = r.top;
         constants.worldWidth = r.right - r.left;
         constants.worldHeight = r.bottom - r.top;
+        constants.cropX = index == BattleHud::DrawerSlot
+            ? constants.worldWidth - (std::min)(constants.worldWidth, battlePresentation.drawerWidth) : 0;
+        constants.cropY = index == BattleHud::RadarSlot ? battlePresentation.radarLift : 0;
         context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
         const UINT x = r.left * constants.width / logical.cx;
         const UINT y = r.top * constants.height / logical.cy;

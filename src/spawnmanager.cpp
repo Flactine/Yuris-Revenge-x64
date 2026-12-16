@@ -22,6 +22,9 @@
 #include "_rules.h"
 #include "rules.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persistence/load_reference.h"
+#endif
 #include "techno.h"
 #include "techtype.h"
 #include "cast.h"
@@ -134,6 +137,10 @@ SpawnManagerClass::SpawnManagerClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x006B7010
 SpawnManagerClass::~SpawnManagerClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive && Owner) KillNodes();
+	NativeSave::ClearOwnedNodes(SpawnedNodes);
+#else
 	if (GameActive) {
 		KillNodes();
 	}
@@ -141,6 +148,7 @@ SpawnManagerClass::~SpawnManagerClass(void)
 		delete SpawnedNodes[index];
 	}
 	SpawnedNodes.Delete_All();
+#endif
 	SpawnManagers.Delete(this);
 }
 
@@ -164,17 +172,20 @@ void SpawnManagerClass::KillNodes(void)
 			SpawnedNodes[index]->Status = SPAWN_DEAD;
 			SpawnedNodes[index]->Unit->Delete_Me();
 			SpawnedNodes[index]->Unit = 0;
+			YR_LINKS_CHANGED(Owner);
 			SpawnedNodes[index]->SpawnTimer = delay;
 		} else if (SpawnedNodes[index]->Status == SPAWN_TAKEOFF) {
 			KamikazeInstance.Remove(SpawnedNodes[index]->Unit);
 			SpawnedNodes[index]->Status = SPAWN_DEAD;
 			SpawnedNodes[index]->Unit->Delete_Me();
 			SpawnedNodes[index]->Unit = 0;
+			YR_LINKS_CHANGED(Owner);
 			SpawnedNodes[index]->SpawnTimer = delay;
 		} else {
 			SpawnedNodes[index]->Status = SPAWN_DEAD;
 			KamikazeInstance.Add(SpawnedNodes[index]->Unit, Target);
 			SpawnedNodes[index]->Unit = 0;
+			YR_LINKS_CHANGED(Owner);
 			SpawnedNodes[index]->SpawnTimer = delay;
 		}
 	}
@@ -271,6 +282,7 @@ void SpawnManagerClass::AI()
 				if (NewTarget != 0) {
 					Target = NewTarget;
 					NewTarget = 0;
+					YR_LINKS_CHANGED(Owner);
 				}
 				unit->Assign_Destination(Target, 1);
 			} else {
@@ -293,6 +305,7 @@ void SpawnManagerClass::AI()
 			if (NewTarget != 0) {
 				Target = NewTarget;
 				NewTarget = 0;
+				YR_LINKS_CHANGED(Owner);
 			}
 			if (Target == 0) {
 				unit->Assign_Destination(Owner, 1);
@@ -310,6 +323,7 @@ void SpawnManagerClass::AI()
 			if (NewTarget != 0) {
 				Target = NewTarget;
 				NewTarget = 0;
+				YR_LINKS_CHANGED(Owner);
 			}
 			if (unit->Ammo == 0 || Target == 0) {
 				unit->Assign_Destination(Owner, 1);
@@ -326,6 +340,7 @@ void SpawnManagerClass::AI()
 			if (NewTarget != 0) {
 				Target = NewTarget;
 				NewTarget = 0;
+				YR_LINKS_CHANGED(Owner);
 			}
 			if (unit->Ammo > 0 && Target != 0) {
 				SpawnedNodes[i]->Status = 3;
@@ -362,6 +377,7 @@ void SpawnManagerClass::AI()
 			if (!SpawnedNodes[i]->SpawnTimer.Value()) {
 				SpawnedNodes[i]->Unit = (AircraftClass *)
 					SpawnType->Create_One_Of(Owner->Owner_HouseClass());
+				YR_LINKS_CHANGED(Owner);
 				if (
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				SpawnType->CustomMissile ||
@@ -387,6 +403,7 @@ void SpawnManagerClass::AI()
 		if (NewTarget != 0) {
 			Target = NewTarget;
 			NewTarget = 0;
+			YR_LINKS_CHANGED(Owner);
 		}
 		if (Target != 0) {
 			if (!Owner->IsCloseEnoughToAttack(Target)) {
@@ -474,6 +491,7 @@ void SpawnManagerClass::SetTarget(AbstractClass * target)
 {
 	if (target != Target) {
 		NewTarget = target;
+		YR_LINKS_CHANGED(Owner);
 	}
 }
 
@@ -491,6 +509,7 @@ void SpawnManagerClass::ResetTarget(void)
 	Status = 0;
 	NewTarget = 0;
 	Target = 0;
+	YR_LINKS_CHANGED(Owner);
 }
 
 // FUNCTION: GAMEMD 0x006B7C40
@@ -499,6 +518,7 @@ bool SpawnManagerClass::UpdateTarget(void)
 	if (NewTarget) {
 		Target = NewTarget;
 		NewTarget = 0;
+		YR_LINKS_CHANGED(Owner);
 		return true;
 	}
 	return false;
@@ -516,6 +536,7 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 #endif
 	if (ptr == Target) {
 		Target = 0;
+		YR_LINKS_CHANGED(Owner);
 		if (!NewTarget) {
 			ResetTarget();
 		}
@@ -523,6 +544,7 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 	}
 	if (ptr == NewTarget) {
 		NewTarget = 0;
+		YR_LINKS_CHANGED(Owner);
 		return;
 	}
 	for (int index = SpawnedNodes.Count() - 1; index >= 0; index--) {
@@ -537,6 +559,7 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 				return;
 			}
 			node->Unit = 0;
+			YR_LINKS_CHANGED(Owner);
 			SpawnedNodes[index]->Status = SPAWN_DEAD;
 			SpawnedNodes[index]->SpawnTimer = RegenRate;
 			return;
@@ -623,6 +646,17 @@ HRESULT STDMETHODCALLTYPE SpawnManagerClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006B7F10
 HRESULT STDMETHODCALLTYPE SpawnManagerClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::ClearOwnedNodes(SpawnedNodes);
+	HRESULT result = BASECLASS::Load(stream);
+	if (FAILED(result)) return result;
+	new (this) SpawnManagerClass(NoInitClass());
+	Swizzle_Pointer(&Owner);
+	Swizzle_Pointer(&SpawnType);
+	Swizzle_Pointer(&Target);
+	Swizzle_Pointer(&NewTarget);
+	return NativeSave::LoadOwnedNodes(stream, SpawnedNodes, &SpawnControl::Unit, RTTI_AIRCRAFT);
+#else
 	int count;
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -649,11 +683,18 @@ HRESULT STDMETHODCALLTYPE SpawnManagerClass::Load(IStream * stream)
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006B80B0
 HRESULT STDMETHODCALLTYPE SpawnManagerClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = BASECLASS::Save(stream, FALSE);
+	if (SUCCEEDED(result)) result = NativeSave::SaveOwnedNodes(stream, SpawnedNodes);
+	if (SUCCEEDED(result) && cleardirty) Dirty = false;
+	return result;
+#else
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = SpawnedNodes.Count();
@@ -668,6 +709,7 @@ HRESULT STDMETHODCALLTYPE SpawnManagerClass::Save(IStream * stream, BOOL cleardi
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006B8120

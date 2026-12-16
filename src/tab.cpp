@@ -27,6 +27,7 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
 #include "game/battlefield_camera.h"
+#include "game/sidebar_scale.h"
 #endif
 
 #include <cmath>
@@ -470,6 +471,12 @@ drawn:
 			where.Y = DAT_00B0FC58->Y + bar_offset;
 			Rect narrow = view;
 			narrow.Width = DAT_00B0FC58->Width;
+#if defined(YR_X64_DX11)
+			// Extend only the strip art. Existing command hit boxes stay put.
+			const int extra = YR::Display::Floating_Radar()
+				? MAX(0, YR::Display::Battlefield_Screen_Width() - narrow.Width) : 0;
+			narrow.Width += extra;
+#endif
 			Surface *surface = LogicalSurface;
 			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FA3C, 0, where, narrow);
 			if (ThumbActive) {
@@ -496,6 +503,18 @@ drawn:
 				}
 			}
 			where.X = DAT_00B0FC6C->X;
+#if defined(YR_X64_DX11)
+			if (extra && DAT_00B0FC68->Width > 0) {
+				const int end = where.X + extra;
+				Rect strip = view;
+				strip.Width = end;
+				// One repeated SHP per exposed tile, only on command bar redraw.
+				// Clip the last tile so the end cap stays inside the display.
+				for (; where.X < end; where.X += DAT_00B0FC68->Width)
+					Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FAA8, 0, where, strip);
+				where.X = end;
+			}
+#endif
 			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FABC, 0, where, view);
 			if (ThumbActive)
 				CommandBarStatics::ButtonA.Draw_Me(1);

@@ -111,7 +111,7 @@ class InfantryClass : public FootClass
 
 		virtual void AI(void) override;
 		void Fear_AI(void);
-		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
+		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) YR_THREAT_CONST override;
 		bool Ready_To_Commence(void);
 		virtual int Do_MISSION_ATTACK(void) override;
 		virtual int Do_MISSION_GUARD(void) override;

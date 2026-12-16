@@ -29,6 +29,11 @@ static void TriggerChecks(RulesClass&)
     {
         Product vehicle(unit, owner, RTTI_UNIT);
         vehicle.IsActive = true;
+        Check(YR::Common::TriggerCount(owner, unit) == 1 &&
+            YR::Common::Owned(owner, YR::Common::TypeKey::From(unit)) == 0 &&
+            YR::Common::Active(owner, {RTTI_UNITTYPE, -1}) == 0 &&
+            YR::Common::Produced(owner, {RTTI_UNITTYPE, INT_MAX}) == 0,
+            "trigger counts include unscored types without creating missing counter slots");
         Check(matches(81, owner, 1) && !matches(82, owner, 1) && matches(82, enemy, 1) &&
             matches(60, enemy, 1) && !matches(61, owner, 0) && matches(86, enemy, 1) &&
             !matches(86, owner, 0), "Ares owner/global count boundaries include unscored vehicles");

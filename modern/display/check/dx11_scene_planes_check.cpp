@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifdef YR_MODERN_BUILD
-// The game-linked variant uses the same standalone raster object (upload hooks)
-// and replaces the game's queue object with the actual publication code here.
+// The game-linked variant links the production queue with a replay allocation
+// switch. Only the raster object uses the standalone upload hooks.
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
@@ -17,10 +17,19 @@
 #include "weapon.h"
 #include "tactical.h"
 extern Rect TacticalDimensions;
-static bool failReplayAllocation = false;
-#define YR_DX11_REPLAY_CHECK
-#include "game/gpu_sprite_batch.cpp"
-#undef YR_DX11_REPLAY_CHECK
+#include "game/gpu_sprite_test.h"
+#include "game/gpu_chrono.h"
+#include <thread>
+#include "game/gpu_depth_ring.h"
+#include "game/gpu_scene_effects.h"
+#include "display/gpu_surface_trace.h"
+#include "display/dx11_presenter.h"
+#include "polygon.h"
+#include "abuffer.h"
+#include "dsurface.h"
+#include "_surface.h"
+extern HANDLE DAT_00B78168;
+bool failReplayAllocation = false;
 #endif
 #include "../dx11_sprite_raster.h"
 #include "../dx11_scene_effects.h"
@@ -558,6 +567,21 @@ int CheckPublication(Device& owner)
             AlphaBuffer = nullptr;
         }
     } reset;
+    {
+        SpriteLockScope outer(source.get(), dest.get());
+        {
+            SpriteLockScope inner(dest.get());
+            if (Requires_Access(source.get()) || Requires_Access(dest.get()))
+                return Fail("nested borrow", "prepared operand lost");
+            inner.Require_Access(dest.get());
+            if (!Requires_Access(dest.get()) || Requires_Access(source.get()))
+                return Fail("nested borrow", "retry affected the other operand");
+        }
+        if (lockScope != &outer || Requires_Access(source.get()))
+            return Fail("nested borrow", "parent scope lost");
+    }
+    if (!Requires_Access(source.get()) || !Requires_Access(dest.get()))
+        return Fail("nested borrow", "borrow escaped its scope");
     auto* pixels = static_cast<unsigned short*>(source->Lock());
     if (!pixels || !z.Fill(0xffff) || !alpha.Fill(127)) return Fail("publication", "initialize planes");
     for (int y = 0; y < h; ++y)
@@ -677,6 +701,29 @@ int CheckPublication(Device& owner)
     if (!alpha.Fill(127) || !z.Fill(0xffff) || check("clear shifted rings", {})) return 1;
     Clear_Batch();
     z.Fill(1);
+    // Ordinary CPU access must never expose the uncomposited base. Exercise
+    // the same snapshot through a timeout, allocation failure and retry.
+    const auto blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!blocked) return Fail("replay", "timeout event");
+    const auto previousMutex = DAT_00B78168;
+    DAT_00B78168 = blocked;
+    const auto* timedOut = dest->Lock();
+    std::thread(Release_Sprite_Device).join();
+    Release_Sprite_Device();
+    DAT_00B78168 = previousMutex;
+    CloseHandle(blocked);
+    if (!pendingDeviceReset.load()) return Fail("device loss", "lost deferred invalidation");
+    if (timedOut) dest->Unlock();
+    failReplayAllocation = true;
+    const auto* failed = dest->Lock();
+    if (failed) dest->Unlock();
+    const bool wrote = dest->Put_Pixel({scene.command.x, scene.command.y}, 0x1234);
+    failReplayAllocation = false;
+    if (timedOut || failed || wrote || dest->Is_Locked() || published.commands.size() != 1) {
+        std::printf("timeout granted=%d, allocation failure granted=%d, write accepted=%d\n",
+            timedOut != nullptr, failed != nullptr, wrote);
+        return Fail("replay", "incomplete visible scene exposed");
+    }
     const auto* replay = static_cast<const unsigned short*>(dest->Lock());
     if (!replay) return Fail("replay", "visible lock");
     const auto pixel = replay[scene.command.y * (dest->Stride() / 2) + scene.command.x];
@@ -706,6 +753,10 @@ int CheckPublication(Device& owner)
     failReplayAllocation = true;
     const bool stopped = Try_Present_Sprites(unavailable, frame, true, error);
     failReplayAllocation = false;
+    if (pendingDeviceReset.load() || published.changes.previousRevision) {
+        dest->Unlock();
+        return Fail("device loss", "stale revision after deferred reset");
+    }
     if (!stopped || error != E_OUTOFMEMORY || !commandCount || published.commands.size() != commandCount ||
         !published.depth.empty() || frame.pixels != base || frame.pitch != pitch || base[spark] != before) {
         dest->Unlock();
@@ -772,8 +823,35 @@ int CheckWideRle(Device& owner)
     return CheckPixels(owner, *view, expected, "wide RLE aligned skips, runs and signed Z");
 }
 
+int CheckBaseDispatch(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(7, 5, 0x359a);
+    scene.command = SpriteRasterCommand::Base_Update(0, 0, 0);
+    auto input = scene.Native({1});
+    RasterFailure failure{};
+    const auto render = [&] {
+        return raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, failure);
+    };
+    input.commands = {};
+    if (render() || failure != RasterFailure::InvalidInput) return Fail("empty scene", "unexpected result");
+    input = scene.Native({1});
+    auto* view = render();
+    if (!view || failure != RasterFailure::None || CheckPixels(owner, *view, scene, "identity base"))
+        return Fail("base dispatch", "changed color or depth");
+    input.planes.changes = {3, 2};
+    input.planes.keepColor = {2, 2, 4, 4};
+    if (render() || failure != RasterFailure::MissingOutput) return Fail("retention", "wrong failure stage");
+    input.planes.keepColor = {};
+    scene.color[3] ^= 0x1234;
+    view = render();
+    if (!view || failure != RasterFailure::None) return Fail("retention", "fresh submit failed");
+    return CheckPixels(owner, *view, scene, "fresh base after stale output");
+}
+
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
+    if (CheckBaseDispatch(owner)) return 1;
     if (CheckWideRle(owner)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;

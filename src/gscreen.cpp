@@ -64,6 +64,7 @@ extern bool Debug_Map;
 #include "rgb.h"
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
+#include "game/engine_scenario.h"
 #include "game/sidebar_scale.h"
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
@@ -238,6 +239,7 @@ void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Timer controls(FrameCost::InputControls);
+    YR::Common::Engine::InputScope localInput;
 #endif
 	x = Get_Mouse_X();
 	y = Get_Mouse_Y();
@@ -306,9 +308,16 @@ extern void Multiplayer_Debug_Print(bool);
 // FUNCTION: GAMEMD 0x004F4480
 void GScreenClass::Render(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    YR::Common::Engine::PresentationScope displayScope;
+#endif
 #if defined(YR_X64_DX11)
 	const bool drawTactical = !FUN_0053BAE0();
-	if (YR::Display::Battlefield_Active()) YR::Display::Clear_Battle_Hud();
+	if (YR::Display::Battlefield_Active()) {
+		// The radar and sliding strip own snapshots. Text layers are rebuilt below.
+		YR::Display::battleHud.mask &= Map.IsSidebarActive && !Debug_Map
+			? (1u << YR::Display::BattleHud::RadarSlot) | (1u << YR::Display::BattleHud::DrawerSlot) : 0u;
+	}
 	// The nested chrono capture draws the new world without presenting it.
 	// Transition frames still need the ordered scene queue for later UI draws.
 	// Transition frames skip the pan pass that retires the previous foreground.

@@ -52,6 +52,12 @@
 #include "draw.h"
 #include "fog.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#include "persistence/techno_load.h"
+#include "game/engine_conversion.h"
+#include "game/engine_relations.h"
+#endif
 #include "houstype.h"
 #include "ilocos.h"
 #include "incdec.h"
@@ -190,7 +196,7 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	BASECLASS(house),
 	FiringSyncDelay(-1),
 	Class((UnitTypeClass *)type),
-	FollowingMe(NULL),
+	YR_RAW_LINK(FollowingMe)(NULL),
 	Flagged(HOUSE_NONE),
 	IsFollowing(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -207,7 +213,9 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	Undeploying(false),
 	NonPassengerCount(0)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Create_ID();
+#endif
 	Units.Add(this);
 	SecondaryFacing.Set(PrimaryFacing.Current());
 
@@ -241,13 +249,20 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 
 	Init();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::RegisterNew(*this);
+#else
 	TargetTracker.Add_Index(Fetch_ID(), this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00735780
 // UnitClass::~UnitClass
 UnitClass::~UnitClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Engine::Removal removal(*this);
+#endif
 	if (ElectricBolt != NULL) {
 		ElectricBolt->~EBolt();
 		ElectricBolt = NULL;
@@ -279,8 +294,15 @@ UnitClass::~UnitClass(void)
 	}
 
 	Detach_This_From_All(this, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	EnteredByInfType = INFANTRY_NONE;
+#endif
 	Units.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	removal.Unregister(Fetch_ID());
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
+#endif
 	IsActive = false;
 }
 
@@ -1040,6 +1062,9 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 // FUNCTION: GAMEMD 0x00737BA0
 bool UnitClass::Unlimbo(Coord const & coord, Dir256 dir)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::EnteredWorld);
+#endif
 	if (BASECLASS::Unlimbo(coord, dir)) {
 		SecondaryFacing.Set(dir);
 
@@ -1059,6 +1084,9 @@ bool UnitClass::Unlimbo(Coord const & coord, Dir256 dir)
 			Animation.Set_Rate(0);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		change.Commit();
+#endif
 		return(true);
 	}
 	return(false);
@@ -1626,10 +1654,11 @@ bool UnitClass::Try_To_Deploy(void)
 						}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						Transfer_Attached_Bomb(building);
-#endif
+						YR::Common::Conversion::Engine::CommitLinks({*this, *building, *Class});
+#else
 						building->Group = Group;
 						building->Veterancy = Veterancy;
+#endif
 
 						if (!building->House->Is_Player_Control()) {
 							building->IsToRebuild = true;
@@ -3110,6 +3139,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			if (Cargo.How_Many() > NonPassengerCount) {
 				FootClass * passenger = RemoveFirstPassenger();
 				if (passenger != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const YR::Common::Engine::UnloadScope unloading(passenger);
+#endif
 					DirType opposite = PrimaryFacing.Current().Right_180();
 					int attempt = 0;
 					int toface = opposite.Round_To_8();
@@ -3146,7 +3178,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							passenger->QueueMission(MISSION_MOVE, false);
 							if (prefer_far) passenger->Assign_Destination(&Map[far_cell], true);
 							else passenger->Assign_Destination(&Map[near_cell], true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (Team) YR::Common::Relations::Engine::Join(*Team, *passenger);
+#else
 							if (Team != NULL) Team->AddMember(passenger, false);
+#endif
 						}
 						break;
 					}
@@ -5051,7 +5087,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 
 
 // FUNCTION: GAMEMD 0x00743190
-AbstractClass * UnitClass::Greatest_Threat(ThreatType threat, Coord const & coord, bool onlyenemy) const
+AbstractClass * UnitClass::Greatest_Threat(ThreatType threat, Coord const & coord, bool onlyenemy) YR_THREAT_CONST
 {
 	if (House->Is_Human_Player() && Class->DeployToFire) {
 		return(NULL);
@@ -5388,11 +5424,17 @@ void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 // FUNCTION: GAMEMD 0x007440B0
 bool UnitClass::Limbo(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::LeftWorld);
+#endif
 	if (BASECLASS::Limbo()) {
 		if (Flagged != HOUSE_NONE) {
 			Houses[Flagged]->Flag_Attach(Get_Cell(), false);
 			Flagged = HOUSE_NONE;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		change.Commit();
+#endif
 		return(true);
 	}
 	return(false);
@@ -5494,6 +5536,13 @@ bool UnitClass::Ready_To_Next_Mission(void) const
 // FUNCTION: GAMEMD 0x00744470
 HRESULT STDMETHODCALLTYPE UnitClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_UNITTYPE);
+	ElectricBolt = nullptr;
+	if (FAILED(result)) return result;
+	const HRESULT following = NativeSave::RequestReference(YR_RAW_LINK(FollowingMe), RTTI_UNIT);
+	return FAILED(following) ? following : NativeSave::RegisterLoadedTechno(*this);
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -5507,12 +5556,13 @@ HRESULT STDMETHODCALLTYPE UnitClass::Load(IStream * stream)
 		TargetTracker.Add_Index(Fetch_ID(), this);
 
 		Swizzle_Pointer(&Class);
-		Swizzle_Pointer(&FollowingMe);
+		Swizzle_Pointer(&YR_RAW_LINK(FollowingMe));
 
 		ElectricBolt = NULL;
 		result = S_OK;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00744600
@@ -5963,9 +6013,16 @@ bool UnitClass::Captured(HouseClass * newowner, bool announce)
 		UnitClass * follower = FollowingMe;
 		IsFollowing = false;
 		if (follower != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Common::Engine::CaptureDependent(*follower, newowner, true, [this, follower] {
+				FollowingMe = follower;
+				follower->IsFollowing = true;
+			});
+#else
 			follower->Captured(newowner, true);
 			FollowingMe = follower;
 			follower->IsFollowing = true;
+#endif
 		}
 		return(BASECLASS::Captured(newowner, true));
 	}

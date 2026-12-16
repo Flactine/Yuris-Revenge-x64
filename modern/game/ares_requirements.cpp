@@ -4,6 +4,8 @@
 #include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_requirements.h"
+#include "common_production.h"
+#include "ares_factories.h"
 #include "building_index.h"
 #include "_rules.h"
 #include "airctype.h"
@@ -25,6 +27,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include "game/common_counts.h"
 
 namespace AresRequirements {
 namespace {
@@ -103,16 +106,16 @@ bool Test(HouseClass const &owner, int value, DynamicVectorClass<BuildingTypeCla
             const int member = data[group->Start + i];
             const int id = member & 0x0fffffff;
             switch (member & 0x70000000) {
-                case Unit: if (owner.AUQuantity.Peek(id) > 0) return true; break;
-                case Infantry: if (owner.AIQuantity.Peek(id) > 0) return true; break;
-                case Aircraft: if (owner.AAQuantity.Peek(id) > 0) return true; break;
+                case Unit: if (YR::Common::Active(owner, {RTTI_UNITTYPE, id}) > 0) return true; break;
+                case Infantry: if (YR::Common::Active(owner, {RTTI_INFANTRYTYPE, id}) > 0) return true; break;
+                case Aircraft: if (YR::Common::Active(owner, {RTTI_AIRCRAFTTYPE, id}) > 0) return true; break;
                 case 0: if (ActualOrPlanned(owner, id, planned, count)) return true; break;
             }
         }
     }
     if (index >= 6) return false;
     if (index == 5 && (!group || !group->OverrideAlternates) && Rule->PrerequisiteProcAlternate &&
-        owner.AUQuantity.Peek(Rule->PrerequisiteProcAlternate->HeapID) > 0) return true;
+        YR::Common::Active(owner, {RTTI_UNITTYPE, Rule->PrerequisiteProcAlternate->HeapID}) > 0) return true;
     if (group && group->OverrideBuildings) return false;
     TypeList<int> const *defaults[] = {&Rule->PrerequisitePower, &Rule->PrerequisiteFactory, &Rule->PrerequisiteBarracks,
         &Rule->PrerequisiteRadar, &Rule->PrerequisiteTech, &Rule->PrerequisiteProc};
@@ -380,7 +383,7 @@ bool Allowed(HouseClass const &owner, TechnoTypeClass const &type)
     return true;
 }
 
-bool Satisfied(HouseClass const &owner, TechnoTypeClass const &type,
+static bool Matches(HouseClass const &owner, TechnoTypeClass const &type,
     DynamicVectorClass<BuildingTypeClass const *> const *planned, int count)
 {
     if (planned && (count < 0 || count > planned->Count())) return false;
@@ -503,4 +506,78 @@ bool FactoryAllowed(HouseClass const &owner, TechnoTypeClass const &type)
     return (allowed & (BuildingIndex::FactoryCountries(&owner, kind, false) |
                        BuildingIndex::FactoryCountries(&owner, kind, true))) != 0;
 }
+}
+
+namespace YR::Common::Production {
+Reason Prerequisites(HouseClass const &owner, TechnoTypeClass const &type)
+{
+    if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
+    return AresRequirements::Matches(owner, type, nullptr, 0) ? Reason::Allowed : Reason::MissingPrerequisite;
+}
+
+Reason Build(HouseClass const &owner, TechnoTypeClass const &type, bool includeInProgress)
+{
+    if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
+    const int result = owner.Can_Build(&type, false, includeInProgress);
+    return result > 0 ? Reason::Allowed : result < 0 ? Reason::AtLimit : Reason::Restricted;
+}
+
+Reason Limit(HouseClass &owner, TechnoTypeClass const &type)
+{
+    if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
+    return owner.FUN_0050B370(&type) ? Reason::QueueLimit : Reason::Allowed;
+}
+
+Producer FindProducer(HouseClass &owner, TechnoTypeClass const &type, FactoryUse use)
+{
+    if (!YR::Common::OnSimulationThread()) return {nullptr, Reason::Restricted};
+    const auto kind = type.Fetch_RTTI();
+    const bool naval = kind == RTTI_UNITTYPE && type.Naval;
+    const bool explicitSites = (kind == RTTI_UNITTYPE || kind == RTTI_INFANTRYTYPE) &&
+        type.ProductionRules.BuiltAt.Any();
+    const int ownable = owner.IsHuman ? 0 : type.Get_Ownable();
+    BuildingClass *site = nullptr;
+    // Only this owner's matching production lane, in house order. Live power,
+    // queued sale and leader changes can disqualify any number of candidates.
+    for (std::uint64_t token = 0; auto candidate = BuildingIndex::NextFactory(&owner, kind, naval, token);) {
+        token = candidate.Token;
+        auto *factory = candidate.Building;
+        if (factory->House != &owner || factory->IsInLimbo || !factory->IsActive ||
+            factory->Mission == MISSION_DECONSTRUCTION || factory->MissionQueue == MISSION_DECONSTRUCTION ||
+            (!owner.IsHuman && !(factory->Class->Get_Ownable() & ownable)) ||
+            !AresFactories::Allows(*factory->Class, type)) continue;
+        if (use == FactoryUse::Sidebar) {
+            if (!factory->IsOn || factory->EMPLockRemaining) continue;
+            // Forced mode only checks the house-wide owned or lifetime cap.
+            if (!site && owner.Can_Build(&type, true, true) <= 0) return {nullptr, Reason::AtLimit};
+        }
+        site = factory;
+        if (explicitSites || site->IsLeader) break;
+    }
+    return {site, site ? Reason::Allowed : Reason::NoFactory};
+}
+
+Reason Visible(HouseClass &owner, TechnoTypeClass const &type)
+{
+    const auto producer = FindProducer(owner, type, FactoryUse::Visibility);
+    // The sidebar keeps a capped item visible, including an order in progress.
+    return producer.Site ? Build(*producer.Site->House, type, true) : producer.Status;
+}
+
+Reason Sidebar(HouseClass &owner, TechnoTypeClass const &type, bool buildingBusy)
+{
+    if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
+    if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE && buildingBusy) return Reason::BuildingBusy;
+    const auto producer = FindProducer(owner, type, FactoryUse::Sidebar);
+    if (!producer.Site) return producer.Status;
+    const auto build = Build(owner, type, false);
+    return build == Reason::Allowed ? Limit(owner, type) : build;
+}
+}
+
+bool AresRequirements::Satisfied(HouseClass const &owner, TechnoTypeClass const &type,
+    DynamicVectorClass<BuildingTypeClass const *> const *planned, int count)
+{
+    using namespace YR::Common::Production;
+    return planned ? Matches(owner, type, planned, count) : Prerequisites(owner, type) == Reason::Allowed;
 }

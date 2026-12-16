@@ -1,10 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Link with the x64 game's objects except gpu_sprite_batch.obj. No window or game data.
+// Run check_battlefield_anim.ps1 -Fixture primitive_line_check. No window or game data.
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
 #include "msanim.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "dsurface.h"
+#include "game/gpu_shroud.h"
+#include "display/dx11_effect_line.h"
+#include "display/gpu_surface_trace.h"
+#include "display/dx11_presenter.h"
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "_surface.h"
+#include "game/gpu_sprite_test.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace YR::Display;

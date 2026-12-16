@@ -10,7 +10,9 @@ template<class T> class DynamicVectorClass;
 void Detach_This_From_All(AbstractClass const * target, bool all = true);
 void Process_Deferred_Deletion(void);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 extern DynamicVectorClass<AbstractClass *> ObjectPtrTracker;
+#endif
 extern DynamicVectorClass<AbstractClass *> AbstractTypePtrTracker;
 extern DynamicVectorClass<AbstractClass *> TagPtrTracker;
 extern DynamicVectorClass<AbstractClass *> TriggerPtrTracker;

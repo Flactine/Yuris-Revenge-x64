@@ -21,6 +21,7 @@ public:
 	int Value(int index) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int Peek(int index) const { return index >= 0 && index < VectorMax ? Vector[index] : 0; }
+	void ReleaseStorage() { VectorClass<int>::Clear(); TotalCount = 0; }
 #endif
 
 	void Clear(void);

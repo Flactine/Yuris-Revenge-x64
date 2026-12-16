@@ -11,6 +11,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
+#include "game/engine_combat.h"
 #endif
 #include "object.h"
 #include "_logic.h"
@@ -97,7 +98,7 @@ void __fastcall SetNavCycleMode(int mode);
 ObjectClass::ObjectClass(void) :
 	BASECLASS(),
 	Riser(0,0,0),
-	Next(NULL),
+	YR_RAW_LINK(Next)(NULL),
 	Tag(NULL),
 	AttachedBomb(NULL),
 	CustomSound(-1),
@@ -127,7 +128,11 @@ ObjectClass::ObjectClass(void) :
 	AmbientSoundController.Init();
 	CustomSoundController.Init();
 	Objects.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+#else
 	ObjectPtrTracker.Add(this);
+#endif
 	AbstractTypePtrTracker.Add(this);
 	TagPtrTracker.Add(this);
 	AbstractFlags |= 2;
@@ -147,7 +152,11 @@ ObjectClass::~ObjectClass(void)
 	}
 	ObjectsToDelete.Delete(this);
 	Objects.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Unregister(this);
+#else
 	ObjectPtrTracker.Delete(this);
+#endif
 	AbstractTypePtrTracker.Delete(this);
 	TagPtrTracker.Delete(this);
 	Next = NULL;
@@ -754,7 +763,12 @@ void ObjectClass::Detach(AbstractClass const * target, bool all)
 
 	if (all) {
 		if (target == Next) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Cargo owns the splice and the corresponding seat count.
+			if (target && !ObjectLinks::IsPassenger(this)) {
+#else
 			if (target) {
+#endif
 				Next = Next->Next;
 			}
 		}
@@ -864,7 +878,8 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		if (damage < 0) {
 			int oldstrength = Strength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Strength = damage < Strength - maxstrength ? maxstrength : Strength - damage;
+			const auto change = YR::Common::Combat::Engine::Heal(*this, 0u - unsigned(damage), maxstrength);
+			if (!change.Delta()) return RESULT_NONE;
 #else
 			Strength -= damage;
 			if (Strength > maxstrength) {
@@ -908,7 +923,11 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			result = RESULT_MAJOR;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Combat::Engine::SetHealth(*this, oldstrength - damage, YR::Common::Combat::Change::Damage);
+#else
 		Strength = oldstrength - damage;
+#endif
 
 		if (Strength <= 0 && RTTI == RTTI_INFANTRY && !forced) {
 			InfantryClass * inf = (InfantryClass*)this;
@@ -928,7 +947,30 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		}
 
 		int pretag_strength = Strength;
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const YR::Common::Combat::Engine::Identity subject(Tag || !Strength ? this : nullptr);
+		const YR::Common::Combat::Engine::Identity attacker(Tag ? source : nullptr);
+		auto valid = [&]() {
+			if (!subject.Matches(this) || !IsActive) return false;
+			if (source && !attacker.Matches(source)) source = nullptr;
+			return true;
+		};
+		if (Tag) {
+			auto spring = [&](TEventType event, bool includeSource = false) {
+				if (!Tag) return true;
+				if (includeSource) Tag->Spring(event, this, CELL_NONE, false, source);
+				else Tag->Spring(event, this);
+				return valid();
+			};
+			if (result == RESULT_HALF && ((source && !spring(TEVENT_ENTER_YELLOW)) ||
+				!spring(TEVENT_ENTER_YELLOW_ANY))) return RESULT_ALREADY_DESTROYED;
+			if (result == RESULT_MAJOR && ((source && !spring(TEVENT_ENTER_RED)) ||
+				!spring(TEVENT_ENTER_RED_ANY))) return RESULT_ALREADY_DESTROYED;
+			if (Strength != oldstrength && Class_Of() && oldstrength == Class_Of()->MaxStrength &&
+				((source && !spring(TEVENT_FIRST_DAMAGED)) || !spring(TEVENT_FIRST_DAMAGED_ANY) ||
+				(source && !spring(TEVENT_FIRST_DAMAGED_ANY, true)))) return RESULT_ALREADY_DESTROYED;
+		}
+#else
 		if (result == RESULT_HALF) {
 			if (source && Tag != NULL) Tag->Spring(TEVENT_ENTER_YELLOW, this);
 
@@ -968,16 +1010,22 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			return(RESULT_ALREADY_DESTROYED);
 		}
 
+#endif
 		if (IsActive && (pretag_strength <= 0 || Strength > 0)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Tag && Strength < oldstrength)
+			if (Tag && Strength < oldstrength) {
 				AresTriggers::Damage(*this, source, killer, Strength <= 0);
-			if (!IsActive) return RESULT_ALREADY_DESTROYED;
+				if (!valid()) return RESULT_ALREADY_DESTROYED;
+			}
 #endif
 
 			if (IsActive) {
-				HouseClass * source_house = NULL;
 				if (Strength == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					YR::Common::Combat::Engine::CreditDeath(*this, source, killer);
+					if (!valid()) return RESULT_ALREADY_DESTROYED;
+#else
+					HouseClass * source_house = NULL;
 					if (source) {
 						source_house = source->House;
 					}
@@ -986,6 +1034,7 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 					} else {
 						RegisterDestruction(source);
 					}
+#endif
 					result = RESULT_DESTROYED;
 					Detach_All(true);
 				}
@@ -995,6 +1044,9 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				if (source) {
 					if (Tag && result != RESULT_DESTROYED) {
 						Tag->Spring(TEVENT_ATTACKED, this, CELL_NONE, 0, source);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!valid()) return RESULT_ALREADY_DESTROYED;
+#endif
 					}
 				}
 			}
@@ -1003,6 +1055,9 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				if (source) {
 					if (Tag && result != RESULT_DESTROYED) {
 						Tag->Spring(TEVENT_ATTACKED_BY, this, CELL_NONE, 0, source);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!valid()) return RESULT_ALREADY_DESTROYED;
+#endif
 					}
 				}
 			}
@@ -1158,24 +1213,29 @@ BuildingClass * ObjectClass::Who_Can_Build_Me(bool intheory, bool legal) const
 // FUNCTION: GAMEMD 0x005F5C60
 double ObjectClass::Get_Health_Ratio(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::Common::Combat::ReadHealth(*this).Ratio();
+#else
 	return((double)Strength / Class_Of()->MaxStrength);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F5C80
 void ObjectClass::Set_Health_Ratio(double health)
 {
-	if (health > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// A ratio such as 29/100 can multiply back to just below 29.
-		const double scaled = Class_Of()->MaxStrength * health;
-		Strength = scaled >= INT_MAX ? INT_MAX : static_cast<int>(scaled + 0.5);
+	// Round once before storing health. Even 29/100 can scale back to just below 29.
+	const double scaled = health > 0 ? Class_Of()->MaxStrength * health : 0.;
+	const int value = scaled >= INT_MAX ? INT_MAX : scaled <= INT_MIN ? INT_MIN : static_cast<int>(scaled + 0.5);
+	YR::Common::Combat::Engine::SetHealth(*this, health > 0 && !value ? 1 : value);
 #else
+	if (health > 0) {
 		Strength = (int)(Class_Of()->MaxStrength * health);
-#endif
 		if (Strength == 0) Strength = 1;
 	} else {
 		Strength = 0;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F5CD0
@@ -1211,9 +1271,12 @@ HealthState ObjectClass::GetHealthStatus(void) const
 // FUNCTION: GAMEMD 0x005F5E80
 HRESULT STDMETHODCALLTYPE ObjectClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Restoring(this);
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		Swizzle_Pointer(&Next);
+		Swizzle_Pointer(&YR_RAW_LINK(Next));
 		Swizzle_Pointer(&Tag);
 		Swizzle_Pointer(&AttachedBomb);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

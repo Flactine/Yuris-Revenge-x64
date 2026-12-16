@@ -47,6 +47,10 @@
 #include "event.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#include "game/common_space.h"
+#endif
 #include "ilocos.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -64,6 +68,9 @@
 #include "session.h"
 #include "slavemgr.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "tactical.h"
 #include "team.h"
 #include "tracker.h"
@@ -167,14 +174,14 @@ FootClass::FootClass(HouseClass * house) :
 	Speed(0),
 	SpeedBias(1),
 	unknown_5A0(NULL),
-	NavCom(NULL),
-	SuspendedNavCom(NULL),
+	YR_RAW_LINK(NavCom)(NULL),
+	YR_RAW_LINK(SuspendedNavCom)(NULL),
 	MegaMission(MISSION_NONE),
-	MegaDestination(NULL),
-	MegaTarget(NULL),
+	YR_RAW_LINK(MegaDestination)(NULL),
+	YR_RAW_LINK(MegaTarget)(NULL),
 	HasAttackMoveTarget(false),
 	Team(0),
-	Member(0),
+	YR_RAW_LINK(Member)(0),
 	PatrolCell(0),
 	PathDelay(0),
 	TryTryAgain(PATH_RETRY),
@@ -185,7 +192,7 @@ FootClass::FootClass(HouseClass * house) :
 	CurrentTube(-1),
 	CurrentTubeDir(0),
 	NextWaypoint(0),
-	ParasiteEatingMe(NULL),
+	YR_RAW_LINK(ParasiteEatingMe)(NULL),
 	LastBeParasitedStartFrame(0),
 	ParasiteImUsing(NULL),
 	ParalysisTimer(0),
@@ -2245,7 +2252,7 @@ void FootClass::Death_Announcement(TechnoClass const * ) const
 }
 
 // FUNCTION: GAMEMD 0x004D9920
-AbstractClass * FootClass::Greatest_Threat(ThreatType method, Coord const & coord, bool onlyenemy) const
+AbstractClass * FootClass::Greatest_Threat(ThreatType method, Coord const & coord, bool onlyenemy) YR_THREAT_CONST
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Holds_Fire_On_Guard()) return nullptr;
@@ -2486,6 +2493,9 @@ void FootClass::Sell_Back(int control)
 			VocClass::PlayGlobal(Rule->SellSound, 1.0f, 0x2000);
 		}
 		House->Refund_Money(Refund_Amount());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Engine::Sold(*this);
+#endif
 		Stun();
 		Limbo();
 		Delete_Me();
@@ -2935,6 +2945,12 @@ void FootClass::Draw_It(Point2D const &, Rect const &) const
 // FUNCTION: GAMEMD 0x004DB260
 bool FootClass::Limbo(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// UnitClass publishes after its own flag handoff.
+	std::optional<YR::Common::Engine::WorldChange> change;
+	if (YR::Common::Engine::Observed(*this) && Fetch_RTTI() != RTTI_UNIT)
+		change.emplace(*this, YR::Common::ObjectEvent::LeftWorld);
+#endif
 	if (!IsInLimbo && Techno_Type_Class() != NULL) {
 		Cell cell = LastAdjacencyCell;
 		for (int face = FACING_FIRST; face < FACING_COUNT; face++) {
@@ -2957,16 +2973,37 @@ bool FootClass::Limbo(void)
 			AircraftTracker.Remove(this);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool removed = BASECLASS::Limbo();
+	if (removed && change) change->Commit();
+	return removed;
+#else
 	return(BASECLASS::Limbo());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DB3C0
 HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 {
 	Locomotion.Attach(NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RouteQueue.Clear();
+	NavQueue.Clear();
+#endif
 
 	HRESULT result = TechnoClass::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Locomotion.Detach();
+	new (&RouteQueue) decltype(RouteQueue);
+	new (&NavQueue) decltype(NavQueue);
+	if (FAILED(result)) {
+		Team = nullptr;
+		ParasiteImUsing = nullptr;
+		MoveSoundAudioController.Init();
+	}
+#endif
 	if (SUCCEEDED(result)) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		int index;
 		int count;
 
@@ -2975,7 +3012,7 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 			return(result);
 		}
 
-		new (&RouteQueue) DynamicVectorClass<AbstractClass *>;
+		new (&RouteQueue) decltype(RouteQueue);
 
 		for (index = 0; index < count; index++) {
 			AbstractClass * obj = NULL;
@@ -2991,7 +3028,7 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 			return(result);
 		}
 
-		new (&NavQueue) DynamicVectorClass<AbstractClass *>;
+		new (&NavQueue) decltype(NavQueue);
 
 		for (index = 0; index < count; index++) {
 			AbstractClass * obj = NULL;
@@ -3004,28 +3041,48 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 
 		Locomotion.Detach();
 		OleLoadFromStream(stream, IID_ILocomotion, (LPVOID *)&Locomotion);
+#endif
 		unknown_5A0 = NULL;
 		Swizzle_Pointer(&Team);
-		Swizzle_Pointer(&Member);
-		Swizzle_Pointer(&NavCom);
-		Swizzle_Pointer(&SuspendedNavCom);
-		Swizzle_Pointer(&MegaDestination);
-		Swizzle_Pointer(&MegaTarget);
+		Swizzle_Pointer(&YR_RAW_LINK(Member));
+		Swizzle_Pointer(&YR_RAW_LINK(NavCom));
+		Swizzle_Pointer(&YR_RAW_LINK(SuspendedNavCom));
+		Swizzle_Pointer(&YR_RAW_LINK(MegaDestination));
+		Swizzle_Pointer(&YR_RAW_LINK(MegaTarget));
 		Swizzle_Pointer(&PatrolCell);
-		Swizzle_Pointer(&ParasiteEatingMe);
+		Swizzle_Pointer(&YR_RAW_LINK(ParasiteEatingMe));
 		Swizzle_Pointer(&ParasiteImUsing);
 		MoveSoundAudioController.Init();
 		IsMoveSoundPlaying = false;
 		MoveSoundDelay = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Load_Reference_Vector(stream, RouteQueue.data)) ||
+			FAILED(result = Load_Reference_Vector(stream, NavQueue.data)) ||
+			(result = OleLoadFromStream(stream, IID_ILocomotion, (LPVOID *)&Locomotion)) != S_OK || !Locomotion) {
+			RouteQueue.Clear();
+			NavQueue.Clear();
+			Locomotion.Attach(nullptr);
+			result = FAILED(result) ? result : STG_E_READFAULT;
+		}
+		if (SUCCEEDED(result)) return S_OK;
+#else
 		for (index = 0; index < NavQueue.Count(); index++) {
-			Swizzle_Pointer(&NavQueue[index]);
+			Swizzle_Pointer(YR_LOAD_SLOT(NavQueue, index));
 		}
 		for (index = 0; index < RouteQueue.Count(); index++) {
-			Swizzle_Pointer(&RouteQueue[index]);
+			Swizzle_Pointer(YR_LOAD_SLOT(RouteQueue, index));
 		}
 		return(S_OK);
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Saved coordinates do not imply membership in the local map trackers.
+	LastFlightMapCoords = CELL_NONE;
+	CurrentJumpjetMapCoords = CELL_NONE;
+	return Swizzler.Fail(result);
+#else
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DB690
@@ -3033,6 +3090,11 @@ HRESULT STDMETHODCALLTYPE FootClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = TechnoClass::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Save_Reference_Vector(stream, RouteQueue)) ||
+			FAILED(result = Save_Reference_Vector(stream, NavQueue))) return result;
+		return Save_Embedded_Object(stream, Locomotion.GetInterfacePtr());
+#else
 		int index;
 		int count = RouteQueue.Count();
 
@@ -3066,6 +3128,7 @@ HRESULT STDMETHODCALLTYPE FootClass::Save(IStream * stream, BOOL cleardirty)
 		OleSaveToStream(persist, stream);
 
 		result = S_OK;
+#endif
 	}
 	return(result);
 }
@@ -3222,6 +3285,9 @@ Coord FootClass::Destination_Coord(TechnoClass * docker) const
 // FUNCTION: GAMEMD 0x004DBED0
 bool FootClass::Captured(HouseClass * newowner, bool announce)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::OwnerTransfer transfer(*this, newowner);
+#endif
 	if (Techno_Type_Class()->SensorsSight != 0) {
 		RemoveSensorsAt(PositionCell);
 	}
@@ -3235,6 +3301,9 @@ bool FootClass::Captured(HouseClass * newowner, bool announce)
 		if (Techno_Type_Class()->SensorsSight != 0) {
 			AddSensorsAt(PositionCell);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		transfer.Commit();
+#endif
 		return(true);
 	}
 	if (Techno_Type_Class()->SensorsSight != 0) {
@@ -3798,10 +3867,16 @@ bool FootClass::Is_Moving_Onto_Bridge(TechnoClass * docker) const
 bool FootClass::Is_LZ_Clear(AbstractClass * target) const
 {
 	if (target == NULL) return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* tile = YR::Common::Space::Lookup(Map, target->Center_Coord());
+	if (!tile || !Map.In_Local_Radar(tile)) return false;
+	const auto* object = tile->Cell_Techno();
+#else
 	Cell cell = target->Center_Coord().As_Cell();
 	if (!Map.In_Local_Radar(cell)) return(false);
 
 	TechnoClass * object = Map[cell].Cell_Techno();
+#endif
 	if (object) {
 		if ((TechnoClass const *)this == object) return(true);
 
@@ -3815,7 +3890,11 @@ bool FootClass::Is_LZ_Clear(AbstractClass * target) const
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Space::LandingClear(*tile, SPEED_TRACK, tile->IsUnderBridge)) return false;
+#else
 	if (!Map[cell].Is_Clear_To_Move(SPEED_TRACK, false, false)) return(false);
+#endif
 
 	for (int i = 0; i < Aircraft.Count(); i++) {
 		AircraftClass * aptr = Aircraft[i];

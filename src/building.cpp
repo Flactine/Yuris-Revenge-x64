@@ -35,6 +35,9 @@
 #include "animtype.h"
 #include "blight.h"
 #include "bomb.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bomblist.h"
+#endif
 #include "bound.h"
 #include "bsurface.h"
 #include "builtype.h"
@@ -57,6 +60,16 @@
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_logic.h"
+#include "logic.h"
+#include "game/engine_lifetime.h"
+#include "persistence/techno_load.h"
+#include "game/engine_conversion.h"
+#include "game/engine_relations.h"
+#include "game/common_coverage.h"
+#include "game/common_orders.h"
+#endif
 #include "houstype.h"
 #include "iloco.h"
 #include "ilocos.h"
@@ -89,6 +102,9 @@
 #include "slavemgr.h"
 #include "suprtype.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "tactical.h"
 #include "tag.h"
 #include "tagtype.h"
@@ -289,9 +305,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	BState(BSTATE_NONE),
 	QueueBState(BSTATE_NONE),
 	WhoLastHurtMe(HOUSE_FIRST),
-	WhomToRepay(NULL),
+	YR_RAW_LINK(WhomToRepay)(NULL),
 	LastStrength(0),
-	AnimToTrack(NULL),
+	YR_RAW_LINK(AnimToTrack)(NULL),
 	PsiWarnAnim(NULL),
 	PlacementDelay(0),
 	RequiresDamageFires(false),
@@ -300,7 +316,7 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	PulseIndex(-1), PulseTarget(CELL_NONE), MissileTarget(CELL_NONE), BatteryOnline(false), BatteryOverpower(false),
 #endif
 	TurretIndex(-1),
-	BuildingLight(NULL),
+	YR_RAW_LINK(BuildingLight)(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BeforeRaid(-1), DeliveryNoBase(false),
 #endif
@@ -319,7 +335,7 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	RegisteredAsPoweredUnitSource(false),
 	SupportingPrisms(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PrismSupportTarget(NULL),
+	YR_RAW_LINK(PrismSupportTarget)(NULL),
 	Prism{},
 #endif
 	HasExtraPowerBonus(false),
@@ -372,7 +388,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	DelayBeforeFiring(0),
 	TankBunkerState(0)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Create_ID();
+#endif
 
 	for (int i = 0; i < BUILDING_UPGRADE_MAX; i++) {
 		Upgrades[i] = NULL;
@@ -398,6 +416,11 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 
 	FactoryPtrTracker.Add(this);
 	AnimPtrTracker.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::RegisterNew(*this, [this] {
+		SetLinkCount(Class && Class->NumberOfDocks > 1 ? Class->NumberOfDocks : 1);
+	});
+#else
 	TargetTracker.Add_Index(Fetch_ID(), this);
 
 	if (Class != NULL) {
@@ -405,16 +428,66 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	} else {
 		SetLinkCount(1);
 	}
+#endif
 }
 
 extern DynamicVectorClass<BuildingClass *> DAT_008B41E0;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Normal Limbo removes these registrations. A disappearing type or an
+// in-place load can take away the footprint before Limbo gets a chance.
+static void Retire_Building_Placement(BuildingClass & site)
+{
+	// Losing the type or replacing the object bypasses TechnoClass::Limbo.
+	if (site.Class && site.Class->BombSight && !site.IsInLimbo) BombListInstance.RemoveDetector(&site);
+	if (site.IsDown && !site.IsInLimbo && site.Class) {
+		const Cell origin = site.PositionCell;
+		Map.RemoveContentAt(&origin, &site);
+		site.IsDown = false;
+	}
+	if (site.Layer != LAYER_NONE) Map.Remove(&site);
+	if (site.IsSubmittedToLayer) Logic.Remove(&site);
+}
+
+// Destruction and in-place replacement both retire the old identity. The
+// building may already be in limbo, with no tactical view to detach it.
+static void Retire_Building_Links(BuildingClass & site)
+{
+	site.Unselect();
+	if (Map.Object_To_Follow() == &site) Map.Set_To_Follow(nullptr);
+	if (Map.PendingObjectPtr == &site) Map.PendingObjectPtr = nullptr;
+	if (Map.CurrentBuildingCopy == &site) {
+		Map.FUN_004A8D50(nullptr);
+		Map.CurrentBuildingCopy = nullptr;
+		Map.CurrentBuildingTypeCopy = nullptr;
+		Map.CurrentBuildingOwnerArrayIndexCopy = HOUSE_NONE;
+	}
+	AresPrism::Cancel(site);
+	BuildingIndex::Remove(&site);
+	// Storage removal needs the old type's capacity and refinery flags.
+	if (site.Stock.Registered && site.Class && site.House) AresIncome::Remove(*site.House, site, false);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0043BCF0
 BuildingClass::~BuildingClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AresPrism::Cancel(*this);
-	BuildingIndex::Remove(this);
+	const YR::Common::Engine::Removal removal(*this);
+	// An in-place load can fail while other objects still refer to the
+	// destination. Notify those receivers without operating on the map or
+	// following the incomplete image's own links.
+	if (!Class && ObjectLinks::Unresolved(this)) {
+		ObjectLinks::Dispatch(this, true);
+		Buildings.Delete(this);
+		DAT_008B41E0.Delete(this);
+		AnimPtrTracker.Delete(this);
+		FactoryPtrTracker.Delete(this);
+		if (TargetTracker[Fetch_ID()] == this) TargetTracker.Remove_Index(Fetch_ID());
+		IsActive = false;
+		return;
+	}
+	Retire_Building_Links(*this);
 #endif
 	Audio8.EndLooping();
 	Audio7.EndLooping();
@@ -428,11 +501,22 @@ BuildingClass::~BuildingClass(void)
 	}
 
 	Detach_This_From_All(this, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A live building can outlast its type. Retire all its links and owned
+	// resources, skipping only operations which require the vanished type.
+	if (Class) Limbo();
+	Retire_Building_Placement(*this);
+#else
 	Limbo();
+#endif
 	Buildings.Delete(this);
 	DAT_008B41E0.Delete(this);
 	End_Anim(BANIM_ALL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class) Class->Free_Buildup_Data();
+#else
 	Class->Free_Buildup_Data();
+#endif
 	Remove_Damage_Fires();
 
 	if (GameActive && Class != NULL && Class->IsCloakGenerator) {
@@ -442,14 +526,18 @@ BuildingClass::~BuildingClass(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class->ExtraSupers.Count() || FirstActiveSWIdx() != -1 || SecondActiveSWIdx() != -1) {
+	if (Class && House && (Class->ExtraSupers.Count() || FirstActiveSWIdx() != -1 || SecondActiveSWIdx() != -1)) {
 #else
 	if (FirstActiveSWIdx() != -1 || SecondActiveSWIdx() != -1) {
 #endif
 		House->Update_Present_Super_Weapons();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive && Class && House) {
+#else
 	if (GameActive) {
+#endif
 		if (Strength != LastStrength) {
 			House->RecalcPower = true;
 		}
@@ -466,7 +554,11 @@ BuildingClass::~BuildingClass(void)
 
 	AnimPtrTracker.Delete(this);
 	FactoryPtrTracker.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	removal.Unregister(Fetch_ID());
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
+#endif
 
 	Class = NULL;
 	IsActive = false;
@@ -678,7 +770,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 
 			if (Class->IsHospital || Class->IsArmory) {
 				if (!HasFreeLink((TechnoClass *)from)) {
-					for (int i = 0; i < RadioLinks.Length(); i++) {
+					for (int i = 0; i < RadioLinkCount(); i++) {
 						TechnoClass * link = FUN_0065AD30(i);
 						if (Transmit_Message(RADIO_NEED_REPAIR, link) == RADIO_NEGATIVE) {
 							Transmit_Message(RADIO_RUN_AWAY, link);
@@ -1050,7 +1142,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			|| Door.Is_Door_Closed() || Door.Is_Door_Closing())
 		&& IsTethered) {
 
-		for (int index = 0; index < RadioLinks.Length(); index++) {
+		for (int index = 0; index < RadioLinkCount(); index++) {
 			TechnoClass * techno = FUN_0065AD40(index);
 			if (techno != NULL && !techno->IsInLimbo
 				&& techno->RTTI != RTTI_BUILDING) {
@@ -1989,6 +2081,9 @@ void BuildingClass::AI(void)
 					Map.DestroyConcreteBridgeAt(Get_Cell());
 				}
 				IsGoingToBlow = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				DestructionSettled = BountyAwarded = false;
+#endif
 				WhomToRepay = NULL;
 			} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2173,6 +2268,9 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::EnteredWorld);
+#endif
 	if (BASECLASS::Unlimbo(coord, dir)) {
 
 		if (Class->IsCloakGenerator) {
@@ -2332,6 +2430,9 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			House->Update_Factories(Class->ToBuild, Class->Naval, 0);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		change.Commit();
+#endif
 		return(true);
 	}
 	return(false);
@@ -2552,7 +2653,7 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		Cell const * offset = Occupy_List(false);
 		DynamicVectorClass<TechnoClass *> contacts;
 		int i;
-		for (i = 0; i < RadioLinks.Length(); i++) {
+		for (i = 0; i < RadioLinkCount(); i++) {
 			TechnoClass * link = FUN_0065AD30(i);
 			if (link != NULL) {
 				contacts.Add(link);
@@ -2857,6 +2958,7 @@ void BuildingClass::Drop_Debris(AbstractClass * source)
 bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, bool)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (action != ACTION_DETONATE && !YR::Common::Orders::CanOrder(*this)) return false;
 	if (action == ACTION_ENTER && Class->Fort.Trench[0] && object && object->Fetch_RTTI() == RTTI_BUILDING) {
 		Player_Assign_Mission(MISSION_ENTER, object, NULL, NULL);
 		return true;
@@ -2906,6 +3008,9 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 // FUNCTION: GAMEMD 0x004436F0
 bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, Cell const & cell2, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Orders::CanOrder(*this)) return false;
+#endif
 	if (action == ACTION_ATTACK) {
 		Player_Assign_Mission(MISSION_ATTACK, &Map[cell], NULL, NULL);
 		return(true);
@@ -3557,6 +3662,9 @@ void BuildingClass::Update_Buildables(void)
 bool BuildingClass::Limbo(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::LeftWorld);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresPrism::Cancel(*this);
 #endif
 	Coord coord = PositionCoord;
@@ -3727,6 +3835,7 @@ bool BuildingClass::Limbo(void)
 	if (res && GameActive && !ScenarioInit && (Class->IsHospital || Class->IsArmory)) {
 		// The foundation is now clear. Never leave a patient on a disappearing carrier.
 		while (auto *patient = Cargo.Detach_Object()) {
+			const YR::Common::Engine::UnloadScope unloading(patient);
 			patient->Transporter = nullptr;
 			patient->IsInTransport = false;
 			Coord exit = Map.Closest_Free_Spot(coord, false);
@@ -3737,6 +3846,9 @@ bool BuildingClass::Limbo(void)
 			}
 		}
 	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (res) change.Commit();
 #endif
 	return(res);
 }
@@ -3751,7 +3863,7 @@ DirType BuildingClass::Turret_Facing(void) const
 }
 
 // FUNCTION: GAMEMD 0x00445F00
-AbstractClass * BuildingClass::Greatest_Threat(ThreatType threat, Coord const & coord, bool onlyenemy) const
+AbstractClass * BuildingClass::Greatest_Threat(ThreatType threat, Coord const & coord, bool onlyenemy) YR_THREAT_CONST
 {
 	if (PrimaryWeapon != NULL) {
 		threat = ThreatType(threat | PrimaryWeapon->Allowed_Threats());
@@ -4311,6 +4423,11 @@ void BuildingClass::Begin_Mode(BStateType bstate)
 // FUNCTION: GAMEMD 0x00447AC0
 Coord BuildingClass::Center_Coord(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A retiring target can outlive its type. Route cleanup can still ask
+	// for the last known position, but the foundation is no longer available.
+	if (!Class) return PositionCoord;
+#endif
 	int h = (Class->Height(false) * (CELL_LEPTON_H / 2)) - (CELL_LEPTON_H / 2);
 	int w = (Class->Width() * (CELL_LEPTON_W / 2)) - (CELL_LEPTON_W / 2);
 
@@ -4490,6 +4607,7 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 	if (newowner != House) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Class->Tunnel.ID) return false;
+		YR::Common::Engine::OwnerTransfer transfer(*this, newowner);
 		BeforeRaid = -1;
 #endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
@@ -4574,7 +4692,7 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		}
 
 		DynamicVectorClass<Reestablish *> reestablish;
-		for (int index = 0; index < RadioLinks.Length(); index++) {
+		for (int index = 0; index < RadioLinkCount(); index++) {
 			TechnoClass * contact = FUN_0065AD30(index);
 			if (contact != NULL) {
 				bool captured = false;
@@ -4584,7 +4702,11 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 				} else if (Transmit_Message(RADIO_NEED_TO_MOVE, contact) == RADIO_ROGER &&
 					(Class->IsWeaponsFactory || ::Distance(contact->Center_Coord(), Docking_Coord(contact)) < CELL_LEPTON / 4)) {
 					was_tethered = contact->IsTethered;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					YR::Common::Engine::CaptureDependent(*contact, newowner, true);
+#else
 					contact->Captured(newowner);
+#endif
 					captured = true;
 				}
 				if (!captured) {
@@ -4634,8 +4756,12 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 			oldowner->PsychicDetectionBuildings.Delete(this);
 		}
 		if (Class->FactoryPlant) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (oldowner->FactoryPlants.RemoveAll(this)) oldowner->CalculateCostMultipliers();
+#else
 			oldowner->FactoryPlants.Delete(this);
 			oldowner->CalculateCostMultipliers();
+#endif
 		}
 		oldowner->Buildings.Delete(this);
 		if (Class->OrePurifier) {
@@ -4779,6 +4905,9 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		}
 		oldowner->Production_Status_Changed();
 		newowner->Production_Status_Changed();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		transfer.Commit();
+#endif
 		return(true);
 	}
 	return(false);
@@ -4898,7 +5027,7 @@ int BuildingClass::Do_MISSION_GUARD(void)
 
 			case 1:
 				if (Class->IsCanUnitRepair || Class->IsCanUnitReload || Class->Bunker) {
-					for (int index = 0; index < RadioLinks.Length(); index++) {
+					for (int index = 0; index < RadioLinkCount(); index++) {
 						TechnoClass * contact = FUN_0065AD30(index);
 						if (contact != NULL && contact->Is_Techno() &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5214,10 +5343,11 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						unit->EstimatedHealth = unit->Strength;
 						if (SlaveManager != NULL) SlaveManager->SetOwner(unit);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						Transfer_Attached_Bomb(unit);
-#endif
+						YR::Common::Conversion::Engine::CommitLinks({*this, *unit, *Class});
+#else
 						unit->Group = Group;
 						unit->Veterancy = Veterancy;
+#endif
 						if (Class->IsArtillary) unit->BarrelPitch.Set(Class->StartPitch);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (EMPLockRemaining) AresEMP::Transfer(*this, *unit);
@@ -5270,6 +5400,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				House->Refund_Money(Refund_Amount());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				AresIncome::Remove(*House, *this, true);
+				YR::Common::Engine::Sold(*this);
 				Limbo();
 #else
 				Limbo();
@@ -5700,7 +5831,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A dual-purpose airport still needs the per-aircraft service path.
-	const auto *firstDock = Class->IsCanUnitRepair && Class->IsCanUnitReload && RadioLinks.Length()
+	const auto *firstDock = Class->IsCanUnitRepair && Class->IsCanUnitReload && RadioLinkCount()
 		? FUN_0065AD30(0) : nullptr;
 	if (Class->IsCanUnitRepair && (!Class->IsCanUnitReload || (firstDock && firstDock->Fetch_RTTI() != RTTI_AIRCRAFT))) {
 #else
@@ -5917,7 +6048,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 			if (!nextService || ticks < nextService) nextService = ticks;
 		};
 #endif
-		for (int index = 0; index < RadioLinks.Length(); index++) {
+		for (int index = 0; index < RadioLinkCount(); index++) {
 			TechnoClass * techno = FUN_0065AD30(index);
 			if (techno != NULL) {
 				if (Transmit_Message(RADIO_PREPARED, techno) != RADIO_ROGER || techno->Strength != techno->Techno_Type_Class()->MaxStrength) {
@@ -6309,6 +6440,7 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsAbsorbAllowed() && Passenger_Cargo().How_Many() > 0) {
 		FootClass * passenger = Passenger_Cargo().Detach_Object();
+		const YR::Common::Engine::UnloadScope unloading(passenger);
 #else
 	if (IsAbsorbAllowed() && Cargo.How_Many() > 0) {
 		FootClass * passenger = Cargo.Detach_Object();
@@ -6718,59 +6850,75 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 	if (AnimToTrack == target) {
 		AnimToTrack = NULL;
 	}
-	if (Factory == target) {
-		Factory = NULL;
-	}
-	if (BuildingLight == target) {
-		BuildingLight = NULL;
-	}
-	if (LightSource == target) {
-		LightSource = NULL;
-	}
-	if (Anims[BANIM_PRODUCTION] == target) {
-		Replay_Anim(this, BANIM_IDLE, HealthRatio <= Rule->ConditionYellow);
-	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class->Grinding && Anims[BANIM_SPECIAL_ONE] == target && Can_Restore_Active_Anim(*this)) {
-#else
-	if (Class->Grinding && Anims[BANIM_SPECIAL_ONE] == target) {
+	// A live Techno cannot be a factory controller, light, animation or type.
+	// Keep the common object links above and the Techno lists below.
+	if (!target || !target->Is_Techno())
 #endif
-		Replay_Anim(this, BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
-	}
-	if (target != NULL && ((AbstractClass *)target)->What_Am_I() == RTTI_ANIM) {
-		for (int i = 0; i < 8; i++) {
-			if (DamageFireAnims[i] == target) {
-				DamageFireAnims[i] = NULL;
+	{
+		if (Factory == target) {
+			Factory = NULL;
+		}
+		if (BuildingLight == target) {
+			BuildingLight = NULL;
+		}
+		if (LightSource == target) {
+			LightSource = NULL;
+		}
+		if (Anims[BANIM_PRODUCTION] == target) {
+			Replay_Anim(this, BANIM_IDLE, HealthRatio <= Rule->ConditionYellow);
+		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class && Class->Grinding && Anims[BANIM_SPECIAL_ONE] == target && Can_Restore_Active_Anim(*this)) {
+#else
+		if (Class->Grinding && Anims[BANIM_SPECIAL_ONE] == target) {
+#endif
+			Replay_Anim(this, BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
+		}
+		if (target != NULL && ((AbstractClass *)target)->What_Am_I() == RTTI_ANIM) {
+			for (int i = 0; i < 8; i++) {
+				if (DamageFireAnims[i] == target) {
+					DamageFireAnims[i] = NULL;
+					return;
+				}
+			}
+			if (((AnimClass *)target)->IsBuildingAnim) {
+				Detach_Anim((AnimClass *)target);
 				return;
 			}
 		}
-		if (((AnimClass *)target)->IsBuildingAnim) {
-			Detach_Anim((AnimClass *)target);
-			return;
+		if (Class == target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Retire_Building_Links(*this);
+			Retire_Building_Placement(*this);
+#endif
+			Class = NULL;
 		}
-	}
-	if (Class == target) {
-		Class = NULL;
-	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool changed_upgrades = Class == NULL;
+		bool changed_upgrades = Class == NULL;
 #endif
-	for (int j = 0; j < BUILDING_UPGRADE_MAX; j++) {
-		if (Upgrades[j] == target) {
+		for (int j = 0; j < BUILDING_UPGRADE_MAX; j++) {
+			if (Upgrades[j] == target) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			AresIncome::Uninstall(*this, j);
+				AresIncome::Uninstall(*this, j);
 #endif
-			Upgrades[j] = NULL;
+				Upgrades[j] = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			changed_upgrades = true;
+				changed_upgrades = true;
 #endif
+			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (changed_upgrades) BuildingIndex::Synchronize(this);
+#endif
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (changed_upgrades) BuildingIndex::Synchronize(this);
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Overpowerers.Delete((TechnoClass *)target);
+	if (all) {
+		// One reverse link represents every occurrence of this provider.
+		if (target && target->Is_Techno()) Overpowerers.RemoveAll(static_cast<const TechnoClass *>(target));
+	} else {
+		Overpowerers.Delete((TechnoClass *)target);
+	}
 #else
 	Overpowerers.Delete((InfantryClass *)target);
 #endif
@@ -6842,7 +6990,7 @@ void BuildingClass::Detach_All(bool all)
 	}
 
 	if (!all) {
-		for (int index = 0; index < RadioLinks.Length(); index++) {
+		for (int index = 0; index < RadioLinkCount(); index++) {
 			TechnoClass * link = FUN_0065AD30(index);
 			if (link && !House->Is_Ally(link)) {
 				Transmit_Message(RADIO_OVER_OUT, link);
@@ -8890,39 +9038,56 @@ void BuildingClass::Clear_Occupy_Bit(Coord const & coord)
 // FUNCTION: GAMEMD 0x00453E20
 HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && !ObjectLinks::Unresolved(this)) {
+		// A failed image never reaches the normal tactical detach. Only an
+		// existing destination could have been added to this frame's view.
+		if (TacticalMap) TacticalMap->Detach(this, true);
+		Retire_Building_Links(*this);
+		Retire_Building_Placement(*this);
+	}
+	Overpowerers.Clear();
+	Occupants.Clear();
+	HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_BUILDINGTYPE);
+	if (FAILED(result)) {
+		Factory = nullptr;
+		LightSource = nullptr;
+		return result;
+	}
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
 	HRESULT result = BASECLASS::Load(stream);
+#endif
 	if (SUCCEEDED(result)) {
 		int index;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		int count;
 		HRESULT hr;
-
 		new (this) BuildingClass(NoInitClass());
-
 		TargetTracker.Add_Index(Fetch_ID(), this);
-
 		Swizzle_Pointer(&Class);
+#endif
 		Swizzle_Pointer(&Factory);
-		Swizzle_Pointer(&WhomToRepay);
+		Swizzle_Pointer(&YR_RAW_LINK(WhomToRepay));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&Stock.Space.Prev);
 		Swizzle_Pointer(&Stock.Space.Next);
 		Swizzle_Pointer(&Stock.Supply.Prev);
 		Swizzle_Pointer(&Stock.Supply.Next);
 #endif
-		Swizzle_Pointer(&AnimToTrack);
+		Swizzle_Pointer(&YR_RAW_LINK(AnimToTrack));
 		Swizzle_Pointer(&PsiWarnAnim);
-		Swizzle_Pointer(&BuildingLight);
+		Swizzle_Pointer(&YR_RAW_LINK(BuildingLight));
 		Audio7.Init();
 		Audio8.Init();
 		Swizzle_Pointer(&SecretProduction);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Swizzle_Pointer(&PrismSupportTarget);
+		Swizzle_Pointer(&YR_RAW_LINK(PrismSupportTarget));
 		Swizzle_Pointer(&Prism.Root);
 		Swizzle_Pointer(&Prism.First);
 		Swizzle_Pointer(&Prism.Prev);
 		Swizzle_Pointer(&Prism.Next);
-#endif
+#else
 
 		hr = stream->Read(&count, sizeof(count), NULL);
 		if (FAILED(hr)) {
@@ -8930,11 +9095,7 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		}
 
 		for (index = 0; index < count; index++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			TechnoClass * obj;
-#else
 			InfantryClass * obj;
-#endif
 			hr = stream->Read(&obj, sizeof(obj), NULL);
 			if (FAILED(hr)) {
 				return(hr);
@@ -8943,7 +9104,7 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		}
 
 		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&Overpowerers[index]);
+			Swizzle_Pointer(YR_LOAD_SLOT(Overpowerers, index));
 		}
 
 		hr = stream->Read(&count, sizeof(count), NULL);
@@ -8961,15 +9122,23 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		}
 
 		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&Occupants[index]);
+			Swizzle_Pointer(YR_LOAD_SLOT(Occupants, index));
 		}
+#endif
 
 		for (index = 0; index < BANIM_COUNT; index++) {
 			Swizzle_Pointer(&Anims[index]);
 		}
 
 		for (index = 0; index < ARRAY_SIZE(Upgrades); index++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Empty slots need no fixup. Every saved ID must resolve to a
+			// building type before any requests are published.
+			result = NativeSave::RequestReference(Upgrades[index], RTTI_BUILDINGTYPE);
+			if (FAILED(result)) return result;
+#else
 			Swizzle_Pointer(&Upgrades[index]);
+#endif
 		}
 
 		for (index = 0; index < ARRAY_SIZE(DamageFireAnims); index++) {
@@ -8977,7 +9146,15 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        Swizzle_Pointer(&LightSource);
+		Swizzle_Pointer(&LightSource);
+		if (unsigned(UpgradeLevel) > ARRAY_SIZE(Upgrades)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (FAILED(result = Load_Reference_Vector(stream, Overpowerers.data, true)) ||
+			FAILED(result = Load_Reference_Vector(stream, Occupants.data, true))) {
+			Overpowerers.Clear();
+			Occupants.Clear();
+			return Swizzler.Fail(result);
+		}
+		return NativeSave::RegisterLoadedTechno(*this);
 #else
         LightSource = NULL;
 #endif
@@ -8990,6 +9167,10 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Save_Reference_Vector(stream, Overpowerers))) return result;
+		return Save_Reference_Vector(stream, Occupants);
+#else
 		int index;
 		HRESULT hr;
 		int count = Overpowerers.Count();
@@ -9019,6 +9200,7 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Save(IStream * stream, BOOL cleardirty)
 				return(hr);
 			}
 		}
+#endif
 	}
 	return(result);
 }
@@ -9522,13 +9704,13 @@ void AresSensorCoverage(Cell center, int radius, HousesType house, bool add, boo
 			if (!cell) continue;
 			if (disguise) {
 				if (add) cell->Disguise_Sensed_By(house);
-				else if (cell->Is_Disguise_Sensed(house)) cell->Disguise_Unsensed_By(house);
+				else if (YR::Common::Coverage::Sensed(*cell, house, true)) cell->Disguise_Unsensed_By(house);
 				continue;
 			}
-			const bool sensed = cell->Is_Sensed(house);
+			const bool sensed = YR::Common::Coverage::Sensed(*cell, house);
 			if (add) cell->Sensed_By(house);
 			else if (sensed) cell->Unsensed_By(house);
-			if (sensed == cell->Is_Sensed(house)) continue;
+			if (sensed == YR::Common::Coverage::Sensed(*cell, house)) continue;
 			Cloak_Cell_Occupiers(cell);
 			if (auto *building = cell->Cell_Building(); building && building->House != PlayerPtr)
 				building->IsToDisplay = true;
@@ -10387,6 +10569,9 @@ int BuildingClass::IronCurtain(int duration, HouseClass * source, bool force_shi
 #endif
 	if (IsGoingToBlow) {
 		IsGoingToBlow = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DestructionSettled = BountyAwarded = false;
+#endif
 		CountDown = 0;
 		WhomToRepay = NULL;
 	}
@@ -10404,7 +10589,10 @@ bool BuildingClass::CanBeOccupiedBy(InfantryClass * infantry) const
 	if (infantry->Class->Occupier) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Class->Fort.Occupiers.Any() && !Class->Fort.Occupiers.ContainsType(*infantry->Class)) return false;
-		if (Class->Fort.Raidable && GetOccupantCount() && infantry->House != Occupants[0]->House) return false;
+		if (Class->Fort.Raidable && GetOccupantCount()) {
+			const auto* first = YR::Common::Relations::Occupant(*this, 0);
+			if (!first || infantry->House != first->House) return false;
+		}
 		if (!Class->Fort.Raidable && House != infantry->House && !House->Class->IsMultiplayPassive &&
 			!(Session.Type == GAME_NORMAL && House->Is_Player_Control() && infantry->House->Is_Player_Control())) return false;
 #else

@@ -16,8 +16,8 @@ $game = Join-Path $build 'modern/game/Release/gamemd_x64.exe'
 if (!(Test-Path -LiteralPath $game)) { throw 'Build the full x64 game in Release first.' }
 
 $fixture = Join-Path $output 'factory_production_check.obj'
-& cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
-    "/I$build/legacy-headers" "/Fo$fixture" (Join-Path $PSScriptRoot 'factory_production_check.cpp')
+& cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL /Zc:strictStrings- `
+    "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'factory_production_check.cpp')
 if ($LASTEXITCODE) { throw 'Factory regression compilation failed.' }
 
 $objects = Get-ChildItem -LiteralPath (Join-Path $build 'modern/game/yr_game_x64.dir/Release') -Recurse -File -Filter '*.obj'

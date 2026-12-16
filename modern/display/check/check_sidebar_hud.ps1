@@ -21,7 +21,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 if ($LASTEXITCODE) { throw 'Sidebar HUD fixture compilation failed.' }
 
 # The donor can predate the voxel projection layout used by the current rasterizer.
-$sources = @('src/shapebtn.cpp', 'src/draw.cpp', 'src/tab.cpp', 'src/power.cpp', 'src/radar.cpp', 'src/revent.cpp', 'src/beacon.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp', 'src/dsurface.cpp',
+$sources = @('modern/game/gpu_sprite_batch.cpp', 'src/shapebtn.cpp', 'src/draw.cpp', 'src/tab.cpp', 'src/power.cpp', 'src/radar.cpp', 'src/revent.cpp', 'src/beacon.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp', 'src/dsurface.cpp',
     'src/techno.cpp', 'src/unit.cpp', 'src/voxlib.cpp', 'src/tactical.cpp', 'src/cctooltip.cpp',
     'modern/display/dx11_sprite_raster.cpp', 'modern/display/dx11_voxel_raster.cpp')
 if (Test-Path -LiteralPath "$repo/modern/game/gpu_shroud.cpp") {
@@ -37,7 +37,7 @@ $updated = foreach ($source in $sources) {
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
-$replaced = @('gpu_sprite_batch.obj') + @($updated | ForEach-Object { Split-Path -Leaf $_ })
+$replaced = @($updated | ForEach-Object { Split-Path -Leaf $_ })
 $inputs = foreach ($file in $objects) {
     if ($file.Name -notin $replaced) { '"' + $file.FullName + '"' }
 }

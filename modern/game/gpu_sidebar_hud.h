@@ -322,6 +322,75 @@ struct SidebarHudCopy {
 
     Rect Bounds() const { return pass ? pass->bounds + shift : Rect(0, 0, 0, 0); }
     const RadarMap* Radar() const { return pass && pass->map.Is_Valid() ? &pass->radar : nullptr; }
+
+    bool Can_Publish(const Surface* dest, const Rect& world) const
+    {
+        return target == dest && pass && !Bounds().Is_Overlapping(world);
+    }
+
+    void Publish(std::vector<SpriteRasterCommand>& commands, std::vector<SpriteRasterRow>& rows,
+        std::vector<unsigned>& bytes, std::vector<unsigned>& tables)
+    {
+        // A failed append leaves the placement pending for software recovery.
+        pass->Publish(shift, commands, rows, bytes, tables);
+        pending = false;
+    }
+
+    bool Covers_Update(const SidebarHudPass& nextPass, const Surface* visible,
+        const Rect& destRect, const Rect& sourceRect) const
+    {
+        const auto contains = [](const Rect& outer, const Rect& inner) {
+            return outer.Is_Valid() && inner.Is_Valid() && inner.X >= outer.X && inner.Y >= outer.Y &&
+                inner.Width <= outer.Width - (inner.X - outer.X) &&
+                inner.Height <= outer.Height - (inner.Y - outer.Y);
+        };
+        if (contains(sourceRect, nextPass.bounds) &&
+            (!pass || contains(destRect, Bounds()))) return true;
+
+        // A map patch can cross an unchanged edge. Moving the view must replace
+        // both positions. Retained SHPs must be the very same immutable snapshot.
+        const auto& prior = pass;
+        if (prior) {
+            const auto covered = [&](const auto& before, const auto& after) {
+                return before == after || ((!before || contains(sourceRect, before->bounds)) &&
+                    (!after || contains(sourceRect, after->bounds)));
+            };
+            if (!covered(prior->header, nextPass.header) || !covered(prior->animation, nextPass.animation))
+                return false;
+        }
+        if (prior && prior->map != nextPass.map) {
+            // Activation and shutdown replace the framed map, not the header.
+            if ((prior->map.Is_Valid() && !contains(sourceRect, prior->Radar_Bounds())) ||
+                (nextPass.map.Is_Valid() && !contains(sourceRect, nextPass.Radar_Bounds()))) return false;
+        } else if (prior && prior->map.Is_Valid()) {
+            if (nextPass.ink != prior->ink && !contains(sourceRect, nextPass.Radar_Bounds())) return false;
+            if (prior->overlays != nextPass.overlays) {
+                const auto origin = nextPass.map.Top_Left();
+                if ((prior->overlays && !contains(sourceRect, prior->overlays->bounds + origin)) ||
+                    (nextPass.overlays && !contains(sourceRect, nextPass.overlays->bounds + origin))) return false;
+            }
+            const auto covered = [&](const auto& oldLayer, const auto& next) {
+                if (oldLayer == next || contains(sourceRect, nextPass.map)) return true;
+                if (oldLayer->revision != next->previous) return false;
+                const Rect changed(next->left, next->top, next->right - next->left, next->bottom - next->top);
+                return contains(sourceRect, changed + nextPass.map.Top_Left());
+            };
+            if (!covered(prior->radar.terrain, nextPass.radar.terrain) ||
+                !covered(prior->radar.dots, nextPass.radar.dots)) return false;
+        }
+        return prior && target == visible && prior->target == nextPass.target &&
+            shift == destRect.Top_Left() - sourceRect.Top_Left() &&
+            ((prior->gradients == nextPass.gradients && prior->radarOrigin == nextPass.radarOrigin) ||
+                ((!prior->gradients || contains(sourceRect, prior->gradients->bounds + prior->radarOrigin)) &&
+                 (!nextPass.gradients || contains(sourceRect, nextPass.gradients->bounds + nextPass.radarOrigin)))) &&
+            prior->shapes == nextPass.shapes &&
+            (nextPass.view.Is_Valid() || nextPass.header || nextPass.animation ||
+                nextPass.panels || prior->panels) &&
+            SidebarPanels::Same_Outside(prior->panels.get(), nextPass.panels.get(), sourceRect) &&
+            ((prior->view == nextPass.view && prior->ink == nextPass.ink) ||
+                ((!prior->view.Is_Valid() || contains(sourceRect, prior->view)) &&
+                 (!nextPass.view.Is_Valid() || contains(sourceRect, nextPass.view))));
+    }
 };
 
 } // namespace YR::Display

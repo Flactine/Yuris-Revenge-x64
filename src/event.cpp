@@ -43,6 +43,7 @@
 #include "unittype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_toggle_power.h"
+#include "index.h"
 #endif
 
 extern int WestwoodOnline_Tournament;
@@ -110,7 +111,16 @@ EventClass::EventClass(int index, unsigned char type, TargetClass target)
 	if (index >= 0) {
 		ID = index;
 		Type = type;
-		Data.Target.Whom = target;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (type == POWERON || type == POWEROFF || type == TOGGLE_POWER) {
+			const auto *entry = target.RTTI == RTTI_ABSTRACT ? TargetTracker.Find_Index(target.ID) : nullptr;
+			Data.Power.Whom = target;
+			Data.Power.Stamp = entry ? entry->PowerStamp : 0;
+		} else
+#endif
+		{
+			Data.Target.Whom = target;
+		}
 		Frame = ::Frame;
 	} else {
 		ID = -1;
@@ -374,6 +384,17 @@ void __fastcall Planning_Execute(EventClass * event);
 void __fastcall Planning_Clear_Techno(TechnoClass * techno, EventClass * event);
 namespace Game { namespace Network { extern int Tournament; } }
 
+// Recheck the recipient before changing planning state. DETONATE instead
+// addresses the attached bomb, whose owner may differ from the recipient.
+static inline TechnoClass *OrderActor(xTargetClass const &target)
+{
+	TechnoClass *actor = target.As_Techno();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (actor && !YR::Common::Orders::CanOrder(*actor)) return nullptr;
+#endif
+	return actor;
+}
+
 // FUNCTION: GAMEMD 0x004C6CB0
 void EventClass::Execute(void)
 {
@@ -384,7 +405,7 @@ void EventClass::Execute(void)
 	BuildingClass * building = NULL;
 	AnimClass * anim = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((Type == POWERON || Type == POWEROFF) && unsigned(ID) >= unsigned(Houses.Count())) return;
+	if ((Type == POWERON || Type == POWEROFF || Type == TOGGLE_POWER) && unsigned(ID) >= unsigned(Houses.Count())) return;
 #endif
 	HouseClass * house = Houses[ID];
 	HouseClass * hptr = NULL;
@@ -405,13 +426,19 @@ void EventClass::Execute(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		case POWERON:
 		case POWEROFF:
-			building = Data.Target.Whom.As_Building();
-			if (YR::TogglePower::CanToggle(house, building) && building->IsOn != (Type == POWERON)) {
+		case TOGGLE_POWER: {
+			if (!Data.Power.Stamp || Data.Power.Whom.RTTI != RTTI_ABSTRACT) break;
+			const auto *entry = TargetTracker.Find_Index(Data.Power.Whom.ID);
+			if (!entry || entry->PowerStamp != Data.Power.Stamp) break;
+			building = dynamic_cast<BuildingClass *>(entry->Data);
+			if (!building || building->Fetch_ID() != Data.Power.Whom.ID) break;
+			if (YR::TogglePower::CanToggle(house, building) && (Type == TOGGLE_POWER || building->IsOn != (Type == POWERON))) {
 				Planning_Clear_Techno(building, NULL);
-				if (Type == POWERON) building->Turn_On();
+				if (Type == POWERON || (Type == TOGGLE_POWER && !building->IsOn)) building->Turn_On();
 				else building->Turn_Off();
 			}
 			break;
+		}
 #else
 		case POWERON:
 			building = Data.Target.Whom.As_Building();
@@ -431,7 +458,7 @@ void EventClass::Execute(void)
 
 #endif
 		case ARCHIVE:
-			techno = Data.NavCom.Whom.As_Techno();
+			techno = OrderActor(Data.NavCom.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno && techno->IsActive
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -473,7 +500,7 @@ void EventClass::Execute(void)
 			break;
 
 		case REPAIR:
-			techno = Data.Target.Whom.As_Techno();
+			techno = OrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno && techno->IsActive) {
 				techno->Repair(-1);
@@ -481,7 +508,7 @@ void EventClass::Execute(void)
 			break;
 
 		case SELL:
-			techno = Data.Target.Whom.As_Techno();
+			techno = OrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno && techno->IsActive && techno->House->HeapID == ID) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -541,6 +568,9 @@ void EventClass::Execute(void)
 
 		case PRIMARY:
 			building = Data.Target.Whom.As_Building();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!building || !YR::Common::Orders::CanOrder(*building)) break;
+#endif
 			Planning_Clear_Techno(building, NULL);
 			if (building && building->IsActive) {
 				building->Toggle_Primary();
@@ -549,9 +579,10 @@ void EventClass::Execute(void)
 
 		case MEGAMISSION_F:
 		case MEGAMISSION:
-			techno = Data.MegaMission.Whom.As_Techno();
+			techno = OrderActor(Data.MegaMission.Whom);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (techno && techno->EMPLockRemaining &&
+			if (!techno) break;
+			if (techno->EMPLockRemaining &&
 				!(techno->Fetch_RTTI() == RTTI_BUILDING && techno->Techno_Type_Class()->UndeploysInto &&
 				  (Data.MegaMission.Mission == MISSION_MOVE || Data.MegaMission.Mission == MISSION_DECONSTRUCTION))) break;
 #endif
@@ -657,7 +688,7 @@ void EventClass::Execute(void)
 			break;
 
 		case IDLE:
-			techno = Data.Target.Whom.As_Techno();
+			techno = OrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno != NULL && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered) {
 
@@ -703,7 +734,7 @@ void EventClass::Execute(void)
 			break;
 
 		case DEPLOY:
-			techno = Data.Target.Whom.As_Techno();
+			techno = OrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno != NULL && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered && techno->EMPLockRemaining == 0) {
 
@@ -750,7 +781,7 @@ void EventClass::Execute(void)
 			break;
 
 		case SCATTER:
-			techno = Data.Target.Whom.As_Techno();
+			techno = OrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno != NULL && techno->Is_Foot() && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered) {
 				((FootClass *)techno)->IsScattering = true;
@@ -968,14 +999,11 @@ void EventClass::Execute(void)
 	}
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 unsigned char EventClass::EventLength[LAST_EVENT] = {
-	0, 5, 5, 4, 23, 24, 5, 5,
-	0, 5, 5, 16, 0, 4, 12, 12,
-	12, 5, 8, 0, 16, 5, 5, 4,
-	4, 0, 0, 1, 7, 0, 10, 4,
-	5, 2, 0, 4, 4, 104, 64, 0,
-	4, 5, 10, 0, 5, 4, 12,
+#include "event_lengths.inl"
 };
+#endif
 
 char const * EventClass::EventNames[LAST_EVENT] = {
 	"EMPTY", "POWERON", "POWEROFF", "ALLY", "MEGAMISSION",
@@ -988,4 +1016,7 @@ char const * EventClass::EventNames[LAST_EVENT] = {
 	"REMOVEPLAYER", "LATENCYFUDGE", "MEGAFRAMEINFO", "PACKETTIMING", "ABOUTTOEXIT",
 	"FALLBACKHOST", "ADDRESSCHANGE", "PLANCONNECT", "PLANCOMMIT", "PLANNODEDELETE",
 	"ALLCHEER", "ABANDON_ALL",
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	"TOGGLE_POWER",
+#endif
 };

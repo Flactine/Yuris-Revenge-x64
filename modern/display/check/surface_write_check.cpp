@@ -6,7 +6,8 @@
 #include "geometry.h"
 #include "msanim.h"
 #include "scheme.h"
-#include "game/gpu_sprite_batch.cpp"
+bool failPublication = false;
+#include "game/gpu_sprite_test.h"
 
 namespace {
 using namespace YR::Display;
@@ -391,6 +392,344 @@ bool Check_Phases(ID3D11Device& device, ID3D11DeviceContext& context)
     return hits == 315;
 }
 
+struct ReplaySurface final : DSurface {
+    ReplaySurface() : DSurface(Area.Width, Area.Height) {}
+    static void Set565() { PrimaryColorMode = COLORMODE_565; }
+    bool fail = false;
+    mutable int failOn = 0;
+    bool rejectBlit = false;
+    int blits = 0;
+    bool Blit_From(const Rect& dest, const Surface& source, const Rect& src, bool trans, bool flag) override {
+        ++blits;
+        return !rejectBlit && DSurface::Blit_From(dest, source, src, trans, flag);
+    }
+    void* Lock(Point2D at = {0, 0}) const override {
+        return fail || (failOn && !--failOn) ? nullptr : DSurface::Lock(at);
+    }
+};
+
+std::shared_ptr<SidebarHudShapes> Blend_Panel()
+{
+    auto run = std::make_shared<SidebarHudShapes>();
+    run->part = SidebarPanelScope::Credits;
+    run->bounds = {0, 0, 1, 1};
+    run->rows.push_back({});
+    run->commands.push_back({0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0});
+    return run;
+}
+
+bool Check_Base_Recovery()
+{
+    Clear_Batch();
+    ReplaySurface source, visible, copy;
+    VisibleSurface = &visible;
+    CompositeSurface = &source;
+    CHECK(visible.Fill(0) && source.Fill(0) && copy.Fill(0));
+    Colors prior{};
+    prior[0] = Base;
+    published.surface = &visible;
+    CHECK(published.window.Seed(Width, Height, Area, {prior.data(), Width}, {0, 0}));
+    published.window.active = true;
+    batch.frameActive = true;
+    {
+        SpriteCopyScope scope(&visible, Area, &source, Area);
+        visible.failOn = 1;
+        CHECK(!scope.Copy_Visible_Base() && published.window.active);
+        visible.failOn = 2;
+        CHECK(!visible.Lock() && !visible.Is_Locked() && published.window.active);
+    }
+    CHECK(visible.Get_Pixel({0, 0}) == Base && !published.window.active);
+
+    ReplaySurface::Set565();
+    batch.chrono = std::make_shared<FrozenScene>();
+    batch.rows.push_back({});
+    const SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
+    batch.Queue({blend, &source, nullptr, 0, nullptr, 0, nullptr, 0, &copy});
+    batch.targets.Add(&copy);
+    copy.fail = true;
+    CHECK(!Freeze_Chrono(source, 0) && batch.pending.size() == 1 && !chronoCue.frozen);
+    copy.fail = false;
+    CHECK(Freeze_Chrono(source, 0) && batch.pending.empty() && chronoCue.frozen &&
+        chronoCue.frozen->scene.fallback[0] == 0x7bef && copy.Get_Pixel({0, 0}) == 0x7bef);
+    Reset_Chrono();
+    Clear_Batch();
+    batch.frameActive = false;
+    VisibleSurface = CompositeSurface = nullptr;
+    return true;
+}
+
+bool Check_Hud_Failures()
+{
+    ReplaySurface side, radar;
+    CHECK(side.Fill(0) && radar.Fill(0));
+    auto& pass = sidebarPips.emplace();
+    pass.target = &side;
+    pass.panels = std::make_shared<SidebarPanels>();
+    pass.panels->runs = {Blend_Panel(), Blend_Panel()};
+    pass.panels->Compact();
+    pass.Update_Bounds();
+    side.failOn = 2;
+    CHECK(!side.Lock() && sidebarPips && !side.Is_Locked());
+    const Rect hit(0, 0, 1, 1), miss(3, 0, 1, 1);
+    side.failOn = 2;
+    CHECK(Materialize(&side, &miss, "miss") && !Materialize(&side, &hit, "panels"));
+    CHECK(sidebarPips && sidebarPips->panels->runs.size() == 1 && !side.Is_Locked());
+    CHECK(side.Get_Pixel({0, 0}) == 0xb5d6 && !sidebarPips);
+
+    radarSource = {&radar, std::make_shared<RadarGradients>(), true};
+    float step = 0.25f, position = 0;
+    CHECK(radarSource.lines->Append({0, 0}, {1, 0}, 0xffffff, 0xffffff, step, position));
+    radar.failOn = 2;
+    CHECK(!radar.Lock() && radarSource.lines && !radar.Is_Locked());
+    radar.fail = true;
+    CHECK(Materialize(&radar, &miss, "miss") && !Materialize(&radar, &hit, "gradient"));
+    Flush_Sprite_Batch();
+    CHECK(radarSource.lines);
+    radar.fail = false;
+    CHECK(Materialize(&radar, &hit, "retry") && !radarSource.lines);
+    return true;
+}
+
+bool Check_Hud_Timeout(bool destroyDest)
+{
+    std::optional<ReplaySurface> side, visible;
+    SidebarSurface = &side.emplace();
+    VisibleSurface = &visible.emplace();
+    CHECK(side->Fill(0) && visible->Fill(0));
+    const auto previous = DAT_00B78168;
+    const auto blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(blocked);
+    DAT_00B78168 = blocked;
+    const bool emptyDenied = !visible->Lock();
+    DAT_00B78168 = previous;
+    CHECK(emptyDenied && !visible->Is_Locked());
+    auto& pass = sidebarPips.emplace();
+    pass.target = SidebarSurface;
+    pass.shapes = Blend_Panel();
+    pass.Update_Bounds();
+    sidebarHudUsed = batch.frameActive = true;
+    CHECK(Blit_Sidebar_Hud(*visible, Area, *side, Area) && sidebarCopy.pending);
+    visible->rejectBlit = true;
+    CHECK(!Blit_Sidebar_Hud(*visible, Area, *side, Area) && sidebarCopy.pending);
+    visible->rejectBlit = false;
+    batch.frameActive = false;
+    DAT_00B78168 = blocked;
+    CHECK(!visible->Lock());
+    if (destroyDest) visible.reset();
+    else side.reset();
+    DAT_00B78168 = previous;
+    CloseHandle(blocked);
+    if (destroyDest) {
+        VisibleSurface = &visible.emplace();
+        const SpriteLockScope raw(VisibleSurface);
+        CHECK(visible->Fill(Base));
+    } else {
+        SidebarSurface = &side.emplace();
+        CHECK(side->Fill(Base));
+        const SpritePresentScope guard(VisibleSurface);
+        CHECK(guard && sidebarCopy.pass && !sidebarCopy.pass->target);
+        visible->fail = true;
+        Hide_Sidebar_Hud();
+        CHECK(sidebarCopy.pending && !visible->Is_Locked());
+        visible->fail = false;
+    }
+    Hide_Sidebar_Hud();
+    CHECK(!sidebarCopy.pass && !sidebarPips && !sidebarHudUsed);
+    CHECK(visible->Get_Pixel({0, 0}) == (destroyDest ? Base : 0x7bef));
+    CHECK(side->Get_Pixel({0, 0}) == (destroyDest ? 0x7bef : Base));
+    VisibleSurface = SidebarSurface = nullptr;
+    return true;
+}
+
+bool Check_Pan_Failure()
+{
+    ReplaySurface tile, composite;
+    TileSurface = &tile;
+    CompositeSurface = &composite;
+    batch.frameActive = true;
+    composite.rejectBlit = true;
+    batch.Queue({{0, 0, 2, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0}, &tile});
+    Set_Scene_Pan(1, 0);
+    CHECK(!Move_Terrain_Color({1, 0, 2, 1}, {0, 0, 2, 1}));
+    CHECK(composite.blits == 1 && batch.pending.empty() && !batch.pan.X && !batch.reusingTerrain);
+    batch.frameActive = false;
+    TileSurface = nullptr;
+    CompositeSurface = nullptr;
+    return true;
+}
+
+bool Check_Publication_Repair(bool failFlush, bool failBlit)
+{
+    Clear_Batch();
+    ReplaySurface source, visible, side;
+    VisibleSurface = &visible;
+    CompositeSurface = &source;
+    SidebarSurface = &side;
+    CHECK(source.Fill(0) && visible.Fill(0) && side.Fill(0));
+    const Rect world(0, 0, Width - 1, Height - 1);
+    batch.frameActive = true;
+    auto& pass = sidebarPips.emplace();
+    pass.target = &side;
+    pass.shapes = Blend_Panel();
+    pass.Update_Bounds();
+    sidebarHudUsed = true;
+    const Rect hud(Width - 1, 0, 1, 1);
+    CHECK(Blit_Sidebar_Hud(visible, hud, side, pass.bounds) && sidebarCopy.pending);
+    visible.blits = 0;
+    batch.rows.push_back({});
+    const SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
+    batch.Queue({blend, &source});
+    Publish(&visible, world, &source, world, false, published);
+    CHECK(!sidebarCopy.pending && published.hudStart == 1 && published.commands.size() == 2);
+    auto& bar = published.bar.emplace();
+    bar.owner = world;
+    bar.art.bounds = {0, Height - 1, 1, 1};
+    bar.art.rows.push_back({});
+    bar.art.commands.push_back(blend);
+    bar.art.commands.back().y = Height - 1;
+    {
+        SpriteCopyScope scope(&visible, world, &source, world);
+        CHECK(scope.Copy_Visible_Base());
+        source.fail = failFlush;
+        visible.rejectBlit = failBlit;
+        failPublication = true;
+        scope.Commit();
+        failPublication = false;
+    }
+    CHECK(visible.blits == (failFlush ? 0 : 1) && !visible.Is_Locked() && !source.Is_Locked());
+    if (failBlit || failFlush) {
+        CHECK(published.incomplete == world && published.commands.empty() && published.bar && sidebarCopy.pending);
+        CHECK(!visible.Lock() && !visible.Put_Pixel({0, 0}, 0x1111));
+        Dx11Presenter unavailable;
+        Rgb565FrameView frame{};
+        long error = S_OK;
+        CHECK(Try_Present_Sprites(unavailable, frame, true, error) && FAILED(error));
+        source.fail = visible.rejectBlit = false;
+        if (failFlush) {
+            batch.frameActive = false;
+            const Rect partial(0, 0, 1, 1);
+            SpriteCopyScope partialCopy(&visible, partial, &source, partial);
+            CHECK(!partialCopy.Copy_Visible_Base() && !visible.Lock() && published.incomplete == world);
+        }
+        SpriteCopyScope retry(&visible, world, &source, world);
+        CHECK(retry.Copy_Visible_Base());
+        retry.Commit();
+    }
+    CHECK(!published.incomplete.Is_Valid() && !published.commands.empty());
+    const auto* pixels = static_cast<unsigned short*>(visible.Lock());
+    CHECK(pixels && pixels[0] == 0x7bef && pixels[(Height - 1) * Width] == 0x7bef && pixels[Width - 1] == 0x7bef);
+    CHECK(visible.Unlock() && !published.bar && published.commands.empty() && !sidebarCopy.pass);
+    batch.frameActive = false;
+    Hide_Sidebar_Hud();
+    Clear_Batch();
+    VisibleSurface = CompositeSurface = SidebarSurface = nullptr;
+    return true;
+}
+
+bool Check_Replay_Failure(bool failMain, bool failCopy, bool flush)
+{
+    Clear_Batch();
+    ReplaySurface first, target, copy;
+    CHECK(first.Fill(0) && target.Fill(0) && copy.Fill(0));
+    auto* a = static_cast<unsigned short*>(first.Lock());
+    auto* b = static_cast<unsigned short*>(target.Lock());
+    auto* c = static_cast<unsigned short*>(copy.Lock());
+    CHECK(a && b && c && first.Unlock() && target.Unlock() && copy.Unlock());
+    batch.rows.push_back({});
+    const SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
+    if (!flush) {
+        auto separate = blend;
+        separate.x = 4;
+        batch.Queue({separate, &first});
+    }
+    batch.Queue({blend, &first, nullptr, 0, nullptr, 0, nullptr, 0, &copy, 1, 0});
+    batch.Queue({blend, &target, nullptr, 0, nullptr, 0, nullptr, 0, &copy});
+    batch.Queue({blend, &target, nullptr, 0, nullptr, 0, nullptr, 0, &copy, 2, 0});
+    batch.targets.Add(&copy);
+    target.fail = failMain;
+    copy.fail = failCopy;
+    if (flush) Flush_Sprite_Batch();
+    else CHECK(!Materialize(&copy, nullptr, "check"));
+    CHECK(!first.Is_Locked() && !target.Is_Locked() && !copy.Is_Locked());
+    CHECK(batch.pending.size() == (failCopy ? 3 : 2) + !flush);
+    CHECK(!b[0] && !c[0] && !c[2] && a[0] == (failCopy ? 0 : 0x7bef) && a[0] == c[1]);
+    if (!flush) {
+        const Rect separate(4, 0, 1, 1);
+        CHECK(!a[4] && Materialize(&first, &separate, "separate") && a[4] == 0x7bef);
+    }
+    target.fail = copy.fail = false;
+    CHECK(Materialize(&copy, nullptr, "retry") && batch.pending.empty());
+    CHECK(a[0] == 0x7bef && c[1] == 0x7bef && c[0] == 0x7bef && c[2] == 0x7bef);
+    CHECK(b[0] == 0xb5d6); // Two blends with weights 128/127 and divisor 256.
+    return true;
+}
+
+bool Check_Partial_Replay()
+{
+    Clear_Batch();
+    ReplaySurface source, copy, dest;
+    CHECK(source.Fill(0) && copy.Fill(0) && dest.Fill(0));
+    batch.rows.push_back({});
+    const SpriteRasterCommand blend{0, 0, 2, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
+    batch.Queue({blend, &source, nullptr, 0, nullptr, 0, nullptr, 0, &copy});
+    batch.targets.Add(&copy);
+    const Rect part(0, 0, 1, 1);
+    batch.frameActive = true;
+    copy.fail = true;
+    {
+        SpriteCopyScope scope(&dest, part, &source, part);
+        CHECK(!source.Lock() && batch.pending.size() == 1 && !source.Is_Locked());
+    }
+    copy.fail = false;
+    batch.frameActive = false;
+    CHECK(source.Get_Pixel({0, 0}) == 0x7bef && copy.Get_Pixel({1, 0}) == 0x7bef && batch.pending.empty());
+    return true;
+}
+
+bool Check_Replay_Depth()
+{
+    Clear_Batch();
+    ReplaySurface target, copy;
+    CHECK(target.Fill(0xffff) && copy.Fill(0));
+    auto* pixels = static_cast<unsigned short*>(target.Lock());
+    CHECK(pixels && target.Unlock());
+    auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, 0}));
+    auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0, 0}));
+    batch.bytes.push_back(1);
+    batch.rows.push_back({0, 1, SpriteRasterRow::FlatDepth, 42, 0, 0, 1});
+    const SpriteRasterCommand shadow{0, 0, 1, 1, 0, 0, 0, 42, 0x7bef, SceneRasterMode::ShadowSprite, 1};
+    batch.Queue({shadow, &target, pixels, target.Stride(), z, Width, alpha, Width, &copy});
+    batch.targets.Add(&copy);
+    copy.fail = true;
+    Flush_Sprite_Batch();
+    CHECK(batch.pending.size() == 1 && *pixels == 0xffff && *z == Depth);
+    copy.fail = false;
+    Flush_Sprite_Batch();
+    CHECK(batch.pending.empty() && *pixels == 0x7bef && *z == 42 && copy.Get_Pixel({0, 0}) == 0x7bef);
+    *z = Depth;
+    return true;
+}
+
+template<class Plane>
+bool Check_Plane_Release(Plane*& active)
+{
+    Clear_Batch();
+    ReplaySurface target;
+    auto* previous = active;
+    {
+        Plane temporary(Area);
+        active = &temporary;
+        auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, 0}));
+        auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0, 0}));
+        const SpriteRasterCommand spark{0, 0, 1, 1, 0, 0, 0, 42, 0xffff, SceneRasterMode::Spark, 0};
+        batch.Queue({spark, &target, nullptr, 0, z, Width, alpha, Width});
+        target.fail = true;
+    }
+    active = previous;
+    CHECK(batch.pending.empty() && !target.Is_Locked());
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     ZBuffer depth(Area);
@@ -398,6 +737,15 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(depth.Fill(Depth));
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
+    CHECK(Check_Replay_Failure(true, false, false) && Check_Replay_Failure(false, true, false) &&
+        Check_Replay_Failure(true, true, false) && Check_Replay_Failure(true, false, true) &&
+        Check_Replay_Failure(false, true, true) && Check_Partial_Replay() && Check_Replay_Depth());
+    CHECK(Check_Plane_Release(DepthBuffer) && Check_Plane_Release(AlphaBuffer));
+    CHECK(Check_Base_Recovery() && Check_Hud_Failures() && Check_Hud_Timeout(false) && Check_Hud_Timeout(true));
+    CHECK(Check_Pan_Failure());
+    CHECK(Check_Publication_Repair(false, false) && Check_Publication_Repair(true, false) &&
+        Check_Publication_Repair(false, true));
+    Clear_Batch();
     const bool ok = Points(device, context) && Copies(device, context) &&
         Scaling(device, context) && Check_Phases(device, context);
     batch.frameActive = false;

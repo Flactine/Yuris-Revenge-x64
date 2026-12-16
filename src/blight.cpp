@@ -76,9 +76,12 @@ BuildingLightClass::BuildingLightClass(TechnoClass * owner) :
 	Acceleration(0),
 	IsOppositeDirection(false),
 	Behavior(0),
-	Target(NULL),
-	Owner(owner)
+	YR_RAW_LINK(Target)(NULL),
+	YR_RAW_LINK(Owner)(owner)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Changed(this);
+#endif
 	BuildingLights.Add(this);
 	if (owner != NULL) {
 		Init_Rotation_Arc(owner);
@@ -386,8 +389,8 @@ HRESULT STDMETHODCALLTYPE BuildingLightClass::Load(IStream *stream)
 	if (SUCCEEDED(result)) {
 		new (this) BuildingLightClass(NoInitClass());
 
-		Swizzle_Pointer(&Owner);
-		Swizzle_Pointer(&Target);
+		Swizzle_Pointer(&YR_RAW_LINK(Owner));
+		Swizzle_Pointer(&YR_RAW_LINK(Target));
 	}
 	return(result);
 }

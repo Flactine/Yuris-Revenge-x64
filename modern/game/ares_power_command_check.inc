@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "_command.h"
+#include "game/common_scenario.h"
 #include "queue.h"
 #include "_xmouse.h"
 #include "command.h"
@@ -48,6 +49,9 @@ struct MouseAccess : MouseClass {
 
 void Run(void (*check)(bool, const char *), HouseClass &owner)
 {
+    Common::Engine::Transition start(Common::Phase::Initializing);
+    start.Begin(GAME_NORMAL);
+    start.Commit();
     struct Shapes final : ShapeSet {
         Shapes() { Flags = 0; Width = 40; Height = 36; Count = 512; }
     } shapes;
@@ -103,12 +107,12 @@ void Run(void (*check)(bool, const char *), HouseClass &owner)
         check(!OutList.Count, "click rechecks the target instead of trusting an old hover result");
         type.IsCanTogglePower = true;
         MouseAccess::Click(&site, action);
-        check(OutList.Count == 1 && OutList.First().Type == EventClass::POWEROFF && site.IsOn,
+        check(OutList.Count == 1 && OutList.First().Type == EventClass::TOGGLE_POWER && site.IsOn,
             "power click queues exactly one synchronized event without local mutation");
         if (OutList.Count) OutList.First().Execute();
         OutList.Init();
         MouseAccess::Click(&site, Map.What_Action(CELL_NONE, &site, false));
-        check(!site.IsOn && OutList.Count == 1 && OutList.First().Type == EventClass::POWERON,
+        check(!site.IsOn && OutList.Count == 1 && OutList.First().Type == EventClass::TOGGLE_POWER,
             "next power click queues restoration after the shutdown executes");
         OutList.Init();
         site.IsDown = false;
@@ -151,5 +155,6 @@ void Run(void (*check)(bool, const char *), HouseClass &owner)
     PlayerPtr = savedPlayer;
     MouseClass::MouseShapes = savedShapes;
     MouseCursor = savedCursor;
+    Common::Engine::Retire();
 }
 }

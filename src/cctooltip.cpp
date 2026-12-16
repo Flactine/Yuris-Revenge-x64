@@ -78,7 +78,10 @@ bool CCToolTip::Update(ToolTipText * text)
 		// A sidebar tooltip lives in the sidebar's own layout and is drawn on
 		// its surface, so a scaled sidebar positions it in that layout.
 		Rect sidebar_design;
-		if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
+		if (text->OnSidebar && YR::Display::Floating_Radar()) {
+			sidebar_design.Set(0, 0, VisibleRect.Width, VisibleRect.Height);
+			trect = &sidebar_design;
+		} else if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
 			int designX, designY;
 			YR::Display::Sidebar_Screen_To_Design(position.x, position.y, designX, designY);
 			position.x = designX;
@@ -160,6 +163,13 @@ bool CCToolTip::Update(ToolTipText * text)
 				}
 			}
 #if defined(YR_X64_DX11)
+			if (text->OnSidebar && YR::Display::Floating_Radar()) {
+				const int edge = YR::Display::buildGrid.columns ? YR::Display::buildGrid.left :
+					YR::Display::floatingRadar.left;
+				position.x = MAX(0, edge - text->TextWidth - 10);
+				position.y = MIN(YR::Display::floatingRadar.height + 2,
+					VisibleRect.Height - text->TextHeight - 5);
+			}
 			// Draw uses four pixels of vertical padding, layout uses three.
 			// Process runs on hover and again after Tab draws, so the first
 			// clean frame after the tooltip goes away also restores the bar.
@@ -228,7 +238,9 @@ void CCToolTip::Draw(ToolTipText const * text)
 	Surface * surface = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A scaled sidebar has already converted the tooltip into its own layout.
-	if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
+	if (text->OnSidebar && YR::Display::Floating_Radar()) {
+		surface = CompositeSurface;
+	} else if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
 		surface = SidebarSurface;
 		Map.IsToBlitSidebar = true;
 	} else

@@ -19,7 +19,8 @@
 class SwizzlePointerClass
 {
 	public:
-		SwizzlePointerClass(SwizzleID id = 0, void *pointer = NULL) : ID(id), Pointer(pointer) {}
+		SwizzlePointerClass(SwizzleID id = 0, void *pointer = NULL, int type = -1)
+			: ID(id), Pointer(pointer), Type(type) {}
 
 		bool operator==(const SwizzlePointerClass &that) const { return(ID == that.ID); }
 		bool operator!=(const SwizzlePointerClass &that) const { return(ID != that.ID); }
@@ -38,6 +39,9 @@ class SwizzlePointerClass
 		 * fixing up; in an announcement it is where the object was loaded to.
 		 */
 		void *Pointer;
+		// Runtime category from the destination constructor, never from saved bytes.
+		// -1 denotes a request without a category or an untyped announcement.
+		int Type;
 };
 
 
@@ -52,11 +56,23 @@ class SwizzleManagerClass : public ISwizzle
 		virtual ULONG STDMETHODCALLTYPE Release(void) override { return(1); }
 
 		virtual HRESULT STDMETHODCALLTYPE Reset(void) override;
+		// Validate scenario roots while the batch still owns every staged object.
+		HRESULT ResolveChecked(bool (*validate)());
 		void Discard(void);
+		// Optional derived-state hook, invoked once after fixups or cancellation.
+		void (*FinishObjectLinks)(bool resolved) = nullptr;
 
 		virtual HRESULT STDMETHODCALLTYPE Swizzle(void **pointer);
 		virtual HRESULT STDMETHODCALLTYPE Fetch_Swizzle_ID(void *pointer, SwizzleID *id) override;
 		virtual HRESULT STDMETHODCALLTYPE Here_I_Am(SwizzleID id, void *pointer) override;
+		HRESULT Announce(SwizzleID id, void *pointer, int type);
+		template<class T> requires requires(T *p) { p->Fetch_RTTI(); }
+		HRESULT Here_I_Am(SwizzleID id, T *pointer) {
+			return Announce(id, const_cast<void *>(static_cast<const void *>(pointer)),
+				pointer ? int(pointer->Fetch_RTTI()) : -1);
+		}
+		HRESULT Request(void **slot, int type);
+		HRESULT Fail(HRESULT result) { if (SUCCEEDED(Status)) Status = result; return Status; }
 		virtual HRESULT STDMETHODCALLTYPE Save_Interface(IStream *stream, IUnknown *pointer) override { return(E_NOTIMPL); }
 		virtual HRESULT STDMETHODCALLTYPE Load_Interface(IStream *stream, CLSID *riid, void **pointer) { return(E_NOTIMPL); }
 		virtual HRESULT STDMETHODCALLTYPE Get_Save_Size(int *size) override;
@@ -92,7 +108,7 @@ inline void Swizzle_Pointer(T **ptr)
 template<class T>
 inline void Swizzle_Here_I_Am(SwizzleID id, T *ptr)
 {
-	Swizzler.Here_I_Am(id, (void*)ptr);
+	Swizzler.Here_I_Am(id, ptr);
 }
 
 #else

@@ -19,6 +19,9 @@ class CargoClass {
 		mutable signed char OperatorPresent = -1;
 		void InvalidateOperator() { OperatorPresent = -1; }
 		void Attach_Team(FootClass &transport, FootClass *head);
+		CargoClass(CargoClass const &) = delete;
+		CargoClass & operator=(CargoClass const &) = delete;
+		bool TransferTo(CargoClass & destination);
 #endif
 
 		CargoClass(void) : Quantity(0), CargoHold(0) {};
@@ -40,6 +43,9 @@ class CargoClass {
 		int GetTotalSize(void) const;
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void RosterChanged();
+#endif
 
 		unsigned Quantity;
 

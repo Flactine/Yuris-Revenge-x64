@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_income.h"
+#include "engine_economy.h"
 #include "_rules.h"
 #include "rules.h"
 #include "building.h"
@@ -96,23 +97,87 @@ void Schedule(Cash &cash)
 }
 }
 
-int AdjustCredits(HouseClass &owner, long long delta)
+}
+
+namespace YR::Common::Economy::Engine {
+// The legacy balance uses single precision. This is the last float below 2^31.
+static constexpr int MaxAvailableCredits = 0x7fffff80;
+static float StockValue(const HouseClass& owner)
 {
-    if (!delta || owner.Class->IsMultiplayPassive) return 0;
-    const int before = owner.Available_Money();
-    if (delta > 0) {
-        // The original balance is evaluated as float. INT_MAX rounds up to 2^31.
-        constexpr int safeMax = 0x7fffff80;
-        const int ceiling = before > owner.Credits ? before : owner.Credits;
-        if (ceiling >= safeMax) return 0;
-        const long long room = static_cast<long long>(safeMax) - ceiling;
-        const int grant = Clamp(delta < room ? delta : room);
-        owner.Refund_Money(grant);
-        return grant;
+    return owner.Tiberium.Get_Total_Value() * float(owner.Class->IncomeMult);
+}
+
+int AvailableCredits(const HouseClass& owner)
+{
+    const float total = StockValue(owner) + owner.Credits;
+    return total > MaxAvailableCredits ? MaxAvailableCredits : static_cast<int>(total);
+}
+
+// Compute headroom before rounding the combined balance. StorageSupply
+// skips the fixed four ore slots for a house without spendable stock.
+static int PostCredits(HouseClass &owner, int amount)
+{
+    long long room = static_cast<long long>(MaxAvailableCredits) - owner.Credits;
+    if (room <= 0) return 0;
+    if (owner.StorageSupply && owner.Class) {
+        const float stock = StockValue(owner);
+        if (stock >= double(room)) return 0;
+        if (stock > 0) room -= static_cast<long long>(std::ceil(stock));
     }
-    if (before <= 0) return 0;
-    owner.Spend_Money(delta <= -static_cast<long long>(before) ? before : int(-delta));
-    return owner.Available_Money() - before;
+    const int actual = amount > room ? int(room) : amount;
+    owner.Credits += actual;
+    return actual;
+}
+
+Change SettleCredits(HouseClass &owner, int amount)
+{
+    const long long result = static_cast<long long>(owner.Credits) + amount;
+    if (result > INT_MAX || result < INT_MIN) return {Reason::Refund, 0};
+    if (amount > 0) return {Reason::Refund, PostCredits(owner, amount)};
+    owner.Credits = int(result);
+    return {Reason::Refund, amount};
+}
+
+// Cancellation owns the order, settlement owns the amount actually posted.
+// A damaged balance must not turn a refund into a debit or overpayment.
+Change CancelPayment(HouseClass& owner, int purchasePrice, int outstanding)
+{
+    if (outstanding < 0 || purchasePrice <= outstanding) return {Reason::Refund, 0};
+    return SettleCredits(owner, purchasePrice - outstanding);
+}
+
+static Change AdjustCredits(HouseClass &owner, long long delta)
+{
+    const Change none{delta < 0 ? Reason::Expense : Reason::Income, 0};
+    if (!delta || !owner.Class || owner.Class->IsMultiplayPassive) return none;
+    if (delta > 0) return {Reason::Income, PostCredits(owner, AresIncome::Clamp(delta))};
+    const int before = Economy::Available(owner);
+    if (before <= 0) return none;
+    // Keep the game's affordability rounding. Only the debit path knows how
+    // much was actually paid, including ore sold and change returned.
+    const int charge = delta <= -static_cast<long long>(before) ? before : int(-delta);
+    return {Reason::Expense, -owner.Spend_Money(charge)};
+}
+}
+
+namespace YR::Common::Economy {
+Change Adjust(HouseClass& owner, long long delta)
+{
+    if (!DirectWritesAllowed() || !CommandsAllowed())
+        return {delta < 0 ? Reason::Expense : Reason::Income, 0};
+    return Engine::AdjustCredits(owner, delta);
+}
+Change Refund(HouseClass& owner, int amount)
+{
+    if (amount <= 0 || !DirectWritesAllowed() || !CommandsAllowed()) return {Reason::Refund, 0};
+    return Engine::SettleCredits(owner, amount);
+}
+}
+
+namespace AresIncome {
+int AdjustCredits(HouseClass& owner, long long delta)
+{
+    return YR::Common::Economy::Engine::AdjustCredits(owner, delta).actual;
 }
 
 bool CanStore(BuildingTypeClass const &type)
@@ -124,9 +189,8 @@ bool CanStore(BuildingTypeClass const &type)
 bool NeedsSilos(HouseClass const &owner)
 {
     if (!owner.StorageRefineries) return false;
-    const int capacity = owner.Capacity;
-    const int used = int(owner.Tiberium.Get_Total_Amount());
-    return capacity > 50 ? capacity - used < 30 : used >= capacity;
+    const auto stock = YR::Common::Economy::Stock(owner);
+    return stock.capacity > 50 ? stock.Free() < 30 : stock.used >= stock.capacity;
 }
 
 void Register(HouseClass &owner, BuildingClass &b)
@@ -202,8 +266,9 @@ int Withdraw(HouseClass &owner, int amount)
         Changed(owner, b);
     }
     const int remaining = owner.Available_Money();
-    if (remaining < target) owner.Refund_Money(target - remaining);
-    return before - owner.Available_Money();
+    const int change = remaining < target
+        ? YR::Common::Economy::Engine::SettleCredits(owner, target - remaining).actual : 0;
+    return before - remaining - change;
 }
 
 int SpillBails(int capacity, float load)

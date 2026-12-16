@@ -185,13 +185,17 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     FrameCost::Timer raster_cost(FrameCost::SceneRaster);
 #endif
-    state->scene = state->spriteRaster.Render(*state->device.Get(), *state->context.Get(), scene);
+    RasterFailure failure;
+    state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
 #endif
     if (!state->scene) {
         const HRESULT reason = state->device->GetDeviceRemovedReason();
-        return FAILED(reason) ? reason : E_FAIL;
+        if (FAILED(reason)) return reason;
+        if (failure == RasterFailure::MissingOutput) return MissingSpriteOutput;
+        if (failure == RasterFailure::Allocation) return E_OUTOFMEMORY;
+        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x610 + static_cast<unsigned>(failure));
     }
     state->sceneWidth = scene.width;
     state->sceneHeight = scene.height;

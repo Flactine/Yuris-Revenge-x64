@@ -92,6 +92,10 @@ class LocomotionClass : public IPersistStream, public ILocomotion
 	protected:
 
 		HRESULT STDMETHODCALLTYPE Load(IStream * stream) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static HRESULT Load_Piggyback(IStream *stream, ILocomotionPtr &nested);
+		static HRESULT Save_Piggyback(IStream *stream, const ILocomotionPtr &nested);
+#endif
 
 		static bool Is_Cache_Key(int const * key) {return(key != NULL && *key != -1);}
 

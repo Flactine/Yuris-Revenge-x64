@@ -449,9 +449,6 @@ BuildingTypeClass::BuildingTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0045E580
 BuildingTypeClass::~BuildingTypeClass(void)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Clear_Foundation();
-#endif
 	if (BuildupLoaded && BuildupData != NULL) {
 		delete (ShapeSet *)BuildupData;
 		BuildupData = NULL;
@@ -464,6 +461,10 @@ BuildingTypeClass::~BuildingTypeClass(void)
 	Free_Roof_Deploying_Anim();
 	Free_Under_Roof_Door_Anim();
 	Detach_This_From_All(this, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Remaining buildings need the original footprint to vacate their cells.
+	Clear_Foundation();
+#endif
 	BuildingTypes.Delete(this);
 }
 

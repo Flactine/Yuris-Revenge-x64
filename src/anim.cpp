@@ -142,7 +142,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	BASECLASS(),
 	Animation(),
 	Type((AnimTypeClass *)type),
-	OwnerObject(NULL),
+	YR_RAW_LINK(OwnerObject)(NULL),
 	unknown_D0(-1),
 	LightConvert(NULL),
 	LightConvertIndex(-1),
@@ -160,7 +160,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	Bounce(),
 	TranslucencyLevel(0),
 	TimeToDie(false),
-	AttachedBullet(NULL),
+	YR_RAW_LINK(AttachedBullet)(NULL),
 	Owner(NULL),
 	LoopDelay(timedelay),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -294,7 +294,7 @@ AnimClass::AnimClass(void) :
 	BASECLASS(),
 	Animation(),
 	Type(NULL),
-	OwnerObject(NULL),
+	YR_RAW_LINK(OwnerObject)(NULL),
 	unknown_D0(-1),
 	LightConvert(NULL),
 	LightConvertIndex(-1),
@@ -310,7 +310,7 @@ AnimClass::AnimClass(void) :
 	Bounce(),
 	TimeToDie(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AttachedBullet(nullptr),
+	YR_RAW_LINK(AttachedBullet)(nullptr),
 	Owner(nullptr),
 #endif
 	LoopDelay(0),
@@ -1075,6 +1075,11 @@ void AnimClass::Attach_To(ObjectClass * owner)
 	AnimAttachments.Add(this);
 #endif
 	Set_Coord(center - owner->Center_Coord());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A failed or deferred Unlimbo leaves no layer entry for Limbo to retire.
+	// Remember the attachment, but let a successful Unlimbo submit it.
+	if (IsInLimbo) return;
+#endif
 	Map.Submit(this);
 }
 
@@ -1279,8 +1284,8 @@ HRESULT STDMETHODCALLTYPE AnimClass::Load(IStream * stream)
 		StopSoundAudioController.Init();
 
 		Swizzle_Pointer(&Type);
-		Swizzle_Pointer(&OwnerObject);
-		Swizzle_Pointer(&AttachedBullet);
+		Swizzle_Pointer(&YR_RAW_LINK(OwnerObject));
+		Swizzle_Pointer(&YR_RAW_LINK(AttachedBullet));
 		Swizzle_Pointer(&Owner);
 
 		if (LightConvertIndex > -1) {

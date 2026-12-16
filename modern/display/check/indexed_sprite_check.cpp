@@ -5,7 +5,19 @@
 #include "geometry.h"
 #include "blit.h"
 #include "bsurface.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "dsurface.h"
+#include "blitblit.h"
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "_surface.h"
+#include "game/gpu_sprite_batch.h"
+#include "display/dx11_sprite_raster.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 
 namespace {
 using namespace YR::Display;
@@ -23,16 +35,16 @@ bool Check(bool ok, const char* message)
     return ok;
 }
 
-bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected)
+bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected,
+    const OffscreenSpriteFrame& frame)
 {
     SpriteLockScope lock(&visible);
     const auto* pixels = visible.Lock();
     if (!pixels) return false;
     Dx11SpriteRaster raster;
-    const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
-        published.rows, published.bytes, published.tables, {},
-        {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
-    auto* scene = raster.Render(device, context, input);
+    const auto input = frame.Borrow_Scene(pixels, visible.Stride());
+    auto* scene = input.width == Width && input.height == Height && input.commands.size() == 2
+        ? raster.Render(device, context, input) : nullptr;
     visible.Unlock();
     if (!scene) return false;
 
@@ -142,60 +154,55 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         "CPU reference did not exercise clipping, light, transparency and strict Z")) return false;
 
     target->Fill_Rect(Area, Background);
-    batch.frameActive = true;
     {
-        SpriteBatchScope scope(target.get());
-        if (!draw()) return false;
+        OffscreenSpriteFrame frame;
+        {
+            SpriteBatchScope scope(target.get());
+            if (!draw()) return false;
+        }
+        indices.fill(0);
+        palette.fill(0xdead);
+        if (!Check(frame.Pending_Count() == 2, "overlapping indexed images were not deferred")) return false;
+        const auto& command = frame.Pending_Command(0);
+        if (!Check(command.mode == SceneRasterMode::IndexedSprite && !command.depthWrite
+            && command.tint == tint && command.x == 3 && command.y == 3 && command.width == 9 && command.height == 4,
+            "wrong indexed command geometry or material")) return false;
+        {
+            SpriteLockScope inspect(target.get());
+            if (!Read(*target, actual) || !Check(actual == blank, "CPU painted the deferred sprite")) return false;
+            SpriteCopyScope copy(visible.get(), Area, target.get(), Area);
+            if (!visible->Blit_From(Area, *target, Area)) return false;
+            copy.Commit();
+        }
+        if (!Check(Render(device, context, *visible, expected, frame), "GPU mismatch")
+            || !Read(*visible, actual) || !Check(expected == actual, "published replay mismatch")) return false;
+        Flush_Sprite_Batch();
+        if (!Read(*target, actual) || !Check(expected == actual, "pending replay mismatch")) return false;
     }
-    indices.fill(0);
-    palette.fill(0xdead);
-    if (!Check(batch.pending.size() == 2, "overlapping indexed images were not deferred")) return false;
-    const auto& command = batch.pending.front().command;
-    if (!Check(command.mode == SceneRasterMode::IndexedSprite && !command.depthWrite
-        && command.tint == tint && command.x == 3 && command.y == 3 && command.width == 9 && command.height == 4,
-        "wrong indexed command geometry or material")) return false;
-    {
-        SpriteLockScope inspect(target.get());
-        if (!Read(*target, actual) || !Check(actual == blank, "CPU painted the deferred sprite")) return false;
-        SpriteCopyScope copy(visible.get(), Area, target.get(), Area);
-        if (!visible->Blit_From(Area, *target, Area)) return false;
-        copy.Commit();
-    }
-    if (published.commands.size() != 2 || !Check(Render(device, context, *visible, expected), "GPU mismatch")
-        || !Read(*visible, actual) || !Check(expected == actual, "published replay mismatch")) return false;
-    Flush_Sprite_Batch();
-    if (!Read(*target, actual) || !Check(expected == actual, "pending replay mismatch")) return false;
 
     // Select the later overlapping draw in between two independent draws.
     // Its predecessor must be replayed as well, leaving both ends in order.
-    batch.frameActive = false;
-    Clear_Batch();
     target->Fill_Rect(Area, Background);
     for (unsigned i = 0; i < palette.size(); ++i) palette[i] = static_cast<unsigned short>(0x0400 + i);
     const auto edge = [&](int x) {
         indices.fill(1);
         return Bit_Blit(*target, Rect(x, 3, 1, 1), source, Rect(2, 1, 1, 1), lit, -50, gradient, 2000);
     };
-    batch.frameActive = true;
+    OffscreenSpriteFrame frame;
     {
         SpriteBatchScope scope(target.get());
         if (!edge(13) || !draw() || !edge(0)) return false;
     }
-    if (!Check(batch.pending.size() == 4, "expected four deferred draws")) return false;
-    ReplayRange middle;
-    middle.Include(batch.pending[2]);
-    Replay_Selected(middle, "test");
-    if (!Check(batch.pending.size() == 2 && batch.pending.front().command.x == 13
-        && batch.pending.back().command.x == 0, "partial replay changed surviving order")) return false;
+    if (!Check(frame.Pending_Count() == 4, "expected four deferred draws") || !frame.Replay_Pending(2)) return false;
+    if (!Check(frame.Pending_Count() == 2 && frame.Pending_Command(0).x == 13
+        && frame.Pending_Command(1).x == 0, "partial replay changed surviving order")) return false;
     {
         SpriteLockScope inspect(target.get());
         if (!Read(*target, actual) || !Check(expected == actual, "partial replay lost a predecessor")) return false;
     }
-    if (!Materialize(target.get(), nullptr, "test") || !batch.pending.empty() || !Read(*target, actual)) return false;
+    if (!Flush_Before_Surface_Access(target.get()) || frame.Pending_Count() || !Read(*target, actual)) return false;
     if (!Check((actual[3 * Width + 13] & 0xffff) == 0x0501 && (actual[3 * Width] & 0xffff) == 0x0501,
         "whole-surface replay lost an edge")) return false;
-    batch.frameActive = false;
-    Clear_Batch();
     LogicalSurface = CompositeSurface = nullptr;
     VisibleSurface = nullptr;
     DepthBuffer = nullptr;

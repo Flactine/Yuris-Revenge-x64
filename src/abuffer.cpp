@@ -77,7 +77,7 @@ void ABuffer::Release_Surface(void)
 {
 #if defined(YR_X64_DX11)
 	if (this == AlphaBuffer) {
-		YR::Display::Flush_Sprite_Batch();
+		YR::Display::Flush_Before_Plane_Release();
 		YR::Display::Shroud_Reset(*this, false);
 	}
 #endif

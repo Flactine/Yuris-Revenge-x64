@@ -12,6 +12,7 @@
 #include "game/ares_drop.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_sw.h"
+#include "game/engine_super.h"
 #endif
 #include "super.h"
 #include "_map.h"
@@ -256,6 +257,7 @@ bool SuperClass::Lose(void)
 {
 	if (IsPresent) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::SuperWeapons::Engine::CancelSelection(*this);
 		if (Class->SW.Virtual && !IsOneTime && !Class->UseChargeDrain) {
 			VirtualFrame = Frame;
 			VirtualLeft = IsReady ? 0 : Control.Value();
@@ -1232,6 +1234,7 @@ void SuperClass::Compute_CRC(CRCEngine & crc) const
 void SuperClass::Reset(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::SuperWeapons::Engine::CancelSelection(*this);
 	if (Class->UseChargeDrain) {
 		AresSW::Stop(*this);
 		ChargeDrainState = CHARGING;

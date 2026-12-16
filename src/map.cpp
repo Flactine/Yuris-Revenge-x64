@@ -28,6 +28,10 @@
 #include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/common_coverage.h"
+#include "game/common_space.h"
+#endif
 #include "conquer.h"
 #include "dbgprint.h"
 #include "foot.h"
@@ -280,7 +284,12 @@ Cell MapClass::Cell_To_LocalRect(Cell const & cell)
 // FUNCTION: GAMEMD 0x005656D0
 LONG STDMETHODCALLTYPE MapClass::Is_Visible(CellStruct cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* tile = YR::Common::Space::Lookup(*this, Cell(cell));
+	return tile && tile->IsMapped;
+#else
 	return((*this)[cell].IsMapped);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00565730
@@ -315,12 +324,16 @@ CellClass & MapClass::operator[](Cell const & cell) const
 // FUNCTION: GAMEMD 0x005657E0
 bool MapClass::Is_Valid(Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::Common::Space::Lookup(*this, cell) != nullptr;
+#else
 	int cellnum = cell.X + cell.Y * MAP_CELL_H;
 
 	if (Array[cellnum] != NULL) {
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00565800
@@ -2257,15 +2270,26 @@ int FUN_0056C200(void)
 // FUNCTION: GAMEMD 0x0056C210
 ObjectClass * MapClass::Close_Object(Coord const & coord) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Coverage::Closest closest;
+	Cell cell = coord.As_Cell();
+#else
 	ObjectClass * object = 0;
 	int distance = 0;
 	Cell cell = coord.As_Cell();
+#endif
 
 	static Cell _offsets[] = {Cell(0,0), Cell(-1,0), Cell(1,0), Cell(0,-1), Cell(0,1), Cell(-1,1), Cell(1,1), Cell(1,-1), Cell(-1,-1)};
 	for (int index = 0; index < ARRAY_SIZE(_offsets); index++) {
 		Cell newcell = Cell(cell + _offsets[index]);
 		if (In_Radar(newcell)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* tile = YR::Common::Space::Lookup(*this, newcell);
+			if (!tile) continue;
+			for (auto* o = const_cast<ObjectClass*>(YR::Common::Coverage::First(*tile)); o; o = o->Next) {
+#else
 			for (ObjectClass * o = (*this)[newcell].Cell_Occupier(); o != NULL; o = o->Next) {
+#endif
 				TechnoClass * t = As_Techno(o);
 				if (!t || t->IsOwnedByPlayer || t->Cloak != CLOAKED) {
 					int d=-1;
@@ -2275,19 +2299,27 @@ ObjectClass * MapClass::Close_Object(Coord const & coord) const
 					} else {
 						d = Distance(coord, o->Center_Coord());
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					closest.Consider(*o, d);
+#else
 					if (d >= 0 && (!object || d < distance)) {
 						distance = d;
 						object = o;
 					}
+#endif
 				}
 			}
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return closest.leptons <= 0xB5 ? closest.object : nullptr;
+#else
 	if (object && distance > 0xB5) {
 		object = 0;
 	}
 	return(object);
+#endif
 }
 
 // SYNTHETIC: GAMEMD 0x0056C500 SYMBOL
@@ -2613,7 +2645,11 @@ bool MapClass::Is_Same_Cell_Zone(Cell const & from, Cell const & to, MZoneType m
 	bool tlocal = Map.In_Local_Radar(to);
 	bool tinradar = Map.In_Radar(to);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (leavemap && YR::Common::Coverage::Cross(flocal, tlocal) == YR::Common::Coverage::Crossing::Leave && tinradar) {
+#else
 	if (leavemap && flocal && !tlocal && tinradar) {
+#endif
 		return(true);
 	}
 
@@ -3147,8 +3183,13 @@ bool MapClass::Is_Clear_To_Move(Cell const & cell, int width, int height, SpeedT
 	for (int x = 0; x < width; x++) {
 		for (int y = 0; y < height; y++) {
 			Cell newcell = Cell(x,y) + cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* cellptr = YR::Common::Space::Lookup(Map, newcell);
+			if (!cellptr || (block_overlays && cellptr->Overlay != OVERLAY_NONE) || !YR::Common::Space::Passable(*cellptr, speed, zone, check, cell_height, checkbridge)) {
+#else
 			CellClass * cellptr = &Map[newcell];
 			if ((block_overlays && cellptr->Overlay != OVERLAY_NONE) || !cellptr->Is_Clear_To_Move(speed, false, false, zone, check, cell_height, checkbridge)) {
+#endif
 				return(false);
 			}
 		}

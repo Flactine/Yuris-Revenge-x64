@@ -15,8 +15,12 @@ extern int WestwoodOnline_GameID;
 #include "scenario.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/production_index.h"
+#include "game/ares_sw.h"
 #include "game/ares_radar_jam.h"
 #include "game/frame_cost.h"
+#include "game/engine_scenario.h"
+#include "persistence/load_scenario.h"
 void Clear_Anim_Attachments();
 #endif
 #include "_bench.h"
@@ -227,6 +231,9 @@ ScenarioClass::ScenarioClass(void)
 
 // FUNCTION: GAMEMD 0x00683560
 ScenarioClass::ScenarioClass(NoInitClass const & x) :
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RandomNumber(x),
+#endif
 	ElapsedTimer(x),
 	MissionTimer(x),
 	MissionTimerText(x),
@@ -369,6 +376,10 @@ void ScenarioClass::Reset(void)
 // FUNCTION: GAMEMD 0x00683AB0
 bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Engine::CanSwitch()) return false;
+	YR::Common::Engine::Transition transition(YR::Common::Phase::Initializing);
+#endif
 	if ((name == NULL || strlen(name) == 0) && campaign != CAMPAIGN_NONE) {
 		if (Debug_ForceScenario == true) {
 			name = Debug_ScenarioName;
@@ -454,7 +465,11 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	Theme.Play_Song(Theme.From_Name("LOADING"));
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!transition.Begin(Session.Type) || !Read_Scenario(name)) {
+#else
 	if (!Read_Scenario(name)) {
+#endif
 		Show_Mouse();
 		if (Session.Type == GAME_INTERNET) {
 			FUN_0078ABF0(false, L"");
@@ -499,6 +514,9 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	ScenarioActive = true;
 	TacticalActive = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	transition.Commit();
+#endif
 
 	if (Session.Type == GAME_INTERNET) {
 		FUN_0078ABF0(false, L"");
@@ -1027,12 +1045,20 @@ void Fill_In_Data(void)
 	FUN_0055AF50(Rule->DetailBufferZoneWidth);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void NativeSave::RebuildScenarioIndexes()
+{
+	ProductionIndex::Rebuild();
+	BuildingIndex::Rebuild();
+	AresRadarJam::Rebuild();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00685120
 void Post_Load_Game(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	BuildingIndex::Rebuild();
-	AresRadarJam::Rebuild();
+	NativeSave::RebuildScenarioIndexes();
 #endif
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
@@ -1063,8 +1089,12 @@ void __fastcall Init_Campaigns(void);
 void Clear_Scenario(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Engine::CanClear()) return;
+	YR::Common::Engine::ClearingScope clearing;
 	FrameCost::Flush();
 	BuildingIndex::Clear();
+	ProductionIndex::Clear();
+	AresSW::ResetHover();
 	AresRadarJam::Clear();
 	AresBounty::Clear();
 #endif
@@ -1171,6 +1201,9 @@ void Clear_Scenario(void)
 	Scen->RandomNumber.unknown_00 = false;
 	FUN_00734210();
 	((TechnoClass *)NULL)->ClearSidebarTabObject();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RadarEventClass::Clear();
+#endif
 	Reset_Radar_Event_Cells();
 	Scen->UniqueID = 1000 * 1000;
 }
@@ -2979,6 +3012,7 @@ void ScenarioClass::Save(IStream * stream) const
 	if (SUCCEEDED(result)) result = AllowableUnits.Save(stream);
 	if (SUCCEEDED(result)) result = AllowableUnitMaximums.Save(stream);
 	if (SUCCEEDED(result)) result = AllowableUnitCounts.Save(stream);
+	if (SUCCEEDED(result)) result = Write_Exact(stream, &::Seed, sizeof(::Seed));
 #else
 	stream->Write(this, sizeof(*this), NULL);
 
@@ -3008,13 +3042,22 @@ void ScenarioClass::Load(IStream * stream)
 	AllowableUnits.Clear();
 	AllowableUnitMaximums.Clear();
 	AllowableUnitCounts.Clear();
+	// The image contains the random table, but its seed follows the lists.
+	// A rejected record must not leave a new table paired with the old seed.
+	const auto previousRandom = RandomNumber;
 	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
 	if (FAILED(result)) return result;
 	new (this) ScenarioClass(NoInitClass());
-	result = AllowableUnits.Load(stream);
+	result = RandomNumber.Valid_State() ? AllowableUnits.Load(stream) : STG_E_INVALIDHEADER;
 	if (SUCCEEDED(result)) result = AllowableUnitMaximums.Load(stream);
 	if (SUCCEEDED(result)) result = AllowableUnitCounts.Load(stream);
-	if (FAILED(result)) return result;
+	int matchSeed;
+	if (SUCCEEDED(result)) result = Read_Exact(stream, &matchSeed, sizeof(matchSeed));
+	if (FAILED(result)) {
+		RandomNumber = previousRandom;
+		return result;
+	}
+	::Seed = matchSeed;
 #else
 	stream->Read(this, sizeof(*this), NULL);
 

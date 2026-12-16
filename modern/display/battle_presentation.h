@@ -17,6 +17,9 @@ struct BattlePresentation {
     SIZE outside{};
     // Local source rectangle sampled during a zoom. Empty means the full world.
     RECT crop{};
+    // Logical pixels hidden at the left and replaced by trim at the right.
+    UINT shift{}, panelWidth{}, panelHeight{};
+    UINT drawerWidth{}, radarLift{};
 
     bool Matches(UINT width, UINT height) const noexcept
     {
@@ -40,7 +43,9 @@ struct BattleHud {
         RECT bounds;
         std::uint64_t revision;
     };
-    static constexpr unsigned Capacity = 4;
+    static constexpr unsigned DrawerSlot = 4;
+    static constexpr unsigned RadarSlot = 5;
+    static constexpr unsigned Capacity = RadarSlot + 1;
     Layer layers[Capacity]{};
     unsigned mask{};
 };

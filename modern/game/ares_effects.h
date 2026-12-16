@@ -13,6 +13,7 @@ class TechnoClass;
 class TechnoTypeClass;
 class WarheadTypeClass;
 struct IStream;
+namespace ObjectLinks { class Collector; }
 
 namespace AresEffects {
 // The engine placement-constructs type objects on load, so these settings must
@@ -28,12 +29,22 @@ struct Definition {
     void CRC(CRCEngine &crc) const;
 };
 
+enum class Applied { Rejected, Added, Refreshed, Stacked };
+enum class End { Expired, Discarded, DefinitionLost, Dispelled, Cleared };
+struct State {
+    int stacks = 0;
+    int remaining = 0; // newest stack, -1 is permanent
+    TechnoClass const *source = nullptr; // borrowed until the next simulation mutation
+};
 struct Entry;
 struct List {
     Entry *Head;
+    void CollectSources(ObjectLinks::Collector& links) const;
     double Speed, Armor, Firepower, ROF;
     bool Cloak;
-    void Apply(TechnoClass &target, WarheadTypeClass const &wh);
+    Applied Apply(TechnoClass &target, WarheadTypeClass const &wh, TechnoClass const *source = nullptr);
+    State Query(WarheadTypeClass const &wh) const;
+    int Dispel(WarheadTypeClass const &wh);
     void Tick(TechnoClass &target);
     void OwnerChanged(HouseClass *house);
     void Hide(bool transport);

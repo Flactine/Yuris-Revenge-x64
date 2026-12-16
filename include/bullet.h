@@ -29,6 +29,7 @@ class BulletClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		virtual ULONG STDMETHODCALLTYPE AddRef(void) override;
 		virtual ULONG STDMETHODCALLTYPE Release(void) override;
 
@@ -38,7 +39,7 @@ class BulletClass : public ObjectClass
 
 	private:
 
-		TechnoClass * Payback;
+		YR_OBJECT_LINK(TechnoClass, Payback);
 
 	public:
 
@@ -99,7 +100,7 @@ class BulletClass : public ObjectClass
 
 		int CourseLockCounter;
 
-		AbstractClass * TarCom;
+		YR_OBJECT_LINK(AbstractClass, TarCom);
 
 		int MaxSpeed;
 

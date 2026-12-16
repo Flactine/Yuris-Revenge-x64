@@ -27,6 +27,7 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "weapon.h"
+#include "persiststream.h"
 #include "shapeset.h"
 #endif
 #include "techno.h"
@@ -447,6 +448,12 @@ void BombListClass::PointerGotInvalid(AbstractClass * target)
 // FUNCTION: GAMEMD 0x004391C0
 HRESULT BombListClass::Save(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = Write_Exact(stream, &UpdateDelay, sizeof(UpdateDelay));
+	if (SUCCEEDED(result)) result = Save_Reference_Vector(stream, Bombs);
+	if (SUCCEEDED(result)) result = Save_Reference_Vector(stream, Detectors);
+	return result;
+#else
 	int count = Bombs.Count();
 	HRESULT result = stream->Write(&count, sizeof(count), NULL);
 	if (SUCCEEDED(result)) {
@@ -468,11 +475,26 @@ HRESULT BombListClass::Save(IStream * stream)
 		}
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00439260
 HRESULT BombListClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int remaining;
+	HRESULT result = Read_Exact(stream, &remaining, sizeof(remaining));
+	if (SUCCEEDED(result) && remaining < 0) result = STG_E_INVALIDHEADER;
+	if (SUCCEEDED(result)) result = Load_Reference_Vector(stream, Bombs, true);
+	if (SUCCEEDED(result)) result = Load_Reference_Vector(stream, Detectors, true);
+	if (FAILED(result)) {
+		Swizzler.Fail(result);
+		Clear();
+		return result;
+	}
+	UpdateDelay = remaining;
+	return S_OK;
+#else
 	int count;
 	int index;
 	BombClass * bomb;
@@ -506,6 +528,7 @@ HRESULT BombListClass::Load(IStream * stream)
 		}
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004393D0

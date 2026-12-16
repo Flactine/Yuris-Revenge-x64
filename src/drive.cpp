@@ -139,12 +139,16 @@ HRESULT STDMETHODCALLTYPE DriveLocomotionClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) {
 		new (this) DriveLocomotionClass(NoInitClass());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Load_Piggyback(stream, Piggybacker);
+#else
 		bool haspiggy;
 		stream->Read(&haspiggy, sizeof(haspiggy), NULL);
 
 		if (haspiggy) {
 			result = OleLoadFromStream(stream, IID_ILocomotion, (void**)&Piggybacker);
 		}
+#endif
 	}
 	return(result);
 }
@@ -154,6 +158,9 @@ HRESULT STDMETHODCALLTYPE DriveLocomotionClass::Save(IStream * stream, BOOL clea
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Save_Piggyback(stream, Piggybacker);
+#else
 		bool haspiggy;
 		if (Piggybacker != NULL) {
 			haspiggy = true;
@@ -164,6 +171,7 @@ HRESULT STDMETHODCALLTYPE DriveLocomotionClass::Save(IStream * stream, BOOL clea
 			haspiggy = false;
 			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
 		}
+#endif
 	}
 	return(result);
 }

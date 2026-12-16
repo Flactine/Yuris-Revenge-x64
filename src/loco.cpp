@@ -195,6 +195,28 @@ LONG STDMETHODCALLTYPE LocomotionClass::QueryInterface(REFIID riid, LPVOID *ppvO
 	return(S_OK);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+HRESULT LocomotionClass::Load_Piggyback(IStream *stream, ILocomotionPtr &nested)
+{
+	unsigned char present;
+	HRESULT result = Read_Exact(stream, &present, sizeof(present));
+	if (FAILED(result)) return Swizzler.Fail(result);
+	if (!present) return S_OK;
+	if (present != 1) return Swizzler.Fail(STG_E_INVALIDHEADER);
+	result = OleLoadFromStream(stream, IID_ILocomotion, (void **)&nested);
+	if (result != S_OK || !nested) return Swizzler.Fail(FAILED(result) ? result : STG_E_READFAULT);
+	return S_OK;
+}
+
+HRESULT LocomotionClass::Save_Piggyback(IStream *stream, const ILocomotionPtr &nested)
+{
+	const unsigned char present = nested != nullptr;
+	HRESULT result = Write_Exact(stream, &present, sizeof(present));
+	if (FAILED(result) || !present) return result;
+	return Save_Embedded_Object(stream, nested.GetInterfacePtr());
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055AA60
 HRESULT STDMETHODCALLTYPE LocomotionClass::Save(IStream * stream, BOOL cleardirty)
 {

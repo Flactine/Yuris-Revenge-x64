@@ -130,6 +130,25 @@ HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
     return result;
 }
 
+// Retryable device loss. Shutdown also drops logical state and stays separate.
+static void Release_Presentation_Resources(GameDisplay& game)
+{
+    // Pause/modal draw lists, fullscreen source and radar data can be replayed.
+    game.pause.Release_Device();
+    game.confirmation.Release_Device();
+    game.movie.layer = {};
+    game.movie.dialog = nullptr;
+    game.fullscreen.Release_Device();
+    game.radar.Release_Device();
+    // Rebuild pages from gamePage and controls from restoreMenu on success.
+    game.page = {};
+    game.panels = {};
+    game.menuBase = {};
+    game.fallbackDialog = nullptr;
+    game.menu = {};
+    Release_Sprite_Device();
+}
+
 SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
 {
     auto& game = *static_cast<GameDisplay*>(context);
@@ -322,20 +341,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             game.restoreMenu = game.movie.dialog ? game.movie.dialog :
                 (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
         }
-        // A failed initialization can be retried. Release old device
-        // resources now and retain the pause commands across retries.
-        game.pause.Release_Device();
-        game.confirmation.Release_Device();
-        game.movie.layer = {};
-        game.movie.dialog = nullptr;
-        game.fullscreen.Release_Device();
-        game.radar.Release_Device();
-        game.page = {};
-        game.panels = {};
-        game.menuBase = {};
-        game.fallbackDialog = nullptr;
-        game.menu = {};
-        Release_Sprite_Device();
+        Release_Presentation_Resources(game);
         // Device restoration replays an active page from its commands. Only an
         // actual software update should replace it with the RGB565 backdrop.
         if (!gamePage.visible) baseDirty.Invalidate();

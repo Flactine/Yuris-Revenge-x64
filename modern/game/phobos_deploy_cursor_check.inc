@@ -455,7 +455,6 @@ struct DeployCursor {
             "F06 deployment exclusion retains ordinary ramp building restrictions");
         tile.OccupierPtr = nullptr;
         self->Next = nullptr;
-        Technos.Delete(self); Technos.Delete(other); Technos.Delete(building);
         delete [] reinterpret_cast<unsigned char*>(self);
         delete [] reinterpret_cast<unsigned char*>(other);
         delete [] reinterpret_cast<unsigned char*>(building);

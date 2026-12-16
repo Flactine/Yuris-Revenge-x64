@@ -40,6 +40,10 @@
 #include "fog.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#include "persistence/techno_load.h"
+#endif
 #include "houstype.h"
 #include "ilocos.h"
 #include "incdec.h"
@@ -179,7 +183,9 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 #endif
 	unknown_int_6E8(2)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Create_ID();
+#endif
 	Infantry.Add(this);
 
 	Init();
@@ -190,7 +196,11 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 	}
 
 	PrimaryFacing.Set_ROT(127);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::RegisterNew(*this);
+#else
 	TargetTracker.Add_Index(Fetch_ID(), this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00517CC0
@@ -228,6 +238,9 @@ void InfantryClass::Init(void)
 // FUNCTION: GAMEMD 0x00517D90
 InfantryClass::~InfantryClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Engine::Removal removal(*this);
+#endif
 	if (GameActive && Class != NULL) {
 		if (House->Can_Build(Class, false, false) == -1) {
 			House->IsRecalcNeeded = true;
@@ -251,7 +264,11 @@ InfantryClass::~InfantryClass(void)
 	}
 	Detach_This_From_All(this, true);
 	Infantry.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	removal.Unregister(Fetch_ID());
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
+#endif
 	IsActive = false;
 }
 
@@ -2473,6 +2490,9 @@ bool InfantryClass::Unlimbo(Coord const & xcoord, Dir256 facing)
 		coord.Z = height;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::EnteredWorld);
+#endif
 	if (BASECLASS::Unlimbo(coord, facing)) {
 		if (Class->SightRange == 0) {
 			IsDiscoveredByPlayer = false;
@@ -2483,13 +2503,16 @@ bool InfantryClass::Unlimbo(Coord const & xcoord, Dir256 facing)
 		}
 
 		unknown_int_6E8 = 2;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		change.Commit();
+#endif
 		return(true);
 	}
 	return(false);
 }
 
 // FUNCTION: GAMEMD 0x0051E140
-AbstractClass * InfantryClass::Greatest_Threat(ThreatType threat, Coord const & coord, bool onlyenemy) const
+AbstractClass * InfantryClass::Greatest_Threat(ThreatType threat, Coord const & coord, bool onlyenemy) YR_THREAT_CONST
 {
 	if (!House->Is_Human_Player() && Class->IsEngineer) {
 		if (House->ToCapture != NULL && Distance_To(House->ToCapture) < 15 * CELL_LEPTON) {
@@ -3876,6 +3899,10 @@ deploy_weapon:
 // FUNCTION: GAMEMD 0x00521960
 HRESULT STDMETHODCALLTYPE InfantryClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_INFANTRYTYPE);
+	return FAILED(result) ? result : NativeSave::RegisterLoadedTechno(*this);
+#else
 	TargetTracker.Remove_Index(Fetch_ID());
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -3894,6 +3921,7 @@ HRESULT STDMETHODCALLTYPE InfantryClass::Load(IStream * stream)
 		result = S_OK;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00521B00

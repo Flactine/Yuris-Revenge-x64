@@ -46,6 +46,8 @@ bool IronTarget(SuperWeaponTypeClass const &type);
 bool InArea(Cell const &center, Cell const &point, float radius, int height);
 bool Affects(SuperClass const &sw, TechnoClass const &obj);
 bool Valid(SuperClass const &sw, Cell const &cell, bool ai);
+bool PreviewTarget(SuperClass const &sw, Cell const &cell);
+void ResetHover();
 bool Fire(SuperClass &sw, Cell const &cell, bool player);
 bool AutoFire(SuperClass &sw);
 bool Tick(SuperClass &sw);

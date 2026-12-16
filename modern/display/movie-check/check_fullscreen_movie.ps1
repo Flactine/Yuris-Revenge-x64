@@ -3,17 +3,20 @@
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$MixDirectory
+    [Parameter(Mandatory, ParameterSetName='Movies')][string]$MixDirectory,
+    [Parameter(Mandatory, ParameterSetName='Synthetic')][switch]$VqaOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
-$mix = (Resolve-Path -LiteralPath (Join-Path $MixDirectory 'MOVMD03.MIX')).Path
-$archives = @($mix)
-$language = Join-Path $MixDirectory 'LANGMD.MIX'
-if (Test-Path -LiteralPath $language) { $archives += (Resolve-Path -LiteralPath $language).Path }
+$archives = @()
+if (!$VqaOnly) {
+    $archives += (Resolve-Path -LiteralPath (Join-Path $MixDirectory 'MOVMD03.MIX')).Path
+    $language = Join-Path $MixDirectory 'LANGMD.MIX'
+    if (Test-Path -LiteralPath $language) { $archives += (Resolve-Path -LiteralPath $language).Path }
+}
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 if (!$dependencies.RuntimeDirectory) { throw 'Use a native FFmpeg x64 build.' }
@@ -28,6 +31,9 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     "/I$($dependencies.RuntimeDirectory)/../include")
 $units = 'bfiofile2', 'movie', 'sidebar', 'cctooltip', 'movies', 'vqa'
 $sources = foreach ($unit in $units) { "$repo/src/$unit.cpp" }
+$units += 'gpu_sprite_batch', 'dx11_presenter', 'dx11_sprite_raster'
+$sources += "$repo/modern/game/gpu_sprite_batch.cpp", "$repo/modern/display/dx11_presenter.cpp",
+    "$repo/modern/display/dx11_sprite_raster.cpp"
 & cl.exe @flags "/Fo$output/" @sources "$PSScriptRoot/fullscreen_movie_check.cpp"
 if ($LASTEXITCODE) { throw 'Movie fixture compilation failed.' }
 

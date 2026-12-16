@@ -4,6 +4,8 @@
 #include "geometry.h"
 #include "ares_triggers.h"
 #include "ares_status.h"
+#include "game/engine_combat.h"
+#include "game/engine_lifetime.h"
 #include "ares_requirements.h"
 #include "globals.h"
 #include "house.h"
@@ -30,6 +32,7 @@
 #include "infantry.h"
 #include "team.h"
 #include <climits>
+#include "common_counts.h"
 
 void Set_EVA_Index(int);
 extern HouseClass * __fastcall FUN_00510ED0(int);
@@ -50,19 +53,6 @@ struct Payload {
 };
 Payload const *Payload::Current = nullptr;
 
-int Key(TechnoTypeClass const &type)
-{
-    int id = type.Fetch_Heap_ID();
-    if (id < 0 || id >= INT_MAX / 4) return -1;
-    switch (type.Fetch_RTTI()) {
-    case RTTI_INFANTRYTYPE: return 4 * id;
-    case RTTI_UNITTYPE: return 4 * id + 1;
-    case RTTI_AIRCRAFTTYPE: return 4 * id + 2;
-    case RTTI_BUILDINGTYPE: return 4 * id + 3;
-    default: return -1;
-    }
-}
-
 TechnoTypeClass const *Lookup(TEventClass &entry)
 {
     if (!entry.TypeLookedUp) {
@@ -80,18 +70,7 @@ TechnoTypeClass const *Lookup(TEventClass &entry)
 
 int Count(HouseClass const &owner, TechnoTypeClass const &type)
 {
-    if (type.DontScore || type.IsInsignificant) {
-        int key = Key(type);
-        return key >= 0 && key < owner.UnscoredTypes.Count() ? owner.UnscoredTypes[key] : 0;
-    }
-    int id = type.Fetch_Heap_ID();
-    switch (type.Fetch_RTTI()) {
-    case RTTI_INFANTRYTYPE: return owner.IQuantity.Peek(id);
-    case RTTI_UNITTYPE: return owner.UQuantity.Peek(id);
-    case RTTI_AIRCRAFTTYPE: return owner.AQuantity.Peek(id);
-    case RTTI_BUILDINGTYPE: return owner.BQuantity.Peek(id);
-    default: return 0;
-    }
+    return YR::Common::TriggerCount(owner, type);
 }
 
 namespace {
@@ -118,7 +97,7 @@ void Track(HouseClass &owner, TechnoTypeClass const &type, int delta)
         if (building) owner.KeepAliveBuildings += delta;
     }
     if (!unscored) return;
-    int key = Key(type);
+    int key = YR::Common::TypeKey::From(type).UnscoredIndex();
     auto &values = owner.UnscoredTypes;
     if (key < 0 || (key >= values.Count() && delta < 0)) return;
     if (key >= values.Length() && !values.Resize(key + 16)) return;
@@ -180,9 +159,13 @@ void Pair(TechnoClass &subject, int specific, HouseClass *actor, TechnoClass *so
 void Damage(ObjectClass &subject, TechnoClass *source, HouseClass *killer, bool fatal)
 {
     auto *actor = source ? source->House : nullptr;
+    const YR::Common::Combat::Engine::Identity victim(&subject), attacker(source);
     Payload hit(actor);
     if (actor) subject.Spring_Tag(TEventType(84), &subject, CELL_NONE, false, source);
+    if (!victim.Matches(&subject)) return;
     if (subject.IsActive) subject.Spring_Tag(TEventType(83), &subject);
+    if (!victim.Matches(&subject)) return;
+    if (source && !attacker.Matches(source)) source = nullptr;
     if (subject.IsActive && fatal && (killer || actor) && subject.Strength <= 0) {
         Payload context(killer ? killer : actor);
         subject.Spring_Tag(TEventType(85), &subject, CELL_NONE, false, source);
@@ -263,9 +246,14 @@ void Super(HouseClass &owner, int superIndex, Cell location, bool active)
 {
     if (superIndex < 0 || superIndex >= SuperWeaponTypes.Count()) return;
     Payload context(&owner, nullptr, superIndex, location);
-    auto dispatch = [](DynamicVectorClass<TagClass *> &tags, int id) {
+    const YR::Common::Engine::SuperActivation activation(owner, superIndex);
+    auto dispatch = [&activation](DynamicVectorClass<TagClass *> &tags, int id) {
         for (int i = tags.Count() - 1; i >= 0; --i)
-            if (i < tags.Count() && tags[i]) tags[i]->Spring(TEventType(id));
+            if (i < tags.Count() && tags[i] && tags[i]->Spring(TEventType(id))) {
+                // One notice per handled tag, after legacy actions and detach.
+                // Never touch the tag again or spring it from a notification.
+                activation.Handled(id);
+            }
     };
     dispatch(owner.HouseTags, active ? 75 : 76);
     if (active) dispatch(LogicTags, 77);

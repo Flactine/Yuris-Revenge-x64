@@ -18,7 +18,16 @@
 #include "tactical.h"
 #include "terrain.h"
 
-#include "game/gpu_sprite_batch.cpp"
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "_surface.h"
+#include "game/gpu_sprite_test.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 
 extern Rect TacticalDimensions;
 

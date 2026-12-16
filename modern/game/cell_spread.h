@@ -3,6 +3,7 @@
 #pragma once
 
 #include "map.h"
+#include "game/engine_combat.h"
 #include <algorithm>
 #include <optional>
 #include <unordered_map>
@@ -67,6 +68,8 @@ public:
 struct Hit {
     ObjectClass* Target;
     int Distance;
+    YR::Common::Combat::Engine::Identity identity;
+    ObjectClass* LiveTarget() const { return Target && identity.Matches(Target) ? Target : nullptr; }
 };
 class Hits {
     struct Candidate {
@@ -134,8 +137,9 @@ public:
             if (!limits) limits.emplace();
             (*limits)[target].lastCurtain = count;
         }
-        if (count < Inline) local[count] = {target, distance};
-        else extra.push_back({target, distance});
+        Hit hit{target, distance, YR::Common::Combat::Engine::Identity(target)};
+        if (count < Inline) local[count] = hit;
+        else extra.push_back(hit);
         ++count;
     }
 };

@@ -184,25 +184,6 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	return(false);
 }
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-namespace AresSW {
-namespace {
-// Local cursor preview only. Do not retain game pointers, alter simulation state
-// or reuse a hover result when a click is actually released.
-struct Preview {
-	int Slot = SUPER_NONE, Owner, X, Y, Object;
-	unsigned Tick;
-	ActionType Action;
-};
-Preview Hover;
-}
-
-void ResetHover()
-{
-	Hover.Slot = SUPER_NONE;
-}
-}
-#endif
 // FUNCTION: GAMEMD 0x00692610
 ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, bool check_fog)
 {
@@ -212,21 +193,8 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		if (unsigned(slot) >= unsigned(SuperWeaponTypes.Count()) || !Map.In_Radar(cell))
 			return ACTION_NO_FORCE_SHIELD;
 		auto *type = SuperWeaponTypes[slot];
-		auto const &cfg = type->SW;
-		if (!check_fog || !PlayerPtr || !(cfg.AnyDesignator || cfg.AnyInhibitor ||
-				cfg.Designators.Any() || cfg.Inhibitors.Any() || cfg.MaxRange >= 0 ||
-				cfg.MinRange > 0 || type->Type == SUPER_EMPULSE)) {
-			AresSW::ResetHover();
-			return type->What_Action(cell, object);
-		}
-		auto &last = AresSW::Hover;
-		const int id = object ? object->Fetch_ID() : -1;
-		if (last.Slot == slot && last.Owner == PlayerPtr->HeapID && last.X == cell.X &&
-			last.Y == cell.Y && last.Object == id && unsigned(Frame) - last.Tick < 3u)
-			return last.Action;
-		auto result = type->What_Action(cell, object);
-		last = {slot, PlayerPtr->HeapID, cell.X, cell.Y, id, unsigned(Frame), result};
-		return result;
+		if (!check_fog) AresSW::ResetHover();
+		return type->What_Action(cell, object);
 	}
 	AresSW::ResetHover();
 	if (Map.IsPowerMode && !Map.PendingObject) {
@@ -627,6 +595,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 		case WM_RBUTTONDOWN: {
 			POINTS pts = MAKEPOINTS(lParam);
+#if defined(YR_X64_DX11)
+			if (YR::Display::floatingRadar.Contains(pts.x, pts.y)) break;
+#endif
 			point.X = pts.x - TacticalRect.X;
 			point.Y = pts.y - TacticalRect.Y;
 
@@ -643,6 +614,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 		case WM_RBUTTONUP: {
 			POINTS pts = MAKEPOINTS(lParam);
+#if defined(YR_X64_DX11)
+			if (!IsMouseDown && YR::Display::floatingRadar.Contains(pts.x, pts.y)) break;
+#endif
 			Point2D pos;
 			pos.X = pts.x - TacticalRect.X;
 			pos.Y = pts.y - TacticalRect.Y;

@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/sidebar_modules.h"
+#include "display/battle_presentation.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -73,6 +75,9 @@
 #include "suprtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
+#include "game/engine_production.h"
+#include "game/common_presentation.h"
+#include "game/common_draw.h"
 #endif
 #include "surface.h"
 #include "voc.h"
@@ -209,6 +214,9 @@ void SidebarClass::One_Time(void)
 // FUNCTION: GAMEMD 0x006A5030
 void SidebarClass::Init_Clear(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::quickBar = {};
+#endif
 	BASECLASS::Init_Clear();
 
 	IsToRedraw = true;
@@ -742,6 +750,9 @@ PaletteClass * __fastcall FUN_0072F4E0(void);
 // FUNCTION: GAMEMD 0x006A5840
 void SidebarClass::Init_For_House(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Sidebar_Modules();
+#endif
 	BASECLASS::Init_For_House();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Sidebar_Grid_Reset_Frame();
@@ -821,6 +832,9 @@ bool DAT_00B0B48E;
 // FUNCTION: GAMEMD 0x006A5BF0
 void SidebarClass::DisposeOfArt(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Sidebar_Modules();
+#endif
 	BASECLASS::DisposeOfArt();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Sidebar_Grid_Reset_Frame();
@@ -894,7 +908,11 @@ void SidebarClass::OnTechnoDestroyed(TechnoClass * techno)
 // FUNCTION: GAMEMD 0x006A60A0
 void SidebarClass::RepaintSidebar(int tab)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Common::RefreshTab(tab, ActiveTabIndex, STRIPS)) {
+#else
 	if (tab == ActiveTabIndex) {
+#endif
 		IsToRedraw = true;
 		Column[tab].IsToRedraw = true;
 		Map.Flag_To_Redraw();
@@ -1151,7 +1169,7 @@ void YR::Display::Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonCla
 			// the second button requires the ordinary ordered replay.
 			replace();
 			if (!Try_Queue_Sidebar_Button(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds)) {
-				Draw_Shape(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds);
+				YR::Common::LocalCanvas(SidebarSurface, bounds).Image(button.ShapeDrawer, shape, frame, at);
 				button.IsDrawn = true;
 				return;
 			}
@@ -1248,7 +1266,24 @@ void SidebarClass::Draw_It(bool complete)
 		IsToBlitSidebar = true;
 	}
 
+#if defined(YR_X64_DX11)
+	const auto& grid = YR::Display::buildGrid;
+	const unsigned extra = grid.upper.count ? YR::Display::quickBar.tabs & ~(1u << ActiveTabIndex) : 0;
+	if (grid.columns && (complete || Column[ActiveTabIndex].IsToRedraw))
+		YR::Display::battleHud.mask &= ~(1u << YR::Display::BattleHud::DrawerSlot);
+#endif
 	Column[ActiveTabIndex].Draw_It(IsForceCompleteRedraw);
+#if defined(YR_X64_DX11)
+	// Only contributing strips can supply native progress/queue artwork.
+	// Visit at most three additional dirty strips, never all buildable types.
+	for (unsigned pending = extra; pending; pending &= pending - 1) {
+		auto& strip = Column[std::countr_zero(pending)];
+		if (strip.IsToRedraw || IsForceCompleteRedraw) {
+			YR::Display::battleHud.mask &= ~(1u << YR::Display::BattleHud::DrawerSlot);
+			strip.Draw_It(IsForceCompleteRedraw);
+		}
+	}
+#endif
 	BASECLASS::Draw_It(complete || redrawn);
 
 	if (Power.IsDrawn) {
@@ -1298,6 +1333,15 @@ static inline void Blit_Sidebar_Pixels(const Rect& dest, const Rect& source)
 void SidebarClass::Blit_Sidebar(bool complete)
 {
 	if (IsSidebarActive && GameActive && ScenarioActive) {
+#if defined(YR_X64_DX11)
+		if (YR::Display::Floating_Radar()) {
+			const bool changed = complete || IsToBlitSidebar || IsToRedrawCredits || Map.LastDrawRect != RECT_NONE;
+			IsToBlitSidebar = !YR::Display::Draw_Floating_Radar(changed,
+				PlayerPtr ? PlayerPtr->Power_Output() : 0, PlayerPtr ? PlayerPtr->Power_Drain() : 0);
+			if (!IsToBlitSidebar) IsToRedrawCredits = false;
+			return;
+		}
+#endif
 
 		RECT crect;
 		GetClientRect(MainWindow, &crect);
@@ -1465,34 +1509,31 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 			}
 		}
 		FUN_006A6290(PlayerPtr->CurBuildings > 0);
-		if (input == (102 | KN_BUTTON)) {
-			VocClass::PlayGlobal(Rule->GUIMainButtonSound, 1.0f, 0x2000, NULL);
-			Sell_Mode_Control(-1);
-		} else if (input == (101 | KN_BUTTON)) {
-			VocClass::PlayGlobal(Rule->GUIMainButtonSound, 1.0f, 0x2000, NULL);
-			Repair_Mode_Control(-1);
-		} else if (input < (203 | KN_BUTTON) || input >= (207 | KN_BUTTON)) {
-			int key = input & ~KN_UNK;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto button = YR::Common::SidebarButton(input, KN_BUTTON, 101, 2);
+		const auto tab = YR::Common::SidebarButton(input, KN_BUTTON, 203, STRIPS);
+		const auto play = [](int id) { YR::Common::PlaySound(id); };
+#else
+		const int button = input == (102 | KN_BUTTON) ? 1 : input == (101 | KN_BUTTON) ? 0 : -1;
+		const int tab = input >= (203 | KN_BUTTON) && input < (207 | KN_BUTTON) ? input - (203 | KN_BUTTON) : -1;
+		const auto play = [](int id) { VocClass::PlayGlobal(id, 1.0f, 0x2000, NULL); };
+#endif
+		if (button >= 0) {
+			play(Rule->GUIMainButtonSound);
+			if (button == 1) Sell_Mode_Control(-1);
+			else Repair_Mode_Control(-1);
+		} else if (tab >= 0) {
+			SetTab(tab);
+			play(Rule->GUITabSound);
+		} else {
+			const int key = input & ~KN_UNK;
 			if (key == (Upgrade.ID | KN_BUTTON)) {
 				Upgrade.IsPressed = false;
-				bool paged = Column[ActiveTabIndex].Page(false);
-				if (!paged) {
-					VocClass::PlayGlobal(Rule->ScoldSound, 1.0f, 0x2000, NULL);
-				} else {
-					VocClass::PlayGlobal(Rule->GUITabSound, 1.0f, 0x2000, NULL);
-				}
+				play(Column[ActiveTabIndex].Page(false) ? Rule->GUITabSound : Rule->ScoldSound);
 			} else if (key == (Waypoint.ID | KN_BUTTON)) {
 				Waypoint.IsPressed = false;
-				bool paged = Column[ActiveTabIndex].Page(true);
-				if (!paged) {
-					VocClass::PlayGlobal(Rule->ScoldSound, 1.0f, 0x2000, NULL);
-				} else {
-					VocClass::PlayGlobal(Rule->GUITabSound, 1.0f, 0x2000, NULL);
-				}
+				play(Column[ActiveTabIndex].Page(true) ? Rule->GUITabSound : Rule->ScoldSound);
 			}
-		} else {
-			SetTab(input - (203 | KN_BUTTON));
-			VocClass::PlayGlobal(Rule->GUITabSound, 1.0f, 0x2000, NULL);
 		}
 		bool redraw = false;
 		for (int index = 0; index < STRIPS; index++) {
@@ -1882,7 +1923,11 @@ bool SidebarClass::StripClass::Add(RTTIType type, int id)
 		}
 #endif
 		if (!ScenarioInit && type != RTTI_SPECIAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Common::Announce("EVA_NewConstructionOptions");
+#else
 			VoxClass::Play("EVA_NewConstructionOptions");
+#endif
 		}
 		FUN_006A8710(type, id);
 		IsToRedraw = true;
@@ -2058,7 +2103,11 @@ building:
 			bool changed = factory && factory->Has_Changed();
 			if (changed) {
 				redraw = true;
-				bool completed = factory->Has_Completed();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                bool completed = YR::Common::Production::Engine::Orders::State(*factory) == YR::Common::Production::Phase::Ready;
+#else
+                bool completed = factory->Has_Completed();
+#endif
 				if (completed) {
 					TechnoClass * pending = factory->Get_Object();
 					if (pending) {
@@ -2248,7 +2297,13 @@ static void Draw_Cameo_Backdrop(Surface & target, Rect box)
 // FUNCTION: GAMEMD 0x006A9540
 void SidebarClass::StripClass::Draw_It(bool complete)
 {
+#if defined(YR_X64_DX11)
+	const auto& grid = YR::Display::buildGrid;
+	const bool grouped = grid.columns && PlayerPtr != DAT_00AC1198;
+	if (grouped || AllowedToDraw) {
+#else
 	if (AllowedToDraw) {
+#endif
 		if (IsToRedraw || complete) {
 			IsToRedraw = false;
 			IsToBlitSidebar = true;
@@ -2277,6 +2332,13 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			int columns = 2;
 #endif
 			int row = 0;
+#if defined(YR_X64_DX11)
+			if (grouped) {
+				columns = 2;
+				const int end = grid.upper.count + (ID == grid.lower.tab ? grid.lower.count : 0);
+				rows = (end + 1) / 2;
+			}
+#endif
 
 			if (PlayerPtr == DAT_00AC1198) {
 				row = rows;
@@ -2293,15 +2355,32 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					FactoryClass * factory = NULL;
 					wchar_t const * state = NULL;
 					int index = (row + TopIndex) * columns + col;
+#if defined(YR_X64_DX11)
+					const int slot = row * columns + col;
+					if (grouped) {
+						const auto item = grid.Entry(slot);
+						if (item.tab != ID || unsigned(item.index) >= unsigned(BuildableCount)) continue;
+						index = item.index;
+						redraw = true;
+					}
+#endif
 					bool production = false;
 					bool completed = false;
 					bool darken = false;
 					int x = X + SidebarClass::Cameos_Width(col) - SidebarRect.X;
 					int y = Y + SidebarClass::Cameos_Height(row);
 					bool hover = false;
+#if defined(YR_X64_DX11)
+					if (grouped) {
+						x = X - SidebarRect.X + col * grid.pitch;
+						y = Y + row * YR::Display::SidebarRowHeight + 1;
+					}
+					SelectClass & button = SelectButton[(grouped ? Map.ActiveTabIndex : ID) * SELECT_STRIDE + slot];
+					if (!grouped && IsScrolling) {
+#else
 					SelectClass & button = SelectButton[ID * SELECT_STRIDE + row * columns + col];
-
 					if (IsScrolling) {
+#endif
 						y -= DAT_00B0B500 - Slid;
 					}
 
@@ -2317,22 +2396,26 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								name = obj->UIName;
 
 								bool isbusy = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                                using namespace YR::Common::Production;
+                                const auto reason = YR::Common::Production::Sidebar(*PlayerPtr, *obj, inproduction);
+                                if (reason != Reason::BuildingBusy && reason != Reason::NoFactory)
+                                    production = reason == Reason::AtLimit;
+                                isbusy = reason != Reason::Allowed;
+#else
 								if (obj->Fetch_RTTI() == RTTI_BUILDINGTYPE && inproduction) {
 									isbusy = true;
 								} else if (obj->Who_Can_Build_Me(true, true, true, PlayerPtr) == NULL) {
 									isbusy = true;
 								} else {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-									TechnoTypeClass const * type = obj;
-#else
 									TechnoTypeClass const * type = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
-#endif
 									production = PlayerPtr->Can_Build(type, false, false) == -1;
 									bool limited = PlayerPtr->FUN_0050B370(type);
 									if (production || limited) {
 										isbusy = true;
 									}
 								}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 								icon = &obj->Icon;
@@ -2420,7 +2503,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					// A smaller cell draws at native size into its own surface;
 					// the finished cell is then copied to its scaled rectangle.
-					const bool scaled_cells = Sidebar_Grid_Scaled();
+					const bool scaled_cells = Sidebar_Grid_Scaled()
+#if defined(YR_X64_DX11)
+						&& !grouped
+#endif
+						;
 					const int design_x = x;
 					const int design_y = y;
 					Surface * target = SidebarSurface;
@@ -2513,7 +2600,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 #else
 								ODFillRectTrans(&box, target, 0, 0xaf);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								YR::Common::LocalCanvas(target, text_clip).Text(buffer, pt, color, style);
+#else
 								Fancy_Text_Print_Wide(L"%d", target, &text_clip, &pt, color, 0, style, total);
+#endif
 								hasqueuecount = true;
 							}
 						}
@@ -2777,8 +2868,14 @@ bool SidebarClass::StripClass::Recalc(void)
 	for (int index = 0; index < BuildableCount; index++) {
 		TechnoTypeClass const * tech = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
 		if (tech != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            using namespace YR::Common::Production;
+            const auto reason = YR::Common::Production::Visible(*PlayerPtr, *tech);
+            ok = reason == Reason::Allowed || reason == Reason::AtLimit;
+#else
 			BuildingClass const * who = tech->Who_Can_Build_Me(true, false, false, PlayerPtr);
 			ok = who != NULL && who->House->Can_Build(tech, false, true);
+#endif
 		} else {
 			if ((unsigned)Buildables[index].BuildableID < (unsigned)PlayerPtr->SuperWeapon.Count()) {
 				ok = PlayerPtr->SuperWeapon[Buildables[index].BuildableID]->Is_Present();
@@ -2833,6 +2930,9 @@ bool SidebarClass::StripClass::Recalc(void)
 			BuildableCount--;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Buildables.pop_back();
+#if defined(YR_X64_DX11)
+			YR::Display::quickBar.Shift(ID, index, -1);
+#endif
 #endif
 			index--;
 		}
@@ -2903,18 +3003,28 @@ int SidebarClass::StripClass::SelectClass::Action(
 	TechnoTypeClass const *choice = 0;
 	int spc = -1;
 
+	auto* owner = Strip;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int index = Strip->TopIndex * Sidebar_Grid_Columns() + Index;
+	int index = owner->TopIndex * Sidebar_Grid_Columns() + Index;
 #else
-	int index = Strip->TopIndex * 2 + Index;
+	int index = owner->TopIndex * 2 + Index;
+#endif
+#if defined(YR_X64_DX11)
+	if (YR::Display::buildGrid.columns) {
+		const auto& grid = YR::Display::buildGrid;
+		const auto item = grid.Entry(Index);
+		if (item.tab < 0 || (Index < grid.upper.count && (flags & RIGHTPRESS))) return 1;
+		owner = &Map.Column[item.tab];
+		index = item.index;
+	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (index < 0 || index >= Strip->BuildableCount) return 1;
+	if (index < 0 || index >= owner->BuildableCount) return 1;
 #endif
-	RTTIType kind = Strip->Buildables[index].BuildableType;
-	int id = Strip->Buildables[index].BuildableID;
-	int arg = Strip->Buildables[index].IsAlt;
-	FactoryClass *factory = Strip->Buildables[index].Factory;
+	RTTIType kind = owner->Buildables[index].BuildableType;
+	int id = owner->Buildables[index].BuildableID;
+	int arg = owner->Buildables[index].IsAlt;
+	FactoryClass *factory = owner->Buildables[index].Factory;
 
 	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 	bool multiple = (modifier & 1) != 0;
@@ -2927,7 +3037,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 	};
 #endif
 
-	if (index < Strip->BuildableCount) {
+	if (index < owner->BuildableCount) {
 		if (kind != RTTI_SPECIAL) {
 			choice = Fetch_Techno_Type(kind, id);
 		} else {
@@ -3017,12 +3127,12 @@ int SidebarClass::StripClass::SelectClass::Action(
 					OutList.Add(EventClass(
 						PlayerPtr->HeapID, EventClass::SUSPEND,
 						kind, id, choice->Naval));
-					Map.Column[Strip->ID].IsToRedraw = true;
+					Map.Column[owner->ID].IsToRedraw = true;
 				}
 			} else {
-				if (Strip->Buildables[index].unknown_10 == 1) {
-					Strip->Buildables[index].unknown_10 = 2;
-					Strip->Flag_To_Redraw();
+				if (owner->Buildables[index].unknown_10 == 1) {
+					owner->Buildables[index].unknown_10 = 2;
+					owner->Flag_To_Redraw();
 					VocClass::PlayGlobal(
 						Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
 					VoxClass::Play("EVA_OnHold", -1, -1);
@@ -3091,8 +3201,8 @@ int SidebarClass::StripClass::SelectClass::Action(
 						VoxClass::Play("EVA_Building", -1, -1);
 					}
 					TechnoTypeClass const *type = Fetch_Techno_Type(
-						Strip->Buildables[index].BuildableType,
-						Strip->Buildables[index].BuildableID);
+						owner->Buildables[index].BuildableType,
+						owner->Buildables[index].BuildableID);
 					bool naval = type && type->Naval;
 					PlayerPtr->FUN_005005B0(kind, choice->Naval, arg);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3100,23 +3210,23 @@ int SidebarClass::StripClass::SelectClass::Action(
 #else
 					OutList.Add(EventClass(
 						PlayerPtr->HeapID, EventClass::PRODUCE,
-						Strip->Buildables[index].BuildableType,
-						Strip->Buildables[index].BuildableID, naval));
+						owner->Buildables[index].BuildableType,
+						owner->Buildables[index].BuildableID, naval));
 #endif
-					Strip->Buildables[index].unknown_10 = 1;
-					Strip->Buildables[index].Progress.Set_Stage(
-						Strip->FUN_006A94F0(index));
+					owner->Buildables[index].unknown_10 = 1;
+					owner->Buildables[index].Progress.Set_Stage(
+						owner->FUN_006A94F0(index));
 					int rate = factory->Build_Rate();
-					Strip->Buildables[index].Progress.Set_Rate(rate + 1);
-					Strip->Flag_To_Redraw();
+					owner->Buildables[index].Progress.Set_Rate(rate + 1);
+					owner->Flag_To_Redraw();
 					Map.IsForceCompleteRedraw = true;
 				}
 			} else {
 				factory = PlayerPtr->Fetch_Factory(
 					kind, choice->Naval, arg);
 				TechnoTypeClass const *type = Fetch_Techno_Type(
-					Strip->Buildables[index].BuildableType,
-					Strip->Buildables[index].BuildableID);
+					owner->Buildables[index].BuildableType,
+					owner->Buildables[index].BuildableID);
 				bool naval = type && type->Naval;
 				bool limited = PlayerPtr->FUN_0050B370(type);
 				bool busy;
@@ -3160,16 +3270,16 @@ int SidebarClass::StripClass::SelectClass::Action(
 #else
 						OutList.Add(EventClass(
 							PlayerPtr->HeapID, EventClass::PRODUCE,
-							Strip->Buildables[index].BuildableType,
-							Strip->Buildables[index].BuildableID, naval));
+							owner->Buildables[index].BuildableType,
+							owner->Buildables[index].BuildableID, naval));
 #endif
 					}
 					if (started || !queued) {
 						if (!busy && !limited) {
-							Strip->Buildables[index].unknown_10 = 1;
-							Strip->Flag_To_Redraw();
+							owner->Buildables[index].unknown_10 = 1;
+							owner->Flag_To_Redraw();
 							TechnoTypeClass const *tech = Fetch_Techno_Type(
-								kind, Strip->Buildables[index].BuildableID);
+								kind, owner->Buildables[index].BuildableID);
 							if (tech) {
 								int ahead = Session.MaxAhead;
 								if (PlayerPtr->Available_Money()
@@ -3200,8 +3310,8 @@ int SidebarClass::StripClass::SelectClass::Action(
 									} else if (steps > 255) {
 										steps = 255;
 									}
-									Strip->Buildables[index].Progress.Set_Stage(0);
-									Strip->Buildables[index].Progress.Set_Rate(steps);
+									owner->Buildables[index].Progress.Set_Stage(0);
+									owner->Buildables[index].Progress.Set_Rate(steps);
 								}
 							}
 						}
@@ -3393,6 +3503,7 @@ void SidebarClass::Reposition_Sidebar(void)
 	}
 	Background.Set_Size(YR::Display::Sidebar_Screen_Width(),
 		VisibleRect.Height - YR::Display::Sidebar_To_Screen(y));
+	if (YR::Display::Floating_Radar()) Background.Set_Size(0, 0);
 #else
 	if (Options.IsSidebarOnRight) {
 		Background.Set_Position(TacticalRect.X + TacticalRect.Width, y);
@@ -3454,8 +3565,12 @@ void SidebarClass::Reposition_Sidebar(void)
 			tooltip.Text = 0;
 			ShapeButtonClass const &tab_button = TabButtons[tab];
 			tooltip.Region.Set(tab_button.X, tab_button.Y, tab_button.Width, tab_button.Height);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Common::ReplaceTooltip(ToolTips, tooltip);
+#else
 			ToolTips->Remove(tooltip.ID);
 			ToolTips->Add(&tooltip);
+#endif
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		for (int index = 0; index < Sidebar_CameoTooltips; index++) {
@@ -3529,6 +3644,15 @@ char const * SidebarClass::Help_Text(int id)
 		disabled = !TabButtons[tab].Is_Enabled();
 	} else {
 		int rows = Max_Visible();
+#if defined(YR_X64_DX11)
+		if (YR::Display::buildGrid.columns && id >= 1000 && id < 1000 + rows * Sidebar_Grid_Columns()) {
+			const int slot = id - 1000;
+			const auto item = YR::Display::buildGrid.Entry(slot);
+			if (item.tab < 0) return nullptr;
+			auto& owner = Column[item.tab];
+			return (char const *)owner.Help_Text(item.index - owner.TopIndex * Sidebar_Grid_Columns());
+		}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (id >= 1000 && id < 1000 + rows * Sidebar_Grid_Columns()) return (char const *)Column[ActiveTabIndex].Help_Text(id - 1000);
 #else
@@ -3743,6 +3867,9 @@ void SidebarClass::StripClass::FUN_006A8710(RTTIType type, int id)
 			for (int move = BuildableCount - 1; move > index; move--) {
 				Buildables[move] = Buildables[move - 1];
 			}
+#if defined(YR_X64_DX11)
+			YR::Display::quickBar.Shift(ID, index, 1);
+#endif
 			Buildables[index].BuildableType = type;
 			Buildables[index].BuildableID = id;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

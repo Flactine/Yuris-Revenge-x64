@@ -117,6 +117,27 @@ bool Queue_Test(HouseClass& house, Order& first, Order& invalid, Order& broken, 
     return true;
 }
 
+bool Batch_Cancel(HouseClass& house, Order& paid, Order& next, Order& last)
+{
+    const int before = house.Credits;
+    if (!Check(Begin(house, paid) && Begin(house, next) && Begin(house, paid)
+        && Begin(house, last) && Begin(house, paid), "mixed duplicate orders")) return false;
+    auto* factory = Factory(house);
+    if (!factory) return false;
+    Tick(*factory, 12);
+    auto cancelPaid = [&] { return house.Abandon_Production(RTTI_UNITTYPE, paid.HeapID, false, true) == PROD_OK; };
+    if (!Check(house.Credits < before && cancelPaid() && house.Credits == before &&
+        Factory(house) == factory && factory->Get_Object() && factory->Get_Object()->Class_Of() == &next &&
+        !factory->Is_Queued(&paid) && factory->Is_Queued(&last), "refund only the current order and preserve FIFO"))
+        return false;
+    if (!Check(cancelPaid() && house.Credits == before && Cancel(house) && Factory(house) == factory &&
+        factory->Get_Object() && factory->Get_Object()->Class_Of() == &last &&
+        Cancel(house) && !Factory(house) && house.Credits == before, "repeated batch cancellation cannot refund twice"))
+        return false;
+    std::puts("PASS: mixed batch cancellation refunds once and preserves unrelated orders");
+    return true;
+}
+
 bool Refund_After_Cost_Change(HouseClass& house, Order& order)
 {
     for (float startMultiplier : {1.0f, 0.75f}) {
@@ -163,7 +184,8 @@ int main()
     first.builder = invalid.builder = broken.builder = next.builder = last.builder = &builder;
     Session.Type = GAME_NORMAL;
     Frame = 0;
-    const bool passed = Queue_Test(house, first, invalid, broken, next, last) && Refund_After_Cost_Change(house, first);
+    const bool passed = Queue_Test(house, first, invalid, broken, next, last) &&
+        Batch_Cancel(house, first, next, last) && Refund_After_Cost_Change(house, first);
     if (auto* factory = Factory(house)) {
         factory->Abandon();
         delete factory;

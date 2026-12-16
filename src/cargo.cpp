@@ -40,6 +40,27 @@
 #include "cargo.h"
 #include "foot.h"
 #include "techtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/passenger_limbo.h"
+
+void CargoClass::RosterChanged()
+{
+	InvalidateOperator();
+	ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Cargo));
+}
+
+bool CargoClass::TransferTo(CargoClass & destination)
+{
+	if (!CargoHold || destination.CargoHold) return false;
+	destination.CargoHold = CargoHold;
+	destination.Quantity = Quantity;
+	CargoHold = nullptr;
+	Quantity = 0;
+	RosterChanged();
+	destination.RosterChanged();
+	return true;
+}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 // _Create_Group builds a reversed chain of freshly created, limboed members.
@@ -60,7 +81,7 @@ void CargoClass::Attach_Team(FootClass &transport, FootClass *head)
 	}
 	tail->Next = CargoHold;
 	CargoHold = head;
-	InvalidateOperator();
+	RosterChanged();
 	if (gunner) transport.ReceiveGunner(tail);
 }
 #endif
@@ -70,6 +91,21 @@ void CargoClass::Attach(FootClass * object)
 {
 	if (object == NULL) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Game::PassengerLimbo::Enter(*object);
+	// Only the incoming chain needs a tail and a count. The existing roster
+	// already has an exact size, even when boarding one passenger at a time.
+	unsigned added = 1;
+	auto* tail = object;
+	while (tail->Next && tail->Next->Is_Foot()) {
+		tail = static_cast<FootClass*>(tail->Next);
+		++added;
+	}
+	tail->Next = CargoHold;
+	CargoHold = object;
+	Quantity += added;
+	RosterChanged();
+#else
 	object->Limbo();
 
 	ObjectClass * o = NULL;
@@ -92,9 +128,6 @@ void CargoClass::Attach(FootClass * object)
 	}
 
 	CargoHold = object;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	InvalidateOperator();
-#endif
 	Quantity = 0;
 	object = CargoHold;
 	while (object != NULL) {
@@ -103,6 +136,7 @@ void CargoClass::Attach(FootClass * object)
 		if (!object->Next->Is_Foot()) break;
 		object = (FootClass *)(ObjectClass *)object->Next;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00473430
@@ -114,7 +148,7 @@ FootClass * CargoClass::Detach_Object(void)
 		CargoHold = (FootClass *)(ObjectClass *)unit->Next;
 		unit->Next = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		InvalidateOperator();
+		RosterChanged();
 #endif
 		Quantity--;
 	}
@@ -153,12 +187,29 @@ int CargoClass::GetTotalSize(void) const
 // FUNCTION: GAMEMD 0x004734B0
 void CargoClass::Detach(FootClass * object)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!object || !CargoHold) return;
+	if (CargoHold == object) {
+		Detach_Object();
+		return;
+	}
+	// Only the hold may splice a passenger's Next. Find the predecessor
+	// once in this singly linked roster, including when removing the tail.
+	auto* previous = CargoHold;
+	for (unsigned left = Quantity; left > 1 && previous->Next; --left) {
+		if (previous->Next == object) {
+			previous->Next = object->Next;
+			object->Next = nullptr;
+			--Quantity;
+			RosterChanged();
+			return;
+		}
+		previous = static_cast<FootClass*>(previous->Next);
+	}
+#else
 	if (object != NULL && CargoHold != NULL) {
 		if (CargoHold == object) {
 			CargoHold = (FootClass *)CargoHold->Next;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			InvalidateOperator();
-#endif
 			Quantity--;
 		} else {
 			FootClass * o = CargoHold;
@@ -168,18 +219,24 @@ void CargoClass::Detach(FootClass * object)
 					if (o->Next == NULL) return;
 				}
 				o->Next = o->Next->Next;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				InvalidateOperator();
-#endif
 				Quantity--;
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00473500
 int CargoClass::IndexOf(ObjectClass const * object) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const ObjectClass* entry = CargoHold;
+	for (unsigned index = 0; index < Quantity && entry; ++index) {
+		if (entry == object) return static_cast<int>(index + 1);
+		entry = entry->Next;
+	}
+	return 0;
+#else
 	ObjectClass * o = CargoHold;
 	int index = 0;
 	while (o != NULL) {
@@ -194,4 +251,5 @@ int CargoClass::IndexOf(ObjectClass const * object) const
 	}
 	if (o == NULL) index = 0;
 	return index;
+#endif
 }

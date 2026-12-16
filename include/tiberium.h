@@ -28,7 +28,13 @@ class TiberiumClass : public AbstractTypeClass
 	public:
 
 		TiberiumClass(char const * ininame = NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TiberiumClass(NoInitClass const & x) : BASECLASS(x),
+			SpreadQueue(nullptr), SpreadState(nullptr), SpreadNodes(nullptr), SpreadTimer(x),
+			GrowthQueue(nullptr), GrowthState(nullptr), GrowthNodes(nullptr), GrowthTimer(x) {}
+#else
 		TiberiumClass(NoInitClass const & x) : BASECLASS(x) {};
+#endif
 		virtual ~TiberiumClass() override;
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;

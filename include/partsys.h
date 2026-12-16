@@ -24,6 +24,7 @@ class ParticleSystemClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		ParticleSystemClass(NoInitClass const & x) : BASECLASS(x) {};
 		ParticleSystemClass(ParticleSystemTypeClass const * system, Coord const & coord1, AbstractClass * = NULL, AbstractClass * = NULL, Coord const & coord2 = COORD_NONE, HouseClass * = NULL);
 		ParticleSystemClass(void);
@@ -79,9 +80,9 @@ class ParticleSystemClass : public ObjectClass
 
 		Coord SpawnCoord;
 
-		AbstractClass * Source;
+		YR_OBJECT_LINK(AbstractClass, Source);
 
-		AbstractClass * Target;
+		YR_OBJECT_LINK(AbstractClass, Target);
 	public:
 
 		float SpawnFrames;

@@ -27,6 +27,40 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
         }
     } cleanup;
     if (!depth.Fill(65535) || !light.Fill(127)) return Fail("chrono game", "initialize rings");
+    // First command in a fresh queue must register its target. No earlier
+    // command or stale target hint should be needed for a CPU read.
+    batch.targets = {};
+    if (!source->Fill(0)) return Fail("chrono game", "initialize blend base");
+    batch.frameActive = true;
+    constexpr unsigned short halfWhite = 0x7bef;
+    if (!Try_Queue_White_Blend(*source, h, 128) ||
+        source->Get_Pixel({0, 0}) != halfWhite || !batch.pending.empty())
+        return Fail("chrono game", "first blend missed by CPU access");
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!source->Fill(0)) return Fail("chrono game", "reset blend base");
+    batch.frameActive = true;
+    if (!Try_Queue_White_Blend(*source, h, 128)) return Fail("chrono game", "queue blend");
+    {
+        SpriteCopyScope copy(dest.get(), full, source.get(), full);
+        if (!copy.Copy_Visible_Base()) return Fail("chrono game", "copy blend base");
+        copy.Commit();
+    }
+    Clear_Batch();
+    const Rect corner(0, 0, 1, 1);
+    failReplayAllocation = true;
+    bool copied;
+    {
+        SpriteCopyScope copy(dest.get(), corner, source.get(), corner);
+        copied = copy.Copy_Visible_Base() || dest->Blit_From(corner, *source, corner);
+        if (copied) copy.Commit();
+    }
+    failReplayAllocation = false;
+    if (copied || dest->Is_Locked() || source->Is_Locked() || published.commands.size() != 1 ||
+        dest->Get_Pixel({0, 0}) != halfWhite || !published.commands.empty() ||
+        dest->Get_Pixel({0, 0}) != halfWhite || dest->Get_Pixel({w - 1, h - 1}) != halfWhite)
+        return Fail("chrono game", "partial copy lost or repeated blend");
+    batch.frameActive = false;
     auto* pixels = static_cast<unsigned short*>(source->Lock());
     if (!pixels) return Fail("chrono game", "source lock");
     for (int i = 0; i < w * h; ++i) pixels[i] = static_cast<unsigned short>(i * 3571);
@@ -47,6 +81,28 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     Clear_Batch();
     if (!Set_Chrono_Rotation(0.322f, 97)) return Fail("chrono game", "phase");
     Draw_Chrono(*source, tactical);
+    // A pending cut has no outer published replay to prepare its planes.
+    // Force the lazy snapshot allocation to fail before the first pixel.
+    DSurface tooSmall(2, 2);
+    if (Restore_Chrono(tooSmall)) return Fail("chrono game", "accepted undersized restore");
+    if (batch.pending.size() != 1) return Fail("chrono game", "missing pending rotation");
+    batch.pending.front().copy = dest.get();
+    batch.targets.Add(dest.get());
+    auto savedDepth = std::move(chronoCue.frozen->scene.depth);
+    chronoCue.frozen->scene.depth.clear();
+    failReplayAllocation = true;
+    auto* unavailable = source->Lock();
+    failReplayAllocation = false;
+    if (unavailable) source->Unlock();
+    chronoCue.frozen->scene.depth = std::move(savedDepth);
+    if (unavailable || source->Is_Locked() || dest->Is_Locked() || batch.pending.size() != 1 || chronoCue.frozen->replayed)
+        return Fail("chrono game", "failed cut consumed or exposed");
+    {
+        const SpriteLockScope inspect(source.get(), dest.get());
+        if (source->Get_Pixel({0, 0}) != 0 || dest->Get_Pixel({0, 0}) != halfWhite)
+            return Fail("chrono game", "failed cut modified a target");
+    }
+    batch.pending.front().copy = nullptr;
     if (!Try_Queue_White_Blend(*source, h - reserved, 37) ||
         !Try_Queue_Fill(*source, {130, 120, 57, 13}, 0xf800)) return Fail("chrono game", "overlay");
     {
@@ -94,7 +150,9 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     Device replacement;
     if (FAILED(replacement.Create(driver))) return Fail("chrono game", "replacement device");
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> keep = first;
-    Release_Sprite_Device();
+    // The presentation thread owns no capture TLS. It must still retire
+    // the published view while retaining the software snapshot for retry.
+    std::thread(Release_Sprite_Device).join();
     if (!published.chrono || published.chrono->owner || published.chrono->view || published.chrono->replayed)
         return Fail("chrono game", "device release lost the cut or retained its GPU view");
     auto* retry = render(replacement);

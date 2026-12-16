@@ -41,7 +41,7 @@ bool Try_Queue_Ripple(Surface& dest, const Rect& clip, Point2D center, int z,
             static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(z) - dst.Y - 3),
             unsigned(src.X | (src.Y << 16)), SceneRasterMode::Ripple, 0};
         batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, 0, dst.Height, unsigned(clip.X), unsigned(dst.Width)});
-        batch.pending.push_back({cmd, &dest, nullptr, 0, depth, int(DepthBuffer->Get_Buffer_Width()), nullptr, 0});
+        batch.Queue({cmd, &dest, nullptr, 0, depth, int(DepthBuffer->Get_Buffer_Width()), nullptr, 0});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         mask.Unlock();
@@ -150,7 +150,7 @@ bool Try_Queue_Wave(Surface& dest, const Rect& clip, const Rect& tactical,
             data.firstColumn = a - x;
             data.pixelCount = b - a + 1;
         }
-        batch.pending.push_back({command, &dest, nullptr, 0, depth, stride, nullptr, 0});
+        batch.Queue({command, &dest, nullptr, 0, depth, stride, nullptr, 0});
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {

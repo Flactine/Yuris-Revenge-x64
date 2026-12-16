@@ -25,6 +25,24 @@ public:
     }
 };
 
+enum class TaskStatus { Needed, Foreign, Inactive, MissingForce };
+
+template<class Team, class Owner>
+TaskStatus Task(Team const &team, Owner const *owner)
+{
+    if (team.House != owner) return TaskStatus::Foreign;
+    if (!team.Class || !team.Class->TaskForce) return TaskStatus::MissingForce;
+    if (!(team.Class->IsReinforcable && !team.IsFullStrength)
+        && (team.IsForcedActive || team.IsHasBeen)) return TaskStatus::Inactive;
+    return TaskStatus::Needed;
+}
+
+template<class Object, class Owner>
+bool Recruitable(Object &object, Owner const *owner)
+{
+    return object.House == owner && object.Is_Recruitable(owner);
+}
+
 // Team_Members expands quantities then deletes one matching slot per live
 // member. Work directly on the (at most six) rows. A forced passenger may
 // not match any row, and repeated rows of a type must share the deductions.
@@ -33,9 +51,7 @@ void Collect(TeamList const & teams, Owner const * owner, Emit emit)
 {
     for (int i = 0; i < teams.Count(); ++i) {
         auto const * team = teams[i];
-        if (!team || team->House != owner) continue;
-        if (!(team->Class->IsReinforcable && !team->IsFullStrength)
-            && (team->IsForcedActive || team->IsHasBeen)) continue;
+        if (!team || Task(*team, owner) != TaskStatus::Needed) continue;
 
         auto const & force = *team->Class->TaskForce;
         constexpr int capacity = std::extent<decltype(force.Members)>::value;
@@ -102,7 +118,7 @@ public:
             const int id = object->Class->HeapID;
             if (id < First || id > Last) continue;
             auto & e = Entries[id];
-            if (e.Count && object->Is_Recruitable(owner)) {
+            if (e.Count && Recruitable(*object, owner)) {
                 if (--e.Count == 0) --Outstanding;
             }
         }

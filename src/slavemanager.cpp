@@ -12,6 +12,9 @@
 #include "coord.h"
 #include "slavemgr.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persistence/load_reference.h"
+#endif
 #include "infantry.h"
 #include "infatype.h"
 #include "techno.h"
@@ -110,10 +113,14 @@ SlaveManagerClass::SlaveManagerClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x006AF4A0
 SlaveManagerClass::~SlaveManagerClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::ClearOwnedNodes(SlaveNodes);
+#else
 	for (int index = SlaveNodes.Count() - 1; index >= 0; index--) {
 		delete SlaveNodes[index];
 	}
 	SlaveNodes.Delete_All();
+#endif
 	SlaveManagers.Delete(this);
 }
 
@@ -702,6 +709,15 @@ HRESULT STDMETHODCALLTYPE SlaveManagerClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006B1170
 HRESULT STDMETHODCALLTYPE SlaveManagerClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::ClearOwnedNodes(SlaveNodes);
+	HRESULT result = BASECLASS::Load(stream);
+	if (FAILED(result)) return result;
+	new (this) SlaveManagerClass(NoInitClass());
+	Swizzle_Pointer(&Owner);
+	Swizzle_Pointer(&SlaveType);
+	return NativeSave::LoadOwnedNodes(stream, SlaveNodes, &SlaveControl::Slave, RTTI_INFANTRY);
+#else
 	int count;
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -726,11 +742,18 @@ HRESULT STDMETHODCALLTYPE SlaveManagerClass::Load(IStream * stream)
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006B1300
 HRESULT STDMETHODCALLTYPE SlaveManagerClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = BASECLASS::Save(stream, FALSE);
+	if (SUCCEEDED(result)) result = NativeSave::SaveOwnedNodes(stream, SlaveNodes);
+	if (SUCCEEDED(result) && cleardirty) Dirty = false;
+	return result;
+#else
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = SlaveNodes.Count();
@@ -745,6 +768,7 @@ HRESULT STDMETHODCALLTYPE SlaveManagerClass::Save(IStream * stream, BOOL cleardi
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006B1370

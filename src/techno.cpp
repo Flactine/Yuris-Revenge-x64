@@ -70,6 +70,14 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "factory.h"
+#include "game/engine_lifetime.h"
+#include "persistence/load_reference.h"
+#include "game/engine_combat.h"
+#include "game/common_orders.h"
+#include "game/ares_sw.h"
+#endif
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -102,6 +110,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "stimer.h"
 #include "sun.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "tactical.h"
 #include "tag.h"
 #include "team.h"
@@ -109,6 +120,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "tiberium.h"
 #include "game/ares_power_overlay.h"
+#include "game/common_draw.h"
 #include "game/building_index.h"
 #include "game/ares_ore.h"
 #endif
@@ -188,7 +200,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	Flashing(),
 	Animation(),
 	Cargo(),
-	Transporter(NULL),
+	YR_RAW_LINK(Transporter)(NULL),
 	LastFireBulletFrame(-100),
 	CurrentTurretNumber(-1),
 	unknown_int_128(-1),
@@ -196,7 +208,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	DeployAnim(NULL),
 	InAir(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	MobileLight(nullptr),
+	YR_RAW_LINK(MobileLight)(nullptr),
 	InitialPayloadApplied(false),
 	CrateCloakable(false),
 #endif
@@ -218,8 +230,8 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	AirstrikeTintTimer(0),
 	ForceShielded(0),
 	Deactivated(false),
-	DrainTarget(NULL),
-	DrainingMe(NULL),
+	YR_RAW_LINK(DrainTarget)(NULL),
+	YR_RAW_LINK(DrainingMe)(NULL),
 	DrainAnim(NULL),
 	Disguised(false),
 	DisguiseCreationFrame(0),
@@ -230,8 +242,8 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	RadarPos(0, 0),
 	SpiedBy(0),
 	Group(-1),
-	ArchivedTarget(NULL),
-	House(house),
+	YR_RAW_LINK(ArchivedTarget)(NULL),
+	YR_RAW_LINK(House)(house),
 	Cloak(UNCLOAKED),
 	CloakingDevice(),
 	CloakDelay(0),
@@ -249,44 +261,44 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	BeingWarpedOut(false),
 	WarpingOut(false),
 	unknown_bool_272(false),
-	TemporalImUsing(NULL),
+	YR_RAW_LINK(TemporalImUsing)(NULL),
 	TemporalTargetingMe(NULL),
 	IsImmobilized(false),
 	unknown_280(0),
 	ChronoLockRemaining(0),
 	ChronoDestCoords(COORD_NONE),
-	Airstrike(NULL),
+	YR_RAW_LINK(Airstrike)(NULL),
 	Berzerk(false),
 	BerzerkDurationLeft(0),
 	SprayOffsetIndex(0),
 	Uncrushable(false),
-	DirectRockerLinkedUnit(NULL),
-	LocomotorTarget(NULL),
-	LocomotorSource(NULL),
-	TarCom(NULL),
-	SuspendedTarCom(NULL),
-	CaptureManager(NULL),
-	MindControlledBy(NULL),
+	YR_RAW_LINK(DirectRockerLinkedUnit)(NULL),
+	YR_RAW_LINK(LocomotorTarget)(NULL),
+	YR_RAW_LINK(LocomotorSource)(NULL),
+	YR_RAW_LINK(TarCom)(NULL),
+	YR_RAW_LINK(SuspendedTarCom)(NULL),
+	YR_RAW_LINK(CaptureManager)(NULL),
+	YR_RAW_LINK(MindControlledBy)(NULL),
 	MindControlledByAUnit(false),
 	MindControlRingAnim(NULL),
 	MindControlledByHouse(NULL),
-	SpawnManager(NULL),
-	SpawnOwner(NULL),
+	YR_RAW_LINK(SpawnManager)(NULL),
+	YR_RAW_LINK(SpawnOwner)(NULL),
 	SlaveManager(NULL),
 	SlaveOwner(NULL),
 	OriginallyOwnedByHouse(NULL),
-	BunkerLinkedItem(NULL),
+	YR_RAW_LINK(BunkerLinkedItem)(NULL),
 	PitchAngle(0),
 	Arm(0),
 	ChargeTurretDelay(0),
 	Ammo(-1),
 	PurchasePrice(0),
-	Wave(NULL),
+	YR_RAW_LINK(Wave)(NULL),
 	AngleRotatedSideways(0),
 	AngleRotatedForwards(0),
 	RockingSidewaysPerFrame(0),
 	RockingForwardsPerFrame(0),
-	EnteredByInfType(INFANTRY_NONE),
+	YR_RAW_LINK(EnteredByInfType)(INFANTRY_NONE),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HijackerHouse(nullptr), HijackerHealth(0), HijackerVeterancy(0),
 #endif
@@ -300,7 +312,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	SinkingYOffset(0),
 	CountedAsOwned(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	BountyAwarded(false),
+	BountyAwarded(false), DestructionSettled(false),
 	DriverKilled(false), SurvivorsDone(false),
 	OperatorDeactivated(false), PowerDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
 #endif
@@ -334,7 +346,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	IsCrashing(false),
 	WasCrashingAlready(false),
 	IsBeingManipulated(false),
-	BeingManipulatedBy(NULL),
+	YR_RAW_LINK(BeingManipulatedBy)(NULL),
 	ChronoWarpedByHouse(NULL),
 	IsOnPatrol(false),
 	IsMouseHovering(false),
@@ -355,7 +367,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	unknown_4D8(0),
 	unknown_bool_4F8(false),
 	unknown_4FC(::Frame),
-	QueueUpToEnter(NULL),
+	YR_RAW_LINK(QueueUpToEnter)(NULL),
 	EMPLockRemaining(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	EMPAnim(nullptr), EMPDeactivated(false), EMPWasHarvesting(false),
@@ -376,10 +388,75 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	AbstractFlags |= 1;
 	InitialOwner = house;
 	for (int i = 0; i < 8; i++) {
-		ParticleSystems[i] = NULL;
+		YR_RAW_LINK(ParticleSystems)[i] = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (NativeSave::constructingTechno) {
+		SoundRandomSeed = 0;
+	} else {
+		SoundRandomSeed = Scen->RandomNumber();
+		Create_ID();
+	}
+#else
 	SoundRandomSeed = Scen->RandomNumber();
+#endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+template<class T>
+HRESULT CreateLoadTarget(IUnknown *outer, REFIID iid, void **out)
+{
+	if (!out) return E_POINTER;
+	*out = nullptr;
+	if (outer) return CLASS_E_NOAGGREGATION;
+	// Keep the ordinary list/tracker registrations. Identity, RNG and
+	// creation notifications belong only to newly spawned game objects.
+	struct Allocation {
+		bool previous = NativeSave::constructingTechno;
+		Allocation() { NativeSave::constructingTechno = true; }
+		~Allocation() { NativeSave::constructingTechno = previous; }
+	};
+	T *object;
+	try {
+		Allocation allocating;
+		object = new T();
+	} catch (const std::bad_alloc &) {
+		return E_OUTOFMEMORY;
+	}
+	if (!object) return E_OUTOFMEMORY;
+	const HRESULT result = object->QueryInterface(iid, out);
+	if (FAILED(result)) delete object;
+	else ObjectLinks::Restoring(object, true);
+	return result;
+}
+}
+
+template<> HRESULT STDMETHODCALLTYPE TClassFactory<BuildingClass>::CreateInstance(IUnknown *outer, REFIID iid, void **out)
+{
+	return CreateLoadTarget<BuildingClass>(outer, iid, out);
+}
+template<> HRESULT STDMETHODCALLTYPE TClassFactory<UnitClass>::CreateInstance(IUnknown *outer, REFIID iid, void **out)
+{
+	return CreateLoadTarget<UnitClass>(outer, iid, out);
+}
+template<> HRESULT STDMETHODCALLTYPE TClassFactory<InfantryClass>::CreateInstance(IUnknown *outer, REFIID iid, void **out)
+{
+	return CreateLoadTarget<InfantryClass>(outer, iid, out);
+}
+template<> HRESULT STDMETHODCALLTYPE TClassFactory<AircraftClass>::CreateInstance(IUnknown *outer, REFIID iid, void **out)
+{
+	return CreateLoadTarget<AircraftClass>(outer, iid, out);
+}
+template<> HRESULT STDMETHODCALLTYPE TClassFactory<HouseClass>::CreateInstance(IUnknown *outer, REFIID iid, void **out)
+{
+	return CreateLoadTarget<HouseClass>(outer, iid, out);
+}
+template<> HRESULT STDMETHODCALLTYPE TClassFactory<FactoryClass>::CreateInstance(IUnknown *outer, REFIID iid, void **out)
+{
+	return CreateLoadTarget<FactoryClass>(outer, iid, out);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x006F3270
 TechnoTypeClass const * TechnoClass::Techno_Type_Class(void) const
@@ -858,10 +935,21 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 	PrimaryFacing(x),
 	SecondaryFacing(x),
 	TargetingLaserTimer(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The derived Load reconstructs the vtables after TechnoClass::Load.
+	// Keep the allocated vectors and all pending fixup slots in place.
+	CurrentTargetThreatValues(x),
+	CurrentTargets(x),
+	AttackedTargets(x)
+#else
 	CurrentTargetThreatValues(0, 0),
 	CurrentTargets(0, 0),
 	AttackedTargets(0, 0)
+#endif
 {
+	// On x64 the original constructor already registered this address. Placement
+	// construction only repairs local vtables, even after a short read.
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	bool found = false;
 	for (int i = 0; i < Technos.Count(); i++) {
 		if (Technos[i] == this) {
@@ -869,15 +957,18 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 			break;
 		}
 	}
+#endif
 	TurretRotateSoundController.Init();
 	GattlingSoundController.Init();
 	UnusedGattlingSoundController.Init();
 	QueuedVoiceSoundController.Init();
 	QueuedVoiceIndex = -1;
 	PlayingVoiceIndex = -1;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (!found) {
 		Technos.Add(this);
 	}
+#endif
 }
 
 
@@ -927,8 +1018,11 @@ TechnoClass::~TechnoClass(void)
 	UnusedGattlingSoundController.FUN_00405C00();
 	QueuedVoiceSoundController.FUN_00405C00();
 
-	House = NULL;
+	YR_RAW_LINK(House) = NULL;
 	IsOwnedByPlayer = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresSW::ResetHover();
+#endif
 	Technos.Delete(this);
 	HousePtrTracker.Delete(this);
 
@@ -1139,8 +1233,14 @@ RadioMessageType TechnoClass::Receive_Message(RadioClass * from, RadioMessageTyp
 					if (cost != 0) {
 						House->Spend_Money(cost);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto repair = YR::Common::Combat::Engine::Heal(*this, step, INT_MAX,
+						YR::Common::Combat::Change::Repair);
+					EstimatedHealth = EstimatedHealth > INT_MAX - repair.Delta() ? INT_MAX : EstimatedHealth + int(repair.Delta());
+#else
 					Strength += step;
 					EstimatedHealth += step;
+#endif
 
 					if (Is_Foot() && ((FootClass *)this)->ParasiteEatingMe != NULL) {
 						((FootClass *)this)->ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;
@@ -1322,8 +1422,8 @@ static void Draw_Unit_Marker(ConvertClass & convert, ShapeSet const * shape, int
 	Rect const & window, ShapeFlags_Type effect = SHAPE_NORMAL, int height_offset = 0)
 {
 	if (Queue_Unit_Marker(*LogicalSurface, convert, shape, frame, point, window, effect)) return;
-	Draw_Shape(*LogicalSurface, convert, shape, frame, point, window,
-		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | effect), NULL, height_offset, ZGRAD_GROUND, 1000);
+	YR::Common::LocalCanvas(LogicalSurface, window).Image(&convert, shape, frame, point,
+		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | effect), height_offset);
 }
 #endif
 
@@ -1357,13 +1457,12 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 			PlayerPtr, Session.MultiplayerObserver, *Rule);
 		if ((markers.wrench || markers.power) && !Map[Get_Cell()].Is_Shrouded()) {
 			Point2D pixel;
-			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
-			markers.Draw(pixel, Frame, Options.Normalize_Delay(14) / 4,
+			if (YR::Common::Project(TacticalMap, Render_Coord(), pixel)) markers.Draw(pixel, Frame, Options.Normalize_Delay(14) / 4,
 				[&](ShapeSet const *shape, int frame, Point2D pos) {
 #if defined(YR_X64_DX11)
 					Draw_Unit_Marker(*MouseDrawer, shape, frame, pos, cliprect, SHAPE_ALPHA);
 #else
-					Draw_Shape(*LogicalSurface, *MouseDrawer, shape, frame, pos, cliprect,
+					YR::Common::LocalCanvas(LogicalSurface, cliprect).Image(MouseDrawer, shape, frame, pos,
 						ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
 #endif
 				});
@@ -2422,7 +2521,7 @@ int TechnoClass::Evaluate_Just_Cell(Cell const & cell) const
 }
 
 // FUNCTION: GAMEMD 0x006F8DF0
-AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & coord, bool onlyenemy) const
+AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & coord, bool onlyenemy) YR_THREAT_CONST
 {
 	ObjectClass const * bestobject = NULL;
 	int bestval = -1;
@@ -2981,7 +3080,7 @@ void TechnoClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (const int amount = Self_Heal_Amount()) {
-		Strength += amount;
+		YR::Common::Combat::Engine::SetHealth(*this, Strength + amount, YR::Common::Combat::Change::Heal);
 #else
 	if (Should_Self_Heal_Now()) {
 		Strength++;
@@ -4680,9 +4779,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					const bool tracked = target == TarCom;
+					auto* original = As_Object(target);
+					const YR::Common::Combat::Engine::Identity shooter(this), aim(original);
 					Coord end = Railgun_Beam_Damage(fire_coord, target, weapon);
+					if (!shooter.Matches(this)) return nullptr;
 					// A synchronous hit may detach the target before the remaining effects are built.
-					if (tracked && target != TarCom) target = &Map[end];
+					if ((tracked && target != TarCom) || !aim.Matches(original)) target = &Map[end];
 #else
 					Coord end = Railgun_Beam_Damage(fire_coord, target, weapon);
 #endif
@@ -4834,8 +4936,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				if (InOpenToppedTransport && Transporter && weapon->DecloakToFire) Transporter->Do_Uncloak();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (weapon->AmmoCost == 1) Reduce_Ammunition();
-				else if (RTTI != RTTI_AIRCRAFT) Spend_Ammo(weapon->AmmoCost);
+				YR::Common::Combat::Engine::CommitShot(*this, weapon->AmmoCost);
 #else
 				Reduce_Ammunition();
 #endif
@@ -4954,6 +5055,7 @@ bool TechnoClass::Player_Assign_Mission(MissionType order, AbstractClass * targe
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Group orders can originate from another selected object's cursor.
+	if (!YR::Common::Orders::CanOrder(*this)) return false;
 	if (order == MISSION_ATTACK && Techno_Type_Class()->NoManualFire) return false;
 	if (order == MISSION_UNLOAD && Manual_Unload_Blocked()) return false;
 #endif
@@ -4989,7 +5091,11 @@ bool TechnoClass::Player_Assign_Mission(MissionType order, AbstractClass * targe
 	{
 		TargetClass dest(destination);
 		TargetClass targ(target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Queue_Mission(TargetClass(this), order, targ, dest);
+#else
 		Queue_Mission(TargetClass(this), order, targ, dest);
+#endif
 	}
 	return(true);
 }
@@ -5000,6 +5106,7 @@ void __fastcall Planning_Refuse_Event(EventClass * event);
 bool TechnoClass::ClickedEvent(int event)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Orders::CanOrder(*this)) return false;
 	if (event == EventClass::DEPLOY && Manual_Unload_Blocked()) return false;
 #endif
 	EventClass ev(PlayerPtr->HeapID, (unsigned char)event, TargetClass(this));
@@ -5007,8 +5114,12 @@ bool TechnoClass::ClickedEvent(int event)
 		Planning_Refuse_Event(&ev);
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return OutList.Add(ev) != 0;
+#else
 	OutList.Add(ev);
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006FFEC0
@@ -5538,7 +5649,11 @@ void TechnoClass::Renovate(void)
 {
 	Mark(MARK_CHANGE);
 	int max_strength = Techno_Type_Class()->MaxStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Common::Combat::Engine::SetHealth(*this, max_strength, YR::Common::Combat::Change::Repair);
+#else
 	Strength = max_strength;
+#endif
 	EstimatedHealth = max_strength;
 	if (Fetch_RTTI() == RTTI_BUILDING) {
 		Repair(0);
@@ -5574,7 +5689,14 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 		if (!IsInLimbo) {
 			House->Tracking_Active_Remove(this, false);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			YR::Common::Combat::Engine::CaptureLoss capture(*this);
+			RegisterDestruction(NULL);
+		}
+#else
 		RegisterDestruction(NULL);
+#endif
 		newowner->PointTotal += Techno_Type_Class()->Cost_Of(House);
 		House->Tracking_Remove(this);
 		newowner->Tracking_Add(this);
@@ -5623,7 +5745,7 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 			for (int i = nodes.Count() - 1; i >= 0; --i) {
 				auto *slave = nodes[i] ? nodes[i]->Slave : nullptr;
 				if (slave && slave->SlaveOwner == this && slave->House != newowner) {
-					slave->Captured(newowner, false);
+					YR::Common::Engine::CaptureDependent(*slave, newowner, false);
 				}
 			}
 		}
@@ -5685,7 +5807,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (damage == 0 && !forced && warhead) {
 		if (!relative && !warhead->AllowZeroDamage) return RESULT_NONE;
 		if (IsIronCurtained() && Strength > 0 && warhead->Effect.Penetrate && !warhead->EffectsRequireDamage &&
-			(!warhead->EffectsRequireVerses || warhead->Versus(Techno_Type_Class()->Armor) > 0)) Effects.Apply(*this, *warhead);
+			(!warhead->EffectsRequireVerses || warhead->Versus(Techno_Type_Class()->Armor) > 0)) Effects.Apply(*this, *warhead, source);
 		const auto* type = Techno_Type_Class();
 		if (Strength > 0 && warhead->Has_Hit_Effects() && !IsBeingWarpedOut() && !IsIronCurtained()
 			&& !(warhead->Radiation && (type->ImmuneToRadiation || Has_Ability(ABILITY_RAD_IMMUNE)))
@@ -5727,7 +5849,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (IsIronCurtained() && !forced && !negative) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (warhead && warhead->Effect.Penetrate && !warhead->EffectsRequireDamage &&
-			(!warhead->EffectsRequireVerses || warhead->Versus(Techno_Type_Class()->Armor) > 0)) Effects.Apply(*this, *warhead);
+			(!warhead->EffectsRequireVerses || warhead->Versus(Techno_Type_Class()->Armor) > 0)) Effects.Apply(*this, *warhead, source);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (warhead ? warhead->CurtainLight(Rule->IronCurtainFlash) : Rule->IronCurtainFlash)
@@ -5829,13 +5951,22 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int beforeHit = Strength;
+	const YR::Common::Combat::Engine::Identity hitSource(source);
 #endif
 	ResultType result = ObjectClass::Take_Damage(damage, distance, warhead, source, forced, no_crew, house);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!negative && Strength > 0 && Strength < beforeHit && TClass->Healing.CombatDelay > 0)
+	if (result == RESULT_ALREADY_DESTROYED) return result;
+	if (source && !hitSource.Matches(source)) source = nullptr;
+	const YR::Common::Combat::Impact impact{result, {beforeHit, Strength,
+		negative ? YR::Common::Combat::Change::Heal : YR::Common::Combat::Change::Damage}};
+	if (!negative && impact.Survived() && impact.DealtDamage() && TClass->Healing.CombatDelay > 0)
 		SelfHealDelay = TClass->Healing.CombatDelay;
-	if (warhead && warhead->Has_Hit_Effects() && Strength > 0 && !forced && result != RESULT_ALREADY_DESTROYED) {
+	if (warhead && warhead->Has_Hit_Effects() && Strength > 0 && !forced) {
+		// A trigger may already have restored health. Keep the original hit gate.
+		const YR::Common::Combat::Engine::Identity target(warhead->KillDriver ? this : nullptr);
 		Apply_Hit_Effects(*warhead, result != RESULT_NONE && damage > 0, negative, source);
+		if (!target.Matches(this)) return RESULT_ALREADY_DESTROYED;
+		if (source && !hitSource.Matches(source)) source = nullptr;
 		if (DriverKilled) return result;
 	}
 #endif
@@ -6110,11 +6241,11 @@ void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage
 	if (wh.EffectsRequireVerses && wh.Versus(Techno_Type_Class()->Armor) <= 0.0) return;
 	if (wh.SonarDuration > (int)SonarLock) {
 		SonarLock = wh.SonarDuration;
-		if (Cloak == CLOAKED || Cloak == CLOAKING) Do_Uncloak();
+		if (YR::Common::Combat::ReadStatus(*this).HiddenOrCloaking()) Do_Uncloak();
 	}
 	if (wh.DisableWeaponsDuration > (int)WeaponLock) WeaponLock = wh.DisableWeaponsDuration;
 	if (wh.FlashDuration > 0 && wh.FlashDuration > (int)Flashing.FlashCount) Clicked_As_Target(wh.FlashDuration);
-	if (wh.Effect.Duration) Effects.Apply(*this, wh);
+	if (wh.Effect.Duration) Effects.Apply(*this, wh, source);
 	if (wh.KillDriver) AresStatus::Neutralize(*this, wh, source);
 }
 #endif
@@ -6196,14 +6327,37 @@ void TechnoClass::Credit_Kill_Experience(TechnoClass &killer, int points) const
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool DestructionTriggers(TechnoClass& victim, TechnoClass*& attacker, HouseClass* credited)
+{
+	const YR::Common::Combat::Engine::Identity target(&victim), source(attacker);
+	auto spring = [&](TEventType event) {
+		if (!victim.IsActive || !victim.Tag) return true;
+		victim.Tag->Spring(event, &victim);
+		if (!target.Matches(&victim)) return false;
+		if (attacker && !source.Matches(attacker)) attacker = nullptr;
+		return true;
+	};
+	if ((attacker || credited) && !spring(TEVENT_ATTACKED)) return false;
+	if ((attacker || credited) && !spring(TEVENT_DISCOVERED)) return false;
+	if (victim.Fetch_RTTI() == RTTI_UNIT) return true;
+	if ((attacker || credited) && !spring(TEVENT_DESTROYED)) return false;
+	return spring(TEVENT_DESTROYED_ANY) && spring(TEVENT_DESTROYED_ANY_X);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00702D40
 void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Combat::Engine::BeginSettlement(*this, !destroyer)) return;
 	if (destroyer && !BountyAwarded) AresBounty::Award(*this, *destroyer);
 #endif
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Tag && !DestructionTriggers(*this, destroyer, nullptr)) return;
+#else
 	if (IsActive && Tag && destroyer) Tag->Spring(TEVENT_ATTACKED, this);
 	if (IsActive && Tag && destroyer) Tag->Spring(TEVENT_DISCOVERED, this);
 	if (IsActive && Fetch_RTTI() != RTTI_UNIT) {
@@ -6211,6 +6365,7 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 		if (IsActive && Tag) Tag->Spring(TEVENT_DESTROYED_ANY, this);
 		if (IsActive && Tag) Tag->Spring(TEVENT_DESTROYED_ANY_X, this);
 	}
+#endif
 	if (!Techno_Type_Class()->DontScore) {
 		if (destroyer != NULL) {
 			if (destroyer->House->Is_Ally(this)) {
@@ -6288,8 +6443,15 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 // FUNCTION: GAMEMD 0x00703230
 void TechnoClass::Record_The_Kill(HouseClass * source)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Common::Combat::Engine::BeginSettlement(*this, false)) return;
+#endif
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TechnoClass* noAttacker = nullptr;
+	if (Tag && !DestructionTriggers(*this, noAttacker, source)) return;
+#else
 	if (IsActive && Tag && source) Tag->Spring(TEVENT_ATTACKED, this);
 	if (IsActive && Tag && source) Tag->Spring(TEVENT_DISCOVERED, this);
 	if (IsActive && Fetch_RTTI() != RTTI_UNIT) {
@@ -6297,6 +6459,7 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 		if (IsActive && Tag) Tag->Spring(TEVENT_DESTROYED_ANY, this);
 		if (IsActive && Tag) Tag->Spring(TEVENT_DESTROYED_ANY_X, this);
 	}
+#endif
 	if (source != NULL) {
 		if (source->Is_Ally(this)) {
 			points = 0;
@@ -7605,7 +7768,11 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 #endif
 	BASECLASS::Detach(target, all);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && target && target->Is_Foot()) {
+#else
 	if (all) {
+#endif
 		Cargo.Detach((FootClass *)target);
 	}
 
@@ -7640,7 +7807,14 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 	if (target == BeingManipulatedBy) {
 		BeingManipulatedBy = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A sold or directly deleted host can still be active and healthy.
+	// Keep these associations across a non-destructive full detach.
+	const bool retiring = all && target && target == YR::Common::Engine::retiring;
+	if (target == BunkerLinkedItem && (ScenarioInit || retiring)) {
+#else
 	if (target == BunkerLinkedItem && ScenarioInit) {
+#endif
 		BunkerLinkedItem = NULL;
 	}
 
@@ -7650,6 +7824,13 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 	}
 
 	if (target == Transporter && Transporter != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (retiring) {
+			Transporter = nullptr;
+			IsInTransport = false;
+			InOpenToppedTransport = false;
+		} else
+#endif
 		if (!Transporter->IsActive || !Transporter->Strength || ScenarioInit) {
 			Transporter = NULL;
 		}
@@ -7716,9 +7897,14 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		ClearDisguise();
 	}
 
-	for (int i = 0; i < 8; i++) {
-		if (ParticleSystems[i] == target) {
-			ParticleSystems[i] = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && !target->Is_Techno())
+#endif
+	{
+		for (int i = 0; i < 8; i++) {
+			if (ParticleSystems[i] == target) {
+				ParticleSystems[i] = NULL;
+			}
 		}
 	}
 
@@ -7785,6 +7971,10 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		BehindAnim = NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CurrentTargets.RemoveAll(target, &CurrentTargetThreatValues);
+	AttackedTargets.RemoveAll(target);
+#else
 	int index = -1;
 	for (int slot = 0; slot < CurrentTargets.Count(); slot++) {
 		if (target == CurrentTargets[slot]) {
@@ -7797,6 +7987,7 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		CurrentTargets.Delete((AbstractClass *)target);
 	}
 	AttackedTargets.Delete((AbstractClass *)target);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00707CB0
@@ -9479,53 +9670,90 @@ bool TechnoClass::Should_Self_Heal_Now(void) const
 // FUNCTION: GAMEMD 0x0070BF50
 HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CurrentTargetThreatValues.Clear();
+	CurrentTargets.Clear();
+	AttackedTargets.Clear();
+	if (Effects.Head) Effects.Clear();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The image contains pointers from the saved process, even if a later
+	// radio record was truncated. Never release or follow those addresses.
+	new (&CurrentTargetThreatValues) decltype(CurrentTargetThreatValues);
+	new (&CurrentTargets) decltype(CurrentTargets);
+	new (&AttackedTargets) decltype(AttackedTargets);
 	Effects.Head = nullptr;
-	if (SUCCEEDED(result) && FAILED(result = Effects.Load(stream))) return result;
+	// Planning tokens belong to the originating command session. The
+	// image may already be installed when a trailing radio read fails.
+	PlanningToken = nullptr;
+	if (FAILED(result)) {
+		// These slots would normally be cleared by Swizzle_Pointer below.
+		// A partial image owns none of the saved process's objects.
+		YR_RAW_LINK(House) = nullptr;
+		YR_RAW_LINK(CaptureManager) = nullptr;
+		YR_RAW_LINK(SpawnManager) = nullptr;
+		SlaveManager = nullptr;
+		YR_RAW_LINK(TemporalImUsing) = nullptr;
+		YR_RAW_LINK(Airstrike) = nullptr;
+		BehindAnim = nullptr;
+		DeployAnim = nullptr;
+		IsSubmittedToLayer = false;
+	}
 #endif
 	if (SUCCEEDED(result)) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		PlanningToken = NULL;
-		Swizzle_Pointer(&House);
-		for (int i = 0; i < 8; i++) {
-			Swizzle_Pointer(&ParticleSystems[i]);
-		}
-		Swizzle_Pointer(&InitialOwner);
-		Swizzle_Pointer(&BunkerLinkedItem);
-		Swizzle_Pointer(&ArchivedTarget);
-		Swizzle_Pointer(&QueueUpToEnter);
-		Swizzle_Pointer(&TarCom);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Swizzle_Pointer(&MobileLight);
 #endif
-		Swizzle_Pointer(&SuspendedTarCom);
-		Swizzle_Pointer(&CaptureManager);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A failed request latches the batch error. Continue clearing the
+		// remaining image pointers so cleanup never observes saved addresses.
+		NativeSave::RequestReference(YR_RAW_LINK(House), RTTI_HOUSE);
+		NativeSave::RequestReference(InitialOwner, RTTI_HOUSE);
+#else
+		Swizzle_Pointer(&YR_RAW_LINK(House));
+#endif
+		for (int i = 0; i < 8; i++) {
+			Swizzle_Pointer(&YR_RAW_LINK(ParticleSystems)[i]);
+		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+		Swizzle_Pointer(&InitialOwner);
+#endif
+		Swizzle_Pointer(&YR_RAW_LINK(BunkerLinkedItem));
+		Swizzle_Pointer(&YR_RAW_LINK(ArchivedTarget));
+		Swizzle_Pointer(&YR_RAW_LINK(QueueUpToEnter));
+		Swizzle_Pointer(&YR_RAW_LINK(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&YR_RAW_LINK(MobileLight));
+#endif
+		Swizzle_Pointer(&YR_RAW_LINK(SuspendedTarCom));
+		Swizzle_Pointer(&YR_RAW_LINK(CaptureManager));
 		Swizzle_Pointer(&OldTeam);
-		Swizzle_Pointer(&SpawnManager);
+		Swizzle_Pointer(&YR_RAW_LINK(SpawnManager));
 		Swizzle_Pointer(&SlaveManager);
 		Swizzle_Pointer(&SlaveOwner);
-		Swizzle_Pointer(&MindControlledBy);
+		Swizzle_Pointer(&YR_RAW_LINK(MindControlledBy));
 		Swizzle_Pointer(&MindControlledByHouse);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (HijackerHouse) Swizzle_Pointer(&HijackerHouse);
 #endif
 		Swizzle_Pointer(&OriginallyOwnedByHouse);
-		Swizzle_Pointer(&SpawnOwner);
+		Swizzle_Pointer(&YR_RAW_LINK(SpawnOwner));
 		Swizzle_Pointer(&Disguise);
 		Swizzle_Pointer(&DisguisedAsHouse);
-		Swizzle_Pointer(&TemporalImUsing);
+		Swizzle_Pointer(&YR_RAW_LINK(TemporalImUsing));
 		Swizzle_Pointer(&TemporalTargetingMe);
-		Swizzle_Pointer(&Airstrike);
-		Swizzle_Pointer(&DrainTarget);
-		Swizzle_Pointer(&DrainingMe);
-		Swizzle_Pointer(&Transporter);
-		Swizzle_Pointer(&DirectRockerLinkedUnit);
-		Swizzle_Pointer(&LocomotorTarget);
-		Swizzle_Pointer(&LocomotorSource);
-		Swizzle_Pointer(&BeingManipulatedBy);
+		Swizzle_Pointer(&YR_RAW_LINK(Airstrike));
+		Swizzle_Pointer(&YR_RAW_LINK(DrainTarget));
+		Swizzle_Pointer(&YR_RAW_LINK(DrainingMe));
+		Swizzle_Pointer(&YR_RAW_LINK(Transporter));
+		Swizzle_Pointer(&YR_RAW_LINK(DirectRockerLinkedUnit));
+		Swizzle_Pointer(&YR_RAW_LINK(LocomotorTarget));
+		Swizzle_Pointer(&YR_RAW_LINK(LocomotorSource));
+		Swizzle_Pointer(&YR_RAW_LINK(BeingManipulatedBy));
 		Swizzle_Pointer(&ChronoWarpedByHouse);
 		Swizzle_Pointer(&Cargo.CargoHold);
-		Swizzle_Pointer(&Wave);
+		Swizzle_Pointer(&YR_RAW_LINK(Wave));
 		Swizzle_Pointer(&DeployAnim);
 		Swizzle_Pointer(&BehindAnim);
 		Swizzle_Pointer(&MindControlRingAnim);
@@ -9545,6 +9773,18 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		QueuedVoiceSoundController.Init();
 		QueuedVoiceIndex = -1;
 		PlayingVoiceIndex = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Effects.Load(stream)) ||
+			FAILED(result = Load_Reference_Vector(stream, CurrentTargets.data, true)) ||
+			FAILED(result = Load_Native_Vector(stream, CurrentTargetThreatValues)) ||
+			CurrentTargets.Count() != CurrentTargetThreatValues.Count() ||
+			FAILED(result = Load_Reference_Vector(stream, AttackedTargets.data, true))) {
+			CurrentTargets.Clear();
+			CurrentTargetThreatValues.Clear();
+			AttackedTargets.Clear();
+			return Swizzler.Fail(FAILED(result) ? result : STG_E_INVALIDHEADER);
+		}
+#endif
 		result = S_OK;
 	}
 	return(result);
@@ -9554,8 +9794,12 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 HRESULT STDMETHODCALLTYPE TechnoClass::Save(IStream * stream, BOOL cleardirty)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CurrentTargets.Count() != CurrentTargetThreatValues.Count()) return STG_E_INVALIDHEADER;
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	return FAILED(result) ? result : Effects.Save(stream);
+	if (FAILED(result) || FAILED(result = Effects.Save(stream)) ||
+		FAILED(result = Save_Reference_Vector(stream, CurrentTargets)) ||
+		FAILED(result = Save_Native_Vector(stream, CurrentTargetThreatValues))) return result;
+	return Save_Reference_Vector(stream, AttackedTargets);
 #else
 	BASECLASS::Save(stream, cleardirty);
 	return(S_OK);
@@ -9567,7 +9811,7 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	crc(BountyAwarded);
+	crc(BountyAwarded); crc(DestructionSettled);
 	crc(DriverKilled); crc(SurvivorsDone);
 	crc(OperatorDeactivated); crc(PowerDeactivated);
 	if (TClass && TClass->Gunner) { crc(CurrentWeaponNumber); crc(CurrentTurretNumber); }
@@ -9717,7 +9961,20 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 	Coord final_impact = coord;
 
 	Vector3 delta = end - start;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the existing ordered beam list and its duplicate check. Store the
+	// registration in the same allocation before the first synchronous hit.
+	struct BeamTarget {
+		ObjectClass* object;
+		YR::Common::Combat::Engine::Identity identity;
+		BeamTarget(ObjectClass* p = nullptr) : object(p), identity(p) {}
+		bool operator==(const BeamTarget& other) const { return object == other.object; }
+	};
+	DynamicVectorClass<BeamTarget> targets;
+	const YR::Common::Combat::Engine::Identity shooter(this);
+#else
 	DynamicVectorClass<ObjectClass *> targets;
+#endif
 
 	for (int i = 0; i < RAILGUN_STEPS; i++) {
 		final_impact = Lerp(coord, center, i * (1.0f / (RAILGUN_STEPS - 1)));
@@ -9789,7 +10046,14 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 
 	for (int j = 0; j < targets.Count(); j++) {
 		int damage = weapon->AmbientDamage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto& hit = targets[j];
+		if (!hit.identity.Matches(hit.object)) continue;
+		hit.object->Take_Damage(damage, 0, weapon->WarheadPtr, this);
+		if (!shooter.Matches(this)) return center;
+#else
 		targets[j]->Take_Damage(damage, 0, weapon->WarheadPtr, this);
+#endif
 	}
 
 	// If the impact was a cell and contains a collapseable cliff, try to collapse it.
@@ -11294,12 +11558,13 @@ bool UnitClass::IsDeactivated(void) const
 void TechnoClass::Reactivate()
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (DriverKilled) return;
+	const unsigned reasons = YR::Common::Combat::DisabledBy(*this);
+	if (reasons & YR::Common::Combat::Driver) return;
 	if (RTTI == RTTI_UNIT && !AresOperator::Operated(*this)) {
 		if (Deactivated) OperatorDeactivated = true;
 		return;
 	}
-	if (EMPLockRemaining) {
+	if (reasons & YR::Common::Combat::Emp) {
 		// A powered-unit center may return before the EMP expires.
 		if (Deactivated && Techno_Type_Class()->Needs_Power_Center()) EMPDeactivated = true;
 		return;

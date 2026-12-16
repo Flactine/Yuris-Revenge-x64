@@ -47,8 +47,16 @@ class PriorityQueueClass
 		void Heapify(int index);
 
 		int Count(void) const { return(ActiveCount); }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Read active entries in heap order without disturbing equal priorities.
+		T const & Heap_Entry(int index) const { return *Heap[index + 1]; }
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Load(IStream *stream, T *nodes, int used = -1);
+#else
 		bool Load(IStream * stream, T * nodes);
+#endif
 		bool Save(IStream * stream, T * nodes);
 
 	private:
@@ -277,6 +285,55 @@ inline void PriorityQueueClass<T>::Heapify(int index)
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Only live slots have node addresses. Keep the heap order, including ties,
+// and never replace the allocated capacity with a count from the stream.
+template<typename T>
+bool PriorityQueueClass<T>::Load(IStream *stream, T *nodes, int used)
+{
+	Clear();
+	if (used == -1) used = Size;
+	int header[2];
+	ULONG bytes = 0;
+	if (!stream || !nodes || used < 0 || used > Size ||
+		stream->Read(header, sizeof(header), &bytes) != S_OK || bytes != sizeof(header) ||
+		header[1] != Size || header[0] < 0 || header[0] >= Size || header[0] > used) return false;
+	int indices[128];
+	for (int first = 0; first < header[0];) {
+		const int count = (header[0] - first < 128) ? header[0] - first : 128;
+		const ULONG size = count * sizeof(int);
+		if (stream->Read(indices, size, &bytes) != S_OK || bytes != size) return false;
+		for (int i = 0; i < count; ++i) {
+			if (unsigned(indices[i]) >= unsigned(used)) return false;
+			Heap[++first] = &nodes[indices[i]];
+			Record_Node_Address(Heap[first]);
+		}
+	}
+	ActiveCount = header[0];
+	return true;
+}
+
+template<typename T>
+bool PriorityQueueClass<T>::Save(IStream *stream, T *nodes)
+{
+	const int header[] = {ActiveCount, Size};
+	ULONG bytes = 0;
+	if (!stream || !nodes || stream->Write(header, sizeof(header), &bytes) != S_OK ||
+		bytes != sizeof(header)) return false;
+	int indices[128];
+	for (int first = 0; first < ActiveCount;) {
+		const int count = ActiveCount - first < 128 ? ActiveCount - first : 128;
+		for (int i = 0; i < count; ++i) {
+			const auto offset = reinterpret_cast<uintptr_t>(Heap[++first]) - reinterpret_cast<uintptr_t>(nodes);
+			if (offset % sizeof(T) || offset / sizeof(T) >= unsigned(Size)) return false;
+			indices[i] = int(offset / sizeof(T));
+		}
+		const ULONG size = count * sizeof(int);
+		if (stream->Write(indices, size, &bytes) != S_OK || bytes != size) return false;
+	}
+	return true;
+}
+#else
 template<typename T>
 bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
 {
@@ -288,10 +345,6 @@ bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
 		return(false);
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	MaxNodePointer = 0;
-	MinNodePointer = UINTPTR_MAX;
-#endif
 	for (int slot = 0; slot < Size; slot++) {
 		int index;
 		if (FAILED(stream->Read(&index, sizeof(index), NULL))) {
@@ -300,18 +353,12 @@ bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
 
 		Heap[slot] = &nodes[index];
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (slot > 0 && slot <= ActiveCount) {
-			Record_Node_Address(Heap[slot]);
-		}
-#else
 		if ((unsigned &)Heap[slot] > MaxNodePointer) {
 			MaxNodePointer = (unsigned &)Heap[slot];
 		}
 		if ((unsigned &)Heap[slot] < MinNodePointer) {
 			MinNodePointer = (unsigned &)Heap[slot];
 		}
-#endif
 	}
 
 	return(true);
@@ -338,6 +385,8 @@ bool PriorityQueueClass<T>::Save(IStream * stream, T * nodes)
 
 	return(true);
 }
+
+#endif
 
 #undef PARENT
 #undef LEFT_CHILD

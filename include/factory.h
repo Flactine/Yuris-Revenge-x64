@@ -13,13 +13,22 @@ template<class T> class DynamicVectorClass;
 class TechnoTypeClass;
 class TechnoClass;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Common::Production::Engine { struct Orders; }
+#endif
+
 class FactoryClass : public AbstractClass
 {
 		friend class HouseClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        friend struct YR::Common::Production::Engine::Orders;
+        bool Cancel_Current(int &refund);
+#endif
 
 		typedef AbstractClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		friend void Recalc_House_Factories(HouseClass *house);
 
 	public:
@@ -111,7 +120,7 @@ class FactoryClass : public AbstractClass
 
 		DynamicVectorClass<const TechnoTypeClass *> QueuedObjects;
 
-		TechnoClass * Object;
+		YR_OBJECT_LINK(TechnoClass, Object);
 
 		bool OnHold;
 

@@ -16,14 +16,14 @@ $engine = (Resolve-Path -LiteralPath $EngineSourceDirectory).Path
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $build
 
-# The off-screen fixture includes the production queue to inspect pending and published draws.
+# The off-screen fixture links the production queue to inspect pending and published draws.
 $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
     "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$engine/modern")
 Push-Location -LiteralPath $out
 try {
-    $sources = @("$PSScriptRoot/terrain_smudge_check.cpp", "$repo/src/tactical.cpp", "$repo/src/smudtype.cpp",
+    $sources = @("$engine/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/terrain_smudge_check.cpp", "$repo/src/tactical.cpp", "$repo/src/smudtype.cpp",
         "$repo/src/cell.cpp", "$repo/src/abuffer.cpp", "$repo/src/zbuffer.cpp",
         "$repo/src/dsurface.cpp", "$repo/src/xsurface.cpp",
         "$engine/modern/display/dx11_sprite_raster.cpp", "$engine/modern/game/gpu_shroud.cpp")

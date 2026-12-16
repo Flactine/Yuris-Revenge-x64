@@ -60,6 +60,11 @@ enum class SceneRasterMode : unsigned {
     WhiteBlend = 0x405, // In-place channel-wise fade toward white.
 };
 
+constexpr bool Is_Transition(SceneRasterMode mode)
+{
+    return mode == SceneRasterMode::Chrono || mode == SceneRasterMode::WhiteBlend;
+}
+
 constexpr bool Is_Blend(SceneRasterMode mode)
 {
     return mode >= SceneRasterMode::Blend25 && mode <= SceneRasterMode::Blend75;
@@ -114,6 +119,26 @@ struct SpriteRasterCommand {
     unsigned voxelX = 0;
     unsigned voxelY = 0;
 
+    static constexpr SpriteRasterCommand Base_Update(int x, int y, unsigned row)
+    {
+        return {x, y, 1, 1, row, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0};
+    }
+
+    constexpr void Bind_Voxel(unsigned slot, unsigned left, unsigned top)
+    {
+        voxelSlot = slot;
+        voxelX = left;
+        voxelY = top;
+    }
+    constexpr void Bind_Ordered_RLE(unsigned pitch, unsigned depthOrigin)
+    {
+        voxelSlot = NoVoxel;
+        voxelX = pitch;
+        voxelY = depthOrigin;
+    }
+    constexpr void Bind_Crop(unsigned word) { voxelX = AliasOrigin | word; }
+    constexpr unsigned Ordered_Pitch() const { return voxelX; } // After resolving a crop.
+    constexpr unsigned Depth_Origin() const { return voxelY; }
     bool Ordered_RLE() const { return voxelSlot == NoVoxel && voxelX != 0; }
     bool Cropped_RLE() const { return Ordered_RLE() && (voxelX & AliasOrigin); }
     unsigned Crop_Word() const { return voxelX & ~AliasOrigin; }
@@ -156,6 +181,19 @@ struct SpriteRasterRow {
     // mutable header and rleSize bounds the tokens consumed by a single row.
     unsigned firstColumn = 0;
     unsigned pixelCount = 0; // TMP or raw index count, or biased ordered input address.
+
+    constexpr void Bind_Live_Bytes(unsigned relative)
+    {
+        pixelCount = SpriteRasterCommand::AliasOrigin + relative;
+    }
+    constexpr unsigned Live_Offset() const { return pixelCount - SpriteRasterCommand::AliasOrigin; }
+    // A warp stores its phase in firstColumn, never a mutable header.
+    constexpr unsigned Header_Bytes(SceneRasterMode mode) const { return Is_Warp(mode) ? 0 : firstColumn; }
+    constexpr bool Header_Fits(SceneRasterMode mode, unsigned cursor) const
+    {
+        const auto bytes = Header_Bytes(mode);
+        return cursor <= bytes && bytes - cursor >= 2 && rleSize <= bytes - cursor - 2;
+    }
 };
 
 // A cropped ordered command still starts decoding at its original first
@@ -272,6 +310,12 @@ struct SpriteRasterInput {
     ChronoView chrono{};
 };
 
+enum class RasterFailure : unsigned {
+    None, UnsupportedDevice, InvalidInput, ContextMismatch, Initialization,
+    MissingOutput, Shader, Chrono, Inputs, WarpSnapshot, Radar, Projection,
+    Alpha, Restore, DeviceRemoved, Allocation
+};
+
 class Dx11SpriteRaster {
 public:
     Dx11SpriteRaster();
@@ -281,6 +325,8 @@ public:
     // Rendering and consuming the view belong to the same immediate context.
     ID3D11ShaderResourceView* Render(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input);
+    ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
+        const SpriteRasterInput& input, RasterFailure& failure);
 
 private:
     struct State;

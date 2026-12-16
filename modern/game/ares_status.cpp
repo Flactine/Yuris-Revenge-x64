@@ -6,6 +6,8 @@
 #include "ares_status.h"
 #include "ares_hijack.h"
 #include "ares_conversion.h"
+#include "game/engine_lifetime.h"
+#include "game/engine_combat.h"
 #include "globals.h"
 #include "_rules.h"
 #include "rules.h"
@@ -31,7 +33,7 @@
 namespace AresStatus {
 void Promotion(TechnoClass &object, bool silent)
 {
-    const int rank = object.Veterancy.Remaining_Levels();
+    const int rank = YR::Common::Combat::ReadStatus(object).remainingLevels;
     const int previous = object.CurrentRanking;
     if (previous == rank) return;
     object.CurrentRanking = rank;
@@ -92,6 +94,7 @@ static void Evacuate(FootClass &vehicle, TechnoClass *source)
     while (vehicle.Cargo.Is_Something_Attached()) {
         auto *p = vehicle.RemoveFirstPassenger();
         if (!p) break;
+        const YR::Common::Engine::UnloadScope unloading(p);
         p->Transporter = nullptr;
         if (type.OpenTopped) vehicle.ExitedOpenTopped(p);
         if (driver && AresHijack::IsOperator(type, *p->Techno_Type_Class())) {

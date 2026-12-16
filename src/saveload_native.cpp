@@ -4,6 +4,7 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "saveload.h"
+#include "game/engine_scenario.h"
 #include "ilinkstm.h"
 #include "persiststream.h"
 #include "saveformat.h"
@@ -11,6 +12,7 @@
 #include "persistence/load_scenario.h"
 #include "persistence/save_file.h"
 #include "persistence/save_stream.h"
+#include <optional>
 
 extern "C" const CLSID CLSID_CompressStream;
 void __cdecl FUN_004068E0(char const *format, ...);
@@ -18,12 +20,18 @@ _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 
 bool Load_Game(const char *file_name)
 {
+	// A notification is read-only. Reject reentry before constructing a
+	// transition, otherwise rejection itself would recursively notify.
+	if (!YR::Common::Engine::CanSwitch()) return false;
+	YR::Common::Engine::Transition transition(YR::Common::Phase::Loading);
 	std::wstring path;
 	if (FAILED(NativeSave::FilePath(file_name, path))) return false;
 
 	FUN_004068E0("\nLOADING GAME [%s]\n", file_name);
 
 	bool loaded;
+	std::optional<SwizzleLoadScope> pending;
+	std::optional<NativeSave::RandomState> previous, saved;
 	{
 		IStoragePtr storage;
 		if (FAILED(StgOpenStorage(path.c_str(), nullptr, STGM_READ | STGM_SHARE_DENY_WRITE, nullptr, 0, &storage))) {
@@ -32,10 +40,10 @@ bool Load_Game(const char *file_name)
 
 		// Use a single handle so that the version check and payload refer to the same file.
 		SaveVersionInfo info;
-		if (FAILED(info.Load(storage)) || !SaveFormat::Accepts(info.Get_Version(), info.Get_Internal_Version())) {
+		if (FAILED(info.Load(storage)) || !info.MatchesNativeFormat()) {
 			return false;
 		}
-		// This entry point reads an offline scenario (Get_All(stream, false)).
+		// This entry point reads an offline scenario.
 		// Reject renamed network saves before pausing or clearing the game.
 		const int type = info.Get_Game_Type();
 		if (!NativeSave::IsOffline(type)) return false;
@@ -55,16 +63,32 @@ bool Load_Game(const char *file_name)
 		if (FAILED(link->Link_Stream(content))) return false;
 
 		// The old scenario is only touched once all file and stream setup has succeeded.
-		SwizzleLoadScope swizzleScope;
+		previous = NativeSave::CaptureRandom();
+		if (!transition.Begin(type)) {
+			link->Unlink_Stream(nullptr);
+			return false;
+		}
+		pending.emplace();
 		NativeSave::BeginScenarioLoad(type);
-		loaded = NativeSave::ReadScenario(stream);
+		loaded = NativeSave::ReadScenario(stream, saved);
 		const HRESULT unlinked = link->Unlink_Stream(nullptr);
-		loaded = loaded && SUCCEEDED(unlinked) && SUCCEEDED(Swizzler.Reset());
+		loaded = loaded && SUCCEEDED(unlinked);
 	}
-	// Both the file and pending swizzle slots are released before either outcome.
-	if (!loaded) return false;
+	// Close the file first. Only transfer ownership once the restored roots
+	// also belong to the scenario registries.
+	loaded = loaded && saved && SUCCEEDED(Swizzler.ResolveChecked(NativeSave::ValidateScenarioRoots));
+	pending.reset();
+	if (!loaded) {
+		NativeSave::DiscardScenarioRestore();
+		NativeSave::RestoreRandom(*previous);
+		return false;
+	}
 
 	NativeSave::FinishScenarioLoad();
+	// Constructors, pointer fixups and activation are outside simulation time.
+	// Observers must see exactly the state at the saved frame.
+	NativeSave::RestoreRandom(*saved);
+	transition.Commit();
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return true;
 }

@@ -33,7 +33,7 @@
 #include <string>
 #include <vector>
 
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 
 extern const char Keys[];
 extern RGBClass DAT_00B0FA1C;

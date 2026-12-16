@@ -106,7 +106,9 @@ void Check_Vqa_Radar(const char* path, Dx11Driver driver)
             && sidebar->Get_Pixel({20, 50}) == Base, "VQA radar native plane");
         player.Pause(true);
         publish();
-        display.radar.Release_Device();
+        Release_Presentation_Resources(display);
+        Release_Presentation_Resources(display);
+        Check(display.radar.restore && display.radar.vqa == player.Player, "retain paused radar after retries");
         Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace VQA radar device");
         publish();
         Check(radarCues == 1, "device recovery did not replay subtitle notification");
@@ -190,7 +192,10 @@ void Check_Vqa_Playback(Dx11Driver driver)
                 CurrentVQ = movie.get();
                 Movie_Update_Visible_Surface();
                 CurrentVQ = nullptr;
-                display.fullscreen.Release_Device();
+                Release_Presentation_Resources(display);
+                Release_Presentation_Resources(display);
+                Check(display.fullscreen.restore && display.fullscreen.vqa == movie.get(),
+                    "retain paused VQA after retries");
                 Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "VQA restore device");
                 Compare_Pixels({1193, 661}, Base, true, expected);
                 Movie_Resume(movie.get());

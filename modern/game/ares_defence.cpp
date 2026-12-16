@@ -197,7 +197,7 @@ bool Transfer(BuildingClass &from, BuildingClass &to, bool execute)
             if (to.Occupants.Add(unit)) continue;
         }
         // Compact once, preserving firing order even for mixed garrisons.
-        if (kept != i) from.Occupants[kept] = unit;
+        if (kept != i) from.Occupants.Replace(kept, unit);
         ++kept;
     }
     if (kept != count) {

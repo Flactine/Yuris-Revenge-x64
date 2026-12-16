@@ -312,6 +312,7 @@ void TemporalClass::FUN_0071AB60(AbstractClass * ptr)
 		if (Target != NULL) {
 			LetGo();
 			Target = NULL;
+			YR_LINKS_CHANGED(Owner);
 		}
 	} else if (ptr == Target) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -356,6 +357,7 @@ void TemporalClass::LetGo(void)
 		}
 	}
 	Target = NULL;
+	YR_LINKS_CHANGED(Owner);
 	PrevTemporal = NULL;
 	NextTemporal = NULL;
 	SourceSW = NULL;
@@ -369,6 +371,7 @@ void TemporalClass::FUN_0071ACB0(void)
 		Target->TemporalTargetingMe = NULL;
 		Target->BeingWarpedOut = false;
 		Target = NULL;
+		YR_LINKS_CHANGED(Owner);
 	}
 }
 
@@ -400,6 +403,7 @@ void TemporalClass::JustLetGo(void)
 		Target->BeingWarpedOut = false;
 		Target->TemporalTargetingMe = NULL;
 		Target = NULL;
+		YR_LINKS_CHANGED(Owner);
 	}
 	if (PrevTemporal != NULL) {
 		if (PrevTemporal->NextTemporal == this) {
@@ -425,6 +429,7 @@ void TemporalClass::JustLetGo(void)
 void TemporalClass::FUN_0071ADB0(void)
 {
 	Target = NULL;
+	YR_LINKS_CHANGED(Owner);
 	PrevTemporal = NULL;
 	NextTemporal = NULL;
 	SourceSW = NULL;
@@ -444,6 +449,7 @@ void TemporalClass::Detach(void)
 	Target->BeingWarpedOut = false;
 	Target->TemporalTargetingMe = NULL;
 	Target = NULL;
+	YR_LINKS_CHANGED(Owner);
 	if (PrevTemporal != NULL) {
 		if (PrevTemporal->NextTemporal == this) {
 			PrevTemporal->NextTemporal = NULL;
@@ -519,6 +525,7 @@ void TemporalClass::Fire(TechnoClass * target)
 
 	if (CanWarpTarget(target) && Owner->TemporalTargetingMe == NULL) {
 		Target = target;
+		YR_LINKS_CHANGED(Owner);
 		if (Target->TemporalTargetingMe == NULL) {
 			Target->TemporalTargetingMe = this;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

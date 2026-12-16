@@ -183,9 +183,12 @@ static void AreaChecks(RulesClass& rules)
         wh.SpreadFactor = 3;
         wh.PercentAtMax = 1;
         const int count = Anims.Count();
+        const int layerCount = Map.Layer[LAYER_GROUND].Count();
         host.Effects.Apply(host, buff);
         AnimClass *anim = Anims.Count() == count + 1 ? Anims[count] : nullptr;
         Check(anim && anim->Owner == &owner && anim->OwnerObject == &host, "AE animation belongs to its host");
+        Check(anim && (!anim->IsInLimbo || anim->Layer == LAYER_NONE),
+            "an attached animation awaiting map entry has no layer registration");
         if (anim) {
             auto tick = [&]() {
                 anim->SkipProcessOnce = false;
@@ -220,6 +223,8 @@ static void AreaChecks(RulesClass& rules)
         host.Effects.Hide(true);
         if (anim && ObjectsToDelete.Delete(anim)) delete anim;
         host.Effects.Clear();
+        Check(Anims.Count() == count && Map.Layer[LAYER_GROUND].Count() == layerCount,
+            "repeated attach and transport removal restore animation and layer counts");
         host.IsDown = friendUnit.IsDown = b.IsDown = false;
         host.IsInLimbo = friendUnit.IsInLimbo = b.IsInLimbo = true;
     }

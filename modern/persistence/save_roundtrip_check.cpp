@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "game/engine_scenario.h"
 #include "cstream.h"
 #include "persiststream.h"
 #include "saveformat.h"
@@ -25,6 +26,57 @@ void Require(bool result, const char *message)
     if (!result) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
 }
 
+int Frame = 0;
+
+namespace {
+using namespace YR::Common;
+std::array<ScenarioNotice, 32> notices;
+unsigned recorded{};
+void Record(const ScenarioNotice& notice) noexcept {
+    Require(recorded < notices.size(), "bounded lifecycle trace");
+    const auto now = Scenario();
+    Require(now.generation == notice.state.generation && now.phase == notice.state.phase &&
+        now.mode == notice.state.mode && now.frame == notice.state.frame, "synchronous scenario snapshot");
+    if (notice.event == ScenarioEvent::Clearing)
+        Require(now.phase == Phase::Clearing && !now.Accepts(now.generation), "N02 closes queries immediately");
+    notices[recorded++] = notice;
+}
+unsigned calls{};
+void Replacement(const ScenarioNotice&) noexcept { calls = 10 * calls + 3; }
+void Removed(const ScenarioNotice&) noexcept { calls = 10 * calls + 2; }
+void First(const ScenarioNotice& outer) noexcept {
+    calls = 10 * calls + 1;
+    Require(StopObservingScenario(0, First) && StopObservingScenario(1, Removed) &&
+        ObserveScenario(1, Replacement), "remove current and replace next");
+    YR::Common::Engine::Notify(ScenarioEvent::LoadRejected);
+    Require(outer.event == ScenarioEvent::Ready, "nested notice preserves outer payload");
+}
+void CheckManagement() {
+    Require(ObserveScenario(0, First) && ObserveScenario(1, Removed) &&
+        !ObserveScenario(1, Removed) && !ObserveScenario(32, Removed), "fixed priorities");
+    YR::Common::Engine::Notify(ScenarioEvent::Ready);
+    Require(calls == 13 && StopObservingScenario(1, Replacement) &&
+        !StopObservingScenario(1, Replacement), "new listener only runs in nested dispatch");
+    Require(ObserveScenario(2, Record), "register lifecycle recorder");
+    auto start = [] {
+        YR::Common::Engine::Transition start(Phase::Initializing);
+        start.Begin(5);
+        { YR::Common::Engine::ClearingScope clear;
+          Require(Scenario().phase == Phase::Clearing, "clear inside initialization"); }
+        Require(Scenario().phase == Phase::Initializing, "continue initialization");
+        start.Commit();
+    };
+    start();
+    const auto previous = Scenario();
+    start();
+    Require(recorded == 3 && notices[0].event == ScenarioEvent::Ready &&
+        notices[1].event == ScenarioEvent::Clearing && notices[1].state.generation == previous.generation &&
+        notices[2].event == ScenarioEvent::Ready && !Scenario().Accepts(previous.generation),
+        "same map restart retires old generation once");
+    recorded = 0;
+}
+}
+
 // A self-made native object graph, using the engine's record and stream code.
 // It deliberately contains no game assets or claims to model a full scenario.
 struct Node { Node *next; int value; };
@@ -42,19 +94,19 @@ std::array<unsigned char, TailSize> Tail()
 }
 
 class SaveFixture {
-    std::string directory;
+    std::wstring directory;
 public:
     std::string name;
     std::wstring path;
     SaveFixture() {
-        char root[MAX_PATH], folder[MAX_PATH];
-        Require(GetTempPathA(MAX_PATH, root) && GetTempFileNameA(root, "YRR", 0, folder), "temporary save path");
-        Require(DeleteFileA(folder) && CreateDirectoryA(folder, nullptr), "temporary save directory");
+        wchar_t root[MAX_PATH], folder[MAX_PATH];
+        Require(GetTempPathW(MAX_PATH, root) && GetTempFileNameW(root, L"YRR", 0, folder), "temporary save path");
+        Require(DeleteFileW(folder) && CreateDirectoryW(folder, nullptr), "temporary save directory");
         directory = folder;
-        name = directory + "\\" + std::string(90, 'x') + ".sav";
+        name = YR::Unicode::Utf8(directory) + "\\" + std::string(90, 'x') + ".sav";
         Require(NativeSave::FilePath(name.c_str(), path) == S_OK, "native save path");
     }
-    ~SaveFixture() { DeleteFileW(path.c_str()); RemoveDirectoryA(directory.c_str()); }
+    ~SaveFixture() { DeleteFileW(path.c_str()); RemoveDirectoryW(directory.c_str()); }
 };
 
 HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
@@ -125,7 +177,7 @@ HRESULT Load(const std::wstring &path, Graph &graph, unsigned &objectReads)
     SaveVersionInfo metadata;
     result = metadata.Load(storage);
     if (FAILED(result)) return result;
-    if (!SaveFormat::Accepts(metadata.Get_Version(), metadata.Get_Internal_Version())) return STG_E_OLDFORMAT;
+    if (!metadata.MatchesNativeFormat()) return STG_E_OLDFORMAT;
     IStreamPtr contents;
     result = storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &contents);
     if (FAILED(result)) return result;
@@ -201,6 +253,19 @@ public:
     HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
 };
 
+namespace {
+constexpr int savedSeed = 7819;
+Random2Class SavedGenerator()
+{
+    Random2Class generator(savedSeed);
+    generator();
+    generator();
+    return generator;
+}
+int matchSeed = 743;
+Random2Class matchRandom(matchSeed);
+}
+
 struct ScenarioFixture {
     Graph graph;
     const SaveFixture &file;
@@ -209,27 +274,113 @@ struct ScenarioFixture {
     bool active = true;
     bool paused = false;
     bool finished = false;
+    bool wrongCategory = false;
+    unsigned rebuilds = 0, discards = 0;
+    Node *derived = nullptr;
+    int priorSeed = matchSeed;
+    unsigned long long priorRandom = matchRandom.Diagnostic_State_Hash();
 };
 
 ScenarioFixture *scenario;
+void CheckLoadBoundary(const ScenarioNotice& notice) noexcept
+{
+    Require(!CommandsAllowed(), "no commands during load callbacks");
+    if (notice.event == ScenarioEvent::Clearing) return;
+    Require(!COMRefCount, "load outcome follows stream release");
+    IStoragePtr reopened;
+    Require(StgOpenStorage(scenario->file.path.c_str(), nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+        nullptr, 0, &reopened) == S_OK, "file already released at load notification");
+    if (notice.event == ScenarioEvent::Restored) {
+        Require(matchSeed == savedSeed && matchRandom.Diagnostic_State_Hash() == SavedGenerator().Diagnostic_State_Hash(),
+            "restored observers see the saved stream before any activation draws");
+        Require(scenario->rebuilds == 1 && !scenario->discards && scenario->derived == &scenario->graph.second &&
+            scenario->finished && scenario->active && notice.state.Accepts(notice.state.generation),
+            "N05 follows activation");
+        CheckGraph(scenario->graph);
+        // Unsubscribe this probe first so a regression fails without recursion.
+        Require(StopObservingScenario(3, CheckLoadBoundary) && !Load_Game(scenario->file.name.c_str()) &&
+            ObserveScenario(3, CheckLoadBoundary) && Scenario().Accepts(notice.state.generation),
+            "reentrant load cannot start another transition or emit a rejection");
+    } else if (notice.event == ScenarioEvent::RestoreFailed) {
+        Require(matchSeed == scenario->priorSeed && matchRandom.Diagnostic_State_Hash() == scenario->priorRandom,
+            "failure observers see the previous random stream even after cleanup");
+        Require(!scenario->rebuilds && scenario->discards == 1 && !scenario->derived &&
+            notice.state.phase == Phase::Idle && notice.state.mode == -1 && !scenario->finished &&
+            !scenario->active && !scenario->graph.first.next && !scenario->graph.second.next,
+            "N06 leaves failed references unpublished");
+    } else {
+        Require(matchSeed == scenario->priorSeed && matchRandom.Diagnostic_State_Hash() == scenario->priorRandom,
+            "preflight rejection leaves the random stream untouched");
+        Require(notice.event == ScenarioEvent::LoadRejected && notice.state.phase == Phase::Running &&
+            scenario->active && !scenario->paused, "preflight N06 preserves the running scenario");
+    }
+}
 void __cdecl FUN_004068E0(const char *, ...) {}
+
+NativeSave::RandomState NativeSave::CaptureRandom()
+{
+    return {matchRandom, matchSeed};
+}
+
+void NativeSave::RestoreRandom(const RandomState &state)
+{
+    matchRandom = state.generator;
+    matchSeed = state.seed;
+}
 
 void NativeSave::BeginScenarioLoad(int gameType)
 {
+    Require(Scenario().phase == Phase::Loading, "preflight complete before load begins");
+    matchRandom();
+    YR::Common::Engine::ClearingScope clear;
     scenario->type = gameType;
     scenario->paused = true;
     scenario->active = false;
 }
 
-bool NativeSave::ReadScenario(IStream *stream)
+bool NativeSave::ReadScenario(IStream *stream, std::optional<RandomState> &saved)
 {
+    Require(Scenario().phase == Phase::Loading && !Scenario().Accepts(Scenario().generation),
+        "internal clear resumes loading with queries closed");
+    matchSeed = savedSeed;
+    matchRandom = SavedGenerator();
+    saved = CaptureRandom();
+    matchRandom(); // Simulate an object constructor after the scenario image.
     return SUCCEEDED(ReadGraph(stream, scenario->graph, scenario->objectReads));
+}
+
+bool NativeSave::ValidateScenarioRoots()
+{
+    Require(Scenario().phase == Phase::Loading && !COMRefCount, "root validation before activation");
+    auto &graph = scenario->graph;
+    DynamicVectorClass<Node *> category;
+    category.Add(scenario->wrongCategory ? &graph.first : &graph.second);
+    return ValidRoot(graph.first.next, category, Presence::Required);
+}
+
+void NativeSave::DiscardScenarioRestore()
+{
+    Require(!scenario->graph.first.next && !scenario->graph.second.next,
+        "the load barrier revokes resolved references before world cleanup");
+    for (int i = 0; i < scenario->graph.references.Count(); ++i)
+        Require(!scenario->graph.references[i], "no reference-vector entry survives root rejection");
+    ++scenario->discards;
+    matchSeed = 0;
+    matchRandom = Random2Class(0);
+    scenario->derived = nullptr;
+    scenario->graph.references.Clear();
 }
 
 void NativeSave::FinishScenarioLoad()
 {
     Require(COMRefCount == 0, "finishing releases compressed stream interfaces");
+    Require(Scenario().phase == Phase::Loading, "no queries during reference restoration");
+    Frame = 74;
+    matchRandom(); // Activation must not advance the simulation stream.
+    matchSeed = 0;
     CheckGraph(scenario->graph);
+    ++scenario->rebuilds;
+    scenario->derived = scenario->graph.first.next;
     scenario->finished = true;
     scenario->active = true;
 }
@@ -273,11 +424,16 @@ void CheckReferenceRead()
     Require(NativeSave::ReadSwizzledReference(nullContents, slot) == S_OK && slot == nullptr,
         "complete null reference clears the slot");
     Require(Swizzler.Reset() == S_OK && slot == nullptr, "null reference queues no fixup");
+    DynamicVectorClass<int *> roots;
+    Require(NativeSave::ValidRoot(slot, roots, NativeSave::Presence::Optional) &&
+        !NativeSave::ValidRoot(slot, roots, NativeSave::Presence::Required), "root nullability");
 }
 
 
 void CheckProductionLoad(const SaveFixture &file)
 {
+    CheckManagement();
+    const auto initial = Scenario();
     FixtureFactory factory;
     DWORD cookie = 0;
     Require(CoRegisterClassObject(CLSID_CompressStream, &factory, CLSCTX_INPROC_SERVER,
@@ -290,13 +446,27 @@ void CheckProductionLoad(const SaveFixture &file)
 
     ScenarioFixture early{{}, file};
     scenario = &early;
+    Require(ObserveScenario(3, CheckLoadBoundary), "observe production load boundaries");
     SwizzleID id = 1;
     int actual = 27;
     void *slot = reinterpret_cast<void *>(id);
     Swizzler.Here_I_Am(id, &actual);
     Swizzler.Swizzle(&slot);
 
-    Require(Save(file, SaveFormat::Version, 0x6400001AU, false, false, savedType) == S_OK,
+    const auto rejectVersion = [&](int version, unsigned layout) {
+        const auto before = recorded;
+        Require(Save(file, version, layout, false, false, savedType) == S_OK &&
+            !Load_Game(file.name.c_str()) && recorded == before + 1 &&
+            notices[before].event == ScenarioEvent::LoadRejected && Scenario().Accepts(initial.generation) &&
+            Scenario().mode == initial.mode && Frame == initial.frame && !early.objectReads,
+            "version mismatch emits exactly one preflight N06 without changing the current game");
+    };
+    rejectVersion(SaveFormat::Version - 1, SaveFormat::Layout);
+    rejectVersion(4, 0x64000022U);
+    rejectVersion(SaveFormat::Version + 1, SaveFormat::Layout);
+    rejectVersion(SaveFormat::Version, SaveFormat::Layout + 1);
+    recorded = 0;
+    Require(Save(file, SaveFormat::Version, SaveFormat::Layout - 1, false, false, savedType) == S_OK,
         "publish previous layout with an otherwise valid stream");
     Require(!Load_Game(file.name.c_str()) && early.active && !early.paused && !early.finished &&
         early.type == 0 && early.objectReads == 0, "reject previous layout before touching the active game");
@@ -343,15 +513,44 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(Swizzler.Reset() == S_OK && slot == &actual, "early failures preserve prior swizzle state");
     Require(COMRefCount == 0, "early failures release their stream interfaces");
 
+    Require(recorded == 7 && Scenario().Accepts(initial.generation), "preflight preserves the live generation");
+    for (unsigned i = 0; i < recorded; ++i)
+        Require(notices[i].event == ScenarioEvent::LoadRejected, "one rejection per failed preflight");
     factory.fault = StreamFault::None;
     Require(Load_Game(file.name.c_str()) && early.finished && early.type == savedType && early.active && early.objectReads == 2,
         "retry after early failures loads a same-version scenario");
 
-    auto expectIncomplete = [&] {
+    Require(recorded == 9 && notices[7].event == ScenarioEvent::Clearing &&
+        notices[8].event == ScenarioEvent::Restored && notices[8].state.frame == 74 &&
+        notices[8].state.mode == savedType && !Scenario().Accepts(initial.generation), "successful restore boundary");
+    const auto restored = Scenario();
+    ScenarioFixture repeat{{}, file};
+    scenario = &repeat;
+    {
+        YR::Common::Engine::InputScope input;
+        Require(Load_Game(file.name.c_str()) && recorded == 11 && notices[9].event == ScenarioEvent::Clearing &&
+            notices[10].event == ScenarioEvent::Restored && !Scenario().Accepts(restored.generation) &&
+            !StopObservingScenario(3, CheckLoadBoundary),
+            "repeat load from input permits listener renewal only inside Restored");
+    }
+    auto expectIncomplete = [&](bool wrongCategory = false) {
+        const unsigned before = recorded;
+        const auto prior = Scenario();
+        const bool running = prior.phase == Phase::Running;
+        matchSeed = 382;
+        matchRandom = Random2Class(matchSeed);
+        matchRandom();
         ScenarioFixture late{{}, file};
+        late.wrongCategory = wrongCategory;
+        late.derived = &late.graph.first;
         scenario = &late;
         Require(!Load_Game(file.name.c_str()),
             "a failed reference restore or unlink is reported after the scenario has started");
+        Require(recorded == before + (running ? 2 : 1) && notices[recorded - 1].event == ScenarioEvent::RestoreFailed &&
+            (!running || (notices[before].event == ScenarioEvent::Clearing &&
+                notices[before].state.generation == prior.generation)) &&
+            Scenario().generation != prior.generation && Scenario().phase == Phase::Idle,
+            "late failure closes queries and never publishes restoration");
         Require(late.paused && !late.active && !late.finished && late.objectReads == 2,
             "an incomplete scenario does not reach post-load activation");
         Require(late.graph.first.next == nullptr && late.graph.second.next == nullptr,
@@ -366,9 +565,20 @@ void CheckProductionLoad(const SaveFixture &file)
     save(true);
     expectIncomplete();
     save();
+    expectIncomplete(true);
     factory.fault = StreamFault::Unlink;
     expectIncomplete();
 
+    const auto failed = Scenario();
+    const auto beforeRetry = recorded;
+    ScenarioFixture retry{{}, file};
+    scenario = &retry;
+    factory.fault = StreamFault::None;
+    Require(Load_Game(file.name.c_str()) && retry.objectReads == 2 && recorded == beforeRetry + 1 &&
+        notices[beforeRetry].event == ScenarioEvent::Restored && !Scenario().Accepts(failed.generation),
+        "retry from Idle publishes only N05 and cannot reactivate the failed generation");
+    Require(StopObservingScenario(3, CheckLoadBoundary) && StopObservingScenario(2, Record),
+        "remove management recorders");
     scenario = nullptr;
     Require(CoRevokeClassObject(cookie) == S_OK, "revoke test compression class");
     std::puts("x64 Load_Game: file and compression failures preserve the scenario, same-version retry succeeds, incomplete loads release streams and requests");
@@ -416,7 +626,13 @@ int wmain(int argc, wchar_t **argv)
         CheckGraph(preserved);
         for (auto [version, layout] : {std::pair{1, 178328U}, std::pair{2, 0x64000001U},
                  std::pair{2, 0x64000015U}, std::pair{2, 0x64000016U}, std::pair{2, 0x64000017U}, std::pair{2, 0x64000018U}, std::pair{2, 0x64000019U}, std::pair{2, 0x6400001AU}, std::pair{2, 0x6400001BU},
-                 std::pair{2, 0x6400001EU}, std::pair{2, 0x6400001FU}, std::pair{2, 0x64000021U}, std::pair{3, SaveFormat::Layout}}) {
+                 std::pair{2, 0x6400001EU}, std::pair{2, 0x6400001FU}, std::pair{2, 0x64000021U},
+                 std::pair{5, 0x64000023U},
+                 std::pair{2, 0x64000020U}, std::pair{2, SaveFormat::Layout},
+                 std::pair{3, 0x64000021U}, std::pair{3, SaveFormat::Layout},
+                 std::pair{4, 0x64000022U}, std::pair{4, SaveFormat::Layout},
+                 std::pair{SaveFormat::Version, SaveFormat::Layout + 1},
+                 std::pair{SaveFormat::Version + 1, SaveFormat::Layout}}) {
             Require(Save(file, version, layout) == S_OK, "publish incompatible fixture");
             Graph rejected;
             Require(Load(file.path, rejected, reads) == STG_E_OLDFORMAT && reads == 0, "reject incompatible metadata before object reads");

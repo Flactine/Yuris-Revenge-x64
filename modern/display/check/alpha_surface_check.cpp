@@ -6,7 +6,19 @@
 #include "msanim.h"
 #include "blit.h"
 #include "blitblit.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "bsurface.h"
+#include "dsurface.h"
+#include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
+#include "game/gpu_depth_ring.h"
+#include "display/gpu_surface_trace.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <vector>
 
 namespace {
 using namespace YR::Display;
@@ -189,10 +201,9 @@ int main(int argc, char** argv)
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) ||
         device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return 1;
-    batch.frameActive = true;
+    OffscreenSpriteFrame frame;
     const bool ok = Check_Small() && Run(*device.Get(), *context.Get(), 632, 568) &&
         Run(*device.Get(), *context.Get(), 633, 569);
-    batch.frameActive = false;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
     std::printf("PASS %s: alpha surface full-plane checks.\n", argv[1]);

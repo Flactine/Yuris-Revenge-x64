@@ -18,7 +18,7 @@ if (!(Test-Path -LiteralPath $core) -or !(Test-Path -LiteralPath $gameObjects)) 
 $fixtureObjects = foreach ($stem in 'frame_trace_capture_check', 'frame_trace_capture', 'frame_trace') {
     $object = Join-Path $output "$stem.obj"
     & cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
-        "/I$build/legacy-headers" "/Fo$object" (Join-Path $PSScriptRoot "$stem.cpp") | Out-Host
+        "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$object" (Join-Path $PSScriptRoot "$stem.cpp") | Out-Host
     if ($LASTEXITCODE) { throw "Failed to compile $stem." }
     '"' + $object + '"'
 }

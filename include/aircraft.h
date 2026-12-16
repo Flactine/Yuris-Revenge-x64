@@ -15,6 +15,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		typedef FootClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 
 		AircraftTypeClass * Class;
 
@@ -125,7 +126,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		bool IsToSpendAmmo;
 		bool Passenger;
 		bool IsKamikaze;
-		BuildingClass * DockNowHeadingTo;
+		YR_OBJECT_LINK(BuildingClass, DockNowHeadingTo);
 		bool unknown_bool_6D0;
 		bool unknown_bool_6D1;
 		bool IsLockedStraight;

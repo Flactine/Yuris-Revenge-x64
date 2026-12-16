@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class NoInitClass;
+#endif
+
 class RandomClass {
 	public:
 		RandomClass(unsigned seed=0);
@@ -30,6 +34,11 @@ class Random2Class {
 	public:
 		Random2Class(unsigned seed=0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The scenario image already contains both cursors and the table.
+		explicit Random2Class(const NoInitClass &) noexcept {}
+		bool Valid_State() const noexcept {
+			return unsigned(Index1) < TABLE_SIZE && unsigned(Index2) < TABLE_SIZE;
+		}
 		unsigned long long Diagnostic_State_Hash(void) const;
 #endif
 

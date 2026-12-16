@@ -14,9 +14,10 @@ class UnitClass : public FootClass
 		typedef FootClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		int FiringSyncDelay;
 		UnitTypeClass * Class;
-		UnitClass * FollowingMe;
+		YR_OBJECT_LINK(UnitClass, FollowingMe);
 		HousesType Flagged;
 		bool IsFollowing;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -115,7 +116,7 @@ class UnitClass : public FootClass
 		virtual bool Captured(HouseClass * newowner, bool announce = true) override;
 		void EMPulse_Blast(void);
 		void Explode(void);
-		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
+		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) YR_THREAT_CONST override;
 
 		virtual FacingType Desired_Load_Dir(ObjectClass * passenger, Cell & moveto) const override;
 		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param) override;

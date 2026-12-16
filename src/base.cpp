@@ -18,6 +18,9 @@
 #include "session.h"
 #include "overtype.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "vector.h"
 
 #include <cstdio>
@@ -309,6 +312,18 @@ void BaseClass::Write_INI(CCINIClass & ini, char const * hname)
 // FUNCTION: GAMEMD 0x0042EE30
 HRESULT STDMETHODCALLTYPE BaseClass::Load(IStream *stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Nodes.Clear();
+	InnerCells.Clear();
+	OuterCells.Clear();
+	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
+	if (FAILED(result)) return result;
+	new (this) BaseClass(NoInitClass());
+	Swizzle_Pointer(&House);
+	if (FAILED(result = Load_Native_Vector(stream, Nodes)) ||
+		FAILED(result = Load_Native_Vector(stream, InnerCells))) return result;
+	return Load_Native_Vector(stream, OuterCells);
+#else
 	if (SUCCEEDED(stream->Read(this, sizeof(*this), NULL))) {
 
 		new (this) BaseClass(NoInitClass());
@@ -355,11 +370,18 @@ HRESULT STDMETHODCALLTYPE BaseClass::Load(IStream *stream)
 		Swizzle_Pointer(&House);
 	}
 	return(S_OK);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0042F070
 HRESULT STDMETHODCALLTYPE BaseClass::Save(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = Write_Exact(stream, this, sizeof(*this));
+	if (FAILED(result) || FAILED(result = Save_Native_Vector(stream, Nodes)) ||
+		FAILED(result = Save_Native_Vector(stream, InnerCells))) return result;
+	return Save_Native_Vector(stream, OuterCells);
+#else
 	HRESULT hr;
 
 	if (SUCCEEDED(stream->Write(this, sizeof(*this), NULL))) {
@@ -408,6 +430,7 @@ HRESULT STDMETHODCALLTYPE BaseClass::Save(IStream * stream)
 		return(hr);
 	}
 	return(S_OK);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0042F180

@@ -9,6 +9,7 @@
 #include "builtype.h"
 #include "capmgr.h"
 #include "house.h"
+#include "game/engine_lifetime.h"
 #include "rules.h"
 #include "techno.h"
 #include "techtype.h"
@@ -70,6 +71,7 @@ bool WarheadTypeClass::Take_Control(TechnoClass &target, HouseClass *owner) cons
         if (controller->CaptureManager) controller->CaptureManager->FreeUnit(&target);
         if (!target.IsActive || target.Strength <= 0) return false;
     }
+    YR::Common::Engine::OwnerTransfer transfer(target, owner, YR::Common::OwnerReason::PermanentControl);
     if (target.House != owner && !target.Captured(owner, true)) return false;
     if (!target.IsActive || target.House != owner) return false;
     target.MindControlledBy = nullptr;
@@ -93,5 +95,6 @@ bool WarheadTypeClass::Take_Control(TechnoClass &target, HouseClass *owner) cons
             if (building) ring->ZAdjust = -1024;
         }
     }
+    transfer.Commit();
     return true;
 }

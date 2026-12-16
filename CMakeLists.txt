@@ -33,6 +33,11 @@ foreach(header IN LISTS headers)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
         file(READ "${source}" always_header)
         string(REPLACE "#define override" "// Native C++ override" always_header "${always_header}")
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            # The legacy Debug allocation declaration predates 64-bit size_t.
+            string(REPLACE "operator new(unsigned int size)" "operator new(size_t size)"
+                always_header "${always_header}")
+        endif()
         file(CONFIGURE OUTPUT "${legacy_headers}/always.h" CONTENT "${always_header}" @ONLY)
     elseif(header STREQUAL "crc.h" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")

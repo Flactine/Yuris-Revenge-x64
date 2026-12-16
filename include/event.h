@@ -78,6 +78,9 @@ class EventClass
 			PLAN_NODE_DELETE,
 			ALL_CHEER,
 			ABANDON_ALL,
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			TOGGLE_POWER,
+#endif
 
 			LAST_EVENT,
 		};
@@ -102,6 +105,12 @@ class EventClass
 			struct {
 				xTargetClass	Whom;
 			} Target;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			struct {
+				xTargetClass Whom;
+				unsigned Stamp;
+			} Power;
+#endif
 			struct {
 				AnimType		What;
 				HousesType	Owner;
@@ -211,7 +220,14 @@ class EventClass
 			return(memcmp(this, &q, sizeof(q)) == 0);
 		};
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		inline static constexpr unsigned char EventLength[] = {
+#include "event_lengths.inl"
+		};
+		static_assert(sizeof(EventLength) == LAST_EVENT);
+#else
 		static unsigned char EventLength[LAST_EVENT];
+#endif
 		static char const * EventNames[LAST_EVENT];
 };
 #pragma pack(pop)

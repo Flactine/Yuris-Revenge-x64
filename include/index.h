@@ -6,9 +6,11 @@
 
 #include "assert.h"
 #include "bsearch.h"
+#if defined(YR_X64_DX11) || (defined(YR_MODERN_BUILD) && defined(_WIN64))
+#include <type_traits>
+#endif
 #if defined(YR_X64_DX11)
 #include "stbuffer.h"
-#include <type_traits>
 namespace YR::Display { void Invalidate_Voxel_Shadow_Index(const void* index); }
 #endif
 
@@ -49,6 +51,13 @@ class IndexClass
 			bool operator < (NodeElement const & rvalue) const {return(ID < rvalue.ID);}
 		};
 
+		NodeElement const * Find_Index(INDEX const & id) const {
+			// Construction notices normally refer to the just-appended entry.
+			if (IndexCount && IndexTable[IndexCount-1].ID == id)
+				return &IndexTable[IndexCount-1];
+			return Is_Present(id) ? Archive : nullptr;
+		}
+
 	private:
 
 		NodeElement * IndexTable;
@@ -73,6 +82,10 @@ class IndexClass
 
 		static int _USERENTRY search_compfunc(void const * ptr, void const * ptr2);
 };
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "targetindex.h"
+#endif
 
 template<class INDEX, class T>
 IndexClass<INDEX, T>::IndexClass(void) :
@@ -210,7 +223,6 @@ template<class INDEX, class T>
 bool IndexClass<INDEX, T>::Add_Index(INDEX const & id, T const & data)
 {
 #ifdef _DEBUG
-
 	for (int index = 0; index < IndexCount; index++) {
 		assert(IndexTable[index].ID != id);
 	}
@@ -225,8 +237,8 @@ bool IndexClass<INDEX, T>::Add_Index(INDEX const & id, T const & data)
 
 	IndexTable[IndexCount].ID = id;
 	IndexTable[IndexCount].Data = data;
-	IndexCount++;
 	IsSorted = false;
+	IndexCount++;
 
 	return(true);
 }
@@ -239,7 +251,7 @@ bool IndexClass<INDEX, T>::Remove_Index(INDEX const & id)
 
 #else
 
-	NodeElement const * nodeptr = Search_For_Node(id);
+	NodeElement const * nodeptr = IsSorted && Is_Archive_Same(id) ? Archive : Search_For_Node(id);
 	if (nodeptr == NULL) {
 		return(false);
 	}
@@ -254,7 +266,7 @@ bool IndexClass<INDEX, T>::Remove_Index(INDEX const & id)
 		}
 		IndexCount--;
 
-		NodeElement fake;
+		NodeElement fake{};
 		fake.ID = 0;
 		fake.Data = T();
 		IndexTable[IndexCount] = fake;

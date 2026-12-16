@@ -7,6 +7,9 @@
 #include "_map.h"
 #include "geometry.h"
 #include "combat.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_combat.h"
+#endif
 #include "_rtti.h"
 #include "_rules.h"
 #include "_tactica.h"
@@ -381,9 +384,13 @@ int __fastcall Explosion_Damage(
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Combat::Engine::Identity attacker(source);
+#endif
 	for (int j = 0; j < groups.Count(); j++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		object = groups[j].Target;
+		object = groups[j].LiveTarget();
+		if (source && !attacker.Matches(source)) source = nullptr;
 		if (!object) continue;
 		distance = groups[j].Distance;
 #else
@@ -409,14 +416,15 @@ int __fastcall Explosion_Damage(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (warhead->EMPDuration && object->Is_Techno() && groups.FirstPulse(object, warhead->MaxAffect)) {
 						hit = true;
-						if (AresEMP::Apply(*static_cast<TechnoClass*>(object), *warhead, source, house)) continue;
+						if (AresEMP::Apply(*static_cast<TechnoClass*>(object), *warhead, source, house) || !groups[j].LiveTarget()) continue;
+						if (source && !attacker.Matches(source)) source = nullptr;
 					}
 					if (warhead->CurtainDuration && object->Is_Techno() && groups.LastCurtain(object, j)) {
 						hit = true;
 						if (strength || warhead->AllowZeroDamage) {
 							int damage = strength;
 							const auto result = object->Take_Damage(damage, distance, warhead, source, false, false, house);
-							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED) continue;
+							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED || !groups[j].LiveTarget()) continue;
 						}
 						AresOperator::Curtain(*static_cast<TechnoClass*>(object), *warhead, curtainOwner);
 						continue;
@@ -439,6 +447,8 @@ int __fastcall Explosion_Damage(
 	}
 
 	groups.Delete_All();
+#else
+	if (source && !attacker.Matches(source)) source = nullptr;
 #endif
 
 	if (blocked) {
@@ -740,6 +750,9 @@ void Wide_Area_Damage(Coord const & coord, LEPTON radius, int rawdamage, TechnoC
 {
 	if (warhead == NULL) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Combat::Engine::Identity attacker(source);
+#endif
 	int cell_radius = (radius + CELL_LEPTON_W-1) / CELL_LEPTON_W;
 	Cell cell = coord.As_Cell();
 
@@ -763,6 +776,9 @@ void Wide_Area_Damage(Coord const & coord, LEPTON radius, int rawdamage, TechnoC
 			}
 			Coord tcoord(tcell, coord.Z);
 			Explosion_Damage(tcoord, rawdamage * damagemod, source, warhead);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (source && !attacker.Matches(source)) source = nullptr;
+#endif
 		}
 	}
 }

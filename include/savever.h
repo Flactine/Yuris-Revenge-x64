@@ -5,6 +5,9 @@
 #pragma once
 
 #include "win.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "saveformat.h"
+#endif
 
 struct IStorage;
 struct IPropertySetStorage;
@@ -36,6 +39,9 @@ class SaveVersionInfo
 
 		void Set_Internal_Version(int num);
 		int Get_Internal_Version(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool MatchesNativeFormat() { return SaveFormat::Accepts(Get_Version(), Get_Internal_Version()); }
+#endif
 
 		void Set_Scenario_Description(const wchar_t * desc);
 		const wchar_t * Get_Scenario_Description(void);

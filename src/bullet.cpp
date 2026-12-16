@@ -128,7 +128,7 @@ double DAT_0081AEF8 = 100.0;
 BulletClass::BulletClass(void) :
 	BASECLASS(),
 	Class(NULL),
-	Payback(NULL),
+	YR_RAW_LINK(Payback)(NULL),
 	IsInaccurate(false),
 	Fuse(),
 	field_A4(true),
@@ -136,7 +136,7 @@ BulletClass::BulletClass(void) :
 	IsBright(false),
 	BounceCount(0),
 	CourseLockCounter(0),
-	TarCom(NULL),
+	YR_RAW_LINK(TarCom)(NULL),
 	MaxSpeed(0),
 	InheritedColor(-1),
 	ClosureSamples(0),
@@ -851,13 +851,9 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 		NextAnim = NULL;
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (all && target->Fetch_RTTI() == RTTI_BULLET) {
 		BulletClass * bullet = (BulletClass *)target;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// A partially constructed projectile or one whose type was detached
-		// can reach its destructor without a class.
-		if (!bullet->Class) return;
-#endif
 		if (bullet->Class->Scalable) {
 			for (int i = 0; i < ScalableBullets.Count(); i++) {
 				if (bullet == ScalableBullets[i]) {
@@ -867,6 +863,7 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00468670
@@ -1555,9 +1552,9 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 		}
 
 		Swizzle_Pointer(&Class);
-		Swizzle_Pointer(&Payback);
+		Swizzle_Pointer(&YR_RAW_LINK(Payback));
 		Swizzle_Pointer(&Warhead);
-		Swizzle_Pointer(&TarCom);
+		Swizzle_Pointer(&YR_RAW_LINK(TarCom));
 		Swizzle_Pointer(&WeaponType);
 		Swizzle_Pointer(&NextAnim);
 	}

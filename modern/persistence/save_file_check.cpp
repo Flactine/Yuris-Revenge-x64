@@ -16,12 +16,14 @@ char Read(const wchar_t *path) {
 }
 int main() {
     static_assert(sizeof(void*) == 8);
-    char root[MAX_PATH], directory[MAX_PATH];
-    Check(GetTempPathA(MAX_PATH, root) && GetTempFileNameA(root, "YRT", 0, directory));
-    Check(DeleteFileA(directory) && CreateDirectoryA(directory, nullptr));
-    std::string filename = std::string(directory) + "\\" + std::string(90, 'x') + ".sav";
+    wchar_t root[MAX_PATH], directory[MAX_PATH];
+    const DWORD length = GetTempPathW(MAX_PATH, root);
+    Check(length && length < MAX_PATH && GetTempFileNameW(root, L"YRT", 0, directory));
+    Check(DeleteFileW(directory) && CreateDirectoryW(directory, nullptr));
+    const std::wstring path = std::wstring(directory) + L"\\\u5b58\u6863" + std::wstring(90, L'x') + L".sav";
+    const auto filename = YR::Unicode::Utf8(path);
     std::wstring target, temporary;
-    Check(NativeSave::FilePath(filename.c_str(), target) == S_OK);
+    Check(NativeSave::FilePath(filename.c_str(), target) == S_OK && target == path);
     Write(target.c_str(), 'A');
     {
         NativeSave::PendingFile pending; Check(pending.Prepare(filename.c_str()) == S_OK);
@@ -41,6 +43,6 @@ int main() {
     }
     Check(Read(target.c_str()) == 'C' && GetFileAttributesW(temporary.c_str()) == INVALID_FILE_ATTRIBUTES);
     Check(FAILED(NativeSave::FilePath(nullptr, temporary)) && FAILED(NativeSave::FilePath("", temporary)));
-    Check(DeleteFileW(target.c_str()) && RemoveDirectoryA(directory));
+    Check(DeleteFileW(target.c_str()) && RemoveDirectoryW(directory));
     std::puts("x64 save publication: abort, locked destination, replacement and long paths passed");
 }

@@ -15,6 +15,11 @@
 #include "globals.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_effects.h"
+#include "persistence/techno_factory.h"
+// Threat selection updates the distributed-fire candidates in simulation.
+#define YR_THREAT_CONST
+#else
+#define YR_THREAT_CONST const
 #endif
 #include "house.h"
 #include "matrix3d.h"
@@ -99,6 +104,7 @@ class TechnoClass : public RadioClass
 		typedef RadioClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		enum {
 			RAILGUN_STEPS = 50,
 		};
@@ -107,7 +113,7 @@ class TechnoClass : public RadioClass
 		StageClass Animation;
 
 		CargoClass Cargo;
-		TechnoClass * Transporter;
+		YR_OBJECT_LINK(TechnoClass, Transporter);
 
 		int LastFireBulletFrame;
 		int CurrentTurretNumber;
@@ -116,7 +122,7 @@ class TechnoClass : public RadioClass
 		AnimClass * DeployAnim;
 		bool InAir;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		BuildingLightClass *MobileLight;
+		YR_OBJECT_LINK(BuildingLightClass, MobileLight);
 		bool InitialPayloadApplied;
 		bool CrateCloakable;
 #endif
@@ -143,8 +149,8 @@ class TechnoClass : public RadioClass
 		unsigned AirstrikeTintStage;
 		int ForceShielded;
 		bool Deactivated;
-		TechnoClass * DrainTarget;
-		TechnoClass * DrainingMe;
+		YR_OBJECT_LINK(TechnoClass, DrainTarget);
+		YR_OBJECT_LINK(TechnoClass, DrainingMe);
 		AnimClass * DrainAnim;
 		bool Disguised;
 		unsigned DisguiseCreationFrame;
@@ -159,9 +165,22 @@ class TechnoClass : public RadioClass
 
 		int Group;
 
-		AbstractClass * ArchivedTarget;
+		YR_OBJECT_LINK(AbstractClass, ArchivedTarget);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep the original pointer and infantry ID slots for persistence.
+		// Direct ownership changes and captures must also move a hidden thief.
+		HouseClass * YR_RAW_LINK(House);
+		HouseClass * Read_House() const { return YR_RAW_LINK(House); }
+		HouseClass * Write_House(HouseClass *owner) {
+			if (YR_RAW_LINK(House) != owner && YR_RAW_LINK(EnteredByInfType) != INFANTRY_NONE)
+				Change_Hidden_Infantry(owner, YR_RAW_LINK(EnteredByInfType));
+			return YR_RAW_LINK(House) = owner;
+		}
+		__declspec(property(get=Read_House, put=Write_House)) HouseClass * House;
+#else
 		HouseClass * House;
+#endif
 
 		CloakType Cloak;
 		StageClass CloakingDevice;
@@ -183,35 +202,35 @@ class TechnoClass : public RadioClass
 		bool WarpingOut;
 		bool unknown_bool_272;
 		unsigned char unused_273;
-		TemporalClass * TemporalImUsing;
+		YR_OBJECT_LINK(TemporalClass, TemporalImUsing);
 		TemporalClass * TemporalTargetingMe;
 		bool IsImmobilized;
 		unsigned unknown_280;
 		int ChronoLockRemaining;
 		Coord ChronoDestCoords;
-		AirstrikeClass * Airstrike;
+		YR_OBJECT_LINK(AirstrikeClass, Airstrike);
 		bool Berzerk;
 		int BerzerkDurationLeft;
 		int SprayOffsetIndex;
 		bool Uncrushable;
-		FootClass * DirectRockerLinkedUnit;
-		FootClass * LocomotorTarget;
-		FootClass * LocomotorSource;
+		YR_OBJECT_LINK(FootClass, DirectRockerLinkedUnit);
+		YR_OBJECT_LINK(FootClass, LocomotorTarget);
+		YR_OBJECT_LINK(FootClass, LocomotorSource);
 
-		AbstractClass * TarCom;
-		AbstractClass * SuspendedTarCom;
+		YR_OBJECT_LINK(AbstractClass, TarCom);
+		YR_OBJECT_LINK(AbstractClass, SuspendedTarCom);
 
-		CaptureManagerClass * CaptureManager;
-		TechnoClass * MindControlledBy;
+		YR_OBJECT_LINK(CaptureManagerClass, CaptureManager);
+		YR_OBJECT_LINK(TechnoClass, MindControlledBy);
 		bool MindControlledByAUnit;
 		AnimClass * MindControlRingAnim;
 		HouseClass * MindControlledByHouse;
-		SpawnManagerClass * SpawnManager;
-		TechnoClass * SpawnOwner;
+		YR_OBJECT_LINK(SpawnManagerClass, SpawnManager);
+		YR_OBJECT_LINK(TechnoClass, SpawnOwner);
 		SlaveManagerClass * SlaveManager;
 		TechnoClass * SlaveOwner;
 		HouseClass * OriginallyOwnedByHouse;
-		TechnoClass * BunkerLinkedItem;
+		YR_OBJECT_LINK(TechnoClass, BunkerLinkedItem);
 
 		float PitchAngle;
 
@@ -223,9 +242,18 @@ class TechnoClass : public RadioClass
 
 		int PurchasePrice;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ParticleSystemClass* link_ParticleSystems[8];
+		ParticleSystemClass* ReadParticle(int i) const { return link_ParticleSystems[i]; }
+		void WriteParticle(int i, ParticleSystemClass* p) {
+			if (link_ParticleSystems[i] != p) { link_ParticleSystems[i] = p; ObjectLinks::Changed(this); }
+		}
+		__declspec(property(get=ReadParticle, put=WriteParticle)) ParticleSystemClass* ParticleSystems[];
+#else
 		ParticleSystemClass * ParticleSystems[8];
+#endif
 
-		WaveClass * Wave;
+		YR_OBJECT_LINK(WaveClass, Wave);
 
 		float AngleRotatedSideways;
 		float AngleRotatedForwards;
@@ -233,7 +261,18 @@ class TechnoClass : public RadioClass
 		float RockingSidewaysPerFrame;
 		float RockingForwardsPerFrame;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		InfantryType YR_RAW_LINK(EnteredByInfType);
+		void Change_Hidden_Infantry(HouseClass *owner, InfantryType type);
+		InfantryType Read_Hidden_Infantry() const { return YR_RAW_LINK(EnteredByInfType); }
+		InfantryType Write_Hidden_Infantry(InfantryType type) {
+			if (YR_RAW_LINK(EnteredByInfType) != type) Change_Hidden_Infantry(House, type);
+			return YR_RAW_LINK(EnteredByInfType) = type;
+		}
+		__declspec(property(get=Read_Hidden_Infantry, put=Write_Hidden_Infantry)) InfantryType EnteredByInfType;
+#else
 		InfantryType EnteredByInfType;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		HouseClass *HijackerHouse;
 		int HijackerHealth;
@@ -261,6 +300,7 @@ class TechnoClass : public RadioClass
 		bool CountedAsOwned;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BountyAwarded;
+		bool DestructionSettled;
 		bool DriverKilled;
 		bool SurvivorsDone;
 		void Credit_Kill_Experience(TechnoClass &killer, int points) const;
@@ -313,7 +353,7 @@ class TechnoClass : public RadioClass
 		bool IsCrashing;
 		bool WasCrashingAlready;
 		bool IsBeingManipulated;
-		TechnoClass * BeingManipulatedBy;
+		YR_OBJECT_LINK(TechnoClass, BeingManipulatedBy);
 		HouseClass * ChronoWarpedByHouse;
 		bool IsOnPatrol;
 		bool IsMouseHovering;
@@ -324,9 +364,15 @@ class TechnoClass : public RadioClass
 		bool IsOnWaypointPatrol;
 		int unknown_43C;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DynamicVectorClass<int> CurrentTargetThreatValues;
+		YR_LINK_LIST(TechnoClass, AbstractClass, CurrentTargets, );
+		YR_LINK_LIST(TechnoClass, AbstractClass, AttackedTargets, );
+#else
 		mutable DynamicVectorClass<int> CurrentTargetThreatValues;
-		mutable DynamicVectorClass<AbstractClass *> CurrentTargets;
-		mutable DynamicVectorClass<AbstractClass *> AttackedTargets;
+		YR_LINK_LIST(TechnoClass, AbstractClass, CurrentTargets, mutable);
+		YR_LINK_LIST(TechnoClass, AbstractClass, AttackedTargets, mutable);
+#endif
 
 		AudioController TurretRotateSoundController;
 		int IsTurretRotateSoundPlaying;
@@ -342,7 +388,7 @@ class TechnoClass : public RadioClass
 		unsigned PlayingVoiceIndex;
 		bool unknown_bool_4F8;
 		unsigned unknown_4FC;
-		TechnoClass * QueueUpToEnter;
+		YR_OBJECT_LINK(TechnoClass, QueueUpToEnter);
 		unsigned EMPLockRemaining;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AnimClass * EMPAnim;
@@ -517,7 +563,7 @@ class TechnoClass : public RadioClass
 		virtual void Death_Announcement(TechnoClass const * source=0) const = 0;
 		virtual int GetFireErrorWithoutRange(AbstractClass * target, int which) const;
 		virtual FireErrorType Can_Fire(AbstractClass * target, int which=0, bool check_range=false) const;
-		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const;
+		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) YR_THREAT_CONST;
 		virtual void Assign_Target(AbstractClass * target);
 		virtual BulletClass * Fire_At(AbstractClass * target, int which=0);
 		virtual void Guard(void);

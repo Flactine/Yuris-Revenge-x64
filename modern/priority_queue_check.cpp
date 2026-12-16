@@ -194,8 +194,8 @@ void CheckReloadedQueue(Node* nodes)
     nodes[2] = {2, 0};
     IStream* stream = nullptr;
     Check(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)), "create heap input stream");
-    // The file stores 32-bit counts and indices, including unused slot zero.
-    const int records[] = {3, 8, 0, 2, 0, 1, 0, 0, 0, 0};
+    // The file stores 32-bit counts followed by live indices in heap order.
+    const int records[] = {3, 8, 2, 0, 1};
     ULONG written = 0;
     Check(stream->Write(records, sizeof(records), &written) == S_OK && written == sizeof(records),
         "write fixed-width heap records");
@@ -208,6 +208,34 @@ void CheckReloadedQueue(Node* nodes)
     Node match{0, -1};
     Check(queue.Remove_Matching(match) && queue.Extract_Min() == &nodes[2]
         && queue.Extract_Min() == &nodes[1], "remove and drain a reloaded high-address heap");
+}
+
+void CheckHeapRecords()
+{
+    Node nodes[132]{};
+    PriorityQueueClass<Node> source(132), copy(132);
+    IStream* stream = nullptr;
+    Check(CreateStreamOnHGlobal(nullptr, TRUE, &stream) == S_OK, "create queue stream");
+    auto rewind = [&] { Check(stream->Seek({}, STREAM_SEEK_SET, nullptr) == S_OK, "seek queue"); };
+    auto reject = [&](int count, int capacity, int index) {
+        const int fields[] = {count, capacity, index};
+        rewind();
+        Check(stream->Write(fields, sizeof(fields), nullptr) == S_OK, "write bad queue record");
+        rewind();
+        Check(!copy.Load(stream, nodes, 131) && !copy.Count(), "reject mismatched queue metadata or index");
+    };
+    reject(1, 130, 0);
+    reject(-1, 132, 0);
+    reject(1, 132, 131);
+    reject(1, 132, -1);
+    // Cross the transfer boundary with tied entries, preserving their exact slots.
+    for (int i = 0; i != 131; ++i) Check(source.Insert(nodes[i]), "fill queue through final usable slot");
+    rewind();
+    Check(source.Save(stream, nodes), "write two batches");
+    rewind();
+    Check(copy.Load(stream, nodes, 131) && copy.Count() == 131, "retry after invalid records");
+    for (int i = 0; i != 131; ++i) Check(&copy.Heap_Entry(i) == &nodes[i], "restore each tied slot");
+    stream->Release();
 }
 
 void CheckHighAddresses(const std::vector<int>& expected)
@@ -261,6 +289,7 @@ int main()
     CheckHierarchicalPool(hierarchical);
 #ifdef _WIN64
     CheckHighAddresses(trace);
+    CheckHeapRecords();
 #endif
     std::uint32_t hash = 2166136261u;
     for (int id : trace) { hash ^= std::uint32_t(id); hash *= 16777619u; }

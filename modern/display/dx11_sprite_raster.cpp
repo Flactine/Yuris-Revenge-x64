@@ -707,6 +707,27 @@ struct BatchConstants {
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 56);
+static_assert(offsetof(SpriteRasterCommand, x) == 0);
+static_assert(offsetof(SpriteRasterCommand, y) == 4);
+static_assert(offsetof(SpriteRasterCommand, width) == 8);
+static_assert(offsetof(SpriteRasterCommand, height) == 12);
+static_assert(offsetof(SpriteRasterCommand, firstRow) == 16);
+static_assert(offsetof(SpriteRasterCommand, shadeOffset) == 20);
+static_assert(offsetof(SpriteRasterCommand, paletteOffset) == 24);
+static_assert(offsetof(SpriteRasterCommand, baseZ) == 28);
+static_assert(offsetof(SpriteRasterCommand, tint) == 32);
+static_assert(offsetof(SpriteRasterCommand, mode) == 36);
+static_assert(offsetof(SpriteRasterCommand, depthWrite) == 40);
+static_assert(offsetof(SpriteRasterCommand, voxelSlot) == 44);
+static_assert(offsetof(SpriteRasterCommand, voxelX) == 48);
+static_assert(offsetof(SpriteRasterCommand, voxelY) == 52);
+static_assert(offsetof(SpriteRasterRow, rleOffset) == 0);
+static_assert(offsetof(SpriteRasterRow, rleSize) == 4);
+static_assert(offsetof(SpriteRasterRow, depthOffset) == 8);
+static_assert(offsetof(SpriteRasterRow, baseZ) == 12);
+static_assert(offsetof(SpriteRasterRow, leadSkip) == 16);
+static_assert(offsetof(SpriteRasterRow, firstColumn) == 20);
+static_assert(offsetof(SpriteRasterRow, pixelCount) == 24);
 static_assert(static_cast<unsigned>(SceneRasterMode::Wave) == 1024);
 static_assert(static_cast<unsigned>(SceneRasterMode::Ripple) == 1025);
 static_assert(static_cast<unsigned>(SceneRasterMode::Chrono) == 0x402);
@@ -1350,7 +1371,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const auto& kept = planes.keepColor;
         if (unsigned(command.y) < kept.bottom && unsigned(command.y + command.height) > kept.top &&
             unsigned(command.x) < kept.right && unsigned(command.x + command.width) > kept.left) return false;
-        if (command.mode == SceneRasterMode::Chrono || command.mode == SceneRasterMode::WhiteBlend) {
+        if (Is_Transition(command.mode)) {
             if (command.firstRow >= input.rows.size() || command.tint > 255 || command.depthWrite ||
                 command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
             if (command.mode == SceneRasterMode::Chrono) {
@@ -1496,19 +1517,19 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 || row.leadSkip < 0) return false;
             if (ordered) {
                 if (row.rleSize > SpriteRasterCommand::OrderedByteLimit
-                    || (command.voxelY && row.depthOffset == SpriteRasterRow::FlatDepth)
+                    || (command.Depth_Origin() && row.depthOffset == SpriteRasterRow::FlatDepth)
                     || (row.depthOffset != SpriteRasterRow::FlatDepth && row.baseZ != command.baseZ)) return false;
                 if (live) {
                     if (row.rleOffset != live->rleOffset || row.firstColumn != live->firstColumn
                         || row.pixelCount != live->pixelCount || row.rleSize != live->rleSize
                         || row.leadSkip != live->leadSkip) return false;
-                } else if (!warp && row.firstColumn) {
-                    const auto header = row.pixelCount - SpriteRasterCommand::AliasOrigin;
+                } else if (row.Header_Bytes(command.mode)) {
+                    const auto header = row.Live_Offset();
                     const auto written = [&](unsigned byte) {
                         return byte / pitch <= UINT(&row - commandRows.data()) && byte % pitch < 2 * walkWidth;
                     };
                     if ((row.rleOffset & 3u) || row.firstColumn > byteCount - row.rleOffset
-                        || row.firstColumn > OrderedRleCrop::StreamWords * 4 || row.firstColumn < row.rleSize + 2
+                        || row.firstColumn > OrderedRleCrop::StreamWords * 4 || !row.Header_Fits(command.mode, 0)
                         || (walkHeight > 1 && !written(header) && !written(header + 1))) return false;
                     live = &row;
                 }
@@ -1899,22 +1920,35 @@ Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput& input)
 {
+    RasterFailure failure;
+    return Render_Checked(device, context, input, failure);
+}
+
+ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
+    const SpriteRasterInput& input, RasterFailure& failure)
+{
+    failure = RasterFailure::None;
+    const auto fail = [&](RasterFailure reason) -> ID3D11ShaderResourceView* {
+        failure = reason;
+        return nullptr;
+    };
     UINT warpPixels = 0;
     bool hasAA = false;
     bool chrono = false;
     bool orderedRle = false;
     std::vector<OrderedBreak> breaks;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
-        || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-        || !IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks)) return nullptr;
+        || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return fail(RasterFailure::UnsupportedDevice);
+    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks)) return fail(RasterFailure::InvalidInput);
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
-    if (contextDevice.Get() != &device) return nullptr;
+    if (contextDevice.Get() != &device) return fail(RasterFailure::ContextMismatch);
 
     if (!state || state->device.Get() != &device) {
         std::unique_ptr<State> next(new (std::nothrow) State);
-        if (!next || !next->Initialize(device, context)) return nullptr;
+        if (!next) return fail(RasterFailure::Allocation);
+        if (!next->Initialize(device, context)) return fail(RasterFailure::Initialization);
         state = std::move(next);
     }
     auto& batch = *state;
@@ -1922,17 +1956,20 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     // of the uploaded input planes is not evidence of a completed render.
     if (input.planes.keepColor.Area() &&
         (batch.completedRevision != input.planes.changes.previousRevision ||
-            !batch.baseColor.Matches(input.width, input.height))) return nullptr;
+            !batch.baseColor.Matches(input.width, input.height))) return fail(RasterFailure::MissingOutput);
     batch.completedRevision = 0;
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&
-        !CreateRasterProgram<false>(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
-    if (chrono && !batch.EnsureChrono(context, input.chrono)) return nullptr;
+        !CreateRasterProgram<false>(device, "RasterAntialias", batch.antialiasShader.GetAddressOf()))
+        return fail(RasterFailure::Shader);
+    if (chrono && !batch.EnsureChrono(context, input.chrono)) return fail(RasterFailure::Chrono);
     if (orderedRle && !batch.orderedRleShader &&
-        !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf())) return nullptr;
+        !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf()))
+        return fail(RasterFailure::Shader);
     const bool split = orderedRle || chrono || hasAA || warpPixels || initial.count != input.voxels.size();
-    if (!batch.EnsureInputs(context, input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
-    if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return nullptr;
+    if (!batch.EnsureInputs(context, input, split, initial)) return fail(RasterFailure::Inputs);
+    if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
+    if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return fail(RasterFailure::Radar);
 
     const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
@@ -1942,14 +1979,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         }
     };
     auto* projected = initial.count ? project(initial) : nullptr;
-    if (!input.voxels.empty() && !projected) return nullptr;
+    if (!input.voxels.empty() && !projected) return fail(RasterFailure::Projection);
 
     ID3D11ShaderResourceView* externalAlpha = nullptr;
     if (input.planes.alphaSource) {
         externalAlpha = input.planes.alphaSource->Resolve(device, context, input.width, input.height);
-        if (!externalAlpha) return nullptr;
+        if (!externalAlpha) return fail(RasterFailure::Alpha);
     }
-    if (!batch.RestoreScene(context, input)) return nullptr;
+    if (!batch.RestoreScene(context, input)) return fail(RasterFailure::Restore);
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
     const auto& stream = input.planes.terrain;
     batch.rows.Upload(context, input.rows, stream.id, stream.rows);
@@ -2121,7 +2158,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
-    if (!complete || FAILED(device.GetDeviceRemovedReason())) return nullptr;
+    if (FAILED(device.GetDeviceRemovedReason())) return fail(RasterFailure::DeviceRemoved);
+    if (!complete) return fail(RasterFailure::Projection);
     if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
     return batch.sceneView.Get();
 }

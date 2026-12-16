@@ -11,7 +11,7 @@
 #include "cctooltip.h"
 #include "goptions.h"
 #include "gscreen.h"
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
 
 extern Rect* DAT_00B0FC58;
@@ -257,6 +257,12 @@ bool Check_Resume(ID3D11Device& device, ID3D11DeviceContext& context, Resume mod
         CHECK(Try_Replace_Menu_Backdrop(visible, menu, Area, &damage));
         CHECK(pauseBase.menu && pauseBase.spare && !pauseBase.remaining.Is_Valid());
         CHECK(published.commands.empty() && !visible.Is_Locked() && !menu.Is_Locked());
+        if (mode == Resume::BottomBand) {
+            const auto* saved = pauseBase.spare.get();
+            Release_Presentation_Resources(display);
+            Release_Presentation_Resources(display);
+            CHECK(pauseBase.menu && pauseBase.owner == &visible && pauseBase.spare.get() == saved);
+        }
         if (mode == Resume::Destroy) return true;
 
         expected.fill(page);

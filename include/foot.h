@@ -43,6 +43,7 @@ class FootClass : public TechnoClass
 {
 		typedef TechnoClass BASECLASS;
 	public:
+		YR_COLLECT_LINKS;
 
 		PathType CurrentPath;
 
@@ -73,23 +74,23 @@ class FootClass : public TechnoClass
 		double Speed;
 		double SpeedBias;
 
-		DynamicVectorClass<AbstractClass *> RouteQueue;
+		YR_LINK_LIST(FootClass, AbstractClass, RouteQueue, );
 
 		AbstractClass * unknown_5A0;
 
-		AbstractClass * NavCom;
-		AbstractClass * SuspendedNavCom;
+		YR_OBJECT_LINK(AbstractClass, NavCom);
+		YR_OBJECT_LINK(AbstractClass, SuspendedNavCom);
 
-		DynamicVectorClass<AbstractClass *> NavQueue;
+		YR_LINK_LIST(FootClass, AbstractClass, NavQueue, );
 
 		MissionType MegaMission;
-		AbstractClass * MegaDestination;
-		AbstractClass * MegaTarget;
+		YR_OBJECT_LINK(AbstractClass, MegaDestination);
+		YR_OBJECT_LINK(AbstractClass, MegaTarget);
 		unsigned char unknown_5D0;
 		bool HasAttackMoveTarget;
 
 		TeamClass * Team;
-		FootClass * Member;
+		YR_OBJECT_LINK(FootClass, Member);
 
 		CellClass * PatrolCell;
 
@@ -128,7 +129,7 @@ class FootClass : public TechnoClass
 		bool ShouldEnterOccupiable;
 		bool ShouldGarrisonStructure;
 
-		FootClass * ParasiteEatingMe;
+		YR_OBJECT_LINK(FootClass, ParasiteEatingMe);
 		int LastBeParasitedStartFrame;
 		ParasiteClass * ParasiteImUsing;
 		CDTimerClass<FrameTimerClass> ParalysisTimer;
@@ -287,7 +288,7 @@ class FootClass : public TechnoClass
 		virtual void Sell_Back(int control) override;
 		virtual void Set_Waypoint_Path(PathType path, char index) override;
 		bool Execute_Waypoint_Path(WaypointClass * waypoint);
-		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
+		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) YR_THREAT_CONST override;
 		virtual void Detach(AbstractClass const * target, bool all) override;
 		virtual void Detach_All(bool all=true) override;
 		virtual int Do_MISSION_RETREAT(void) override;

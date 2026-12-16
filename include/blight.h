@@ -13,6 +13,7 @@ class BuildingLightClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		BuildingLightClass(TechnoClass * owner = NULL);
 		BuildingLightClass(NoInitClass const & x) : BASECLASS(x) {};
 		virtual ~BuildingLightClass(void) override;
@@ -54,7 +55,7 @@ class BuildingLightClass : public ObjectClass
 
 		int Behavior;
 
-		TechnoClass * Target;
+		YR_OBJECT_LINK(TechnoClass, Target);
 
-		TechnoClass * Owner;
+		YR_OBJECT_LINK(TechnoClass, Owner);
 };

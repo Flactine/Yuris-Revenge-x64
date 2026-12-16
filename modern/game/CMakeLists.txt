@@ -21,10 +21,12 @@ list(REMOVE_ITEM game_sources
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
     building_index.cpp
+    production_index.cpp
     ares_radar_jam.cpp
     frame_cost.cpp
     performance_hud.cpp
     sidebar_scale.cpp
+    sidebar_modules.cpp
     battlefield_camera.cpp
     spawn.cpp
     spawn_config.cpp

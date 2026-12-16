@@ -106,10 +106,7 @@ std::map<int, BuildingClass*> const& Forwarders() { return State().Forwarders; }
 // and count together avoids re-limboing occupants or reversing their order.
 static void MoveCargo(BuildingClass* from, BuildingClass* to)
 {
-    if (from != to && from->Cargo.Is_Something_Attached() && !to->Cargo.Is_Something_Attached()) {
-        to->Cargo = from->Cargo;
-        from->Cargo = CargoClass();
-    }
+    if (from != to) from->Cargo.TransferTo(to->Cargo);
 }
 BuildingClass* TunnelHost(BuildingClass const& entrance)
 {

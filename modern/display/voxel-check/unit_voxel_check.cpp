@@ -35,7 +35,7 @@
 #include "voxdrsys.h"
 #include "voxfacing.h"
 
-#include "game/gpu_sprite_batch.cpp"
+#include "game/gpu_sprite_test.h"
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
 

@@ -3,12 +3,14 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_effects.h"
+#include "game/common_scenario.h"
 #include "anim.h"
 #include "animtype.h"
 #include "ccini.h"
 #include "crc.h"
 #include "globals.h"
 #include "swizzle.h"
+#include "persiststream.h"
 #include "techno.h"
 #include "techtype.h"
 #include "warhead.h"
@@ -60,6 +62,7 @@ struct Record {
     TechnoTypeClass const *Self;
     AnimClass *Anim;
     int Remaining, Wait;
+    TechnoClass const *Source;
 };
 
 struct Entry : Record {
@@ -106,8 +109,14 @@ static void Accumulate(List &list, Definition const &d)
     if (!(list.Armor > 0)) list.Armor = 1;
 }
 
+void List::CollectSources(ObjectLinks::Collector& links) const
+{
+    for (auto *p = Head; p; p = p->Next) ObjectLinks::Link(links, p->Source);
+}
+
 void List::Recalculate()
 {
+    ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Effects));
     Speed = Armor = Firepower = ROF = 1;
     Cloak = false;
     for (auto *p = Head; p; p = p->Next) {
@@ -116,21 +125,68 @@ void List::Recalculate()
     }
 }
 
-void List::Apply(TechnoClass &target, WarheadTypeClass const &wh)
+// Per-host list only. A query counts all stacks in one pass. A separate
+// per-warhead index would add maintenance to every tick/removal and save.
+State List::Query(WarheadTypeClass const &wh) const
 {
+    State state;
+    for (auto *p = Head; p; p = p->Next) {
+        if (p->Warhead != &wh) continue;
+        ++state.stacks;
+        if (state.stacks == 1) {
+            state.remaining = p->Remaining;
+            state.source = p->Source;
+            if (!wh.Effect.Cumulative) break;
+        }
+    }
+    return state;
+}
+
+static void Remove(Entry *&link, End reason)
+{
+    auto *p = link;
+    link = p->Next;
+    if (reason != End::Cleared || GameActive) p->Stop();
+    delete p;
+}
+
+int List::Dispel(WarheadTypeClass const &wh)
+{
+    if (!YR::Common::DirectWritesAllowed() || !YR::Common::CommandsAllowed()) return 0;
+    int removed = 0;
+    auto **link = &Head;
+    while (*link) {
+        if ((*link)->Warhead != &wh) { link = &(*link)->Next; continue; }
+        Remove(*link, End::Dispelled);
+        ++removed;
+        if (!wh.Effect.Cumulative) break;
+    }
+    if (removed) Recalculate();
+    return removed;
+}
+
+Applied List::Apply(TechnoClass &target, WarheadTypeClass const &wh, TechnoClass const *source)
+{
+    // Engine setup can apply effects before Running. Display, input,
+    // observers and background workers are never simulation writers.
+    if (!YR::Common::DirectWritesAllowed()) return Applied::Rejected;
     const auto &d = wh.Effect;
-    if (!d.Duration || (target.IsIronCurtained() && !d.Penetrate)) return;
+    if (!d.Duration || (target.IsIronCurtained() && !d.Penetrate)) return Applied::Rejected;
     if (!d.Cumulative) {
         for (auto *p = Head; p; p = p->Next) {
             if (p->Warhead != &wh) continue;
             if (d.Reset) p->Stop();
+            p->Source = source;
+            ObjectLinks::Changed(&target);
             p->Start(target);
-            return;
+            return Applied::Refreshed;
         }
     }
-    Head = new Entry{{&wh, nullptr, nullptr, 0, 0}, Head};
+    Head = new Entry{{&wh, nullptr, nullptr, 0, 0, source}, Head};
+    ObjectLinks::Changed(&target);
     Head->Start(target);
     Accumulate(*this, d);
+    return d.Cumulative ? Applied::Stacked : Applied::Added;
 }
 
 void List::OwnerChanged(HouseClass *house)
@@ -144,7 +200,11 @@ void List::OwnerChanged(HouseClass *house)
 
 void List::Tick(TechnoClass &target)
 {
-    if (target.IsInLimbo || target.Transporter) return;
+    // Setup can run engine logic before Ready. Restored entries, however,
+    // still contain unresolved definitions until the loading barrier.
+    using namespace YR::Common;
+    if (!DirectWritesAllowed() || Detail::phase == Phase::Loading || Detail::phase == Phase::Clearing ||
+        target.IsInLimbo || target.Transporter) return;
     if (target.IsBeingWarpedOut() || target.TemporalTargetingMe) {
         Hide(false);
         return;
@@ -155,9 +215,7 @@ void List::Tick(TechnoClass &target)
     while (*link) {
         auto *p = *link;
         if (p->Self && p->Self != type) {
-            *link = p->Next;
-            p->Stop();
-            delete p;
+            Remove(*link, End::DefinitionLost);
             dirty = true;
             continue;
         }
@@ -165,9 +223,7 @@ void List::Tick(TechnoClass &target)
         if (p->Remaining > 0 && --p->Remaining == 0) {
             dirty = true;
             if (!p->Self) {
-                *link = p->Next;
-                p->Stop();
-                delete p;
+                Remove(*link, End::Expired);
                 continue;
             }
             p->Stop();
@@ -180,7 +236,7 @@ void List::Tick(TechnoClass &target)
         link = &p->Next;
     }
     if (!self && type && type->Effect.Duration) {
-        Head = new Entry{{nullptr, type, nullptr, 0, type->Effect.InitialDelay}, Head};
+        Head = new Entry{{nullptr, type, nullptr, 0, type->Effect.InitialDelay, nullptr}, Head};
         if (Head->Wait <= 0) Head->Start(target);
         dirty = true;
     }
@@ -194,12 +250,13 @@ void List::Hide(bool transport)
     while (*link) {
         auto *p = *link;
         const auto &d = p->Settings();
-        if (transport || d.TemporalHide) p->Stop();
         if (transport && d.Discard) {
-            *link = p->Next;
-            delete p;
+            Remove(*link, End::Discarded);
             dirty = true;
-        } else link = &p->Next;
+        } else {
+            if (transport || d.TemporalHide) p->Stop();
+            link = &p->Next;
+        }
     }
     if (dirty) Recalculate();
 }
@@ -210,11 +267,13 @@ void List::Expired(AbstractClass const *target)
     bool dirty = false;
     while (*link) {
         auto *p = *link;
+        if (p->Source == target) {
+            p->Source = nullptr;
+            ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Effects));
+        }
         if (p->Anim == target) p->Anim = nullptr;
         if (target && (p->Warhead == target || p->Self == target)) {
-            *link = p->Next;
-            p->Stop();
-            delete p;
+            Remove(*link, End::DefinitionLost);
             dirty = true;
         } else link = &p->Next;
     }
@@ -223,12 +282,7 @@ void List::Expired(AbstractClass const *target)
 
 void List::Clear()
 {
-    while (Head) {
-        auto *p = Head;
-        Head = p->Next;
-        if (GameActive) p->Stop();
-        delete p;
-    }
+    while (Head) Remove(Head, End::Cleared);
     Recalculate();
 }
 
@@ -238,6 +292,7 @@ void List::CRC(CRCEngine &crc) const
         if (p->Warhead) crc(p->Warhead->Name());
         crc(p->Self ? int(p->Self->Fetch_Heap_ID()) : -1);
         crc(p->Remaining); crc(p->Wait);
+        crc(p->Source ? p->Source->Fetch_ID() : -1);
     }
 }
 
@@ -246,10 +301,11 @@ HRESULT List::Save(IStream *s) const
     if (!s) return E_POINTER;
     for (auto *p = Head; p; p = p->Next) {
         const auto &record = static_cast<Record const &>(*p);
-        if (s->Write(&record, sizeof(record), nullptr) != S_OK) return STG_E_WRITEFAULT;
+        const HRESULT result = Write_Exact(s, &record, sizeof(record));
+        if (FAILED(result)) return result;
     }
     Record end{};
-    return s->Write(&end, sizeof(end), nullptr) == S_OK ? S_OK : STG_E_WRITEFAULT;
+    return Write_Exact(s, &end, sizeof(end));
 }
 
 HRESULT List::Load(IStream *s)
@@ -270,13 +326,13 @@ HRESULT List::Load(IStream *s)
     auto **link = &Head;
     for (;;) {
         Record r{};
-        ULONG bytes = 0;
-        if (s->Read(&r, sizeof(r), &bytes) != S_OK || bytes != sizeof(r)) return fail(STG_E_READFAULT);
+        const HRESULT result = Read_Exact(s, &r, sizeof(r));
+        if (FAILED(result)) return fail(result);
         if (!r.Self && !r.Warhead) {
-            if (r.Anim || r.Remaining || r.Wait) return fail(E_FAIL);
+            if (r.Anim || r.Remaining || r.Wait || r.Source) return fail(E_FAIL);
             break;
         }
-        if ((r.Self && r.Warhead) || r.Remaining < -1 || (!r.Remaining && r.Warhead)) return fail(E_FAIL);
+        if ((r.Self && (r.Warhead || r.Source)) || r.Remaining < -1 || (!r.Remaining && r.Warhead)) return fail(E_FAIL);
         auto *p = new (std::nothrow) Entry{r, nullptr};
         if (!p) return fail(E_OUTOFMEMORY);
         *link = p;
@@ -286,6 +342,7 @@ HRESULT List::Load(IStream *s)
         if (p->Warhead) Swizzle_Pointer(&p->Warhead);
         if (p->Self) Swizzle_Pointer(&p->Self);
         if (p->Anim) Swizzle_Pointer(&p->Anim);
+        if (p->Source) Swizzle_Pointer(&p->Source);
     }
     return S_OK;
 }

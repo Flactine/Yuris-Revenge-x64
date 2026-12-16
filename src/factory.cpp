@@ -14,9 +14,20 @@
 #include "crc.h"
 #include "dbgprint.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#include "game/engine_production.h"
+#include "game/production_index.h"
+#include "game/engine_economy.h"
+#include "builtype.h"
+namespace ProductionAPI = YR::Common::Production;
+#endif
 #include "rules.h"
 #include "sun.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "tracker.h"
 #include "voc.h"
 #include "super.hh"
@@ -55,7 +66,7 @@ FactoryClass::FactoryClass(void) :
 	BASECLASS(),
 	Production(),
 	QueuedObjects(),
-	Object(0),
+	YR_RAW_LINK(Object)(0),
 	OnHold(false),
 	IsDifferent(false),
 	Balance(0),
@@ -69,18 +80,30 @@ FactoryClass::FactoryClass(void) :
 	Factories.Add(this);
 	Production.Set_Rate(0);
 	Production.Set_Stage(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+	ProductionIndex::Register(*this);
+#else
 	ObjectPtrTracker.Add(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C9A10
 FactoryClass::~FactoryClass(void)
 {
 	Detach_This_From_All(this, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionIndex::Remove(*this);
+#endif
 	Factories.Delete(this);
 	if (GameActive) {
 		Abandon();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Unregister(this);
+#else
 	ObjectPtrTracker.Delete(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C9B20
@@ -130,10 +153,14 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 		Abandon();
 	}
 	if (object.Fetch_RTTI() != RTTI_BUILDINGTYPE && (Is_Building() || QueuedObjects.Count() > 0 || Is_Suspended()) && !resume) {
-		if (QueuedObjects.Count() < Rule->MaximumQueuedObjects && !House->FUN_0050B370(&object)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (ProductionAPI::Engine::Orders::Enqueue(*this, object)) return true;
+#else
+        if (QueuedObjects.Count() < Rule->MaximumQueuedObjects && !House->FUN_0050B370(&object)) {
 			QueuedObjects.Add(&object);
 			return(true);
 		}
+#endif
 		if (house.Is_Player_Control()) {
 			VocClass::PlayGlobal(Rule->ScoldSound, 1.0f, 0x2000);
 		}
@@ -156,6 +183,9 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 		Balance = object.Cost_Of(House);
 		Object->PurchasePrice = Balance;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionIndex::ProductChanged(*this);
+#endif
 	return(Object != NULL);
 }
 
@@ -170,6 +200,9 @@ void FactoryClass::Set(TechnoClass & object)
 	Production.Set_Stage(STEP_COUNT);
 	IsDifferent = true;
 	IsSuspended = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionIndex::ProductChanged(*this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C9E60
@@ -187,6 +220,12 @@ bool FactoryClass::Suspend(bool onhold)
 // FUNCTION: GAMEMD 0x004C9EA0
 bool FactoryClass::Start(bool onhold)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Legacy callers ask if the first installment was affordable. A
+    // negative answer may still leave the timer armed. New callers use TryStart.
+    const auto result = ProductionAPI::Engine::Orders::TryStart(*this, onhold);
+    return result == ProductionAPI::StartResult::Started || result == ProductionAPI::StartResult::Held;
+#else
 	if ((Object || SpecialItem) && IsSuspended && !Is_Finished()) {
 		IsSuspended = false;
 		Production.Set_Rate(Build_Rate());
@@ -199,6 +238,7 @@ bool FactoryClass::Start(bool onhold)
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C9FB0
@@ -216,18 +256,24 @@ int FactoryClass::Build_Rate(void) const
 // FUNCTION: GAMEMD 0x004C9FF0
 bool FactoryClass::Abandon(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    return ProductionAPI::Engine::Orders::Cancel(*this).Removed != 0;
+}
+
+bool FactoryClass::Cancel_Current(int &refund)
+{
+#endif
 	if (Object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
 #endif
 		DebugString("Abandoning production of %s\n", (char const *)Object->Class_Of()->GivenName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// Balance starts at the purchase price and decreases as the house pays.
-		const int money = Object->PurchasePrice;
+		refund = YR::Common::Economy::Engine::CancelPayment(*House, Object->PurchasePrice, Balance).actual;
 #else
 		int money = Object->Class_Of()->Cost_Of(Object->House);
-#endif
 		House->Refund_Money(money - Balance);
+#endif
 		Balance = 0;
 		if (SpecialItem) {
 			SpecialItem = SUPER_NONE;
@@ -251,8 +297,14 @@ bool FactoryClass::Abandon(void)
 			}
 		}
 		ScenarioInit++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Common::Engine::AbandonScope abandoning(Object);
+#endif
 		delete Object;
 		Object = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionIndex::ProductChanged(*this);
+#endif
 		ScenarioInit--;
 		return(true);
 	}
@@ -305,10 +357,10 @@ int FactoryClass::Cost_Per_Tick(void)
 // FUNCTION: GAMEMD 0x004CA1A0
 bool FactoryClass::Completed(void)
 {
-	if (Object && Production.Fetch_Stage() == STEP_COUNT) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
-#endif
+    return ProductionAPI::Engine::Orders::Deliver(*this) != ProductionAPI::Delivery::Pending;
+#else
+	if (Object && Production.Fetch_Stage() == STEP_COUNT) {
 		Object = NULL;
 		IsSuspended = true;
 		IsDifferent = true;
@@ -325,6 +377,7 @@ bool FactoryClass::Completed(void)
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CA230
@@ -338,10 +391,18 @@ HRESULT STDMETHODCALLTYPE FactoryClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x004CA270
 HRESULT STDMETHODCALLTYPE FactoryClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionIndex::Remove(*this);
+	QueuedObjects.Clear();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::Restoring(this);
+#endif
 		new (this) FactoryClass(NoInitClass());
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		int index;
 		int count = 0;
 
@@ -362,11 +423,17 @@ HRESULT STDMETHODCALLTYPE FactoryClass::Load(IStream * stream)
 		for (index = 0; index < count; index++) {
 			Swizzle_Pointer(&QueuedObjects[index]);
 		}
+#endif
 
 		Swizzle_Pointer(&House);
-		Swizzle_Pointer(&Object);
+		Swizzle_Pointer(&YR_RAW_LINK(Object));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = Load_Reference_Vector(stream, QueuedObjects, true);
+		if (FAILED(result)) return Swizzler.Fail(result);
+#else
 		result = S_OK;
+#endif
 	}
 	return(result);
 }
@@ -376,6 +443,9 @@ HRESULT STDMETHODCALLTYPE FactoryClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Save_Reference_Vector(stream, QueuedObjects);
+#else
 		int index;
 
 		int count = QueuedObjects.Count();
@@ -392,6 +462,7 @@ HRESULT STDMETHODCALLTYPE FactoryClass::Save(IStream * stream, BOOL cleardirty)
 		}
 
 		result = S_OK;
+#endif
 	}
 	return(result);
 }
@@ -432,6 +503,9 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
 #endif
 		Object = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionIndex::ProductChanged(*this);
+#endif
 	}
 }
 
@@ -444,11 +518,11 @@ void FactoryClass::Resume_Queue(void)
 	while (QueuedObjects.Count() != 0) {
 		// Keep this entry queued until Begin_Production returns. Its failure path
 		// can delete an empty factory.
-		const TechnoTypeClass *object = QueuedObjects[0];
+		const TechnoTypeClass *object = ProductionAPI::Engine::Orders::Queued(*this, 0);
 		const int id = object->Fetch_Heap_ID();
 		const bool started = id >= 0
 			&& House->Begin_Production(object->Fetch_RTTI(), id, object->Naval, true) == PROD_OK;
-		QueuedObjects.Delete_Index(0);
+		ProductionAPI::Engine::Orders::Remove(*this, 0, *object);
 		if (started) return;
 	}
 #else
@@ -468,12 +542,19 @@ void FactoryClass::Resume_Queue(void)
 // FUNCTION: GAMEMD 0x004CA620
 bool FactoryClass::Remove_From_Queue(const TechnoTypeClass *type)
 {
-	return(QueuedObjects.Delete(type));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    return type && ProductionAPI::Engine::Orders::RemoveMatching(*this, *type, false).Removed;
+#else
+    return(QueuedObjects.Delete(type));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CA670
 int FactoryClass::Total(const TechnoTypeClass *type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return (Object && Object->TClass == type) + (QueuedObjects.Count() ? ProductionIndex::Waiting(*this, type) : 0);
+#else
 	int total = 0;
 	if (Object != NULL) {
 		if (Object->TClass == type) {
@@ -487,17 +568,22 @@ int FactoryClass::Total(const TechnoTypeClass *type)
 		}
 	}
 	return(total);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CA6B0
 bool FactoryClass::Is_Queued(const TechnoTypeClass *type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return QueuedObjects.Count() && ProductionIndex::Waiting(*this, type);
+#else
 	for (int i = 0; i < QueuedObjects.Count(); i++) {
 		if (type == QueuedObjects[i]) {
 			return(true);
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CA6E0
@@ -550,3 +636,103 @@ void Recalc_House_Factories(HouseClass *house)
 
 // TEMPLATE: GAMEMD 0x004CABF0
 // ??0?$VectorClass@PBVTechnoTypeClass@@@@QAE@HPBQBVTechnoTypeClass@@@Z
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Common::Production::Engine {
+Phase Orders::State(FactoryClass &f)
+{
+    if (f.Has_Completed()) return Phase::Ready;
+    if (f.Is_Building()) return Phase::Running;
+    if (f.Object || f.SpecialItem != SUPER_NONE) return Phase::Suspended;
+    return f.QueuedObjects.Count() ? Phase::Queued : Phase::Empty;
+}
+
+TechnoTypeClass const *Orders::Queued(FactoryClass const &f, int offset)
+{
+    return unsigned(offset) < unsigned(f.QueuedObjects.Count()) ? f.QueuedObjects[offset] : nullptr;
+}
+
+bool Orders::Enqueue(FactoryClass &f, TechnoTypeClass const &type)
+{
+    if (!f.House || type.Fetch_RTTI() == RTTI_BUILDINGTYPE ||
+        f.QueuedObjects.Count() >= Rule->MaximumQueuedObjects ||
+        Limit(*f.House, type) != Reason::Allowed || !f.QueuedObjects.Add(&type)) return false;
+    ProductionIndex::AdjustQueue(f, type, 1);
+    return true;
+}
+
+Cancellation Orders::Remove(FactoryClass &f, int offset, TechnoTypeClass const &expected)
+{
+    if (Queued(f, offset) != &expected) return {};
+    if (!f.QueuedObjects.Delete_Index(offset)) return {};
+    ProductionIndex::AdjustQueue(f, expected, -1);
+    return {1, 0};
+}
+
+Cancellation Orders::RemoveMatching(FactoryClass &f, TechnoTypeClass const &type, bool all)
+{
+    auto &queue = f.QueuedObjects;
+    if (!f.Is_Queued(&type)) return {};
+    const int first = queue.ID(&type);
+    if (first < 0) return {};
+    if (!all) return Remove(f, first, type);
+    // Only on batch cancellation. After the first match each remaining
+    // waiting slot must be classified once to preserve FIFO without an
+    // auxiliary index or the repeated shifts of Delete_Index.
+    const int count = queue.Count();
+    int kept = first;
+    for (int i = first + 1; i < count; ++i)
+        if (queue[i] != &type) queue[kept++] = queue[i];
+    queue.Set_Active(kept);
+    ProductionIndex::AdjustQueue(f, type, kept - count);
+    return {count - kept, 0};
+}
+
+Cancellation Orders::Cancel(FactoryClass &f)
+{
+    int refund = 0;
+    return f.Cancel_Current(refund) ? Cancellation{1, refund} : Cancellation{};
+}
+
+bool Orders::Pause(FactoryClass &f, bool manual)
+{
+    return f.Is_Building() && f.Suspend(manual);
+}
+
+StartResult Orders::TryStart(FactoryClass &f, bool onHold)
+{
+    if (!f.House || (!f.Object && f.SpecialItem == SUPER_NONE) || !f.IsSuspended || f.Is_Finished())
+        return StartResult::Rejected;
+    f.IsSuspended = false;
+    f.Production.Set_Rate(f.Build_Rate());
+    // Legacy Start arms production even when the first payment must wait.
+    if (f.House->Available_Money() < f.Cost_Per_Tick()) return StartResult::WaitingForFunds;
+    f.IsOnHold = true;
+    return onHold && Pause(f, true) ? StartResult::Held : StartResult::Started;
+}
+
+Delivery Orders::Deliver(FactoryClass &f)
+{
+    // Only the successful exit/placement path calls Completed. A blocked
+    // exit retains the paid product. Clones never occupy this factory slot.
+    if (!f.Has_Completed()) return Delivery::Pending;
+    auto kind = Delivery::Special;
+    if (f.Object) {
+        kind = Delivery::Mobile;
+        if (f.Object->Fetch_RTTI() == RTTI_BUILDING) {
+            auto *type = static_cast<BuildingTypeClass const *>(f.Object->Class_Of());
+            kind = type->PowersUpBuilding[0] ? Delivery::Upgrade : Delivery::Building;
+        }
+        if (f.House && !Rule->AllowParallelAIQueues) f.House->Release_AI_Production(&f);
+        f.Object = nullptr;
+        ProductionIndex::ProductChanged(f);
+    } else {
+        f.SpecialItem = SUPER_NONE;
+    }
+    f.IsSuspended = f.IsDifferent = true;
+    f.Production.Set_Stage(0);
+    f.Production.Set_Rate(0);
+    return kind;
+}
+}
+#endif

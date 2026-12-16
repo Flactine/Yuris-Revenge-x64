@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included by tracker.cpp in x64 builds only.
+#include "alphashp.h"
+#include "anim.h"
+#include "blight.h"
+#include "bullet.h"
+#include "bullettype.h"
+#include "particle.h"
+#include "capmgr.h"
+#include "spawnmgr.h"
+#include "temporal.h"
+#include "factory.h"
+#include "house.h"
+#include "swizzle.h"
+#include "team.h"
+#include "wave.h"
+#include <map>
+#include <memory_resource>
+#include <unordered_map>
+#include <vector>
+
+namespace ObjectLinks {
+namespace {
+using Order = unsigned long long;
+using Key = std::pair<std::uintptr_t, Order>;
+// One callback per (target, receiver), even if several lists and ordinary
+// fields refer to the same target. Map iterators survive other insert/erase.
+struct Edge {
+    AbstractClass* object;
+    unsigned slot{};
+    // Non-house lists use a reference count. A house only has building
+    // rosters: low bits identify them and the upper bits flag duplicates.
+    // Both variants share the same word and keep a single incoming edge.
+    static constexpr unsigned DuplicateShift = 15;
+    unsigned listRefs : 30 = 0;
+    unsigned scalar : 1 = 0;
+    unsigned cargo : 1 = 0;
+};
+using Incoming = std::pmr::map<Key, Edge>;
+
+struct Receiver {
+    AbstractClass* object;
+    Order order;
+    // List edges occupy the prefix. The suffix contains one iterator per
+    // distinct scalar target, including those also present in the prefix.
+    std::pmr::vector<Incoming::iterator> targets;
+    Receiver* next{};
+    Receiver** back{};
+    unsigned lists{};
+    unsigned short cargoRefs{};
+    bool loading{};
+    bool rebuildLists{};
+    bool factoryOwned{};
+
+    Receiver(AbstractClass* p, Order n, std::pmr::memory_resource* pool)
+        : object(p), order(n), targets(pool) {}
+    void Unqueue() {
+        if (!back) return;
+        *back = next;
+        if (next) next->back = back;
+        back = nullptr;
+    }
+    void Queue(Receiver*& head) {
+        if (back) return;
+        next = head;
+        if (head) head->back = &next;
+        head = this;
+        back = &head;
+    }
+};
+
+struct Registry {
+    std::pmr::unsynchronized_pool_resource pool;
+    std::pmr::unordered_map<const AbstractClass*, Receiver> receivers{&pool};
+    Incoming incoming{&pool};
+    Receiver* dirty{};
+    Receiver* loading{};
+    Order last{};
+
+    Incoming::iterator Connect(Receiver& r, const void* value) {
+        const Key key{reinterpret_cast<std::uintptr_t>(value), r.order};
+        return incoming.try_emplace(key, Edge{r.object}).first;
+    }
+    void Append(Receiver& r, const void* value, unsigned roster) {
+        auto it = Connect(r, value);
+        auto& edge = it->second;
+        const unsigned before = edge.listRefs;
+        if (roster) edge.listRefs |= roster | ((before & roster) << Edge::DuplicateShift);
+        else ++edge.listRefs;
+        if (before) return;
+        const auto slot = r.lists++;
+        edge.slot = slot;
+        r.targets.push_back(it);
+        std::swap(r.targets[slot], r.targets.back());
+    }
+    void Drop(Receiver& r, const void* value, unsigned roster, unsigned count) {
+        auto it = incoming.find({reinterpret_cast<std::uintptr_t>(value), r.order});
+        if (it == incoming.end()) return;
+        auto& edge = it->second;
+        if (roster) {
+            const unsigned duplicate = roster << Edge::DuplicateShift;
+            if (count == 1 && (edge.listRefs & duplicate)) {
+                // Only an individual edit in an already duplicated roster
+                // needs a recount. RemoveAll supplies the complete run.
+                r.rebuildLists = true;
+                r.Queue(dirty);
+                return;
+            }
+            edge.listRefs &= ~(roster | duplicate);
+        } else {
+            edge.listRefs -= count;
+        }
+        if (edge.listRefs) return;
+        // Swap only index entries. Gameplay lists retain their exact order.
+        auto& moved = r.targets[edge.slot];
+        moved = r.targets[--r.lists];
+        moved->second.slot = edge.slot;
+        r.targets[r.lists] = r.targets.back();
+        r.targets.pop_back();
+        if (!edge.scalar) incoming.erase(it);
+    }
+    void Passenger(Incoming::iterator edge, bool boarding) {
+        auto target = reinterpret_cast<const AbstractClass*>(edge->first.first);
+        auto it = receivers.find(target);
+        if (it == receivers.end()) return;
+        auto& count = it->second.cargoRefs;
+        if (boarding) ++count;
+        else if (count) --count;
+    }
+    // Ordinary pointer writes leave list subscriptions intact. Only bulk
+    // rewrites, restore and destruction retire the list prefix as well.
+    void Disconnect(Receiver& r, bool lists = true) {
+        while (r.targets.size() > r.lists) {
+            auto it = r.targets.back();
+            r.targets.pop_back();
+            auto& edge = it->second;
+            if (edge.cargo) Passenger(it, false);
+            edge.cargo = edge.scalar = false;
+            if (!edge.listRefs) incoming.erase(it);
+        }
+        if (lists) {
+            for (auto it : r.targets) incoming.erase(it);
+            r.targets.clear();
+            r.lists = 0;
+        }
+    }
+    void Flush();
+};
+
+Registry& State() {
+    static Registry state;
+    return state;
+}
+
+void FinishRestore(bool resolved) {
+    auto& registry = State();
+    // Consume the existing pending list once, after all pointer fixups.
+    // Unqueue before destruction, which also unregisters the receiver.
+    while (auto* r = registry.loading) {
+        r->Unqueue();
+        if (!resolved && r->factoryOwned) {
+            // AbstractClass::Release does not destroy game objects. Roll
+            // back only allocations made by the load factory, never a
+            // caller's stack object or an existing in-place destination.
+            auto *object = r->object;
+            // A saved layer or cell registration was never made in this
+            // world. Destruction must not remove a live map occupant.
+            if (auto *placed = dynamic_cast<ObjectClass *>(object))
+                placed->IsSubmittedToLayer = false;
+            if (auto *foot = dynamic_cast<FootClass *>(object)) {
+                foot->LastFlightMapCoords = CELL_NONE;
+                foot->CurrentJumpjetMapCoords = CELL_NONE;
+            }
+            delete object;
+            continue;
+        }
+        r->factoryOwned = false;
+        r->loading = !resolved;
+        r->rebuildLists = resolved;
+        if (resolved) r->Queue(registry.dirty);
+    }
+}
+}
+
+class Collector {
+    Registry& registry;
+    Receiver& r;
+public:
+    Collector(Registry& registry, Receiver& receiver) : registry(registry), r(receiver) {}
+    void Link(const void* p, bool cargo = false) {
+        if (!p) return;
+        auto it = registry.Connect(r, p);
+        auto& edge = it->second;
+        if (!edge.scalar) {
+            r.targets.push_back(it);
+            edge.scalar = true;
+        }
+        if (cargo && !edge.cargo) {
+            edge.cargo = true;
+            registry.Passenger(it, true);
+        }
+    }
+    template<class List> void Entries(const List& list) {
+        if (!r.rebuildLists) return;
+        for (int i = 0; i < list.Count(); ++i) {
+            if (auto* entry = list[i]) registry.Append(r, entry, List::Roster);
+        }
+    }
+};
+
+void Link(Collector& links, const void* target) { links.Link(target); }
+
+void EmbeddedChanged(const void* member, std::size_t offset) {
+    // A standalone collection has no registered owner. Only use the address as a key.
+    Changed(reinterpret_cast<const AbstractClass*>(reinterpret_cast<std::uintptr_t>(member) - offset));
+}
+
+bool IsPassenger(const AbstractClass* object) {
+    auto& registry = State();
+    if (registry.dirty) registry.Flush();
+    const auto it = registry.receivers.find(object);
+    return it != registry.receivers.end() && it->second.cargoRefs;
+}
+
+void EditList(const AbstractClass* receiver, const void* previous, const void* value,
+    unsigned roster, unsigned removed) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end()) return;
+    auto& r = it->second;
+    if (r.loading || r.rebuildLists) return;
+    if (previous) registry.Drop(r, previous, roster, removed);
+    if (value && !r.rebuildLists) registry.Append(r, value, roster);
+}
+
+unsigned BuildingRosters(const AbstractClass* receiver, const void* site) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    // Direct calls outside Dispatch can precede a pending bulk refresh.
+    if (it == registry.receivers.end() || it->second.rebuildLists) return ~0u;
+    const auto edge = registry.incoming.find({reinterpret_cast<std::uintptr_t>(site), it->second.order});
+    return edge == registry.incoming.end() ? 0 : edge->second.listRefs;
+}
+
+void ListsChanged(const AbstractClass* receiver) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end() || it->second.loading) return;
+    it->second.rebuildLists = true;
+    it->second.Queue(registry.dirty);
+}
+
+void Registry::Flush() {
+    // Coalesce successive assignments. Only receivers changed since the last
+    // invalidation need visiting. Collection reads fields, never fires events.
+    while (auto* r = dirty) {
+        r->Unqueue();
+        Disconnect(*r, r->rebuildLists);
+        Collector collect(*this, *r);
+        r->object->Collect_Object_Links(collect);
+        r->rebuildLists = false;
+    }
+}
+
+void Register(AbstractClass* receiver) {
+    auto& registry = State();
+    registry.receivers.try_emplace(receiver, receiver, ++registry.last, &registry.pool);
+}
+
+void Unregister(AbstractClass* receiver) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end()) return;
+    it->second.Unqueue();
+    registry.Disconnect(it->second);
+    registry.receivers.erase(it);
+}
+
+void Changed(const AbstractClass* receiver) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it != registry.receivers.end() && !it->second.loading)
+        it->second.Queue(registry.dirty);
+}
+
+bool Unresolved(const AbstractClass* receiver) {
+    const auto& receivers = State().receivers;
+    const auto it = receivers.find(receiver);
+    return it != receivers.end() && it->second.loading;
+}
+
+void Restoring(AbstractClass* receiver, bool factoryOwned) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end()) return;
+    auto& r = it->second;
+    if (r.loading && r.back) return;
+    r.Unqueue();
+    registry.Disconnect(r);
+    r.loading = true;
+    r.factoryOwned = factoryOwned;
+    r.Queue(registry.loading);
+    Swizzler.FinishObjectLinks = FinishRestore;
+}
+
+unsigned Dispatch(const AbstractClass* target, bool all) {
+    auto& registry = State();
+    const auto cutoff = registry.last;
+    const auto strike = target->Is_Techno()
+        ? reinterpret_cast<std::uintptr_t>(static_cast<const TechnoClass*>(target)->Airstrike) : 0;
+    // Particles already carry a swizzled parent pointer. Rebuilding every
+    // sibling edge for each death would make a particle burst quadratic.
+    const auto* parent = target->RTTI == RTTI_PARTICLE
+        ? static_cast<const ParticleClass*>(target)->System : nullptr;
+    Order cursor = 0;
+    unsigned calls = 0;
+    // Merge only matching subscriptions in registration order. Callbacks
+    // may retire another receiver, mutate links, or nest another dispatch.
+    for (;;) {
+        registry.Flush();
+        if (!parent && registry.incoming.empty()) break;
+        AbstractClass* next = nullptr;
+        Order order = cutoff;
+        auto consider = [&](std::uintptr_t key) {
+            auto it = registry.incoming.upper_bound({key, cursor});
+            if (it != registry.incoming.end() && it->first.first == key && it->first.second <= order) {
+                next = it->second.object;
+                order = it->first.second;
+            }
+        };
+        consider(reinterpret_cast<std::uintptr_t>(target));
+        if (strike) consider(strike);
+        if (parent) {
+            const auto it = registry.receivers.find(parent);
+            if (it != registry.receivers.end() && !it->second.loading &&
+                it->second.order > cursor && it->second.order <= order) {
+                next = it->second.object;
+                order = it->second.order;
+            }
+        }
+        if (!next) break;
+        cursor = order;
+        // House rosters survive temporary hiding. ToCapture, an ordinary
+        // reference, still receives temporary invalidation.
+        if (!all && next->RTTI == RTTI_HOUSE && static_cast<HouseClass*>(next)->ToCapture != target)
+            continue;
+        ++calls;
+        next->Detach(target, all);
+    }
+    return calls;
+}
+} // namespace ObjectLinks
+
+using ObjectLinks::Collector;
+
+void ObjectClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(Next);
+}
+
+void AnimClass::Collect_Object_Links(Collector& links) const
+{
+    ObjectClass::Collect_Object_Links(links);
+    links.Link(OwnerObject);
+    links.Link(AttachedBullet);
+}
+
+void AlphaShapeClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(Owner);
+}
+
+void BuildingLightClass::Collect_Object_Links(Collector& links) const
+{
+    ObjectClass::Collect_Object_Links(links);
+    links.Link(Target);
+    links.Link(Owner);
+}
+
+void WaveClass::Collect_Object_Links(Collector& links) const
+{
+    ObjectClass::Collect_Object_Links(links);
+    links.Link(Target);
+    links.Link(Source);
+}
+
+void BulletClass::Collect_Object_Links(Collector& links) const
+{
+    ObjectClass::Collect_Object_Links(links);
+    links.Link(Payback);
+    links.Link(TarCom);
+}
+
+void FactoryClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(Object);
+}
+
+void FootClass::Collect_Object_Links(Collector& links) const
+{
+    TechnoClass::Collect_Object_Links(links);
+    links.Link(NavCom);
+    links.Link(SuspendedNavCom);
+    links.Link(MegaDestination);
+    links.Link(MegaTarget);
+    links.Link(Member);
+    links.Link(ParasiteEatingMe);
+    links.Entries(RouteQueue);
+    links.Entries(NavQueue);
+    if (ParasiteEatingMe) links.Link(this);
+}
+
+void AircraftClass::Collect_Object_Links(Collector& links) const
+{
+    FootClass::Collect_Object_Links(links);
+    links.Link(DockNowHeadingTo);
+}
+
+void UnitClass::Collect_Object_Links(Collector& links) const
+{
+    FootClass::Collect_Object_Links(links);
+    links.Link(FollowingMe);
+}
+
+void HouseClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(ToCapture);
+    links.Entries(ConYards);
+    links.Entries(Buildings);
+    links.Entries(UnitRepairStations);
+    links.Entries(Grinders);
+    links.Entries(Absorbers);
+    links.Entries(Bunkers);
+    links.Entries(Occupiables);
+    links.Entries(CloningVats);
+    links.Entries(SecretLabs);
+    links.Entries(PsychicDetectionBuildings);
+    links.Entries(FactoryPlants);
+}
+
+void TeamClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(Member);
+    links.Link(ClosestMember);
+    links.Link(Target);
+    links.Link(Zone);
+    links.Link(MissionTarget);
+    links.Link(UnusedPtr1);
+}
+
+void TechnoClass::Collect_Object_Links(Collector& links) const
+{
+    RadioClass::Collect_Object_Links(links);
+    links.Link(Transporter);
+    links.Link(DrainTarget);
+    links.Link(DrainingMe);
+    links.Link(ArchivedTarget);
+    links.Link(DirectRockerLinkedUnit);
+    links.Link(LocomotorTarget);
+    links.Link(LocomotorSource);
+    links.Link(TarCom);
+    links.Link(SuspendedTarCom);
+    links.Link(MindControlledBy);
+    links.Link(SpawnOwner);
+    links.Link(BunkerLinkedItem);
+    links.Link(BeingManipulatedBy);
+    links.Link(QueueUpToEnter);
+    links.Link(Wave);
+    links.Link(MobileLight);
+    links.Entries(CurrentTargets);
+    links.Entries(AttackedTargets);
+    for (auto* p : link_ParticleSystems) links.Link(p);
+    if (Cargo.Is_Something_Attached()) {
+        auto* passenger = Cargo.Attached_Object();
+        for (int count = Cargo.How_Many(); passenger && count > 0; --count) {
+            links.Link(passenger, true);
+            auto* next = passenger->Next;
+            passenger = next && next->Is_Foot() ? static_cast<FootClass*>(next) : nullptr;
+        }
+    }
+    if (CaptureManager) {
+        const auto& nodes = CaptureManager->ControlNodes;
+        for (int i = 0; i < nodes.Count(); ++i)
+            if (auto* node = nodes[i]) links.Link(node->Unit);
+    }
+    if (SpawnManager) {
+        links.Link(SpawnManager->Owner);
+        links.Link(SpawnManager->Target);
+        links.Link(SpawnManager->NewTarget);
+        const auto& nodes = SpawnManager->SpawnedNodes;
+        for (int i = 0; i < nodes.Count(); ++i)
+            if (auto* node = nodes[i]) links.Link(node->Unit);
+    }
+    if (TemporalImUsing) {
+        links.Link(TemporalImUsing->Owner);
+        links.Link(TemporalImUsing->Target);
+    }
+    if (Airstrike) links.Link(Airstrike);
+    if (Effects.Head) Effects.CollectSources(links);
+}
+
+void BuildingClass::Collect_Object_Links(Collector& links) const
+{
+    TechnoClass::Collect_Object_Links(links);
+    links.Link(WhomToRepay);
+    links.Link(AnimToTrack);
+    links.Link(PrismSupportTarget);
+    links.Link(BuildingLight);
+    links.Entries(Overpowerers);
+    links.Entries(Occupants);
+    links.Link(Prism.Root);
+}
+
+void ParticleSystemClass::Collect_Object_Links(Collector& links) const
+{
+    ObjectClass::Collect_Object_Links(links);
+    links.Link(Source);
+    links.Link(Target);
+}
+
+void RadioClass::Collect_Object_Links(Collector& links) const
+{
+    MissionClass::Collect_Object_Links(links);
+    for (int i = 0; i < RadioLinkCount(); ++i) links.Link(RadioLinks[i]);
+}

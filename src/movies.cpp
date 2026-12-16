@@ -286,7 +286,7 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 		// A scaled sidebar is composited from its surface, so its movie decodes
 		// into that surface instead of a separately placed GPU layer.
 		const bool radar = !fullscreen && surface && surface == SidebarSurface &&
-			YR::Display::Sidebar_Scale_Native();
+			YR::Display::Sidebar_Scale_Native() && !YR::Display::Floating_Radar();
 		const bool buffered = (fullscreen || radar) && !Get_Option(OPTION_NO_BUFFER)
 			&& DSurface::Get_Primary_Color_Mode() == COLORMODE_565;
 		if (buffered && radar) callback = Movie_Blit_Radar_Vqa;

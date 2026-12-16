@@ -33,6 +33,9 @@
 #include "globals.h"
 #include "gscreen.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_lifetime.h"
+#endif
 #include "msglist.h"
 #include "rules.h"
 #include "scenario.h"
@@ -1080,6 +1083,9 @@ void FUN_0053B080(void)
 				if (techno->MindControlledBy != NULL) {
 					techno->MindControlledBy->CaptureManager->FreeUnit(techno);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Common::Engine::OwnerTransfer transfer(*techno, PsyDom::Owner, YR::Common::OwnerReason::PermanentControl);
+#endif
 				techno->Captured(PsyDom::Owner, true);
 				techno->MindControlledByAUnit = true;
 				int ring = techno->Techno_Type_Class()->MindControlRingOffset;
@@ -1089,6 +1095,9 @@ void FUN_0053B080(void)
 				if (anim != NULL) {
 					anim->Attach_To(techno);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				transfer.Commit();
+#endif
 				victims.Add(techno);
 			}
 			if (techno->Next == NULL) {

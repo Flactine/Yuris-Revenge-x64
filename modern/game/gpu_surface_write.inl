@@ -108,7 +108,7 @@ static bool Queue_Surface_Image(Surface& dest, const Rect& target, const Surface
         command.firstRow = append.firstRow;
         if (scale) Append_Scaled_Rows(draw, scale->y, size);
         else Append_Hud_Shape_Rows(draw, Store_Bytes, [](auto row) { batch.rows.push_back(row); });
-        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         // BatchAppend restores the packet before the regular blit retries.

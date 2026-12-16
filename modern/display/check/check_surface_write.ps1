@@ -18,10 +18,15 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
 Push-Location -LiteralPath $out
 try {
-    # The fixture includes the production batch for queue and replay assertions.
-    $sources = "$PSScriptRoot/$Fixture.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
+    # Keep fault hooks confined to the fixture that owns them.
+    $sources = "$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/$Fixture.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
         "$repo/src/abuffer.cpp", "$repo/src/blit.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
     if ($Fixture -eq 'menu_scene_check') { $sources += "$repo/src/gscreen.cpp" }
+    if ($Fixture -eq 'alpha_surface_check') {
+        $flags += '/DYR_SPRITE_OFFSCREEN_CHECK'
+    } elseif ($Fixture -eq 'surface_write_check') {
+        $flags += '/DYR_DX11_PUBLICATION_CHECK'
+    }
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }

@@ -46,6 +46,7 @@
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
+#include "game/sidebar_scale.h"
 #include "game/gpu_sprite_batch.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -221,6 +222,7 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 	if (!wheel && !ClientToScreen(hwnd, &screen)) return false;
 	POINT logical = screen;
 	if (!WindowPresentation::GameWindow.Map_Hover_Point(hwnd, logical)) return wheel;
+	if (wheel && YR::Display::Scroll_Build_Grid(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
 	if (!YR::Display::Battlefield_Contains(logical.x, logical.y)) {
 		// Only pass a battlefield wheel event on to the sidebar over its strip.
 		return wheel && logical.x >= YR::Display::Battlefield_Screen_Left() &&
@@ -317,6 +319,16 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	if (hwnd == MainWindow && GameCursor.On_Message(hwnd, message, wParam)) {
 		WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured());
 	}
+	if (hwnd == MainWindow && message == WM_KEYDOWN && wParam >= VK_F6 && wParam <= VK_F8 &&
+		(GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000) &&
+		GameInFocus && GameActive && ScenarioActive && TacticalActive && !SpecialDialog &&
+		!WS_Top_Window() && !Game::IsMoviePlaying() && !GetCapture()) {
+		if (!(lParam & (1L << 30))) {
+			if (wParam == VK_F8) YR::Display::Toggle_Floating_Radar();
+			else YR::Display::Change_Build_Grid(wParam == VK_F6);
+		}
+		return 0;
+	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit,
@@ -343,6 +355,13 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			|| message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK
 			|| message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK;
 		if (press && !mouse.inside) return 0;
+#if defined(YR_X64_DX11)
+		const bool right = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
+		if ((right || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
+			GameActive && ScenarioActive && TacticalActive && !SpecialDialog && !WS_Top_Window() && !GetCapture() &&
+			YR::Display::Pick_Grid_Control(mouse.logical.x, mouse.logical.y,
+				(GetKeyState(VK_MENU) & 0x8000) != 0, right, message == WM_LBUTTONUP)) return 0;
+#endif
 		LPARAM logical_position = MAKELPARAM(mouse.logical.x, mouse.logical.y);
 		Map.Message_Handler(hwnd, message, wParam, logical_position);
 		// Keyboard input maps the client position through WWMouseClass separately.
@@ -372,6 +391,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_KILLFOCUS:
+			YR::Display::quickBar.drag = -1;
 			MiddleClick.pending = false;
 			break;
 #endif

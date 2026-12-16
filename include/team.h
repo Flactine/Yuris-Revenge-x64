@@ -31,6 +31,13 @@ class TeamClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
+		void Update_Center() {
+			AbstractClass *center, *member;
+			Calc_Center(center, member);
+			Zone = center;
+			ClosestMember = member;
+		}
 
 		TeamTypeClass * Class;
 
@@ -40,14 +47,14 @@ class TeamClass : public AbstractClass
 
 		HouseClass * HouseToScout;
 
-		AbstractClass * Zone;
+		YR_OBJECT_LINK(AbstractClass, Zone);
 
-		AbstractClass * ClosestMember;
+		YR_OBJECT_LINK(AbstractClass, ClosestMember);
 
-		AbstractClass * MissionTarget;
-		AbstractClass * Target;
+		YR_OBJECT_LINK(AbstractClass, MissionTarget);
+		YR_OBJECT_LINK(AbstractClass, Target);
 
-		void * UnusedPtr1;
+		YR_OBJECT_LINK(void, UnusedPtr1);
 
 		int Total;
 
@@ -55,7 +62,7 @@ class TeamClass : public AbstractClass
 
 		int CreationFrame;
 
-		FootClass * Member;
+		YR_OBJECT_LINK(FootClass, Member);
 
 		CDTimerClass<FrameTimerClass> TimeOut;
 
