@@ -266,6 +266,11 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// <all> matches countries, not sides. AITriggerTypes numbers sides from 1.
+	// ActLike can still be unset for custom sides on newly created houses.
+	if (MultiSide > 0 && house->Class->Side != MultiSide - 1) return false;
+#else
 	if (MultiSide == 1) {
 		if (house->ActLike != HOUSE_GOOD) {
 			return(false);
@@ -279,6 +284,7 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 			return(false);
 		}
 	}
+#endif
 
 	if (TechLevelNeeded > house->Control.TechLevel) {
 		return(false);

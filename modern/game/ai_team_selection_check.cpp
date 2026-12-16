@@ -32,12 +32,12 @@ void Require(bool condition, const char* label)
     std::exit(EXIT_FAILURE);
 }
 
-void Add_Trigger(CCINIClass& ini, const char* name, TeamTypeClass const& team, int weight, const char* levels = "1,1,1")
+void Add_Trigger(CCINIClass& ini, const char* name, TeamTypeClass const& team, int weight, const char* levels = "1,1,1", int side = 0)
 {
     char entry[200]{};
     const int length = std::snprintf(entry, sizeof(entry),
-        "%s,%s,<all>,0,-1,<none>,00,%d,%d,%d,1,0,0,1,<none>,%s",
-        name, static_cast<const char*>(team.IniName), weight, weight, weight, levels);
+        "%s,%s,<all>,0,-1,<none>,00,%d,%d,%d,1,0,%d,1,<none>,%s",
+        name, static_cast<const char*>(team.IniName), weight, weight, weight, side, levels);
     Require(length >= 0 && static_cast<std::size_t>(length) < sizeof(entry), "format a valid trigger entry");
     ini.Put_String("AITriggerTypes", name, entry);
 }
@@ -197,6 +197,21 @@ int main()
     Require(Pick(house) == nullptr, "no trigger produces no candidate");
     Set_Triggers(&fallback, 75);
     Require(Pick(house) == &fallback, "a sole eligible trigger is selected before an enemy is assigned");
+    // Model an <all> rebuild trigger. Its faction is the one-based side column.
+    const auto savedSide = country.Side;
+    for (int required : {4, 1, 2, 3, 5, 0}) {
+        Set_Triggers(nullptr, 0);
+        CCINIClass ini;
+        Add_Trigger(ini, "rebuild", preferred, 500, "1,1,1", required);
+        AITriggerTypeClass::Read_All(ini, SCOPE_GLOBAL);
+        for (int index = 0; index < 5; ++index) {
+            country.Side = static_cast<SideType>(index);
+            auto* chosen = Pick(house);
+            Require(chosen == (!required || required == index + 1 ? &preferred : nullptr),
+                    "an all-country trigger must still match its side, including fourth and later sides");
+        }
+    }
+    country.Side = savedSide;
     Check_Limited_Trigger(house, rules, unit, preferred);
     Check_Weights(house, scenario, preferred, fallback);
     Check_Pending_And_Limits(house, rules, preferred, fallback, unrelated);
