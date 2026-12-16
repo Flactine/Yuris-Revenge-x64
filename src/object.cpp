@@ -1158,7 +1158,13 @@ double ObjectClass::Get_Health_Ratio(void) const
 void ObjectClass::Set_Health_Ratio(double health)
 {
 	if (health > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A ratio such as 29/100 can multiply back to just below 29.
+		const double scaled = Class_Of()->MaxStrength * health;
+		Strength = scaled >= INT_MAX ? INT_MAX : static_cast<int>(scaled + 0.5);
+#else
 		Strength = (int)(Class_Of()->MaxStrength * health);
+#endif
 		if (Strength == 0) Strength = 1;
 	} else {
 		Strength = 0;

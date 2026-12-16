@@ -5137,8 +5137,12 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 #else
 					if (unit->Unlimbo(place, facing)) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						unit->Set_Health_Ratio(ratio);
+#else
 						unit->Strength = (int)(unit->Class_Of()->MaxStrength * ratio);
 						unit->Strength = unit->Strength > 1 ? unit->Strength : 1;
+#endif
 						unit->EstimatedHealth = unit->Strength;
 						if (SlaveManager != NULL) SlaveManager->SetOwner(unit);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

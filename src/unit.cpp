@@ -1657,8 +1657,12 @@ bool UnitClass::Try_To_Deploy(void)
 							House->FUN_0050C920();
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						building->Set_Health_Ratio(HealthRatio);
+#else
 						building->Strength = HealthRatio * building->Class->MaxStrength;
 						building->Strength = MAX(building->Strength, 1);
+#endif
 						building->EstimatedHealth = building->Strength;
 
 						if (SlaveManager != NULL) {

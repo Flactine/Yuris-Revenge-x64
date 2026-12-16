@@ -360,6 +360,27 @@ struct DeployCursor {
         self->House = other->House = building->House = &owner;
         building->Class = &foundation;
         self->AbstractFlags = other->AbstractFlags = building->AbstractFlags = 7;
+        const int oldStrength = unitType.MaxStrength, oldBuildingStrength = foundation.MaxStrength;
+        unitType.MaxStrength = foundation.MaxStrength = 100;
+        self->Strength = 29;
+        building->Set_Health_Ratio(self->Get_Health_Ratio());
+        self->Set_Health_Ratio(building->Get_Health_Ratio());
+        check(self->Strength == 29 && building->Strength == 29,
+            "D297 a damaged vehicle retains its exact health through a same-strength deployment");
+        foundation.MaxStrength = 150;
+        building->Set_Health_Ratio(self->Get_Health_Ratio());
+        check(building->Strength == 44, "D297 deploy rounds fractional health to the nearest point");
+        building->Strength = 25;
+        self->Set_Health_Ratio(building->Get_Health_Ratio());
+        check(self->Strength == 17, "D297 undeploy rounds independently of the direction of conversion");
+        self->Set_Health_Ratio(0.001);
+        check(self->Strength == 1, "D297 a living unit retains at least one point");
+        self->Set_Health_Ratio(0);
+        building->Set_Health_Ratio(1);
+        check(self->Strength == 0 && building->Strength == 150, "D297 zero and full health stay exact");
+        unitType.MaxStrength = oldStrength;
+        foundation.MaxStrength = oldBuildingStrength;
+        building->Strength = 0;
         self->Position = other->Position = building->Position = Coord(tile.CellID);
         self->Position.Z = other->Position.Z = Map.Get_Height_GL(self->Position);
         self->IsOccupyingCell = other->IsOccupyingCell = true;
