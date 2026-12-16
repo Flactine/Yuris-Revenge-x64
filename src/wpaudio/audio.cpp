@@ -3,6 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/frame_cost.h"
+#endif
 #include "audplay.h"
 #include "geometry.h"
 #include "mixfile.h"
@@ -289,14 +292,32 @@ void Audio_Resume_All(void)
 // FUNCTION: GAMEMD 0x00406F70
 void Audio_Update(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer audio_cost(FrameCost::AudioUpdate);
+#endif
 	if (!AudioServiceBusy && AudioMainDevice) {
 		AudioServiceBusy = 1;
 		TimeStamp now = AudioGetTime();
 		if (now - AudioServiceLast > 33) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Timer service(FrameCost::AudioEvents);
+#endif
 			AudioServiceAllEvents();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			service.Next(FrameCost::SoundService);
+#endif
 			Sound_Service();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			service.Next(FrameCost::SpeakAI);
+#endif
 			Speak_AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			service.Next(FrameCost::ThemeAI);
+#endif
 			Theme.AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			service.Next(FrameCost::MouseService);
+#endif
 			Process_Mouse_Unthreaded();
 			AudioServiceLast = now;
 		}

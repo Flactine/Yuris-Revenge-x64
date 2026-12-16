@@ -141,6 +141,22 @@ struct LogicPass {
 	ObjectClass *current = nullptr;
 };
 LogicPass *activePass = nullptr;
+
+FrameCost::Stage AiStage(RTTIType kind)
+{
+	switch (kind) {
+		case RTTI_UNIT: return FrameCost::AiUnits;
+		case RTTI_INFANTRY: return FrameCost::AiInfantry;
+		case RTTI_AIRCRAFT: return FrameCost::AiAircraft;
+		case RTTI_BUILDING: return FrameCost::AiBuildings;
+		case RTTI_ANIM:
+		case RTTI_VOXELANIM: return FrameCost::AiAnims;
+		case RTTI_BULLET: return FrameCost::AiBullets;
+		case RTTI_PARTICLE:
+		case RTTI_PARTICLESYSTEM: return FrameCost::AiParticles;
+		default: return FrameCost::AiOther;
+	}
+}
 }
 
 void LogicClass::Update_Objects()
@@ -150,7 +166,13 @@ void LogicClass::Update_Objects()
 	activePass = &pass;
 	while (pass.next < Count() && (pass.stop < 0 || pass.next < pass.stop)) {
 		pass.current = (*this)[pass.next++];
-		pass.current->AI();
+		if (FrameCost::active) {
+			const auto kind = pass.current->Fetch_RTTI();
+			FrameCost::CallTimer cost(AiStage(kind), static_cast<unsigned>(kind));
+			pass.current->AI();
+		} else {
+			pass.current->AI();
+		}
 	}
 	activePass = previous;
 }

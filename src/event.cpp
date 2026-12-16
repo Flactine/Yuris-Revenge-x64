@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/frame_cost.h"
+#endif
 #include "geometry.h"
 #include "rect.h"
 #include "event.h"
@@ -374,6 +377,9 @@ namespace Game { namespace Network { extern int Tournament; } }
 // FUNCTION: GAMEMD 0x004C6CB0
 void EventClass::Execute(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::CallTimer event_cost(FrameCost::ExecuteEvent, Type);
+#endif
 	TechnoClass * techno = NULL;
 	BuildingClass * building = NULL;
 	AnimClass * anim = NULL;

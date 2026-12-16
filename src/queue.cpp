@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/frame_cost.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #endif
 #include "geometry.h"
@@ -1709,6 +1712,9 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 	int i, j, k;
 	int index;
 	int check_crc;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer list_cost(FrameCost::ExecuteList);
+#endif
 	int event_count = DoList.Count;
 	int house_count = Houses.Count();
 
