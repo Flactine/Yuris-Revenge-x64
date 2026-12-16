@@ -745,8 +745,13 @@ bool Put_All(IStream * stream, int save_net)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+		FUN_004068E0("Writing Session.Options\n");
+#else
 	if (Session.Type == GAME_SKIRMISH) {
 		FUN_004068E0("Writing Skirmish Session.Options\n");
+#endif
 		if (!Session.Options.Save(stream)) {
 			FUN_004068E0("\t***** FAILED!\n");
 			return(false);
@@ -1243,15 +1248,20 @@ bool Get_All(IStream * stream, bool save_net)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+		FUN_004068E0("Reading Session.Options\n");
+#else
 	if (Session.Type == GAME_SKIRMISH) {
 		FUN_004068E0("Reading Skirmish Session.Options\n");
+#endif
 		if (!Session.Options.Load(stream)) {
 			FUN_004068E0("\t***** FAILED!\n");
 			return(false);
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Direct launches never entered the lobby to bind the saved mode.
-		if (YR::Spawn::Enabled()) {
+		if (Session.Type == GAME_SKIRMISH && YR::Spawn::Enabled()) {
 			Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
 			if (!Session.MPGameMode) return false;
 		}

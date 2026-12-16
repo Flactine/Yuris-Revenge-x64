@@ -416,7 +416,7 @@ int wmain(int argc, wchar_t **argv)
         CheckGraph(preserved);
         for (auto [version, layout] : {std::pair{1, 178328U}, std::pair{2, 0x64000001U},
                  std::pair{2, 0x64000015U}, std::pair{2, 0x64000016U}, std::pair{2, 0x64000017U}, std::pair{2, 0x64000018U}, std::pair{2, 0x64000019U}, std::pair{2, 0x6400001AU}, std::pair{2, 0x6400001BU},
-                 std::pair{2, 0x6400001EU}, std::pair{2, 0x64000020U}, std::pair{3, SaveFormat::Layout}}) {
+                 std::pair{2, 0x6400001EU}, std::pair{2, 0x6400001FU}, std::pair{2, 0x64000021U}, std::pair{3, SaveFormat::Layout}}) {
             Require(Save(file, version, layout) == S_OK, "publish incompatible fixture");
             Graph rejected;
             Require(Load(file.path, rejected, reads) == STG_E_OLDFORMAT && reads == 0, "reject incompatible metadata before object reads");

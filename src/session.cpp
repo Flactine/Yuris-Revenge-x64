@@ -1703,9 +1703,18 @@ void GameOptionsType::FUN_0069B540(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
+
 // FUNCTION: GAMEMD 0x0069B560
 bool GameOptionsType::Save(IStream * stream) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned size = sizeof(*this);
+	return SUCCEEDED(Write_Exact(stream, &size, sizeof(size))) &&
+		SUCCEEDED(Write_Exact(stream, this, size));
+#else
 	if (stream != NULL) {
 		unsigned int size = sizeof(*this);
 		HRESULT res = stream->Write(&size, sizeof(size), NULL);
@@ -1718,11 +1727,21 @@ bool GameOptionsType::Save(IStream * stream) const
 	}
 
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0069B5B0
 bool GameOptionsType::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	unsigned size = 0;
+	GameOptionsType saved{};
+	if (FAILED(Read_Exact(stream, &size, sizeof(size))) || size != sizeof(saved) ||
+		FAILED(Read_Exact(stream, &saved, size))) return false;
+	saved.ScenarioIndex = -1;
+	*this = saved;
+	return true;
+#else
 	if (stream != NULL) {
 		unsigned int size;
 		HRESULT res = stream->Read(&size, sizeof(size), NULL);
@@ -1738,6 +1757,7 @@ bool GameOptionsType::Load(IStream * stream)
 	}
 
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0069B600
