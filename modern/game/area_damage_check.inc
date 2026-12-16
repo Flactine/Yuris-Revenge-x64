@@ -161,6 +161,68 @@ static void AreaChecks(RulesClass& rules)
     Map.Array[0] = &center;
     Map.Array[12] = &farTile;
     MissionFixChecks(rules, center, wh, owner);
+    {
+        AnimTypeClass aura("AE_AURA");
+        aura.End = aura.LoopEnd = 16;
+        aura.Damage = 10;
+        aura.DamageDelay = 1;
+        aura.Layer = LAYER_GROUND;
+        aura.Warhead = &wh;
+        WarheadTypeClass buff("AE_APPLY");
+        buff.Effect.Animation = &aura;
+        buff.Effect.Duration = -1;
+        Product host(type, owner, RTTI_UNIT), friendUnit(type, ally, RTTI_UNIT);
+        host.IsInLimbo = friendUnit.IsInLimbo = b.IsInLimbo = false;
+        host.IsActive = friendUnit.IsActive = b.IsActive = true;
+        host.IsDown = friendUnit.IsDown = b.IsDown = true;
+        host.Strength = friendUnit.Strength = b.Strength = 200;
+        host.Position = friendUnit.Position = b.Position = Coord(center.CellID);
+        center.OccupierPtr = &host;
+        host.Next = &friendUnit;
+        friendUnit.Next = &b;
+        wh.SpreadFactor = 3;
+        wh.PercentAtMax = 1;
+        const int count = Anims.Count();
+        host.Effects.Apply(host, buff);
+        AnimClass *anim = Anims.Count() == count + 1 ? Anims[count] : nullptr;
+        Check(anim && anim->Owner == &owner && anim->OwnerObject == &host, "AE animation belongs to its host");
+        if (anim) {
+            auto tick = [&]() {
+                anim->SkipProcessOnce = false;
+                anim->Animation.Set_Rate(0);
+                anim->Animation.Just_Set_Rate(1);
+                anim->AI();
+            };
+            tick();
+            Check(host.Strength == 200 && friendUnit.Strength == 200 && b.Strength == 190,
+                "AE animation warhead spares host and allies but damages enemies");
+            host.Set_Owner(&enemy);
+            Check(anim->Owner == &enemy, "AE animation changes owner before the next tick");
+            tick();
+            Check(host.Strength == 200 && friendUnit.Strength == 190 && b.Strength == 190,
+                "AE animation uses current alliances after ownership transfer");
+            host.Set_Owner(&owner);
+            anim->Owner = nullptr;
+            tick();
+            Check(host.Strength == 190 && friendUnit.Strength == 180 && b.Strength == 180,
+                "AE animation control reproduces unfiltered damage with no source house");
+        }
+        center.OccupierPtr = host.Next = friendUnit.Next = nullptr;
+        host.Effects.Hide(true);
+        Check(anim && !anim->IsActive && !anim->OwnerObject, "AE animation is removed on transport entry");
+        if (anim && ObjectsToDelete.Delete(anim)) delete anim;
+        host.Set_Owner(&enemy);
+        host.Effects.Tick(host);
+        Check(Anims.Count() == count + 1 && Anims[count]->Owner == &enemy,
+            "AE animation recreated after transport uses the new house");
+        host.Set_Owner(&owner);
+        anim = Anims.Count() == count + 1 ? Anims[count] : nullptr;
+        host.Effects.Hide(true);
+        if (anim && ObjectsToDelete.Delete(anim)) delete anim;
+        host.Effects.Clear();
+        host.IsDown = friendUnit.IsDown = b.IsDown = false;
+        host.IsInLimbo = friendUnit.IsInLimbo = b.IsInLimbo = true;
+    }
     b.IsInLimbo = false;
     b.IsDown = b.IsActive = true;
     b.Strength = 150;

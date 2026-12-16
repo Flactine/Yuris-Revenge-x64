@@ -133,6 +133,15 @@ void List::Apply(TechnoClass &target, WarheadTypeClass const &wh)
     Accumulate(*this, d);
 }
 
+void List::OwnerChanged(HouseClass *house)
+{
+    // Hidden effects recreate the animation with the current house in Display.
+    // Update live ones before the next animation tick, even during a time warp.
+    for (auto *entry = Head; entry; entry = entry->Next) {
+        if (entry->Anim) entry->Anim->Owner = house;
+    }
+}
+
 void List::Tick(TechnoClass &target)
 {
     if (target.IsInLimbo || target.Transporter) return;

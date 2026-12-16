@@ -5601,6 +5601,7 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 		}
 		House = newowner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Effects.Head) Effects.OwnerChanged(newowner);
 		if (SlaveManager) {
 			const auto &nodes = SlaveManager->SlaveNodes;
 			for (int i = nodes.Count() - 1; i >= 0; --i) {
@@ -5646,6 +5647,9 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 void TechnoClass::Set_Owner(HouseClass * newowner)
 {
 	House = newowner;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Effects.Head) Effects.OwnerChanged(newowner);
+#endif
 	IsOwnedByPlayer = (newowner == PlayerPtr && PlayerPtr != NULL);
 }
 

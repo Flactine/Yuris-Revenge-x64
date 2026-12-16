@@ -8,6 +8,7 @@ class AnimClass;
 class AnimTypeClass;
 class CCINIClass;
 class CRCEngine;
+class HouseClass;
 class TechnoClass;
 class TechnoTypeClass;
 class WarheadTypeClass;
@@ -34,6 +35,7 @@ struct List {
     bool Cloak;
     void Apply(TechnoClass &target, WarheadTypeClass const &wh);
     void Tick(TechnoClass &target);
+    void OwnerChanged(HouseClass *house);
     void Hide(bool transport);
     void Expired(AbstractClass const *p);
     void Clear();

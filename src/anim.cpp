@@ -309,6 +309,10 @@ AnimClass::AnimClass(void) :
 	Reverse(false),
 	Bounce(),
 	TimeToDie(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AttachedBullet(nullptr),
+	Owner(nullptr),
+#endif
 	LoopDelay(0),
 	Accum(0.0),
 	HasExtras(false),
@@ -891,7 +895,8 @@ void AnimClass::AI(void)
 					} else {
 						const auto *warhead = Type->Warhead ? Type->Warhead :
 							(_stricmp(Type->IniName, "INVISO") == 0 ? Rule->C4Warhead : Rule->FlameDamage2);
-						if (warhead) Explosion_Damage(position, damage, nullptr, warhead, true, nullptr);
+						// Preserve house filters without making the host the firing unit.
+						if (warhead) Explosion_Damage(position, damage, nullptr, warhead, true, Owner);
 					}
 #else
 				if (OwnerObject != NULL && OwnerObject->Fetch_RTTI() == RTTI_TERRAIN) {
