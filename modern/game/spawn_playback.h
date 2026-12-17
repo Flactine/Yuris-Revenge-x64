@@ -3,6 +3,7 @@
 #include "game/spawn.h"
 #include "game/spawn_replay_navigation.h"
 #include <span>
+#include <vector>
 
 class EventClass;
 namespace YR::Spawn::Replay {
@@ -46,6 +47,16 @@ public:
     RenderScope(const RenderScope&) = delete;
     RenderScope& operator=(const RenderScope&) = delete;
 };
+// View deltas need a baseline when playback resumes between two changes.
+struct CheckpointView {
+    int x{}, y{}, fps{};
+    bool camera{}, selection{};
+    std::vector<int> ids;
+};
+bool CaptureCheckpoint(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids);
+int CheckpointFrame() noexcept;
+bool TryRestoreCheckpoint(bool& loaded);
+const CheckpointView* TakeRestoredView() noexcept;
 bool PreparePlayback(Config& request, std::wstring& error);
 void RestoreInitialState();
 bool PrepareFrame(int frame);

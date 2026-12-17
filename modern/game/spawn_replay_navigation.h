@@ -14,6 +14,11 @@ struct Navigation {
     int overrideFPS = 0;
     bool paused = false;
 
+    bool CanResume(int frame, int savedSeat) const
+    {
+        return restarting && frame > 0 && frame <= target && target <= last && seat == savedSeat;
+    }
+
     bool Seeking() const { return target >= 0; }
 
     void Seek(int now, std::int64_t frame)

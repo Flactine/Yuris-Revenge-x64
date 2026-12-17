@@ -512,8 +512,9 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	int fraction = 0;
 	DWORD deadline = 0, next_preview = 0;
 	bool skipped_draw = false;
-	Point2D camera{};
-	bool has_camera = false;
+	Point2D camera{}, applied_camera{};
+	bool has_camera = false, camera_applied = false;
+	bool checkpoint_failed = false;
 	bool lock_viewport = false, show_selections = false;
 	bool detached_view = false, has_selection = false, selection_pending = false;
 	unsigned view_pressed = 0;
@@ -536,7 +537,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		skipped_draw = false;
 		initialized = true;
 		generation = current;
-		has_camera = false;
+		has_camera = camera_applied = checkpoint_failed = false;
 		has_selection = selection_pending = false;
 		selection_ids.clear();
 		view_pressed = 0;
@@ -546,13 +547,21 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		show_selections = cfg && !detached_view && cfg->replayShowSelections;
 		Reset(cfg ? cfg->gameSpeed : 0, cfg ? cfg->replayPlaybackSpeed : 0);
 		paused = nav.paused;
+		if (const auto* saved = YR::Spawn::Replay::TakeRestoredView()) {
+			if (!overridden) fps = saved->fps;
+			has_camera = saved->camera;
+			camera = Point2D(saved->x, saved->y);
+			has_selection = selection_pending = saved->selection;
+			selection_ids = saved->ids;
+		}
 		ResetPacing();
 	}
 
 	void UpdateBar()
 	{
 		using namespace YR::Spawn::Replay;
-		bar = {navigation.visible, paused && !navigation.Seeking(), Frame, navigation.last, fps, navigation.target};
+		bar = {navigation.visible, paused && !navigation.Seeking(), Frame, navigation.last, fps, navigation.target,
+			CheckpointFrame(), checkpoint_failed};
 	}
 
 	void Change(Action action, unsigned bit, bool down)
@@ -618,13 +627,23 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			}
 			const unsigned nav_bit = plain == KN_H ? 4u : plain == KN_COMMA ? 8u :
 				plain == KN_PERIOD ? 16u : plain == KN_HOME ? 32u :
+				plain == KN_B ? 0x8000u : plain == KN_BACKSPACE ? 0x10000u :
 				plain >= KN_F1 && plain <= KN_F9 ? 64u << (plain - KN_F1) : 0u;
 			if (nav_bit) {
 				if (key & KN_RLSE_BIT) view_pressed &= ~nav_bit;
 				else if (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) && !(view_pressed & nav_bit)) {
 					view_pressed |= nav_bit;
 					const auto* cfg = YR::Spawn::Current();
-					if (plain == KN_H) {
+					if (plain == KN_B) {
+						checkpoint_failed = !YR::Spawn::Replay::CaptureCheckpoint(camera.X, camera.Y,
+							fps, has_camera, has_selection, selection_ids);
+						nav.visible = true;
+						Map.Flag_To_Redraw();
+						ResetPacing();
+					} else if (plain == KN_BACKSPACE) {
+						const int frame = YR::Spawn::Replay::CheckpointFrame();
+						if (frame > 0) nav.Seek(Frame, frame);
+					} else if (plain == KN_H) {
 						nav.visible = !nav.visible;
 						YR::Spawn::Replay::ClearBarLayout();
 						Map.Flag_To_Redraw();
@@ -646,7 +665,10 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 					// The recorder's viewport and selections do not belong to a
 					// different player's seat or to the virtual observer.
 					if (!detached_view) {
-						if (plain == KN_V) lock_viewport = !lock_viewport;
+						if (plain == KN_V) {
+							lock_viewport = !lock_viewport;
+							camera_applied = false;
+						}
 						else { show_selections = !show_selections; selection_pending = true; }
 						nav.follow = lock_viewport;
 						nav.selections = show_selections;
@@ -680,6 +702,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		if (Recorded(data.speed)) ResetPacing();
 		if (data.camera) {
 			camera = Point2D(data.x, data.y);
+			camera_applied = false;
 			has_camera = true;
 		}
 		if (data.selection && !detached_view) {
@@ -701,9 +724,12 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		} else if (lock_viewport && TacticalMap) {
 			// Frames without a camera delta still follow the recorded viewport.
 			const auto pos = TacticalMap->Get_Tactical_Position();
-			if (has_camera && (pos.X != camera.X || pos.Y != camera.Y)) {
+			if (has_camera && (!camera_applied || pos.X != applied_camera.X || pos.Y != applied_camera.Y)) {
 				TacticalMap->Set_Tactical_Position(camera);
-				camera = TacticalMap->Get_Tactical_Position();
+				// Clipping is local to this viewport. Keep the original delta for
+				// restoring follow mode or the same replay at another resolution.
+				applied_camera = TacticalMap->Get_Tactical_Position();
+				camera_applied = true;
 			}
 		}
 

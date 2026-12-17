@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#define INCLUDE_COM
 #include "always.h"
+#include "_rand.h"
+#include "saveload.h"
+#include "persistence/load_scenario.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_bar.h"
 #include "geometry.h"
@@ -10,11 +14,32 @@
 #include "game/spawn_replay_reader.h"
 #include <windows.h>
 #include <algorithm>
+#include <optional>
+
 
 namespace YR::Spawn::Replay {
 namespace {
 Metadata initial;
 DecodedFrame current;
+
+struct Checkpoint {
+    ILockBytesPtr bytes;
+    StreamCursor cursor;
+    CheckpointView view;
+    int seat = navigation.seat;
+    int gameSpeed = Options.GameSpeed;
+    int uniqueID = Scen->UniqueID;
+    bool wasSaved = ScenarioClass::WasGameSaved;
+    unsigned maxAhead = Session.MaxAhead;
+    unsigned sendRate = Session.FrameSendRate;
+    int desiredFPS = Session.DesiredFrameRate;
+    int maxMaxAhead = Session.MaxMaxAhead;
+    int aheadStart = NewMaxAheadFrame1, aheadEnd = NewMaxAheadFrame2;
+    Random2Class cosmetic = NonCriticalRandomNumber;
+    NativeSave::RandomState random = NativeSave::CaptureRandom();
+};
+std::optional<Checkpoint> checkpoint;
+bool restored = false;
 
 // The client restores this file before launch. Never extract replay contents
 // into the game directory or silently simulate against a stale lobby map.
@@ -38,8 +63,84 @@ bool SameMap(const std::string& expected)
 }
 }
 
+int CheckpointFrame() noexcept
+{
+    return checkpoint && checkpoint->seat == navigation.seat ? checkpoint->cursor.NextFrame() : -1;
+}
+
+bool CaptureCheckpoint(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids)
+{
+    if (!Playing() || navigation.Seeking() || navigation.restarting || !GameActive || !Scen ||
+        !PlayerPtr || !NativeSave::IsOffline(Session.Type) || Frame <= 0 || Frame > navigation.last ||
+        current.frame != Frame - 1 || ids.size() > 4096) return false;
+
+    Checkpoint next;
+    std::wstring error;
+    if (!CaptureCursor(next.cursor, error) || next.cursor.NextFrame() != Frame ||
+        FAILED(CreateILockBytesOnHGlobal(nullptr, TRUE, &next.bytes))) return false;
+    next.view = {x, y, fps, camera, selection, {}};
+    if (selection) next.view.ids.assign(ids.begin(), ids.end());
+    // No game tick can run between the stream bookmark and the world image.
+    // Leave the previous checkpoint usable even if the new save is rejected.
+    const bool ok = Save_Replay_Checkpoint(next.bytes);
+    NativeSave::RestoreRandom(next.random);
+    NonCriticalRandomNumber = next.cosmetic;
+    if (!ok) return false;
+    checkpoint.emplace(std::move(next));
+    return true;
+}
+
+bool TryRestoreCheckpoint(bool& loaded)
+{
+    restored = false;
+    if (loaded || !Playing() || !checkpoint ||
+        !navigation.CanResume(checkpoint->cursor.NextFrame(), checkpoint->seat)) return true;
+    const auto& saved = *checkpoint;
+    // PreparePlayback already rewound and validated the file and the map.
+    // Keep frame zero staged until the world has passed native load checks.
+    if (!Load_Replay_Checkpoint(saved.bytes)) {
+        checkpoint.reset();
+        OutputDebugStringW(L"Replay checkpoint rejected. Replaying from frame zero.\n");
+        // A native load can fail after clearing the session. Reapply the
+        // embedded lobby before starting the map, still on the locked file.
+        return Prepare();
+    }
+    std::wstring error;
+    if (Frame != saved.cursor.NextFrame() || Scen->UniqueID != saved.uniqueID ||
+        Scen->RandomNumber.Diagnostic_State_Hash() != saved.random.generator.Diagnostic_State_Hash() ||
+        !ResumeCursor(saved.cursor, error)) {
+        ClosePlayback();
+        return Fail(L"Replay checkpoint does not match the restored simulation or stream.");
+    }
+    // Inject discards the local input queues. The next recorded order is
+    // fetched only by PrepareFrame(Frame), after pause and seek handling.
+    current = {};
+    current.frame = Frame - 1;
+    Options.GameSpeed = Session.Options.GameSpeed = saved.gameSpeed;
+    Session.MaxAhead = saved.maxAhead;
+    Session.FrameSendRate = saved.sendRate;
+    Session.DesiredFrameRate = saved.desiredFPS;
+    Session.MaxMaxAhead = saved.maxMaxAhead;
+    NewMaxAheadFrame1 = saved.aheadStart;
+    NewMaxAheadFrame2 = saved.aheadEnd;
+    Seed = saved.random.seed;
+    ScenarioClass::WasGameSaved = saved.wasSaved;
+    NonCriticalRandomNumber = saved.cosmetic;
+    restored = loaded = true;
+    return true;
+}
+
+const CheckpointView* TakeRestoredView() noexcept
+{
+    if (!restored || !checkpoint) return nullptr;
+    restored = false;
+    return &checkpoint->view;
+}
+
 void ClosePlayback()
 {
+    restored = false;
+    checkpoint.reset();
     playback = Playback::Inactive;
     Close();
     current = {};

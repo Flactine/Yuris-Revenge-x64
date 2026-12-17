@@ -6,7 +6,8 @@
 namespace YR::Spawn::Replay {
 struct BarState {
     bool visible = false, paused = false;
-    int frame = 0, last = 0, fps = 0, target = -1;
+    int frame = 0, last = 0, fps = 0, target = -1, checkpoint = -1;
+    bool checkpointFailed = false;
 };
 inline BarState bar{};
 enum class BarAction { None, Pause, Faster, Slower, Seek };

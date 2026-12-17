@@ -4,6 +4,7 @@
 #include "game/spawn_replay_side.h"
 #include <string>
 #include <vector>
+#include <cstdint>
 
 namespace YR::Spawn::Replay {
 struct Metadata {
@@ -27,5 +28,20 @@ bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error);
 // Rewind the same read-only file handle, without resolving a new path.
 bool Rewind(Metadata& out, std::wstring& error);
 bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error);
+// In-memory stream bookmark, valid only in the current reader session. Capture
+// after ReadFrame; restore the matching game checkpoint separately before resume.
+// Fixed storage and constant work; no decoded events or game objects are retained.
+class StreamCursor {
+    friend bool CaptureCursor(StreamCursor&, std::wstring&);
+    friend bool ResumeCursor(const StreamCursor&, std::wstring&);
+    std::uint64_t session{}, position{}, remaining{};
+    size_t index{}, length{};
+    int next{};
+    bool final{};
+public:
+    int NextFrame() const noexcept { return session ? next : -1; }
+};
+bool CaptureCursor(StreamCursor& out, std::wstring& error);
+bool ResumeCursor(const StreamCursor& cursor, std::wstring& error);
 void Close();
 }

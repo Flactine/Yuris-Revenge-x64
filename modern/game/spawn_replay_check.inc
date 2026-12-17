@@ -4,16 +4,38 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
 #include "game/spawn_replay_reader.h"
+#include "saveload.h"
 
 static void SpawnReplayChecks()
 {
     using namespace YR::Spawn;
     Config cfg;
+    {
+        const int before = Frame;
+        const auto rng = Scen->RandomNumber.Diagnostic_State_Hash();
+        ILockBytesPtr backing;
+        IStoragePtr partial;
+        const bool created = SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &backing)) &&
+            SUCCEEDED(StgCreateDocfileOnILockBytes(backing, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+                0, &partial)) && SUCCEEDED(partial->Commit(0));
+        partial.Release();
+        Check(created && !Load_Replay_Checkpoint(backing) && !Save_Replay_Checkpoint(nullptr) &&
+            Frame == before && Scen->RandomNumber.Diagnostic_State_Hash() == rng,
+            "incomplete in-memory checkpoint rejected before modifying the scenario");
+    }
     Replay::Navigation offlineNav;
     offlineNav.last = 500;
     offlineNav.Seek(24, 24);
     Check(!offlineNav.Seeking() && !offlineNav.restarting && !offlineNav.Switch(24, 1, cfg) &&
         !offlineNav.Switch(24, 8, cfg), "no restart for current frame or nonexistent offline seats");
+    offlineNav.Seek(400, 230);
+    Check(offlineNav.CanResume(230, 0) && offlineNav.CanResume(100, 0) &&
+        !offlineNav.CanResume(250, 0) && !offlineNav.CanResume(100, -1) &&
+        !offlineNav.CanResume(-1, 0), "checkpoint must precede the target on the same seat");
+    offlineNav.Seek(100, 300);
+    Check(!offlineNav.CanResume(200, 0) && !Replay::CaptureCheckpoint(0, 0, 60, false, false, {}) &&
+        Replay::CheckpointFrame() == -1 && !Replay::TakeRestoredView(),
+        "ordinary forward playback and inactive sessions never restore checkpoints");
     std::wstring error;
     const std::string settings = "[Settings]\nAIPlayers=1\nScenario=spawnmap.ini\n";
     const auto enabled = settings + "EnableReplayRecording=true\n";
@@ -162,6 +184,21 @@ static void SpawnReplayChecks()
     }
     Replay::Metadata meta;
     Replay::DecodedFrame decoded;
+    Replay::StreamCursor cursor;
+    Check(Replay::Open(cfg.replayFileOut, meta, error) &&
+        !Replay::CaptureCursor(cursor, error) && cursor.NextFrame() == -1 &&
+        Replay::ReadFrame(0, decoded, error) && decoded.events.size() == 300 &&
+        Replay::CaptureCursor(cursor, error) && cursor.NextFrame() == 1 &&
+        Replay::Rewind(meta, error) && Replay::ResumeCursor(cursor, error) &&
+        Replay::ReadFrame(1, decoded, error) && decoded.frame == 1 && decoded.events.empty() &&
+        !Replay::ResumeCursor(cursor, error),
+        "restore next tick after a multi-block replay frame without repeating orders");
+    Replay::StreamCursor empty;
+    Check(!Replay::CaptureCursor(empty, error) && Replay::Open(cfg.replayFileOut, meta, error) &&
+        !Replay::ResumeCursor(cursor, error) && Replay::ReadFrame(0, decoded, error) &&
+        Replay::CaptureCursor(cursor, error) && !Replay::ReadFrame(0, decoded, error) &&
+        !Replay::ResumeCursor(cursor, error),
+        "end, reopening the same file and failed reads invalidate old bookmarks");
     const auto damage = [&](size_t at) {
         if (at >= bytes.size()) return false;
         auto bad = bytes;
@@ -280,6 +317,12 @@ static void SpawnReplayChecks()
         nav.restarting = false;
         nav.Arrived(0);
         strcpy_s(playback.replayFile, originalFile.c_str());
+        Check(ready && Replay::PrepareFrame(0) && Replay::CaptureCursor(cursor, error) &&
+            Replay::Rewind(meta, error) && Replay::ResumeCursor(cursor, error) &&
+            Replay::PrepareFrame(1) && Replay::FrameData().crc == 0x4321 &&
+            Replay::FrameData().side.size() == 2 && Replay::Events().empty(),
+            "resumed network frame keeps chat, taunt and CRC aligned");
+        Check(Replay::PreparePlayback(playback, error), "reopen network fixture after bookmark test");
         Check(ready && Replay::PrepareFrame(0) && Replay::FrameData().crc == 0x1234 &&
             Replay::Events().size() == 1 && Replay::Events()[0].Type == EventClass::TIMING &&
             Replay::Events()[0].Data.Timing.MaxAhead == 15 &&

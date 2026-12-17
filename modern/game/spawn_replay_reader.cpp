@@ -102,6 +102,7 @@ struct Reader {
     size_t index{}, length{};
     bool final{}, network{};
     int next{}, last{};
+    std::uint64_t session{};
     DecodedFrame staged;
 
     ~Reader() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
@@ -248,6 +249,7 @@ struct Reader {
     }
 };
 std::unique_ptr<Reader> current;
+std::uint64_t sessionCounter{};
 }
 
 static bool StartReader(HANDLE file, Metadata& out, std::wstring& error)
@@ -256,6 +258,12 @@ static bool StartReader(HANDLE file, Metadata& out, std::wstring& error)
     error.clear();
     auto reader = std::make_unique<Reader>();
     reader->file = file;
+    // Never recycle a bookmark identity, including after failed opens.
+    if (sessionCounter == UINT64_MAX) {
+        error = L"Replay reader session identities exhausted.";
+        return false;
+    }
+    reader->session = ++sessionCounter;
     if (reader->file == INVALID_HANDLE_VALUE) {
         error = L"Cannot open the local replay. Check ReplayFile and avoid links and junctions.";
         return false;
@@ -279,12 +287,16 @@ bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error)
 bool Rewind(Metadata& out, std::wstring& error)
 {
     if (!current || !SetFilePointerEx(current->file, LARGE_INTEGER{}, nullptr, FILE_BEGIN)) {
+        Close();
         error = L"Cannot rewind the active replay.";
         return false;
     }
+    const auto session = current->session;
     const auto handle = current->file;
     current->file = INVALID_HANDLE_VALUE;
-    return StartReader(handle, out, error);
+    if (!StartReader(handle, out, error)) return false;
+    current->session = session;
+    return true;
 }
 
 bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
@@ -297,6 +309,56 @@ bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
     }
     std::swap(out, current->staged);
     if (current->next++ == current->last) Close();
+    return true;
+}
+
+bool CaptureCursor(StreamCursor& out, std::wstring& error)
+{
+    error.clear();
+    out.session = 0;
+    LARGE_INTEGER position{};
+    if (!current || current->next == 0 ||
+        !SetFilePointerEx(current->file, LARGE_INTEGER{}, &position, FILE_CURRENT)) {
+        error = L"Cannot capture the active replay stream after a decoded frame.";
+        return false;
+    }
+    out.position = std::uint64_t(position.QuadPart);
+    out.remaining = current->remaining;
+    out.index = current->index;
+    out.length = current->length;
+    out.next = current->next;
+    out.final = current->final;
+
+    out.session = current->session;
+    return true;
+}
+
+bool ResumeCursor(const StreamCursor& cursor, std::wstring& error)
+{
+    error.clear();
+    if (!current || !cursor.session || cursor.session != current->session ||
+        cursor.next <= 0 || cursor.next > current->last ||
+        cursor.index > cursor.length || cursor.length > sizeof current->block ||
+        cursor.position > INT64_MAX) {
+        error = L"Invalid or expired replay stream cursor.";
+        return false;
+    }
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(cursor.position);
+    position.QuadPart -= static_cast<LONGLONG>(cursor.length);
+    if (cursor.position < cursor.length ||
+        !SetFilePointerEx(current->file, position, nullptr, FILE_BEGIN) ||
+        !current->Raw(current->block, static_cast<DWORD>(cursor.length))) {
+        Close();
+        error = L"Cannot resume the active replay stream.";
+        return false;
+    }
+    current->remaining = cursor.remaining;
+    current->index = cursor.index;
+    current->length = cursor.length;
+    current->next = cursor.next;
+    current->final = cursor.final;
+
     return true;
 }
 

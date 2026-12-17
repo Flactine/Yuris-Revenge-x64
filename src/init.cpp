@@ -25,6 +25,7 @@
 #include "network/protocol.h"
 #include "game/spawn.h"
 #include "game/spawn_replay_messages.h"
+#include "game/spawn_playback.h"
 #include "game/client_assets.h"
 #include "game/sidebar_scale.h"
 #include <algorithm>
@@ -1928,6 +1929,10 @@ restart:
 	Init_Random();
 	Planning_Reset_State();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (spawn && YR::Spawn::Replay::Playing() && !YR::Spawn::Replay::TryRestoreCheckpoint(gameloaded))
+		return false;
+#endif
 	if (!gameloaded && !Session.LoadGame) {
 		FUN_004068E0("About to load a %d player game.\n", Session.Players.Count());
 

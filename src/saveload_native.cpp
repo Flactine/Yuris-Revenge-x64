@@ -18,14 +18,14 @@ extern "C" const CLSID CLSID_CompressStream;
 void __cdecl FUN_004068E0(char const *format, ...);
 _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 
-bool Load_Game(const char *file_name)
+static bool ReadOfflineGame(const char *file_name, ILockBytes *memory)
 {
 	// A notification is read-only. Reject reentry before constructing a
 	// transition, otherwise rejection itself would recursively notify.
 	if (!YR::Common::Engine::CanSwitch()) return false;
 	YR::Common::Engine::Transition transition(YR::Common::Phase::Loading);
 	std::wstring path;
-	if (FAILED(NativeSave::FilePath(file_name, path))) return false;
+	if (!memory && FAILED(NativeSave::FilePath(file_name, path))) return false;
 
 	FUN_004068E0("\nLOADING GAME [%s]\n", file_name);
 
@@ -34,9 +34,10 @@ bool Load_Game(const char *file_name)
 	std::optional<NativeSave::RandomState> previous, saved;
 	{
 		IStoragePtr storage;
-		if (FAILED(StgOpenStorage(path.c_str(), nullptr, STGM_READ | STGM_SHARE_DENY_WRITE, nullptr, 0, &storage))) {
-			return false;
-		}
+		const HRESULT opened = memory
+			? StgOpenStorageOnILockBytes(memory, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &storage)
+			: StgOpenStorage(path.c_str(), nullptr, STGM_READ | STGM_SHARE_DENY_WRITE, nullptr, 0, &storage);
+		if (FAILED(opened)) return false;
 
 		// Use a single handle so that the version check and payload refer to the same file.
 		SaveVersionInfo info;
@@ -91,6 +92,16 @@ bool Load_Game(const char *file_name)
 	transition.Commit();
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return true;
+}
+
+bool Load_Game(const char *file_name)
+{
+	return ReadOfflineGame(file_name, nullptr);
+}
+
+bool Load_Replay_Checkpoint(ILockBytes *memory)
+{
+	return memory && ReadOfflineGame("replay checkpoint", memory);
 }
 
 #endif

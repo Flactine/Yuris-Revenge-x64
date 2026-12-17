@@ -235,6 +235,10 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	hud.Fill_Rect(rect(g.timeline), track);
 	const int filled = BarFrameOffset(bar.frame, bar.last, g.timeline.width);
 	hud.Fill_Rect(Rect(g.timeline.x, g.timeline.y, filled + 1, g.timeline.height), progress);
+	if (bar.checkpoint > 0 && bar.last > 0) {
+		const int mark = g.timeline.x + BarFrameOffset(bar.checkpoint, bar.last, g.timeline.width);
+		hud.Fill_Rect(Rect(mark, g.timeline.y, 1, g.timeline.height), DSurface::Build_Hicolor_Pixel(64, 224, 255));
+	}
 	if (bar.target >= 0 && bar.last > 0) {
 		const int mark = g.timeline.x + BarFrameOffset(bar.target, bar.last, g.timeline.width);
 		hud.Fill_Rect(Rect(mark, g.timeline.y, 1, g.timeline.height), marker);
@@ -257,7 +261,10 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	text(L"-", g.slower);
 	text(L"+", g.faster);
 	wchar_t label[96];
-	swprintf_s(label, L"%d fps%s", bar.fps, bar.target >= 0 ? L"  Seeking" : L"");
+	if (bar.target >= 0) swprintf_s(label, L"%d fps  Seeking", bar.fps);
+	else if (bar.checkpointFailed) swprintf_s(label, L"%d fps  Save failed", bar.fps);
+	else if (bar.checkpoint > 0) swprintf_s(label, L"%d fps  Bookmark %d", bar.fps, bar.checkpoint);
+	else swprintf_s(label, L"%d fps  [B] Bookmark", bar.fps);
 	text(label, g.status);
 	if (bar.target >= 0)
 		swprintf_s(label, L"%d / %d  -> %d", bar.frame, bar.last, bar.target);

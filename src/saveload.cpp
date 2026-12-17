@@ -296,17 +296,21 @@ _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 bool Put_All(IStream * stream, int save_net);
 
 // FUNCTION: GAMEMD 0x0067CEF0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool WriteOfflineGame(const char *file_name, const wchar_t *descr, ILockBytes *memory)
+{
+	if (!YR::Common::Engine::CanSave()) return false;
+	NativeSave::PendingFile pending;
+	if (!memory) {
+		if (YR::Spawn::SaveLoadDisabled()) return false;
+		const auto target = YR::Spawn::SavePath(file_name);
+		if (const auto* config = YR::Spawn::Current(); config && !YR::Spawn::CheckSaveDirectory(*config, true))
+			return false;
+		if (FAILED(pending.Prepare(target.c_str()))) return false;
+	}
+#else
 bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!YR::Common::Engine::CanSave() || YR::Spawn::SaveLoadDisabled()) return false;
-    NativeSave::PendingFile pending;
-	const auto target = YR::Spawn::SavePath(file_name);
-	if (const auto* config = YR::Spawn::Current(); config && !YR::Spawn::CheckSaveDirectory(*config, true))
-		return false;
-	if (FAILED(pending.Prepare(target.c_str()))) return false;
-	const wchar_t *name = pending.Path();
-#else
 	WCHAR name[64];
 #endif
 
@@ -319,10 +323,16 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 		sizeof(name) / sizeof(WCHAR));
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	constexpr DWORD mode = STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE;
+	HRESULT error = memory ? StgCreateDocfileOnILockBytes(memory, mode, 0, &storage)
+		: StgCreateDocfile(pending.Path(), mode, 0, &storage);
+#else
 	HRESULT error = StgCreateDocfile(
 		name,
 		STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
 		0, &storage);
+#endif
 	if (SUCCEEDED(error) == false) {
 		return false;
 	}
@@ -408,7 +418,7 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	stream.Release();
 	link.Release();
 	storage.Release();
-	if (FAILED(pending.Publish())) return false;
+	if (!memory && FAILED(pending.Publish())) return false;
 #endif
 
 	FUN_004068E0(
@@ -416,6 +426,18 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 		file_name, descr);
 	return result;
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Save_Game(const char *file_name, const wchar_t *descr, bool)
+{
+	return WriteOfflineGame(file_name, descr, nullptr);
+}
+
+bool Save_Replay_Checkpoint(ILockBytes *memory)
+{
+	return memory && WriteOfflineGame("replay checkpoint", L"Replay", memory);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0067D300
 bool Put_All(IStream * stream, int save_net)

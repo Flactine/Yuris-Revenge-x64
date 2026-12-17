@@ -16,4 +16,11 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info);
 bool Load_Game(const char *file_name);
 bool Save_Game(const char *file_name, wchar_t const * descr, bool bargraph=false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct ILockBytes;
+// Internal same-process replay snapshots. Never read a path from a replay.
+bool Save_Replay_Checkpoint(ILockBytes *memory);
+bool Load_Replay_Checkpoint(ILockBytes *memory);
+#endif
+
 extern unsigned int ExpectedGameVersion;
