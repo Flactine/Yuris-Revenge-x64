@@ -6,6 +6,7 @@
 #define DIRECTDRAW_VERSION 0x0300
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_playback.h"
 #include "game/extensions/extension_ui.h"
 #endif
 #include "ftimer.h"
@@ -588,6 +589,7 @@ void Draw_Cinema_Frame(Surface& target)
 void GScreenClass::Render(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Spawn::Replay::RenderScope replayDisplay(Session.MultiplayerObserver);
     YR::Common::Engine::PresentationScope displayScope;
 #endif
 #if defined(YR_X64_DX11)

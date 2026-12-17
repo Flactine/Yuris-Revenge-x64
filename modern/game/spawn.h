@@ -50,6 +50,13 @@ struct Config {
     bool disableSaveLoad = false;
     char replayFile[260]{};
     int replayPlaybackSpeed = 0; // Target FPS; zero follows the recorded speed.
+    int replayViewPlayer = 0; // Recorder-first node index, not a color-ordered MultiN slot.
+    bool replaySpectator = false, replayShroudEnabled = false;
+    int ViewIndex() const
+    {
+        return replayFile[0] && mode == Mode::Network && !replaySpectator &&
+            replayViewPlayer > 0 && replayViewPlayer < playerCount && replayViewPlayer < 8 ? replayViewPlayer : 0;
+    }
     bool replayFreeCamera = false, replayShowSelections = true;
     bool recordReplay = false;
     char replayFileOut[260] = "replay.yrrp";
@@ -92,7 +99,7 @@ struct Config {
     bool ShowOnObserverSidebar(unsigned house, bool human) const
     {
         return house < 8 && house < unsigned(playerCount + aiPlayers) &&
-            !Observer(house) && (human || observerShowAI);
+            !Observer(house) && (human || observerShowAI || replaySpectator);
     }
     bool Observer(unsigned house) const
     {

@@ -10,6 +10,41 @@ enum class Playback { Inactive, Offline, Multiplayer };
 inline Playback playback = Playback::Inactive;
 inline bool Playing() noexcept { return playback != Playback::Inactive; }
 inline bool PlayingNetwork() noexcept { return playback == Playback::Multiplayer; }
+inline int ViewNode(int count) noexcept
+{
+    const auto* config = PlayingNetwork() ? Current() : nullptr;
+    const int index = config ? config->ViewIndex() : 0;
+    return index < count ? index : 0;
+}
+inline bool spectator = false, revealMap = false;
+inline bool Spectating() noexcept { return Playing() && spectator; }
+inline bool FullMap() noexcept { return Playing() && revealMap; }
+
+// Only the render stack may bypass visibility queries. Simulation, triggers
+// and recorded commands always see the original cell flags.
+inline bool drawingFullMap = false;
+class RenderScope {
+    bool previous = drawingFullMap;
+    int* observer = nullptr;
+public:
+    explicit RenderScope(int& multiplayerObserver) noexcept
+    {
+        drawingFullMap = FullMap();
+        // Existing cloak and insignia drawing consult this local UI flag.
+        // Never promote or defeat a house to create a replay observer.
+        if (Spectating() && !multiplayerObserver) {
+            observer = &multiplayerObserver;
+            multiplayerObserver = 1;
+        }
+    }
+    ~RenderScope()
+    {
+        if (observer) *observer = 0;
+        drawingFullMap = previous;
+    }
+    RenderScope(const RenderScope&) = delete;
+    RenderScope& operator=(const RenderScope&) = delete;
+};
 bool PreparePlayback(Config& request, std::wstring& error);
 void RestoreInitialState();
 bool PrepareFrame(int frame);

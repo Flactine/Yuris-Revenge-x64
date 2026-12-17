@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_playback.h"
 #include "../modern/dialog_data.h"
 #endif
 #include "multiplayer.h"
@@ -389,7 +390,8 @@ extern SHPStruct * RadarFrameShape;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static bool Initial_Observer_Radar()
 {
-	return Session.MultiplayerObserver && YR::Spawn::Enabled() && YR::Spawn::IsInitialObserver(PlayerPtr);
+	return YR::Spawn::Replay::Spectating() ||
+		(Session.MultiplayerObserver && YR::Spawn::Enabled() && YR::Spawn::IsInitialObserver(PlayerPtr));
 }
 #endif
 

@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_playback.h"
 #include "game/shroud_changes.h"
 #include "game/spawn.h"
 #include "game/light_grid.h"
@@ -1859,6 +1860,13 @@ void CellClass::Wipe_Depth(Point2D const & point, Rect const & cliprect)
 void CellClass::Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect)
 {
 	ShadowFrame = TacticalMap->Cell_Shadow(CellID, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::drawingFullMap) {
+		// Keep both simulation caches current, but submit neither mask.
+		FogFrame = TacticalMap->Cell_Shadow(CellID, true);
+		return;
+	}
+#endif
 
 	int shadow_frame = ShadowFrame;
 	if (shadow_frame == -2) {

@@ -78,7 +78,7 @@ bool PrepareNetworkPlayers(const Config& config, const AISlotsType& ai)
         ConfigureNetworkNode(*player, config, i);
     }
 
-    const auto* local = Session.Players[0];
+    const auto* local = Session.Players[config.ViewIndex()];
     // Recorded peers keep their MultiN slots, but do not participate in
     // connection setup, loading barriers or the live network command pump.
     Session.Type = config.LiveNetwork() ? GAME_IPX : GAME_SKIRMISH;
@@ -100,7 +100,7 @@ bool PrepareNetworkPlayers(const Config& config, const AISlotsType& ai)
     // The handshake resolves the host. Other1 is only the first remote peer.
     Session.MasterPlayerName[0] = 0;
     Session.GameName[0] = 0;
-    Game::ObserverMode = local->Slot.SpectatorFlag == -1;
+    Game::ObserverMode = config.replaySpectator || local->Slot.SpectatorFlag == -1;
     return true;
 }
 }
@@ -202,7 +202,7 @@ bool PrepareSkirmish(const Config& config)
     wcsncpy_s(player->Name, config.name, _TRUNCATE);
     wcsncpy_s(Session.MasterPlayerName, player->Name, _TRUNCATE);
     player->Slot.SpectatorFlag = local.spectator ? -1 : 0;
-    Game::ObserverMode = local.spectator;
+    Game::ObserverMode = config.replaySpectator || local.spectator;
     return true;
 }
 

@@ -311,6 +311,9 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
             return reject(L"Expected an offline .yrrp or .yrpl replay in the game directory.");
         strcpy_s(playback.replayFile, path);
         for (char* c = playback.replayFile; *c; ++c) if (*c == '/') *c = '\\';
+        read.Number("ReplayViewPlayer", playback.replayViewPlayer, INT_MIN, INT_MAX);
+        read.Flag("ReplaySpectator", playback.replaySpectator);
+        read.Flag("ReplayShroudEnabled", playback.replayShroudEnabled);
         read.Flag("ReplayFreeCamera", playback.replayFreeCamera);
         read.Flag("ReplayShowSelections", playback.replayShowSelections);
         read.Number("ReplayPlaybackSpeed", playback.replayPlaybackSpeed, 0, 2000);

@@ -92,8 +92,18 @@ bool PreparePlayback(Config& request, std::wstring& error)
     recorded.autoSaveInterval = 0;
     strcpy_s(recorded.replayFile, request.replayFile);
     recorded.replayPlaybackSpeed = request.replayPlaybackSpeed;
-    recorded.replayFreeCamera = request.replayFreeCamera;
-    recorded.replayShowSelections = request.replayShowSelections;
+    recorded.replaySpectator = request.replaySpectator;
+    recorded.replayShroudEnabled = request.replayShroudEnabled;
+    recorded.replayViewPlayer = request.replayViewPlayer;
+    recorded.replayViewPlayer = recorded.ViewIndex();
+    if (!recorded.replaySpectator && !recorded.replayViewPlayer && request.replayViewPlayer != -1 && request.replayViewPlayer != 0)
+        OutputDebugStringW(L"ReplayViewPlayer does not identify a recorded human. Using the recorder.\n");
+    const bool detached = recorded.replaySpectator || recorded.replayViewPlayer != 0;
+    recorded.replayFreeCamera = detached || request.replayFreeCamera;
+    recorded.replayShowSelections = !detached && request.replayShowSelections;
+    const int house = recorded.mode == Mode::Network ? recorded.players[recorded.replayViewPlayer].house : 0;
+    spectator = recorded.replaySpectator;
+    revealMap = spectator || !recorded.replayShroudEnabled || (recorded.HasRoster() && recorded.Observer(house));
     request = recorded;
     playback = recorded.mode == Mode::Network ? Playback::Multiplayer : Playback::Offline;
     return true;

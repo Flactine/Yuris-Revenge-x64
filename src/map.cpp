@@ -10481,6 +10481,9 @@ bool MapClass::Is_Something_Nearby(Cell const & cell, int radius)
 // FUNCTION: GAMEMD 0x00586360
 bool MapClass::Is_Shrouded(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::drawingFullMap) return false;
+#endif
 	int level_height = coord.Z / LEVEL_LEPTON_H;
 	if ((level_height & 1) != 0) {
 		int offset = level_height / 2 + 1;
@@ -10507,6 +10510,9 @@ bool MapClass::Is_Shrouded(Coord const & coord)
 // FUNCTION: GAMEMD 0x005864A0
 bool MapClass::Is_Under_Fog(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::drawingFullMap) return false;
+#endif
 	CellClass * cptr;
 	int level_height = coord.Z / LEVEL_LEPTON_H;
 	if ((level_height & 1) != 0) {

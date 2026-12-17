@@ -459,8 +459,9 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const char* loadingSong = missionTheme;
 	const char* sideSong = nullptr;
-	if (Session.Type != GAME_NORMAL && Session.Players.Count() && Session.Players[0]) {
-		int country = Session.Players[0]->Get_Country();
+	const int viewNode = YR::Spawn::Replay::ViewNode(Session.Players.Count());
+	if (Session.Type != GAME_NORMAL && Session.Players.Count() && Session.Players[viewNode]) {
+		int country = Session.Players[viewNode]->Get_Country();
 		if (country >= 0 && country < HouseTypes.Count() && HouseTypes[country]) {
 			loadingSong = AresUI::ForCountry(country).loading;
 			sideSong = AresUI::ForSide(HouseTypes[country]->Side).loading;
@@ -808,7 +809,11 @@ bool Read_Scenario(char const * fname)
 				side = Campaigns[Scen->Campaign]->CDNumber;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int house = Session.Players[YR::Spawn::Replay::ViewNode(Session.Players.Count())]->Player.House;
+#else
 			int house = Session.Players[0]->Player.House;
+#endif
 			if (house == -3) {
 				house = 0;
 			}
@@ -2427,6 +2432,7 @@ void Assign_Houses(void)
 	int count = Session.Players.Count();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* spawn = SpawnRoster();
+	const int viewIndex = spawn ? spawn->ViewIndex() : 0;
 #endif
 
 	for (i = 0; i < count; i++) {
@@ -2486,7 +2492,11 @@ void Assign_Houses(void)
 		}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (index == viewIndex) {
+#else
 		if (index == 0) {
+#endif
 			PlayerPtr = housep;
 			PlayerPtr->IsPlayerControl = true;
 		}
@@ -2494,7 +2504,7 @@ void Assign_Houses(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Legacy local UI compares this pointer with PlayerPtr. Remote
 			// observers are identified by their stable MultiN index instead.
-			&& (!spawn || !DAT_00AC1198 || index == 0)
+			&& (!spawn || !DAT_00AC1198 || index == viewIndex)
 #endif
 		) {
 			DAT_00AC1198 = housep;
@@ -3909,7 +3919,11 @@ int FUN_0068BFE0(void)
 			result = Campaigns[Scen->Campaign]->CDNumber;
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int country = Session.Players[YR::Spawn::Replay::ViewNode(Session.Players.Count())]->Slot.Country;
+#else
 		int country = Session.Players[0]->Slot.Country;
+#endif
 		if (country == -3) {
 			country = 0;
 		}

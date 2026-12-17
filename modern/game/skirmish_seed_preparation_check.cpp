@@ -184,6 +184,15 @@ bool NetworkPreparation(bool guest)
         ReadAI(ai, 3) == Slot{2, 0, 0, Random, Inactive} && ai.Countries[2] == Inactive &&
         !StartError(cfg, 2) && StartError(cfg, 1) && ObserveRandom() == before,
         "offline network replay preserves local perspective, two observers and AI without transport or RNG");
+    cfg.replayViewPlayer = 1;
+    ok = ok && Check(PrepareSkirmish(cfg) && (Game::ObserverMode != 0) == !guest &&
+        Session.PrefColor == (guest ? 6 : 2) && Session.Players[0]->Player.ID == (guest ? 0 : 1) &&
+        Session.Players[1]->Player.ID == (guest ? 1 : 0) && Session.Players[2]->Player.ID == 2 &&
+        ObserveRandom() == before, "switch seat without reordering peers or consuming RNG");
+    cfg.replaySpectator = true;
+    ok = ok && Check(PrepareSkirmish(cfg) && Game::ObserverMode && Session.NumPlayers == 3 &&
+        Session.Players.Count() == 3 && Session.Players[guest ? 1 : 0]->Slot.SpectatorFlag != -1 &&
+        ObserveRandom() == before, "virtual observer neither adds a seat nor displaces the active player");
     Session.MPGameMode = nullptr;
     Game_Modes().Delete(&mode);
     return ok;

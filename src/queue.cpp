@@ -2017,10 +2017,17 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 					DoList[j].IsExecuted = true;
 					continue;
 				}
+				// Disconnect accounting belongs to the recording peer, even when
+				// the viewer follows a different house.
+				const auto recordingPeer = [](const HouseClass* house) {
+					const auto* cfg = YR::Spawn::Current();
+					return cfg && cfg->mode == YR::Spawn::Mode::Network
+						? house->HeapID == cfg->players[0].house : house == PlayerPtr;
+				};
 				// A recorded IPX quit changes the house, not our window or sockets.
 				// The old Session.Play path would incorrectly turn this house into AI.
 				if (networkReplay && DoList[j].Type == EventClass::EXIT) {
-					if (hptr != PlayerPtr && !hptr->IsGiverUpper && !hptr->LostConnection && Session.NumPlayers > 1)
+					if (!recordingPeer(hptr) && !hptr->IsGiverUpper && !hptr->LostConnection && Session.NumPlayers > 1)
 						--Session.NumPlayers;
 					hptr->IsGiverUpper = true;
 					if (!CountOtherUndefeatedHumanHouses(hptr)) hptr->Flag_To_Die();
@@ -2030,7 +2037,7 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 				if (networkReplay && DoList[j].Type == EventClass::REMOVEPLAYER) {
 					// Each peer may have issued the same disconnect notification.
 					auto* dropped = Houses[DoList[j].Data.General.Value];
-					if (dropped != PlayerPtr && !dropped->IsGiverUpper && !dropped->LostConnection && Session.NumPlayers > 1)
+					if (!recordingPeer(dropped) && !dropped->IsGiverUpper && !dropped->LostConnection && Session.NumPlayers > 1)
 						--Session.NumPlayers;
 					dropped->LostConnection = true;
 					// Fall through to the normal REMOVEPLAYER command for Flag_To_Die.

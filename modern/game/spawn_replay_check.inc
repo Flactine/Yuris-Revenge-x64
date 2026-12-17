@@ -126,11 +126,14 @@ static void SpawnReplayChecks()
         "ReplayPlaybackSpeed=60\nReplayShowSelections=0\nEnableReplayRecording=yes\n";
     Check(!ParseConfig(overlay + "LoadSaveGame=yes\n", playback, error) &&
         !ParseConfig("[Settings]\nReplayFile=test.yrrp\nReplayPlaybackSpeed=2001\n", playback, error) &&
+        !ParseConfig(overlay + "ReplaySpectator=maybe\n", playback, error) &&
+        !ParseConfig(overlay + "ReplayShroudEnabled=maybe\n", playback, error) &&
+        !ParseConfig(overlay + "ReplayViewPlayer=one\n", playback, error) &&
         ParseConfig(overlay, playback, error), "parse local replay options only");
     Check(write("spawnmap.ini", map + "x") && !Replay::PreparePlayback(playback, error) &&
         !Replay::Playing() && write("spawnmap.ini", map), "reject stale map without replacing it");
     const bool opened = Replay::PreparePlayback(playback, error);
-    Check(opened && Replay::Playing() && playback.mode == Mode::Skirmish && playback.aiPlayers == 1 &&
+    Check(opened && Replay::FullMap() && !Replay::Spectating() && playback.mode == Mode::Skirmish && playback.aiPlayers == 1 &&
         !playback.writeStatistics && !playback.recordReplay && playback.disableSaveLoad && !playback.autoSaveInterval &&
         playback.replayPlaybackSpeed == 60 && playback.replayFreeCamera && !playback.replayShowSelections &&
         playback.gameSpeed == 4, "restore recorded lobby without recording or autosaving playback");
@@ -244,6 +247,58 @@ static void SpawnReplayChecks()
             Replay::PrepareFrame(1) && Replay::FrameData().crc == 0x4321 && Replay::Events().empty(),
             "read network checksums at their original ticks");
         Replay::ClosePlayback();
+        auto watch = [&](const char* settings) {
+            auto options = copied;
+            options.insert(options.find("PlayerCount"), settings);
+            return ParseConfig(options, playback, error) && Replay::PreparePlayback(playback, error);
+        };
+        Check(watch("ReplayViewPlayer=1\nReplayShroudEnabled=yes\n") &&
+            playback.ViewIndex() == 1 && playback.players[playback.ViewIndex()].house == 0 &&
+            playback.replayFreeCamera && !playback.replayShowSelections &&
+            !Replay::FullMap() && !Replay::Spectating() && Replay::PrepareFrame(0) &&
+            Replay::Events().size() == 1 && Replay::FrameData().crc == 0x1234,
+            "Other1 retains its own shroud and the unmodified recorded orders");
+        Check(watch("ReplayViewPlayer=2\nReplayShroudEnabled=yes\n") &&
+            playback.ViewIndex() == 2 && Replay::FullMap(), "recorded observer always sees the full map");
+        Check(watch("ReplayViewPlayer=3\n") && !playback.ViewIndex() &&
+            !playback.replayFreeCamera && playback.replayShowSelections &&
+            watch("ReplayViewPlayer=-1\n") && !playback.ViewIndex(),
+            "AI and default indexes retain recorder camera and selections");
+        Check(watch("ReplaySpectator=yes\nReplayViewPlayer=1\nReplayShroudEnabled=yes\n") &&
+            Replay::Spectating() && Replay::FullMap() && !playback.ViewIndex() &&
+            playback.replayFreeCamera && !playback.replayShowSelections &&
+            playback.ShowOnObserverSidebar(0, true) && playback.ShowOnObserverSidebar(3, false) &&
+            !playback.ShowOnObserverSidebar(1, true) && !playback.ShowOnObserverSidebar(2, true),
+            "detached spectator overrides view and shroud without taking a slot");
+        {
+            const int oldLength = Map.Array.Length();
+            constexpr int slot = 20 + 20 * MAP_CELL_W;
+            if (oldLength <= slot) Map.Array.Resize(slot + 1);
+            auto* oldCell = oldLength > slot ? Map.Array[slot] : nullptr;
+            CellClass tile;
+            tile.CellID = Cell(20, 20);
+            tile.IsMapped = tile.IsVisible = false;
+            tile.unknown_13C = 1;
+            Map.Array[slot] = &tile;
+            const Coord location(tile.CellID);
+            const auto original = Session.MultiplayerObserver;
+            Session.MultiplayerObserver = false;
+            Check(Map.Is_Shrouded(location) && Map.Is_Under_Fog(location), "simulation retains visibility checks");
+            {
+                Replay::RenderScope draw(Session.MultiplayerObserver);
+                { Replay::RenderScope nested(Session.MultiplayerObserver); }
+                Check(Session.MultiplayerObserver && !Map.Is_Shrouded(location) && !Map.Is_Under_Fog(location) &&
+                    !tile.IsMapped && !tile.IsVisible, "nested observer rendering does not reveal the actual cell");
+            }
+            Check(!Session.MultiplayerObserver && Map.Is_Shrouded(location) && Map.Is_Under_Fog(location),
+                "render exit restores observer and shroud before the next simulation tick");
+            Session.MultiplayerObserver = original;
+            Map.Array[slot] = oldCell;
+            if (oldLength <= slot) Map.Array.Resize(oldLength);
+        }
+        Replay::ClosePlayback();
+        Check(!Replay::Spectating() && !Replay::FullMap() && !Replay::drawingFullMap,
+            "playback exit restores ordinary visibility");
         if (multiplayer.size() > 1084 + room.size() + map.size() + 13) {
             auto wrongMode = multiplayer;
             wrongMode[12] = GAME_SKIRMISH;
@@ -292,7 +347,10 @@ static void SpawnReplayChecks()
             Replay::EndFrame(0);
             Replay::Finish();
         }
+        playback.replayViewPlayer = 1;
+        playback.replayShroudEnabled = true;
         Check(Replay::PreparePlayback(playback, error) && playback.mode == Mode::Mission &&
+            !playback.replayViewPlayer && !Replay::FullMap() &&
             !strcmp(playback.scenario, "SOV01UMD.MAP") && Replay::PrepareFrame(0) &&
             Replay::Inject(Replay::Events()) && owner.IsToDie, "execute native campaign recording without loose map");
         Replay::ClosePlayback();

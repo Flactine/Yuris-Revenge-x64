@@ -55,6 +55,7 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/spawn_playback.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "unittype.h"
@@ -289,6 +290,16 @@ void SidebarClass::FUN_006A5090(void)
 
 namespace Unsorted { }
 extern HouseClass * DAT_00AC1198;
+
+static bool Observer_Sidebar()
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A replay viewer has no additional house. Keep the recorded roster intact.
+	if (YR::Spawn::Replay::Spectating() && Session.Type == GAME_SKIRMISH) return true;
+#endif
+	return PlayerPtr == DAT_00AC1198;
+}
+
 int DAT_00B0B4DC;
 int DAT_00B0B4E8;
 int DAT_00B0B4F4;
@@ -333,7 +344,7 @@ static int Sidebar_Grid_Resolve_Columns(void)
 {
 	const int columns = YR::Display::Sidebar_Columns_Configured();
 	if (columns <= YR::Display::SidebarColumnsMin) return 2;
-	if (Debug_Map || (PlayerPtr != nullptr && PlayerPtr == DAT_00AC1198)) return 2;
+	if (Debug_Map || (PlayerPtr != nullptr && Observer_Sidebar())) return 2;
 	if (!Sidebar_Grid_Temps()) return 2;
 	return columns;
 }
@@ -678,7 +689,7 @@ void SidebarClass::Init_IO(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* lobby = YR::Spawn::Current();
 		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET ||
-			(Session.Type == GAME_SKIRMISH && lobby && (lobby->mode == YR::Spawn::Mode::Network || lobby->observerShowAI))) {
+			(Session.Type == GAME_SKIRMISH && lobby && (lobby->mode == YR::Spawn::Mode::Network || lobby->observerShowAI || lobby->replaySpectator))) {
 			// Build the rows once in house order. Don't restart from house 0
 			// per row or append a ninth sentinel when all slots are occupied.
 			for (int index = 0; index < Houses.Count() && DiplomacyNumHouses < 8; ++index) {
@@ -1095,7 +1106,7 @@ bool SidebarClass::Add(RTTIType type, int id)
 // FUNCTION: GAMEMD 0x006A6610
 void SidebarClass::UpdateScrollButtons(void)
 {
-	if (PlayerPtr != DAT_00AC1198) {
+	if (!Observer_Sidebar()) {
 		int visible = GetVisibleCameoCount();
 		if (Column[ActiveTabIndex].BuildableCount > visible) {
 			if (!Upgrade.Is_Enabled()) {
@@ -2047,7 +2058,7 @@ bool SidebarClass::StripClass::Scroll(bool up, int amount)
 		Scroller -= amount;
 	} else {
 		int rows = Map.Max_Visible();
-		if (PlayerPtr == DAT_00AC1198) {
+		if (Observer_Sidebar()) {
 			if (TopIndex + rows / 2 >= Map.DiplomacyNumHouses) {
 				return false;
 			}
@@ -2073,7 +2084,7 @@ bool SidebarClass::StripClass::Scroll(bool up)
 bool SidebarClass::StripClass::Page(bool up)
 {
 	int amount = Map.Max_Visible();
-	if (PlayerPtr == DAT_00AC1198) {
+	if (Observer_Sidebar()) {
 		amount = 1;
 	}
 	return Scroll(up, amount);
@@ -2109,7 +2120,7 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 		int columns = 2;
 		int visible = rows * 2;
 #endif
-		if (PlayerPtr == DAT_00AC1198) {
+		if (Observer_Sidebar()) {
 			count = Map.DiplomacyNumHouses;
 			rows /= 2;
 			columns = 1;
@@ -2246,7 +2257,7 @@ building:
 			}
 		}
 	}
-	if (AllowedToDraw && PlayerPtr == DAT_00AC1198) {
+	if (AllowedToDraw && Observer_Sidebar()) {
 		for (int index = 0; index < Map.DiplomacyNumHouses; index++) {
 			HouseClass * house = Map.DiplomacyHouses[index];
 			if (house) {
@@ -2423,7 +2434,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 {
 #if defined(YR_X64_DX11)
 	const auto& grid = YR::Display::buildGrid;
-	const bool grouped = grid.columns && PlayerPtr != DAT_00AC1198;
+	const bool grouped = grid.columns && !Observer_Sidebar();
 	if (grouped || AllowedToDraw) {
 #else
 	if (AllowedToDraw) {
@@ -2439,7 +2450,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 
 			bool inproduction = false;
 			int scan = 0;
-			if (PlayerPtr == DAT_00AC1198) {
+			if (Observer_Sidebar()) {
 				scan = BuildableCount;
 			}
 			for (; scan < BuildableCount; scan++) {
@@ -2464,7 +2475,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			}
 #endif
 
-			if (PlayerPtr == DAT_00AC1198) {
+			if (Observer_Sidebar()) {
 				row = rows;
 			}
 			for (; row < rows; row++) {
@@ -2801,7 +2812,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 				}
 			}
 
-			if (PlayerPtr == DAT_00AC1198) {
+			if (Observer_Sidebar()) {
 #if defined(YR_X64_DX11)
 				YR::Display::SidebarPanelScope observer(YR::Display::SidebarPanelScope::Observer);
 #endif

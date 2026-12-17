@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/spawn_playback.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -238,8 +239,9 @@ ColorScheme * ProgressScreenClass::Loading_Scheme(void) const
 		return Fetch_Scheme_By_Name("LightGrey");
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Session.Players.Count() && Session.Players[0]) {
-		const auto& ui = AresUI::ForCountry(Session.Players[0]->Get_Country());
+	const int viewNode = YR::Spawn::Replay::ViewNode(Session.Players.Count());
+	if (Session.Players.Count() && Session.Players[viewNode]) {
+		const auto& ui = AresUI::ForCountry(Session.Players[viewNode]->Get_Country());
 		if (ui.color[0]) {
 			if (auto scheme = Fetch_Scheme_By_Name(ui.color)) return scheme;
 		}

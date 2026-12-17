@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_playback.h"
 #include "game/extensions/extension_sidebar.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -683,6 +684,9 @@ void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, boo
 // FUNCTION: GAMEMD 0x006D3470
 void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::drawingFullMap) return;
+#endif
 #if defined(YR_X64_DX11)
 	YR::Display::SpriteBatchScope sprites(TileSurface);
 #endif
@@ -843,7 +847,7 @@ static bool Render_Ground_Regions(Tactical & map, Rect const & xpan, Rect const 
 		if constexpr (Terrain) {
 			if (obj->RTTI != RTTI_TERRAIN || obj->Is_Inactive() || static_cast<TerrainClass *>(obj)->Is_Animating()) return false;
 		} else {
-			if (obj->RTTI != RTTI_BUILDING || (static_cast<BuildingClass *>(obj)->IsFogged && !Debug_Map)) return false;
+			if (obj->RTTI != RTTI_BUILDING || (static_cast<BuildingClass *>(obj)->IsFogged && !Debug_Map && !YR::Spawn::Replay::drawingFullMap)) return false;
 		}
 		bounds = obj->Get_Render_Rect() + TacticalRect.Top_Left();
 		return true;
@@ -3020,7 +3024,11 @@ void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & clipr
 	Rect inter = Intersect(area, cliprect);
 	for (int i = 0; i < DisplayClass::Layer[LAYER_GROUND].Count(); i++) {
 		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
-		if (obj->RTTI == RTTI_BUILDING && (!((BuildingClass*)obj)->IsFogged || Debug_Map)) {
+		if (obj->RTTI == RTTI_BUILDING && (!((BuildingClass*)obj)->IsFogged || Debug_Map
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| YR::Spawn::Replay::drawingFullMap
+#endif
+		)) {
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
 				Rect clip = cliprect;
@@ -3449,7 +3457,11 @@ bool __fastcall FUN_006DA770(Tactical *)
 // FUNCTION: GAMEMD 0x006DA7D0
 void Tactical::Flag_Cell(CellClass & cell)
 {
-	if (Map.DrawFlags == GS_REDRAW_DIRTY && cell.LastRedrawFrame != Frame && (cell.IsMapped || cell.VisibilityChanged)) {
+	if (Map.DrawFlags == GS_REDRAW_DIRTY && cell.LastRedrawFrame != Frame && (cell.IsMapped || cell.VisibilityChanged
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| YR::Spawn::Replay::FullMap()
+#endif
+	)) {
 		cell.LastRedrawFrame = Frame;
 
 		Coord coord = cell.Cell_Coord();
