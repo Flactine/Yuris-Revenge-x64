@@ -57,6 +57,11 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_radar_overlays.h"
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_playback.h"
+#include "game/spawn_replay.h"
+#include "game/spawn_replay_side.h"
+#endif
 
 extern template Rect const Intersect<int>(Rect const &, Rect const &, int *, int *);
 extern Tactical * TacticalMap;
@@ -82,6 +87,9 @@ BeaconClass::BeaconClass(void)
 // FUNCTION: GAMEMD 0x00430250
 void BeaconClass::Draw(Surface * surface, Rect bounds)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!BeaconArt || BeaconManager.BeaconFrameCount < 2) return;
+#endif
 	ColorScheme * scheme = ColorSchemes[Houses[HouseID]->Scheme];
 	Point2D pt;
 	if (!TacticalMap->Coord_To_Pixel(BeaconCoord, pt)) {
@@ -180,6 +188,9 @@ void BeaconClass::SetText(wchar_t const * text)
 // FUNCTION: GAMEMD 0x00430650
 void BeaconClass::DrawRadar(Surface * surface, Rect bounds, bool toclear)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!RadarBeaconArt || BeaconManager.RadarBeaconAnimPeriod <= 0) return;
+#endif
 	int frame = ::Frame % BeaconManager.RadarBeaconAnimPeriod;
 	if (frame >= BeaconManager.RadarBeaconFrameCount + 1 && !toclear) {
 		return;
@@ -209,6 +220,10 @@ void BeaconClass::DrawRadar(Surface * surface, Rect bounds, bool toclear)
 // FUNCTION: GAMEMD 0x004308B0
 bool BeaconClass::VisibleToPlayer(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PlayerPtr || HouseID < 0 || HouseID >= 8 || HouseID >= Houses.Count() || !Houses[HouseID]) return false;
+	if (Session.MultiplayerObserver || YR::Spawn::Replay::Spectating()) return IsActive && !Houses[HouseID]->IsDefeated;
+#endif
 	if (IsActive && PlayerPtr->Is_Ally((HousesType)HouseID) && Houses[HouseID]->Is_Ally(PlayerPtr) && !Houses[HouseID]->IsDefeated) {
 		return true;
 	}
@@ -306,9 +321,96 @@ void BeaconManagerClass::Draw(Surface * surface, Rect bounds)
 char * __fastcall FUN_007350C0(wchar_t const * text);
 extern IPXManagerClass Ipx;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+bool ValidBeaconHouse(int house)
+{
+	return house >= 0 && house < 8 && house < Houses.Count() && Houses[house];
+}
+
+void RecordBeacon(YR::Spawn::Replay::SideType type, int house, int slot,
+	Coord coord = COORD_NONE, const wchar_t* text = nullptr)
+{
+	if (!YR::Spawn::Replay::Active()) return;
+	YR::Spawn::Replay::SideRecord record{};
+	record.type = type;
+	record.house = house;
+	record.aux = slot;
+	if (type == YR::Spawn::Replay::SideType::Place) {
+		record.x = coord.X;
+		record.y = coord.Y;
+		record.z = coord.Z;
+	}
+	if (text) {
+		wchar_t alignedText[128]{};
+		wcsncpy(alignedText, text, 127);
+		memcpy(record.text, alignedText, sizeof alignedText);
+	}
+	YR::Spawn::Replay::RecordSide(record);
+}
+
+// Only selected delete/committed edit needs this bounded three-slot lookup.
+// The selection API returns a pointer, not a slot; maintaining another index
+// would add lifecycle work to every beacon for these infrequent user actions.
+int BeaconSlot(const BeaconManagerClass& manager, const BeaconClass* beacon)
+{
+	for (int slot = 0; slot < 3; ++slot) {
+		if (manager.Beacons[beacon->HouseID][slot] == beacon) return slot;
+	}
+	return -1;
+}
+}
+
+namespace YR::Spawn::Replay {
+void PlayBeacon(const SideRecord& record)
+{
+	if (!ValidBeaconHouse(record.house) || !SideDetail::Valid(record)) return;
+	if (record.type != SideType::Place && record.type != SideType::Delete && record.type != SideType::Text) return;
+	const int scheme = Houses[record.house]->Scheme;
+	if (scheme < 0 || scheme >= ColorSchemes.Count() || !ColorSchemes[scheme]) return;
+
+	int slot = record.aux;
+	if (slot == -1) {
+		// Only placement accepts automatic assignment.
+		for (slot = 0; slot < 3 && BeaconManager.Beacons[record.house][slot]; ++slot) {}
+		if (slot == 3) return;
+	}
+
+	auto*& beacon = BeaconManager.Beacons[record.house][slot];
+	if (record.type == SideType::Text) {
+		if (beacon) {
+			wchar_t text[128];
+			memcpy(text, record.text, sizeof text);
+			text[127] = 0;
+			beacon->SetText(text);
+		}
+		return;
+	}
+	if (beacon) {
+		// Clear the old minimap pixels, without invoking the live network, EVA,
+		// sound or radar-event paths (which can consume simulation RNG).
+		if (PlayerPtr && Map.RadarSurface && BeaconManager.RadarBeaconAnimPeriod > 0) {
+			beacon->DrawRadar(Map.RadarSurface, Map.RadarSurface->Get_Rect(), true);
+		}
+		delete beacon;
+		beacon = nullptr;
+		--BeaconManager.AllocatedCount;
+	}
+	if (record.type == SideType::Place) {
+		beacon = new BeaconClass;
+		beacon->SetCoordAndHouse(Coord(record.x, record.y, record.z), record.house);
+		++BeaconManager.AllocatedCount;
+	}
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00430BA0
 void BeaconManagerClass::PlaceBeacon(int house, Coord coord, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ValidBeaconHouse(house) || id < -1 || id >= 3) return;
+#endif
 	if (!CanPlaceBeacon(house) && id == -1) {
 		return;
 	}
@@ -340,6 +442,9 @@ void BeaconManagerClass::PlaceBeacon(int house, Coord coord, int id)
 	}
 	beacon->SetCoordAndHouse(coord, house);
 	AllocatedCount++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RecordBeacon(YR::Spawn::Replay::SideType::Place, house, id, coord);
+#endif
 
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		if (house == PlayerPtr->HeapID) {
@@ -348,7 +453,11 @@ void BeaconManagerClass::PlaceBeacon(int house, Coord coord, int id)
 			VoxClass::Play("EVA_BeaconPlaced", -1, -1);
 			VocClass::PlayGlobal(Rule->PlaceBeaconSound, 1.0f, 0x2000);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GlobalPacketType packet{};
+#else
 			GlobalPacketType packet;
+#endif
 			packet.Command = (NetCommandType)0x20;
 			strcpy(packet.Name, FUN_007350C0(Session.Players[0]->Name));
 			packet.Beacon.X = coord.X;
@@ -371,6 +480,9 @@ void BeaconManagerClass::PlaceBeacon(int house, Coord coord, int id)
 // FUNCTION: GAMEMD 0x00430F30
 bool BeaconManagerClass::CanPlaceBeacon(int house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ValidBeaconHouse(house)) return false;
+#endif
 	for (int i = 0; i < 3; i++) {
 		if (!Beacons[house][i]) {
 			return true;
@@ -478,12 +590,18 @@ struct BeaconPacket {
 // FUNCTION: GAMEMD 0x004311C0
 void BeaconManagerClass::DeleteBeacon(int house, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!(house == -1 && id == -1) && (!ValidBeaconHouse(house) || id < 0 || id >= 3)) return;
+#endif
 	if (!AllocatedCount) {
 		goto end;
 	}
 	bool selected;
 	BeaconClass * beacon;
 	BeaconPacket packet;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	memset(&packet, 0, sizeof packet);
+#endif
 	int beaconhouse;
 	int k;
 	selected = house == -1 && id == -1;
@@ -496,12 +614,22 @@ void BeaconManagerClass::DeleteBeacon(int house, int id)
 		return;
 	}
 	beaconhouse = beacon->HouseID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::Active() && ValidBeaconHouse(beaconhouse)) {
+		const int slot = selected ? BeaconSlot(*this, beacon) : id;
+		if (slot >= 0) RecordBeacon(YR::Spawn::Replay::SideType::Delete, beaconhouse, slot);
+	}
+#endif
 	if (beaconhouse != PlayerPtr->HeapID && selected) {
 		beacon->IsActive = 0;
 		beacon->IsFlashing = 0;
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (beacon->VisibleToPlayer() && Map.RadarSurface) {
+#else
 	if (beacon->IsActive && PlayerPtr->Is_Ally((HousesType)beaconhouse) && Houses[beacon->HouseID]->Is_Ally(PlayerPtr) && !Houses[beacon->HouseID]->IsDefeated) {
+#endif
 		beacon->DrawRadar(Map.RadarSurface, Map.RadarSurface->Get_Rect(), true);
 	}
 	delete beacon;
@@ -555,9 +683,16 @@ struct BeaconTextPacket {
 // FUNCTION: GAMEMD 0x00431450
 void BeaconManagerClass::EditBeaconMessage(wchar_t * message, int house, int id, bool broadcast)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!(house == -1 && id == -1) && (!ValidBeaconHouse(house) || id < 0 || id >= 3)) return;
+#endif
 	bool selected = house == -1 && id == -1;
 	BeaconClass * beacon;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BeaconTextPacket packet{};
+#else
 	BeaconTextPacket packet;
+#endif
 	if (selected) {
 		beacon = FindSelected(-1);
 	} else {
@@ -567,6 +702,13 @@ void BeaconManagerClass::EditBeaconMessage(wchar_t * message, int house, int id,
 		return;
 	}
 	beacon->SetText(message);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Local composing uses (-1, -1, false); only commit and remote edits persist.
+	if (YR::Spawn::Replay::Active() && (!selected || broadcast) && ValidBeaconHouse(beacon->HouseID)) {
+		const int slot = selected ? BeaconSlot(*this, beacon) : id;
+		if (slot >= 0) RecordBeacon(YR::Spawn::Replay::SideType::Text, beacon->HouseID, slot, COORD_NONE, beacon->Text);
+	}
+#endif
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		return;
 	}
@@ -603,6 +745,9 @@ void BeaconManagerClass::EditBeaconMessage(wchar_t * message, int house, int id,
 // FUNCTION: GAMEMD 0x00431700
 void BeaconManagerClass::DrawRadar(Surface * surface, Rect bounds)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!RadarBeaconArt || RadarBeaconAnimPeriod <= 0) return;
+#endif
 	if (AllocatedCount) {
 		if (::Frame % RadarBeaconAnimPeriod < BeaconManager.RadarBeaconFrameCount + 1) {
 			for (int i = 0; i < 8; i++) {
@@ -620,6 +765,9 @@ void BeaconManagerClass::DrawRadar(Surface * surface, Rect bounds)
 // FUNCTION: GAMEMD 0x00431800
 bool BeaconManagerClass::RadarBeaconPulsing(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!RadarBeaconArt || RadarBeaconAnimPeriod <= 0) return false;
+#endif
 	if (AllocatedCount) {
 		bool any = false;
 		for (int i = 0; i < 8; i++) {

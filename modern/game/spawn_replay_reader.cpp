@@ -31,7 +31,7 @@ struct FrameHeader { int frame, count; unsigned flags; };
 static_assert(sizeof(Header) == 1084 && sizeof(FrameHeader) == 12);
 static_assert(sizeof(EventClass) == 111 && offsetof(EventClass, Data) == 7);
 
-enum : unsigned { Camera = 1, Selection = 2, CRC = 8, Extension = 16, Speed = 64 };
+enum : unsigned { Camera = 1, Selection = 2, Side = 4, CRC = 8, Extension = 16, Speed = 64 };
 
 // ParseConfig has already validated the local name. Pin each parent against
 // rename until the leaf is open. A nested junction must not escape the game.
@@ -190,7 +190,7 @@ struct Reader {
     {
         FrameHeader h;
         if (!Take(&h, sizeof h) || h.frame != next || unsigned(h.count) > 16384 ||
-            (h.flags & ~(Camera | Selection | CRC | Speed | Extension)) ||
+            (h.flags & ~(Camera | Selection | Side | CRC | Speed | Extension)) ||
             bool(h.flags & Extension) != (next == 0)) return false;
         staged.frame = next;
         staged.camera = (h.flags & Camera) != 0;
@@ -201,6 +201,7 @@ struct Reader {
         staged.x = staged.y = 0;
         staged.crc = 0;
         staged.ids.clear();
+        staged.side.clear();
         if (staged.camera) {
             int xy[2];
             if (!Take(xy, sizeof xy) || xy[0] < -65536 || xy[0] > 65536 || xy[1] < -65536 || xy[1] > 65536)
@@ -214,6 +215,21 @@ struct Reader {
             staged.ids.resize(count);
             if (!Take(staged.ids.data(), count * 4)) return false;
             for (int id : staged.ids) if (id < 0) return false;
+        }
+        if (h.flags & Side) {
+            unsigned count;
+            if (!Take(&count, 4) || count > SideDetail::Limit) return false;
+            staged.side.reserve(count);
+            // Every untrusted record must be validated before publishing the frame.
+            // The wire count bounds this necessary parse to 64 records per frame.
+            for (unsigned i = 0; i < count; ++i) {
+                SideRecord entry{};
+                if (!Take(&entry, sizeof entry)) return false;
+                // Cosmetic payload failures do not discard deterministic orders.
+                if (entry.frame != next || !SideDetail::Valid(entry)) continue;
+                SideDetail::Terminate(entry);
+                staged.side.push_back(entry);
+            }
         }
         if (staged.checksum && !Take(&staged.crc, 4)) return false;
         if ((h.flags & Speed) && (!Take(&staged.speed, 4) || unsigned(staged.speed) > 6)) return false;

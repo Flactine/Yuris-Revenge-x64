@@ -40,7 +40,7 @@ static_assert(offsetof(Header, iniBytes) == 1032 && offsetof(Header, speed) == 1
     offsetof(Header, timestamp) == 1044 && offsetof(Header, lastFrame) == 1052 &&
     offsetof(Header, flags) == 1056 && offsetof(Header, statsOffset) == 1072);
 
-enum : unsigned { Camera = 1, Selection = 2, CRC = 8, Extension = 16, Speed = 64 };
+enum : unsigned { Camera = 1, Selection = 2, Side = 4, CRC = 8, Extension = 16, Speed = 64 };
 Header initial{};
 bool ready = false;
 
@@ -59,6 +59,7 @@ struct Writer {
     unsigned used = 0;
     std::vector<std::array<unsigned char, sizeof(EventClass)>> events;
     std::vector<int> selection;
+    std::vector<SideRecord> side;
     std::string stats;
     int last = -1, x = 0, y = 0, speed = -1;
     unsigned flags = 0, crc = 0;
@@ -137,13 +138,19 @@ struct Writer {
     {
         if (frame < 0 || frame <= last) return false;
         if (last < 0) flags |= Extension;
+        if (!side.empty()) flags |= Side;
+        // Serialization must visit each pending record once to stamp the enclosing
+        // frame. At most 64 records per frame; no game collections are queried.
+        for (auto& entry : side) entry.frame = frame;
         const FrameHeader record{frame, int(events.size()), flags};
         const int camera[]{x, y}, count = int(selection.size());
+        const int sideCount = int(side.size());
         // A standard length-prefixed extension identifies x64 event semantics.
         const unsigned marker[]{4, 0x01343658}; // "X64" + revision 1
         if (!Append(&record, sizeof record) ||
             ((flags & Camera) && !Append(camera, sizeof camera)) ||
             ((flags & Selection) && (!Append(&count, 4) || !Append(selection.data(), count * 4))) ||
+            ((flags & Side) && (!Append(&sideCount, 4) || !Append(side.data(), side.size() * sizeof(SideRecord)))) ||
             ((flags & CRC) && !Append(&crc, 4)) ||
             ((flags & Speed) && !Append(&speed, 4)) ||
             ((flags & Extension) && !Append(marker, sizeof marker)) ||
@@ -151,6 +158,7 @@ struct Writer {
         last = frame;
         flags = 0;
         events.clear();
+        side.clear();
         return true;
     }
 
@@ -276,6 +284,25 @@ void Checksum(unsigned crc)
 {
     writer->flags |= CRC;
     writer->crc = crc;
+}
+void RecordSide(const SideRecord& record)
+{
+    if (!recording || !writer || writer->side.size() >= SideDetail::Limit || !SideDetail::Valid(record)) return;
+    // Retain only the type's defined payload, never incidental caller storage.
+    SideRecord clean{};
+    clean.type = record.type;
+    clean.house = record.house;
+    clean.aux = record.aux;
+    if (record.type == SideType::Place) {
+        clean.x = record.x;
+        clean.y = record.y;
+        clean.z = record.z;
+    }
+    if (record.type == SideType::Chat) memcpy(clean.name, record.name, sizeof clean.name);
+    if (record.type == SideType::Chat || record.type == SideType::Text)
+        memcpy(clean.text, record.text, sizeof clean.text);
+    SideDetail::Terminate(clean);
+    writer->side.push_back(clean);
 }
 void EndFrame(int frame)
 {

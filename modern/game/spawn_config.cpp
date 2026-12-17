@@ -316,6 +316,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Flag("ReplayShroudEnabled", playback.replayShroudEnabled);
         read.Flag("ReplayFreeCamera", playback.replayFreeCamera);
         read.Flag("ReplayShowSelections", playback.replayShowSelections);
+        read.Flag("ReplayShowChatAndBeacons", playback.replayShowChatAndBeacons);
         read.Number("ReplayPlaybackSpeed", playback.replayPlaybackSpeed, 0, 2000);
         if (!error.empty()) return false;
         playback.disableSaveLoad = true;

@@ -72,8 +72,11 @@
 #include "game/spawn_save.h"
 #include "game/spawn.h"
 #include "game/spawn_replay.h"
+#include "game/spawn_replay_messages.h"
+int __fastcall Play_Taunt(char taunt);
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_reader.h"
+#include "game/spawn_replay_controls.h"
 #include "game/extensions/extension_ui.h"
 #include "index.h"
 #include "stringtable.h"
@@ -476,37 +479,89 @@ static inline void Do_Record_Playback()
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace {
-struct ReplayView {
-	int fps = 0;
+void PresentReplayMessages(const YR::Spawn::Config& config, const YR::Spawn::Replay::DecodedFrame& frame)
+{
+	using namespace YR::Spawn::Replay;
+	if (!config.replayShowChatAndBeacons || frame.side.empty()) return;
+	// Only records delivered to this recorder exist. Never reroute by the
+	// currently selected player or submit presentation events to DoList.
+	for (const auto& record : frame.side) {
+		const int house = record.house;
+		if (unsigned(house) >= unsigned(config.playerCount) || house >= Houses.Count() || !Houses[house]) continue;
+		if (record.type == YR::Spawn::Replay::SideType::Chat) {
+			ChatLine line;
+			if (!line.Read(record, ColorSchemes.Count()) || !ColorSchemes[record.aux]) continue;
+			Session.Messages.Add_Message(line.name, house, line.text, record.aux,
+				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW),
+				int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+		} else if (record.type == YR::Spawn::Replay::SideType::Taunt) {
+			Play_Taunt(static_cast<char>(record.aux));
+		} else {
+			PlayBeacon(record);
+		}
+	}
+}
+
+struct ReplayView : YR::Spawn::Replay::Controls {
+	std::uint64_t generation = 0;
+	bool initialized = false;
 	int fraction = 0;
 	DWORD deadline = 0;
 	Point2D camera{};
 	bool has_camera = false;
 
+	void ResetPacing()
+	{
+		fraction = 0;
+		deadline = timeGetTime();
+	}
+
+	void Begin()
+	{
+		const auto current = YR::Common::Scenario().generation;
+		if (initialized && generation == current) return;
+		initialized = true;
+		generation = current;
+		has_camera = false;
+		const auto* cfg = YR::Spawn::Current();
+		Reset(cfg ? cfg->gameSpeed : 0, cfg ? cfg->replayPlaybackSpeed : 0);
+		ResetPacing();
+	}
+
 	bool ExitRequested()
 	{
+		Windows_Message_Handler();
 		if (GameExit::Has_Match_Close_Request() || GameExit::Is_Application_Exit_Queued()) return true;
-		if (!GameInFocus) return false;
+		if (!GameInFocus) { pressed = 0; return false; }
 		// Consume local input without dispatching game commands. A short ESC
 		// tap can already have been released when the next frame arrives.
 		for (int i = 0; i < 64 && Keyboard->Check(); ++i) {
 			const auto key = Keyboard->Get();
-			if ((key & ~(WWKEY_SHIFT_BIT | WWKEY_ALT_BIT | WWKEY_CTRL_BIT | WWKEY_VK_BIT)) == KN_ESC)
+			const auto plain = key & ~(WWKEY_SHIFT_BIT | WWKEY_ALT_BIT | WWKEY_CTRL_BIT | WWKEY_VK_BIT | KN_RLSE_BIT);
+			if (plain == KN_ESC && !(key & KN_RLSE_BIT))
 				return true;
+			unsigned bit = 0;
+			Action action = Action::Pause;
+			switch (plain) {
+			case KN_0: bit = 1; break;
+			case KN_SPACE: bit = 2; break;
+			case KN_PAUSE: bit = 4; break;
+			case KN_EQUAL: bit = 8; action = Action::Faster; break;
+			case KN_KEYPAD_PLUS: bit = 16; action = Action::Faster; break;
+			case KN_MINUS: bit = 32; action = Action::Slower; break;
+			case KN_KEYPAD_MINUS: bit = 64; action = Action::Slower; break;
+			}
+			// Alt/Ctrl combinations belong to window/system shortcuts. Always
+			// release an existing latch even if modifiers changed while held.
+			if (bit && (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) || (key & KN_RLSE_BIT)) &&
+				Key(bit, !(key & KN_RLSE_BIT), action)) ResetPacing();
 		}
 		return Keyboard->Down(KN_ESC);
 	}
 
 	void Apply(const YR::Spawn::Config& cfg, const YR::Spawn::Replay::DecodedFrame& data)
 	{
-		if (Frame == 0) has_camera = false;
-		if (Frame == 0 || data.speed >= 0 || !fps) {
-			const int speed = data.speed >= 0 ? data.speed : cfg.gameSpeed;
-			fps = cfg.replayPlaybackSpeed > 0 ? cfg.replayPlaybackSpeed :
-				(speed <= 0 ? 60 : speed == 1 ? 45 : 60 / speed);
-			fraction = 0;
-			deadline = Session.ProcessTimer;
-		}
+		if (Recorded(data.speed)) ResetPacing();
 
 		DAT_00ABCE14 = 0;
 		if (cfg.replayFreeCamera && GameInFocus) {
@@ -547,15 +602,44 @@ struct ReplayView {
 
 	void Wait()
 	{
+		// The final rung is deliberately uncapped, matching the spawner.
+		if (fps >= 2000) { ResetPacing(); return; }
 		// Keep sub-millisecond remainders, without modifying the game speed
 		// option or feeding playback pacing back into simulation events.
 		fraction += 1000;
 		deadline += fraction / fps;
 		fraction %= fps;
-		const DWORD now = timeGetTime();
-		const LONG remaining = static_cast<LONG>(deadline - now);
-		if (remaining > 0) Sleep(static_cast<DWORD>(remaining));
-		else if (remaining < -1000 / fps) deadline = now; // no catch-up burst after a stall
+		for (;;) {
+			const DWORD now = timeGetTime();
+			const LONG remaining = static_cast<LONG>(deadline - now);
+			if (remaining <= 0) {
+				if (remaining < -1000 / fps) deadline = now; // no catch-up burst after a stall
+				break;
+			}
+			Windows_Message_Handler();
+			if (GameExit::Has_Match_Close_Request() || GameExit::Is_Application_Exit_Queued()) break;
+			Sleep(static_cast<DWORD>(remaining < 10 ? remaining : 10));
+		}
+	}
+
+	void DrawPaused()
+	{
+		const auto* cfg = YR::Spawn::Current();
+		if (cfg && cfg->replayFreeCamera && GameInFocus) {
+			int scroll = DAT_0082A030;
+			if (Keyboard->Down(KN_LEFT)) Map.Scroll_Map(FACING_W, scroll, true);
+			if (Keyboard->Down(KN_RIGHT)) Map.Scroll_Map(FACING_E, scroll, true);
+			if (Keyboard->Down(KN_UP)) Map.Scroll_Map(FACING_N, scroll, true);
+			if (Keyboard->Down(KN_DOWN)) Map.Scroll_Map(FACING_S, scroll, true);
+		}
+		DAT_00ABCE14 = 0;
+#if defined(YR_X64_DX11)
+		YR::Display::Apply_Battlefield_Zoom();
+#endif
+		Map.Render();
+		Call_Back();
+		ResetPacing();
+		Sleep(10);
 	}
 };
 ReplayView replay_view;
@@ -597,6 +681,7 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool replay = YR::Spawn::Replay::Playing();
+	if (replay) replay_view.Begin();
 	if (replay && replay_view.ExitRequested()) {
 		YR::Spawn::Replay::Abort(nullptr);
 		return true;
@@ -717,6 +802,13 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Paused/held passes above do not advance the simulation or the stream.
 	if (replay) {
+		if (replay_view.paused) {
+			FrameCost::Finish();
+			YR::PerfHud::Pause();
+			replay_view.DrawPaused();
+			DAT_00ABCD58 = false;
+			return !GameActive;
+		}
 		if (!YR::Spawn::Replay::PrepareFrame(Frame)) {
 			DAT_00ABCD58 = false;
 			return true;
@@ -727,7 +819,9 @@ bool Main_Loop(void)
 			DAT_00ABCD58 = false;
 			return true;
 		}
-		replay_view.Apply(*request, YR::Spawn::Replay::FrameData());
+		const auto& data = YR::Spawn::Replay::FrameData();
+		replay_view.Apply(*request, data);
+		PresentReplayMessages(*request, data);
 	}
 	FrameCost::Begin(Frame, [](unsigned index) -> const char* {
 		if (index >= static_cast<unsigned>(AnimTypes.Count()) || !AnimTypes[index]) return nullptr;
@@ -1133,9 +1227,11 @@ static void Send_Spawn_Chat(const YR::Spawn::Config& config, int channel, const 
 	if (count) Ipx.Service();
 
 	wcscpy(Session.LastMessage, text);
-	Session.Messages.Add_Message(config.DisplayName(Houses[local]->UIName), packet.Message.Color,
-		Session.LastMessage, Session.Color_Index_To_Scheme(packet.Message.Color),
-		TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), delay, false);
+	const auto* name = config.DisplayName(Houses[local]->UIName);
+	const int scheme = Session.Color_Index_To_Scheme(packet.Message.Color);
+	if (Session.Messages.Add_Message(name, packet.Message.Color, Session.LastMessage, scheme,
+		TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), delay, false))
+		YR::Spawn::Replay::RecordChat(local, scheme, name, Session.LastMessage);
 }
 #endif
 

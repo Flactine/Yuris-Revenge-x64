@@ -81,6 +81,7 @@
 #include "game/frame_cost.h"
 #include "game/spawn.h"
 #include "game/spawn_replay.h"
+#include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #endif
 
@@ -521,6 +522,28 @@ void __fastcall Stamp_Their_Timing(int index);
 unsigned int Compute_Name_CRC_W(wchar_t * name);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Global packets use one-based virtual node IDs. A beacon must belong
+// to the verified sender, including when several observers are present.
+static int Spawn_Packet_Sender(const YR::Spawn::Config& config)
+{
+	NetNodeType node{};
+	Session.GAddress.Get_Node(node);
+	const int house = int(node[3]) - 1;
+	return house >= 0 && house < config.playerCount && house != config.players[0].house ? house : -1;
+}
+
+static bool Valid_Spawn_Beacon(bool text)
+{
+	const auto* config = YR::Spawn::NetworkConfig();
+	if (!config) return true;
+	constexpr auto offset = offsetof(GlobalPacketType, Beacon);
+	const int needed = int(offset + (text ? sizeof(Session.GPacket.BeaconText) : sizeof(Session.GPacket.Beacon)));
+	if (Session.GPacketlen < needed) return false;
+	const int house = text ? Session.GPacket.BeaconText.House : Session.GPacket.Beacon.House;
+	const int id = text ? Session.GPacket.BeaconText.ID : Session.GPacket.Beacon.ID;
+	return house >= 0 && house == Spawn_Packet_Sender(*config) && unsigned(id) < 3;
+}
+
 static void Receive_Spawn_Chat(const YR::Spawn::Config& config)
 {
 	NetNodeType node{};
@@ -532,10 +555,12 @@ static void Receive_Spawn_Chat(const YR::Spawn::Config& config)
 	memcpy(text, Session.GPacket.Message.Buf, sizeof text);
 	if (!text[0] || !wmemchr(text, 0, MAX_MESSAGE_LENGTH)) return;
 	const int color = config.slots[slot].color;
-	if (!Session.Messages.Add_Message(config.DisplayName(Houses[slot]->UIName),
-		color, text, Session.Color_Index_To_Scheme(color),
+	const auto* name = config.DisplayName(Houses[slot]->UIName);
+	const int scheme = Session.Color_Index_To_Scheme(color);
+	if (!Session.Messages.Add_Message(name, color, text, scheme,
 		TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW),
 		int(Rule->MessageDelay * TICKS_PER_MINUTE), false)) return;
+	YR::Spawn::Replay::RecordChat(slot, scheme, name, text);
 	wcscpy(Session.LastMessage, text);
 	VocClass::PlayGlobal(Rule->IncomingMessage, 1.0f, 0x2000);
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -666,19 +691,33 @@ void IPX_Call_Back(void)
 
 					case 32:
 					{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!Valid_Spawn_Beacon(false)) break;
+#endif
 						BeaconManager.PlaceBeacon(Session.GPacket.Beacon.House, Coord(Session.GPacket.Beacon.X, Session.GPacket.Beacon.Y, Session.GPacket.Beacon.Z), Session.GPacket.Beacon.ID);
 						break;
 					}
 
 					case 33:
 					{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!Valid_Spawn_Beacon(false)) break;
+#endif
 						BeaconManager.DeleteBeacon(Session.GPacket.Beacon.House, Session.GPacket.Beacon.ID);
 						break;
 					}
 
 					case 34:
 					{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!Valid_Spawn_Beacon(true)) break;
+						wchar_t text[128];
+						memcpy(text, Session.GPacket.BeaconText.Text, sizeof text);
+						text[127] = 0;
+						BeaconManager.EditBeaconMessage(text, Session.GPacket.BeaconText.House, Session.GPacket.BeaconText.ID, false);
+#else
 						BeaconManager.EditBeaconMessage(Session.GPacket.BeaconText.Text, Session.GPacket.BeaconText.House, Session.GPacket.BeaconText.ID, false);
+#endif
 						break;
 					}
 
@@ -764,6 +803,13 @@ void IPX_Call_Back(void)
 						}
 						if (msg_ok) {
 							if ((Session.LANTaunts && Session.Type == GAME_IPX) || (Session.WOLTaunts && Session.Type == GAME_INTERNET)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (const auto* config = YR::Spawn::NetworkConfig()) {
+									const int sender = Spawn_Packet_Sender(*config);
+									if (sender < 0 || Session.GPacketlen != sizeof(GlobalPacketType)) break;
+									YR::Spawn::Replay::RecordTaunt(sender, Session.GPacket.Taunt.ID);
+								}
+#endif
 								Play_Taunt(Session.GPacket.Taunt.ID);
 							}
 						}

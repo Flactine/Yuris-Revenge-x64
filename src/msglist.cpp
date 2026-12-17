@@ -218,6 +218,11 @@ TextLabelClass * MessageListClass::Add_Message(wchar_t const * name, int id, wch
 	if (width <= 0) return NULL;
 	int print_this_pass = font->Chars_In_Width(txt, width, MAX_MESSAGE_LENGTH - 1, 1);
 	if (print_this_pass < 0) return NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A long name or a wide glyph may leave no room for the first character.
+	// Never recurse on the same unconsumed message.
+	if (!print_this_pass && textlen) return NULL;
+#endif
 	wcsncat(message, txt, print_this_pass);
 	message[namelen + print_this_pass] = 0;
 	TextLabelClass * txtlabel;

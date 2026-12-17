@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "event.h"
+#include "game/spawn_replay_side.h"
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@ struct DecodedFrame {
     unsigned crc{};
     std::vector<int> ids;
     std::vector<EventClass> events;
+    std::vector<SideRecord> side;
 };
 
 // Open validates and buffers frame zero before returning the launch metadata.

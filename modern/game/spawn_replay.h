@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "game/spawn.h"
+#include "game/spawn_replay_side.h"
 class EventClass;
 
 namespace YR::Spawn::Replay {

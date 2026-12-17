@@ -24,6 +24,7 @@
 #include "game/skirmish_seed.h"
 #include "network/protocol.h"
 #include "game/spawn.h"
+#include "game/spawn_replay_messages.h"
 #include "game/client_assets.h"
 #include "game/sidebar_scale.h"
 #include <algorithm>
@@ -3979,6 +3980,9 @@ class TauntCommandClass : public CommandClass
 #endif
 							packet.Taunt.ID = house ^ ((house ^ Team) & 0x0F);
 							Play_Taunt(packet.Taunt.ID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (PlayerPtr) YR::Spawn::Replay::RecordTaunt(PlayerPtr->HeapID, packet.Taunt.ID);
+#endif
 
 							packet.Taunt.Recipients = 0;
 							int house_count = Houses.Count();

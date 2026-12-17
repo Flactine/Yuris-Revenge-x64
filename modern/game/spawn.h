@@ -57,7 +57,7 @@ struct Config {
         return replayFile[0] && mode == Mode::Network && !replaySpectator &&
             replayViewPlayer > 0 && replayViewPlayer < playerCount && replayViewPlayer < 8 ? replayViewPlayer : 0;
     }
-    bool replayFreeCamera = false, replayShowSelections = true;
+    bool replayFreeCamera = false, replayShowSelections = true, replayShowChatAndBeacons = true;
     bool recordReplay = false;
     char replayFileOut[260] = "replay.yrrp";
     bool writeStatistics = false;

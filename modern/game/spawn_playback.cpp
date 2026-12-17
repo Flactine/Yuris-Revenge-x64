@@ -92,6 +92,7 @@ bool PreparePlayback(Config& request, std::wstring& error)
     recorded.autoSaveInterval = 0;
     strcpy_s(recorded.replayFile, request.replayFile);
     recorded.replayPlaybackSpeed = request.replayPlaybackSpeed;
+    recorded.replayShowChatAndBeacons = request.replayShowChatAndBeacons;
     recorded.replaySpectator = request.replaySpectator;
     recorded.replayShroudEnabled = request.replayShroudEnabled;
     recorded.replayViewPlayer = request.replayViewPlayer;

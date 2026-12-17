@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/spawn_replay.h"
+#include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
 #include "game/spawn_replay_reader.h"
@@ -223,6 +224,8 @@ static void SpawnReplayChecks()
             Replay::Accept(timing);
             Replay::Checksum(0x1234);
             Replay::EndFrame(0);
+            Replay::RecordChat(0, 4, L"\u961f\u53cb", L"\u96c6\u5408!");
+            Replay::RecordTaunt(0, 0xf8);
             Replay::Checksum(0x4321);
             Replay::EndFrame(1);
             Replay::Finish();
@@ -246,12 +249,20 @@ static void SpawnReplayChecks()
             Replay::Events()[0].Data.Timing.MaxAhead == 15 &&
             Replay::PrepareFrame(1) && Replay::FrameData().crc == 0x4321 && Replay::Events().empty(),
             "read network checksums at their original ticks");
+        Replay::ChatLine line;
+        Check(ready && playback.replayShowChatAndBeacons && Replay::FrameData().side.size() == 2 &&
+            !line.Read(Replay::FrameData().side[0], 4) && line.Read(Replay::FrameData().side[0], 5) &&
+            !wcscmp(line.name, L"\u961f\u53cb") && !wcscmp(line.text, L"\u96c6\u5408!") &&
+            Replay::FrameData().side[1].aux == 0xf8, "replay preserves UTF-16 chat and custom country taunts");
         Replay::ClosePlayback();
         auto watch = [&](const char* settings) {
             auto options = copied;
             options.insert(options.find("PlayerCount"), settings);
             return ParseConfig(options, playback, error) && Replay::PreparePlayback(playback, error);
         };
+        Check(watch("ReplayShowChatAndBeacons=no\n") && !playback.replayShowChatAndBeacons &&
+            Replay::PrepareFrame(0) && Replay::PrepareFrame(1) && Replay::FrameData().crc == 0x4321,
+            "hiding communications does not change frame alignment");
         Check(watch("ReplayViewPlayer=1\nReplayShroudEnabled=yes\n") &&
             playback.ViewIndex() == 1 && playback.players[playback.ViewIndex()].house == 0 &&
             playback.replayFreeCamera && !playback.replayShowSelections &&
@@ -315,6 +326,176 @@ static void SpawnReplayChecks()
     }
     Check(parse(launch) && write("spawn.ini", launch) && write(cfg.replayFileOut, bytes),
         "restore offline recording fixture");
+
+    // Keep the original no-side fixture above: it exercises legacy x64 recordings.
+    Replay::RecordSide(Replay::SideRecord{}); // Inactive calls are harmless.
+    Replay::Snapshot(&cfg);
+    Replay::Begin(&cfg);
+    if (Replay::Active()) {
+        Replay::SideRecord entry{};
+        entry.frame = -77; // The writer stamps the enclosing frame, not caller data.
+        entry.type = Replay::SideType::Chat;
+        entry.house = 7;
+        entry.aux = 2;
+        wchar_t name[24], text[128];
+        for (auto& c : name) c = L'N';
+        for (auto& c : text) c = L'T';
+        memcpy(entry.name, name, sizeof name);
+        memcpy(entry.text, text, sizeof text);
+        Replay::RecordSide(entry);
+        entry.type = Replay::SideType::Place;
+        entry.aux = 2;
+        entry.x = 131071;
+        entry.y = 256;
+        entry.z = -123;
+        Replay::RecordSide(entry);
+        entry.type = Replay::SideType::Delete;
+        Replay::RecordSide(entry);
+        entry.type = Replay::SideType::Text;
+        Replay::RecordSide(entry);
+        entry.type = Replay::SideType::Taunt;
+        entry.aux = 0xf8;
+        Replay::RecordSide(entry);
+        // Each invalid input must be dropped without poisoning this recording.
+        entry.type = static_cast<Replay::SideType>(255);
+        Replay::RecordSide(entry);
+        entry.type = Replay::SideType::Delete;
+        entry.aux = 3;
+        Replay::RecordSide(entry);
+        entry.aux = -1;
+        Replay::RecordSide(entry);
+        entry.aux = 0;
+        entry.house = 8;
+        Replay::RecordSide(entry);
+        entry.house = -1;
+        Replay::RecordSide(entry);
+        entry.house = 0;
+        entry.type = Replay::SideType::Place;
+        entry.x = -1;
+        Replay::RecordSide(entry);
+        entry.type = Replay::SideType::Taunt;
+        entry.aux = 0;
+        Replay::RecordSide(entry);
+        EventClass sideOrder;
+        memset(&sideOrder, 0, sizeof sideOrder);
+        sideOrder.Type = EventClass::MEGAMISSION;
+        Replay::Accept(sideOrder);
+        Replay::Checksum(0xabcdef01);
+        Replay::EndFrame(0);
+        entry.type = Replay::SideType::Chat;
+        for (unsigned i = 0; i < 65; ++i) Replay::RecordSide(entry);
+        Replay::EndFrame(1);
+        Replay::EndFrame(2);
+        Replay::Finish();
+    }
+    const auto sideBytes = read();
+    bool sideRoundTrip = Replay::Open(cfg.replayFileOut, meta, error) &&
+        Replay::ReadFrame(0, decoded, error) && decoded.side.size() == 5 &&
+        decoded.crc == 0xabcdef01 && decoded.events.size() == 1 &&
+        decoded.events[0].Type == EventClass::MEGAMISSION;
+    if (sideRoundTrip) {
+        const auto& chat = decoded.side[0];
+        const auto& place = decoded.side[1];
+        wchar_t name[24], text[128];
+        memcpy(name, chat.name, sizeof name);
+        memcpy(text, chat.text, sizeof text);
+        sideRoundTrip = chat.frame == 0 && chat.house == 7 && chat.aux == 2 &&
+            chat.type == Replay::SideType::Chat && name[0] == L'N' && !name[23] &&
+            text[0] == L'T' && !text[127] && place.type == Replay::SideType::Place &&
+            place.x == 131071 && place.y == 256 && place.z == -123 &&
+            decoded.side[2].type == Replay::SideType::Delete &&
+            decoded.side[3].type == Replay::SideType::Text &&
+            decoded.side[4].type == Replay::SideType::Taunt && decoded.side[4].aux == 0xf8;
+    }
+    Check(sideRoundTrip && Replay::ReadFrame(1, decoded, error) && decoded.side.size() == 64 &&
+        decoded.side[63].frame == 1 && Replay::ReadFrame(2, decoded, error) && decoded.side.empty(),
+        "side channels round trip all types, terminate packed strings, cap at 64 and clear each frame");
+    Replay::Close();
+    // This fixture fits one stored block. Alter wire fields directly to exercise
+    // the production reader independently of the writer's input validation.
+    const size_t sideBase = 1084 + launch.size() + map.size() + 5;
+    const size_t sideRecord = sideBase + 16;
+    const auto invalidSide = [&](size_t offset, int value, bool structural = false) {
+        auto bad = sideBytes;
+        if (offset > bad.size() || bad.size() - offset < sizeof value) return false;
+        memcpy(bad.data() + offset, &value, sizeof value);
+        if (!write(cfg.replayFileOut, bad)) return false;
+        if (structural) return !Replay::Open(cfg.replayFileOut, meta, error);
+        const bool skipped = Replay::Open(cfg.replayFileOut, meta, error) &&
+            Replay::ReadFrame(0, decoded, error) && decoded.side.size() == 4 &&
+            decoded.crc == 0xabcdef01 && decoded.events.size() == 1 &&
+            Replay::ReadFrame(1, decoded, error) && decoded.side.size() == 64;
+        Replay::Close();
+        return skipped;
+    };
+    Check(invalidSide(sideBase + 12, 65, true) && invalidSide(sideBase + 12, -1, true),
+        "side reader rejects impossible counts");
+    Check(invalidSide(sideRecord, 1) && invalidSide(sideRecord + 5, 8) &&
+        invalidSide(sideRecord + 5, -1) && invalidSide(sideRecord + 9, -1) &&
+        invalidSide(sideRecord + sizeof(Replay::SideRecord) + 9, 3) &&
+        invalidSide(sideRecord + sizeof(Replay::SideRecord) + 9, -2) &&
+        invalidSide(sideRecord + sizeof(Replay::SideRecord) + 13, 131072) &&
+        invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, 0) &&
+        invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, 0x100),
+        "side reader skips invalid frame, house, color, slot, coordinate and taunt without losing alignment");
+    auto automatic = sideBytes;
+    const int freeSlot = -1;
+    const size_t beaconSlot = sideRecord + sizeof(Replay::SideRecord) + 9;
+    if (beaconSlot + sizeof freeSlot <= automatic.size())
+        memcpy(automatic.data() + beaconSlot, &freeSlot, sizeof freeSlot);
+    Check(write(cfg.replayFileOut, automatic) && Replay::Open(cfg.replayFileOut, meta, error) &&
+        Replay::ReadFrame(0, decoded, error) && decoded.side.size() == 5 && decoded.side[1].aux == -1,
+        "only beacon placement accepts the auto-assign slot");
+    Replay::Close();
+    auto unknownSide = sideBytes;
+    if (sideRecord + 4 < unknownSide.size()) unknownSide[sideRecord + 4] = char(255);
+    Check(write(cfg.replayFileOut, unknownSide) && Replay::Open(cfg.replayFileOut, meta, error) &&
+        Replay::ReadFrame(0, decoded, error) && decoded.side.size() == 4 &&
+        decoded.side[0].type == Replay::SideType::Place,
+        "side reader skips unknown event type and retains following valid records");
+    Replay::Close();
+    auto unterminatedSide = sideBytes;
+    const wchar_t nonzero = L'X';
+    if (sideRecord + sizeof(Replay::SideRecord) <= unterminatedSide.size()) {
+        memcpy(unterminatedSide.data() + sideRecord + 25 + 46, &nonzero, sizeof nonzero);
+        memcpy(unterminatedSide.data() + sideRecord + 73 + 254, &nonzero, sizeof nonzero);
+    }
+    bool terminated = write(cfg.replayFileOut, unterminatedSide) &&
+        Replay::Open(cfg.replayFileOut, meta, error) && Replay::ReadFrame(0, decoded, error) &&
+        decoded.side.size() == 5;
+    if (terminated) {
+        wchar_t name[24], text[128];
+        memcpy(name, decoded.side[0].name, sizeof name);
+        memcpy(text, decoded.side[0].text, sizeof text);
+        terminated = !name[23] && !text[127];
+    }
+    Check(terminated, "side reader terminates untrusted packed UTF-16 strings");
+    Replay::Close();
+    auto shortSide = sideBytes.substr(0, sideRecord + sizeof(Replay::SideRecord) - 1);
+    if (shortSide.size() == sideRecord + sizeof(Replay::SideRecord) - 1) {
+        const unsigned zero = 0, one = 1;
+        const unsigned short length = static_cast<unsigned short>(shortSide.size() - sideBase);
+        const unsigned short inverse = static_cast<unsigned short>(~length);
+        // A complete stored block whose only side record is one byte short.
+        shortSide[sideBase - 5] = 1;
+        memcpy(shortSide.data() + sideBase - 4, &length, 2);
+        memcpy(shortSide.data() + sideBase - 2, &inverse, 2);
+        memcpy(shortSide.data() + 1052, &zero, 4);
+        memset(shortSide.data() + 1072, 0, 12); // No STAT section.
+        memcpy(shortSide.data() + sideBase + 12, &one, 4);
+    }
+    Check(write(cfg.replayFileOut, shortSide) && !Replay::Open(cfg.replayFileOut, meta, error),
+        "side reader rejects a structurally truncated packed record");
+    auto lateSide = sideBytes;
+    const size_t secondSide = sideBase + 12 + 4 + 5 * sizeof(Replay::SideRecord) + 4 + 8 + sizeof(EventClass);
+    const int overflow = 65;
+    if (secondSide + 16 <= lateSide.size()) memcpy(lateSide.data() + secondSide + 12, &overflow, 4);
+    Check(write(cfg.replayFileOut, lateSide) && Replay::Open(cfg.replayFileOut, meta, error) &&
+        Replay::ReadFrame(0, decoded, error) && !Replay::ReadFrame(1, decoded, error) &&
+        decoded.frame == 0 && decoded.side.size() == 5 && !Replay::ReadFrame(1, decoded, error),
+        "late malformed side block withholds the frame and clears reader state");
+    Replay::Close();
+    Check(write(cfg.replayFileOut, bytes), "restore original recording after side codec checks");
     DeleteFileW(L"spawnmap.ini");
     Replay::Snapshot(&cfg);
     Replay::Begin(&cfg);
