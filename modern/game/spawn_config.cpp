@@ -439,6 +439,8 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     read.Flag("SpecialHouseIsAlly", cfg.specialHouseIsAlly);
     if (cfg.mode == Mode::Skirmish || network) {
         read.Number("GameMode", cfg.gameMode, 0, INT_MAX);
+        if (const char* id = read.Get("MapID"); id && strlen(id) < sizeof cfg.mapID)
+            strcpy_s(cfg.mapID, id);
         read.Number("AIPlayers", cfg.aiPlayers, 0, 8 - humans);
         read.Number("AIDifficulty", cfg.aiDifficulty, 0, 2);
         read.Number("Credits", cfg.credits, 0, INT_MAX);

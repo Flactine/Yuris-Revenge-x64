@@ -50,7 +50,12 @@ static void SpawnConfigChecks()
     const std::wstring nickname = L"\u51cc\u98ce\u4e4b\u4e91\u6d4b\u8bd5\u73a9\u5bb6";
     const auto scenario = YR::Unicode::Utf8(L"Maps\\\u906d\u9047\u6218 \u5730\u56fe.map");
     const auto input = "[Settings]\nAIPlayers=1\nScenario=" + scenario + "\nName=" + YR::Unicode::Utf8(nickname);
-    Check(parse(input) && cfg.scenario == scenario && cfg.name == nickname, "UTF-8 map path and nickname");
+    Check(parse(input + "\nMapID=Maps/Coop\\Task.01.MAP\n") && cfg.scenario == scenario &&
+        Config::MapStem(cfg.mapID) == "Task.01" && Config::MapStem("Maps.v2/COOP1") == "COOP1" &&
+        Config::MapStem(".map").empty() && Config::MapStem("Maps/").empty() &&
+        Config::MapStem("..").empty(), "co-op artwork keeps original map stem separate from scenario");
+    Check(parse(input) && !cfg.mapID[0] && cfg.scenario == scenario && cfg.name == nickname,
+        "UTF-8 map path and nickname");
     const auto wide = L"\ufeff" + YR::Unicode::Wide(input);
     Check(parse({reinterpret_cast<const char*>(wide.data()),wide.size()*sizeof(wchar_t)}) &&
         cfg.scenario == scenario && cfg.name == nickname, "UTF-16 LE client configuration");

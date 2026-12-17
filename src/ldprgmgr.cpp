@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/spawn.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -770,7 +771,14 @@ void LoadProgressMgr::Draw(void)
 #endif
 		ConvertClass * drawer;
 		bool found = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* spawn = YR::Spawn::Current();
+		const bool coop = (spawn && spawn->coopLoading) ||
+			(Session.MPGameMode && Session.MPGameMode->vt_entry_08());
+		if (coop) {
+#else
 		if (Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
+#endif
 			CoopCampEntry * entry = NULL;
 			DAT_0089F518.FUN_0049E400(Session.ScenarioFileName, &entry);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -879,7 +887,11 @@ void LoadProgressMgr::Draw(void)
 			if (ui.brief[0]) brief = StringTable::LoadString(ui.brief, nullptr, __FILE__, __LINE__);
 			if (!brief) brief = L"";
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (coop) {
+#else
 			if (Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
+#endif
 				box = Coop_Brief_Rect();
 			} else {
 				box = Brief_Rect();

@@ -29,6 +29,16 @@ struct Config {
     char scenario[260] = "spawnmap.ini", saveGame[260]{};
     char savedGameDir[260] = "Saved Games";
     char missionSection[260]{};
+    char mapID[260]{}; // Original client map, for artwork lookup only.
+    bool coopLoading = false;
+
+    static constexpr std::string_view MapStem(std::string_view path)
+    {
+        const auto slash = path.find_last_of("/\\");
+        if (slash != path.npos) path.remove_prefix(slash + 1);
+        if (path == "." || path == "..") return {};
+        return path.substr(0, path.find_last_of('.'));
+    }
     wchar_t name[64] = L"Player", mapName[128]{}, uiGameMode[128]{};
     Slot slots[8]{}; // MultiN order: humans by color, then computers.
     Peer players[8]{}; // Network only: local player, then Other1 to Other7.
@@ -133,7 +143,7 @@ struct ObservedTeams {
 bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
 bool ReadConfig(Config& cfg, std::wstring& error);
 const wchar_t* StartError(const Config& config, int count);
-bool PrepareSkirmish(const Config& config);
+bool PrepareSkirmish(Config& config);
 void ConfigureNetworkNode(NodeNameType& node, const Config& config, int index);
 bool IsInitialObserver(const HouseClass* house);
 bool ValidateStarts();

@@ -7,6 +7,9 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "coopcamp.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn.h"
+#endif
 #include "house.h"
 #include "houstype.h"
 #include "mplayerscore.h"
@@ -804,7 +807,11 @@ void CoopCampSource_0049E4F0::FUN_0049DB00(void)
 		EntryCount = 0;
 		Entries = 0;
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Entries = new CoopCampEntry[EntryCount]();
+#else
 		Entries = new CoopCampEntry[EntryCount];
+#endif
 		if (Entries) {
 			for (int i = 0; i < EntryCount; i++) {
 				char const * name = Ini.Get_Entry("Campaigns", i);
@@ -813,12 +820,19 @@ void CoopCampSource_0049E4F0::FUN_0049DB00(void)
 				}
 				Ini.Get_String("Campaigns", name, NULL, section, 0x80);
 				int maps = Ini.Get_Int(section, "NumberOfCampaignMaps", 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (maps < 1 || maps > 127) continue; // MapCount is a signed byte.
+#endif
 				if (Ini.Get_String(section, "CampaignName", NULL, DAT_0089F5D8, 0x80)) {
 #line 1048 "D:\\ra2mdpost\\coopcamp.cpp"
 					wchar_t const * title = StringTable::LoadString(DAT_0089F5D8, NULL, __FILE__, __LINE__);
 					Entries[i].Title = new wchar_t[0x81];
 					if (Entries[i].Title) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						wcsncpy_s(Entries[i].Title, 0x81, title ? title : L"", _TRUNCATE);
+#else
 						wcscpy(Entries[i].Title, title);
+#endif
 					}
 				}
 				Ini.Get_String(section, "CampaignLoadScreen", NULL, DAT_0089F5D8, 0x80);
@@ -830,7 +844,11 @@ void CoopCampSource_0049E4F0::FUN_0049DB00(void)
 				strcpy(Entries[i].Extra, DAT_0089F5D8);
 				Entries[i].Index = i;
 				Entries[i].MapCount = (char)maps;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Entries[i].Names = new char[maps * 0x30c]();
+#else
 				Entries[i].Names = new char[maps * 0x30c];
+#endif
 				for (int j = 1; j < maps + 1; j++) {
 					sprintf(key, "Map%d", j);
 					if (Ini.Get_String(section, key, NULL, DAT_0089F5D8, 0x80)) {
@@ -912,17 +930,39 @@ bool CoopCampSource_0049E4F0::FUN_0049E400(char const * name, CoopCampEntry ** o
 	if (!Loaded) {
 		FUN_0049DB00();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using YR::Spawn::Config;
+	const auto* spawn = YR::Spawn::Current();
+	const auto original = Config::MapStem(spawn ? spawn->mapID : "");
+	const auto scenario = Config::MapStem(name);
+	*out = nullptr;
+#endif
 	for (int i = 0; i < EntryCount; i++) {
 		for (int j = 0; j < 3; j++) {
 			for (int k = 0; k < Entries[i].MapCount; k++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto candidate = Config::MapStem(&Entries[i].Names[k * 0x30c + j * 0x104]);
+				if (candidate.empty()) continue;
+				const auto matches = [candidate](std::string_view key) {
+					return key.size() == candidate.size() && !_strnicmp(key.data(), candidate.data(), key.size());
+				};
+				// Check both names in the existing load-time pass. Prefer the actual scenario.
+				if (!*out && matches(original)) *out = &Entries[i];
+				if (matches(scenario)) {
+#else
 				if (strnicmp(name, &Entries[i].Names[k * 0x30c + j * 0x104], strlen(&Entries[i].Names[k * 0x30c + j * 0x104])) == 0) {
+#endif
 					*out = &Entries[i];
 					return true;
 				}
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return *out != nullptr;
+#else
 	return false;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0049E4F0
@@ -941,13 +981,23 @@ CoopCampSource_0049E4F0::~CoopCampSource_0049E4F0(void)
 	if (Entries) {
 		for (int i = 0; i < EntryCount; i++) {
 			if (Entries[i].Names) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				delete[] Entries[i].Title;
+				delete[] Entries[i].Extra;
+				delete[] Entries[i].Names;
+#else
 				delete Entries[i].Title;
 				delete Entries[i].Extra;
 				delete Entries[i].Names;
+#endif
 			}
 			for (int a = 0; a < Entries[i].ListB.Count(); a++) {
 				for (int b = 0; b < Entries[i].ListB[a]->Count(); b++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					delete[] (*Entries[i].ListB[a])[b];
+#else
 					delete (*Entries[i].ListB[a])[b];
+#endif
 				}
 				Entries[i].ListB[a]->Clear();
 				delete Entries[i].ListB[a];
@@ -955,7 +1005,11 @@ CoopCampSource_0049E4F0::~CoopCampSource_0049E4F0(void)
 			Entries[i].ListB.Clear();
 			for (int c = 0; c < Entries[i].ListA.Count(); c++) {
 				for (int d = 0; d < Entries[i].ListA[c]->Count(); d++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					delete[] (*Entries[i].ListA[c])[d];
+#else
 					delete (*Entries[i].ListA[c])[d];
+#endif
 				}
 				Entries[i].ListA[c]->Clear();
 				delete Entries[i].ListA[c];

@@ -140,7 +140,7 @@ bool PrepareNetworkPlayers(const Config& config, const AISlotsType& ai)
 }
 }
 
-bool PrepareSkirmish(const Config& config)
+bool PrepareSkirmish(Config& config)
 {
     const bool network = config.mode == Mode::Network;
     const int humans = network ? config.playerCount : 1;
@@ -153,6 +153,9 @@ bool PrepareSkirmish(const Config& config)
     // Native cooperative and siege modes require a lobby map index and/or
     // designated human defender. Client maps supply their own slots and teams.
     auto* mode = MultiplayerGameMode::Get(config.gameMode);
+    // Keep the requested loading screen even when the client supplies the
+    // teams and the engine cannot enter the old two-player campaign lobby.
+    config.coopLoading = mode && mode->vt_entry_08();
     if (!mode || mode->vt_entry_04() || !mode->IsAIAllowed())
         mode = MultiplayerGameMode::Get(1);
     if (!mode || mode->vt_entry_04() || !mode->IsAIAllowed())
