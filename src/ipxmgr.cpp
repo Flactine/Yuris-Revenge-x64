@@ -1442,7 +1442,12 @@ void IPXManagerClass::Mono_Debug_Print(int, int)
 void IPXManagerClass::Set_Lobby_Address(IPXAddressClass *address)
 {
 	if (LobbyChannel) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The Win32 offset overlaps ConnectionClass::PacketBuf on x64.
+		LobbyChannel->Address = *address;
+#else
 		*(IPXAddressRaw *)((char *)LobbyChannel + 0x4c) = *(IPXAddressRaw *)address;
+#endif
 	}
 }
 
