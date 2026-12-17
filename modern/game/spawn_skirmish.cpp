@@ -44,13 +44,16 @@ bool IsInitialObserver(const HouseClass* house)
 // house before Create_Connections indexes Houses or assigns current endpoints.
 bool CheckRestoredPlayers(std::uint32_t frame)
 {
-    const auto* cfg = NetworkConfig();
-    if (!cfg || unsigned(Frame) != frame || Session.Players.Count() != cfg->playerCount ||
-        Houses.Count() < cfg->playerCount + cfg->aiPlayers || PlayerPtr != Houses[cfg->players[0].house])
+    const auto* cfg = Current();
+    if (!cfg || cfg->mode != Mode::Network || cfg->ViewIndex() != 0 || cfg->replaySpectator ||
+        unsigned(Frame) != frame || cfg->playerCount < 2 || cfg->playerCount > 8 ||
+        Session.Players.Count() != cfg->playerCount || Houses.Count() < cfg->playerCount + cfg->aiPlayers)
         return false;
     for (int i = 0; i < cfg->playerCount; ++i) {
         const int id = cfg->players[i].house;
+        if (id < 0 || id >= Houses.Count()) return false;
         auto* house = Houses[id];
+        if (!i && PlayerPtr != house) return false;
         auto* node = Session.Players[i];
         if (!house || !node || house->HeapID != id || !house->IsHuman || house->LostConnection ||
             wcsncmp(node->Name, house->UIName, 20)) return false;

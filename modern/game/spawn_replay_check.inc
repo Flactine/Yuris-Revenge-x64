@@ -525,6 +525,7 @@ static void SpawnReplayChecks()
         Check(!playback.LiveNetwork() && !playback.tunnelPort && !playback.recordReplay,
             "copied network overlay cannot establish a live session");
         Session.Type = GAME_IPX;
+        const NativeSave::NetworkRecord stamp{0x12345678abcdef00ull, unsigned(cfg.players[0].house), 122, 1, 0x1234};
         Replay::Snapshot(&cfg);
         Replay::Begin(&cfg);
         if (Replay::Active()) {
@@ -537,6 +538,18 @@ static void SpawnReplayChecks()
             Replay::Accept(timing);
             Replay::Checksum(0x1234);
             Replay::EndFrame(0);
+            const int oldFrame = Frame, oldSpeed = Options.GameSpeed;
+            Frame = 1;
+            Options.GameSpeed = 4;
+            Check(WriteCheckpointFixture(), "write network checkpoint fixture");
+            auto wrong = stamp;
+            wrong.house = unsigned(cfg.players[1].house);
+            Replay::GameSaved(L"slot.sav", &wrong);
+            Replay::GameSaved(L"slot.sav");
+            Replay::GameSaved(L"slot.sav", &stamp);
+            DeleteFileW(L"slot.sav");
+            Frame = oldFrame;
+            Options.GameSpeed = oldSpeed;
             Replay::RecordChat(0, 4, L"\u961f\u53cb", L"\u96c6\u5408!");
             Replay::RecordTaunt(0, 0xf8);
             Replay::Checksum(0x4321);
@@ -545,6 +558,28 @@ static void SpawnReplayChecks()
         }
         Session.Type = GAME_SKIRMISH;
         const auto multiplayer = read();
+        Replay::Archive::Image snapshot;
+        Check(Replay::Open(cfg.replayFileOut, meta, error) && Replay::EmbeddedFrame(1) == 1 &&
+            Replay::ReadEmbedded(1, snapshot, cursor) && snapshot.info.Network() &&
+            snapshot.network.house == 2 && snapshot.network.match == stamp.match &&
+            snapshot.network.map == stamp.map && snapshot.network.crc == stamp.crc &&
+            snapshot.network.frame == 1 && CheckEmbeddedContents(snapshot.bytes) &&
+            Replay::ResumeCursor(cursor, error) && Replay::ReadFrame(1, decoded, error) &&
+            decoded.checksum && decoded.crc == 0x4321 && decoded.events.empty() && decoded.side.size() == 2,
+            "reopen multiplayer recorder checkpoint and resume CRC and side messages exactly once");
+        Replay::Close();
+        if (multiplayer.size() > 1084 && u32(multiplayer, 1068) > sizeof(Replay::Archive::Index)) {
+            auto broken = multiplayer;
+            broken.back() ^= 1;
+            Replay::Archive::Image rejected;
+            Check(write(cfg.replayFileOut, broken) && Replay::Open(cfg.replayFileOut, meta, error) &&
+                !Replay::ReadEmbedded(1, rejected, cursor) && !rejected.bytes &&
+                Replay::ReadFrame(0, decoded, error) && decoded.crc == 0x1234 &&
+                Replay::ReadFrame(1, decoded, error) && decoded.crc == 0x4321,
+                "damaged network checkpoint leaves the original synchronized stream playable");
+            Replay::Close();
+            Check(write(cfg.replayFileOut, multiplayer), "restore network replay after damage test");
+        }
         const bool ready = Replay::PreparePlayback(playback, error);
         Check(ready && Replay::PlayingNetwork() && playback.mode == Mode::Network && playback.HasRoster() && !playback.LiveNetwork() &&
             playback.playerCount == 3 && playback.aiPlayers == 1 && playback.gameID == 23 &&
@@ -561,6 +596,16 @@ static void SpawnReplayChecks()
         Check(ready && nav.last == 1 && !nav.visible && !nav.Seeking() &&
             !nav.Switch(0, 0, playback) && !nav.Switch(0, 3, playback) && !nav.Switch(0, -2, playback),
             "only existing replay seats can request a switch");
+        const auto beforeSeek = nav;
+        Replay::SeekTo(0, 1);
+        Check(nav.restarting && nav.CanResume(1, 0), "recorder can jump to embedded network save");
+        nav.seat = 1;
+        Replay::SeekTo(0, 1);
+        Check(!nav.restarting, "other player cannot reuse recorder checkpoint");
+        nav.seat = -1;
+        Replay::SeekTo(0, 1);
+        Check(!nav.restarting, "virtual observer cannot reuse recorder checkpoint");
+        nav = beforeSeek;
         nav.Seek(0, INT64_MAX);
         Check(nav.target == 1 && !nav.restarting && !nav.Arrived(0) && nav.Arrived(1) && !nav.Seeking(),
             "forward seek clamps to the last tick and stops once");

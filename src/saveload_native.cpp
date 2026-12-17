@@ -54,9 +54,18 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 			return false;
 		}
 		// The caller selects the permitted game type, never the file name.
-		const int type = info.Get_Game_Type();
+		int type = info.Get_Game_Type();
 		if (network) {
-			if (type != NativeSave::Network || !network->checkPlayers || !network->record.Read(storage)) return false;
+			const auto& expected = network->record;
+			auto disk = expected;
+			if (type != NativeSave::Network || !network->checkPlayers || !disk.Read(storage)) return false;
+			if (memory) {
+				// Replay archives supply the full recording stamp. Never activate
+				// the live transport when restoring the simulation from memory.
+				if (disk.map != expected.map || disk.frame != expected.frame || disk.crc != expected.crc ||
+					disk.revision != expected.revision || disk.protocol != expected.protocol) return false;
+				type = NativeSave::Skirmish;
+			} else network->record = disk;
 		} else if (!NativeSave::IsOffline(type)) return false;
 		if (client && !values.Read(storage, type == NativeSave::Campaign)) return false;
 		if (!policy.Read(storage, NativeSave::PolicyVersion(),NativeSave::VariableVersion())) return false;
@@ -126,6 +135,11 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	transition.Commit();
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return true;
+}
+
+bool NativeSave::LoadNetworkCheckpoint(ILockBytes* memory, NetworkLoad& request)
+{
+	return memory && ReadNativeGame("network replay checkpoint", memory, &request);
 }
 
 bool NativeSave::LoadNetwork(const char* file, NetworkLoad& request)

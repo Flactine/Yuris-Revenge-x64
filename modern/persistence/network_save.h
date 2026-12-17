@@ -53,4 +53,5 @@ struct NetworkLoad {
     bool (*checkPlayers)(std::uint32_t frame);
 };
 bool LoadNetwork(const char* file, NetworkLoad& request);
+bool LoadNetworkCheckpoint(ILockBytes* memory, NetworkLoad& request);
 }

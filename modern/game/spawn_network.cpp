@@ -276,8 +276,6 @@ bool ConfirmTechnoRules()
     return true;
 }
 
-bool CheckRestoredPlayers(std::uint32_t frame);
-void BindRestoredObserver(const Config& config);
 
 bool StartLocalMultiplayer(const Config& config)
 {

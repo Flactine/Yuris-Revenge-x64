@@ -26,6 +26,7 @@ DecodedFrame current;
 
 struct Checkpoint {
     ILockBytesPtr bytes;
+    NativeSave::NetworkRecord network{};
     KeyframeFile file;
     StreamCursor cursor;
     CheckpointView view;
@@ -45,7 +46,8 @@ struct Checkpoint {
 std::optional<Checkpoint> checkpoint, imported;
 int ArchiveFrame(int target)
 {
-    return navigation.seat == 0 && !PlayingNetwork() ? EmbeddedFrame(target) : -1;
+    // Published saves belong to the recorder, never a peer or the virtual observer.
+    return navigation.seat == 0 ? EmbeddedFrame(target) : -1;
 }
 
 bool Import(int frame) try
@@ -54,6 +56,12 @@ bool Import(int frame) try
     Checkpoint next;
     if (!ReadEmbedded(frame, image, next.cursor)) return false;
     const auto& info = image.info;
+    const auto* cfg = Current();
+    if (info.Network() != (cfg && cfg->mode == Mode::Network)) return false;
+    if (info.Network()) {
+        if (!PlayingNetwork() || image.network.house != unsigned(cfg->players[0].house)) return false;
+        next.network = image.network;
+    }
     if (!next.cosmetic.Restore_Replay_State(info.cosmeticFirst, info.cosmeticSecond, info.cosmetic))
         return false;
     next.bytes = image.bytes;
@@ -187,7 +195,10 @@ bool TryRestoreCheckpoint(bool& loaded)
     // Keep frame zero staged until the world has passed native load checks.
     // Only the manual bookmark keeps its backing memory between seeks.
     ILockBytesPtr image = saved.bytes ? saved.bytes : saved.file.Read();
-    if (!image || !Load_Replay_Checkpoint(image)) {
+    NativeSave::NetworkLoad network{saved.network, CheckRestoredPlayers};
+    const bool valid = image && (saved.network.frame ?
+        NativeSave::LoadNetworkCheckpoint(image, network) : Load_Replay_Checkpoint(image));
+    if (!valid) {
         if (imported && best == &*imported) imported.reset();
         else if (checkpoint && best == &*checkpoint) checkpoint.reset();
         else keyframes.Erase(saved.seat, saved.cursor.NextFrame());
@@ -203,6 +214,7 @@ bool TryRestoreCheckpoint(bool& loaded)
         ClosePlayback();
         return Fail(L"Replay checkpoint does not match the restored simulation or stream.");
     }
+    if (saved.network.frame) BindRestoredObserver(*Current());
     // Inject discards the local input queues. The next recorded order is
     // fetched only by PrepareFrame(Frame), after pause and seek handling.
     current = {};

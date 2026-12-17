@@ -3,6 +3,7 @@
 
 #include "game/spawn_keyframe_file.h"
 #include "saveformat.h"
+#include "persistence/network_save.h"
 #include <compressapi.h>
 #include <wincrypt.h>
 #include <dpapi.h>
@@ -18,6 +19,7 @@ constexpr unsigned MaxBytes = 32u << 20;
 constexpr unsigned MaxImage = 256u << 20;
 constexpr unsigned Capacity = 4;
 constexpr unsigned Magic = 0x314b5259; // YRK1
+constexpr unsigned NetworkMagic = 0x314e5259; // YRN1 protected payload with a NetworkRecord
 constexpr unsigned BindingBytes = 1060; // finalized YRRP prefix before optional offsets
 
 // Never serialize a COM pointer, StreamCursor session, or a C++ container.
@@ -53,16 +55,21 @@ struct Info {
     int cosmeticFirst{}, cosmeticSecond{}, cosmetic[250]{};
     int x{}, y{}, selected[4096]{};
     unsigned flags{}, count{}, reserved{};
+
+    bool Network() const noexcept { return magic == NetworkMagic; }
+    size_t Prefix() const noexcept { return sizeof(Info) + (Network() ? sizeof(NativeSave::NetworkRecord) : 0); }
 };
 static_assert(sizeof(Index) == 40 && sizeof(Info) == 17488);
 
 struct Image {
     Info info;
+    NativeSave::NetworkRecord network{};
     ILockBytesPtr bytes;
 };
 
 struct Point {
     Info info;
+    NativeSave::NetworkRecord network{};
     KeyframeFile file;
 };
 
@@ -82,18 +89,21 @@ inline Buffer Encode(const Point& point, const void* header) try
     if (!bytes || !point.info.rawSize || point.info.rawSize > MaxImage ||
         FAILED(GetHGlobalFromILockBytes(bytes, &memory)) || GlobalSize(memory) < point.info.rawSize) return {};
     const auto capacity = (std::min)(MaxBytes, point.info.rawSize + (1u << 20));
-    Buffer payload(sizeof(Info) + capacity);
+    if (point.info.Network() && point.network.frame != unsigned(point.info.frame)) return {};
+    const auto prefix = point.info.Prefix();
+    Buffer payload(prefix + capacity);
     memcpy(payload.data(), &point.info, sizeof(Info));
+    if (point.info.Network()) memcpy(payload.data() + sizeof(Info), &point.network, sizeof point.network);
     COMPRESSOR_HANDLE codec{};
     if (!CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &codec)) return {};
     SIZE_T length = 0;
     void* input = GlobalLock(memory);
     const bool ok = input && Compress(codec, input, point.info.rawSize,
-        payload.data() + sizeof(Info), capacity, &length);
+        payload.data() + prefix, capacity, &length);
     if (input) GlobalUnlock(memory);
     CloseCompressor(codec);
     if (!ok || !length) return {};
-    DATA_BLOB source{DWORD(sizeof(Info) + length), payload.data()};
+    DATA_BLOB source{DWORD(prefix + length), payload.data()};
     DATA_BLOB entropy{BindingBytes, (BYTE*)header};
     ProtectedBlob sealed;
     if (!CryptProtectData(&source, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
@@ -101,8 +111,10 @@ inline Buffer Encode(const Point& point, const void* header) try
     return Buffer(sealed.data.pbData, sealed.data.pbData + sealed.data.cbData);
 } catch (const std::bad_alloc&) { return {}; }
 
-inline bool Decode(Buffer& blob, const void* header, int frame, Info& info, ILockBytesPtr& result)
+inline bool Decode(Buffer& blob, const void* header, int frame, Image& image)
 {
+    auto& info = image.info;
+    auto& result = image.bytes;
     if (blob.empty() || blob.size() > MaxBytes || result) return false;
     DATA_BLOB source{DWORD(blob.size()), blob.data()};
     DATA_BLOB entropy{BindingBytes, (BYTE*)header};
@@ -110,10 +122,16 @@ inline bool Decode(Buffer& blob, const void* header, int frame, Info& info, ILoc
     if (!CryptUnprotectData(&source, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
         &plain.data) || plain.data.cbData <= sizeof(Info) || plain.data.cbData > MaxBytes) return false;
     memcpy(&info, plain.data.pbData, sizeof info);
-    if (info.magic != Magic || !SaveFormat::Accepts(info.version, info.layout) ||
+    if ((info.magic != Magic && !info.Network()) || !SaveFormat::Accepts(info.version, info.layout) ||
         info.frame != frame || frame <= 0 || !info.rawSize || info.rawSize > MaxImage ||
         unsigned(info.speed) > 6 || info.count > 4096 || info.flags > 7 ||
         unsigned(info.cosmeticFirst) >= 250 || unsigned(info.cosmeticSecond) >= 250) return false;
+    const auto prefix = info.Prefix();
+    if (plain.data.cbData <= prefix) return false;
+    if (info.Network()) {
+        memcpy(&image.network, plain.data.pbData + sizeof(Info), sizeof image.network);
+        if (image.network.frame != unsigned(frame) || image.network.house >= 8) return false;
+    }
     ILockBytesPtr bytes;
     HGLOBAL memory{};
     ULARGE_INTEGER size{};
@@ -124,8 +142,8 @@ inline bool Decode(Buffer& blob, const void* header, int frame, Info& info, ILoc
     if (!CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &codec)) return false;
     SIZE_T length = 0;
     void* output = GlobalLock(memory);
-    const bool ok = output && Decompress(codec, plain.data.pbData + sizeof info,
-        plain.data.cbData - sizeof info, output, info.rawSize, &length);
+    const bool ok = output && Decompress(codec, plain.data.pbData + prefix,
+        plain.data.cbData - prefix, output, info.rawSize, &length);
     if (output) GlobalUnlock(memory);
     CloseDecompressor(codec);
     if (!ok || length != info.rawSize) return false;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/engine_scenario.h"
+#include "game/spawn_keyframe_file.h"
 #include "cstream.h"
 #include "persiststream.h"
 #include "saveformat.h"
@@ -761,6 +762,34 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(resume() && resumed.finished && resumed.type == NativeSave::Network &&
         request.record.frame == 9900 && request.record.crc == 77 && request.record.map == 122,
         "network save retry restores the graph, map and synchronization point");
+
+    ScenarioFixture replay{{}, file};
+    scenario = &replay;
+    YR::Spawn::Replay::KeyframeFile copy;
+    Require(copy.CopySave(file.path.c_str(), 256u << 20) != 0, "stage published network save");
+    auto image = copy.Read();
+    Require(image && !Load_Replay_Checkpoint(image), "ordinary replay loader refuses network saves");
+    const auto restore = [&](NativeSave::NetworkRecord expected) {
+        NativeSave::NetworkLoad load{expected, request.checkPlayers};
+        return NativeSave::LoadNetworkCheckpoint(image, load);
+    };
+    auto wrong = stamp;
+    ++wrong.house;
+    Require(!restore(wrong), "checkpoint player mismatch");
+    wrong = stamp;
+    ++wrong.match;
+    Require(!restore(wrong), "checkpoint match mismatch");
+    wrong = stamp;
+    ++wrong.map;
+    Require(!restore(wrong), "checkpoint map mismatch");
+    wrong = stamp;
+    ++wrong.frame;
+    Require(!restore(wrong), "checkpoint frame mismatch");
+    wrong = stamp;
+    ++wrong.crc;
+    Require(!restore(wrong) && !replay.paused && !replay.objectReads, "checkpoint CRC mismatch before world load");
+    Require(restore(stamp) && replay.finished && replay.type == NativeSave::Skirmish,
+        "restore a verified network recording strictly offline");
     scenario = nullptr;
     Require(CoRevokeClassObject(cookie) == S_OK, "revoke test compression class");
     std::puts("x64 Load_Game: file and compression failures preserve the scenario, same-version retry succeeds, incomplete loads release streams and requests");

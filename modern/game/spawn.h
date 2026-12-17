@@ -157,6 +157,8 @@ bool IsInitialObserver(const HouseClass* house);
 bool ValidateStarts();
 bool ConfirmTechnoRules();
 bool LoadSaved(const Config& config);
+bool CheckRestoredPlayers(std::uint32_t frame);
+void BindRestoredObserver(const Config& config);
 bool Fail(const wchar_t* reason);
 bool Enabled();
 bool StatisticsEnabled();

@@ -136,7 +136,7 @@ struct Reader {
             h.checkpointOffset != (h.checkpointBytes ? end - h.checkpointBytes : 0)) return false;
         remaining = end - offset - h.checkpointBytes;
         // An unknown or broken optional index does not invalidate a bounded frame stream.
-        if (h.mode != GAME_IPX && h.checkpointBytes >= sizeof archive) {
+        if (h.checkpointBytes >= sizeof archive) {
             LARGE_INTEGER at{};
             at.QuadPart = h.checkpointOffset;
             if (!SetFilePointerEx(file, at, nullptr, FILE_BEGIN) || !Raw(&archive, sizeof archive) ||
@@ -358,7 +358,7 @@ bool ReadEmbedded(int frame, Archive::Image& image, StreamCursor& cursor) try
     bool ok = SetFilePointerEx(r.file, at, nullptr, FILE_BEGIN) && r.Raw(blob.data(), size);
     Archive::Image candidate;
     if (!SetFilePointerEx(r.file, original, nullptr, FILE_BEGIN) || !ok ||
-        !Archive::Decode(blob, &r.header, frame, candidate.info, candidate.bytes)) return false;
+        !Archive::Decode(blob, &r.header, frame, candidate) || (candidate.info.Network() && !r.network)) return false;
 
     // Rebuild a session-local cursor from a logical offset. The x64 codec
     // stores full 32 KiB blocks with five-byte headers except for the last.

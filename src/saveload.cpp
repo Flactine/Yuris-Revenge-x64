@@ -374,9 +374,10 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	NativeSave::LineSnapshot lines;
 	if (!GameExtensions::Lines::Capture(lines) || !lines.Write(storage)) return false;
 	static_assert(GAME_IPX == NativeSave::Network);
+	NativeSave::NetworkRecord record{};
 	if (Session.Type == GAME_IPX) {
 		if (const auto* cfg = YR::Spawn::NetworkConfig()) {
-			const NativeSave::NetworkRecord record{cfg->networkKey, unsigned(PlayerPtr->HeapID),
+			record = {cfg->networkKey, unsigned(PlayerPtr->HeapID),
 				cfg->networkMap, unsigned(Frame), DAT_00AC51FC};
 			if (memory || !record.Write(storage)) return false;
 		}
@@ -442,7 +443,7 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	storage.Release();
 	if (!memory) {
 		if (FAILED(pending.Publish())) return false;
-		if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::GameSaved(pending.Target());
+		if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::GameSaved(pending.Target(), record.frame ? &record : nullptr);
 	}
 #endif
 

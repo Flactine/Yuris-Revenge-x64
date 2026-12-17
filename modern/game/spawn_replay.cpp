@@ -58,6 +58,7 @@ struct Writer {
     Handle output;
     Archive::Staging archive;
     int stagedFrame = 0;
+    int recorderHouse = -1;
     std::uint64_t flushed = 0;
     Header header{};
     std::wstring name, pending;
@@ -99,6 +100,7 @@ struct Writer {
 
     bool Open(const Config& cfg)
     {
+        if (cfg.LiveNetwork()) recorderHouse = cfg.players[0].house;
         const std::string path = cfg.replayFileOut;
         const auto slash = path.rfind('\\');
         if (slash != path.npos && !CheckClientDirectory(path.substr(0, slash).c_str(), true)) return false;
@@ -249,16 +251,25 @@ void Begin(const Config* cfg)
     selectionDirty = recording = true;
 }
 
-void GameSaved(const wchar_t* path) try
+void GameSaved(const wchar_t* path, const NativeSave::NetworkRecord* network) try
 {
     // Never re-inject commands already executed in a partially simulated tick.
     if (!writer || !path || !Scen || writer->header.mode != Session.Type ||
-        !NativeSave::IsOffline(Session.Type) || !writer->events.empty() ||
+        !writer->events.empty() ||
         Frame <= writer->stagedFrame || writer->last != Frame - 1 ||
         unsigned(Options.GameSpeed) > 6 || !Scen->RandomNumber.Valid_State() ||
         !NonCriticalRandomNumber.Valid_State()) return;
+    if (network) {
+        if (Session.Type != GAME_IPX || network->frame != unsigned(Frame) ||
+            network->house != unsigned(writer->recorderHouse)) return;
+    } else if (writer->recorderHouse >= 0 ||
+        (!NativeSave::IsOffline(Session.Type) && Session.Type != GAME_IPX)) return;
     auto point = std::make_unique<Archive::Point>();
     auto& info = point->info;
+    if (network) {
+        point->network = *network;
+        info.magic = Archive::NetworkMagic;
+    }
     info.rawSize = point->file.CopySave(path, Archive::MaxImage);
     if (!info.rawSize) return;
     info.frame = Frame;
