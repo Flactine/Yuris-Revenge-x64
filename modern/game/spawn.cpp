@@ -5,6 +5,7 @@
 #include "game/client_assets.h"
 #include "ccfile.h"
 #include "geometry.h"
+#include "globals.h"
 #include "scenario.h"
 #include "../unicode_text.h"
 #include "session.h"
@@ -184,6 +185,7 @@ bool Prepare()
         return !request.LiveNetwork() || StartNetwork(request);
     }
 
+    BuildLevel = request.techLevel;
     Session.Options.Goodies = true;
     Session.Options.BuildOffAlly = request.buildOffAlly;
     Options.Difficulty = request.humanDifficulty;

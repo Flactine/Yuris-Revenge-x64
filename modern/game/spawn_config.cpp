@@ -442,6 +442,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     if (cfg.mode == Mode::Mission) cfg.gameSpeed = 2; // Stock default when the client omits the speed.
     read.Number("GameSpeed", cfg.gameSpeed, 0, 6);
     read.Number("Seed", cfg.seed, INT32_MIN, UINT32_MAX);
+    if (!load || network) read.Number("TechLevel", cfg.techLevel, 0, INT_MAX);
     read.Number("CampaignID", cfg.campaignID, -1, INT_MAX);
     read.Number("CustomMissionID", cfg.customMissionID, INT_MIN, INT_MAX);
     read.Number("DifficultyModeHuman", cfg.humanDifficulty, 0, 2);
@@ -457,7 +458,6 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Number("AIDifficulty", cfg.aiDifficulty, 0, 2);
         read.Number("Credits", cfg.credits, 0, INT_MAX);
         read.Number("UnitCount", cfg.unitCount, 0, 255);
-        read.Number("TechLevel", cfg.techLevel, 0, INT_MAX);
         if (!network) read.Flag("IsSpectator", cfg.slots[0].spectator);
         read.Flag("Bases", cfg.bases);
         read.Flag("BridgeDestroy", cfg.bridgeDestroy);

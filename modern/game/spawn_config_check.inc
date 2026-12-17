@@ -118,11 +118,11 @@ static void SpawnConfigChecks()
         cfg.slots[0].spectator && cfg.slots[0].allies == 0 && cfg.slots[1].difficulty == 2 &&
         cfg.slots[7].difficulty == 2 && cfg.slots[7].handicapDifficulty == 0 && cfg.slots[1].start == 7 && cfg.slots[7].start == 7,
         "spawn accepts an offline observer, full roster, handicap override, stacked starts and protocol defaults");
-    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSinglePlayer=Yes\nCampaignID=-1\nGameSpeed=3\n"
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nIsSinglePlayer=Yes\nCampaignID=-1\nGameSpeed=3\nTechLevel=6\n"
                 "ReadMissionSection=yes\nDifficultyModeHuman=2\nDifficultyModeComputer=0\n"
                 "EnableReplayRecording=True\n[ALL01.MAP]\nLS800BkgdName=loading.shp\n") &&
         cfg.mode == Mode::Mission && cfg.humanDifficulty == 2 && cfg.computerDifficulty == 0 &&
-        cfg.aiPlayers == 0 && cfg.campaignID == -1 && cfg.gameSpeed == 3 &&
+        cfg.aiPlayers == 0 && cfg.campaignID == -1 && cfg.gameSpeed == 3 && cfg.techLevel == 6 &&
         !strcmp(cfg.missionSection, "ALL01.MAP"), "spawn mission finds original section after the client copies the map");
     Check(parse("[Settings]\nScenario=Maps\\ALL02.MAP\nIsSinglePlayer=1\nReadMissionSection=1\n"
                 "[OTHER.MAP]\nBriefing=wrong\n[Maps\\ALL02.MAP]\nBriefing=right\n") &&
