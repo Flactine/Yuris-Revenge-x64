@@ -59,6 +59,20 @@ public:
     ClearingScope(const ClearingScope&) = delete;
 };
 
+// Delete_All_Objects also runs outside Clear_Scenario (shutdown, map
+// generation). It destroys the entire cell array after retiring the objects.
+// Do not use ScenarioInit or GameActive to infer ownership of those cells.
+class MapDisposal {
+    static inline bool active = false;
+    const bool prior = active;
+public:
+    MapDisposal() noexcept { active = true; }
+    ~MapDisposal() { active = prior; }
+    MapDisposal(const MapDisposal&) = delete;
+    MapDisposal& operator=(const MapDisposal&) = delete;
+    static bool Active() noexcept { return active; }
+};
+
 class Transition {
     const Phase target;
     enum class Stage { Preflight, Started, Committed };

@@ -15,6 +15,7 @@
 #include "game/ares_slot_colors.h"
 #include "game/ares_csf.h"
 #include "game/common_presentation.h"
+#include "game/engine_scenario.h"
 #endif
 #include "init.h"
 #include "firewall.h"
@@ -5536,6 +5537,9 @@ extern DynamicVectorClass<BombClass *> Bombs;
 // FUNCTION: GAMEMD 0x00534450
 void Delete_All_Objects(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Engine::MapDisposal disposal;
+#endif
 	ScenarioInit++;
 	ObjectsToDelete.Reset_Active();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

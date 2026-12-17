@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/spawn_playback.h"
 #include "keyboard.h"
 #endif
 #include <windows.h>
@@ -342,6 +343,12 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit,
 		Active_Main_Menu, GameActive && ScenarioActive)) return 0;
 	if (ReadyToQuit && message != WM_DESTROY) return DefWindowProc(hwnd, message, wParam, lParam);
+	// Handle replay Escape before gameplay input filters (including chrono effects).
+	if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wParam == VK_ESCAPE &&
+		hwnd == MainWindow && GameActive && !SpecialDialog && YR::Spawn::Replay::Playing()) {
+		YR::Spawn::Replay::navigation.EscapeDown(GameInFocus && GetFocus() == hwnd, lParam);
+		return 0;
+	}
 #endif
 	if (PacketTransport) {
 		if (message == (UINT) PacketTransport->Protocol_Event_Message(INVALID_SOCKET) || message == 0x475) {

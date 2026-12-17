@@ -698,6 +698,34 @@ static void TypeRetirement(HouseClass &owner) {
     };
     const int init = ScenarioInit;
     ScenarioInit = 0;
+    {
+        // An inactive, still-placed building can be deleted after other cell
+        // occupants. The cell array is going away, but live links must retire.
+        using Disposal = YR::Common::Engine::MapDisposal;
+        const bool active = GameActive;
+        GameActive = false;
+        BuildingTypeClass type("RG_DISPOSAL");
+        type.IsFootprint = true;
+        auto *site = new BuildingClass(&type, &owner);
+        site->Position = Coord(128, 128, 0);
+        site->IsInLimbo = false;
+        site->IsDown = true;
+        tile.Flag.Occupy.Building = true;
+        receiver.ArchivedTarget = site;
+        const int id = site->Fetch_ID();
+        if (site->CountedAsOwned) owner.Tracking_Remove(site);
+        {
+            const Disposal disposal;
+            ++ScenarioInit; // Delete_All_Objects suppresses live base-area updates.
+            delete site;
+            --ScenarioInit;
+            Check(tile.Flag.Occupy.Building && !receiver.ArchivedTarget && !TargetTracker[id],
+                "whole-map disposal retires a placed building without updating discarded cells");
+        }
+        Check(!Disposal::Active(), "ordinary building removal resumes after whole-map disposal");
+        tile.Flag.Occupy.Building = false;
+        GameActive = active;
+    }
     for (bool retireType : {false, true}) {
         auto type = std::make_unique<BuildingTypeClass>("RG_RETIRING");
         type->Capacity = 4;

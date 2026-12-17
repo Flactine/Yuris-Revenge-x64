@@ -19,6 +19,8 @@
 #include <optional>
 
 
+void Trace_Startup(const char* stage, HRESULT result);
+
 namespace YR::Spawn::Replay {
 namespace {
 Metadata initial;
@@ -355,9 +357,12 @@ void RestoreInitialState()
 const DecodedFrame& FrameData() { return current; }
 std::span<const EventClass> Events() { return current.events; }
 
-void Abort(const wchar_t* reason)
+void Abort(const wchar_t* reason, const char* cause)
 {
     if (!Playing()) return;
+    char stage[128];
+    sprintf_s(stage, "Replay stopped at frame %d of %d (%s)", Frame, initial.lastFrame, cause);
+    Trace_Startup(stage, reason ? E_FAIL : S_OK);
     playback = Playback::Inactive;
     GameActive = PlayerWins = PlayerLoses = PlayerAborts = PlayerRestarts = false;
     // Queue_AI can still hold a view of current.events until it returns.
@@ -369,15 +374,15 @@ bool PrepareFrame(int frame)
     if (!Playing()) return false;
     std::wstring error;
     if (ReadFrame(frame, current, error)) return true;
-    Abort(error.c_str());
+    Abort(error.c_str(), "frame read failed");
     return false;
 }
 
 void CompleteFrame()
 {
     if (!Playing()) return;
-    if (current.frame == initial.lastFrame) Abort(nullptr);
+    if (current.frame == initial.lastFrame) Abort(nullptr, "last frame");
     else if (!GameActive || PlayerWins || PlayerLoses || PlayerAborts || PlayerRestarts)
-        Abort(L"Replay ended early. Check the game version, map and mod files.");
+        Abort(L"Replay ended early. Check the game version, map and mod files.", "scenario ended early");
 }
 }

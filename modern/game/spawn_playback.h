@@ -65,6 +65,6 @@ bool PrepareFrame(int frame);
 const DecodedFrame& FrameData();
 std::span<const EventClass> Events();
 void CompleteFrame();
-void Abort(const wchar_t* reason);
+void Abort(const wchar_t* reason, const char* cause = "error");
 void ClosePlayback();
 }

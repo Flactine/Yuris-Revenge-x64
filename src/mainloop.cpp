@@ -617,14 +617,12 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	{
 		Windows_Message_Handler();
 		if (GameExit::Has_Match_Close_Request() || GameExit::Is_Application_Exit_Queued()) return true;
+		if (YR::Spawn::Replay::navigation.exitRequested) return true;
 		if (!GameInFocus) { pressed = view_pressed = 0; return false; }
-		// Consume local input without dispatching game commands. A short ESC
-		// tap can already have been released when the next frame arrives.
+		// Only the replay window owns Escape. Buffered keys may be synthetic.
 		for (int i = 0; i < 64 && Keyboard->Check(); ++i) {
 			const auto key = Keyboard->Get();
 			const auto plain = key & ~(WWKEY_SHIFT_BIT | WWKEY_ALT_BIT | WWKEY_CTRL_BIT | WWKEY_VK_BIT | KN_RLSE_BIT);
-			if (plain == KN_ESC && !(key & KN_RLSE_BIT))
-				return true;
 			auto& nav = YR::Spawn::Replay::navigation;
 			if (plain == KN_LMOUSE) {
 				if (!(key & KN_RLSE_BIT)) Click();
@@ -700,9 +698,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			if (bit && (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) || (key & KN_RLSE_BIT)))
 				Change(action, bit, !(key & KN_RLSE_BIT));
 		}
-		// Buffered presses above cover short taps. The async low bit can
-		// describe a press that predates this replay, even outside the game.
-		return EscapeHeld(GetAsyncKeyState(VK_ESCAPE));
+		return false;
 	}
 
 	void Apply(const YR::Spawn::Config& cfg, const YR::Spawn::Replay::DecodedFrame& data)
@@ -910,7 +906,7 @@ bool Main_Loop(void)
 			replay_view.ResetPacing();
 		}
 		if (replay_view.ExitRequested()) {
-			YR::Spawn::Replay::Abort(nullptr);
+			YR::Spawn::Replay::Abort(nullptr, nav.exitRequested ? "Escape" : "window close");
 			return true;
 		}
 		if (nav.restarting) {

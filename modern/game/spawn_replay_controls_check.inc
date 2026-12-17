@@ -5,9 +5,15 @@ static void SpawnReplayControlsChecks()
 {
     using Controls = YR::Spawn::Replay::Controls;
     using Action = Controls::Action;
-    Check(!Controls::EscapeHeld(0) && !Controls::EscapeHeld(1) &&
-        Controls::EscapeHeld(-32768) && Controls::EscapeHeld(-32767),
-        "only a currently held Escape key can exit playback through polling");
+    auto& navigation = YR::Spawn::Replay::navigation;
+    navigation.EscapeDown(false, 1);
+    navigation.EscapeDown(true, 0x40000001);
+    Check(!navigation.exitRequested, "unfocused and repeated Escape cannot end playback");
+    navigation.EscapeDown(true, 1);
+    navigation.EscapeDown(false, 1);
+    Check(navigation.exitRequested, "a focused Escape press survives until the next replay tick");
+    YR::Spawn::Replay::ClosePlayback();
+    Check(!navigation.exitRequested, "closing a replay clears pending exit input");
     Controls controls;
     controls.Reset(1, 0);
     Check(controls.fps == 45 && !controls.paused && !controls.overridden,

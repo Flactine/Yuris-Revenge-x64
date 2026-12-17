@@ -81,6 +81,7 @@
 #include "_logic.h"
 #include "logic.h"
 #include "game/engine_lifetime.h"
+#include "game/engine_scenario.h"
 #include "persistence/techno_load.h"
 #include "game/engine_conversion.h"
 #include "game/engine_relations.h"
@@ -467,8 +468,12 @@ static void Retire_Building_Placement(BuildingClass & site)
 	// Losing the type or replacing the object bypasses TechnoClass::Limbo.
 	if (site.Class && site.Class->BombSight && !site.IsInLimbo) BombListInstance.RemoveDetector(&site);
 	if (site.IsDown && !site.IsInLimbo && site.Class) {
-		const Cell origin = site.PositionCell;
-		Map.RemoveContentAt(&origin, &site);
+		// During whole-map disposal inactive units can already be gone and
+		// their old cell chains must not be walked to recompute passability.
+		if (!YR::Common::Engine::MapDisposal::Active()) {
+			const Cell origin = site.PositionCell;
+			Map.RemoveContentAt(&origin, &site);
+		}
 		site.IsDown = false;
 	}
 	if (site.Layer != LAYER_NONE) Map.Remove(&site);

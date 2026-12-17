@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "game/spawn.h"
+#include "game/common_input.h"
 #include <algorithm>
 #include <cstdint>
 
@@ -13,6 +14,14 @@ struct Navigation {
     bool follow = true, selections = true, visible = false;
     int overrideFPS = 0;
     bool paused = false;
+    bool exitRequested = false;
+
+    // A press may have been released by the next tick. Keep it until the
+    // playback loop handles it or ClosePlayback resets the navigation state.
+    void EscapeDown(bool focused, std::intptr_t flags)
+    {
+        if (focused && YR::Common::InitialKeyPress(flags)) exitRequested = true;
+    }
 
     bool CanResume(int frame, int savedSeat) const
     {
