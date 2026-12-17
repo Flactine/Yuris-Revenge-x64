@@ -147,11 +147,22 @@ bool ReadNetwork(const Reader& read, Config& cfg)
     read.Number("FrameSendRate", cfg.frameSendRate, 1, UINT8_MAX / 3);
     cfg.maxAhead = -1;
     read.Number("MaxAhead", cfg.maxAhead, -1, UINT8_MAX);
+    if (cfg.protocol == 0) {
+        cfg.frameSendRate = 2;
+        int preCalc = 0;
+        read.Number("PreCalcMaxAhead", preCalc, 0, 254);
+        read.Number("MaxLatencyLevel", cfg.maxLatencyLevel, 1, 255);
+        if (cfg.maxLatencyLevel > 9) cfg.maxLatencyLevel = 9;
+        if (preCalc) cfg.maxAhead = preCalc;
+        // CRC lookup uses packet frame minus delay. Align the initial lead
+        // just like subsequent latency tiers, even for odd launcher values.
+        if (cfg.maxAhead > 0) cfg.maxAhead += cfg.maxAhead & 1;
+    }
     if (cfg.maxAhead == -1) cfg.maxAhead = cfg.frameSendRate * 6;
     if (!cfg.maxAhead || cfg.maxAhead > UINT8_MAX) read.Invalid("Settings", "MaxAhead");
     if (!read.error.empty()) return false;
-    if (cfg.protocol != 2)
-        return reject(L"Network matches require Protocol=2 on all x64 players.");
+    if (cfg.protocol != 0 && cfg.protocol != 2)
+        return reject(L"Network matches require the same Protocol=0 or Protocol=2 on all x64 players.");
     if (read.ini.Is_Present("Tunnel")) {
         read.Number("Port", cfg.tunnelPort, 1, UINT16_MAX, "Tunnel");
         if (!cfg.tunnelPort || !ReadAddress(read.Get("Ip", "Tunnel"), cfg.tunnelIp, false))

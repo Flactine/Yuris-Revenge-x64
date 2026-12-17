@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../spawn_handshake.h"
+#include "../spawn_latency.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,38 @@ struct Message {
         Check(size == 40 && !std::memcmp(bytes, "YRH1", 4), "fixed wire size and prefix");
     }
 };
+
+void DynamicTiming()
+{
+    Latency state;
+    state.Begin(7000);
+    Check(!state.SampleDue(7241) && state.SampleDue(7242), "warm up from restored frame");
+    for (unsigned tier = 1; tier <= 9; ++tier) {
+        const unsigned lead = Latency::Lead(tier);
+        Check(Latency::Level(lead) == tier && lead % tier == 0, "level and CRC alignment");
+        if (tier < 9) Check(Latency::Level(lead + 1) == tier + 1, "latency boundary");
+    }
+    state.Observe(65535, 6);
+    state.Observe(1, 6);
+    Check(state.Pending() == 6, "bounded maximum over all synchronized reports");
+    state.proposed = 6;
+    Check(!state.Pending(), "no duplicate timing proposal");
+    state.Begin(0);
+    Check(!state.Pending() && !state.peak, "fresh timing epoch");
+    auto a = Room(0, 2, 0), b = Room(1, 2, 0);
+    a.protocol = b.protocol = 0;
+    Handshake left(a, 1, 2, 3);
+    Message report(left);
+    const auto agrees = [&] {
+        Handshake right(b, 1, 2, 3);
+        return right.Accept(1, report.bytes, report.size) && !right.Failed();
+    };
+    Check(agrees(), "dynamic timing accepted");
+    b.maxLatencyLevel = 5;
+    Check(!agrees(), "different latency caps");
+    b.protocol = 2;
+    Check(!agrees(), "mixed timing protocols");
+}
 
 void TwoPlayers()
 {
@@ -219,6 +252,7 @@ void NegativeCases()
 
 int main()
 {
+    DynamicTiming();
     TwoPlayers();
     EightPlayers(false);
     EightPlayers(true); // Host and two guests observing five active players.

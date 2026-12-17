@@ -38,6 +38,7 @@ struct Config {
     bool continueWithoutHumans = false, defeatedBecomesObserver = false;
     std::uint32_t gameID = 0;
     int protocol = 2, frameSendRate = 4, maxAhead = 24;
+    unsigned maxLatencyLevel = 9;
     int connTimeout = 3600, reconnectTimeout = 2400; // 60 Hz system ticks.
     bool disableChat = false, quickMatch = false;
     char tunnelIp[16]{};

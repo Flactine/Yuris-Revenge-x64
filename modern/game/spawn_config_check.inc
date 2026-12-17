@@ -352,7 +352,16 @@ static void SpawnConfigChecks()
         sample.replace(pos, strlen(from), to);
         return !parse(sample) && !error.empty();
     };
-    Check(invalid(direct, "Protocol=2", "Protocol=0") && invalid(direct, "Protocol=2", "Protocol=1") &&
+    auto dynamic = direct;
+    dynamic.replace(dynamic.find("Protocol=2"), 10, "Protocol=0");
+    Check(parse(dynamic) && !cfg.protocol && cfg.frameSendRate == 2 && cfg.maxAhead == 12 &&
+        cfg.maxLatencyLevel == 9, "protocol zero bootstrap");
+    auto capped = dynamic;
+    capped.insert(capped.find("Seed=0"), "MaxLatencyLevel=5\nPreCalcMaxAhead=15\n");
+    Check(parse(capped) && cfg.maxAhead == 16 && cfg.maxLatencyLevel == 5 &&
+        invalid(capped, "LatencyLevel=5", "LatencyLevel=0") &&
+        invalid(capped, "MaxAhead=15", "MaxAhead=255"), "dynamic timing limits and alignment");
+    Check(invalid(direct, "Protocol=2", "Protocol=1") &&
         invalid(direct, "FrameSendRate=7", "FrameSendRate=0") && invalid(direct, "Seed=0", "Seed=0\nMaxAhead=256") &&
         invalid(direct, "Seed=0", "") && invalid(direct, "Host=True", "") && invalid(direct, "GameID=42", "") &&
         invalid(direct, "Host=True", "Host=Yes\nIsSinglePlayer=1") &&
@@ -372,7 +381,7 @@ static void SpawnConfigChecks()
         invalid(direct, "127.0.0.1", "127.1") && invalid(direct, "127.0.0.1", "127.0.0.1:123") &&
         invalid(direct, "Port=41101", "Port=0") && invalid(direct, "Port=41100", "Port=65536") &&
         invalid(relay, "Port=41105", "") && invalid(relay, "Ip=127.0.0.1", "Ip=0.0.0.0") &&
-        invalid(relay, "Port=7", "Port=65535") && cfg.playerCount == 8 && cfg.players[0].house == 7,
+        invalid(relay, "Port=7", "Port=65535") && cfg.playerCount == 2 && cfg.maxLatencyLevel == 5 && cfg.maxAhead == 16,
         "spawn network rejects invalid endpoints and duplicate tunnel IDs without replacing a valid request");
     Check(parse("[Settings]\nScenario=spawnmap.ini\n") && cfg.mode == Mode::Skirmish &&
         cfg.playerCount == 1 && !cfg.players[1].name[0] && cfg.players[0].house == -1 && !cfg.host,

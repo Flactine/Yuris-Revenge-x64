@@ -45,6 +45,7 @@ class Handshake {
         add(cfg.disableSaveLoad);
         add(cfg.disableSaveLoad ? 0 : cfg.autoSaveInterval);
         add(cfg.protocol);
+        if (!cfg.protocol) add(cfg.maxLatencyLevel);
         add(cfg.frameSendRate);
         add(cfg.maxAhead);
         add(cfg.gameMode);
@@ -119,7 +120,8 @@ public:
               std::uint32_t mapCrc = 0)
     {
         if (cfg.mode != Mode::Network || cfg.playerCount < 2 || cfg.playerCount > 8 ||
-            cfg.aiPlayers < 0 || cfg.aiPlayers > 8 - cfg.playerCount || cfg.protocol != 2) {
+            cfg.aiPlayers < 0 || cfg.aiPlayers > 8 - cfg.playerCount ||
+            (cfg.protocol != 2 && (cfg.protocol != 0 || !cfg.maxLatencyLevel || cfg.maxLatencyLevel > 9))) {
             failed = true;
             return;
         }

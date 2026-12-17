@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "network/spawn_latency.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
@@ -800,6 +801,37 @@ static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static YR::Spawn::Latency spawn_latency;
+
+static void Update_Spawn_Latency(ConnManClass* net)
+{
+	if (spawn_latency.SampleDue(Frame)) {
+		const unsigned ticks = net->Response_Time();
+		if (ticks != unsigned(-1)) {
+			EventClass sample(PlayerPtr->HeapID, EventClass::PROCESS_TIME);
+			const unsigned bounded = ticks > 65535 ? 65535 : ticks;
+			net->Set_Timing(bounded + 10, -1, MAX(120u, bounded * 8 + 15), false);
+			sample.Data.ProcessTime.AverageTicks = static_cast<unsigned short>(bounded);
+			if (OutList.Add(sample)) spawn_latency.next = unsigned(Frame) + 30;
+		}
+		Session.ProcessTicks = Session.ProcessFrames = 0;
+	}
+	const auto level = spawn_latency.Pending();
+	if (!level) return;
+	if (Session.Am_I_Master()) {
+		EventClass change(PlayerPtr->HeapID, EventClass::TIMING);
+		change.Data.Timing.DesiredFrameRate = 60;
+		change.Data.Timing.FrameSendRate = static_cast<unsigned char>(level);
+		// The native TIMING handler removes the fog offset on execution.
+		change.Data.Timing.MaxAhead = static_cast<unsigned short>(
+			YR::Spawn::Latency::Lead(level) + (Scen->Special.IsFogOfWar ? 10 : 0));
+		if (!OutList.Add(change)) return;
+	}
+	spawn_latency.proposed = level;
+}
+#endif
+
 static void Generate_Process_Time_Event(ConnManClass *net)
 {
 	EventClass ev;
@@ -905,7 +937,17 @@ static void __fastcall Queue_AI_Multiplayer(void)
 	if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::Checksum(DAT_00AC51FC);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* spawnConfig = YR::Spawn::NetworkConfig();
+	const bool dynamicTiming = spawnConfig && spawnConfig->protocol == 0;
+#endif
 	if (Frame == 0 || Session.LoadGame) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (dynamicTiming) {
+			spawn_latency.Begin(Frame);
+			NewMaxAheadFrame1 = NewMaxAheadFrame2 = 0;
+		}
+#endif
 		for (i = 0; i < MAX_PLAYERS - 1; i++) {
 			TheirFrameSync[i].frame = -1;
 			TheirFrameSync[i].sent = 0;
@@ -993,10 +1035,18 @@ static void __fastcall Queue_AI_Multiplayer(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	else if (!dynamicTiming && (Frame & 0x007f) == 0) {
+#else
 	else if ((Frame & 0x007f) == 0) {
+#endif
 		Generate_Process_Time_Event(net);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (dynamicTiming) Update_Spawn_Latency(net);
+	else
+#endif
 	if (Session.Am_I_Master() && (Session.PrecalcMaxAhead != 0 || Session.PrecalcDesiredFrameRate != 0 || !(char)Frame)) {
 		Generate_Real_Timing_Event(net, SentCommandCount);
 	}
@@ -2013,6 +2063,13 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 				}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (DoList[j].Type == EventClass::PROCESS_TIME) {
+					if (const auto* cfg = YR::Spawn::NetworkConfig(); cfg && cfg->protocol == 0) {
+						spawn_latency.Observe(DoList[j].Data.ProcessTime.AverageTicks, cfg->maxLatencyLevel);
+						DoList[j].IsExecuted = true;
+						continue;
+					}
+				}
 				if (networkReplay && DoList[j].Type == EventClass::TIMING) {
 					// These are post-execution values. Re-running the live handler
 					// would subtract fog delay twice and reschedule future orders.
