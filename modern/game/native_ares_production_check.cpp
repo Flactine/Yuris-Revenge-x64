@@ -1088,8 +1088,10 @@ static void CountriesChecks()
 #include "spawn_replay_orders_check.inc"
 #include "spawn_load_check.inc"
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--read-replay-checkpoint"))
+        return ReadCheckpointFixture() ? 0 : 1;
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     RulesClass rules;
     Rule = &rules;

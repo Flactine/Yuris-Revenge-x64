@@ -25,6 +25,7 @@
 #include "game/ares_bounty.h"
 #include "game/common_rule_config.h"
 #include "game/spawn_save.h"
+#include "game/spawn_replay.h"
 #include "game/sidebar_scale.h"
 #include "tracker.h"
 #endif
@@ -418,7 +419,10 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	stream.Release();
 	link.Release();
 	storage.Release();
-	if (!memory && FAILED(pending.Publish())) return false;
+	if (!memory) {
+		if (FAILED(pending.Publish())) return false;
+		if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::GameSaved(pending.Target());
+	}
 #endif
 
 	FUN_004068E0(

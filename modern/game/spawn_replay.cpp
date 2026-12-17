@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#define INCLUDE_COM
 #include "always.h"
+#include "_rand.h"
+#include "persistence/load_scenario.h"
+#include "game/spawn_archive.h"
+#include "game/spawn_replay_controls.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_save.h"
 #include "../unicode_text.h"
@@ -51,6 +56,9 @@ struct Handle {
 
 struct Writer {
     Handle output;
+    Archive::Staging archive;
+    int stagedFrame = 0;
+    std::uint64_t flushed = 0;
     Header header{};
     std::wstring name, pending;
     // RFC 1951 stored blocks. Batch small writes without a new codec DLL,
@@ -115,6 +123,7 @@ struct Writer {
         memcpy(block.data() + 1, &length, 2);
         memcpy(block.data() + 3, &inverse, 2);
         const bool ok = Write(block.data(), used + 5);
+        flushed += used;
         used = 0;
         return ok;
     }
@@ -167,6 +176,18 @@ struct Writer {
         const FrameHeader end{-1, 0, 0};
         if (last < 0 || !Append(&end, sizeof end) || !Flush(true)) return false;
         LARGE_INTEGER zero{}, pos{};
+        header.lastFrame = last;
+        header.flags |= 1;
+        static_assert(offsetof(Header, checkpointOffset) == Archive::BindingBytes);
+        const auto packed = archive.Pack(&header, last);
+        if (!packed.empty()) {
+            if (!SetFilePointerEx(output.file, zero, &pos, FILE_CURRENT)) return false;
+            if (Write(packed.data(), DWORD(packed.size()))) {
+                header.checkpointOffset = pos.QuadPart;
+                header.checkpointBytes = unsigned(packed.size());
+            } else if (!SetFilePointerEx(output.file, pos, nullptr, FILE_BEGIN) ||
+                !SetEndOfFile(output.file)) return false;
+        }
         if (!stats.empty()) {
             const unsigned tag[]{0x54415453, unsigned(stats.size())}; // STAT
             if (!SetFilePointerEx(output.file, zero, &pos, FILE_CURRENT) ||
@@ -174,8 +195,6 @@ struct Writer {
             header.statsOffset = pos.QuadPart;
             header.statsBytes = unsigned(sizeof tag + stats.size());
         }
-        header.lastFrame = last;
-        header.flags |= 1;
         if (!SetFilePointerEx(output.file, zero, nullptr, FILE_BEGIN) || !Write(&header, sizeof header))
             return false;
         CloseHandle(output.file);
@@ -228,6 +247,43 @@ void Begin(const Config* cfg)
     writer = std::make_unique<Writer>();
     if (!writer->Open(*cfg)) return StopOnError();
     selectionDirty = recording = true;
+}
+
+void GameSaved(const wchar_t* path) try
+{
+    // Never re-inject commands already executed in a partially simulated tick.
+    if (!writer || !path || !Scen || writer->header.mode != Session.Type ||
+        !NativeSave::IsOffline(Session.Type) || !writer->events.empty() ||
+        Frame <= writer->stagedFrame || writer->last != Frame - 1 ||
+        unsigned(Options.GameSpeed) > 6 || !Scen->RandomNumber.Valid_State() ||
+        !NonCriticalRandomNumber.Valid_State()) return;
+    auto point = std::make_unique<Archive::Point>();
+    auto& info = point->info;
+    info.rawSize = point->file.CopySave(path, Archive::MaxImage);
+    if (!info.rawSize) return;
+    info.frame = Frame;
+    info.streamOffset = writer->flushed + writer->used;
+    info.randomHash = Scen->RandomNumber.Diagnostic_State_Hash();
+    info.uniqueID = Scen->UniqueID;
+    info.seed = Seed;
+    info.speed = Options.GameSpeed;
+    info.fps = Controls::RecordedFPS(info.speed);
+    info.maxAhead = Session.MaxAhead;
+    info.sendRate = Session.FrameSendRate;
+    info.desiredFPS = Session.DesiredFrameRate;
+    info.maxMaxAhead = Session.MaxMaxAhead;
+    info.aheadStart = NewMaxAheadFrame1;
+    info.aheadEnd = NewMaxAheadFrame2;
+    NonCriticalRandomNumber.Copy_Replay_State(info.cosmeticFirst, info.cosmeticSecond, info.cosmetic);
+    info.x = writer->x;
+    info.y = writer->y;
+    info.flags = (TacticalMap ? 1u : 0u) | 2u | (ScenarioClass::WasGameSaved ? 4u : 0u);
+    info.count = unsigned(writer->selection.size());
+    std::copy(writer->selection.begin(), writer->selection.end(), info.selected);
+    writer->archive.Add(std::move(point));
+    writer->stagedFrame = Frame;
+} catch (const std::bad_alloc&) {
+    // Optional acceleration must not turn a successful save into a failure.
 }
 
 void View()

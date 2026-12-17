@@ -7,7 +7,7 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_bar.h"
 #include "game/spawn_keyframe_cache.h"
-#include "game/spawn_keyframe_file.h"
+#include "game/spawn_archive.h"
 #include "geometry.h"
 #include "globals.h"
 #include "goptions.h"
@@ -31,7 +31,7 @@ struct Checkpoint {
     CheckpointView view;
     int seat = navigation.seat;
     int gameSpeed = Options.GameSpeed;
-    int uniqueID = Scen->UniqueID;
+    int uniqueID = 0;
     bool wasSaved = ScenarioClass::WasGameSaved;
     unsigned maxAhead = Session.MaxAhead;
     unsigned sendRate = Session.FrameSendRate;
@@ -39,9 +39,41 @@ struct Checkpoint {
     int maxMaxAhead = Session.MaxMaxAhead;
     int aheadStart = NewMaxAheadFrame1, aheadEnd = NewMaxAheadFrame2;
     Random2Class cosmetic = NonCriticalRandomNumber;
-    NativeSave::RandomState random = NativeSave::CaptureRandom();
+    int seed = Seed;
+    std::uint64_t randomHash{};
 };
-std::optional<Checkpoint> checkpoint;
+std::optional<Checkpoint> checkpoint, imported;
+int ArchiveFrame(int target)
+{
+    return navigation.seat == 0 && !PlayingNetwork() ? EmbeddedFrame(target) : -1;
+}
+
+bool Import(int frame) try
+{
+    Archive::Image image;
+    Checkpoint next;
+    if (!ReadEmbedded(frame, image, next.cursor)) return false;
+    const auto& info = image.info;
+    if (!next.cosmetic.Restore_Replay_State(info.cosmeticFirst, info.cosmeticSecond, info.cosmetic))
+        return false;
+    next.bytes = image.bytes;
+    next.seed = info.seed;
+    next.randomHash = info.randomHash;
+    next.gameSpeed = info.speed;
+    next.uniqueID = info.uniqueID;
+    next.wasSaved = (info.flags & 4) != 0;
+    next.maxAhead = info.maxAhead;
+    next.sendRate = info.sendRate;
+    next.desiredFPS = info.desiredFPS;
+    next.maxMaxAhead = info.maxMaxAhead;
+    next.aheadStart = info.aheadStart;
+    next.aheadEnd = info.aheadEnd;
+    next.view = {info.x, info.y, info.fps, bool(info.flags & 1), bool(info.flags & 2), {}};
+    next.view.ids.assign(info.selected, info.selected + info.count);
+    imported.emplace(std::move(next));
+    return true;
+} catch (const std::bad_alloc&) { return false; }
+
 KeyframeCache<Checkpoint> keyframes;
 const Checkpoint* restored = nullptr;
 
@@ -84,7 +116,8 @@ void SeekTo(int frame, std::int64_t target)
     // forward seek skip simulation that was visited before a rewind.
     if (navigation.target > frame) {
         const auto* best = BestCheckpoint(navigation.target);
-        if (best && best->cursor.NextFrame() > frame) navigation.restarting = true;
+        if ((best && best->cursor.NextFrame() > frame) || ArchiveFrame(navigation.target) > frame)
+            navigation.restarting = true;
     }
 }
 
@@ -106,8 +139,11 @@ static bool SaveCheckpoint(int x, int y, int fps, bool camera, bool selection,
     }
     // No game tick can run between the stream bookmark and the world image.
     // Leave the previous checkpoint usable even if the new save is rejected.
+    const auto random = NativeSave::CaptureRandom();
+    next.uniqueID = Scen->UniqueID;
+    next.randomHash = random.generator.Diagnostic_State_Hash();
     const bool ok = Save_Replay_Checkpoint(next.bytes);
-    NativeSave::RestoreRandom(next.random);
+    NativeSave::RestoreRandom(random);
     NonCriticalRandomNumber = next.cosmetic;
     if (!ok) return false;
     if (automatic) {
@@ -138,7 +174,13 @@ bool TryRestoreCheckpoint(bool& loaded)
 {
     restored = nullptr;
     if (loaded || !Playing() || !navigation.restarting) return true;
+    imported.reset();
     const auto* best = BestCheckpoint(navigation.target);
+    const int embedded = ArchiveFrame(navigation.target);
+    if (embedded > 0 && (!best || embedded > best->cursor.NextFrame())) {
+        if (Import(embedded)) best = &*imported;
+        else OutputDebugStringW(L"Embedded checkpoint unavailable. Using local replay history.\n");
+    }
     if (!best || !navigation.CanResume(best->cursor.NextFrame(), best->seat)) return true;
     const auto& saved = *best;
     // PreparePlayback already rewound and validated the file and the map.
@@ -146,7 +188,8 @@ bool TryRestoreCheckpoint(bool& loaded)
     // Only the manual bookmark keeps its backing memory between seeks.
     ILockBytesPtr image = saved.bytes ? saved.bytes : saved.file.Read();
     if (!image || !Load_Replay_Checkpoint(image)) {
-        if (checkpoint && best == &*checkpoint) checkpoint.reset();
+        if (imported && best == &*imported) imported.reset();
+        else if (checkpoint && best == &*checkpoint) checkpoint.reset();
         else keyframes.Erase(saved.seat, saved.cursor.NextFrame());
         OutputDebugStringW(L"Replay checkpoint rejected. Replaying from frame zero.\n");
         // A native load can fail after clearing the session. Reapply the
@@ -155,7 +198,7 @@ bool TryRestoreCheckpoint(bool& loaded)
     }
     std::wstring error;
     if (Frame != saved.cursor.NextFrame() || Scen->UniqueID != saved.uniqueID ||
-        Scen->RandomNumber.Diagnostic_State_Hash() != saved.random.generator.Diagnostic_State_Hash() ||
+        Scen->RandomNumber.Diagnostic_State_Hash() != saved.randomHash ||
         !ResumeCursor(saved.cursor, error)) {
         ClosePlayback();
         return Fail(L"Replay checkpoint does not match the restored simulation or stream.");
@@ -171,9 +214,10 @@ bool TryRestoreCheckpoint(bool& loaded)
     Session.MaxMaxAhead = saved.maxMaxAhead;
     NewMaxAheadFrame1 = saved.aheadStart;
     NewMaxAheadFrame2 = saved.aheadEnd;
-    Seed = saved.random.seed;
+    Seed = saved.seed;
     ScenarioClass::WasGameSaved = saved.wasSaved;
     NonCriticalRandomNumber = saved.cosmetic;
+    if (imported) imported->bytes.Release();
     restored = best;
     loaded = true;
     return true;
@@ -188,6 +232,7 @@ const CheckpointView* TakeRestoredView() noexcept
 void ClosePlayback()
 {
     restored = nullptr;
+    imported.reset();
     keyframes.Reset(0);
     checkpoint.reset();
     playback = Playback::Inactive;

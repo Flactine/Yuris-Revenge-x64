@@ -1,11 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/spawn_replay.h"
-#include "game/spawn_keyframe_file.h"
+#include "game/spawn_archive.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
 #include "game/spawn_replay_reader.h"
 #include "saveload.h"
+
+static bool WriteCheckpointFixture()
+{
+    IStoragePtr storage;
+    IStreamPtr stream;
+    const std::string sample(72000, 'q');
+    ULONG written{};
+    return SUCCEEDED(StgCreateDocfile(L"slot.sav", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+        0, &storage)) && SUCCEEDED(storage->CreateStream(L"CONTENTS",
+        STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream)) &&
+        SUCCEEDED(stream->Write(sample.data(), ULONG(sample.size()), &written)) &&
+        written == sample.size() && SUCCEEDED(storage->Commit(0));
+}
+
+static bool CheckEmbeddedContents(ILockBytes* bytes)
+{
+    IStoragePtr storage;
+    IStreamPtr stream;
+    std::string data(72000, 0);
+    ULONG read{};
+    return bytes && SUCCEEDED(StgOpenStorageOnILockBytes(bytes, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE,
+        nullptr, 0, &storage)) && SUCCEEDED(storage->OpenStream(L"CONTENTS", nullptr,
+        STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream)) &&
+        SUCCEEDED(stream->Read(data.data(), ULONG(data.size()), &read)) &&
+        read == data.size() && data == std::string(72000, 'q');
+}
+
+static bool ReadCheckpointFixture()
+{
+    using namespace YR::Spawn::Replay;
+    Metadata meta;
+    DecodedFrame decoded;
+    StreamCursor cursor;
+    Archive::Image image;
+    std::wstring error;
+    return Open("Replays\\test.yrrp", meta, error) && EmbeddedFrame(1) == 1 &&
+        ReadEmbedded(1, image, cursor) && CheckEmbeddedContents(image.bytes) &&
+        ResumeCursor(cursor, error) && ReadFrame(1, decoded, error) && decoded.frame == 1;
+}
+
+static bool CheckCheckpointProcess()
+{
+    if (wcsstr(GetCommandLineW(), L"--read-replay-checkpoint")) return false;
+    wchar_t executable[MAX_PATH];
+    const auto length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    if (!length || length >= MAX_PATH) return false;
+    wchar_t command[] = L"fixture --read-replay-checkpoint";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(executable, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+        nullptr, nullptr, &startup, &child)) return false;
+    CloseHandle(child.hThread);
+    DWORD code{};
+    const bool exited = WaitForSingleObject(child.hProcess, 30000) == WAIT_OBJECT_0;
+    if (!exited) TerminateProcess(child.hProcess, 1);
+    const bool ok = exited && GetExitCodeProcess(child.hProcess, &code) && !code;
+    CloseHandle(child.hProcess);
+    return ok;
+}
 
 static void SpawnReplayChecks()
 {
@@ -188,7 +248,7 @@ static void SpawnReplayChecks()
         FILE* f = nullptr;
         std::string bytes;
         if (!fopen_s(&f, cfg.replayFileOut, "rb")) {
-            bytes.resize(65536);
+            bytes.resize(131072);
             bytes.resize(fread(bytes.data(), 1, bytes.size(), f));
             fclose(f);
         }
@@ -338,6 +398,97 @@ static void SpawnReplayChecks()
     Check(write(cfg.replayFileOut, bytes) && Replay::Open(cfg.replayFileOut, meta, error) &&
         !Replay::ReadFrame(1, decoded, error), "reject seeking beyond initial frame");
     Replay::ClosePlayback();
+    {
+        Replay::Archive::Index index;
+        index.count = 2;
+        index.entries[0] = {10, 24};
+        index.entries[1] = {15, 16};
+        Check(index.Valid(sizeof index + 40, 15) && !index.Valid(sizeof index + 41, 15) &&
+            !index.Valid(sizeof index + 39, 15) && !index.Valid(sizeof index + 40, 14),
+            "archive entries exactly fill their envelope and precede the final tick");
+        index.entries[1].frame = 10;
+        Check(!index.Valid(sizeof index + 40, 15), "duplicate archive ticks rejected");
+        index.count = Replay::Archive::Capacity + 1;
+        Check(!index.Valid(sizeof index + 40, 15), "archive capacity checked before indexing");
+        const auto file = cfg.replayFileOut;
+        auto plays = [&](const std::string& data) {
+            return write(file, data) && Replay::Open(file, meta, error) &&
+                Replay::ReadFrame(0, decoded, error) && Replay::ReadFrame(1, decoded, error);
+        };
+        auto offsets = [](std::string& data, std::uint64_t start, unsigned size, std::uint64_t stat) {
+            memcpy(data.data() + 1060, &start, 8);
+            memcpy(data.data() + 1068, &size, 4);
+            memcpy(data.data() + 1072, &stat, 8);
+        };
+        if (stats > 1084 && stats < bytes.size()) {
+            auto junk = bytes;
+            junk.insert(stats, 48, 'x');
+            offsets(junk, stats, 48, stats + 48);
+            Check(plays(junk), "unknown checkpoint archive leaves normal playback and statistics intact");
+            offsets(junk, stats + 1, 48, stats + 48);
+            Check(write(file, junk) && !Replay::Open(file, meta, error), "reject overlapping checkpoint and STAT");
+            offsets(junk, stats, Replay::Archive::MaxBytes + 1, stats + 48);
+            Check(write(file, junk) && !Replay::Open(file, meta, error), "reject oversized checkpoint archive");
+        }
+        const int priorFrame = Frame, priorSpeed = Options.GameSpeed;
+        Options.GameSpeed = 4;
+        Replay::Snapshot(&cfg);
+        Replay::Begin(&cfg);
+        if (Replay::Active()) {
+            Replay::View();
+            EventClass order{};
+            order.Type = EventClass::MEGAMISSION;
+            order.ID = 2;
+            order.Frame = 0;
+            for (int i = 0; i < 300; ++i) Replay::Accept(order);
+            Replay::EndFrame(0);
+            if (Replay::Active()) {
+                Frame = 1;
+                Check(WriteCheckpointFixture(), "write isolated autosave slot");
+                Replay::GameSaved(L"slot.sav");
+                Check(write("slot.sav", "replacement"), "release the original save slot after staging");
+                Replay::GameSaved(L"slot.sav");
+                DeleteFileW(L"slot.sav");
+                Replay::View();
+                Replay::EndFrame(1);
+                Replay::Statistics("sample");
+                Replay::Finish();
+            }
+        }
+        Frame = priorFrame;
+        Options.GameSpeed = priorSpeed;
+        const auto packed = read();
+        const auto start = u32(packed, 1060), length = u32(packed, 1068);
+        Check(start > 1084 && length > sizeof(Replay::Archive::Index) &&
+            start + length == u32(packed, 1072) && packed.ends_with("sample"),
+            "embedded save before intact STAT chunk");
+        Replay::Archive::Image image;
+        Check(Replay::Open(file, meta, error) && Replay::EmbeddedFrame(0) < 0 &&
+            Replay::EmbeddedFrame(1) == 1 && Replay::ReadEmbedded(1, image, cursor) &&
+            cursor.NextFrame() == 1 && Replay::ResumeCursor(cursor, error) &&
+            Replay::ReadFrame(1, decoded, error) && decoded.frame == 1 && decoded.events.empty(),
+            "resume a reopened replay at the first tick after a multi-block frame");
+        Check(CheckEmbeddedContents(image.bytes), "embedded image survives rotation and duplicate saves");
+        Replay::Close();
+        Check(CheckCheckpointProcess(), "fresh process opens the embedded structured save and resumes the stream");
+        if (length > sizeof(Replay::Archive::Index) && start + size_t(length) < packed.size()) {
+            auto broken = packed;
+            broken[start + sizeof(Replay::Archive::Index)] ^= 1;
+            Replay::Archive::Image bad;
+            Check(write(file, broken) && Replay::Open(file, meta, error) &&
+                !Replay::ReadEmbedded(1, bad, cursor) && !bad.bytes &&
+                Replay::ReadFrame(0, decoded, error) && Replay::ReadFrame(1, decoded, error),
+                "damaged checkpoint falls back without consuming replay commands");
+            Replay::Close();
+            broken = packed;
+            broken[1044] ^= 1;
+            Check(write(file, broken) && Replay::Open(file, meta, error) &&
+                !Replay::ReadEmbedded(1, bad, cursor), "checkpoint is bound to the recording header");
+            Replay::Close();
+        }
+        Check(plays(bytes), "ordinary recording remains playable without checkpoints");
+        Replay::Close();
+    }
     Replay::Snapshot(&cfg);
     Replay::Begin(&cfg);
     if (Replay::Active()) {

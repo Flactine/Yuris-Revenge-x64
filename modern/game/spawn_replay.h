@@ -12,6 +12,7 @@ inline void SelectionChanged() { if (recording) selectionDirty = true; }
 void Snapshot(const Config* config = Current());
 void Begin(const Config* config = Current());
 void View();
+void GameSaved(const wchar_t* path);
 void Accept(const EventClass& event);
 void Checksum(unsigned crc);
 void EndFrame(int frame);

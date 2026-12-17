@@ -33,7 +33,46 @@ class KeyframeFile {
         return ok && count == size;
     }
 
+    static File Temporary() noexcept
+    {
+        wchar_t path[MAX_PATH + 1];
+        const DWORD n = GetTempPathW(MAX_PATH + 1, path);
+        GUID id{};
+        if (!n || n > MAX_PATH || FAILED(CoCreateGuid(&id)) ||
+            !StringFromGUID2(id, path + n, MAX_PATH + 1 - n)) return {};
+        HANDLE raw = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) return {};
+        return File(raw);
+    }
+
 public:
+    // Autosave slots may be replaced immediately. Keep no handle to the
+    // player's .SAV once the copy is complete.
+    DWORD CopySave(const wchar_t* path, DWORD limit) noexcept
+    {
+        HANDLE raw = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) return 0;
+        File source(raw);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(raw, &info) || info.nFileSizeHigh || !info.nFileSizeLow ||
+            info.nFileSizeLow > limit || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+            FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
+        auto pending = Temporary();
+        if (!pending) return 0;
+        unsigned char block[32768];
+        for (DWORD left = info.nFileSizeLow; left;) {
+            DWORD count = 0, want = left < sizeof block ? left : DWORD(sizeof block);
+            if (!ReadFile(raw, block, want, &count, nullptr) || count != want ||
+                !WriteFile(pending.get(), block, want, &count, nullptr) || count != want) return 0;
+            left -= want;
+        }
+        file_ = std::move(pending);
+        size_ = info.nFileSizeLow;
+        return size_;
+    }
+
     // The caller can drop the serialization buffer as soon as this succeeds.
     // Check the quota before touching disk and publish only a complete image.
     DWORD Store(ILockBytes* bytes, std::uint64_t limit) noexcept
@@ -42,16 +81,9 @@ public:
         if (!bytes || FAILED(bytes->Stat(&info, STATFLAG_NONAME)) ||
             !info.cbSize.QuadPart || info.cbSize.HighPart || info.cbSize.QuadPart > limit)
             return 0;
-        wchar_t path[MAX_PATH + 1];
-        const DWORD n = GetTempPathW(MAX_PATH + 1, path);
-        GUID id{};
-        if (!n || n > MAX_PATH || FAILED(CoCreateGuid(&id)) ||
-            !StringFromGUID2(id, path + n, MAX_PATH + 1 - n)) return 0;
-        HANDLE raw = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
-            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-        if (raw == INVALID_HANDLE_VALUE) return 0;
-        File pending(raw);
-        if (!Transfer(raw, bytes, info.cbSize.LowPart, true)) return 0;
+        auto pending = Temporary();
+        if (!pending) return 0;
+        if (!Transfer(pending.get(), bytes, info.cbSize.LowPart, true)) return 0;
         file_ = std::move(pending);
         size_ = info.cbSize.LowPart;
         return size_;

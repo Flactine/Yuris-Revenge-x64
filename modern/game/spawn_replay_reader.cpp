@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#define INCLUDE_COM
 #include "always.h"
+#include "game/spawn_archive.h"
 #include "geometry.h"
 #include "session.h"
 #include "game/spawn_replay_reader.h"
@@ -104,6 +106,8 @@ struct Reader {
     int next{}, last{};
     std::uint64_t session{};
     DecodedFrame staged;
+    Header header{};
+    Archive::Index archive{};
 
     ~Reader() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
 
@@ -116,9 +120,9 @@ struct Reader {
     bool HeaderAndInputs(Metadata& meta)
     {
         LARGE_INTEGER size{};
-        Header h;
+        auto& h = header;
         if (!GetFileSizeEx(file, &size) || !Raw(&h, sizeof h) || h.magic != 0x50525259 ||
-            h.version != 1 || h.size != sizeof h || h.flags != 3 || h.checkpointOffset || h.checkpointBytes ||
+            h.version != 1 || h.size != sizeof h || h.flags != 3 ||
             (h.mode != GAME_NORMAL && h.mode != GAME_IPX && h.mode != GAME_SKIRMISH) || h.uniqueID < 0 || h.uniqueID == INT_MAX ||
             unsigned(h.first) >= 250 || unsigned(h.second) >= 250 || h.speed > 6 || h.lastFrame >= INT_MAX ||
             !h.iniBytes || h.iniBytes > (1u << 20) || h.mapBytes > (32u << 20)) return false;
@@ -127,7 +131,19 @@ struct Reader {
         const auto offset = sizeof h + h.iniBytes + h.mapBytes;
         if (h.statsBytes > 32776 || bytes < offset + h.statsBytes ||
             h.statsOffset != (h.statsBytes ? bytes - h.statsBytes : 0)) return false;
-        remaining = bytes - offset - h.statsBytes;
+        const auto end = bytes - h.statsBytes;
+        if (h.checkpointBytes > Archive::MaxBytes || h.checkpointBytes > end - offset ||
+            h.checkpointOffset != (h.checkpointBytes ? end - h.checkpointBytes : 0)) return false;
+        remaining = end - offset - h.checkpointBytes;
+        // An unknown or broken optional index does not invalidate a bounded frame stream.
+        if (h.mode != GAME_IPX && h.checkpointBytes >= sizeof archive) {
+            LARGE_INTEGER at{};
+            at.QuadPart = h.checkpointOffset;
+            if (!SetFilePointerEx(file, at, nullptr, FILE_BEGIN) || !Raw(&archive, sizeof archive) ||
+                !archive.Valid(h.checkpointBytes, int(h.lastFrame))) archive = {};
+            at.QuadPart = sizeof h;
+            if (!SetFilePointerEx(file, at, nullptr, FILE_BEGIN)) return false;
+        }
         // At least one 12-byte header per frame, X64 marker, terminator and one stored block.
         if (remaining < 12ull * (h.lastFrame + 1) + 8 + 12 + 5) return false;
         if (h.statsBytes) {
@@ -311,6 +327,69 @@ bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
     if (current->next++ == current->last) Close();
     return true;
 }
+
+int EmbeddedFrame(int target) noexcept
+{
+    if (current) {
+        for (unsigned i = current->archive.count; i; --i) {
+            const auto frame = current->archive.entries[i-1].frame;
+            if (frame <= target) return frame;
+        }
+    }
+    return -1;
+}
+
+bool ReadEmbedded(int frame, Archive::Image& image, StreamCursor& cursor) try
+{
+    if (!current || frame <= 0 || frame > current->last || image.bytes) return false;
+    auto& r = *current;
+    auto pos = r.header.checkpointOffset + sizeof(Archive::Index);
+    unsigned size = 0;
+    for (unsigned i = 0; i < r.archive.count; ++i) {
+        const auto& entry = r.archive.entries[i];
+        if (entry.frame == frame) { size = entry.size; break; }
+        pos += entry.size;
+    }
+    if (!size) return false;
+    Archive::Buffer blob(size);
+    LARGE_INTEGER original{}, at{};
+    if (!SetFilePointerEx(r.file, {}, &original, FILE_CURRENT)) return false;
+    at.QuadPart = pos;
+    bool ok = SetFilePointerEx(r.file, at, nullptr, FILE_BEGIN) && r.Raw(blob.data(), size);
+    Archive::Image candidate;
+    if (!SetFilePointerEx(r.file, original, nullptr, FILE_BEGIN) || !ok ||
+        !Archive::Decode(blob, &r.header, frame, candidate.info, candidate.bytes)) return false;
+
+    // Rebuild a session-local cursor from a logical offset. The x64 codec
+    // stores full 32 KiB blocks with five-byte headers except for the last.
+    const auto offset = candidate.info.streamOffset;
+    const auto start = sizeof(Header) + r.header.iniBytes + r.header.mapBytes;
+    const auto end = r.header.checkpointOffset;
+    if (offset < 12ull * frame || offset >= end - start) return false;
+    const auto blockStart = start + (offset / sizeof r.block) * (sizeof r.block + 5);
+    if (blockStart >= end) return false;
+    at.QuadPart = blockStart;
+    Reader probe;
+    probe.file = r.file;
+    probe.remaining = end - blockStart;
+    ok = SetFilePointerEx(r.file, at, nullptr, FILE_BEGIN) && probe.Refill();
+    probe.index = size_t(offset % sizeof r.block);
+    StreamCursor local;
+    local.position = end - probe.remaining;
+    local.remaining = probe.remaining;
+    local.length = probe.length;
+    local.index = probe.index;
+    local.final = probe.final;
+    local.session = r.session;
+    local.next = frame;
+    int tick{};
+    ok = ok && probe.index < probe.length && probe.Take(&tick, sizeof tick) && tick == frame;
+    probe.file = INVALID_HANDLE_VALUE;
+    if (!SetFilePointerEx(r.file, original, nullptr, FILE_BEGIN) || !ok) return false;
+    image = std::move(candidate);
+    cursor = local;
+    return true;
+} catch (const std::bad_alloc&) { return false; }
 
 bool CaptureCursor(StreamCursor& out, std::wstring& error)
 {

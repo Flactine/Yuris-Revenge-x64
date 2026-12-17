@@ -28,6 +28,7 @@ public:
     PendingFile(const PendingFile &) = delete;
     PendingFile &operator=(const PendingFile &) = delete;
     ~PendingFile() { if (!temporary.empty()) DeleteFileW(temporary.c_str()); }
+    const wchar_t *Target() const { return target.c_str(); }
     const wchar_t *Path() const { return temporary.c_str(); }
     HRESULT Prepare(const char *name) {
         if (!temporary.empty()) return E_UNEXPECTED;
