@@ -21,6 +21,7 @@
 #include <cstring>
 
 DynamicVectorClass<MultiplayerGameMode*>& Game_Modes();
+namespace Game { extern int ObserverMode; }
 
 namespace {
 
@@ -159,6 +160,30 @@ bool NetworkPreparation(bool guest)
     cfg.slots[1].start = 0;
     ok = ok && Check(StartError(cfg, 2) && !StartError(cfg, 3),
         "network starts reserve space for a random AI after both human slots");
+    // The guest was watching locally. A second observer follows the host
+    // in color order. Neither consumes a map start or moves the AI slot.
+    strcpy_s(cfg.replayFile, "match.yrrp");
+    cfg.gameID = 0x87654321u;
+    cfg.frameSendRate = 3;
+    cfg.maxAhead = 15;
+    cfg.hasSpectators = true;
+    cfg.playerCount = 3;
+    cfg.players[2] = {L"Observer", {}, 41102, 2};
+    cfg.slots[3] = cfg.slots[2];
+    cfg.slots[0] = {0, 2, -1, -1, 0, true};
+    cfg.slots[2] = {0, 7, -1, -1, 0, true};
+    Session.NetOpen = Session.ViaPacketRouter = Session.UsePacketRouter = true;
+    ok = ok && Check(PrepareSkirmish(cfg) && Session.Type == GAME_SKIRMISH &&
+        !Session.NetOpen && !Session.ViaPacketRouter && !Session.UsePacketRouter &&
+        Session.UniqueID == cfg.gameID && Session.FrameSendRate == 3 && Session.MaxAhead == 15 &&
+        Session.NumPlayers == 3 && Session.Players.Count() == 3 && Session.Options.AIPlayers == 1 &&
+        Session.Players[0]->Player.ID == (guest ? 0 : 1) && (Game::ObserverMode != 0) == guest &&
+        Session.Players[guest ? 0 : 1]->Slot.SpectatorFlag == -1 &&
+        Session.Players[guest ? 1 : 0]->Get_Start() == 0 &&
+        Session.Players[2]->Slot.SpectatorFlag == -1 && Session.Players[2]->Get_Start() == Random &&
+        ReadAI(ai, 3) == Slot{2, 0, 0, Random, Inactive} && ai.Countries[2] == Inactive &&
+        !StartError(cfg, 2) && StartError(cfg, 1) && ObserveRandom() == before,
+        "offline network replay preserves local perspective, two observers and AI without transport or RNG");
     Session.MPGameMode = nullptr;
     Game_Modes().Delete(&mode);
     return ok;

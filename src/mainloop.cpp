@@ -843,7 +843,7 @@ bool Main_Loop(void)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
-	if (!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+	if (!Session.Play && !YR::Spawn::Replay::PlayingNetwork() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
 		FrameCost::Timer extension_cost(FrameCost::AfterLogic);
 		GameExtensions::After_Logic(static_cast<uint32_t>(Frame));
 	}
@@ -877,7 +877,11 @@ bool Main_Loop(void)
 	Planning_Free_Nodes();
 	Session.Messages.Manage();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET || YR::Spawn::Replay::PlayingNetwork())
+#else
 	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET)
+#endif
 		&& Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04()) {
 		CellClass *const &cell = Map.Array[(Map.PlayRect.Width + 5) * MAP_CELL_W + 7];
 		if (cell && (cell->ShroudCounter != 1 || cell->IsMapped || cell->IsVisible)) {

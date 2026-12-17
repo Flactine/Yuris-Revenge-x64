@@ -6,8 +6,10 @@
 class EventClass;
 namespace YR::Spawn::Replay {
 struct DecodedFrame;
-inline bool playing = false;
-inline bool Playing() noexcept { return playing; }
+enum class Playback { Inactive, Offline, Multiplayer };
+inline Playback playback = Playback::Inactive;
+inline bool Playing() noexcept { return playback != Playback::Inactive; }
+inline bool PlayingNetwork() noexcept { return playback == Playback::Multiplayer; }
 bool PreparePlayback(Config& request, std::wstring& error);
 void RestoreInitialState();
 bool PrepareFrame(int frame);

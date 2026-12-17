@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/spawn_playback.h"
 #include "game/spysat_cells.h"
 #include "game/map_pack.h"
 #include <array>
@@ -725,6 +726,16 @@ void MapClass::Set_Local_Dimensions(Rect const & size)
 	}
 }
 
+// Keep the reveal boundary consistent with the synchronized map check in Main_Loop.
+static inline bool Multiplayer_Shroud_Edge()
+{
+	return (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| YR::Spawn::Replay::PlayingNetwork()
+#endif
+		) && Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04();
+}
+
 // FUNCTION: GAMEMD 0x00567370
 void MapClass::RevealArea0(int, int, Coord * coord, int sightrange, HouseClass * house, bool a, bool b, bool c, bool d)
 {
@@ -783,7 +794,7 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 		return;
 	}
 
-	bool edge = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04();
+	bool edge = Multiplayer_Shroud_Edge();
 
 	while (count--) {
 		Cell newcell;
@@ -844,7 +855,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 	Cell cell = coord.As_Cell();
 	Cell hoffset = cell - xcoord->As_Cell() - Cell(2, 2);
 
-	bool edge = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04();
+	bool edge = Multiplayer_Shroud_Edge();
 
 	if (!In_Radar(cell)) return;
 	if (!sightrange) return;
@@ -6035,7 +6046,7 @@ void MapClass::Reveal(HouseClass * house)
 		if (house == NULL) {
 			FUN_004068E0("We tried to clear the shroud without an owner");
 		}
-		bool edge = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04();
+		bool edge = Multiplayer_Shroud_Edge();
 		if (!PlayerPtr->IsVisionary) {
 			Map.Update_Technos_Visibility(false, false);
 			PlayerPtr->IsVisionary = true;
@@ -6088,7 +6099,7 @@ void MapClass::Reveal_The_Map(HouseClass * house)
 		if (house == NULL) {
 			FUN_004068E0("We tried to clear the shroud without an owner");
 		}
-		bool edge = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04();
+		bool edge = Multiplayer_Shroud_Edge();
 		if (!PlayerPtr->IsVisionary) {
 			PlayerPtr->IsVisionary = true;
 			Map.Reset_Iterator();

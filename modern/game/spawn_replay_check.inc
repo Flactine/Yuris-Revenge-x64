@@ -190,6 +190,76 @@ static void SpawnReplayChecks()
     }
     if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     Check(lock != INVALID_HANDLE_VALUE && read() == bytes, "locked replay target preserves prior match");
+    // XNA copies the lobby (including host, peers and tunnel) into the launch
+    // overlay. Only the embedded roster may enter the replay session.
+    const auto room = std::string("[Settings]\nPlayerCount=3\nHost=True\nGameID=23\nSeed=99\n") +
+        "Name=Local\nSide=1\nColor=5\nPort=2\nScenario=spawnmap.ini\nAIPlayers=1\n"
+        "EnableReplayRecording=yes\nReplayFileOut=Replays/test.yrrp\nWriteStatistics=yes\n"
+        "[Tunnel]\nIp=127.0.0.1\nPort=41000\n"
+        "[Other1]\nName=Remote\nSide=0\nColor=1\nPort=4\nIp=0.0.0.0\n"
+        "[Other2]\nName=Viewer\nSide=2\nColor=3\nPort=6\nIp=0.0.0.0\n"
+        "[HouseCountries]\nMulti4=2\n[HouseColors]\nMulti4=6\n"
+        "[IsSpectator]\nMulti2=yes\nMulti3=yes\n"
+        "[SpawnLocations]\nMulti1=1\nMulti2=90\nMulti3=90\nMulti4=0\n";
+    auto copied = room;
+    copied.insert(copied.find("PlayerCount"), "ReplayFile=Replays/test.yrrp\nReplayPlaybackSpeed=30\n");
+    copied.replace(copied.find("Name=Local"), 10, "Name=Stale");
+    if (parse(room) && cfg.LiveNetwork() && write("spawn.ini", room) && ParseConfig(copied, playback, error)) {
+        Check(!playback.LiveNetwork() && !playback.tunnelPort && !playback.recordReplay,
+            "copied network overlay cannot establish a live session");
+        Session.Type = GAME_IPX;
+        Replay::Snapshot(&cfg);
+        Replay::Begin(&cfg);
+        if (Replay::Active()) {
+            EventClass timing;
+            memset(&timing, 0, sizeof timing);
+            timing.Type = EventClass::FRAMEINFO;
+            Replay::Accept(timing);
+            timing.Type = EventClass::TIMING;
+            timing.Data.Timing = {60, 15, 5};
+            Replay::Accept(timing);
+            Replay::Checksum(0x1234);
+            Replay::EndFrame(0);
+            Replay::Checksum(0x4321);
+            Replay::EndFrame(1);
+            Replay::Finish();
+        }
+        Session.Type = GAME_SKIRMISH;
+        const auto multiplayer = read();
+        const bool ready = Replay::PreparePlayback(playback, error);
+        Check(ready && Replay::PlayingNetwork() && playback.mode == Mode::Network && playback.HasRoster() && !playback.LiveNetwork() &&
+            playback.playerCount == 3 && playback.aiPlayers == 1 && playback.gameID == 23 &&
+            !wcscmp(playback.players[0].name, L"Local") && playback.players[0].house == 2 &&
+            playback.players[1].house == 0 && playback.players[2].house == 1 &&
+            playback.Observer(1) && playback.Observer(2) && !playback.Observer(0) &&
+            playback.slots[0].start == 1 && playback.slots[3].start == 0 &&
+            !playback.host && !playback.tunnelIp[0] && !playback.tunnelPort &&
+            !playback.players[0].port && !playback.players[1].ip[0] && !playback.players[2].port &&
+            !playback.recordReplay && !playback.writeStatistics && playback.disableSaveLoad &&
+            playback.disableChat && playback.replayPlaybackSpeed == 30,
+            "restore multiplayer ranks and multiple observers without live endpoints");
+        Check(ready && Replay::PrepareFrame(0) && Replay::FrameData().crc == 0x1234 &&
+            Replay::Events().size() == 1 && Replay::Events()[0].Type == EventClass::TIMING &&
+            Replay::Events()[0].Data.Timing.MaxAhead == 15 &&
+            Replay::PrepareFrame(1) && Replay::FrameData().crc == 0x4321 && Replay::Events().empty(),
+            "read network checksums at their original ticks");
+        Replay::ClosePlayback();
+        if (multiplayer.size() > 1084 + room.size() + map.size() + 13) {
+            auto wrongMode = multiplayer;
+            wrongMode[12] = GAME_SKIRMISH;
+            Check(write(cfg.replayFileOut, wrongMode) && !Replay::PreparePlayback(playback, error) &&
+                !Replay::Playing(), "reject mismatched multiplayer header and embedded lobby");
+            auto missing = multiplayer;
+            missing[1084 + room.size() + map.size() + 5 + 8] &= ~8;
+            Check(write(cfg.replayFileOut, missing) && !Replay::Open(cfg.replayFileOut, meta, error),
+                "reject multiplayer frame without synchronization sample");
+        }
+        Replay::ClosePlayback();
+    } else {
+        Check(false, "prepare multiplayer replay fixture");
+    }
+    Check(parse(launch) && write("spawn.ini", launch) && write(cfg.replayFileOut, bytes),
+        "restore offline recording fixture");
     DeleteFileW(L"spawnmap.ini");
     Replay::Snapshot(&cfg);
     Replay::Begin(&cfg);

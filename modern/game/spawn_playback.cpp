@@ -39,7 +39,7 @@ bool SameMap(const std::string& expected)
 
 void ClosePlayback()
 {
-    playing = false;
+    playback = Playback::Inactive;
     Close();
     current = {};
     initial = {};
@@ -59,8 +59,9 @@ bool PreparePlayback(Config& request, std::wstring& error)
     }
     if (recorded.replayFile[0] ||
         !((recorded.mode == Mode::Mission && initial.mode == GAME_NORMAL) ||
-          (recorded.mode == Mode::Skirmish && initial.mode == GAME_SKIRMISH))) {
-        error = L"Only native x64 offline campaign and skirmish recordings can be played.";
+          (recorded.mode == Mode::Skirmish && initial.mode == GAME_SKIRMISH) ||
+          (recorded.mode == Mode::Network && initial.mode == GAME_IPX))) {
+        error = L"The replay header does not match the recorded x64 lobby.";
         ClosePlayback();
         return false;
     }
@@ -73,6 +74,19 @@ bool PreparePlayback(Config& request, std::wstring& error)
     std::string{}.swap(initial.map);
     recorded.seed = static_cast<unsigned>(initial.seed);
     recorded.gameSpeed = initial.speed;
+    if (recorded.mode == Mode::Network) {
+        // Retain local-first names, MultiN ranks and game settings only.
+        // The original connection targets must not survive into the session.
+        recorded.disableChat = true;
+        recorded.host = false;
+        recorded.tunnelPort = 0;
+        memset(recorded.tunnelIp, 0, sizeof recorded.tunnelIp);
+        for (int i = 0; i < recorded.playerCount; ++i) {
+            auto& peer = recorded.players[i];
+            peer.port = 0;
+            memset(peer.ip, 0, sizeof peer.ip);
+        }
+    }
     recorded.recordReplay = recorded.writeStatistics = false;
     recorded.disableGameSpeed = recorded.disableSaveLoad = recorded.skipScoreScreen = true;
     recorded.autoSaveInterval = 0;
@@ -81,7 +95,7 @@ bool PreparePlayback(Config& request, std::wstring& error)
     recorded.replayFreeCamera = request.replayFreeCamera;
     recorded.replayShowSelections = request.replayShowSelections;
     request = recorded;
-    playing = true;
+    playback = recorded.mode == Mode::Network ? Playback::Multiplayer : Playback::Offline;
     return true;
 }
 
@@ -98,8 +112,8 @@ std::span<const EventClass> Events() { return current.events; }
 
 void Abort(const wchar_t* reason)
 {
-    if (!playing) return;
-    playing = false;
+    if (!Playing()) return;
+    playback = Playback::Inactive;
     GameActive = PlayerWins = PlayerLoses = PlayerAborts = PlayerRestarts = false;
     // Queue_AI can still hold a view of current.events until it returns.
     if (reason) Fail(reason);
@@ -107,7 +121,7 @@ void Abort(const wchar_t* reason)
 
 bool PrepareFrame(int frame)
 {
-    if (!playing) return false;
+    if (!Playing()) return false;
     std::wstring error;
     if (ReadFrame(frame, current, error)) return true;
     Abort(error.c_str());
@@ -116,7 +130,7 @@ bool PrepareFrame(int frame)
 
 void CompleteFrame()
 {
-    if (!playing) return;
+    if (!Playing()) return;
     if (current.frame == initial.lastFrame) Abort(nullptr);
     else if (!GameActive || PlayerWins || PlayerLoses || PlayerAborts || PlayerRestarts)
         Abort(L"Replay ended early. Check the game version, map and mod files.");

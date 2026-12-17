@@ -71,8 +71,84 @@ static void SpawnReplayOrderChecks()
     Options.GameSpeed = 4;
     PlayerAborts = false;
     Check(Inject(local) && !PlayerAborts && Options.GameSpeed == 4 && !owner.IsToDie, "ignore recorded UI and speed changes");
+    // Start with identical state and compare one normal network sample with
+    // both the sampled and unsampled paths. No network or map assets required.
+    using YR::Spawn::Replay::AdvanceNetwork;
+    const auto initialRandom = Scen->RandomNumber;
+    const auto savedCRC = DAT_00AC51FC;
+    const auto savedRandomWord = DAT_00AFA26C;
+    const auto savedDebug = Game::EnableMPSyncDebug;
+    const int savedFrame = Frame;
+    Game::EnableMPSyncDebug = 0;
+    Frame = 0;
+    Compute_Game_CRC();
+    const auto crc = DAT_00AC51FC;
+    const auto advancedHash = Scen->RandomNumber.Diagnostic_State_Hash();
+    Scen->RandomNumber = initialRandom;
+    Check(AdvanceNetwork(crc) && Scen->RandomNumber.Diagnostic_State_Hash() == advancedHash,
+        "IPX replay checks frame zero with normal network random draws");
+    Scen->RandomNumber = initialRandom;
+    Frame = 255;
+    DAT_00AC51FC = crc ^ 1;
+    Check(AdvanceNetwork(crc) && Scen->RandomNumber.Diagnostic_State_Hash() == advancedHash &&
+        DAT_00AC51FC == (crc ^ 1), "non-sample ticks advance random twice without rebuilding CRC");
+    Frame = 256;
+    Scen->RandomNumber = initialRandom;
+    Check(!AdvanceNetwork(crc ^ 1) && DAT_00AC51FC == crc, "IPX replay rejects mismatched periodic CRC");
+    Frame = savedFrame;
+    Scen->RandomNumber = initialRandom;
+    DAT_00AC51FC = savedCRC;
+    DAT_00AFA26C = savedRandomWord;
+    Game::EnableMPSyncDebug = savedDebug;
+
+    const int players = Session.NumPlayers;
+    Session.NumPlayers = 3;
+    HouseClass peer(&country), dropped(&country);
+    peer.IsHuman = dropped.IsHuman = true;
+    const auto oldRate = Session.FrameSendRate;
+    const auto oldAhead = Session.MaxAhead;
+    const auto oldDesired = Session.DesiredFrameRate;
+    EventClass timing = order;
+    timing.Type = EventClass::TIMING;
+    timing.Data.Timing = {60, 15, 5};
+    Check(!Inject({&timing, 1}) && Inject({&timing, 1}, true) && Session.MaxAhead == 15 &&
+        Session.FrameSendRate == 5 && Session.DesiredFrameRate == 60,
+        "restore effective network timing only for multiplayer recordings");
+    timing.Data.Timing.FrameSendRate = 0;
+    Check(!Inject({&timing, 1}, true) && Session.FrameSendRate == 5,
+        "reject unsafe network timing before changing the session");
+    Session.MaxAhead = oldAhead;
+    Session.FrameSendRate = oldRate;
+    Session.DesiredFrameRate = oldDesired;
+    EventClass remote = order;
+    remote.ID = static_cast<char>(peer.HeapID);
+    EventClass leave = remote;
+    leave.Type = EventClass::EXIT;
+    EventClass remove = order;
+    remove.Type = EventClass::REMOVEPLAYER;
+    remove.Data.General.Value = dropped.HeapID;
+    Check(!Inject({&remove, 1}) && !dropped.IsToDie, "campaign and skirmish recordings cannot remove players");
+    EventClass corrupt[] = {leave, remove};
+    corrupt[1].Data.General.Value = Houses.Count();
+    Check(!Inject(corrupt, true) && !peer.IsGiverUpper && Session.NumPlayers == 3 && !DoList.Count,
+        "invalid remote removal rejects the whole tick before a quit");
+    EventClass transport[] = {remote, order, remote, order};
+    transport[0].Type = EventClass::ABOUT_TO_EXIT;
+    transport[1].Type = EventClass::FALLBACK_HOST;
+    transport[2].Type = EventClass::LATENCYFUDGE;
+    transport[3].Type = EventClass::MESSAGE;
+    Check(Inject(transport, true) && !PlayerAborts && !OutList.Count && !DoList.Count &&
+        !owner.IsToDie && !peer.IsToDie, "IPX playback ignores migration, routing and chat control events");
+    EventClass tick[] = {remote, remove, remove};
+    Check(Inject(tick, true) && peer.IsToDie && !owner.IsToDie && dropped.IsToDie &&
+        dropped.LostConnection && Session.NumPlayers == 2, "replay concurrent player commands and deduplicate disconnects");
+    EventClass quits[] = {leave, local[0]};
+    Check(Inject(quits, true) && peer.IsGiverUpper && owner.IsGiverUpper && !PlayerAborts &&
+        peer.IsHuman && Session.NumPlayers == 1 && !OutList.Count, "IPX exits neither abort the viewer nor create an AI");
+    Session.NumPlayers = players;
     Session.Type = GAME_IPX;
-    Check(!Inject({&order, 1}) && !owner.IsToDie, "refuse injection into live network sessions");
+    Check(!Inject({&order, 1}) && !Inject({&order, 1}, true) && !AdvanceNetwork(crc) && !owner.IsToDie,
+        "refuse injection into live network sessions");
     Session.Type = GAME_NORMAL;
     Check(Inject({&order, 1}) && owner.IsToDie && !DoList.Count, "dispatch valid campaign command via normal executor");
     Options.GameSpeed = savedSpeed;

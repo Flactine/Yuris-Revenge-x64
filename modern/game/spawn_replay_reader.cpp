@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "geometry.h"
+#include "session.h"
 #include "game/spawn_replay_reader.h"
 #include "../unicode_text.h"
 #include <climits>
@@ -75,11 +76,14 @@ HANDLE OpenLocal(const char* relative)
 
 // Only the transport envelope is checked here. Scenario-dependent validation
 // (house, type and target IDs) belongs to the game queue after map loading.
-bool ValidEnvelope(const EventClass& event, int frame)
+bool ValidEnvelope(const EventClass& event, int frame, bool network)
 {
     switch (event.Type) {
+    case EventClass::TIMING:
+        if (!network) return false;
+        break;
     case EventClass::EMPTY: case EventClass::FRAMEINFO: case EventClass::FRAMESYNC:
-    case EventClass::RESPONSE_TIME: case EventClass::TIMING: case EventClass::PROCESS_TIME:
+    case EventClass::RESPONSE_TIME: case EventClass::PROCESS_TIME:
     case EventClass::MEGAFRAMEINFO: case EventClass::PACKET_TIMING: case EventClass::OPTIONS:
     case EventClass::ADDRESS_CHANGE: case EventClass::ADDPLAYER: case EventClass::PAGEUSER:
         return false;
@@ -96,7 +100,7 @@ struct Reader {
     std::uint64_t remaining{};
     unsigned char block[32768];
     size_t index{}, length{};
-    bool final{};
+    bool final{}, network{};
     int next{}, last{};
     DecodedFrame staged;
 
@@ -114,7 +118,7 @@ struct Reader {
         Header h;
         if (!GetFileSizeEx(file, &size) || !Raw(&h, sizeof h) || h.magic != 0x50525259 ||
             h.version != 1 || h.size != sizeof h || h.flags != 3 || h.checkpointOffset || h.checkpointBytes ||
-            (h.mode != 0 && h.mode != 3 && h.mode != 5) || h.uniqueID < 0 || h.uniqueID == INT_MAX ||
+            (h.mode != GAME_NORMAL && h.mode != GAME_IPX && h.mode != GAME_SKIRMISH) || h.uniqueID < 0 || h.uniqueID == INT_MAX ||
             unsigned(h.first) >= 250 || unsigned(h.second) >= 250 || h.speed > 6 || h.lastFrame >= INT_MAX ||
             !h.iniBytes || h.iniBytes > (1u << 20) || h.mapBytes > (32u << 20)) return false;
 
@@ -135,6 +139,7 @@ struct Reader {
             pos.QuadPart = sizeof h;
             if (!SetFilePointerEx(file, pos, nullptr, FILE_BEGIN)) return false;
         }
+        network = h.mode == GAME_IPX; // The multiplayer queue records a pre-command CRC on every tick.
         meta.mode = h.mode;
         meta.uniqueID = h.uniqueID;
         meta.seed = h.seed;
@@ -191,6 +196,7 @@ struct Reader {
         staged.camera = (h.flags & Camera) != 0;
         staged.selection = (h.flags & Selection) != 0;
         staged.checksum = (h.flags & CRC) != 0;
+        if (network && !staged.checksum) return false;
         staged.speed = -1;
         staged.x = staged.y = 0;
         staged.crc = 0;
@@ -217,7 +223,7 @@ struct Reader {
         }
         staged.events.resize(h.count);
         if (!Take(staged.events.data(), staged.events.size() * sizeof(EventClass))) return false;
-        for (const auto& ev : staged.events) if (!ValidEnvelope(ev, next)) return false;
+        for (const auto& ev : staged.events) if (!ValidEnvelope(ev, next, network)) return false;
         if (next != last) return true;
         FrameHeader stop;
         if (!Take(&stop, sizeof stop) || stop.frame != -1 || stop.count || stop.flags || index != length)

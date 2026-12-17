@@ -2292,7 +2292,11 @@ again:
 	Call_Back();
 
 	if (Session.Type == GAME_SKIRMISH) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Just4Fun && !YR::Spawn::Replay::PlayingNetwork()) {
+#else
 		if (Just4Fun) {
+#endif
 			cfile.Close();
 			cfile.Set_Name("TMCJ4F.INI");
 

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include "game/ares_triggers.h"
 #include "game/spawn.h"
+#include "game/spawn_playback.h"
 #include "game/ares_sw.h"
 #endif
 extern float DAT_007E2AC8;
@@ -3345,10 +3346,11 @@ bool HouseClass::Flag_To_Win(bool silent)
 		IsToWin = true;
 		if (!silent) {
 			BorrowedTime = int(TICKS_PER_MINUTE * Rule->SavourDelay);
-			if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if ((Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) || YR::Spawn::Replay::PlayingNetwork()) {
 				int time = Frame + MAX(static_cast<int>(BorrowedTime), (int)Session.MaxAhead);
 #else
+			if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 				int time = Frame + MAX(BorrowedTime, (int)Session.MaxAhead);
 #endif
 				BorrowedTime = 10 * ((time + 9) / 10) - Frame;
@@ -3377,10 +3379,11 @@ bool HouseClass::Flag_To_Lose(bool silent)
 		IsToLose = true;
 		if (!silent) {
 			BorrowedTime = int(TICKS_PER_MINUTE * Rule->SavourDelay);
-			if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if ((Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) || YR::Spawn::Replay::PlayingNetwork()) {
 				int time = Frame + MAX(static_cast<int>(BorrowedTime), (int)Session.MaxAhead);
 #else
+			if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 				int time = Frame + MAX(BorrowedTime, (int)Session.MaxAhead);
 #endif
 				BorrowedTime = 10 * ((time + 9) / 10) - Frame;

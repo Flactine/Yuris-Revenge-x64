@@ -12,6 +12,7 @@
 #include "geometry.h"
 #include "infantry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_playback.h"
 #include "game/ares_hijack.h"
 #include "game/ares_operator.h"
 #include "game/ares_engineer.h"
@@ -768,7 +769,7 @@ static bool Can_Sabotage(InfantryClass const &infantry, BuildingClass const &tar
 static AresEngineer::Result Engineer_Action(BuildingClass const &target)
 {
 	const bool enabled = Session.Type != GAME_NORMAL &&
-		(Session.Type != GAME_SKIRMISH || Session.Options.CrapEngineers);
+		(Session.Type != GAME_SKIRMISH || Session.Options.CrapEngineers || YR::Spawn::Replay::PlayingNetwork());
 	const bool exempt = Rule->EngineerAlwaysCaptureTech && target.InitialOwner &&
 		target.InitialOwner->Class && target.InitialOwner->Class->IsMultiplayPassive;
 	return AresEngineer::Decide(enabled, exempt, target.HealthRatio, Rule->EngineerCaptureLevel, Rule->EngineerDamage);

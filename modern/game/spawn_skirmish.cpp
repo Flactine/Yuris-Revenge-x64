@@ -79,7 +79,17 @@ bool PrepareNetworkPlayers(const Config& config, const AISlotsType& ai)
     }
 
     const auto* local = Session.Players[0];
-    Session.Type = GAME_IPX;
+    // Recorded peers keep their MultiN slots, but do not participate in
+    // connection setup, loading barriers or the live network command pump.
+    Session.Type = config.LiveNetwork() ? GAME_IPX : GAME_SKIRMISH;
+    if (config.replayFile[0]) {
+        Session.NetOpen = Session.ViaPacketRouter = Session.UsePacketRouter = false;
+        Session.UniqueID = config.gameID;
+        Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
+        Session.FrameSendRate = config.frameSendRate;
+        Session.MaxAhead = config.maxAhead;
+        Session.LatencyFudge = Session.PrecalcMaxAhead = Session.PrecalcDesiredFrameRate = 0;
+    }
     Session.Options.AISlots = ai;
     Session.FUN_0069B760(local->Slot.Country, false);
     Session.Set_Color(local->Slot.ColorIdx, false);

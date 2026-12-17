@@ -251,8 +251,13 @@ void View()
 void Accept(const EventClass& event)
 {
     switch (event.Type) {
+    case EventClass::TIMING:
+        // Execute_DoList calls us after Execute has removed the fog allowance.
+        // Preserve the effective delay for the synchronized win/loss timers.
+        if (writer->header.mode != GAME_IPX) return;
+        break;
     case EventClass::EMPTY: case EventClass::FRAMEINFO: case EventClass::FRAMESYNC:
-    case EventClass::RESPONSE_TIME: case EventClass::TIMING: case EventClass::PROCESS_TIME:
+    case EventClass::RESPONSE_TIME: case EventClass::PROCESS_TIME:
     case EventClass::MEGAFRAMEINFO: case EventClass::PACKET_TIMING: case EventClass::OPTIONS:
     case EventClass::ADDRESS_CHANGE: case EventClass::ADDPLAYER: case EventClass::PAGEUSER:
         return;

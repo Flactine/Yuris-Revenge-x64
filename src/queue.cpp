@@ -19,6 +19,7 @@
 #include "geometry.h"
 #include "queue.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_replay_reader.h"
 #include "eventpacket.h"
 #include "network/compressed_events.h"
 #include "game/engine_scenario.h"
@@ -423,7 +424,11 @@ bool Queue_Exit(void)
 unsigned int DAT_00AC51FC;
 extern unsigned int DAT_00B04474[256];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClass *net, CDTimerClass<FrameTimerClass> *skip_crc, FrameSyncStruct *their, bool networkReplay = false);
+#else
 int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClass *net, CDTimerClass<FrameTimerClass> *skip_crc, FrameSyncStruct *their);
+#endif
 void __fastcall Clean_DoList(ConnManClass *net);
 
 void __fastcall Queue_Record(void);
@@ -478,7 +483,7 @@ bool ValidProduction(RTTIType type, int id, BOOL naval, bool allowCurrent)
 	}
 }
 
-bool ValidPayload(const EventClass& order)
+bool ValidPayload(const EventClass& order, bool networkReplay)
 {
 	const auto& d = order.Data;
 	const auto validHouse = [](int id) {
@@ -487,6 +492,15 @@ bool ValidPayload(const EventClass& order)
 	switch (order.Type) {
 	case EventClass::DESTRUCT: case EventClass::ALL_CHEER: case EventClass::PLAN_COMMIT:
 		return true;
+	case EventClass::EXIT:
+		return networkReplay;
+	case EventClass::TIMING:
+		// Protocol 2 rounds a maximum of 250 ticks up to the next send interval.
+		return networkReplay && d.Timing.FrameSendRate && d.Timing.FrameSendRate <= 85 &&
+			d.Timing.MaxAhead && d.Timing.MaxAhead < 250 + d.Timing.FrameSendRate &&
+			d.Timing.DesiredFrameRate <= 2000;
+	case EventClass::REMOVEPLAYER:
+		return networkReplay && validHouse(d.General.Value) && Houses[d.General.Value]->IsHuman;
 	case EventClass::ALLY:
 		return validHouse(d.General.Value);
 	case EventClass::POWERON: case EventClass::POWEROFF: case EventClass::TOGGLE_POWER:
@@ -528,15 +542,30 @@ bool ValidPayload(const EventClass& order)
 }
 }
 
-bool Inject(std::span<const EventClass> orders)
+bool AdvanceNetwork(unsigned expectedCRC)
 {
+	if (Session.Type != GAME_SKIRMISH || !Scen || !YR::Common::OnSimulationThread()) return false;
+	if ((Frame & 255) == 0) {
+		Compute_Game_CRC();
+		return DAT_00AC51FC == expectedCRC;
+	}
+	// Queue_AI_Multiplayer advances once in Compute_Game_CRC, then once
+	// in Fill_Sync_State, even on ticks without orders or a sync report.
+	Scen->RandomNumber();
+	Scen->RandomNumber();
+	return true;
+}
+
+bool Inject(std::span<const EventClass> orders, bool networkReplay)
+{
+	if ((Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) ||
+		(networkReplay && Session.Type != GAME_SKIRMISH)) return false;
 	// Only the recorded commands may reach the simulation. Discard local input
 	// even on empty frames and reject the entire frame before executing any of it.
 	OutList.Init();
 	DoList.Init();
 	MirrorList.Init();
-	if ((Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) ||
-		!PlayerPtr || !PlayerPtr->Class || orders.size() > MAX_EVENTS * 128) return false;
+	if (!PlayerPtr || !PlayerPtr->Class || orders.size() > MAX_EVENTS * 128) return false;
 	for (const auto& order : orders) {
 		if (order.Frame != Frame || order.IsExecuted || unsigned(order.ID) >= unsigned(Houses.Count()) ||
 			!Houses[order.ID] || !(Houses[order.ID]->IsHuman || Houses[order.ID]->IsPlayerControl)) {
@@ -544,16 +573,24 @@ bool Inject(std::span<const EventClass> orders)
 			return false;
 		}
 		switch (order.Type) {
-		case EventClass::SAVEGAME: case EventClass::OPTIONS: case EventClass::EXIT: case EventClass::GAMESPEED:
+		case EventClass::SAVEGAME: case EventClass::OPTIONS: case EventClass::GAMESPEED:
 			continue;
+		case EventClass::EXIT:
+			if (!networkReplay) continue;
+			break;
+		case EventClass::ABOUT_TO_EXIT: case EventClass::FALLBACK_HOST:
+		case EventClass::LATENCYFUDGE: case EventClass::MESSAGE:
+			// Local playback has no host migration, transport delay or live chat.
+			if (networkReplay) continue;
+			break;
 		}
-		if (!ValidPayload(order) || !DoList.Add(order)) {
+		if (!ValidPayload(order, networkReplay) || !DoList.Add(order)) {
 			DoList.Init();
 			return false;
 		}
 	}
 
-	const bool ok = Execute_DoList(1, PlayerPtr->Class->House, nullptr, nullptr, nullptr) != 0;
+	const bool ok = Execute_DoList(1, PlayerPtr->Class->House, nullptr, nullptr, nullptr, networkReplay) != 0;
 	Clean_DoList(nullptr);
 	return ok && !DoList.Count;
 }
@@ -565,8 +602,17 @@ void Queue_AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (YR::Spawn::Replay::Playing()) {
-		if (!YR::Spawn::Replay::Inject(YR::Spawn::Replay::Events()))
-			YR::Spawn::Replay::Abort(L"Unsupported or invalid x64 replay order.");
+		const bool network = YR::Spawn::Replay::PlayingNetwork();
+		const auto& data = YR::Spawn::Replay::FrameData();
+		if (network && (!data.checksum || !YR::Spawn::Replay::AdvanceNetwork(data.crc))) {
+			wchar_t error[160];
+			swprintf_s(error, L"Replay out of sync at frame %d. Check the engine, map and mod versions.", Frame);
+			YR::Spawn::Replay::Abort(error);
+		} else if (!YR::Spawn::Replay::Inject(YR::Spawn::Replay::Events(), network)) {
+			wchar_t error[128];
+			swprintf_s(error, L"Unsupported or invalid x64 replay order at frame %d.", Frame);
+			YR::Spawn::Replay::Abort(error);
+		}
 		return;
 	}
 #endif
@@ -1892,7 +1938,11 @@ void __fastcall Spread_Units_Around_Cell(int start, int count);
 void __fastcall Dump_Packet_Too_Late_Stuff(EventClass *event);
 
 // FUNCTION: GAMEMD 0x0064C380
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClass *net, CDTimerClass<FrameTimerClass> *skip_crc, FrameSyncStruct *their, bool networkReplay)
+#else
 int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClass *net, CDTimerClass<FrameTimerClass> *skip_crc, FrameSyncStruct *their)
+#endif
 {
 	HousesType house;
 	HouseClass *hptr;
@@ -1956,6 +2006,36 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 					continue;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (networkReplay && DoList[j].Type == EventClass::TIMING) {
+					// These are post-execution values. Re-running the live handler
+					// would subtract fog delay twice and reschedule future orders.
+					const auto& timing = DoList[j].Data.Timing;
+					Session.DesiredFrameRate = timing.DesiredFrameRate;
+					Session.MaxAhead = timing.MaxAhead;
+					Session.FrameSendRate = timing.FrameSendRate;
+					DoList[j].IsExecuted = true;
+					continue;
+				}
+				// A recorded IPX quit changes the house, not our window or sockets.
+				// The old Session.Play path would incorrectly turn this house into AI.
+				if (networkReplay && DoList[j].Type == EventClass::EXIT) {
+					if (hptr != PlayerPtr && !hptr->IsGiverUpper && !hptr->LostConnection && Session.NumPlayers > 1)
+						--Session.NumPlayers;
+					hptr->IsGiverUpper = true;
+					if (!CountOtherUndefeatedHumanHouses(hptr)) hptr->Flag_To_Die();
+					DoList[j].IsExecuted = true;
+					continue;
+				}
+				if (networkReplay && DoList[j].Type == EventClass::REMOVEPLAYER) {
+					// Each peer may have issued the same disconnect notification.
+					auto* dropped = Houses[DoList[j].Data.General.Value];
+					if (dropped != PlayerPtr && !dropped->IsGiverUpper && !dropped->LostConnection && Session.NumPlayers > 1)
+						--Session.NumPlayers;
+					dropped->LostConnection = true;
+					// Fall through to the normal REMOVEPLAYER command for Flag_To_Die.
+				}
+#endif
 				if (DoList[j].Type == EventClass::EXIT ||
 					DoList[j].Type == EventClass::OPTIONS ||
 					DoList[j].Type == EventClass::PAGEUSER) {

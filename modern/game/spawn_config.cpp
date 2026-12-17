@@ -305,8 +305,9 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         // Playback launch files are overlays. The recorded lobby is read
         // separately and must never enter the transport or save loaders.
         Config playback;
-        if (load || humans != 1 || force || read.Get("Host") || ini.Is_Present("Tunnel") ||
-            strlen(path) >= sizeof playback.replayFile || !SafePath(path, LocalPath::Replay))
+        // XNA copies the recorded lobby before adding ReplayFile. Ignore
+        // all copied addresses, host flags and roster entries in this overlay.
+        if (load || strlen(path) >= sizeof playback.replayFile || !SafePath(path, LocalPath::Replay))
             return reject(L"Expected an offline .yrrp or .yrpl replay in the game directory.");
         strcpy_s(playback.replayFile, path);
         for (char* c = playback.replayFile; *c; ++c) if (*c == '/') *c = '\\';

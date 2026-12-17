@@ -79,6 +79,8 @@ struct Config {
     }
     const wchar_t* DisplayName(const wchar_t* name) const { return quickMatch ? L"Player" : name; }
     bool HasRoster() const { return mode == Mode::Skirmish || mode == Mode::Network; }
+    // A recorded multiplayer lobby still needs all its houses, but no transport.
+    bool LiveNetwork() const { return mode == Mode::Network && !replayFile[0]; }
     // Initial spectators can stay for the AI battle. Promoting one defeated
     // player must never change the shared decision on that peer alone.
     DefeatAction AfterDefeat(int alive, int humans, bool localDefeat) const
@@ -133,11 +135,11 @@ const Config* Current();
 inline const Config* NetworkConfig()
 {
     const auto* cfg = Current();
-    return cfg && cfg->mode == Mode::Network ? cfg : nullptr;
+    return cfg && cfg->LiveNetwork() ? cfg : nullptr;
 }
 inline const wchar_t* MatchName(const wchar_t* name)
 {
-    const auto* cfg = NetworkConfig();
+    const auto* cfg = Current();
     return cfg ? cfg->DisplayName(name) : name;
 }
 inline bool ChatDisabled()

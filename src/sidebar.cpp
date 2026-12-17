@@ -678,7 +678,7 @@ void SidebarClass::Init_IO(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* lobby = YR::Spawn::Current();
 		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET ||
-			(Session.Type == GAME_SKIRMISH && lobby && lobby->observerShowAI)) {
+			(Session.Type == GAME_SKIRMISH && lobby && (lobby->mode == YR::Spawn::Mode::Network || lobby->observerShowAI))) {
 			// Build the rows once in house order. Don't restart from house 0
 			// per row or append a ninth sentinel when all slots are occupied.
 			for (int index = 0; index < Houses.Count() && DiplomacyNumHouses < 8; ++index) {
