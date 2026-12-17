@@ -40,6 +40,14 @@ class Random2Class {
 			return unsigned(Index1) < TABLE_SIZE && unsigned(Index2) < TABLE_SIZE;
 		}
 		unsigned long long Diagnostic_State_Hash(void) const;
+		bool Restore_Replay_State(int first, int second, const int (&values)[250]) noexcept
+		{
+			if (unsigned(first) >= TABLE_SIZE || unsigned(second) >= TABLE_SIZE) return false;
+			Index1 = first;
+			Index2 = second;
+			for (int i = 0; i < TABLE_SIZE; ++i) Table[i] = values[i];
+			return true;
+		}
 		void Copy_Replay_State(int &first, int &second, int (&values)[250]) const noexcept
 		{
 			first = Index1;

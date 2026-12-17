@@ -128,7 +128,7 @@ static void SpawnConfigChecks()
         rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=90x"),
         "observer marker cannot replace a player or AI start or admit invalid waypoints");
     Check(rejected("PlayerCount=2") && rejected("[Other1]\nName=second") && rejected("ForceMultiplayer=True") &&
-        rejected("[Tunnel]\nPort=5000") && rejected("ReplayFile=x.yrpl"),
+        rejected("[Tunnel]\nPort=5000") && rejected("ReplayFile=../x.yrpl"),
         "spawn refuses incomplete network and playback requests before launching an offline scenario");
     Check(rejected("AIPlayers=8") && rejected("Seed=4294967296") && rejected("GameSpeed=1x") &&
         rejected("IsSpectator=yes") && rejected("AIPlayers=1\n[IsSpectator]\nMulti2=yes") &&

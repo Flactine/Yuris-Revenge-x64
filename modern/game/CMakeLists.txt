@@ -32,6 +32,8 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     spawn_config.cpp
     spawn_statistics.cpp
     spawn_replay.cpp
+    spawn_replay_reader.cpp
+    spawn_playback.cpp
     spawn_network.cpp
     spawn_skirmish.cpp
     spawn_load.cpp

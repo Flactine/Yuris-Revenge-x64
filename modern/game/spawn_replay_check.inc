@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/spawn_replay.h"
+#include "game/spawn_playback.h"
+#include "game/spawn_replay_orders.h"
+#include "game/spawn_replay_reader.h"
 
 static void SpawnReplayChecks()
 {
@@ -49,6 +52,8 @@ static void SpawnReplayChecks()
     };
     const std::string map = "[Map]\r\nTheater=SNOW\r\n";
     Check(write("spawn.ini", launch) && write("spawnmap.ini", map), "prepare isolated replay inputs");
+    const auto savedSession = Session.Type;
+    Session.Type = GAME_SKIRMISH;
     const auto savedSpeed = Options.GameSpeed;
     Options.GameSpeed = 4;
     const auto hash = Scen->RandomNumber.Diagnostic_State_Hash();
@@ -116,6 +121,58 @@ static void SpawnReplayChecks()
         stream[events + 2] == 2 && stream[events + 7] == char(0xcd) && stream[events + 30] == 0 &&
         u32(stream, next) == 1 && !u32(stream, next + 8) && u32(stream, next + 12) == 0xffffffffu,
         "raw DEFLATE blocks, sanitized accepted orders, unchanged view and replay terminator");
+    Config playback;
+    const std::string overlay = "[Settings]\nReplayFile=Replays/test.yrrp\nReplayFreeCamera=1\n"
+        "ReplayPlaybackSpeed=60\nReplayShowSelections=0\nEnableReplayRecording=yes\n";
+    Check(!ParseConfig(overlay + "LoadSaveGame=yes\n", playback, error) &&
+        !ParseConfig("[Settings]\nReplayFile=test.yrrp\nReplayPlaybackSpeed=2001\n", playback, error) &&
+        ParseConfig(overlay, playback, error), "parse local replay options only");
+    Check(write("spawnmap.ini", map + "x") && !Replay::PreparePlayback(playback, error) &&
+        !Replay::Playing() && write("spawnmap.ini", map), "reject stale map without replacing it");
+    const bool opened = Replay::PreparePlayback(playback, error);
+    Check(opened && Replay::Playing() && playback.mode == Mode::Skirmish && playback.aiPlayers == 1 &&
+        !playback.writeStatistics && !playback.recordReplay && playback.disableSaveLoad && !playback.autoSaveInterval &&
+        playback.replayPlaybackSpeed == 60 && playback.replayFreeCamera && !playback.replayShowSelections &&
+        playback.gameSpeed == 4, "restore recorded lobby without recording or autosaving playback");
+    if (opened) {
+        const bool active = GameActive;
+        GameActive = true;
+        Scen->RandomNumber();
+        Replay::RestoreInitialState();
+        Check(Scen->RandomNumber.Diagnostic_State_Hash() == hash, "restore recording random state before map load");
+        Check(Replay::PrepareFrame(0) && Replay::Events().size() == 300 &&
+            Replay::Events().back().Type == EventClass::MEGAMISSION && Replay::FrameData().speed == 4 &&
+            Replay::FrameData().crc == 0x12345678, "read recorded commands across block boundary");
+        Replay::CompleteFrame();
+        Check(Replay::Playing() && Replay::PrepareFrame(1) && Replay::Events().empty() &&
+            Replay::FrameData().speed == -1, "advance playback without repeating commands");
+        Replay::CompleteFrame();
+        Check(!Replay::Playing() && !GameActive, "stop at final recorded tick");
+        GameActive = active;
+        Replay::ClosePlayback();
+    }
+    Replay::Metadata meta;
+    Replay::DecodedFrame decoded;
+    const auto damage = [&](size_t at) {
+        if (at >= bytes.size()) return false;
+        auto bad = bytes;
+        bad[at] ^= char(0xff);
+        return write(cfg.replayFileOut, bad) && !Replay::Open(cfg.replayFileOut, meta, error);
+    };
+    const size_t base = 1084 + launch.size() + map.size() + 5;
+    Check(damage(4) && damage(24) && damage(base - 1) && damage(base + first + 12) &&
+        damage(base + events) && damage(base + events + 100) && damage(stats + 4),
+        "reject invalid version, cursors, block, native marker, event, padding and statistics");
+    if (stats > 12 && stats <= bytes.size()) {
+        auto bad = bytes;
+        bad[stats - 1] = 1;
+        Check(write(cfg.replayFileOut, bad) && Replay::Open(cfg.replayFileOut, meta, error) &&
+            Replay::ReadFrame(0, decoded, error) && !Replay::ReadFrame(1, decoded, error),
+            "invalid terminator withholds the last frame");
+    }
+    Check(write(cfg.replayFileOut, bytes) && Replay::Open(cfg.replayFileOut, meta, error) &&
+        !Replay::ReadFrame(1, decoded, error), "reject seeking beyond initial frame");
+    Replay::ClosePlayback();
     Replay::Snapshot(&cfg);
     Replay::Begin(&cfg);
     if (Replay::Active()) {
@@ -137,6 +194,44 @@ static void SpawnReplayChecks()
     Replay::Snapshot(&cfg);
     Replay::Begin(&cfg);
     Check(!Replay::Active() && read() == bytes, "missing required map preserves previous replay");
+    Check(write(cfg.replayFileOut, bytes.substr(0, bytes.size() / 2)) &&
+        !Replay::Open(cfg.replayFileOut, meta, error), "truncated recording rejected before map load");
+    Replay::ClosePlayback();
+
+    // An archive campaign has no loose map or STAT chunk. Feed a real
+    // recorded command from the reader to the normal game executor.
+    const auto mission = std::string("[Settings]\nScenario=SOV01UMD.MAP\nIsSinglePlayer=yes\n") +
+        "EnableReplayRecording=yes\nReplayFileOut=Replays/test.yrrp\n";
+    Session.Type = GAME_NORMAL;
+    if (parse(mission) && write("spawn.ini", mission) && ParseConfig(overlay, playback, error)) {
+        HouseTypeClass country("RPLCAM");
+        HouseClass owner(&country);
+        owner.IsHuman = true;
+        auto* player = PlayerPtr;
+        const int savedFrame = Frame;
+        PlayerPtr = &owner;
+        Frame = 0;
+        Replay::Snapshot(&cfg);
+        Replay::Begin(&cfg);
+        if (Replay::Active()) {
+            EventClass order;
+            memset(&order, 0, sizeof order);
+            order.ID = static_cast<char>(owner.HeapID);
+            order.Type = EventClass::DESTRUCT;
+            Replay::Accept(order);
+            Replay::EndFrame(0);
+            Replay::Finish();
+        }
+        Check(Replay::PreparePlayback(playback, error) && playback.mode == Mode::Mission &&
+            !strcmp(playback.scenario, "SOV01UMD.MAP") && Replay::PrepareFrame(0) &&
+            Replay::Inject(Replay::Events()) && owner.IsToDie, "execute native campaign recording without loose map");
+        Replay::ClosePlayback();
+        Frame = savedFrame;
+        PlayerPtr = player;
+    } else {
+        Check(false, "prepare campaign recording fixture");
+    }
+    Session.Type = savedSession;
     DeleteFileA(cfg.replayFileOut);
     DeleteFileW(L"spawn.ini");
     RemoveDirectoryW(L"Replays");

@@ -2,6 +2,7 @@
 #include "always.h"
 #include "game/spawn_statistics.h"
 #include "game/spawn_replay.h"
+#include "game/spawn_playback.h"
 #include "../unicode_text.h"
 #include "geometry.h"
 #include "globals.h"
@@ -180,7 +181,7 @@ void BeginStatistics()
 {
     // Loaded campaigns and playback must never open the client's result log.
     phase = Phase::Idle;
-    if (!Current() || Session.Play || (Session.Type != GAME_SKIRMISH && Session.Type != GAME_IPX)) return;
+    if (!Current() || Replay::Playing() || Session.Play || (Session.Type != GAME_SKIRMISH && Session.Type != GAME_IPX)) return;
     const bool text = ClientResultsRequested();
     if (text || StatisticsEnabled() || Replay::Active()) phase = Phase::Playing;
     if (phase == Phase::Playing) startTime = int(std::time(nullptr));

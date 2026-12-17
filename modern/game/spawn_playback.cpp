@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "game/spawn_playback.h"
+#include "geometry.h"
+#include "globals.h"
+#include "goptions.h"
+#include "scenario.h"
+#include "session.h"
+#include "game/spawn_replay_reader.h"
+#include <windows.h>
+#include <algorithm>
+
+namespace YR::Spawn::Replay {
+namespace {
+Metadata initial;
+DecodedFrame current;
+
+// The client restores this file before launch. Never extract replay contents
+// into the game directory or silently simulate against a stale lobby map.
+bool SameMap(const std::string& expected)
+{
+    if (expected.empty()) return false;
+    HANDLE file = CreateFileW(L"spawnmap.ini", GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool same = GetFileSizeEx(file, &size) && size.QuadPart == static_cast<LONGLONG>(expected.size());
+    char buffer[32768];
+    for (size_t pos = 0; same && pos < expected.size(); pos += sizeof buffer) {
+        const DWORD count = static_cast<DWORD>((std::min)(sizeof buffer, expected.size() - pos));
+        DWORD read = 0;
+        same = ReadFile(file, buffer, count, &read, nullptr) && read == count &&
+            !memcmp(buffer, expected.data() + pos, count);
+    }
+    CloseHandle(file);
+    return same;
+}
+}
+
+void ClosePlayback()
+{
+    playing = false;
+    Close();
+    current = {};
+    initial = {};
+}
+
+bool PreparePlayback(Config& request, std::wstring& error)
+{
+    ClosePlayback();
+    if (Session.Record || Session.Play) {
+        error = L"Do not combine legacy recording or playback with ReplayFile.";
+        return false;
+    }
+    Config recorded;
+    if (!Open(request.replayFile, initial, error) || !ParseConfig(initial.ini, recorded, error)) {
+        ClosePlayback();
+        return false;
+    }
+    if (recorded.replayFile[0] ||
+        !((recorded.mode == Mode::Mission && initial.mode == GAME_NORMAL) ||
+          (recorded.mode == Mode::Skirmish && initial.mode == GAME_SKIRMISH))) {
+        error = L"Only native x64 offline campaign and skirmish recordings can be played.";
+        ClosePlayback();
+        return false;
+    }
+    if (!_stricmp(recorded.scenario, "spawnmap.ini") ? !SameMap(initial.map) : !initial.map.empty()) {
+        error = L"Map mismatch. Restore the replay's original spawnmap.ini through the client.";
+        ClosePlayback();
+        return false;
+    }
+    std::string{}.swap(initial.ini);
+    std::string{}.swap(initial.map);
+    recorded.seed = static_cast<unsigned>(initial.seed);
+    recorded.gameSpeed = initial.speed;
+    recorded.recordReplay = recorded.writeStatistics = false;
+    recorded.disableGameSpeed = recorded.disableSaveLoad = recorded.skipScoreScreen = true;
+    recorded.autoSaveInterval = 0;
+    strcpy_s(recorded.replayFile, request.replayFile);
+    recorded.replayPlaybackSpeed = request.replayPlaybackSpeed;
+    recorded.replayFreeCamera = request.replayFreeCamera;
+    recorded.replayShowSelections = request.replayShowSelections;
+    request = recorded;
+    playing = true;
+    return true;
+}
+
+void RestoreInitialState()
+{
+    // Header and both random cursors have already been checked by Open.
+    Seed = initial.seed;
+    Scen->UniqueID = initial.uniqueID;
+    Scen->RandomNumber.Restore_Replay_State(initial.first, initial.second, initial.table);
+}
+
+const DecodedFrame& FrameData() { return current; }
+std::span<const EventClass> Events() { return current.events; }
+
+void Abort(const wchar_t* reason)
+{
+    if (!playing) return;
+    playing = false;
+    GameActive = PlayerWins = PlayerLoses = PlayerAborts = PlayerRestarts = false;
+    // Queue_AI can still hold a view of current.events until it returns.
+    if (reason) Fail(reason);
+}
+
+bool PrepareFrame(int frame)
+{
+    if (!playing) return false;
+    std::wstring error;
+    if (ReadFrame(frame, current, error)) return true;
+    Abort(error.c_str());
+    return false;
+}
+
+void CompleteFrame()
+{
+    if (!playing) return;
+    if (current.frame == initial.lastFrame) Abort(nullptr);
+    else if (!GameActive || PlayerWins || PlayerLoses || PlayerAborts || PlayerRestarts)
+        Abort(L"Replay ended early. Check the game version, map and mod files.");
+}
+}

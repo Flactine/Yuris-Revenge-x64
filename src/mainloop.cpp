@@ -72,6 +72,10 @@
 #include "game/spawn_save.h"
 #include "game/spawn.h"
 #include "game/spawn_replay.h"
+#include "game/spawn_playback.h"
+#include "game/spawn_replay_reader.h"
+#include "game/extensions/extension_ui.h"
+#include "index.h"
 #include "stringtable.h"
 #include "game/engine_commands.h"
 #include "game/performance_hud.h"
@@ -471,6 +475,92 @@ static inline void Do_Record_Playback()
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct ReplayView {
+	int fps = 0;
+	int fraction = 0;
+	DWORD deadline = 0;
+	Point2D camera{};
+	bool has_camera = false;
+
+	bool ExitRequested()
+	{
+		if (GameExit::Has_Match_Close_Request() || GameExit::Is_Application_Exit_Queued()) return true;
+		if (!GameInFocus) return false;
+		// Consume local input without dispatching game commands. A short ESC
+		// tap can already have been released when the next frame arrives.
+		for (int i = 0; i < 64 && Keyboard->Check(); ++i) {
+			const auto key = Keyboard->Get();
+			if ((key & ~(WWKEY_SHIFT_BIT | WWKEY_ALT_BIT | WWKEY_CTRL_BIT | WWKEY_VK_BIT)) == KN_ESC)
+				return true;
+		}
+		return Keyboard->Down(KN_ESC);
+	}
+
+	void Apply(const YR::Spawn::Config& cfg, const YR::Spawn::Replay::DecodedFrame& data)
+	{
+		if (Frame == 0) has_camera = false;
+		if (Frame == 0 || data.speed >= 0 || !fps) {
+			const int speed = data.speed >= 0 ? data.speed : cfg.gameSpeed;
+			fps = cfg.replayPlaybackSpeed > 0 ? cfg.replayPlaybackSpeed :
+				(speed <= 0 ? 60 : speed == 1 ? 45 : 60 / speed);
+			fraction = 0;
+			deadline = Session.ProcessTimer;
+		}
+
+		DAT_00ABCE14 = 0;
+		if (cfg.replayFreeCamera && GameInFocus) {
+			if (Keyboard->Down(KN_LEFT)) DAT_00ABCE14 |= 0x100;
+			if (Keyboard->Down(KN_RIGHT)) DAT_00ABCE14 |= 0x1000;
+			if (Keyboard->Down(KN_UP)) DAT_00ABCE14 |= 0x01;
+			if (Keyboard->Down(KN_DOWN)) DAT_00ABCE14 |= 0x10;
+		} else if (!cfg.replayFreeCamera && TacticalMap) {
+			if (data.camera) {
+				camera = Point2D(data.x, data.y);
+				has_camera = true;
+			}
+			// Frames without a camera delta still follow the recorded viewport.
+			const auto pos = TacticalMap->Get_Tactical_Position();
+			if (has_camera && (pos.X != camera.X || pos.Y != camera.Y)) {
+				TacticalMap->Set_Tactical_Position(camera);
+				camera = TacticalMap->Get_Tactical_Position(); // clamped to this resolution
+			}
+		}
+
+		if (!cfg.replayShowSelections || !data.selection) return;
+		// Only visit changed selections, preserving the recorded order without
+		// invoking Select(), which can raise triggers and play unit responses.
+		for (int i = 0; i < CurrentObject.Count(); ++i) {
+			if (auto* object = CurrentObject[i]) object->IsSelected = false;
+		}
+		CurrentObject.Reset_Active();
+		if (Map.Object_To_Follow()) Map.Set_To_Follow(nullptr);
+		for (const int id : data.ids) {
+			const auto* node = TargetTracker.Find_Index(id);
+			auto* object = node ? dynamic_cast<ObjectClass*>(node->Data) : nullptr;
+			if (object && object->Is_Techno() && object->IsActive && !object->IsInLimbo &&
+				!object->IsSelected && CurrentObject.Add(object)) object->IsSelected = true;
+		}
+		GameExtensions::SelectionChanged();
+		Map.Flag_To_Redraw();
+	}
+
+	void Wait()
+	{
+		// Keep sub-millisecond remainders, without modifying the game speed
+		// option or feeding playback pacing back into simulation events.
+		fraction += 1000;
+		deadline += fraction / fps;
+		fraction %= fps;
+		const DWORD now = timeGetTime();
+		const LONG remaining = static_cast<LONG>(deadline - now);
+		if (remaining > 0) Sleep(static_cast<DWORD>(remaining));
+		else if (remaining < -1000 / fps) deadline = now; // no catch-up burst after a stall
+	}
+};
+ReplayView replay_view;
+}
+
 static void Client_Autosave(const YR::Spawn::Config& cfg)
 {
 	static YR::Spawn::AutoSaveRotation rotation;
@@ -505,6 +595,13 @@ bool Main_Loop(void)
 		return !GameActive;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool replay = YR::Spawn::Replay::Playing();
+	if (replay && replay_view.ExitRequested()) {
+		YR::Spawn::Replay::Abort(nullptr);
+		return true;
+	}
+#endif
 	DAT_00ABCD58 = true;
 
 	while (!GameInFocus) {
@@ -586,7 +683,11 @@ bool Main_Loop(void)
 			}
 		}
 	} else if (Session.Type == GAME_NORMAL && !DAT_00A8EDDC) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!replay) Options.GameSpeed = 2;
+#else
 		Options.GameSpeed = 2;
+#endif
 		FrameTimer = 2;
 	} else {
 		FrameTimer = Options.GameSpeed;
@@ -614,6 +715,20 @@ bool Main_Loop(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Paused/held passes above do not advance the simulation or the stream.
+	if (replay) {
+		if (!YR::Spawn::Replay::PrepareFrame(Frame)) {
+			DAT_00ABCD58 = false;
+			return true;
+		}
+		const auto* request = YR::Spawn::Current();
+		if (!request) {
+			YR::Spawn::Replay::Abort(L"Missing replay configuration.");
+			DAT_00ABCD58 = false;
+			return true;
+		}
+		replay_view.Apply(*request, YR::Spawn::Replay::FrameData());
+	}
 	FrameCost::Begin(Frame, [](unsigned index) -> const char* {
 		if (index >= static_cast<unsigned>(AnimTypes.Count()) || !AnimTypes[index]) return nullptr;
 		return AnimTypes[index]->IniName;
@@ -631,6 +746,7 @@ bool Main_Loop(void)
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Timer input_part(FrameCost::InputMap);
+			if (!replay) {
 #endif
 			Map.Input(input, x, y);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -644,6 +760,7 @@ bool Main_Loop(void)
 				Ipx.Store_Stats();
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			}
 			input_part.Next(FrameCost::InputFog);
 #endif
 			Update_Fogged_Objects();
@@ -653,7 +770,7 @@ bool Main_Loop(void)
 			const bool netRate = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2;
 			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
 				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
-			YR::PerfHud::Tick(targetFps);
+			YR::PerfHud::Tick(replay ? replay_view.fps : targetFps);
 			input_part.Stop();
 			input_cost.Stop();
 			FrameCost::Timer render_cost(FrameCost::Render);
@@ -671,9 +788,11 @@ bool Main_Loop(void)
 	drag_select_aborted = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::View();
-#endif
+	if (!replay && YR::Spawn::Replay::Active()) YR::Spawn::Replay::View();
+	if (!replay && (Session.Record || Session.Play)) {
+#else
 	if (Session.Record || Session.Play) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer playback_cost(FrameCost::Playback);
 #endif
@@ -687,8 +806,8 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	sort_cost.Stop();
-	if (const auto* request = YR::Spawn::Current()) Client_Autosave(*request);
-	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved && !YR::Spawn::SaveLoadDisabled()) {
+	if (const auto* request = YR::Spawn::Current(); request && !replay) Client_Autosave(*request);
+	if (!replay && Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved && !YR::Spawn::SaveLoadDisabled()) {
 #else
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
 #endif
@@ -752,6 +871,7 @@ bool Main_Loop(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (replay) DAT_00ABCE14 = 0;
 	tail_cost.Next(FrameCost::PlanningMessages);
 #endif
 	Planning_Free_Nodes();
@@ -773,7 +893,8 @@ bool Main_Loop(void)
 #endif
 	Queue_AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::EndFrame(Frame);
+	if (replay) YR::Spawn::Replay::CompleteFrame();
+	else if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::EndFrame(Frame);
 	tail_cost.Next(FrameCost::PlanningCleanup);
 	YR::Common::Engine::DrainCaptures();
 #endif
@@ -786,6 +907,10 @@ bool Main_Loop(void)
 	tail_cost.Stop();
 	FrameCost::EndWork();
 	GameTrace::Capture_Frame();
+	if (replay && !GameActive) {
+		DAT_00ABCD58 = false;
+		return true;
+	}
 #endif
 
 	if (!PlayerWins && !PlayerLoses && !PlayerRestarts && !PlayerAborts) {
@@ -876,6 +1001,11 @@ void Sync_Delay(void)
 {
 	SpareTicks += FrameTimer;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::Playing() && !Scen->HoldCount && replay_view.fps > 0) {
+		replay_view.Wait();
+	} else
+#endif
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		while (NetFrameTimer) {
 			Call_Back();

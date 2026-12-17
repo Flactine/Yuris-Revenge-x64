@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "geometry.h"
+#include "game/spawn_replay_reader.h"
+#include "../unicode_text.h"
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <string_view>
+#include <utility>
+
+namespace YR::Spawn::Replay {
+namespace {
+#pragma pack(push, 1)
+struct Header {
+    unsigned magic, version, size;
+    int mode, uniqueID, seed, first, second, table[250];
+    unsigned iniBytes, mapBytes, speed;
+    std::int64_t timestamp;
+    unsigned lastFrame, flags;
+    std::uint64_t checkpointOffset;
+    unsigned checkpointBytes;
+    std::uint64_t statsOffset;
+    unsigned statsBytes;
+};
+#pragma pack(pop)
+struct FrameHeader { int frame, count; unsigned flags; };
+static_assert(sizeof(Header) == 1084 && sizeof(FrameHeader) == 12);
+static_assert(sizeof(EventClass) == 111 && offsetof(EventClass, Data) == 7);
+
+enum : unsigned { Camera = 1, Selection = 2, CRC = 8, Extension = 16, Speed = 64 };
+
+// ParseConfig has already validated the local name. Pin each parent against
+// rename until the leaf is open. A nested junction must not escape the game.
+HANDLE OpenLocal(const char* relative)
+{
+    if (!relative || !*relative || strlen(relative) >= MAX_PATH) return INVALID_HANDLE_VALUE;
+    auto path = Unicode::Wide(relative);
+    if (path.find_first_of(L":*?\"<>|\r\n\t") != path.npos) return INVALID_HANDLE_VALUE;
+    const auto dot = path.rfind(L'.');
+    if (dot == path.npos || (_wcsicmp(path.c_str() + dot, L".yrrp") &&
+        _wcsicmp(path.c_str() + dot, L".yrpl"))) return INVALID_HANDLE_VALUE;
+    struct Parents {
+        HANDLE handles[MAX_PATH / 2];
+        unsigned count = 0;
+        ~Parents() { while (count) CloseHandle(handles[--count]); }
+    } parents;
+    for (size_t start = 0;;) {
+        const auto end = path.find_first_of(L"\\/", start);
+        const bool leaf = end == path.npos;
+        const auto part = std::wstring_view(path).substr(start, end - start);
+        if (part.empty() || part.front() == L'.' || part.back() == L'.' || part.back() == L' ')
+            return INVALID_HANDLE_VALUE;
+        if (!leaf) path[end] = 0;
+        const HANDLE handle = CreateFileW(path.c_str(), leaf ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT |
+            (leaf ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS), nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return handle;
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == leaf ||
+            (leaf && info.nNumberOfLinks != 1)) {
+            CloseHandle(handle);
+            return INVALID_HANDLE_VALUE;
+        }
+        if (leaf) return handle;
+        parents.handles[parents.count++] = handle;
+        path[end] = L'\\';
+        start = end + 1;
+    }
+}
+
+// Only the transport envelope is checked here. Scenario-dependent validation
+// (house, type and target IDs) belongs to the game queue after map loading.
+bool ValidEnvelope(const EventClass& event, int frame)
+{
+    switch (event.Type) {
+    case EventClass::EMPTY: case EventClass::FRAMEINFO: case EventClass::FRAMESYNC:
+    case EventClass::RESPONSE_TIME: case EventClass::TIMING: case EventClass::PROCESS_TIME:
+    case EventClass::MEGAFRAMEINFO: case EventClass::PACKET_TIMING: case EventClass::OPTIONS:
+    case EventClass::ADDRESS_CHANGE: case EventClass::ADDPLAYER: case EventClass::PAGEUSER:
+        return false;
+    }
+    if (event.Type >= EventClass::LAST_EVENT || reinterpret_cast<const unsigned char*>(&event)[1] ||
+        event.Frame < 0 || event.Frame > frame) return false;
+    static constexpr char zeros[sizeof(EventClass::EventData)]{};
+    const unsigned n = EventClass::EventLength[event.Type];
+    return n <= sizeof zeros && !memcmp(event.Data.DataBuffer + n, zeros, sizeof zeros - n);
+}
+
+struct Reader {
+    HANDLE file = INVALID_HANDLE_VALUE;
+    std::uint64_t remaining{};
+    unsigned char block[32768];
+    size_t index{}, length{};
+    bool final{};
+    int next{}, last{};
+    DecodedFrame staged;
+
+    ~Reader() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
+
+    bool Raw(void* data, DWORD size)
+    {
+        DWORD got;
+        return ReadFile(file, data, size, &got, nullptr) && got == size;
+    }
+
+    bool HeaderAndInputs(Metadata& meta)
+    {
+        LARGE_INTEGER size{};
+        Header h;
+        if (!GetFileSizeEx(file, &size) || !Raw(&h, sizeof h) || h.magic != 0x50525259 ||
+            h.version != 1 || h.size != sizeof h || h.flags != 3 || h.checkpointOffset || h.checkpointBytes ||
+            (h.mode != 0 && h.mode != 3 && h.mode != 5) || h.uniqueID < 0 || h.uniqueID == INT_MAX ||
+            unsigned(h.first) >= 250 || unsigned(h.second) >= 250 || h.speed > 6 || h.lastFrame >= INT_MAX ||
+            !h.iniBytes || h.iniBytes > (1u << 20) || h.mapBytes > (32u << 20)) return false;
+
+        const auto bytes = std::uint64_t(size.QuadPart);
+        const auto offset = sizeof h + h.iniBytes + h.mapBytes;
+        if (h.statsBytes > 32776 || bytes < offset + h.statsBytes ||
+            h.statsOffset != (h.statsBytes ? bytes - h.statsBytes : 0)) return false;
+        remaining = bytes - offset - h.statsBytes;
+        // At least one 12-byte header per frame, X64 marker, terminator and one stored block.
+        if (remaining < 12ull * (h.lastFrame + 1) + 8 + 12 + 5) return false;
+        if (h.statsBytes) {
+            LARGE_INTEGER pos{};
+            pos.QuadPart = h.statsOffset;
+            unsigned stat[2];
+            if (h.statsBytes <= sizeof stat || !SetFilePointerEx(file, pos, nullptr, FILE_BEGIN) ||
+                !Raw(stat, sizeof stat) || stat[0] != 0x54415453 || stat[1] != h.statsBytes - sizeof stat)
+                return false;
+            pos.QuadPart = sizeof h;
+            if (!SetFilePointerEx(file, pos, nullptr, FILE_BEGIN)) return false;
+        }
+        meta.mode = h.mode;
+        meta.uniqueID = h.uniqueID;
+        meta.seed = h.seed;
+        meta.first = h.first;
+        meta.second = h.second;
+        memcpy(meta.table, h.table, sizeof h.table);
+        meta.speed = int(h.speed);
+        last = meta.lastFrame = int(h.lastFrame);
+        meta.ini.resize(h.iniBytes);
+        meta.map.resize(h.mapBytes);
+        return Raw(meta.ini.data(), h.iniBytes) && (!h.mapBytes || Raw(meta.map.data(), h.mapBytes));
+    }
+
+    // The x64 writer emits only byte-aligned, uncompressed RFC 1951 blocks.
+    // The final one may be empty if the terminator filled the previous block.
+    bool Refill()
+    {
+        unsigned char wire[5];
+        if (final || remaining < sizeof wire || !Raw(wire, sizeof wire) || wire[0] > 1) return false;
+        final = wire[0] != 0;
+        const unsigned count = wire[1] | (unsigned(wire[2]) << 8);
+        const unsigned inverse = wire[3] | (unsigned(wire[4]) << 8);
+        remaining -= sizeof wire;
+        if ((count ^ inverse) != 65535 || count > sizeof block || count > remaining ||
+            (final ? count != remaining : count != sizeof block)) return false;
+        remaining -= count;
+        index = 0;
+        length = count;
+        return !count || Raw(block, count);
+    }
+
+    bool Take(void* out, size_t bytes)
+    {
+        auto* p = static_cast<unsigned char*>(out);
+        while (bytes) {
+            if (index == length && !Refill()) return false;
+            const size_t available = length - index;
+            const size_t n = bytes < available ? bytes : available;
+            memcpy(p, block + index, n);
+            index += n;
+            p += n;
+            bytes -= n;
+        }
+        return true;
+    }
+
+    bool Decode()
+    {
+        FrameHeader h;
+        if (!Take(&h, sizeof h) || h.frame != next || unsigned(h.count) > 16384 ||
+            (h.flags & ~(Camera | Selection | CRC | Speed | Extension)) ||
+            bool(h.flags & Extension) != (next == 0)) return false;
+        staged.frame = next;
+        staged.camera = (h.flags & Camera) != 0;
+        staged.selection = (h.flags & Selection) != 0;
+        staged.checksum = (h.flags & CRC) != 0;
+        staged.speed = -1;
+        staged.x = staged.y = 0;
+        staged.crc = 0;
+        staged.ids.clear();
+        if (staged.camera) {
+            int xy[2];
+            if (!Take(xy, sizeof xy) || xy[0] < -65536 || xy[0] > 65536 || xy[1] < -65536 || xy[1] > 65536)
+                return false;
+            staged.x = xy[0];
+            staged.y = xy[1];
+        }
+        if (staged.selection) {
+            unsigned count;
+            if (!Take(&count, 4) || count > 4096) return false;
+            staged.ids.resize(count);
+            if (!Take(staged.ids.data(), count * 4)) return false;
+            for (int id : staged.ids) if (id < 0) return false;
+        }
+        if (staged.checksum && !Take(&staged.crc, 4)) return false;
+        if ((h.flags & Speed) && (!Take(&staged.speed, 4) || unsigned(staged.speed) > 6)) return false;
+        if (next == 0) {
+            unsigned marker[2];
+            if (!Take(marker, sizeof marker) || marker[0] != 4 || marker[1] != 0x01343658) return false;
+        }
+        staged.events.resize(h.count);
+        if (!Take(staged.events.data(), staged.events.size() * sizeof(EventClass))) return false;
+        for (const auto& ev : staged.events) if (!ValidEnvelope(ev, next)) return false;
+        if (next != last) return true;
+        FrameHeader stop;
+        if (!Take(&stop, sizeof stop) || stop.frame != -1 || stop.count || stop.flags || index != length)
+            return false;
+        return final || (Refill() && final && !length);
+    }
+};
+std::unique_ptr<Reader> current;
+}
+
+bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error)
+{
+    Close();
+    error.clear();
+    auto reader = std::make_unique<Reader>();
+    reader->file = OpenLocal(relativeUtf8);
+    if (reader->file == INVALID_HANDLE_VALUE) {
+        error = L"Cannot open the local replay. Check ReplayFile and avoid links and junctions.";
+        return false;
+    }
+    Metadata meta;
+    if (!reader->HeaderAndInputs(meta) || !reader->Decode()) {
+        error = L"Invalid or incomplete x64 YRRP recording. Only native x64 recordings are supported.";
+        return false;
+    }
+    out = std::move(meta);
+    current = std::move(reader);
+    return true;
+}
+
+bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
+{
+    error.clear();
+    if (!current || expectedFrame != current->next || (expectedFrame && !current->Decode())) {
+        Close();
+        error = L"Invalid or out-of-sequence x64 replay frame " + std::to_wstring(expectedFrame) + L".";
+        return false;
+    }
+    std::swap(out, current->staged);
+    if (current->next++ == current->last) Close();
+    return true;
+}
+
+void Close() { current.reset(); }
+}

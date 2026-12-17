@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn_save.h"
+#include "game/spawn_playback.h"
 #include "game/client_assets.h"
 #include "ccfile.h"
 #include "geometry.h"
@@ -138,10 +139,11 @@ bool Prepare()
 {
     std::wstring error;
     if (!ReadConfig(request, error)) return Fail(error.c_str());
+    if (request.replayFile[0] && !Replay::PreparePlayback(request, error)) return Fail(error.c_str());
     if (request.mode != Mode::Network && (request.mode == Mode::Load || !request.disableSaveLoad)
         && !CheckSaveDirectory(request, false))
         return Fail(L"Cannot access [Settings] SavedGameDir. Use a local folder without links or junctions.");
-    if (request.mode != Mode::Mission) {
+    if (request.mode != Mode::Mission && !Replay::Playing()) {
         char suffix[3] = "MD", path[16], value[16]{};
         ReadAssetSuffix(suffix);
         sprintf_s(path, ".\\RA2%s.INI", suffix);

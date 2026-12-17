@@ -1081,6 +1081,7 @@ static void CountriesChecks()
 #include "spawn_config_check.inc"
 #include "spawn_statistics_check.inc"
 #include "spawn_replay_check.inc"
+#include "spawn_replay_orders_check.inc"
 #include "spawn_load_check.inc"
 
 int main()
@@ -1098,6 +1099,7 @@ int main()
     SpawnConfigChecks();
     SpawnStatisticsChecks();
     SpawnReplayChecks();
+    SpawnReplayOrderChecks();
     SpawnLoadChecks();
     YR::Tests::TerrainImageOwnership::Run(Check);
     YR::Tests::AIReachability::Run(Check);

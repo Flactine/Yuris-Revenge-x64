@@ -12,6 +12,7 @@
 #include "game/ares_ui.h"
 #include "game/spawn.h"
 #include "game/spawn_replay.h"
+#include "game/spawn_playback.h"
 #endif
 
 extern int WestwoodOnline_GameID;
@@ -855,7 +856,8 @@ bool Read_Scenario(char const * fname)
 		strcpy(Scen->ScenarioName, name);
 	} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::Spawn::Replay::Snapshot();
+		if (YR::Spawn::Replay::Playing()) YR::Spawn::Replay::RestoreInitialState();
+		else YR::Spawn::Replay::Snapshot();
 #endif
 		read_ok = Read_Scenario_INI(name, true);
 	}

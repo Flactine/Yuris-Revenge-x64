@@ -7,6 +7,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
 #include "game/spawn_replay.h"
+#include "game/spawn_playback.h"
+#include "game/spawn_replay_orders.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
@@ -436,9 +438,138 @@ namespace Game { extern unsigned char EnableMPSyncDebug; }
 static void Queue_AI_Normal(void);
 static void Queue_Playback(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Spawn::Replay {
+namespace {
+bool ValidCell(int x, int y)
+{
+	return unsigned(x) < MAP_CELL_W && unsigned(y) < MAP_CELL_H;
+}
+
+bool ValidObject(const xTargetClass& target)
+{
+	// An order can refer to a destroyed object. Never let an existing non-object
+	// reach the unchecked ObjectClass casts in the legacy target helpers.
+	if (target.RTTI != RTTI_ABSTRACT || target.ID <= 0) return false;
+	auto* object = target.As_Abstract();
+	return !object || dynamic_cast<ObjectClass*>(object);
+}
+
+bool ValidTarget(const xTargetClass& target)
+{
+	if (target.RTTI == RTTI_NONE) return true;
+	if (target.RTTI == RTTI_CELL) return ValidCell(target.ID % 1000, target.ID / 1000);
+	return ValidObject(target);
+}
+
+bool ValidProduction(RTTIType type, int id, BOOL naval, bool allowCurrent)
+{
+	if (naval != 0 && naval != 1) return false;
+	const auto valid = [=](auto& types) {
+		return (allowCurrent && id == -1) ||
+			(unsigned(id) < unsigned(types.Count()) && types[id]);
+	};
+	switch (type) {
+	case RTTI_UNIT: case RTTI_UNITTYPE: return valid(UnitTypes);
+	case RTTI_INFANTRY: case RTTI_INFANTRYTYPE: return valid(InfantryTypes);
+	case RTTI_AIRCRAFT: case RTTI_AIRCRAFTTYPE: return valid(AircraftTypes);
+	case RTTI_BUILDING: case RTTI_BUILDINGTYPE: return valid(BuildingTypes);
+	default: return false;
+	}
+}
+
+bool ValidPayload(const EventClass& order)
+{
+	const auto& d = order.Data;
+	const auto validHouse = [](int id) {
+		return unsigned(id) < unsigned(Houses.Count()) && Houses[id];
+	};
+	switch (order.Type) {
+	case EventClass::DESTRUCT: case EventClass::ALL_CHEER: case EventClass::PLAN_COMMIT:
+		return true;
+	case EventClass::ALLY:
+		return validHouse(d.General.Value);
+	case EventClass::POWERON: case EventClass::POWEROFF: case EventClass::TOGGLE_POWER:
+		return d.Power.Stamp && ValidObject(d.Power.Whom);
+	case EventClass::REPAIR: case EventClass::SELL: case EventClass::PRIMARY:
+	case EventClass::IDLE: case EventClass::SCATTER: case EventClass::DEPLOY: case EventClass::DETONATE:
+		return ValidObject(d.Target.Whom);
+	case EventClass::PLAN_NODE_DELETE:
+		return d.Target.Whom.Is_Valid() && ValidTarget(d.Target.Whom);
+	case EventClass::PLAN_CONNECT: case EventClass::ARCHIVE:
+		return ValidObject(d.NavCom.Whom) && ValidTarget(d.NavCom.Where);
+	case EventClass::MEGAMISSION: {
+		const auto& m = d.MegaMission;
+		return unsigned(m.Mission) < MISSION_COUNT && unsigned(m.IsPlanningEvent) <= 2 &&
+			ValidObject(m.Whom) && ValidTarget(m.Target) && ValidTarget(m.Destination) && ValidTarget(m.Follow);
+	}
+	case EventClass::PRODUCE: case EventClass::SUSPEND: case EventClass::ABANDON: case EventClass::ABANDON_ALL:
+		return ValidProduction(d.Specific.Type, d.Specific.ID, d.Specific.IsNaval, order.Type != EventClass::PRODUCE);
+	case EventClass::PLACE:
+		return ValidCell(d.Place.Where.X, d.Place.Where.Y) &&
+			ValidProduction(d.Place.Type, d.Place.ID, d.Place.IsNaval, true);
+	case EventClass::SELLCELL:
+		return ValidCell(d.SellCell.Where.X, d.SellCell.Where.Y);
+	case EventClass::SPECIAL_PLACE: {
+		auto& weapons = Houses[order.ID]->SuperWeapon;
+		return ValidCell(d.Special.Where.X, d.Special.Where.Y) &&
+			unsigned(d.Special.ID) < unsigned(weapons.Count()) && weapons[d.Special.ID];
+	}
+	case EventClass::ANIMATION:
+		return unsigned(d.Anim.Where.X) < MAP_CELL_W * CELL_LEPTON_W &&
+			unsigned(d.Anim.Where.Y) < MAP_CELL_H * CELL_LEPTON_H &&
+			(d.Anim.Owner == HOUSE_NONE || validHouse(d.Anim.Owner)) &&
+			(d.Anim.What == ANIM_NONE || (unsigned(d.Anim.What) < unsigned(AnimTypes.Count()) && AnimTypes[d.Anim.What]));
+	default:
+		// Reject network/UI actions and unhandled payload layouts, including
+		// MEGAMISSION_F (the executor interprets it as a different union member).
+		return false;
+	}
+}
+}
+
+bool Inject(std::span<const EventClass> orders)
+{
+	// Only the recorded commands may reach the simulation. Discard local input
+	// even on empty frames and reject the entire frame before executing any of it.
+	OutList.Init();
+	DoList.Init();
+	MirrorList.Init();
+	if ((Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) ||
+		!PlayerPtr || !PlayerPtr->Class || orders.size() > MAX_EVENTS * 128) return false;
+	for (const auto& order : orders) {
+		if (order.Frame != Frame || order.IsExecuted || unsigned(order.ID) >= unsigned(Houses.Count()) ||
+			!Houses[order.ID] || !(Houses[order.ID]->IsHuman || Houses[order.ID]->IsPlayerControl)) {
+			DoList.Init();
+			return false;
+		}
+		switch (order.Type) {
+		case EventClass::SAVEGAME: case EventClass::OPTIONS: case EventClass::EXIT: case EventClass::GAMESPEED:
+			continue;
+		}
+		if (!ValidPayload(order) || !DoList.Add(order)) {
+			DoList.Init();
+			return false;
+		}
+	}
+
+	const bool ok = Execute_DoList(1, PlayerPtr->Class->House, nullptr, nullptr, nullptr) != 0;
+	Clean_DoList(nullptr);
+	return ok && !DoList.Count;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00647260
 void Queue_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::Replay::Playing()) {
+		if (!YR::Spawn::Replay::Inject(YR::Spawn::Replay::Events()))
+			YR::Spawn::Replay::Abort(L"Unsupported or invalid x64 replay order.");
+		return;
+	}
+#endif
 	if (Session.Play) {
 		Queue_Playback();
 	}
