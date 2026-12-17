@@ -6,6 +6,7 @@
 #include "persistence/load_scenario.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_bar.h"
+#include "game/spawn_keyframe_cache.h"
 #include "geometry.h"
 #include "globals.h"
 #include "goptions.h"
@@ -39,7 +40,13 @@ struct Checkpoint {
     NativeSave::RandomState random = NativeSave::CaptureRandom();
 };
 std::optional<Checkpoint> checkpoint;
-bool restored = false;
+KeyframeCache<Checkpoint> keyframes;
+const Checkpoint* restored = nullptr;
+
+const Checkpoint* BestCheckpoint(int target)
+{
+    return keyframes.Best(navigation.seat, target, CheckpointFrame(), checkpoint ? &*checkpoint : nullptr);
+}
 
 // The client restores this file before launch. Never extract replay contents
 // into the game directory or silently simulate against a stale lobby map.
@@ -68,7 +75,19 @@ int CheckpointFrame() noexcept
     return checkpoint && checkpoint->seat == navigation.seat ? checkpoint->cursor.NextFrame() : -1;
 }
 
-bool CaptureCheckpoint(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids)
+void SeekTo(int frame, std::int64_t target)
+{
+    navigation.Seek(frame, target);
+    // Only look up the index on a jump. A later cached world also lets a
+    // forward seek skip simulation that was visited before a rewind.
+    if (navigation.target > frame) {
+        const auto* best = BestCheckpoint(navigation.target);
+        if (best && best->cursor.NextFrame() > frame) navigation.restarting = true;
+    }
+}
+
+static bool SaveCheckpoint(int x, int y, int fps, bool camera, bool selection,
+                           std::span<const int> ids, bool automatic)
 {
     if (!Playing() || navigation.Seeking() || navigation.restarting || !GameActive || !Scen ||
         !PlayerPtr || !NativeSave::IsOffline(Session.Type) || Frame <= 0 || Frame > navigation.last ||
@@ -86,20 +105,44 @@ bool CaptureCheckpoint(int x, int y, int fps, bool camera, bool selection, std::
     NativeSave::RestoreRandom(next.random);
     NonCriticalRandomNumber = next.cosmetic;
     if (!ok) return false;
+    if (automatic) {
+        HGLOBAL handle{};
+        if (FAILED(GetHGlobalFromILockBytes(next.bytes, &handle))) return false;
+        const auto allocated = GlobalSize(handle);
+        if (!allocated) return false;
+        const auto size = allocated + sizeof(Checkpoint) + next.view.ids.capacity() * sizeof(int);
+        return keyframes.Insert(navigation.seat, Frame, size, std::move(next));
+    }
     checkpoint.emplace(std::move(next));
     return true;
 }
 
+bool CaptureCheckpoint(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids)
+{
+    return SaveCheckpoint(x, y, fps, camera, selection, ids, false);
+}
+
+bool CaptureAutoKeyframe(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids)
+{
+    if (navigation.Seeking() || navigation.restarting || Frame == CheckpointFrame() ||
+        keyframes.Contains(navigation.seat, Frame)) return false;
+    if (!SaveCheckpoint(x, y, fps, camera, selection, ids, true))
+        OutputDebugStringW(L"Replay keyframe skipped (save failed or exceeds cache budget).\n");
+    return true; // Rebase the playback deadline after a serialization attempt.
+}
+
 bool TryRestoreCheckpoint(bool& loaded)
 {
-    restored = false;
-    if (loaded || !Playing() || !checkpoint ||
-        !navigation.CanResume(checkpoint->cursor.NextFrame(), checkpoint->seat)) return true;
-    const auto& saved = *checkpoint;
+    restored = nullptr;
+    if (loaded || !Playing() || !navigation.restarting) return true;
+    const auto* best = BestCheckpoint(navigation.target);
+    if (!best || !navigation.CanResume(best->cursor.NextFrame(), best->seat)) return true;
+    const auto& saved = *best;
     // PreparePlayback already rewound and validated the file and the map.
     // Keep frame zero staged until the world has passed native load checks.
     if (!Load_Replay_Checkpoint(saved.bytes)) {
-        checkpoint.reset();
+        if (checkpoint && best == &*checkpoint) checkpoint.reset();
+        else keyframes.Erase(saved.seat, saved.cursor.NextFrame());
         OutputDebugStringW(L"Replay checkpoint rejected. Replaying from frame zero.\n");
         // A native load can fail after clearing the session. Reapply the
         // embedded lobby before starting the map, still on the locked file.
@@ -126,20 +169,21 @@ bool TryRestoreCheckpoint(bool& loaded)
     Seed = saved.random.seed;
     ScenarioClass::WasGameSaved = saved.wasSaved;
     NonCriticalRandomNumber = saved.cosmetic;
-    restored = loaded = true;
+    restored = best;
+    loaded = true;
     return true;
 }
 
 const CheckpointView* TakeRestoredView() noexcept
 {
-    if (!restored || !checkpoint) return nullptr;
-    restored = false;
-    return &checkpoint->view;
+    const auto* saved = std::exchange(restored, nullptr);
+    return saved ? &saved->view : nullptr;
 }
 
 void ClosePlayback()
 {
-    restored = false;
+    restored = nullptr;
+    keyframes.Reset(0);
     checkpoint.reset();
     playback = Playback::Inactive;
     Close();
@@ -201,6 +245,8 @@ bool PreparePlayback(Config& request, std::wstring& error)
     strcpy_s(recorded.replayFile, request.replayFile);
     recorded.replayShowChatAndBeacons = request.replayShowChatAndBeacons;
     if (!rewind) {
+        const auto limit = std::uint64_t(request.replayKeyframeStorageLimitMB);
+        keyframes.Reset(limit ? limit * 1024 * 1024 : UINT64_MAX);
         navigation.last = initial.lastFrame;
         navigation.follow = !request.replayFreeCamera;
         navigation.selections = request.replayShowSelections;
@@ -215,6 +261,8 @@ bool PreparePlayback(Config& request, std::wstring& error)
     }
     recorded.replayPlaybackSpeed = request.replayPlaybackSpeed;
     recorded.replayControlBar = navigation.visible;
+    recorded.replayKeyframeInterval = request.replayKeyframeInterval;
+    recorded.replayKeyframeStorageLimitMB = request.replayKeyframeStorageLimitMB;
     recorded.replaySpectator = request.replaySpectator;
     recorded.replayShroudEnabled = request.replayShroudEnabled;
     recorded.replayViewPlayer = request.replayViewPlayer;

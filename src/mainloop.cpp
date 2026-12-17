@@ -581,7 +581,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		using namespace YR::Spawn::Replay;
 		const auto hit = HitBar(Keyboard->MouseQX, Keyboard->MouseQY);
 		if (hit.action == BarAction::Seek) {
-			navigation.Seek(Frame, hit.frame);
+			SeekTo(Frame, hit.frame);
 		} else if (hit.action != BarAction::None) {
 			const auto action = hit.action == BarAction::Pause ? Action::Pause :
 				hit.action == BarAction::Faster ? Action::Faster : Action::Slower;
@@ -642,16 +642,16 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 						ResetPacing();
 					} else if (plain == KN_BACKSPACE) {
 						const int frame = YR::Spawn::Replay::CheckpointFrame();
-						if (frame > 0) nav.Seek(Frame, frame);
+						if (frame > 0) YR::Spawn::Replay::SeekTo(Frame, frame);
 					} else if (plain == KN_H) {
 						nav.visible = !nav.visible;
 						YR::Spawn::Replay::ClearBarLayout();
 						Map.Flag_To_Redraw();
-					} else if (plain == KN_HOME) nav.Seek(Frame, 0);
+					} else if (plain == KN_HOME) YR::Spawn::Replay::SeekTo(Frame, 0);
 					else if (plain == KN_COMMA || plain == KN_PERIOD) {
 						const auto delta = 10LL * RecordedFPS(cfg ? cfg->gameSpeed : 0);
 						const auto base = nav.Seeking() ? nav.target : Frame;
-						nav.Seek(Frame, plain == KN_PERIOD ? base + delta : base - delta);
+						YR::Spawn::Replay::SeekTo(Frame, plain == KN_PERIOD ? base + delta : base - delta);
 					} else if (cfg) nav.Switch(Frame, plain == KN_F9 ? -1 : plain - KN_F1, *cfg);
 				}
 				if (nav.restarting) break;
@@ -981,13 +981,20 @@ bool Main_Loop(void)
 			DAT_00ABCD58 = false;
 			return !GameActive;
 		}
-		if (!YR::Spawn::Replay::PrepareFrame(Frame)) {
-			DAT_00ABCD58 = false;
-			return true;
-		}
 		const auto* request = YR::Spawn::Current();
 		if (!request) {
 			YR::Spawn::Replay::Abort(L"Missing replay configuration.");
+			DAT_00ABCD58 = false;
+			return true;
+		}
+		// Only the pass that consumes the next tick may save a keyframe.
+		// Holding pause, redrawing or pumping window messages never resaves it.
+		const int interval = request->replayKeyframeInterval;
+		if (interval > 0 && Frame > 0 && Frame % interval == 0 &&
+			YR::Spawn::Replay::CaptureAutoKeyframe(replay_view.camera.X, replay_view.camera.Y,
+				replay_view.fps, replay_view.has_camera, replay_view.has_selection, replay_view.selection_ids))
+			replay_view.ResetPacing();
+		if (!YR::Spawn::Replay::PrepareFrame(Frame)) {
 			DAT_00ABCD58 = false;
 			return true;
 		}

@@ -49,6 +49,7 @@ struct Config {
     unsigned autoSaveInterval = 7200, autoSaveCount = 5, nextAutoSaveNumber = 0;
     bool disableSaveLoad = false;
     char replayFile[260]{};
+    int replayKeyframeInterval = 0, replayKeyframeStorageLimitMB = 512;
     int replayPlaybackSpeed = 0; // Target FPS; zero follows the recorded speed.
     int replayViewPlayer = 0; // Recorder-first node index, not a color-ordered MultiN slot.
     bool replaySpectator = false, replayShroudEnabled = false, replayControlBar = false;

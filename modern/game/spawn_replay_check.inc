@@ -11,6 +11,63 @@ static void SpawnReplayChecks()
     using namespace YR::Spawn;
     Config cfg;
     {
+        // Throw during node construction, after the FIFO entry was reserved.
+        struct FailingPayload {
+            bool fail;
+            explicit FailingPayload(bool value) : fail(value) {}
+            FailingPayload(FailingPayload&& src) : fail(src.fail) {
+                if (fail) throw std::bad_alloc{};
+            }
+        };
+        Replay::KeyframeCache<FailingPayload> cache;
+        cache.Reset(8);
+        Check(cache.Insert(0, 10, 8, FailingPayload(false)) &&
+            !cache.Insert(0, 20, 8, FailingPayload(true)) &&
+            cache.Contains(0, 10) && cache.Size() == 1 && cache.Bytes() == 8 &&
+            cache.Insert(0, 20, 8, FailingPayload(false)) &&
+            !cache.Contains(0, 10) && cache.Contains(0, 20) && cache.Size() == 1,
+            "failed keyframe allocation preserves FIFO, budget and next successful insertion");
+    }
+    {
+        using Payload = std::unique_ptr<int>;
+        Replay::KeyframeCache<Payload> cache;
+        cache.Reset(30);
+        auto manual = std::make_unique<int>(77);
+        const auto at = [&](int seat, int target, int mark = -1) {
+            const auto* value = cache.Best(seat, target, mark, &manual);
+            return value ? **value : -1;
+        };
+        Check(cache.Insert(0, 80, 10, std::make_unique<int>(80)) &&
+            cache.Insert(-1, 45, 10, std::make_unique<int>(45)) &&
+            cache.Insert(0, 20, 10, std::make_unique<int>(20)) &&
+            at(0, 15) == -1 && at(0, 60) == 20 && at(0, 80) == 80 && at(-1, 90) == 45 &&
+            at(1, 100) == -1, "replay keyframe predecessor stays on the selected seat");
+        Check(at(0, 80, 80) == 77 && at(0, 60, 55) == 77 && at(0, 80, 55) == 80 &&
+            at(0, 60, 65) == 20, "newest usable checkpoint wins and manual bookmark breaks ties");
+        auto rejected = std::make_unique<int>(7);
+        Check(!cache.Insert(0, 20, 4, std::move(rejected)) && !cache.Insert(1, 18, 31, std::move(rejected)) &&
+            !cache.Insert(8, 2, 1, std::move(rejected)) && !cache.Insert(0, 0, 1, std::move(rejected)) &&
+            rejected && cache.Bytes() == 30 && cache.Size() == 3 && at(0, 80) == 80,
+            "duplicate and oversized keyframes leave cache and caller intact");
+        Check(cache.Insert(1, 100, 19, std::move(rejected)) && !cache.Contains(0, 80) &&
+            !cache.Contains(-1, 45) && cache.Contains(0, 20) && cache.Bytes() == 29,
+            "keyframe eviction follows insertion order across seats and rewinds");
+        cache.Erase(1, 100);
+        cache.Erase(1, 100);
+        Check(cache.Bytes() == 10 && cache.Size() == 1 && at(0, 80) == 20,
+            "a rejected checkpoint retires once without losing adjacent frames");
+        cache.Reset(UINT64_MAX);
+        Check(cache.Insert(0, 1, UINT64_MAX, std::make_unique<int>(1)) &&
+            cache.Insert(0, 2, 1, std::make_unique<int>(2)) && cache.Bytes() == 1 && cache.Size() == 1,
+            "keyframe accounting cannot wrap near the byte limit");
+        for (int i = 3; i <= 130; ++i) cache.Insert(0, i, 1, std::make_unique<int>(i));
+        Check(cache.Size() == 128 && at(0, 2) == -1 && at(0, 3) == 3 && at(0, 130) == 130,
+            "automatic replay cache has a hard entry cap");
+        cache.Reset(0);
+        Check(!cache.Size() && !cache.Bytes() && !cache.Insert(0, 1, 1, std::make_unique<int>(1)),
+            "closed replay releases and disables its cache");
+    }
+    {
         const int before = Frame;
         const auto rng = Scen->RandomNumber.Diagnostic_State_Hash();
         ILockBytesPtr backing;
@@ -157,7 +214,10 @@ static void SpawnReplayChecks()
         !ParseConfig(overlay + "ReplaySpectator=maybe\n", playback, error) &&
         !ParseConfig(overlay + "ReplayShroudEnabled=maybe\n", playback, error) &&
         !ParseConfig(overlay + "ReplayViewPlayer=one\n", playback, error) &&
-        ParseConfig(overlay, playback, error), "parse local replay options only");
+        !ParseConfig(overlay + "ReplayKeyframeInterval=-1\n", playback, error) &&
+        !ParseConfig(overlay + "ReplayKeyframeStorageLimitMB=oops\n", playback, error) &&
+        ParseConfig(overlay, playback, error) && playback.replayKeyframeInterval == 0 &&
+        playback.replayKeyframeStorageLimitMB == 512, "parse local replay options only");
     Check(write("spawnmap.ini", map + "x") && !Replay::PreparePlayback(playback, error) &&
         !Replay::Playing() && write("spawnmap.ini", map), "reject stale map without replacing it");
     const bool opened = Replay::PreparePlayback(playback, error);
@@ -248,7 +308,8 @@ static void SpawnReplayChecks()
         "[IsSpectator]\nMulti2=yes\nMulti3=yes\n"
         "[SpawnLocations]\nMulti1=1\nMulti2=90\nMulti3=90\nMulti4=0\n";
     auto copied = room;
-    copied.insert(copied.find("PlayerCount"), "ReplayFile=Replays/test.yrrp\nReplayPlaybackSpeed=30\n");
+    copied.insert(copied.find("PlayerCount"), "ReplayFile=Replays/test.yrrp\nReplayPlaybackSpeed=30\n"
+        "ReplayKeyframeInterval=750\nReplayKeyframeStorageLimitMB=96\n");
     copied.replace(copied.find("Name=Local"), 10, "Name=Stale");
     if (parse(room) && cfg.LiveNetwork() && write("spawn.ini", room) && ParseConfig(copied, playback, error)) {
         Check(!playback.LiveNetwork() && !playback.tunnelPort && !playback.recordReplay,
@@ -300,6 +361,7 @@ static void SpawnReplayChecks()
         Check(ready && Replay::PrepareFrame(0) && nav.Switch(1, 1, playback) && nav.restarting &&
             !nav.Arrived(1) && Replay::PreparePlayback(playback, error) && playback.ViewIndex() == 1 &&
             playback.replayFreeCamera && !playback.replayShowSelections && playback.replayPlaybackSpeed == 90 &&
+            playback.replayKeyframeInterval == 750 && playback.replayKeyframeStorageLimitMB == 96 &&
             nav.paused && nav.target == 1, "seat switch rewinds the open handle with existing pause and speed");
         nav.restarting = false;
         Check(!nav.Arrived(0) && Replay::PrepareFrame(0) && Replay::FrameData().crc == 0x1234 &&

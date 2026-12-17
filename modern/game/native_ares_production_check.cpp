@@ -44,6 +44,7 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "lzopipe.h"
 #include "xpipe.h"
 #include <memory>
+#include "game/spawn_keyframe_cache.h"
 #include "persistence/load_reference.h"
 #include "persistence/load_scenario.h"
 #include "airctype.h"

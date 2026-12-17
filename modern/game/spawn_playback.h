@@ -55,6 +55,8 @@ struct CheckpointView {
 };
 bool CaptureCheckpoint(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids);
 int CheckpointFrame() noexcept;
+void SeekTo(int frame, std::int64_t target);
+bool CaptureAutoKeyframe(int x, int y, int fps, bool camera, bool selection, std::span<const int> ids);
 bool TryRestoreCheckpoint(bool& loaded);
 const CheckpointView* TakeRestoredView() noexcept;
 bool PreparePlayback(Config& request, std::wstring& error);
