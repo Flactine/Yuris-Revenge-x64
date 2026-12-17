@@ -24,6 +24,8 @@ struct DecodedFrame {
 // Open validates and buffers frame zero before returning the launch metadata.
 // Read each frame exactly once in order. No partial frame is published on error.
 bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error);
+// Rewind the same read-only file handle, without resolving a new path.
+bool Rewind(Metadata& out, std::wstring& error);
 bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error);
 void Close();
 }

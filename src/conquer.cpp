@@ -393,8 +393,10 @@ ret_addr:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::Spawn::FlushStatistics();
 		YR::Spawn::Replay::Finish();
-		YR::Spawn::Replay::ClosePlayback();
 		const bool exitApplication = GameExit::Is_Application_Exit_Queued();
+		const bool restartReplay = !exitApplication && YR::Spawn::Replay::Playing() &&
+			YR::Spawn::Replay::navigation.restarting;
+		if (!restartReplay) YR::Spawn::Replay::ClosePlayback();
 		GameExit::Set_Match_Close_Enabled(false);
 #endif
 #if defined(YR_X64_DX11)
@@ -442,6 +444,7 @@ ret_addr:
 			MouseCursor->Show_Mouse();
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (restartReplay) continue;
 		if (exitApplication || YR::Spawn::Enabled()) break;
 #endif
 	}

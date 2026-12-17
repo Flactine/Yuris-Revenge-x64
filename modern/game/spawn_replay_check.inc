@@ -9,6 +9,11 @@ static void SpawnReplayChecks()
 {
     using namespace YR::Spawn;
     Config cfg;
+    Replay::Navigation offlineNav;
+    offlineNav.last = 500;
+    offlineNav.Seek(24, 24);
+    Check(!offlineNav.Seeking() && !offlineNav.restarting && !offlineNav.Switch(24, 1, cfg) &&
+        !offlineNav.Switch(24, 8, cfg), "no restart for current frame or nonexistent offline seats");
     std::wstring error;
     const std::string settings = "[Settings]\nAIPlayers=1\nScenario=spawnmap.ini\n";
     const auto enabled = settings + "EnableReplayRecording=true\n";
@@ -244,6 +249,37 @@ static void SpawnReplayChecks()
             !playback.recordReplay && !playback.writeStatistics && playback.disableSaveLoad &&
             playback.disableChat && playback.replayPlaybackSpeed == 30,
             "restore multiplayer ranks and multiple observers without live endpoints");
+        auto& nav = Replay::navigation;
+        Check(ready && nav.last == 1 && !nav.visible && !nav.Seeking() &&
+            !nav.Switch(0, 0, playback) && !nav.Switch(0, 3, playback) && !nav.Switch(0, -2, playback),
+            "only existing replay seats can request a switch");
+        nav.Seek(0, INT64_MAX);
+        Check(nav.target == 1 && !nav.restarting && !nav.Arrived(0) && nav.Arrived(1) && !nav.Seeking(),
+            "forward seek clamps to the last tick and stops once");
+        const std::string originalFile = playback.replayFile;
+        strcpy_s(playback.replayFile, "unrelated.yrrp");
+        nav.overrideFPS = 90;
+        nav.paused = true;
+        Check(ready && Replay::PrepareFrame(0) && nav.Switch(1, 1, playback) && nav.restarting &&
+            !nav.Arrived(1) && Replay::PreparePlayback(playback, error) && playback.ViewIndex() == 1 &&
+            playback.replayFreeCamera && !playback.replayShowSelections && playback.replayPlaybackSpeed == 90 &&
+            nav.paused && nav.target == 1, "seat switch rewinds the open handle with existing pause and speed");
+        nav.restarting = false;
+        Check(!nav.Arrived(0) && Replay::PrepareFrame(0) && Replay::FrameData().crc == 0x1234 &&
+            Replay::Events().size() == 1 && nav.Arrived(1), "rebuild replays the same commands and checksums");
+        nav.Seek(1, INT64_MIN);
+        Check(nav.target == 0 && nav.restarting && Replay::PreparePlayback(playback, error) &&
+            playback.ViewIndex() == 1, "backward seek retains seat and clamps to scenario start");
+        nav.restarting = false;
+        Check(nav.Arrived(0) && nav.Switch(0, -1, playback) && Replay::PreparePlayback(playback, error) &&
+            Replay::Spectating() && Replay::FullMap(), "switch into the virtual spectator");
+        nav.restarting = false;
+        Check(nav.Arrived(0) && nav.Switch(0, 0, playback) && Replay::PreparePlayback(playback, error) &&
+            !Replay::Spectating() && !playback.ViewIndex() && !playback.replayFreeCamera &&
+            playback.replayShowSelections, "return to the recorder restores camera and selection preferences");
+        nav.restarting = false;
+        nav.Arrived(0);
+        strcpy_s(playback.replayFile, originalFile.c_str());
         Check(ready && Replay::PrepareFrame(0) && Replay::FrameData().crc == 0x1234 &&
             Replay::Events().size() == 1 && Replay::Events()[0].Type == EventClass::TIMING &&
             Replay::Events()[0].Data.Timing.MaxAhead == 15 &&
@@ -260,7 +296,10 @@ static void SpawnReplayChecks()
             options.insert(options.find("PlayerCount"), settings);
             return ParseConfig(options, playback, error) && Replay::PreparePlayback(playback, error);
         };
-        Check(watch("ReplayShowChatAndBeacons=no\n") && !playback.replayShowChatAndBeacons &&
+        Check(!watch("ReplayControlBar=invalid\n") && watch("ReplayControlBar=yes\n") &&
+            playback.replayControlBar && nav.visible && !nav.paused && !nav.Seeking(),
+            "control bar flag is validated and new playback clears navigation");
+        Check(watch("ReplayShowChatAndBeacons=no\n") && !nav.visible && !playback.replayShowChatAndBeacons &&
             Replay::PrepareFrame(0) && Replay::PrepareFrame(1) && Replay::FrameData().crc == 0x4321,
             "hiding communications does not change frame alignment");
         Check(watch("ReplayViewPlayer=1\nReplayShroudEnabled=yes\n") &&

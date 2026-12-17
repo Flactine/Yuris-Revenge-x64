@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn_playback.h"
+#include "game/spawn_replay_bar.h"
 #include "geometry.h"
 #include "globals.h"
 #include "goptions.h"
@@ -43,17 +44,23 @@ void ClosePlayback()
     Close();
     current = {};
     initial = {};
+    navigation = {};
+    bar = {};
+    ClearBarLayout();
 }
 
 bool PreparePlayback(Config& request, std::wstring& error)
 {
-    ClosePlayback();
+    const bool rewind = Playing() && navigation.restarting;
+    if (!rewind) ClosePlayback();
     if (Session.Record || Session.Play) {
+        ClosePlayback();
         error = L"Do not combine legacy recording or playback with ReplayFile.";
         return false;
     }
     Config recorded;
-    if (!Open(request.replayFile, initial, error) || !ParseConfig(initial.ini, recorded, error)) {
+    const bool opened = rewind ? Rewind(initial, error) : Open(request.replayFile, initial, error);
+    if (!opened || !ParseConfig(initial.ini, recorded, error)) {
         ClosePlayback();
         return false;
     }
@@ -91,8 +98,22 @@ bool PreparePlayback(Config& request, std::wstring& error)
     recorded.disableGameSpeed = recorded.disableSaveLoad = recorded.skipScoreScreen = true;
     recorded.autoSaveInterval = 0;
     strcpy_s(recorded.replayFile, request.replayFile);
-    recorded.replayPlaybackSpeed = request.replayPlaybackSpeed;
     recorded.replayShowChatAndBeacons = request.replayShowChatAndBeacons;
+    if (!rewind) {
+        navigation.last = initial.lastFrame;
+        navigation.follow = !request.replayFreeCamera;
+        navigation.selections = request.replayShowSelections;
+        navigation.visible = request.replayControlBar;
+    } else {
+        current = {};
+        request.replaySpectator = navigation.seat == -1;
+        request.replayViewPlayer = navigation.seat;
+        request.replayFreeCamera = !navigation.follow;
+        request.replayShowSelections = navigation.selections;
+        request.replayPlaybackSpeed = navigation.overrideFPS;
+    }
+    recorded.replayPlaybackSpeed = request.replayPlaybackSpeed;
+    recorded.replayControlBar = navigation.visible;
     recorded.replaySpectator = request.replaySpectator;
     recorded.replayShroudEnabled = request.replayShroudEnabled;
     recorded.replayViewPlayer = request.replayViewPlayer;
@@ -104,6 +125,7 @@ bool PreparePlayback(Config& request, std::wstring& error)
     recorded.replayShowSelections = !detached && request.replayShowSelections;
     const int house = recorded.mode == Mode::Network ? recorded.players[recorded.replayViewPlayer].house : 0;
     spectator = recorded.replaySpectator;
+    navigation.seat = spectator ? -1 : recorded.replayViewPlayer;
     revealMap = spectator || !recorded.replayShroudEnabled || (recorded.HasRoster() && recorded.Observer(house));
     request = recorded;
     playback = recorded.mode == Mode::Network ? Playback::Multiplayer : Playback::Offline;

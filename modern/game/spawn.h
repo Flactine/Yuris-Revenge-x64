@@ -51,7 +51,7 @@ struct Config {
     char replayFile[260]{};
     int replayPlaybackSpeed = 0; // Target FPS; zero follows the recorded speed.
     int replayViewPlayer = 0; // Recorder-first node index, not a color-ordered MultiN slot.
-    bool replaySpectator = false, replayShroudEnabled = false;
+    bool replaySpectator = false, replayShroudEnabled = false, replayControlBar = false;
     int ViewIndex() const
     {
         return replayFile[0] && mode == Mode::Network && !replaySpectator &&

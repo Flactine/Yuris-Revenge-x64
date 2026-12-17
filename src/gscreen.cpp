@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
+#include "game/spawn_replay_bar.h"
 #include "game/extensions/extension_ui.h"
 #endif
 #include "ftimer.h"
@@ -77,6 +78,7 @@ extern bool Debug_Map;
 #include "game/vector_font.h"
 #include "bsurface.h"
 #include <algorithm>
+#include <cwchar>
 #include <vector>
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
@@ -210,6 +212,71 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 	hud.Fill_Rect_Trans(rect, RGBClass(0, 0, 0), box.backdrop_percent);
 	panel.Paint(hud, *font, rect, x, y, box.advance);
 	TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
+}
+
+void Draw_Replay_Bar(Surface& hud, const Rect& view)
+{
+	using namespace YR::Spawn::Replay;
+	auto* font = BitFont::Instance;
+	if (!font || !font->InternalPTR || !BitText::Instance) return;
+	const auto g = MakeBarLayout(view.X, view.Y, view.Width, view.Height, font->field_1C);
+	if (!g.panel.width) return;
+	const auto rect = [](BarRect r) { return Rect(r.x, r.y, r.width, r.height); };
+	const auto border = DSurface::Build_Hicolor_Pixel(144, 128, 72);
+	const auto track = DSurface::Build_Hicolor_Pixel(40, 48, 40);
+	const auto progress = DSurface::Build_Hicolor_Pixel(48, 104, 64);
+	const auto marker = DSurface::Build_Hicolor_Pixel(255, 216, 64);
+	const auto panel = rect(g.panel);
+	hud.Fill_Rect(panel, DSurface::Build_Hicolor_Pixel(8, 12, 16));
+	hud.Draw_Rect(panel, border);
+	hud.Draw_Rect(rect(g.pause), border);
+	hud.Draw_Rect(rect(g.slower), border);
+	hud.Draw_Rect(rect(g.faster), border);
+	hud.Fill_Rect(rect(g.timeline), track);
+	const int filled = BarFrameOffset(bar.frame, bar.last, g.timeline.width);
+	hud.Fill_Rect(Rect(g.timeline.x, g.timeline.y, filled + 1, g.timeline.height), progress);
+	if (bar.target >= 0 && bar.last > 0) {
+		const int mark = g.timeline.x + BarFrameOffset(bar.target, bar.last, g.timeline.width);
+		hud.Fill_Rect(Rect(mark, g.timeline.y, 1, g.timeline.height), marker);
+	}
+
+	auto bounds = font->Bounds;
+	const auto clip = font->SetClipMode(true);
+	const auto color = font->Color;
+	const auto shadow = font->DefaultColor2;
+	const int origin = font->field_20;
+	font->SetColor(static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(240, 232, 184)));
+	font->SetShadowColor(0);
+	const auto text = [&](const wchar_t* value, BarRect r) {
+		LTRBStruct area{r.x + 2, r.y + 2, r.x + r.width - 2, r.y + r.height - 2};
+		font->SetBounds(&area);
+		BitText::Instance->DrawShadow(font, &hud, value, area.Left, area.Top,
+			r.width - 4, r.height - 4, 1, 0, 0);
+	};
+	text(bar.paused ? L"Resume" : L"Pause", g.pause);
+	text(L"-", g.slower);
+	text(L"+", g.faster);
+	wchar_t label[96];
+	swprintf_s(label, L"%d fps%s", bar.fps, bar.target >= 0 ? L"  Seeking" : L"");
+	text(label, g.status);
+	if (bar.target >= 0)
+		swprintf_s(label, L"%d / %d  -> %d", bar.frame, bar.last, bar.target);
+	else swprintf_s(label, L"%d / %d", bar.frame, bar.last);
+	text(label, g.timeline);
+	font->Set_Tab_Origin(origin);
+	font->SetColor(color);
+	font->SetShadowColor(shadow);
+	font->SetClipMode(clip);
+	font->SetBounds(&bounds);
+#if defined(YR_X64_DX11)
+	// Slot 11 lies between tooltip (10) and the cinema layers (12+).
+	// Publish in logical screen coordinates so zoom never scales the controls.
+	if (&hud != CompositeSurface)
+		YR::Display::Publish_Battle_Hud(panel.X, panel.Y, panel.Width, panel.Height, 11);
+	else
+#endif
+		TacticalMap->Register_Dirty_Area(panel - TacticalRect.TopLeft);
+	barLayout = g;
 }
 } // namespace
 
@@ -675,6 +742,9 @@ void GScreenClass::Render(void)
 		GameExtensions::CinemaFrame.subtitle = nullptr;
 #endif
 	const int noteHeight = AresReleaseNote ? Draw_Release_Note(AresReleaseNote, *hud, view) : 0;
+	YR::Spawn::Replay::ClearBarLayout();
+	if (YR::Spawn::Replay::bar.visible && YR::Spawn::Replay::Playing() && GameActive && ScenarioActive && TacticalActive && TacticalMap)
+		Draw_Replay_Bar(*hud, view);
 	if (GameActive && ScenarioActive && TacticalActive && TacticalMap) Draw_Brief_Panel(*hud, view);
 	if (GameActive && ScenarioActive && TacticalActive && TacticalMap && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden) {
 		const Rect panel = YR::PerfHud::Read().Draw(*hud, view, noteHeight);

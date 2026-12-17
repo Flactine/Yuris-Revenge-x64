@@ -250,12 +250,12 @@ struct Reader {
 std::unique_ptr<Reader> current;
 }
 
-bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error)
+static bool StartReader(HANDLE file, Metadata& out, std::wstring& error)
 {
     Close();
     error.clear();
     auto reader = std::make_unique<Reader>();
-    reader->file = OpenLocal(relativeUtf8);
+    reader->file = file;
     if (reader->file == INVALID_HANDLE_VALUE) {
         error = L"Cannot open the local replay. Check ReplayFile and avoid links and junctions.";
         return false;
@@ -268,6 +268,23 @@ bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error)
     out = std::move(meta);
     current = std::move(reader);
     return true;
+}
+
+bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error)
+{
+    Close();
+    return StartReader(OpenLocal(relativeUtf8), out, error);
+}
+
+bool Rewind(Metadata& out, std::wstring& error)
+{
+    if (!current || !SetFilePointerEx(current->file, LARGE_INTEGER{}, nullptr, FILE_BEGIN)) {
+        error = L"Cannot rewind the active replay.";
+        return false;
+    }
+    const auto handle = current->file;
+    current->file = INVALID_HANDLE_VALUE;
+    return StartReader(handle, out, error);
 }
 
 bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "game/spawn.h"
+#include <algorithm>
+#include <cstdint>
+
+namespace YR::Spawn::Replay {
+// Frame is the next tick to execute. Never edit it or skip an order to seek.
+// A change of viewpoint also needs the original scenario initialization.
+struct Navigation {
+    int last = 0, target = -1, seat = 0;
+    bool restarting = false;
+    bool follow = true, selections = true, visible = false;
+    int overrideFPS = 0;
+    bool paused = false;
+
+    bool Seeking() const { return target >= 0; }
+
+    void Seek(int now, std::int64_t frame)
+    {
+        target = int((std::clamp<std::int64_t>)(frame, 0, last));
+        restarting = target < now;
+        if (target == now) target = -1;
+    }
+
+    bool Switch(int now, int requested, const Config& cfg)
+    {
+        if (requested == seat || requested < -1 || requested >= 8 ||
+            (requested > 0 && (cfg.mode != Mode::Network || requested >= cfg.playerCount))) return false;
+        seat = requested;
+        target = now;
+        restarting = true;
+        return true;
+    }
+
+    bool Arrived(int now)
+    {
+        if (!Seeking() || now < target || restarting) return false;
+        target = -1;
+        return true;
+    }
+};
+inline Navigation navigation;
+}

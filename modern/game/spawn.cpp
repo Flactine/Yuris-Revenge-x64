@@ -138,7 +138,10 @@ const char* MissionSection(const char* scenario)
 bool Prepare()
 {
     std::wstring error;
-    if (!ReadConfig(request, error)) return Fail(error.c_str());
+    // A replay restart must not pick up a different launch file or connect
+    // to a new lobby if the client has rewritten spawn.ini in the meantime.
+    if (!(Replay::Playing() && Replay::navigation.restarting) && !ReadConfig(request, error))
+        return Fail(error.c_str());
     if (request.replayFile[0] && !Replay::PreparePlayback(request, error)) return Fail(error.c_str());
     if (request.mode != Mode::Network && (request.mode == Mode::Load || !request.disableSaveLoad)
         && !CheckSaveDirectory(request, false))

@@ -77,6 +77,7 @@ int __fastcall Play_Taunt(char taunt);
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_reader.h"
 #include "game/spawn_replay_controls.h"
+#include "game/spawn_replay_bar.h"
 #include "game/extensions/extension_ui.h"
 #include "index.h"
 #include "stringtable.h"
@@ -488,6 +489,9 @@ void PresentReplayMessages(const YR::Spawn::Config& config, const YR::Spawn::Rep
 	for (const auto& record : frame.side) {
 		const int house = record.house;
 		if (unsigned(house) >= unsigned(config.playerCount) || house >= Houses.Count() || !Houses[house]) continue;
+		// Rebuild persistent markers, but do not emit a burst of old chat or taunts.
+		if (navigation.Seeking() && (record.type == YR::Spawn::Replay::SideType::Chat ||
+			record.type == YR::Spawn::Replay::SideType::Taunt)) continue;
 		if (record.type == YR::Spawn::Replay::SideType::Chat) {
 			ChatLine line;
 			if (!line.Read(record, ColorSchemes.Count()) || !ColorSchemes[record.aux]) continue;
@@ -506,9 +510,14 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	std::uint64_t generation = 0;
 	bool initialized = false;
 	int fraction = 0;
-	DWORD deadline = 0;
+	DWORD deadline = 0, next_preview = 0;
+	bool skipped_draw = false;
 	Point2D camera{};
 	bool has_camera = false;
+	bool lock_viewport = false, show_selections = false;
+	bool detached_view = false, has_selection = false, selection_pending = false;
+	unsigned view_pressed = 0;
+	std::vector<int> selection_ids;
 
 	void ResetPacing()
 	{
@@ -519,20 +528,81 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	void Begin()
 	{
 		const auto current = YR::Common::Scenario().generation;
-		if (initialized && generation == current) return;
+		auto& nav = YR::Spawn::Replay::navigation;
+		if (initialized && generation == current && !nav.restarting) return;
+		nav.restarting = false;
+		YR::Spawn::Replay::ClearBarLayout();
+		next_preview = timeGetTime();
+		skipped_draw = false;
 		initialized = true;
 		generation = current;
 		has_camera = false;
+		has_selection = selection_pending = false;
+		selection_ids.clear();
+		view_pressed = 0;
 		const auto* cfg = YR::Spawn::Current();
+		detached_view = cfg && (cfg->replaySpectator || cfg->ViewIndex() != 0);
+		lock_viewport = cfg && !detached_view && !cfg->replayFreeCamera;
+		show_selections = cfg && !detached_view && cfg->replayShowSelections;
 		Reset(cfg ? cfg->gameSpeed : 0, cfg ? cfg->replayPlaybackSpeed : 0);
+		paused = nav.paused;
 		ResetPacing();
+	}
+
+	void UpdateBar()
+	{
+		using namespace YR::Spawn::Replay;
+		bar = {navigation.visible, paused && !navigation.Seeking(), Frame, navigation.last, fps, navigation.target};
+	}
+
+	void Change(Action action, unsigned bit, bool down)
+	{
+		auto& nav = YR::Spawn::Replay::navigation;
+		if (!Key(bit, down, action)) return;
+		if (action == Action::Pause && nav.Seeking()) {
+			nav.target = -1;
+			paused = true;
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		}
+		ResetPacing();
+	}
+
+	void Click()
+	{
+		using namespace YR::Spawn::Replay;
+		const auto hit = HitBar(Keyboard->MouseQX, Keyboard->MouseQY);
+		if (hit.action == BarAction::Seek) {
+			navigation.Seek(Frame, hit.frame);
+		} else if (hit.action != BarAction::None) {
+			const auto action = hit.action == BarAction::Pause ? Action::Pause :
+				hit.action == BarAction::Faster ? Action::Faster : Action::Slower;
+			Change(action, 128, true);
+			Change(action, 128, false);
+		}
+	}
+
+	bool DrawThisTick()
+	{
+		// Continue every logic/queue tick. Limit expensive intermediate presents
+		// while seeking and invalidate the entire view after skipped dirty areas.
+		if (YR::Spawn::Replay::navigation.Seeking()) {
+			const DWORD now = timeGetTime();
+			if (static_cast<LONG>(now - next_preview) < 0) {
+				skipped_draw = true;
+				return false;
+			}
+			next_preview = now + 100;
+		}
+		if (skipped_draw) Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		skipped_draw = false;
+		return true;
 	}
 
 	bool ExitRequested()
 	{
 		Windows_Message_Handler();
 		if (GameExit::Has_Match_Close_Request() || GameExit::Is_Application_Exit_Queued()) return true;
-		if (!GameInFocus) { pressed = 0; return false; }
+		if (!GameInFocus) { pressed = view_pressed = 0; return false; }
 		// Consume local input without dispatching game commands. A short ESC
 		// tap can already have been released when the next frame arrives.
 		for (int i = 0; i < 64 && Keyboard->Check(); ++i) {
@@ -540,6 +610,52 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			const auto plain = key & ~(WWKEY_SHIFT_BIT | WWKEY_ALT_BIT | WWKEY_CTRL_BIT | WWKEY_VK_BIT | KN_RLSE_BIT);
 			if (plain == KN_ESC && !(key & KN_RLSE_BIT))
 				return true;
+			auto& nav = YR::Spawn::Replay::navigation;
+			if (plain == KN_LMOUSE) {
+				if (!(key & KN_RLSE_BIT)) Click();
+				if (nav.restarting) break;
+				continue;
+			}
+			const unsigned nav_bit = plain == KN_H ? 4u : plain == KN_COMMA ? 8u :
+				plain == KN_PERIOD ? 16u : plain == KN_HOME ? 32u :
+				plain >= KN_F1 && plain <= KN_F9 ? 64u << (plain - KN_F1) : 0u;
+			if (nav_bit) {
+				if (key & KN_RLSE_BIT) view_pressed &= ~nav_bit;
+				else if (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) && !(view_pressed & nav_bit)) {
+					view_pressed |= nav_bit;
+					const auto* cfg = YR::Spawn::Current();
+					if (plain == KN_H) {
+						nav.visible = !nav.visible;
+						YR::Spawn::Replay::ClearBarLayout();
+						Map.Flag_To_Redraw();
+					} else if (plain == KN_HOME) nav.Seek(Frame, 0);
+					else if (plain == KN_COMMA || plain == KN_PERIOD) {
+						const auto delta = 10LL * RecordedFPS(cfg ? cfg->gameSpeed : 0);
+						const auto base = nav.Seeking() ? nav.target : Frame;
+						nav.Seek(Frame, plain == KN_PERIOD ? base + delta : base - delta);
+					} else if (cfg) nav.Switch(Frame, plain == KN_F9 ? -1 : plain - KN_F1, *cfg);
+				}
+				if (nav.restarting) break;
+				continue;
+			}
+			const unsigned view_bit = plain == KN_V ? 1u : plain == KN_U ? 2u : 0u;
+			if (view_bit) {
+				if (key & KN_RLSE_BIT) view_pressed &= ~view_bit;
+				else if (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) && !(view_pressed & view_bit)) {
+					view_pressed |= view_bit;
+					// The recorder's viewport and selections do not belong to a
+					// different player's seat or to the virtual observer.
+					if (!detached_view) {
+						if (plain == KN_V) lock_viewport = !lock_viewport;
+						else { show_selections = !show_selections; selection_pending = true; }
+						nav.follow = lock_viewport;
+						nav.selections = show_selections;
+						// Restore immediately, including while paused without a new delta.
+						if (const auto* cfg = YR::Spawn::Current()) Apply(*cfg, {});
+					}
+				}
+				continue;
+			}
 			unsigned bit = 0;
 			Action action = Action::Pause;
 			switch (plain) {
@@ -553,8 +669,8 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			}
 			// Alt/Ctrl combinations belong to window/system shortcuts. Always
 			// release an existing latch even if modifiers changed while held.
-			if (bit && (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) || (key & KN_RLSE_BIT)) &&
-				Key(bit, !(key & KN_RLSE_BIT), action)) ResetPacing();
+			if (bit && (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) || (key & KN_RLSE_BIT)))
+				Change(action, bit, !(key & KN_RLSE_BIT));
 		}
 		return Keyboard->Down(KN_ESC);
 	}
@@ -562,39 +678,51 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	void Apply(const YR::Spawn::Config& cfg, const YR::Spawn::Replay::DecodedFrame& data)
 	{
 		if (Recorded(data.speed)) ResetPacing();
+		if (data.camera) {
+			camera = Point2D(data.x, data.y);
+			has_camera = true;
+		}
+		if (data.selection && !detached_view) {
+			selection_ids = data.ids;
+			has_selection = true;
+			selection_pending = show_selections;
+		}
+		if (cfg.replaySpectator || cfg.ViewIndex() != 0 || YR::Spawn::Replay::Spectating()) {
+			detached_view = true;
+			lock_viewport = show_selections = false;
+		}
 
 		DAT_00ABCE14 = 0;
-		if (cfg.replayFreeCamera && GameInFocus) {
+		if (!lock_viewport && GameInFocus) {
 			if (Keyboard->Down(KN_LEFT)) DAT_00ABCE14 |= 0x100;
 			if (Keyboard->Down(KN_RIGHT)) DAT_00ABCE14 |= 0x1000;
 			if (Keyboard->Down(KN_UP)) DAT_00ABCE14 |= 0x01;
 			if (Keyboard->Down(KN_DOWN)) DAT_00ABCE14 |= 0x10;
-		} else if (!cfg.replayFreeCamera && TacticalMap) {
-			if (data.camera) {
-				camera = Point2D(data.x, data.y);
-				has_camera = true;
-			}
+		} else if (lock_viewport && TacticalMap) {
 			// Frames without a camera delta still follow the recorded viewport.
 			const auto pos = TacticalMap->Get_Tactical_Position();
 			if (has_camera && (pos.X != camera.X || pos.Y != camera.Y)) {
 				TacticalMap->Set_Tactical_Position(camera);
-				camera = TacticalMap->Get_Tactical_Position(); // clamped to this resolution
+				camera = TacticalMap->Get_Tactical_Position();
 			}
 		}
 
-		if (!cfg.replayShowSelections || !data.selection) return;
-		// Only visit changed selections, preserving the recorded order without
-		// invoking Select(), which can raise triggers and play unit responses.
+		if (!has_selection || !selection_pending) return;
+		selection_pending = false;
+		// Visit only the old/new selection on a delta or toggle, never all objects
+		// per frame. Resolve IDs afresh so destruction cannot leave cached pointers.
 		for (int i = 0; i < CurrentObject.Count(); ++i) {
 			if (auto* object = CurrentObject[i]) object->IsSelected = false;
 		}
 		CurrentObject.Reset_Active();
 		if (Map.Object_To_Follow()) Map.Set_To_Follow(nullptr);
-		for (const int id : data.ids) {
-			const auto* node = TargetTracker.Find_Index(id);
-			auto* object = node ? dynamic_cast<ObjectClass*>(node->Data) : nullptr;
-			if (object && object->Is_Techno() && object->IsActive && !object->IsInLimbo &&
-				!object->IsSelected && CurrentObject.Add(object)) object->IsSelected = true;
+		if (show_selections) {
+			for (const int id : selection_ids) {
+				const auto* node = TargetTracker.Find_Index(id);
+				auto* object = node ? dynamic_cast<ObjectClass*>(node->Data) : nullptr;
+				if (object && object->Is_Techno() && object->IsActive && !object->IsInLimbo &&
+					!object->IsSelected && CurrentObject.Add(object)) object->IsSelected = true;
+			}
 		}
 		GameExtensions::SelectionChanged();
 		Map.Flag_To_Redraw();
@@ -603,7 +731,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	void Wait()
 	{
 		// The final rung is deliberately uncapped, matching the spawner.
-		if (fps >= 2000) { ResetPacing(); return; }
+		if (fps >= 2000 || YR::Spawn::Replay::navigation.Seeking()) { ResetPacing(); return; }
 		// Keep sub-millisecond remainders, without modifying the game speed
 		// option or feeding playback pacing back into simulation events.
 		fraction += 1000;
@@ -625,7 +753,8 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	void DrawPaused()
 	{
 		const auto* cfg = YR::Spawn::Current();
-		if (cfg && cfg->replayFreeCamera && GameInFocus) {
+		if (cfg) Apply(*cfg, {});
+		if (cfg && !lock_viewport && GameInFocus) {
 			int scroll = DAT_0082A030;
 			if (Keyboard->Down(KN_LEFT)) Map.Scroll_Map(FACING_W, scroll, true);
 			if (Keyboard->Down(KN_RIGHT)) Map.Scroll_Map(FACING_E, scroll, true);
@@ -681,10 +810,27 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool replay = YR::Spawn::Replay::Playing();
-	if (replay) replay_view.Begin();
-	if (replay && replay_view.ExitRequested()) {
-		YR::Spawn::Replay::Abort(nullptr);
-		return true;
+	if (replay) {
+		auto& nav = YR::Spawn::Replay::navigation;
+		replay_view.Begin();
+		if (nav.Arrived(Frame)) {
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			replay_view.ResetPacing();
+		}
+		if (replay_view.ExitRequested()) {
+			YR::Spawn::Replay::Abort(nullptr);
+			return true;
+		}
+		if (nav.restarting) {
+			// Let Main_Game unwind normally. No current frame has been read.
+			nav.paused = replay_view.paused;
+			nav.overrideFPS = replay_view.overridden ? replay_view.fps : 0;
+			YR::Spawn::Replay::bar = {};
+			replay_view.initialized = false;
+			GameActive = false;
+			return true;
+		}
+		replay_view.UpdateBar();
 	}
 #endif
 	DAT_00ABCD58 = true;
@@ -802,7 +948,7 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Paused/held passes above do not advance the simulation or the stream.
 	if (replay) {
-		if (replay_view.paused) {
+		if (replay_view.paused && !YR::Spawn::Replay::navigation.Seeking()) {
 			FrameCost::Finish();
 			YR::PerfHud::Pause();
 			replay_view.DrawPaused();
@@ -821,6 +967,7 @@ bool Main_Loop(void)
 		}
 		const auto& data = YR::Spawn::Replay::FrameData();
 		replay_view.Apply(*request, data);
+		replay_view.UpdateBar();
 		PresentReplayMessages(*request, data);
 	}
 	FrameCost::Begin(Frame, [](unsigned index) -> const char* {
@@ -872,7 +1019,10 @@ bool Main_Loop(void)
 #if defined(YR_X64_DX11)
 			YR::Display::Apply_Battlefield_Zoom();
 #endif
-			Map.Render();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!replay || replay_view.DrawThisTick())
+#endif
+				Map.Render();
 		}
 	}
 

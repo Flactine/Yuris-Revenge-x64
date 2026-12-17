@@ -1082,6 +1082,7 @@ static void CountriesChecks()
 #include "spawn_statistics_check.inc"
 #include "spawn_replay_check.inc"
 #include "spawn_replay_controls_check.inc"
+#include "spawn_replay_bar_check.inc"
 #include "spawn_replay_beacon_check.inc"
 #include "spawn_replay_orders_check.inc"
 #include "spawn_load_check.inc"
@@ -1102,6 +1103,7 @@ int main()
     SpawnStatisticsChecks();
     SpawnReplayChecks();
     SpawnReplayControlsChecks();
+    SpawnReplayBarChecks();
     SpawnReplayBeaconChecks();
     SpawnReplayOrderChecks();
     SpawnLoadChecks();

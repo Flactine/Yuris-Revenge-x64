@@ -447,7 +447,11 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 			if (movie == VQ_NONE) {
 				movie = ini.Get_VQType("Basic", "Brief", movie);
 			}
-			if (movie != VQ_NONE) {
+			if (movie != VQ_NONE
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !YR::Spawn::Replay::navigation.restarting
+#endif
+			) {
 				Theme.Stop(false);
 				Play_Movie(movie, THEME_NONE, true, true, true);
 			}
@@ -494,7 +498,11 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		Dropship_Screen();
 	}
 
-	if (briefing) {
+	if (briefing
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !YR::Spawn::Replay::navigation.restarting
+#endif
+	) {
 		Play_Movie(Scen->ActionMovie, THEME_NONE, true, true, true);
 	}
 

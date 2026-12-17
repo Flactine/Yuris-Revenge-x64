@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "game/spawn.h"
+#include "game/spawn_replay_navigation.h"
 #include <span>
 
 class EventClass;

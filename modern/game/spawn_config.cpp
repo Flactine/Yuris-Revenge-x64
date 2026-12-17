@@ -313,6 +313,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         for (char* c = playback.replayFile; *c; ++c) if (*c == '/') *c = '\\';
         read.Number("ReplayViewPlayer", playback.replayViewPlayer, INT_MIN, INT_MAX);
         read.Flag("ReplaySpectator", playback.replaySpectator);
+        read.Flag("ReplayControlBar", playback.replayControlBar);
         read.Flag("ReplayShroudEnabled", playback.replayShroudEnabled);
         read.Flag("ReplayFreeCamera", playback.replayFreeCamera);
         read.Flag("ReplayShowSelections", playback.replayShowSelections);
