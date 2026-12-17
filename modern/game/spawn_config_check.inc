@@ -356,6 +356,14 @@ static void SpawnConfigChecks()
     dynamic.replace(dynamic.find("Protocol=2"), 10, "Protocol=0");
     Check(parse(dynamic) && !cfg.protocol && cfg.frameSendRate == 2 && cfg.maxAhead == 12 &&
         cfg.maxLatencyLevel == 9, "protocol zero bootstrap");
+    Check(cfg.frameAwareGate && cfg.delivery.fast && cfg.delivery.backoff && cfg.delivery.redundant &&
+        cfg.delivery.adaptive && cfg.delivery.copies == 2, "default network delivery policy");
+    auto strict = dynamic;
+    strict.insert(strict.find("Seed=0"), "FrameAwareGate=no\nFastRetransmit=0\nRetransmitBackoff=no\n"
+        "PacketRedundancy=no\nAdaptiveRedundancy=0\nRedundancyCopies=1\n");
+    Check(parse(strict) && !cfg.frameAwareGate && !cfg.delivery.fast && !cfg.delivery.backoff &&
+        !cfg.delivery.redundant && !cfg.delivery.adaptive && cfg.delivery.copies == 1 &&
+        invalid(strict, "Copies=1", "Copies=3"), "network delivery overrides");
     auto capped = dynamic;
     capped.insert(capped.find("Seed=0"), "MaxLatencyLevel=5\nPreCalcMaxAhead=15\n");
     Check(parse(capped) && cfg.maxAhead == 16 && cfg.maxLatencyLevel == 5 &&

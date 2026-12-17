@@ -92,6 +92,9 @@ void ConnectionClass::Init (void)
 	LastReadID = 0xffffffff;
 
 	Queue->Init();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Link = YR::Spawn::LinkTiming{Link.options};
+#endif
 }
 
 #include "session.h"
@@ -364,7 +367,13 @@ int ConnectionClass::Service_Send_Queue (void)
 		if (send_entry->IsACK) {
 			packet_hdr = (CommHeaderType *)send_entry->Buffer;
 			if (packet_hdr->Code == PACKET_DATA_ACK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const unsigned elapsed = Time() - send_entry->FirstTime;
+				Link.Sample(elapsed, send_entry->SendCount);
+				Queue->Add_Delay(elapsed);
+#else
 				Queue->Add_Delay(Time() - send_entry->FirstTime);
+#endif
 			}
 
 			Queue->UnQueue_Send(NULL,NULL,i,NULL,NULL);
@@ -382,7 +391,17 @@ int ConnectionClass::Service_Send_Queue (void)
 		}
 
 		curtime = Time();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (curtime - send_entry->LastTime > Link.Retry(RetryDelta, send_entry->SendCount)) {
+			packet_hdr = (CommHeaderType *)send_entry->Buffer;
+			// Keep one logical send, one sequence number and one ACK slot.
+			if (packet_hdr->Code == PACKET_DATA_ACK && Link.Duplicate(curtime, send_entry->SendCount)) {
+				Send(send_entry->Buffer, send_entry->BufLen, send_entry->ExtraBuffer,
+					send_entry->ExtraLen, this == Ipx.LobbyChannel, send_entry->Port);
+			}
+#else
 		if (curtime - send_entry->LastTime > RetryDelta) {
+#endif
 
 			Send (send_entry->Buffer, send_entry->BufLen, send_entry->ExtraBuffer,
 				send_entry->ExtraLen, this == Ipx.LobbyChannel, send_entry->Port);

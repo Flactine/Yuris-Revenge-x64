@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "network/packet_bounds.h"
+#include "game/spawn.h"
 #endif
 #include "geometry.h"
 
@@ -327,6 +328,11 @@ int IPXManagerClass::Create_Connection(int id, wchar_t *name,
 	}
 
 	Connection[NumConnections]->Init ();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* cfg = YR::Spawn::NetworkConfig()) {
+		Connection[NumConnections]->Link.options = cfg->delivery;
+	}
+#endif
 	Connection[NumConnections]->Set_Retry_Delta (RetryDelta);
 	Connection[NumConnections]->Set_Max_Retries (MaxRetries);
 	Connection[NumConnections]->Set_TimeOut (Timeout);

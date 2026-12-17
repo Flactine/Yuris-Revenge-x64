@@ -5,6 +5,9 @@
 #pragma once
 
 #include "combuf.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/spawn_delivery.h"
+#endif
 
 #define CONN_DEBUG	0
 #pragma pack(push,1)
@@ -24,6 +27,9 @@ class ConnectionClass
 
 	public:
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Spawn::LinkTiming Link;
+#endif
 		enum ConnectionEnum {
 			PACKET_DATA_ACK,
 			PACKET_DATA_NOACK,

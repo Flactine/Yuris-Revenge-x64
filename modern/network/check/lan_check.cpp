@@ -169,17 +169,26 @@ int main(int argc, char **argv)
         Check(Read(*second, first->port) == payload, "transport recovers after rejected datagrams");
     } else if (mode == "session" || mode == "events") {
         Reliable sender(*first, *second), receiver(*second, *first);
+        const bool duplicate = mode == "events";
+        sender.Link.options = {};
+        sender.Link.options.adaptive = !duplicate;
         payload = mode == "session" ? JoinPacket(true) : EventPacketBytes();
         Check(sender.Send_Packet(payload.data(), static_cast<int>(payload.size()), 1, 0) == 1, "queue reliable payload");
         ++FixtureClock;
         Check(sender.Service() == 1, "send queued payload");
         Deliver(*first, *second, receiver); // The real connection emits its ACK through UDP.
         Deliver(*second, *first, sender);
+        if (duplicate) {
+            Deliver(*first, *second, receiver);
+            Deliver(*second, *first, sender);
+        }
         Check(sender.Service() && sender.Queue->Num_Send() == 0, "ACK retires send queue");
         std::array<std::uint8_t, 600> received{}; int size = 0;
         Check(receiver.Get_Packet(received.data(), &size) == 1, "read reliable payload");
         PacketBytes bytes(received.begin(), received.begin() + size);
         Check(bytes == payload, "reliable payload roundtrip");
+        Check(sender.Link.rto && !receiver.Get_Packet(received.data(), &size),
+            "duplicate UDP datagrams execute only once and retire one reliable send");
         Check(mode == "session" ? AcceptJoin(bytes) : AcceptEvents(bytes), "same-version join / event decoder accepts payload");
         Check(!AcceptJoin(JoinPacket(false)), "legacy protocol version rejected");
     } else if (mode == "async") {

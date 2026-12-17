@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include "../network/spawn_delivery.h"
 
 class HouseClass;
 struct NodeNameType;
@@ -39,6 +40,8 @@ struct Config {
     std::uint32_t gameID = 0;
     int protocol = 2, frameSendRate = 4, maxAhead = 24;
     unsigned maxLatencyLevel = 9;
+    bool frameAwareGate = true;
+    DeliveryOptions delivery;
     int connTimeout = 3600, reconnectTimeout = 2400; // 60 Hz system ticks.
     bool disableChat = false, quickMatch = false;
     char tunnelIp[16]{};

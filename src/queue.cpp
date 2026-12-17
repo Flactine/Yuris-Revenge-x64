@@ -803,6 +803,7 @@ static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static YR::Spawn::Latency spawn_latency;
+static YR::Spawn::FrameGate spawn_gate;
 
 static void Update_Spawn_Latency(ConnManClass* net)
 {
@@ -943,6 +944,7 @@ static void __fastcall Queue_AI_Multiplayer(void)
 #endif
 	if (Frame == 0 || Session.LoadGame) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		spawn_gate = {};
 		if (dynamicTiming) {
 			spawn_latency.Begin(Frame);
 			NewMaxAheadFrame1 = NewMaxAheadFrame2 = 0;
@@ -4081,6 +4083,12 @@ int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_bu
 		if (static_cast<unsigned>(index) >= CONNECT_MAX) return RC_NORMAL;
 #endif
 		FrameSyncStruct * t = &their[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* live = their == TheirFrameSync ? YR::Spawn::NetworkConfig() : nullptr;
+		if (live && (packetlen < int(offsetof(EventClass, Data) + sizeof(event->Data.FrameInfo)) ||
+			(event->Type != EventClass::FRAMEINFO && event->Type != EventClass::FRAMESYNC))) return RC_NORMAL;
+		const auto prior = t->recv;
+#endif
 		if (t->frame < event->Frame - event->Data.FrameInfo.Delay) {
 			if (t->frame == -1) {
 				retcode = RC_PLAYER_READY;
@@ -4089,6 +4097,11 @@ int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_bu
 			t->frame = event->Frame - event->Data.FrameInfo.Delay;
 			Calc_Frames_Behind(their, index);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (live) {
+			t->sent = YR::Spawn::FrameGate::Extend(t->sent, event->Data.FrameInfo.CommandCount);
+		} else
+#endif
 		if (event->Data.FrameInfo.CommandCount > t->sent) {
 			t->sent = event->Data.FrameInfo.CommandCount;
 		}
@@ -4113,6 +4126,12 @@ int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_bu
 			}
 			t->unknown1 = *timer;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (live && live->frameAwareGate && unsigned(Frame) >= spawn_gate.guard) {
+			spawn_gate.Record(index, event->Frame, event->Data.FrameInfo.Delay,
+				event->Data.FrameInfo.CommandCount, prior);
+		}
+#endif
 	}
 	return retcode;
 }
@@ -4749,7 +4768,8 @@ struct PeerStalls {
 	}
 };
 
-static constexpr PeerStalls Find_Stalls(const auto *their, int count, int frame, unsigned max_ahead)
+static constexpr PeerStalls Find_Stalls(const auto *their, int count, int frame, unsigned max_ahead,
+	const YR::Spawn::FrameGate* gate = nullptr)
 {
 	PeerStalls stalls;
 	// Check each active peer once per wait iteration (at most seven). The
@@ -4760,7 +4780,8 @@ static constexpr PeerStalls Find_Stalls(const auto *their, int count, int frame,
 			oldest = their[i].frame;
 			stalls.frame = i;
 		}
-		if (stalls.commands == -1 && their[i].recv < their[i].sent) stalls.commands = i;
+		if (stalls.commands == -1 && their[i].recv < their[i].sent &&
+			(!gate || !gate->Allows(i, frame, their[i].sent))) stalls.commands = i;
 	}
 	return stalls;
 }
@@ -4857,9 +4878,14 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 	CDTimerClass<SystemTimerClass> check_timer = dialog_time / 2;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Spawn::FrameGate* gate = nullptr;
 	if (!first_time) {
 		if (const auto* config = YR::Spawn::NetworkConfig()) {
 			timeout = config->reconnectTimeout;
+			if (their == TheirFrameSync && config->frameAwareGate) {
+				gate = &spawn_gate;
+				gate->Update(net->Num_Connections(), Frame, Session.MaxAhead, Session.FrameSendRate);
+			}
 		}
 	}
 #endif
@@ -5045,7 +5071,11 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 		} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (Session.NumPlayers == 1) break;
-			const auto stalls = Find_Stalls(their, net->Num_Connections(), Frame, Session.MaxAhead);
+			const int peers = net->Num_Connections();
+			// A dropped peer compacts the connection table, invalidating slot evidence.
+			if (gate && gate->peers != unsigned(peers))
+				gate->Update(peers, Frame, Session.MaxAhead, Session.FrameSendRate);
+			const auto stalls = Find_Stalls(their, peers, Frame, Session.MaxAhead, gate);
 			const auto [frame_stall, count_stall] = stalls;
 			if (frame_stall == -1 && count_stall == -1) break;
 #else

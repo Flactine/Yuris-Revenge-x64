@@ -178,6 +178,13 @@ ReplayKeyframeStorageLimitMB=512
 
 S5 的 `Protocol=0` 启用动态时序。初始发包间隔 2 帧，提前量默认 12 帧，正值 `PreCalcMaxAhead` 优先于 `MaxAhead`，奇数向上对齐。`MaxLatencyLevel` 取 1 至 9，更大的字节值按 9 处理。开局和读档后预热 242 帧，每隔约 30 帧通过已有可靠事件报告响应时间。主机按已同步的最高等级发布 TIMING，所有玩家在同一帧调整间隔和提前量。报告只更新一个最大值。录像按记录的时序执行。两端必须选用相同协议和有效参数。
 
+S6 在 CnCNet 实时联机中默认开启以下选项，均位于 `[Settings]`。这些选项只影响本地等包和发送策略，不参与房间摘要，单机、普通局域网和录像播放沿用原路径。
+
+- `FrameAwareGate` 仅在对端已证明当前帧之前的命令齐全且包目标帧严格晚于当前帧时放宽计数等待。仍检查每个玩家的帧进度。减少连接数或下调时序会清空证据并进入保护期。16 位计数回绕后按扩展计数严格等待。
+- `FastRetransmit` 根据每条连接未重传的可靠包确认时间缩短重试间隔。`RetransmitBackoff` 在连续重传时逐步回退，上限为原间隔。
+- `PacketRedundancy` 只复制可靠数据报。`RedundancyCopies` 为总份数（1 或 2，默认 2）。`AdaptiveRedundancy` 默认在重试时开启一秒冗余，多次重试累计最多五秒。关闭自适应则始终按配置份数发送。
+- 等待判断复用原有最多七个对端的检查，重试复用发送队列，均不增加遍历。回环测试覆盖重复包与 ACK，跨机丢包和高抖动环境仍待实测。
+
 后续对照 CnCNet/yrpp-spawner 与本地 wod-replays 分支，`RA2Mode` 和 `Tournament` 不在移植范围内。
 
 - S7 复核合作地图、MapID、随机地图和 ForceMultiplayer 的运行路径。

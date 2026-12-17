@@ -50,6 +50,46 @@ struct Message {
     }
 };
 
+void DeliveryChecks()
+{
+    LinkTiming link;
+    link.Sample(5, 1);
+    Check(!link.rto && !link.Duplicate(10, 2), "no delivery changes outside live rooms");
+    link.options = {};
+    link.Sample(5, 2);
+    link.Sample(251, 1);
+    Check(!link.rto && link.Retry(25, 1) == 25, "discard ambiguous and stale RTTs");
+    link.Sample(4, 1);
+    Check(link.Retry(25, 0) == 25 && link.Retry(25, 1) == 12 &&
+        link.Retry(25, 2) == 18 && link.Retry(25, 5) == 25 &&
+        link.Retry(50, 99) == 36, "fast retry with bounded backoff");
+    link.options.backoff = false;
+    Check(link.Retry(25, 4) == 12 && link.Retry(7, 1) == 7, "never raise original retry");
+    Check(!link.Duplicate(0xfffffff0u, 0) && link.Duplicate(0xfffffff0u, 1) &&
+        link.Duplicate(43, 0) && !link.Duplicate(44, 0), "loss window across timer wrap");
+    link.options.adaptive = false;
+    Check(link.Duplicate(45, 0), "forced duplicate");
+    link.options.copies = 1;
+    Check(!link.Duplicate(46, 1), "single copy override");
+
+    FrameGate gate;
+    gate.Update(2, 0, 12, 2);
+    gate.Record(0, 110, 12, 4, 4);
+    gate.Record(0, 108, 12, 3, 4);
+    gate.Record(0, 120, 12, 5, 4);
+    gate.Record(1, 120, 8, 2, 2);
+    Check(gate.Allows(0, 109, 5) && !gate.Allows(0, 110, 5) && !gate.Allows(1, 109, 3),
+        "ordered evidence never covers own target or missing earlier commands");
+    Check(!gate.Allows(0, 109, 65535) && FrameGate::Extend(65534, 1) == 65537 &&
+        FrameGate::Extend(65537, 65533) == 65537, "wrap uses strict extended counter");
+    gate.Update(2, 100, 4, 1);
+    Check(!gate.Allows(0, 101, 6) && gate.guard == 128, "shrink invalidates old evidence");
+    gate.Record(1, 135, 4, 3, 3);
+    Check(gate.Allows(1, 132, 4), "other link ready");
+    gate.Update(1, 132, 4, 1);
+    Check(!gate.Allows(1, 133, 4) && !gate.before[1], "disconnect clears compacted peer slots");
+}
+
 void DynamicTiming()
 {
     Latency state;
@@ -252,6 +292,7 @@ void NegativeCases()
 
 int main()
 {
+    DeliveryChecks();
     DynamicTiming();
     TwoPlayers();
     EightPlayers(false);
