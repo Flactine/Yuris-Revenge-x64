@@ -8,6 +8,9 @@
 #include "auddsnd.h"
 #include "win.h"
 #include <mmsystem.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "audio_event_cost.h"
+#endif
 
 
 #define vAUD_DRV_MAX_CHANNELS 100
@@ -175,7 +178,11 @@ static int imaIndexAdjustTable[16] = {
 	2, 4, 6, 8,
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static constexpr int imaStepSizeTable[89] = {
+#else
 static int imaStepSizeTable[89] = {
+#endif
 	7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34,
 	37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
 	157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
@@ -185,6 +192,25 @@ static int imaStepSizeTable[89] = {
 	11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
 	27086, 29794, 32767
 };
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Prefill decodes every nibble under thread_access. Build all 89 x 16
+// differences at compile time, preserving each shift's separate truncation.
+// The largest difference (61436) needs more than a signed short.
+static constexpr auto imaDifferences = [] {
+	struct Differences { int value[89][16]; } table{};
+	for (int index = 0; index < 89; ++index) {
+		const int step = imaStepSizeTable[index];
+		for (int code = 0; code < 8; ++code) {
+			const int delta = (step >> 3) + ((code & 1) ? step >> 2 : 0)
+				+ ((code & 2) ? step >> 1 : 0) + ((code & 4) ? step : 0);
+			table.value[index][code] = delta;
+			table.value[index][code + 8] = -delta;
+		}
+	}
+	return table;
+}();
+#endif
 
 DWORD WINAPI AUD_service_thread(AudioThread * thr);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -199,6 +225,9 @@ void __fastcall AUD_service_attribs(AudioDevice * dev);
 static CB_TRANSFER PCM_transfer;
 static CB_TRANSFER ADPCM_transfer;
 static CB_DECODE IMA_decode_block;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+__forceinline
+#endif
 short __fastcall ImaAdpcmDecode(unsigned char deltaCode, IMA_DATA * state);
 
 static void transfer_init(TRANSFER * trans)
@@ -253,6 +282,9 @@ static int AUD_create_pcm_buffer(AUD_DRV_CHAN * ci, AudioFormat * format)
 	FUN_004068E0("Sound frame size = %d bytes\n", ci->frame_bytes);
 	desc.dwBufferBytes = vAUD_DRV_FRAMES * ci->frame_bytes;
 	desc.lpwfxFormat = (LPWAVEFORMATEX)&pcmwf;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AudioEventCost::current) ++AudioEventCost::current->creates;
+#endif
 	if (AUD_sound_object->CreateSoundBuffer(&desc, &ci->dsbuf, NULL) != DS_OK) {
 		ci->dsbuf = NULL;
 		return ERROR_CODE_FAIL;
@@ -264,7 +296,7 @@ static int AUD_create_pcm_buffer(AUD_DRV_CHAN * ci, AudioFormat * format)
 
 static unsigned AUD_get_current_frame(AUD_DRV_CHAN * ci)
 {
-	unsigned long pos;
+	unsigned long pos = 0;
 
 	ci->dsbuf->GetCurrentPosition(&pos, (unsigned long *)&ci->write_pos);
 	return pos / ci->frame_bytes;
@@ -279,6 +311,10 @@ static void __fastcall AUD_init_buffer(AUD_DRV_CHAN * ci)
 	ci->frame = AUD_get_current_frame(ci);
 	ci->last_poll = AudioGetTime();
 	ci->min_fill = ci->buf_size;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A lost buffer can reject position queries before the first lock.
+	ci->dst_pos = 0;
+#endif
 	ci->dsbuf->GetCurrentPosition((unsigned long *)&ci->dst_pos, (unsigned long *)&ci->write_pos);
 	ci->dst_left = ci->buf_size - ci->dst_pos;
 	ci->service_count = 0;
@@ -287,6 +323,7 @@ static void __fastcall AUD_init_buffer(AUD_DRV_CHAN * ci)
 	ci->original_dst_pos = ci->dst_pos;
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 static int AUD_restore_buffer(AUD_DRV_CHAN * ci)
 {
 	if (ci->dsbuf->Restore() == DS_OK) {
@@ -295,14 +332,28 @@ static int AUD_restore_buffer(AUD_DRV_CHAN * ci)
 	}
 	return FALSE;
 }
+#endif
 
 static int AUD_lock_buffer(AUD_DRV_CHAN * ci, unsigned long pos, unsigned long transfer, unsigned char ** dst, unsigned long * bytes1, unsigned char ** dst2, unsigned long * bytes2)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AudioEventCost::Timer access(AudioEventCost::BufferLock);
+#endif
 	int retval;
 	int retry_count = 3;
 
 retry:
 	if ((retval = ci->dsbuf->Lock(pos, transfer, (void **)dst, bytes1, (void **)dst2, bytes2, 0)) != DS_OK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (retval == DSERR_BUFFERLOST && retry_count-- > 0 && ci->dsbuf->Restore() == DS_OK) {
+			// Restore discards the ring. Only a complete prefill may resume.
+			// A partial refill must stop rather than play uninitialized data.
+			// Do not reset the source cursor prepared by audioStart.
+			if (pos != 0 || transfer != ci->buf_size || ci->dsbuf->SetCurrentPosition(0) != DS_OK)
+				return FALSE;
+			goto retry;
+		}
+#else
 		if (retval = DSERR_BUFFERLOST) {
 			if (!AUD_restore_buffer(ci)) {
 				FUN_004068E0("Failed to restore buffer\n");
@@ -313,6 +364,7 @@ retry:
 				goto retry;
 			}
 		}
+#endif
 		FUN_004068E0("Failed to lock buffer\n");
 		return FALSE;
 	}
@@ -333,6 +385,9 @@ static void AUD_channel_stop(AudioChannel * chan)
 
 	ci = chan->drvData;
 	if (ci->dsbuf) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AudioEventCost::Timer stopping(AudioEventCost::Stop);
+#endif
 		ci->dsbuf->Stop();
 	}
 	if (chan->drvCBSampleDone) {
@@ -634,6 +689,10 @@ static int __fastcall PCM_transfer(AUD_DRV_CHAN *, unsigned char * dst, int * ds
 // FUNCTION: GAMEMD 0x00409DE0
 static int __fastcall ADPCM_transfer(AUD_DRV_CHAN * ci, unsigned char * dst, int * dst_bytes, unsigned char * src, int * src_bytes)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Time a whole transfer, never individual blocks or decoded samples.
+	AudioEventCost::Timer transferTime(AudioEventCost::AdpcmTransfer);
+#endif
 	int sbytes = 0;
 	int dbytes = 0;
 	int stransfered = 0;
@@ -860,18 +919,38 @@ static int __fastcall audioStart(AudioChannel * chan)
 	if (!(format = sample->Format)) {
 		format = &chan->Device->DefaultFormat;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AudioEventCost::Timer phase(AudioEventCost::Buffer);
+	if (auto *cost = AudioEventCost::current) {
+		++cost->starts;
+		if (format->Compression == AUDIO_COMPRESS_IMA_ADPCM) ++cost->imaStarts;
+	}
+#endif
 	if (AUD_create_pcm_buffer(ci, format) != vNO_ERROR) {
 		FUN_004068E0("Failed to create playback buffer\n");
 		return ERROR_CODE_FAIL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	phase.Next(AudioEventCost::Position);
+#endif
 	AUD_init_buffer(ci);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	phase.Next(AudioEventCost::Prefill);
+	if (AudioEventCost::current) AudioEventCost::current->prefillBytes += ci->buf_size;
+#endif
 	AUD_new_buffer_src(ci);
 	AUD_set_buffer_src(ci);
 	if (!AUD_fill_buffer(ci, ci->buf_size)) {
 		FUN_004068E0("Failed to prefill buffer\n");
 		return ERROR_CODE_FAIL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	phase.Next(AudioEventCost::Controls);
+#endif
 	audioUpdate(chan);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	phase.Next(AudioEventCost::Play);
+#endif
 	if (ci->dsbuf->Play(0, 0, DSBPLAY_LOOPING) != DS_OK) {
 		FUN_004068E0("Failed to start playback\n");
 		return ERROR_CODE_FAIL;
@@ -962,6 +1041,10 @@ static int __fastcall audioQueueIt(AudioChannel *)
 // FUNCTION: GAMEMD 0x0040A780
 static int __fastcall audioLock(AudioChannel *)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AudioEventCost::Timer lockTime(AudioEventCost::Enter);
+	if (AudioEventCost::current) ++AudioEventCost::current->locks;
+#endif
 	EnterCriticalSection(&thread_access);
 	return vNO_ERROR;
 }
@@ -1099,6 +1182,13 @@ static int __fastcall IMA_decode_block(AUD_DRV_CHAN * ci)
 
 	data->out_bytes = 0;
 	out = (unsigned short *)data->out;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A header and each subsequent group consume four bytes per channel.
+	// Reject a partial group before decoding it, with the same failure result.
+	if ((data->channels != 1 && data->channels != 2) || (bytes & (data->channels * 4 - 1))) {
+		return FALSE;
+	}
+#endif
 	if (bytes < data->channels * 4) {
 		return FALSE;
 	}
@@ -1118,6 +1208,15 @@ static int __fastcall IMA_decode_block(AUD_DRV_CHAN * ci)
 		*out++ = (unsigned short)data->ima[i].previousValue;
 		data->out_bytes += 2;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the predictors independent of stores through the PCM output
+	// pointer. There are no callbacks inside a block. Publish once below.
+	IMA_DATA predictors[2];
+	predictors[0] = data->ima[0];
+	if (data->channels == 2) predictors[1] = data->ima[1];
+#else
+	IMA_DATA * predictors = data->ima;
+#endif
 	if (data->channels == 1) {
 		while (bytes > 0) {
 			unsigned short * o = (unsigned short *)&data->out[data->out_bytes];
@@ -1126,8 +1225,8 @@ static int __fastcall IMA_decode_block(AUD_DRV_CHAN * ci)
 			while (j--) {
 				unsigned char b = *in++;
 
-				*o++ = (unsigned short)ImaAdpcmDecode(b & 0x0f, &data->ima[0]);
-				*o++ = (unsigned short)ImaAdpcmDecode((b >> 4) & 0x0f, &data->ima[0]);
+				*o++ = (unsigned short)ImaAdpcmDecode(b & 0x0f, &predictors[0]);
+				*o++ = (unsigned short)ImaAdpcmDecode((b >> 4) & 0x0f, &predictors[0]);
 			}
 			data->out_bytes += 16;
 			bytes -= 4;
@@ -1140,9 +1239,9 @@ static int __fastcall IMA_decode_block(AUD_DRV_CHAN * ci)
 				for (j = 0; j < 4; j++) {
 					unsigned char b = *in++;
 
-					*o = ImaAdpcmDecode(b & 0x0f, &data->ima[i]);
+					*o = ImaAdpcmDecode(b & 0x0f, &predictors[i]);
 					o += data->channels;
-					*o = ImaAdpcmDecode((b >> 4) & 0x0f, &data->ima[i]);
+					*o = ImaAdpcmDecode((b >> 4) & 0x0f, &predictors[i]);
 					o += data->channels;
 				}
 			}
@@ -1150,6 +1249,10 @@ static int __fastcall IMA_decode_block(AUD_DRV_CHAN * ci)
 			bytes -= data->channels << 2;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	data->ima[0] = predictors[0];
+	if (data->channels == 2) data->ima[1] = predictors[1];
+#endif
 	if (bytes != 0) {
 		return FALSE;
 	}
@@ -1157,8 +1260,24 @@ static int __fastcall IMA_decode_block(AUD_DRV_CHAN * ci)
 }
 
 // FUNCTION: GAMEMD 0x0040ACD0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+__forceinline
+#endif
 short __fastcall ImaAdpcmDecode(unsigned char deltaCode, IMA_DATA * state)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// IMA_decode_block validates the initial index and passes one nibble.
+	// Clamp before storing. Both results feed the very next nibble.
+	int sample = state->previousValue + imaDifferences.value[state->index][deltaCode];
+	int index = state->index + imaIndexAdjustTable[deltaCode];
+	if (sample > 32767) sample = 32767;
+	if (sample < -32768) sample = -32768;
+	if (index > 88) index = 88;
+	if (index < 0) index = 0;
+	state->previousValue = sample;
+	state->index = index;
+	return (short)state->previousValue;
+#else
 	int step;
 	int difference;
 
@@ -1189,4 +1308,5 @@ short __fastcall ImaAdpcmDecode(unsigned char deltaCode, IMA_DATA * state)
 		state->index = 88;
 	}
 	return (short)state->previousValue;
+#endif
 }

@@ -56,6 +56,91 @@ static void Counter() {
     }
 }
 
+static void PathGraph() {
+    struct Grid {
+        CellSubzoneStruct CellSubzones[2]{};
+        int CellZoneCount = 2;
+        DynamicVectorClass<SubzoneTrackingStruct> SubzoneTracking[SUBZONE_COUNT];
+        int SubzoneTrackingEntryCount[SUBZONE_COUNT]{};
+    } source, copy;
+    for (int level = 0; level < SUBZONE_COUNT; ++level) {
+        auto &nodes = source.SubzoneTracking[level];
+        nodes.Resize(4);
+        nodes.Set_Active(4);
+        source.SubzoneTrackingEntryCount[level] = 4;
+        source.CellSubzones[1].SubzoneID[level] = 2;
+        nodes[2].ParentSubzoneID = level == SUBZONE_COARSE ? 0 : 2;
+        nodes[2].ThreatRegion = 17;
+        nodes[2].Passability = PASSABLE_CRUSH;
+        auto &edges = nodes[2].Connections;
+        edges.Add(SubzoneConnectionStruct(3));
+        edges.Add(SubzoneConnectionStruct(1));
+        edges[0].IsCrossBlock = true;
+    }
+    source.CellSubzones[1].Height = 3;
+    source.CellSubzones[1].ZoneID = 7;
+    EachField("truncated path graph fails and a retry preserves ordered edges and threat data",
+        [&](IStream *stream) { return NativeSave::PathGraph::Save(stream, source) ? S_OK : E_FAIL; },
+        [&](IStream *stream, bool complete) {
+            if (!NativeSave::PathGraph::Load(stream, copy)) return !complete;
+            auto &node = copy.SubzoneTracking[0][2];
+            return complete && copy.CellSubzones[1].Height == 3 && copy.CellSubzones[1].ZoneID == 7 &&
+                copy.CellSubzones[1].SubzoneID[2] == 2 && node.ParentSubzoneID == 2 &&
+                node.Passability == PASSABLE_CRUSH && node.ThreatRegion == 17 &&
+                node.Connections.Count() == 2 && node.Connections[0].SubzoneID == 3 &&
+                node.Connections[0].IsCrossBlock && node.Connections[1].SubzoneID == 1;
+        });
+    StreamFixture bad;
+    const unsigned short invalid = 4;
+    LARGE_INTEGER offset{};
+    // Cell count, block size, three level counts, then the first cell's fine ID.
+    offset.QuadPart = 2 * sizeof(int) + SUBZONE_COUNT * sizeof(unsigned short);
+    Check(NativeSave::PathGraph::Save(&bad, source) && SUCCEEDED(bad.Seek(offset, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(Write_Exact(&bad, &invalid, sizeof(invalid))) && SUCCEEDED(bad.Seek({}, STREAM_SEEK_SET, nullptr)) &&
+        !NativeSave::PathGraph::Load(&bad, copy), "path graph rejects a cell pointing past its level");
+}
+
+static void TechnoOrder() {
+    struct Spy : UnitClass {
+        int *sequence{};
+        int called{};
+        void Detach(AbstractClass const *, bool) override { called = ++*sequence; }
+    };
+    UnitClass target;
+    int sequence = 0;
+    Spy second, first;
+    first.sequence = second.sequence = &sequence;
+    first.Create_ID();
+    second.Create_ID();
+    first.TarCom = &target;
+    second.TarCom = &target;
+    DynamicVectorClass<TechnoClass *> source, loaded;
+    DynamicVectorClass<FootClass *> feet;
+    source.Add(&first);
+    source.Add(&second);
+    loaded.Add(&second);
+    loaded.Add(&first);
+    feet.Add(&second);
+    feet.Add(&first);
+    StreamFixture stream;
+    SwizzleLoadScope scope;
+    ObjectLinks::Restoring(&second);
+    ObjectLinks::Restoring(&first);
+    const int duplicate[] = {2, first.Fetch_ID(), first.Fetch_ID()};
+    StreamFixture invalid;
+    Check(SUCCEEDED(Write_Exact(&invalid, duplicate, sizeof(duplicate))) &&
+        SUCCEEDED(invalid.Seek({}, STREAM_SEEK_SET, nullptr)) &&
+        !NativeSave::LoadTechnoOrder(&invalid, loaded, feet) && loaded[0] == &second && loaded[1] == &first,
+        "duplicate target order leaves both original registry slots intact");
+    Check(NativeSave::SaveTechnoOrder(&stream, source) && SUCCEEDED(stream.Seek({}, STREAM_SEEK_SET, nullptr)) &&
+        NativeSave::LoadTechnoOrder(&stream, loaded, feet) && SUCCEEDED(Swizzler.Reset()) &&
+        loaded[0] == &first && feet[0] == &first && loaded[1] == &second && feet[1] == &second &&
+        ObjectLinks::Dispatch(&target, true) == 2 && first.called == 1 && second.called == 2,
+        "loaded selection, mobile and target invalidation order follows the saved list");
+    first.TarCom = nullptr;
+    second.TarCom = nullptr;
+}
+
 static void HouseState() {
     HouseClass source;
     source.MapForcedEnemy = -2;
@@ -971,6 +1056,8 @@ static void CheckCommonRestore(HouseClass& other) {
     const auto random = Scen->RandomNumber;
     RestoreFailures::Counter();
     RestoreFailures::HouseState();
+    RestoreFailures::PathGraph();
+    RestoreFailures::TechnoOrder();
     RestoreFailures::Factory(other);
     RestoreFailures::Building(other);
     RestoreFailures::Mobile(other);
@@ -1029,6 +1116,8 @@ static void CheckCommonRestore(HouseClass& other) {
         HouseClass source;
         source.Class = &country;
         source.Credits = 731;
+        source.DidRepair = true;
+        source.RepairTimer = 37;
         source.ScoutNodes.Add(ScoutStruct(&source));
         source.ScoutNodes.Add(ScoutStruct(&other));
         source.ScoutNodes[0].IsScouted = true;
@@ -1102,6 +1191,14 @@ static void CheckCommonRestore(HouseClass& other) {
                 !Index::Upgrade(*house, upgrade.HeapID), "native graph starts without derived indexes");
             NativeSave::RebuildScenarioIndexes();
             load.Commit();
+            const int savedFrame = Frame;
+            const bool coolingDown = house->DidRepair && house->RepairTimer.Value() == 37;
+            Frame = savedFrame + 36;
+            const bool lastTick = house->RepairTimer.Value() == 1;
+            Frame = savedFrame + 37;
+            Check(coolingDown && lastTick && house->RepairTimer.Value() == 0,
+                "restored AI repair cooldown expires on the original frame");
+            Frame = savedFrame;
             Check(PlayerPtr == house.get() && house->Class == &country && house->Credits == 731 &&
                 house->ScoutNodes[0].House == house.get() && house->ScoutNodes[0].IsScouted &&
                 house->ScoutNodes[1].House == &rival && !house->ScoutNodes[1].IsScouted,

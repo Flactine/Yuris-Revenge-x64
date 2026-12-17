@@ -6,6 +6,12 @@
 
 namespace YR::Display {
 
+// The first pass can have a pixel delta before tactical coordinates change.
+constexpr bool Ground_Needs_Redraw(bool dirty, bool first, bool moved, bool pixels)
+{
+    return dirty || ((first || moved) && pixels);
+}
+
 // Scratch for *one* terrain or building pass. Layer slots and bounds, never
 // object pointers, are reused only while simulation and camera are stationary.
 template<class Box>

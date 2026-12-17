@@ -10,6 +10,8 @@
 #include "lzo1x.h"
 #include "persistence/lzo_decode.h"
 #include "persistence/save_stream.h"
+#include "game/save_cost.h"
+#include "game/cpu_pair.h"
 #include <limits>
 #include <memory>
 #include <new>
@@ -22,8 +24,7 @@ struct SaveBlockHeader {
 	unsigned int uncompressed;
 };
 
-HRESULT ReadSaveBlock(IStream *stream, SaveBlockHeader &header, void *encoded, void *decoded,
-	ULONGLONG remaining = (std::numeric_limits<ULONGLONG>::max)())
+HRESULT ReadEncoded(IStream *stream, SaveBlockHeader &header, void *encoded, ULONGLONG remaining)
 {
 	if (remaining < sizeof(header)) return STG_E_READFAULT;
 	ULONG read = 0;
@@ -38,15 +39,43 @@ HRESULT ReadSaveBlock(IStream *stream, SaveBlockHeader &header, void *encoded, v
 
 	result = stream->Read(encoded, header.compressed, &read);
 	if (FAILED(result)) return result;
-	if (read != header.compressed) return STG_E_READFAULT;
+	return read == header.compressed ? S_OK : STG_E_READFAULT;
+}
 
+HRESULT DecodeBlock(const SaveBlockHeader &header, const void *encoded, void *decoded) noexcept
+{
 	const int size = SaveLZO::Decode({static_cast<const lzo_byte *>(encoded), header.compressed},
 		{static_cast<lzo_byte *>(decoded), header.uncompressed});
 	return size == static_cast<int>(header.uncompressed) ? S_OK : STG_E_READFAULT;
 }
+
+HRESULT ReadSaveBlock(IStream *stream, SaveBlockHeader &header, void *encoded, void *decoded)
+{
+	FrameCost::FileTimer cost(FrameCost::FileStage::Read);
+	HRESULT result = ReadEncoded(stream, header, encoded, (std::numeric_limits<ULONGLONG>::max)());
+	if (FAILED(result)) return result;
+	cost.Next(FrameCost::FileStage::Decode);
+	result = DecodeBlock(header, encoded, decoded);
+	if (FrameCost::fileSample && SUCCEEDED(result)) ++FrameCost::fileSample->decoded;
+	return result;
 }
 
-HRESULT NativeSave::ValidateCompressedContents(IStream *stream)
+struct PreflightBlock {
+	SaveBlockHeader header;
+	lzo_byte encoded[SaveCompressedCapacity];
+	lzo_byte decoded[CStreamClass::BUFFER_SIZE];
+
+	HRESULT Read(IStream *stream, ULONGLONG &remaining)
+	{
+		const HRESULT result = ReadEncoded(stream, header, encoded, remaining);
+		if (SUCCEEDED(result)) remaining -= sizeof(header) + header.compressed;
+		return result;
+	}
+	HRESULT Decode() noexcept { return DecodeBlock(header, encoded, decoded); }
+};
+}
+
+HRESULT NativeSave::ValidateCompressedContents(IStream *stream, bool allowParallel)
 {
 	STATSTG stats{};
 	HRESULT result = stream->Stat(&stats, STATFLAG_NONAME);
@@ -57,21 +86,37 @@ HRESULT NativeSave::ValidateCompressedContents(IStream *stream)
 	result = stream->Seek(start, STREAM_SEEK_SET, nullptr);
 	if (FAILED(result)) return result;
 
-	struct Buffers {
-		lzo_byte encoded[SaveCompressedCapacity];
-		lzo_byte decoded[CStreamClass::BUFFER_SIZE];
-	};
-	const std::unique_ptr<Buffers> buffers(new (std::nothrow) Buffers);
-	if (!buffers) return E_OUTOFMEMORY;
+	const std::unique_ptr<PreflightBlock> first(new (std::nothrow) PreflightBlock);
+	if (!first) return E_OUTOFMEMORY;
 
-	// Decode every block with the same size limits as the actual reader and a
-	// single pair of buffers. The compressed stream size bounds the scan.
+	// A short stream cannot amortize worker startup. The second slot and the
+	// worker are optional, private to this one preflight and reused across pairs.
 	ULONGLONG remaining = stats.cbSize.QuadPart;
+	const std::unique_ptr<PreflightBlock> second(allowParallel && remaining >= 1024 * 1024
+		? new (std::nothrow) PreflightBlock : nullptr);
+	YR::Cpu::Pair pair(second != nullptr);
+
+	// Visit each encoded block exactly once. Keep COM and timing on the caller.
+	// A pair shares one wakeup and one wall-clock interval including its wait.
 	while (remaining != 0) {
-		SaveBlockHeader header;
-		result = ReadSaveBlock(stream, header, buffers->encoded, buffers->decoded, remaining);
+		FrameCost::FileTimer cost(FrameCost::FileStage::PreflightRead);
+		result = first->Read(stream, remaining);
 		if (FAILED(result)) return result;
-		remaining -= sizeof(header) + header.compressed;
+		const bool paired = pair.Enabled() && remaining && first->header.uncompressed == CStreamClass::BUFFER_SIZE;
+		HRESULT next = paired ? second->Read(stream, remaining) : S_OK;
+		cost.Next(FrameCost::FileStage::PreflightDecode);
+		if (paired && SUCCEEDED(next)) {
+			pair.Run([&]() noexcept { result = first->Decode(); },
+				[&]() noexcept { next = second->Decode(); });
+		} else {
+			result = first->Decode();
+		}
+
+		// An earlier decode error takes precedence even if reading ahead failed.
+		if (FAILED(result)) return result;
+		if (FrameCost::fileSample) ++FrameCost::fileSample->checked;
+		if (FAILED(next)) return next;
+		if (paired && FrameCost::fileSample) ++FrameCost::fileSample->checked;
 	}
 
 	return stream->Seek(start, STREAM_SEEK_SET, nullptr);
@@ -391,6 +436,9 @@ HRESULT CStreamClass::Write(const void *pv, ULONG cb, ULONG *pcbWritten)
 		}
 
 		int offset = CurOffset;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FrameCost::fileSample) FrameCost::fileSample->CountWrite((cb + unsigned(offset)) / BUFFER_SIZE);
+#endif
 		if (offset > 0) {
 			write_size = cb;
 			if (write_size >= BUFFER_SIZE - offset) {
@@ -526,11 +574,14 @@ HRESULT CStreamClass::Compress(void *in_buffer, ULONG length)
 	unsigned int out_len = length;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!StreamPtr || !in_buffer || !length || length > BUFFER_SIZE) return E_INVALIDARG;
+	FrameCost::FileTimer cost(FrameCost::FileStage::Compress);
 	std::memset(LZODictionary, 0, LZO1X_MEM_COMPRESS);
 	if (lzo1x_1_compress(static_cast<lzo_byte *>(in_buffer), length,
 		static_cast<lzo_byte *>(StreamBuffer), &out_len, LZODictionary) != LZO_E_OK ||
 		out_len > SaveCompressedCapacity) return STG_E_WRITEFAULT;
 	BlockHead.UncompSize = length;
+	if (FrameCost::fileSample) ++FrameCost::fileSample->compressed;
+	cost.Next(FrameCost::FileStage::Write);
 #else
 	lzo1x_1_compress((lzo_byte *)in_buffer, length, (lzo_byte *)StreamBuffer, &out_len, (lzo_byte *)LZODictionary);
 	BlockHead.UncompSize = BUFFER_SIZE;

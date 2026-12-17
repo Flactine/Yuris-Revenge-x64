@@ -68,6 +68,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "game/autosave.h"
+#include "game/cpu_policy.h"
+#include "persistence/autosave_job.h"
 #include "animtype.h"
 #include "game/spawn_save.h"
 #include "game/spawn.h"
@@ -292,6 +295,7 @@ bool __fastcall Main_Loop_End(void)
 		YR::Display::Reset_Battlefield_Zoom();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		NativeSave::WaitForAutoSave(false);
 		FrameCost::Flush();
 #endif
 		++Session.Suspended;
@@ -696,7 +700,9 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			if (bit && (!(key & (WWKEY_ALT_BIT | WWKEY_CTRL_BIT)) || (key & KN_RLSE_BIT)))
 				Change(action, bit, !(key & KN_RLSE_BIT));
 		}
-		return Keyboard->Down(KN_ESC);
+		// Buffered presses above cover short taps. The async low bit can
+		// describe a press that predates this replay, even outside the game.
+		return EscapeHeld(GetAsyncKeyState(VK_ESCAPE));
 	}
 
 	void Apply(const YR::Spawn::Config& cfg, const YR::Spawn::Replay::DecodedFrame& data)
@@ -824,6 +830,29 @@ static void Mission_Save()
 	notify(ok ? "TXT_GAME_WAS_SAVED" : "TXT_ERROR_SAVING_GAME");
 }
 
+static YR::Spawn::AutoSaveRotation rotation;
+static NativeSave::AutoSaveJob autoSaveJob;
+
+static void AutoSaveMessage(bool ok)
+{
+	const auto *message = StringTable::LoadString(ok ? "TXT_GAME_WAS_SAVED" : "TXT_ERROR_SAVING_GAME",
+		nullptr, __FILE__, __LINE__);
+	if (message) Session.Messages.Add_Message(nullptr, 0, message, PlayerPtr->Scheme, TPF_TEXT,
+		int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
+}
+
+void NativeSave::WaitForAutoSave(bool notify)
+{
+	if (autoSaveJob.Busy()) {
+		const bool ok = autoSaveJob.Finish();
+		if (const auto* cfg = YR::Spawn::Current()) {
+			if (ok) rotation.Saved(*cfg);
+			if (notify && rotation.generation == YR::Common::Scenario().generation && PlayerPtr)
+				AutoSaveMessage(ok);
+		}
+	}
+}
+
 static void Client_Autosave(const YR::Spawn::Config& cfg)
 {
 	if (cfg.LiveNetwork()) {
@@ -832,7 +861,11 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 		if (generation != schedule.generation) schedule.Begin(generation, unsigned(Frame));
 		return;
 	}
-	static YR::Spawn::AutoSaveRotation rotation;
+	if (autoSaveJob.Busy()) {
+		if (!autoSaveJob.Ready()) return;
+		FrameCost::Timer finish(FrameCost::AutoSave);
+		NativeSave::WaitForAutoSave();
+	}
 	if (!cfg.autoSaveInterval || !cfg.autoSaveCount || Session.Play ||
 		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && !cfg.LocalMultiplayer())) return;
 	const auto slot = rotation.Due(cfg, YR::Common::Scenario().generation, unsigned(Frame));
@@ -844,12 +877,15 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 	sprintf_s(file, "AUTOSAVE%u.SAV", slot);
 	const auto *title = Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description;
 	swprintf_s(label, L"[Autosave %u] %.44ls", slot, title);
-	const bool ok = Save_Game(file, label, false);
-	if (ok) rotation.Saved(cfg);
-	const auto *message = StringTable::LoadString(ok ? "TXT_GAME_WAS_SAVED" : "TXT_ERROR_SAVING_GAME",
-		nullptr, __FILE__, __LINE__);
-	if (message) Session.Messages.Add_Message(nullptr, 0, message, PlayerPtr->Scheme, TPF_TEXT,
-		int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
+	// GameSaved records live frame, random and replay offsets at publication.
+	// A background writer cannot sample those values on a later frame.
+	if (YR::Spawn::Replay::Active() || !YR::Cpu::AllowWorker(L"YR_X64_SERIAL_AUTOSAVE")) {
+		const bool ok = Save_Game(file, label, false);
+		if (ok) rotation.Saved(cfg);
+		AutoSaveMessage(ok);
+	} else if (!NativeSave::StartAutoSave(autoSaveJob, file, label)) {
+		AutoSaveMessage(false);
+	}
 }
 #endif
 

@@ -6,6 +6,10 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/path_edges.h"
+#include "game/frame_cost.h"
+#include "game/approach_walk.h"
+#include <algorithm>
+#include <climits>
 #endif
 #include "astar.h"
 #include "_astar.h"
@@ -39,7 +43,9 @@
 // _$E2
 
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 static unsigned int CellHeights[2000];
+#endif
 unsigned int MapCellStride;
 inline Cell Next_Cell(Cell const & cell, FacingType facing)
 {
@@ -217,7 +223,11 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 }
 
 // FUNCTION: GAMEMD 0x00429A90
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, FootClass *foot, AStarPathResult & result, int max_loops, bool with_hs)
+#else
 PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, FootClass *foot, FacingType *moves, int max_loops, bool with_hs)
+#endif
 {
 	FacingType face;
 
@@ -257,9 +267,19 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	}
 
 	ObjectSpeed = foot->TClass->Speed;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int MapCellStride = Stride;
+	const auto& AStarFacingToOffset = FacingOffsets;
+	auto& HierNodeIndex = Route.HierNodeIndex;
+	auto& HierLastNodeCell = Route.HierLastNodeCell;
+	const auto& HierSubzonePathCount = Route.HierSubzonePathCount;
+	const auto& HierSubzonePath = Route.HierSubzonePath;
+	const int * fine_final_ids = Route.HierOnPath[SUBZONE_FINE].get();
+#else
+	int * fine_final_ids = HierOnPath[0];
+#endif
 	HierNodeIndex = 0;
 	HierLastNodeCell = from;
-	int * fine_final_ids = HierOnPath[0];
 	RegularOpenNode * working_node = Create_Node(0, from_pptr, to, 0.0);
 
 	if (from == to && CurrentCellHeight == DestCellHeight) {
@@ -320,6 +340,9 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 		if (working_from == to_pptr && working_node->Node->CellHeight == DestCellHeight) {
 			break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Add(FrameCost::PathNodes);
+#endif
 		Cell & from_id = working_from[0]->CellID;
 		RegularOpenNode * temp_node = NULL;
 		int from_index = from_id.X + MapCellStride * from_id.Y;
@@ -359,7 +382,11 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 
 			CellSubzoneStruct * subzone = &Map.CellSubzones[Map.Get_Cell_Zone_Index(neighbor_id)];
 			short subzone_id = subzone->SubzoneID[SUBZONE_FINE];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (with_hs && fine_final_ids[subzone_id] != Route.UniqueID && base_level && !neighbor_cell->AdjacentObjectCount) {
+#else
 			if (fine_final_ids[subzone_id] != UniqueID && base_level && !neighbor_cell->AdjacentObjectCount && with_hs) {
+#endif
 				continue;
 			}
 
@@ -430,7 +457,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 					RegularBridgeMovementCosts[node_index] = new_node->MovementCost;
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-                if (HierNodeIndex + 1 < HierSubzonePathCount[SUBZONE_FINE] &&
+                if (with_hs && HierNodeIndex + 1 < HierSubzonePathCount[SUBZONE_FINE] &&
                     subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
 #else
                 if (subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
@@ -461,7 +488,7 @@ breakout:
 
     if (tries == 10000 || working_node == NULL || tries == max_loops || working_node->PathLength < 2
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        || working_node->PathLength > static_cast<int>(ARRAY_SIZE(CellHeights))
+        || working_node->PathLength > AStarPathResult::MaxLength
 #endif
         ) {
 		if (Avoidance != AVOIDANCE_NONE) {
@@ -470,9 +497,19 @@ breakout:
 		return(NULL);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Heights are only used by the two smoothing passes. Keep them out of
+	// Basic_Path's recursive follower frames, and leave unused slots untouched.
+	unsigned int heights[AStarPathResult::MaxLength];
+	PathStruct * final_path = Build_Final_Path(working_node, result, heights);
+#else
 	PathStruct * final_path = Build_Final_Path(working_node, moves);
+#endif
 	Cut_Corners(final_path, foot);
 	Optimize_Moves(final_path, foot);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	final_path->Height = nullptr;
+#endif
 
 	if (Avoidance != AVOIDANCE_NONE) {
 		Apply_Path_Collision_Avoidance(foot);
@@ -530,11 +567,20 @@ AStarClass::RegularOpenNode * AStarClass::Create_Node(RegularOpenNode * parent, 
 // FUNCTION: GAMEMD 0x0042A5B0
 void AStarClass::Clear(void)
 {
-	int i;
 	RegularNodes->ActiveCount = 0;
 	RegularOpenNodes->ActiveCount = 0;
 	RegularQueue->Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Route.Advance();
+	if (UniqueID == INT_MAX) {
+		std::fill_n(RegularVisited.get(), Stride * Stride, 0);
+		std::fill_n(RegularBridgeVisited.get(), Stride * Stride, 0);
+		UniqueID = 0;
+	}
+	++UniqueID;
+#else
+	int i;
 	HierQueue->Clear();
 
 	UniqueID++;
@@ -559,6 +605,7 @@ void AStarClass::Clear(void)
 
 		UniqueID++;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0042A690
@@ -584,6 +631,15 @@ AStarClass::AStarClass(void) :
 	IsAvoidPathCollision(true),
 	MovementCostMultiplier(1),
 	UseLocomotorEnterCheck(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UniqueID(0),
+	ObjectSpeed(-1),
+	Avoidance(AVOIDANCE_NONE)
+{
+}
+
+AStarClass::~AStarClass() = default;
+#else
 	RegularVisited(NULL),
 	RegularBridgeVisited(NULL),
 	RegularBridgeMovementCosts(NULL),
@@ -595,13 +651,8 @@ AStarClass::AStarClass(void) :
 	HierNodeIndex(-1),
 	HierLastNodeCell(0,0)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    RegularQueue = new PriorityQueueClass<RegularOpenNode>(RegularCapacity + 1);
-    HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(HierCapacity + 1);
-#else
     RegularQueue = new PriorityQueueClass<RegularOpenNode>(65536);
     HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(10000);
-#endif
 	RegularOpenNodes = new RegularOpenNodePool;
 	RegularNodes = new RegularNodePool;
 
@@ -618,11 +669,7 @@ AStarClass::AStarClass(void) :
 		memset(HierSubzonePath[i], 0, sizeof(HierSubzonePath[i]));
 		HierSubzonePathCount[i] = 0;
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    HierNodePool = new AStarHierarchicalNode[HierCapacity];
-#else
     HierNodePool = new AStarHierarchicalNode[10000];
-#endif
 }
 
 // FUNCTION: GAMEMD 0x0042A900
@@ -683,6 +730,7 @@ AStarClass::~AStarClass(void)
 
 	delete [] HierNodePool;
 }
+#endif
 
 // FUNCTION: GAMEMD 0x0042AA40
 FacingType Facing_Between(Cell const & cell1, Cell const & cell2)
@@ -700,13 +748,24 @@ FacingType Facing_Between(Cell const & cell1, Cell const & cell2)
 }
 
 // FUNCTION: GAMEMD 0x0042AA90
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, AStarPathResult & result, unsigned int (&heights)[AStarPathResult::MaxLength])
+#else
 PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingType *moves)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    if (!final_node || !moves || final_node->PathLength <= 0 || final_node->PathLength > static_cast<int>(ARRAY_SIZE(CellHeights)))
-        return NULL;
+	if (!final_node || final_node->PathLength <= 0 || final_node->PathLength > AStarPathResult::MaxLength)
+		return nullptr;
+	PathStruct & path = result.Path;
+	FacingType * moves = result.Moves;
+	heights[final_node->PathLength - 1] = 0;
+	path.Height = heights;
+	path.LastFixup = Cell(0, 0); // Cell() leaves its coordinates uninitialized on the stack.
+#else
+	static PathStruct path;
+	path.Height = CellHeights;
 #endif
-    static PathStruct path;
 
 	path.Cost			= int(final_node->Score);
 	path.Length 		= final_node->PathLength;
@@ -714,14 +773,13 @@ PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingTyp
 	path.LastOverlap.X	= 0;
 	path.LastOverlap.Y	= 0;
 	path.Command 		= moves;
-	path.Height			= CellHeights;
 
 	RegularNode * current = final_node->Node;
 	RegularNode * parent = current->Parent;
 
 	for (int i = (final_node->PathLength - 2); i >= 0; i--) {
 		if (parent != NULL) {
-			CellHeights[i] = parent->CellHeight;
+			path.Height[i] = parent->CellHeight;
 			moves[i] = Facing_Between((*current->CellSlot)->CellID, (*parent->CellSlot)->CellID);
 		}
 		current = current->Parent;
@@ -742,6 +800,42 @@ PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingTyp
 // _$E118
 
 // FUNCTION: GAMEMD 0x0042AC00
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
+{
+	SizeRegularGrid(dimensions.Height + dimensions.Width + 1);
+	// Only the main search publishes dimensions for the map generator.
+	if (this == &Search) {
+		MapCellStride = Stride;
+		std::copy_n(FacingOffsets, FACING_COUNT, AStarFacingToOffset);
+	}
+}
+
+void AStarClass::SizeRegularGrid(int stride)
+{
+	if (Stride == stride) return;
+	const int count = stride * stride;
+	auto visited = std::make_unique<int[]>(count);
+	auto bridges = std::make_unique<int[]>(count);
+	// Movement costs are only read after a stamp match.
+	std::unique_ptr<float[]> costs(new float[count]);
+	std::unique_ptr<float[]> bridgeCosts(new float[count]);
+	RegularVisited.swap(visited);
+	RegularBridgeVisited.swap(bridges);
+	RegularMovementCosts.swap(costs);
+	RegularBridgeMovementCosts.swap(bridgeCosts);
+	Stride = stride;
+	UniqueID = 0;
+	FacingOffsets[FACING_N]	= -Stride;
+	FacingOffsets[FACING_NE]	= 1 - Stride;
+	FacingOffsets[FACING_E]	= +1;
+	FacingOffsets[FACING_SE]	= Stride + 1;
+	FacingOffsets[FACING_S]	= +Stride;
+	FacingOffsets[FACING_SW]	= Stride - 1;
+	FacingOffsets[FACING_W]	= -1;
+	FacingOffsets[FACING_NW]	= -1 - Stride;
+}
+#else
 void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 {
 	if (RegularVisited != NULL) {
@@ -777,6 +871,7 @@ void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 	AStarFacingToOffset[FACING_W]	= -1;
 	AStarFacingToOffset[FACING_NW]	= -1 - MapCellStride;
 }
+#endif
 
 // FUNCTION: GAMEMD 0x0042ACF0
 void AStarClass::Apply_Path_Collision_Avoidance(FootClass * foot)
@@ -1310,6 +1405,69 @@ bool AStarClass::Plot_Straight_Line(FacingType * moves, int move_count, Cell con
 }
 
 // FUNCTION: GAMEMD 0x0042C1C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Reset follows a map replacement or a subzone update. Grow only when
+// necessary. New searches use distinct stamps even if the graph shrinks or
+// reuses IDs, so no node data has to be copied or scanned on ordinary edits.
+void AStarClass::Hierarchy::Reset()
+{
+	for (int i = 0; i < SUBZONE_COUNT; ++i) {
+		const int count = Map.SubzoneTrackingEntryCount[i];
+		if (count <= Capacity[i]) continue;
+		const int size = (std::max)(count, Capacity[i] + Capacity[i] / 4);
+		auto path = std::make_unique<int[]>(size);
+		auto opened = std::make_unique<int[]>(size);
+		std::unique_ptr<float[]> costs(new float[size]);
+		HierOnPath[i].swap(path);
+		HierOpened[i].swap(opened);
+		HierCosts[i].swap(costs);
+		Capacity[i] = size;
+	}
+	Advance();
+	ClearBans();
+}
+
+void AStarClass::Hierarchy::Advance()
+{
+	Queue.Clear();
+	if (UniqueID == INT_MAX) {
+		// Clear the retained tail too. A smaller map may grow again.
+		for (int i = 0; i < SUBZONE_COUNT; ++i) {
+			std::fill_n(HierOnPath[i].get(), Capacity[i], 0);
+			std::fill_n(HierOpened[i].get(), Capacity[i], 0);
+		}
+		UniqueID = 0;
+	}
+	++UniqueID;
+	for (auto& count : HierSubzonePathCount) count = 0;
+	HierNodeIndex = 0;
+	HierLastNodeCell = Cell(0, 0);
+}
+
+void AStarClass::Hierarchy::ClearBans()
+{
+	IsHSEnabled = true;
+	for (auto& edges : HierBannedEdges) edges.Reset_Active();
+}
+
+void AStarClass::Reset()
+{
+	// No regular frontier may retain live entries into the previous grid.
+	RegularNodes->ActiveCount = 0;
+	RegularOpenNodes->ActiveCount = 0;
+	RegularQueue->Clear();
+	Route.Reset();
+	Walk.Reset();
+}
+
+namespace {
+struct ActiveSearch {
+	bool& flag;
+	explicit ActiveSearch(bool& active) : flag(active) { flag = true; }
+	~ActiveSearch() { flag = false; }
+};
+}
+#else
 void AStarClass::Reset(void)
 {
 	int j;
@@ -1343,13 +1501,21 @@ void AStarClass::Reset(void)
 		}
 	}
 }
+#endif
 
 // FUNCTION: GAMEMD 0x0042C290
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool AStarClass::Hierarchy::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZoneType mzone, FootClass const * foot)
+#else
 bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZoneType mzone, FootClass const * foot)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *HierQueue = &Queue;
+#endif
 	int *pass_table = (int *)MZonePassability[mzone];
 
-	double threat_avoidance = foot != NULL ? foot->Threat_Avoidance_Value() : threat_avoidance = 0.0;
+	double threat_avoidance = foot != NULL ? foot->Threat_Avoidance_Value() : 0.0;
 
 	HouseClass * house = foot != NULL ? foot->House : NULL;
 
@@ -1366,14 +1532,14 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 		bool is_coarse = subzone_level == SUBZONE_COARSE;
 		int * coarser_final_ids;
 		if (!is_coarse) {
-			coarser_final_ids = HierOnPath[subzone_level + 1];
+			coarser_final_ids = &HierOnPath[subzone_level + 1][0];
 		} else {
 			coarser_final_ids = NULL;
 		}
 
-		int * final_ids = HierOnPath[subzone_level];
-		int * working_ids = HierOpened[subzone_level];
-		float * costs = HierCosts[subzone_level];
+		int * final_ids = &HierOnPath[subzone_level][0];
+		int * working_ids = &HierOpened[subzone_level][0];
+		float * costs = &HierCosts[subzone_level][0];
 		final_ids[start_subzone] = UniqueID;
 		final_ids[end_subzone] = UniqueID;
 
@@ -1410,6 +1576,9 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 				if (from_subzone == end_subzone) {
 					break;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FrameCost::Add(FrameCost::HierNodes);
+#endif
 
 				SubzoneConnectionStruct * connection = &Map.SubzoneTracking[subzone_level][from_subzone].Connections[0];
 
@@ -1436,7 +1605,7 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
                             if (node_count >= HierCapacity) return false;
 #endif
                             AStarHierarchicalNode * new_node = &HierNodePool[node_count];
-							new_node->ParentIndex = best_node - HierNodePool;
+							new_node->ParentIndex = best_node - &HierNodePool[0];
 							new_node->SubzoneID = to_subzone;
 							new_node->Score = score;
 							new_node->Depth = best_node->Depth + 1;
@@ -1484,21 +1653,32 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 }
 
 // FUNCTION: GAMEMD 0x0042C900
-PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass * foot, FacingType * moves, int max_loops, MZoneType mzone, ObstacleAvoidanceType avoidance)
-{
-	int i;
-
-	IsHSEnabled = true;
-
-	Clear();
-
-	for (i = 0; i < ARRAY_SIZE(HierBannedEdges); i++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		HierBannedEdges[i].Reset_Active();
+PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass * foot, AStarPathResult & result, int max_loops, MZoneType mzone, ObstacleAvoidanceType avoidance)
 #else
-		HierBannedEdges[i].Clear();
+PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass * foot, FacingType * moves, int max_loops, MZoneType mzone, ObstacleAvoidanceType avoidance)
 #endif
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A reentrant movement request needs its own regular pools as well.
+	// The returned commands and PathStruct already belong to the caller.
+	if (Route.Active) {
+		auto nested = std::make_unique<AStarClass>();
+		nested->SizeRegularGrid(Stride);
+		nested->Route.Reset();
+		return nested->Find_Path(from, to, foot, result, max_loops, mzone, avoidance);
 	}
+	ActiveSearch scope(Route.Active);
+	FrameCost::SearchTimer search_cost(FrameCost::PathSearch);
+	Clear();
+	Route.ClearBans();
+#else
+	IsHSEnabled = true;
+	Clear();
+	for (int i = 0; i < ARRAY_SIZE(HierBannedEdges); i++) {
+		HierBannedEdges[i].Clear();
+	}
+#endif
 
 	Avoidance = avoidance;
 
@@ -1535,12 +1715,20 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 
 	if (from_zone != to_zone) {
 		if (with_hs) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Add(FrameCost::PathFailures);
+#endif
 			return(NULL);
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto find_hierarchy = [&] { return Route.Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot); };
+#else
+	auto find_hierarchy = [&] { return Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot); };
+#endif
 	if (with_hs) {
-		if (!Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot)) {
+		if (!find_hierarchy()) {
 			DebugString("Hierarchical findpath failure: (%d,%d) to (%d, %d)\n", hs_from.X, hs_from.Y, hs_to.X, hs_to.Y);
 			with_hs = false;
 		}
@@ -1548,7 +1736,7 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 
 	PathStruct * path = NULL;
 
-	i = 0;
+	int i = 0;
 	int tries = (max_loops == -1) ? 5 : 1;
 
 	while (true) {
@@ -1557,7 +1745,14 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 			DebugString("Warning.  A* without HS: (%d,%d) to (%d, %d)\n", hs_from.X, hs_from.Y, hs_to.X, hs_to.Y);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (i) FrameCost::Add(FrameCost::PathRetries);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		path = Find_Path_Regular(from, to, foot, result, max_loops, with_hs);
+#else
 		path = Find_Path_Regular(from, to, foot, moves, max_loops, with_hs);
+#endif
 		if (path != NULL) {
 			break;
 		}
@@ -1578,28 +1773,41 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 
 		i++;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Route.Ban_Blocked_Subzone_Edges(foot);
+		Clear(); // Retain this movement request's bans across retries.
+		with_hs = Route.IsHSEnabled;
+#else
 		Ban_Blocked_Subzone_Edges(foot);
 		Clear();
 
 		with_hs = IsHSEnabled ? true : false;
+#endif
 
 		if (i >= tries) {
 			break;
 		}
 
 		if (with_hs) {
-			if (!Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot)) {
+			if (!find_hierarchy()) {
 				break;
 			}
 		}
 
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!path) FrameCost::Add(FrameCost::PathFailures);
+#endif
 	return(path);
 }
 
 // FUNCTION: GAMEMD 0x0042CCD0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AStarClass::Hierarchy::Ban_Blocked_Subzone_Edges(FootClass const * foot)
+#else
 void AStarClass::Ban_Blocked_Subzone_Edges(FootClass const * foot)
+#endif
 {
 	CellSubzoneStruct & subzone = Map.CellSubzones[Map.Get_Cell_Zone_Index(HierLastNodeCell)];
 
@@ -1622,7 +1830,11 @@ void AStarClass::Ban_Blocked_Subzone_Edges(FootClass const * foot)
 }
 
 // FUNCTION: GAMEMD 0x0042CEB0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool AStarClass::Hierarchy::Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level)
+#else
 bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level)
+#endif
 {
 	if (subzone2 < subzone1) {
 		swap(subzone1, subzone2);
@@ -1643,7 +1855,11 @@ bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short sub
 }
 
 // FUNCTION: GAMEMD 0x0042CF10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AStarClass::Hierarchy::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, int subzone_level)
+#else
 void AStarClass::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, int subzone_level)
+#endif
 {
 	if (subzone1 != subzone2) {
 		if (subzone2 < subzone1) {
@@ -1659,7 +1875,11 @@ void AStarClass::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, 
 }
 
 // FUNCTION: GAMEMD 0x0042CF80
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AStarClass::Hierarchy::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzone_level)
+#else
 void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzone_level)
+#endif
 {
 	int i;
 	int j;
@@ -1712,16 +1932,31 @@ void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzon
 // FUNCTION: GAMEMD 0x0042D170
 int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass const * foot, bool from_bridge, bool to_bridge, MZoneType mzone)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Test_Cell_Walk(from, to, foot, from_bridge, to_bridge, mzone, nullptr);
+}
+
+int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass const * foot, bool from_bridge, bool to_bridge, MZoneType mzone,
+	ApproachWalk::Request const * request)
+{
+	FrameCost::SearchTimer walk_cost(FrameCost::CellWalk);
+	std::unique_ptr<Hierarchy> nested;
+	if (Walk.Active) {
+		nested = std::make_unique<Hierarchy>();
+		nested->Reset();
+	} else {
+		Walk.Advance();
+		Walk.ClearBans();
+	}
+	auto& workspace = nested ? *nested : Walk;
+	ActiveSearch scope(workspace.Active);
+#else
 	IsHSEnabled = true;
 	Clear();
-
 	for (int i = 0; i < ARRAY_SIZE(HierBannedEdges); i++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		HierBannedEdges[i].Reset_Active();
-#else
 		HierBannedEdges[i].Clear();
-#endif
 	}
+#endif
 
 	CellClass * from_ptr = &Map[from];
 	CellClass * to_ptr = &Map[to];
@@ -1737,6 +1972,29 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Always advance the search ID, clear queues and bans, and resolve the
+	// bridge endpoints above. Only the distance escapes this query. A later
+	// regular path may consume subzone scratch only after its own successful HS.
+	const auto search = [&] {
+		return workspace.Walk_Distance(from, to, foot, from_bridge, to_bridge, mzone, hs_from, hs_to);
+	};
+	int distance;
+	if (request && foot) {
+		const ApproachWalk::Query query{from.X, from.Y, to.X, to.Y, hs_from.X, hs_from.Y, hs_to.X, hs_to.Y,
+			mzone, from_bridge, to_bridge, request->leg};
+		distance = request->cache.Distance(query, foot->House, foot->Threat_Avoidance_Value(), search);
+	} else {
+		distance = search();
+	}
+	if (distance == INT_MAX) FrameCost::Add(FrameCost::WalkFailures);
+	return distance;
+}
+
+int AStarClass::Hierarchy::Walk_Distance(Cell const & from, Cell const & to, FootClass const * foot, bool from_bridge, bool to_bridge,
+	MZoneType mzone, Cell const & hs_from, Cell const & hs_to)
+{
+#endif
 	if (Find_Path_Hierarchical(hs_from, hs_to, mzone, foot)) {
 		int radius = MAX(abs(from.X - to.X), abs(from.Y - to.Y));
 		int node_count = HierSubzonePathCount[SUBZONE_FINE];

@@ -2,6 +2,8 @@
 
 以 main 的 1.001 逻辑为参照，在 modern/x64 实施。目标是降低大地图、多 AI 和密集特效场景的长帧，同时保持逻辑帧顺序、随机数消耗、候选顺序、绘制遮挡和存档语义。保留旧 x86 路径，不改并行开发的 Ares 功能。
 
+[CPU 多核并行化审查与开发计划](CPU-PARALLELISM.md) 列出各阶段能交给工作线程的计算、必须保序的操作，以及串行对照和性能验收方法。
+
 | 项目 | 实施路线 | 验收重点 |
 |---|---|---|
 | P0 帧时间 | 可选采样，区分普通帧、8 帧生产检查、120 帧遮蔽检查，记录阶段耗时 | 默认关闭，热路径无日志，报告长尾 |
@@ -34,11 +36,11 @@ $env:YR_X64_FRAME_COST = "$env:TEMP\yr-frame-cost.csv"
 FrameCost=1
 ```
 
-两种方式同时启用时，环境变量优先。使用本地配置时，首个采样帧在配置文件所在目录创建带时间和进程号的 CSV 并写入表头。前 600 个采样帧结束后输出首批，此后每 1800 帧追加一次。两种方式都会在结算、清场或正常退出时写入剩余样本。异常退出可能丢失尚未写入的部分。列 `match` 表示同一进程内的样本批次，一局可以有多批。跨批平均值按样本数加权，不能直接平均各批的百分位数。
+两种方式同时启用时，环境变量优先。使用本地配置时，首次开始帧采样或存读档采样时，在配置文件所在目录创建带时间和进程号的汇总 CSV 并写入表头。前 600 个采样帧结束后输出首批，此后每 1800 帧追加一次。两种方式都会在结算、清场或正常退出时写入剩余样本。异常退出可能丢失尚未写入的部分。列 `match` 表示同一进程内的样本批次，一局可以有多批。跨批平均值按样本数加权，不能直接平均各批的百分位数。
 
-同一阶段多次调用先累加计时器刻度，一帧只产生一个样本。每帧只处理位图中实际计时的阶段，清零固定 33 个计数器。物体分类和队列计数挂在原有绘制入口，无需额外扫描对象或命令。开启采样后，每次通过 ObjectClass::Render 裁剪的 Draw_It 多一次类型读取和两次计时，应在相同采样条件下比较。未开启时不读取计时器。
+同一阶段多次调用先累加计时器刻度，一帧只产生一个样本。每帧只处理位图中实际计时的阶段，清零固定 81 个计数器。物体分类和队列计数挂在原有绘制入口，无需额外扫描对象或命令。开启采样后，每次通过 ObjectClass::Render 裁剪的 Draw_It 多一次类型读取和两次计时，应在相同采样条件下比较。未开启时不读取计时器。
 
-三组各 92 阶段，每阶段 1001 个计数，含汇总字段约 1.06 MiB。只在汇总时扫描直方图计算分位数。阶段样本数 n 只计执行过该阶段的帧。百分位列为 100 微秒宽的分桶下界，100000 表示 100 毫秒及以上，最大值与平均值独立统计。
+三组各 117 阶段，每阶段 1001 个计数，含汇总字段约 1.35 MiB。只在汇总时扫描直方图计算分位数。阶段样本数 n 只计执行过该阶段的帧。百分位列为 100 微秒宽的分桶下界，100000 表示 100 毫秒及以上，最大值与平均值独立统计。
 
 - ordinary 为非 8 倍数帧，interval8 不含 120 倍数，interval120 包含第 0 帧。三组互斥。首帧可能包含开局存档等一次性工作，不能单凭最大值判定周期卡顿。
 - work 覆盖常规输入前到帧追踪前的主循环工作，排除 Sync_Delay。render 计缩放更新和常规 Map.Render，logic 包含 Logic.AI。shroud、teams、light_queue、objects、houses 是逻辑循环内的子项，不能把父项与子项相加。light_queue 仅统计定时处理，其他阶段的同步光照仍归入调用方。暂停、回放和窗口失焦可能不经过常规渲染。
@@ -46,7 +48,38 @@ FrameCost=1
 
 ### 长帧明细
 
-本地配置启用时，超过 20,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v5.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行，满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
+本地配置启用时，超过 20,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v8.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行，满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
+
+### CPU-00 帧内与存读档诊断
+
+沿用以上两种启用方式。先按 `frame_us` 排长帧，再看同帧的 `auto_save_us`、`render_us`、`logic_us`、`callback_us` 和 `sync_us`。只在同一层级比较。若问题仅发生在开局，单列第 0、1 帧。以下字段均为观察值，不改变游戏帧顺序。
+
+| 位置 | 读数与边界 |
+| --- | --- |
+| [DX11 分箱](display/dx11_sprite_raster.cpp) | `command_bins` 与 `split_bins` 分别计普通和分段分箱。成功批次按 `bin_` 和 `split_` 前缀区分批数、输入命令和索引数。失败计入耗时及 `bin_failures`。无呈现样本时不能据此判断显卡或显示开销。 |
+| [A*](../src/astar.cpp) | `path_search` 覆盖 Find_Path，`path_calls`、`path_failures`、`path_retries` 统计调用、最终失败和首次之后实际进入的常规重试。`path_nodes` 和 `hier_nodes` 在各自已有循环中计开始展开的节点，层次搜索还可能独立被调用。`peak_path_us` 是最慢单次。 |
+| [攻击接近](../src/foot.cpp) | `approach_target` 和 `approach_calls` 统计接近目标的时间和次数。`approach_target_checks`、`approach_dest_checks` 区分候选格至目标、目的地至候选格的实际距离检查次数。所有调用方的 Test_Cell_Walk 另见 `cell_walk`、`walk_calls`、`walk_failures`、`peak_walk_us`，与生成完整移动路线的 Find_Path 分开统计。返回有限但超出距离阈值的结果不计搜索失败。 |
+| [通行检查对照](game/approach_walk.h) | 同一次接敌按原始和桥面修正后的起终点、桥面标志、移动区和方向复用原始距离。每次仍按当前阈值判定，`walk_calls`、`walk_failures` 含命中。`approach_target_repeats` 与 `approach_dest_repeats` 表示各方向命中数，`hier_nodes` 只计实际展开。`approach_walk_untracked` 统计近战临时移位、重入、所属方或威胁系数改变及探测超限时的回退。`approach_walk_mismatches` 只在重算对照模式计距离差异，正常运行时该列为零不能证明结果一致。 |
+| [索敌](../src/techno.cpp) | `threat_scan`、`threat_calls`、`peak_threat_us` 覆盖 Greatest_Threat。`threat_cells` 在 TryAutoTargetObject 入口计格子探测，包含空格。`threat_candidates` 在 CanAutoTargetObject 入口计实际评估次数，不去重。 |
+| [车辆更新](../src/unit.cpp) | `ai_units` 内的 `unit_base` 覆盖 FootClass::AI，其中 `unit_techno` 包含 `unit_mission`，`unit_move` 单列常规移动器处理。`unit_fire` 是外层 Firing_AI。以上为整帧合计。最慢对象为车辆时，`peak_unit_type_plus_one`、`peak_unit_mission_plus_one` 分别是更新前的类型下标及[当前任务](../include/mission.hh)加一，零表示无值。仅保存数字，允许对象在更新中被销毁。 |
+
+存读档另写 `save-cost-时间戳-进程号.csv`，环境变量模式为指定路径加 `.save.csv`。每次操作一行，记录成功状态，未采集文件名和玩家信息。帧内用 pid、match、frame 关联。帧外操作标记 `in_frame=0`，批次和帧号均填 0，包括首次进入主循环前的读档。
+
+- x64 可在启动前分别设置 `YR_X64_SERIAL_AUTOSAVE=1`、`YR_X64_SERIAL_PREFLIGHT=1` 和 `YR_X64_SERIAL_SCREENSHOT=1`，让客户端周期自动存档、压缩块预检和截图写入各自回到串行。只有单字符 `1` 生效。清除对应变量恢复自动选择。开关在每次实际请求时读取，进程仅允许一个逻辑处理器或无法读取亲和性时也走串行。预检仍校验所有块，自动存档仍使用原有轮换与成功提示。实验性的并行寻路、AI 评分和 DX11 分箱没有接入正式游戏。
+- x64 客户端周期自动存档分两段。看游戏卡顿用触发帧的 `auto_save_us`，包含准备路径、采集对象和启动写线程。完成帧还会记录回收和提示的耗时。文件完成耗时见 `total_us`，从准备临时文件计到写线程结束清理，按触发帧归档。文件操作和后续游戏帧重叠，两者不能相加。手动保存和任务开局保存仍为同步。
+- 自动档 `serialize_us` 累加主线程采集与后台分块输出，`writes` 等写入分布只统计原始序列化写入，不重复统计后台整页输出。文件事件在主线程回收写线程后才进入日志缓冲。
+- 对照保存各阶段时先看 `total_us`。同层依次为临时文件准备、创建复合文档、元数据、建立流、序列化、解除流链接、提交、释放、发布。`compress_us`、`write_us` 是序列化或解除链接中的嵌套时间，不能再加到总数上。写流时间包含系统和缓冲开销，无法直接解释为物理磁盘时间。
+- `writes` 统计非空写入。`full_blocks` 按已有余量和新输入推算可填满的 64 KiB 块。`multi_writes`、`multi_blocks`、`max_blocks` 分别是可填满至少两块的写入次数、这些写入覆盖的完整块数及单次最大块数。`compressed` 统计实际压缩成功的块，含尾块。失败时以已执行步骤为准。
+- 读档中 `preflight` 包含 `preflight_read` 和 `preflight_decode`，双块并行时 `preflight_decode` 按主线程经历的墙钟时间计一次，含调度和等候。正式恢复 `restore` 包含 `read` 和 `decode`。另计 `fixups` 引用还原和 `activate` 激活。`checked` 与 `decoded` 分别计两阶段成功解码的块。未执行的阶段为零。
+- 采样开销按已有调用发生。每个新增计时区间通常读取两次时钟，相邻存档阶段共用交接时间。计数复用既有节点、候选、批次和块处理，无第二次遍历。文件事件至多缓冲 8 行，帧内等本帧结束后写出，帧外在操作结束后写出。每次仅遍历已记录事件和固定 19 个阶段，逐块写日志会干扰本次存档。打开失败保留缓冲等待重试，缓冲满后可能丢失新记录。
+
+### 音频事件明细
+
+启用帧成本采样，同时把 `YR_X64_AUDIO_COST` 设为单独的 CSV 文件路径，父目录须存在。关闭音频设备时追加最近 128 次至少耗时 2 ms 的事件服务。正常播放时只维护固定容量的记录。独立测试强退之前调用 `AudioEventCost::Flush()`，未刷新便结束进程可能没有输出。
+
+按 pid、match、frame 与帧记录对应。先对照 `audio_events_us`、`audio_start_us` 和 `audio_cache_miss_us`。明细的 `enter_us` 是进入临界区的耗时，`buffer_us` 包括创建或复用缓冲，`prefill_us` 包含 `buffer_lock_us` 和 `adpcm_transfer_us`，后者包含传输和解码。不要将嵌套字段重复相加。`play_us` 记录 DirectSound 播放调用。常规混音线程续填不计入本次事件。音频按时间间隔服务，比较两局时还要核对请求数、实际启动数、预填字节数和缓存缺失次数。
+
+### 帧内阶段
 
 - frame_us 从输入前到下次同一位置，含同步等待、消息处理和帧末清理。失焦等待、场景挂起、外层菜单及结算前结束当前帧。采样器在两帧之间批量写盘。面板在输入后计时，帧边界略有差别。
 - input_us 包含输入、迷雾对象更新和性能面板更新。sync_us 记录 Sync_Delay，联机时可能含额外重绘。render_us 含缩放更新和常规 Map.Render。pan、background、sidebar、foreground、overlay、blit 分别定位平移、背景、Draw_It、前景、界面叠加和画面复制。
@@ -77,6 +110,8 @@ FrameCost=1
 
 10:13 启动的 Wheel of Torture 七 AI 观战样本中，最慢一帧为 254.55 ms。旧版的 `work_us` 扣除输入、渲染、逻辑后仍有 247.36 ms 未细分。以下字段用于新样本，无法从旧数据反推具体函数。汇总文件里的阶段名不带 `_us`。
 
+- 当 `cycle_time_valid=1` 时，`work_thread_kcycles` 是本帧工作区间内主线程累计周期数除以 1,000，首尾各采一次 QueryThreadCycleTime。它可辅助分析短帧，比较时应尽量保持处理器、镜头与负载相同。周期数不能直接换算为阻塞时长。
+- `mouse_wait_us` 统计主线程在鼠标操作和 DX11 精灵帧采集、发布等路径调用同一鼠标互斥量等待函数的累计墙钟时间。`mouse_timeouts` 只计返回 WAIT_TIMEOUT 的次数。该时间包含系统调用及期间的调度延迟，与渲染、输入等父阶段重叠。窗口只尝试借用画面时的即时试锁、后台鼠标轮询和更换主画面不计入这一项。
 - 先对照 `work_us` 和 `work_thread_cpu_us`。后者仅统计同一工作区间主线程的用户态和内核态时间，每个工作帧起止各调用一次 GetThreadTimes。仅在 `cpu_time_valid=1` 时比较。计时粒度可能造成短帧为零或超过墙钟时间，两者差值也可能来自线程被抢占，不能直接认定为某种锁等待。
 - `input` 下分 `input_map`、`input_keys`、`input_fog`、`input_hud`。主循环另外记录 `playback`、`layer_sort`、`auto_save`、`after_logic`、`map_scroll`、`planning_messages`、`queue_ai`、`planning_cleanup`、`callback`。比对总耗时时只扣同级计时，保留少量调度与计时误差。
 - `queue_ai` 包含事件队列处理，`execute_list` 和 `execute_event` 分别记录执行列表和事件处理函数。`events_executed` 为调用次数，`peak_event_type` 和 `peak_event_us` 记录最慢一次的 [事件编号](../include/event.h)与耗时。

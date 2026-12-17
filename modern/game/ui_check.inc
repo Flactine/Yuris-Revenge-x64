@@ -67,7 +67,12 @@ static void InterfaceChecks()
             AresUI::LoadingTheme(music, "", "UNKNOWN") == 0 &&
             AresUI::LoadingTheme(music, "none", nullptr) == THEME_NONE,
             "loading music prefers country, falls back to side and stock, and honors mission silence");
+        Check(music.Next_Song(THEME_NONE) == THEME_NONE,
+            "automatic selection never falls back to a missing intro");
         music.Free_Themes();
+        music.Set_Shuffle(true);
+        Check(music.Next_Song(THEME_NONE) == THEME_NONE,
+            "empty playlist after teardown cannot select a random index");
     }
     {
         constexpr auto section = "UISettings";

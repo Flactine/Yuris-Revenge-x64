@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/frame_cost.h"
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/health_bar.h"
 #include "game/extensions/factory_overlay.h"
@@ -2280,6 +2281,9 @@ bool TechnoClass::CanAutoTargetObject(
 	TechnoClass const * object, int & value,
 	int zone, Coord const & coord) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Add(FrameCost::ThreatCandidates);
+#endif
 	bool engineer = Is_Renovator();
 	int which = What_Weapon_Should_I_Use((TechnoClass *)object);
 	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
@@ -2531,6 +2535,7 @@ bool TechnoClass::TryAutoTargetObject(ThreatType method, int mask, Cell const & 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Empty cells cannot supply a target. Avoid the bridge/zone search
 	// without skipping the caller's separate wall scoring.
+	FrameCost::Add(FrameCost::ThreatCells);
 	if (!cellptr->Cell_Occupier(true) && !cellptr->Cell_Occupier(false)) return false;
 #endif
 	if (zone != -1 && Map.Get_Cell_Zone(&cell, TClass->MZone, true) != zone) {
@@ -2637,6 +2642,9 @@ int TechnoClass::Evaluate_Just_Cell(Cell const & cell) const
 // FUNCTION: GAMEMD 0x006F8DF0
 AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & coord, bool onlyenemy) YR_THREAT_CONST
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::SearchTimer threat_cost(FrameCost::ThreatScan);
+#endif
 	ObjectClass const * bestobject = NULL;
 	int bestval = -1;
 	int zone = -1;
@@ -3171,7 +3179,10 @@ void TechnoClass::AI(void)
 	}
 	++MissionAccumulateTime;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!EMPLockRemaining || !EMPDeactivated) MissionClass::AI();
+	if (!EMPLockRemaining || !EMPDeactivated) {
+		FrameCost::Timer mission_cost(FrameCost::UnitMission, FrameCost::active && RTTI == RTTI_UNIT);
+		MissionClass::AI();
+	}
 	if (!EMPLockRemaining && TargetingTimer.Value() == 0) {
 #else
 	MissionClass::AI();

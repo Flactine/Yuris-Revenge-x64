@@ -5,6 +5,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "saveload.h"
 #include "game/engine_scenario.h"
+#include "game/save_cost.h"
+#include "game/autosave.h"
+#include "game/cpu_policy.h"
 #include "ilinkstm.h"
 #include "persiststream.h"
 #include "saveformat.h"
@@ -29,6 +32,9 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	// A notification is read-only. Reject reentry before constructing a
 	// transition, otherwise rejection itself would recursively notify.
 	if (!YR::Common::Engine::CanSwitch()) return false;
+	NativeSave::WaitForAutoSave();
+	FrameCost::FileOperation operation(true);
+	FrameCost::FileTimer file_cost(FrameCost::FileStage::Prepare);
 	YR::Common::Engine::Transition transition(YR::Common::Phase::Loading);
 	std::wstring path;
 	if (!memory && FAILED(NativeSave::FilePath(file_name, path))) return false;
@@ -76,7 +82,10 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 			return false;
 		}
 
-		if (FAILED(NativeSave::ValidateCompressedContents(content))) return false;
+		file_cost.Next(FrameCost::FileStage::Preflight);
+		const bool parallel = YR::Cpu::AllowWorker(L"YR_X64_SERIAL_PREFLIGHT");
+		if (FAILED(NativeSave::ValidateCompressedContents(content, parallel))) return false;
+		file_cost.Next(FrameCost::FileStage::Prepare);
 
 		ILinkStreamPtr link;
 		if (FAILED(link.CreateInstance(CLSID_CompressStream, nullptr, CLSCTX_INPROC_SERVER))) return false;
@@ -92,8 +101,10 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 			return false;
 		}
 		pending.emplace();
+		file_cost.Next(FrameCost::FileStage::Restore);
 		NativeSave::BeginScenarioLoad(type);
 		loaded = NativeSave::ReadScenario(stream, saved);
+		file_cost.Next(FrameCost::FileStage::Unlink);
 		const HRESULT unlinked = link->Unlink_Stream(nullptr);
 		loaded = loaded && SUCCEEDED(unlinked);
 	}
@@ -105,6 +116,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	};
 	// Close the file first. Only transfer ownership once the restored roots
 	// also belong to the scenario registries.
+	file_cost.Next(FrameCost::FileStage::Fixups);
 	if (loaded && saved) {
 		NativeSave::PolicyRestore restoring(policy);
 		loaded = SUCCEEDED(Swizzler.ResolveChecked([] {
@@ -114,12 +126,14 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		loaded = false;
 	}
 	pending.reset();
+	file_cost.Stop();
 	if (!loaded) {
 		NativeSave::DiscardScenarioRestore();
 		NativeSave::RestoreRandom(*previous);
 		return false;
 	}
 
+	FrameCost::FileTimer activate_cost(FrameCost::FileStage::Activate);
 	{
 		NativeSave::PolicyRestore restoring(policy);
 		if (!NativeSave::FinishScenarioLoad(lines)) {
@@ -133,6 +147,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	NativeSave::RestoreRandom(*saved);
 	if (client) *client = values;
 	transition.Commit();
+	operation.sample.success = true;
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return true;
 }

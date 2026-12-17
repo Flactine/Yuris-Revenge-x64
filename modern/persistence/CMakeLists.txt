@@ -34,20 +34,20 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_include_directories(yr_compressed_event_check PRIVATE "${legacy_headers}" "${PROJECT_SOURCE_DIR}/modern")
     add_test(NAME yr_compressed_event_check COMMAND yr_compressed_event_check)
     target_link_libraries(yr_compressed_event_check PRIVATE winmm)
-    add_executable(yr_save_stream_check save_stream_check.cpp ../../src/cstream.cpp ../../src/lzo1x_c.cpp)
+    add_executable(yr_save_stream_check save_stream_check.cpp ../../src/cstream.cpp ../../src/lzo1x_c.cpp ../game/frame_cost.cpp)
     target_compile_features(yr_save_stream_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_save_stream_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG)
     target_include_directories(yr_save_stream_check PRIVATE "${legacy_headers}" "${PROJECT_SOURCE_DIR}/modern")
     target_link_libraries(yr_save_stream_check PRIVATE ole32 uuid comsuppw)
     add_test(NAME yr_save_stream_check COMMAND yr_save_stream_check)
-    add_executable(yr_save_roundtrip_check save_roundtrip_check.cpp ../../src/saveload_native.cpp ../../src/random.cpp
+    add_executable(yr_save_roundtrip_check save_roundtrip_check.cpp ../../src/saveload_native.cpp ../../src/random.cpp ../game/frame_cost.cpp
         ../../src/swizzle.cpp ../../src/savever.cpp ../../src/cstream.cpp ../../src/lzo1x_c.cpp)
     target_compile_features(yr_save_roundtrip_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_save_roundtrip_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS)
     target_include_directories(yr_save_roundtrip_check PRIVATE "${legacy_headers}" "${PROJECT_SOURCE_DIR}/modern")
     target_link_libraries(yr_save_roundtrip_check PRIVATE ole32 oleaut32 uuid comsuppw)
     add_test(NAME yr_save_roundtrip_check COMMAND yr_save_roundtrip_check)
-    add_executable(yr_waypoint_save_check waypoint_save_check.cpp
+    add_executable(yr_waypoint_save_check waypoint_save_check.cpp ../game/frame_cost.cpp
         ../../src/waypoint.cpp ../../src/abstract.cpp ../../src/crc.cpp ../../src/swizzle.cpp
         ../../src/cstream.cpp ../../src/lzo1x_c.cpp)
     target_compile_features(yr_waypoint_save_check PRIVATE cxx_std_20)

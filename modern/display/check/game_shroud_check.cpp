@@ -427,7 +427,20 @@ bool Check_Clipped_Queues()
         const TerrainDraw draw{CompositeSurface, pixels, CompositeSurface->Stride(), indices.data(), nullptr,
             nullptr, 0, reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, {0, 0}, 3, 2, true)),
             MaskWidth, 0, shades.data(), palette.data(), 512};
+        // Even an empty corner must validate the full deferred table.
+        // Exercise every lane, a partial last bank and arbitrary low bits.
+        auto partial = draw;
+        partial.paletteSize = 511;
+        shades.fill(255);
+        for (auto& shade : shades) {
+            shade = 256;
+            CHECK(!Try_Queue_Terrain(partial, diamond));
+            shade = 255;
+        }
+        CHECK(Try_Queue_Terrain(partial, diamond));
+        shades.back() = 511;
         CHECK(Try_Queue_Terrain(draw, diamond));
+        shades.fill(0);
         auto malformed = diamond;
         malformed.rows[0] = {2, 2, 0};
         CHECK(!Try_Queue_Terrain(draw, malformed));

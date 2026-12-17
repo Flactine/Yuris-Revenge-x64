@@ -294,6 +294,16 @@ bool Unresolved(const AbstractClass* receiver) {
     return it != receivers.end() && it->second.loading;
 }
 
+// Type-specific OLE factories register in file order. Reassign a fresh,
+// unique rank while the receiver is disconnected and before fixups publish it.
+bool OrderRestoring(AbstractClass* receiver) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end() || !it->second.loading || !it->second.targets.empty()) return false;
+    it->second.order = ++registry.last;
+    return true;
+}
+
 void Restoring(AbstractClass* receiver, bool factoryOwned) {
     auto& registry = State();
     const auto it = registry.receivers.find(receiver);

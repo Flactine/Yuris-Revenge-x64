@@ -11,6 +11,8 @@ struct Controls {
     bool paused = false, overridden = false;
     unsigned pressed = 0;
 
+    static constexpr bool EscapeHeld(short state) { return state < 0; }
+
     static int RecordedFPS(int speed) { return speed <= 0 ? 60 : speed == 1 ? 45 : 60 / speed; }
 
     void Reset(int speed, int playbackFPS)

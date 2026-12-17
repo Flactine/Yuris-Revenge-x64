@@ -2,9 +2,103 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 // Include at file scope, after the game headers, before the fixture's anonymous namespace.
 #include "astar.h"
+#include "game/approach_walk.h"
+#include "mouse.h"
 
 namespace YR::Tests {
 struct AStarCapacity {
+    static void WalkReuse(void (*check)(bool, const char *))
+    {
+        AStarClass search;
+        // A one-cell graph suffices to distinguish a real search from a hit.
+        UnitClass unit;
+        CellClass tile;
+        tile.CellID = Cell(0, 0);
+        const int length = Map.Array.Length();
+        if (!length) Map.Array.Resize(1);
+        auto *old = length ? Map.Array[0] : nullptr;
+        auto *zones = Map.CellSubzones;
+        const int count = Map.CellZoneCount;
+        CellSubzoneStruct subzone{};
+        Map.Array[0] = &tile;
+        Map.CellSubzones = &subzone;
+        Map.CellZoneCount = 1;
+        int saved[SUBZONE_COUNT];
+        for (int i = 0; i < SUBZONE_COUNT; ++i) {
+            saved[i] = Map.SubzoneTrackingEntryCount[i];
+            Map.SubzoneTrackingEntryCount[i] = 2;
+        }
+        search.Reset();
+        search.SizeRegularGrid(2);
+        search.Clear();
+        auto& route = search.Route;
+        auto& probe = search.Walk;
+        const int regularId = search.UniqueID, routeId = route.UniqueID;
+        route.HierNodePool[0].Score = 7;
+        route.Queue.Insert(route.HierNodePool[0]);
+        route.HierBannedEdges[0].Add(3u);
+        route.HierOnPath[0][0] = routeId;
+        route.HierOpened[0][0] = routeId;
+        route.HierCosts[0][0] = 41;
+        route.HierSubzonePath[0][0] = 1;
+        route.HierSubzonePathCount[0] = 1;
+        route.IsHSEnabled = false;
+        search.RegularNodes->ActiveCount = 1;
+        ApproachWalk::Cache cache;
+        const ApproachWalk::Request request{cache, ApproachWalk::Leg::Target};
+        auto walk = [&](const ApproachWalk::Request* use) {
+            return search.Test_Cell_Walk(tile.CellID, tile.CellID, &unit, false, false, MZONE_NORMAL, use);
+        };
+        const int firstId = probe.UniqueID + 1;
+        const bool first = walk(&request) == 0 && probe.HierOnPath[0][0] == firstId;
+        probe.IsHSEnabled = false;
+        probe.HierBannedEdges[0].Add(1u);
+        check(first && walk(&request) == 0 && probe.UniqueID == firstId + 1 &&
+            probe.HierOnPath[0][0] == firstId && probe.IsHSEnabled && !probe.HierBannedEdges[0].Count(),
+            "CPU05A cached distance advances only the walk workspace and clears its bans");
+        check(walk(nullptr) == 0 && probe.HierOnPath[0][0] == firstId + 2,
+            "CPU05A subsequent ordinary walk computes its own path");
+        check(search.UniqueID == regularId && search.RegularNodes->ActiveCount == 1 &&
+            route.UniqueID == routeId && route.HierOnPath[0][0] == routeId &&
+            route.HierOpened[0][0] == routeId && route.HierCosts[0][0] == 41 &&
+            route.HierSubzonePathCount[0] == 1 && route.HierSubzonePath[0][0] == 1 &&
+            route.Queue.Count() == 1 && route.Queue.Extract_Min() == &route.HierNodePool[0] &&
+            route.HierNodePool[0].Score == 7 && !route.IsHSEnabled && route.HierBannedEdges[0].Count() == 1,
+            "CPU05B walks preserve the active movement frontier, stamps, costs, route and bans");
+        probe.Active = true;
+        probe.HierBannedEdges[0].Add(5u);
+        check(walk(nullptr) == 0 && probe.Active && probe.UniqueID == firstId + 2 &&
+            probe.HierBannedEdges[0].Count() == 1, "CPU05B reentrant walk uses separate scratch");
+        probe.Active = false;
+        search.Clear();
+        check(!route.IsHSEnabled && route.HierBannedEdges[0].Count() == 1 &&
+            !route.HierSubzonePathCount[0] && probe.HierBannedEdges[0].Count() == 1 &&
+            probe.UniqueID == firstId + 2, "CPU05B retry retains bans without clearing the walk");
+        auto *marks = probe.HierOnPath[0].get();
+        Map.SubzoneTrackingEntryCount[0] = 1;
+        probe.HierOpened[0][1] = probe.HierOnPath[0][1] = 1;
+        probe.UniqueID = INT_MAX;
+        search.Reset();
+        check(probe.UniqueID == 1 && !marks[1] && !probe.HierOpened[0][1] && route.IsHSEnabled &&
+            !route.HierBannedEdges[0].Count() && !probe.HierBannedEdges[0].Count() &&
+            marks == probe.HierOnPath[0].get(), "CPU05B rollover clears even the unused tail on map shrink");
+        Map.SubzoneTrackingEntryCount[0] = 9;
+        search.Reset();
+        check(probe.Capacity[0] >= 9 && route.Capacity[0] >= 9 &&
+            !probe.HierOpened[0][8] && !route.HierOnPath[0][8] && walk(nullptr) == 0,
+            "CPU05B graph growth initializes both stamp arrays");
+        search.UniqueID = INT_MAX;
+        search.RegularVisited[3] = search.RegularBridgeVisited[3] = 1;
+        search.Clear();
+        check(search.UniqueID == 1 && !search.RegularVisited[3] && !search.RegularBridgeVisited[3],
+            "CPU05B regular and bridge visitation stamps expire together");
+        for (int i = 0; i < SUBZONE_COUNT; ++i) Map.SubzoneTrackingEntryCount[i] = saved[i];
+        Map.Array[0] = old;
+        if (!length) Map.Array.Clear();
+        Map.CellSubzones = zones;
+        Map.CellZoneCount = count;
+    }
+
     static void Run(void (*check)(bool, const char *))
     {
         AStarClass search;
@@ -16,7 +110,14 @@ struct AStarCapacity {
         search.CurrentCellHeight = 0;
         // Clear only resets lazily stamped state. There is no allocated map in this fixture.
         search.UniqueID = 1;
+        auto& stale = search.RegularOpenNodes->Nodes[0];
+        stale.Node = nullptr;
+        stale.Score = stale.MovementCost = -1.0f;
+        stale.PathLength = -1;
         auto *first = search.Create_Node(nullptr, &slot, cell.CellID, 0.0f);
+        check(first && first->Node == &search.RegularNodes->Nodes[0] && first->MovementCost == 0.0f &&
+            first->Score == 0.0f && first->PathLength == 1,
+            "Phobos F02 Create_Node overwrites every field of a reused slot");
         bool accepted = first != nullptr;
         auto *parent = first;
         for (int n = 1; accepted && n < AStarClass::RegularCapacity; ++n) {
@@ -44,18 +145,36 @@ struct AStarCapacity {
             previous = node->Score;
         }
         check(ordered, "Phobos F02 expanded frontier preserves priority order");
-        FacingType unchanged = FACING_N;
-        check(!search.Build_Final_Path(parent, &unchanged) && unchanged == FACING_N,
+        AStarPathResult result;
+        unsigned int heights[AStarPathResult::MaxLength];
+        result.Moves[0] = FACING_N;
+        heights[0] = 7;
+        check(!search.Build_Final_Path(parent, result, heights) &&
+            result.Moves[0] == FACING_N && heights[0] == 7 && !result.Path.Command,
             "Phobos F02 a path longer than the output buffer fails before writing");
+        constexpr int limit = AStarPathResult::MaxLength;
+        auto *longPath = search.Build_Final_Path(&search.RegularOpenNodes->Nodes[limit - 1], result, heights);
+        check(longPath == &result.Path && longPath->Length == limit && longPath->Command == result.Moves &&
+            longPath->Height == heights && heights[limit - 1] == 0 && result.Moves[limit - 1] == FACING_NONE,
+            "CPU05 maximum path includes its height and command terminators");
+        check(!search.Build_Final_Path(&search.RegularOpenNodes->Nodes[limit], result, heights) &&
+            result.Path.Length == limit, "CPU05 over-limit path preserves the previous output");
         search.Clear();
         check(search.RegularNodes->ActiveCount == 0 && search.RegularOpenNodes->ActiveCount == 0 &&
             search.RegularQueue->Count() == 0 && search.Create_Node(nullptr, &slot, cell.CellID, 0.0f) == first,
             "Phobos F02 another search reuses the first slot after exhaustion");
         auto *second = search.Create_Node(first, &slot, cell.CellID, 1.0f);
-        FacingType moves[2] = {FACING_N, FACING_N};
-        auto *path = search.Build_Final_Path(second, moves);
-        check(path && path->Length == 2 && path->Cost == 1 && moves[1] == FACING_NONE,
-            "Phobos F02 a normal two-node path retains its cost and terminator");
+        AStarPathResult other;
+        unsigned int otherHeights[AStarPathResult::MaxLength];
+        first->Node->CellHeight = 6;
+        other.Path.LastFixup = Cell(3, 5);
+        auto *path = search.Build_Final_Path(second, other, otherHeights);
+        check(path == &other.Path && path->Length == 2 && path->Cost == 1 && other.Moves[1] == FACING_NONE &&
+            path->Height == otherHeights && otherHeights[0] == 6 && otherHeights[1] == 0 &&
+            path->LastFixup == Cell(0, 0),
+            "Phobos F02 a normal two-node path retains its cost, height and terminator");
+        check(longPath && longPath->Length == limit && longPath->Height == heights && heights[0] == 0 &&
+            longPath->Command == result.Moves, "CPU05 subsequent search leaves caller-owned path intact");
         // Each pool limit is checked independently, including inconsistent failed-search state.
         search.RegularOpenNodes->ActiveCount = 1;
         search.RegularNodes->ActiveCount = AStarClass::RegularCapacity;

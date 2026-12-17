@@ -20,6 +20,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "jumpjet.h"
 #include "game/ares_powers.h"
+#include "game/frame_cost.h"
 #include "game/map_unit_rows.h"
 #include <unordered_map>
 #endif
@@ -499,7 +500,13 @@ void UnitClass::AI(void)
 	if (Ready_To_Next_Mission()) {
 		Commence();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer base_cost(FrameCost::UnitBase);
+#endif
 	BASECLASS::AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	base_cost.Stop();
+#endif
 
 	if (Class->CanDisguise && !Class->PermaDisguise) {
 		UpdateDisguise();
@@ -529,7 +536,13 @@ void UnitClass::AI(void)
 		IsHarvesting = false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer fire_cost(FrameCost::UnitFire);
+#endif
 	Firing_AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	fire_cost.Stop();
+#endif
 	Rotation_AI();
 
 	if (Edge_Of_World_AI()) {

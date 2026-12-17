@@ -1020,12 +1020,18 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	}
 
 	if (drawpass != DRAW_PASS_FOREGROUND) {
+#if defined(YR_X64_DX11)
+		// A dirty view already needs this pass. Defer the read-only building
+		// search until neither damage nor the original pan rules require it.
+		const bool render = fullredraw || YR::Display::Ground_Needs_Redraw(
+			IsToRedraw || DirtyAreas.Count() != 0, IsFirstRender,
+			TacticalCoord.X != LastTacticalCoord.X || TacticalCoord.Y != LastTacticalCoord.Y,
+			TacPixelX != LastTacPixelX || TacPixelY != LastTacPixelY) ||
+			Contains_Selectable_Buildings(TacticalRect);
+#else
 		bool render = fullredraw;
 		bool moved = true;
 		if (!render) {
-#if defined(YR_X64_DX11)
-			const bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);
-#endif
 			if (IsFirstRender) {
 				render = has_selectable_buildings;
 			} else if (has_selectable_buildings) {
@@ -1041,6 +1047,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				render = IsToRedraw || DirtyAreas.Count() != 0 || TacPixelX != LastTacPixelX || TacPixelY != LastTacPixelY;
 			}
 		}
+#endif
 
 		if (render) {
 			unsigned panwidth = abs(xoffset);
@@ -2797,23 +2804,32 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 		if (cellptr->IsMapped) {
 			// Index the lookup table by which of the 8 surrounding cells are black; bit 0x80 is
 			// directly north and the bits run clockwise from the upper-right corner.
+			const auto mapped = [](const Cell& neighbor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Avoid a call for each of the eight neighbors. Missing and
+				// out-of-range cells still update InvalidCell via operator[].
+				const int slot = neighbor.X + neighbor.Y * MAP_CELL_H;
+				if (unsigned(slot) < MAP_CELL_TOTAL && Map.Array[slot]) return bool(Map.Array[slot]->IsMapped);
+#endif
+				return bool(Map[neighbor].IsMapped);
+			};
 			Cell c;
 			c = cell + Cell(-1, -1);
-			if (!Map[c].IsMapped) index |= 0x40;
+			if (!mapped(c)) index |= 0x40;
 			c = cell + Cell(+0, -1);
-			if (!Map[c].IsMapped) index |= 0x80;
+			if (!mapped(c)) index |= 0x80;
 			c = cell + Cell(+1, -1);
-			if (!Map[c].IsMapped) index |= 0x01;
+			if (!mapped(c)) index |= 0x01;
 			c = cell + Cell(-1, +0);
-			if (!Map[c].IsMapped) index |= 0x20;
+			if (!mapped(c)) index |= 0x20;
 			c = cell + Cell(+1, +0);
-			if (!Map[c].IsMapped) index |= 0x02;
+			if (!mapped(c)) index |= 0x02;
 			c = cell + Cell(-1, +1);
-			if (!Map[c].IsMapped) index |= 0x10;
+			if (!mapped(c)) index |= 0x10;
 			c = cell + Cell(+0, +1);
-			if (!Map[c].IsMapped) index |= 0x08;
+			if (!mapped(c)) index |= 0x08;
 			c = cell + Cell(+1, +1);
-			if (!Map[c].IsMapped) index |= 0x04;
+			if (!mapped(c)) index |= 0x04;
 
 			value = _shadow[index];
 		}

@@ -5,6 +5,9 @@ static void SpawnReplayControlsChecks()
 {
     using Controls = YR::Spawn::Replay::Controls;
     using Action = Controls::Action;
+    Check(!Controls::EscapeHeld(0) && !Controls::EscapeHeld(1) &&
+        Controls::EscapeHeld(-32768) && Controls::EscapeHeld(-32767),
+        "only a currently held Escape key can exit playback through polling");
     Controls controls;
     controls.Reset(1, 0);
     Check(controls.fps == 45 && !controls.paused && !controls.overridden,

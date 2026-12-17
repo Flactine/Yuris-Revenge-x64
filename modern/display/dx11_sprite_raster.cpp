@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#include "../game/frame_cost.h"
+#endif
 #include "raster_program.h"
+#include "raster_bins.h"
 #include "dx11_effect_line.h"
 #include "gpu_path_trace.h"
 #include "dx11_scene_effects.h"
@@ -32,11 +36,13 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr UINT BinWidth = 16;
+using RasterBins::BinWidth;
+using RasterBins::CommandBin;
+using RasterBins::RasterWork;
 constexpr UINT FineSpan = 4;
 static_assert(BinWidth % FineSpan == 0);
 constexpr UINT GroupWidth = 8;
-constexpr UINT GroupHeight = 8;
+using RasterBins::GroupHeight;
 
 #ifndef YR_PRECOMPILED_RASTER
 constexpr char SpriteShader[] = R"(
@@ -1146,11 +1152,6 @@ constexpr bool FitsBuffer(std::span<const T> elements)
     return elements.size() <= (std::numeric_limits<UINT>::max)() / sizeof(T);
 }
 
-struct CommandBin {
-    unsigned first;
-    unsigned count;
-};
-
 // Only one atlas is live. Its slots are relative to the current range in
 // the published scene, even if a consumer references earlier slots again.
 struct ProjectionRange {
@@ -1185,37 +1186,6 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
     return range;
 }
 
-struct RasterWork {
-    RECT bounds{};
-    std::uint64_t direct{}, longRuns{};
-
-    void Include(const SpriteRasterCommand& c, bool initializeScene)
-    {
-        const auto area = unsigned(c.width * c.height);
-        if (Is_Terrain(c.mode) || c.voxelSlot != SpriteRasterCommand::NoVoxel ||
-            c.mode == SceneRasterMode::IndexedSprite) direct += area;
-        else if (c.width >= 128 && (c.mode == SceneRasterMode::LitSprite ||
-            c.mode == SceneRasterMode::ShadowSprite || Is_Blend(c.mode))) longRuns += area;
-
-        // The initial native dispatch always restores the entire target.
-        if (initializeScene) return;
-        if (!bounds.right) bounds = {c.x, c.y, c.x + c.width, c.y + c.height};
-        else {
-            bounds.left = (std::min)(bounds.left, LONG(c.x));
-            bounds.top = (std::min)(bounds.top, LONG(c.y));
-            bounds.right = (std::max)(bounds.right, LONG(c.x + c.width));
-            bounds.bottom = (std::max)(bounds.bottom, LONG(c.y + c.height));
-        }
-    }
-
-    bool Fine(const RECT& area) const
-    {
-        // Four workers amortize command lookup when random-access sources
-        // cover the dispatch. Prefer long spans for sparse and RLE-heavy work.
-        return direct > longRuns * 4 && direct >= unsigned((area.right - area.left) * (area.bottom - area.top)) / 2;
-    }
-};
-
 struct ScenePass {
     UINT command;
     RasterWork preceding;
@@ -1230,38 +1200,10 @@ RECT CommandRect(const SpriteRasterCommand& command)
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
     std::vector<unsigned>& indices, std::vector<ScenePass>* passes, RasterWork& trailing, ProjectionRange range)
 {
-    const auto across = RoundUpGroups(input.width, BinWidth);
-    const auto down = RoundUpGroups(input.height, GroupHeight);
-    bins.assign(static_cast<std::size_t>(across) * down, {});
-    auto visit = [&](const SpriteRasterCommand& command, auto apply) {
-        // Dedicated dispatches need no rectangular bin entries.
-        if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono
-            || command.Ordered_RLE()) return;
-        const auto x = static_cast<unsigned>(command.x) / BinWidth;
-        const auto y = static_cast<unsigned>(command.y) / GroupHeight;
-        const auto right = static_cast<unsigned>(command.x + command.width - 1) / BinWidth;
-        const auto bottom = static_cast<unsigned>(command.y + command.height - 1) / GroupHeight;
-        for (auto row = y; row <= bottom; ++row) {
-            for (auto col = x; col <= right; ++col) apply(bins[row * across + col]);
-        }
-    };
-    for (const auto& command : input.commands) {
-        visit(command, [](CommandBin& bin) { ++bin.count; });
-    }
-    std::size_t count = 0;
-    for (auto& bin : bins) {
-        bin.first = static_cast<unsigned>(count);
-        count += bin.count;
-        if (count > (std::numeric_limits<UINT>::max)() / sizeof(unsigned)) return false;
-        bin.count = 0;
-    }
-    indices.resize(count);
     trailing = {};
     if (passes) passes->clear();
-    // Every bin traverses commands in original draw order.
-    for (unsigned i = 0; i < input.commands.size(); ++i) {
-        const auto& command = input.commands[i];
-        visit(command, [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
+    return RasterBins::Serial({input.width, input.height}, input.commands, bins, indices,
+        [&](unsigned i, const SpriteRasterCommand& command) {
         // Record the dispatch boundaries in the existing ordered command walk.
         if (passes && command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
             range = NextProjections(input.voxels, command.voxelSlot);
@@ -1273,11 +1215,11 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono)) {
             passes->push_back({i, trailing});
             trailing = {};
-            continue;
+            return true;
         }
         trailing.Include(command, input.planes.color && (!passes || passes->empty()));
-    }
-    return true;
+        return true;
+    });
 }
 
 struct OrderedBreak {
@@ -1332,6 +1274,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
 
     bool hasRadar = false;
     const auto byteCount = input.bytes.size_bytes();
+    // A full TMP tile often reuses the same rows at many screen positions.
+    // Only the row checks below depend solely on this span, width and mode.
+    // Never carry a proof across submissions, even for the same input address.
+    const SpriteRasterCommand* checkedTerrain[64]{};
     for (const auto& command : input.commands) {
         const bool ordered = command.Ordered_RLE();
         unsigned walkWidth = command.width, walkHeight = command.height, pitch = command.voxelX, hidden = 0;
@@ -1496,6 +1442,22 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             continue;
         }
         const auto commandRows = input.rows.subspan(command.firstRow, walkHeight);
+        if (Is_Terrain(command.mode)) {
+            auto& prior = checkedTerrain[command.firstRow % std::size(checkedTerrain)];
+            if (prior && prior->firstRow == command.firstRow && prior->height == command.height &&
+                prior->width == command.width && prior->mode == command.mode) continue;
+            const bool depth = Has_Terrain_Depth(command.mode);
+            for (const auto& row : commandRows) {
+                if (!row.pixelCount) continue;
+                if (row.firstColumn >= static_cast<unsigned>(command.width)
+                    || row.pixelCount > static_cast<unsigned>(command.width) - row.firstColumn
+                    || row.rleOffset >= byteCount || row.pixelCount > byteCount - row.rleOffset
+                    || (depth && (row.depthOffset >= byteCount
+                        || row.pixelCount > byteCount - row.depthOffset))) return false;
+            }
+            prior = &command;
+            continue;
+        }
         const SpriteRasterRow* live = nullptr;
         unsigned remaining = SpriteRasterCommand::OrderedByteLimit;
         auto warpRowEnd = static_cast<std::size_t>(command.y) * input.width + command.x + command.width;
@@ -1503,15 +1465,6 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             if (warp) {
                 if (row.firstColumn > 3 || warpRowEnd + row.firstColumn > count) return false;
                 warpRowEnd += input.width;
-            }
-            if (Is_Terrain(command.mode)) {
-                if (!row.pixelCount) continue;
-                if (row.firstColumn >= static_cast<unsigned>(command.width)
-                    || row.pixelCount > static_cast<unsigned>(command.width) - row.firstColumn
-                    || row.rleOffset >= byteCount || row.pixelCount > byteCount - row.rleOffset
-                    || (Has_Terrain_Depth(command.mode) && (row.depthOffset >= byteCount
-                        || row.pixelCount > byteCount - row.depthOffset))) return false;
-                continue;
             }
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
@@ -1767,9 +1720,21 @@ struct Dx11SpriteRaster::State {
     bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range)
     {
         try {
-            if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
-                    split ? &passes : nullptr, trailing, range)) return false;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+            FrameCost::Timer cost(split ? FrameCost::SplitBins : FrameCost::CommandBins);
+#endif
+            const bool ok = BuildCommandBins(input, cpuBins, cpuBinIndices,
+                split ? &passes : nullptr, trailing, range);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+            cost.Stop();
+            if (ok) FrameCost::Binned(split, static_cast<unsigned>(input.commands.size()), static_cast<unsigned>(cpuBinIndices.size()));
+            else FrameCost::Add(FrameCost::BinFailures);
+#endif
+            if (!ok) return false;
         } catch (const std::bad_alloc&) {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+            FrameCost::Add(FrameCost::BinFailures);
+#endif
             return false;
         }
         const auto elements = input.width * input.height;

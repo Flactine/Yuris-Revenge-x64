@@ -4,7 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/frame_cost.h"
+#include "audio_event_cost.h"
 #endif
 #include <string.h>
 #include <stdio.h>
@@ -16,6 +16,82 @@
 #include "audcache.h"
 #include "auddev.h"
 #include "audmem.h"
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <windows.h>
+namespace AudioEventCost {
+// Opt in separately from the frame report. Retain the most recent slow
+// services and do all file I/O outside the event and driver paths.
+static constexpr unsigned Capacity = 128;
+static Sample pending[Capacity];
+static unsigned next, used;
+static long long frequency;
+static wchar_t path[MAX_PATH];
+
+static void Configure()
+{
+	wchar_t requested[MAX_PATH];
+	LARGE_INTEGER hz;
+	frequency = 0;
+	next = used = 0;
+	const DWORD length = GetEnvironmentVariableW(L"YR_X64_AUDIO_COST", requested, MAX_PATH);
+	if (!length || length >= MAX_PATH) return;
+	const DWORD size = GetFullPathNameW(requested, MAX_PATH, path, nullptr);
+	if (size && size < MAX_PATH && QueryPerformanceFrequency(&hz)) frequency = hz.QuadPart;
+}
+
+struct Service {
+	Sample sample;
+	long long start = 0;
+	Service() {
+		if (frequency && FrameCost::active && !current) {
+			sample = {};
+			current = &sample;
+			start = FrameCost::Now();
+		}
+	}
+	~Service() {
+		if (current != &sample) return;
+		current = nullptr;
+		sample.elapsed = FrameCost::Now() - start;
+		if (sample.elapsed * 500 < frequency) return; // 2 ms
+		// Use the frame opened by Begin, even during pacing after Frame++.
+		const auto tag = FrameCost::CaptureScene();
+		sample.batch = tag.batch + 1;
+		sample.frame = tag.frame;
+		pending[next] = sample;
+		next = (next + 1) % Capacity;
+		if (used < Capacity) ++used;
+	}
+};
+
+void Flush()
+{
+	if (!used) return;
+	FILE *out;
+	if (_wfopen_s(&out, path, L"a")) {
+		OutputDebugStringA("YR_X64_AUDIO_COST: cannot append audio timings\n");
+		return;
+	}
+	fseek(out, 0, SEEK_END);
+	if (!ftell(out)) {
+		fputs("pid,match,frame,requests,locks,starts,creates,ima_starts,prefill_bytes,total_us,"
+			"select_us,enter_us,stop_us,buffer_us,position_us,prefill_us,buffer_lock_us,adpcm_transfer_us,controls_us,play_us\n", out);
+	}
+	// One pass over retained samples only on flush. Prefill includes both
+	// buffer lock/restore and ADPCM transfer (copies and decoding).
+	for (unsigned i = 0; i < used; ++i) {
+		const auto &s = pending[(next + Capacity - used + i) % Capacity];
+		fprintf(out, "%lu,%u,%u,%u,%u,%u,%u,%u,%u,%lld", GetCurrentProcessId(), s.batch, s.frame,
+			s.requests, s.locks, s.starts, s.creates, s.imaStarts, s.prefillBytes, s.elapsed * 1000000 / frequency);
+		for (auto ticks : s.ticks) fprintf(out, ",%lld", ticks * 1000000 / frequency);
+		fputc('\n', out);
+	}
+	fclose(out);
+	next = used = 0;
+}
+}
+#endif
 
 extern Random2Class NonCriticalRandomNumber;
 
@@ -159,6 +235,9 @@ static void eventLoadItem(AudioEvent * event, int sampleIndex)
 // FUNCTION: GAMEMD 0x00403ED0
 int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AudioEventCost::Configure();
+#endif
 	ListInit(&audioEvents);
 	ListInit(&audioEventClasses);
 	AudioIDXData::Instance = idx;
@@ -197,6 +276,9 @@ static void eventDestroyAllClasses(void)
 // FUNCTION: GAMEMD 0x00403FA0
 void AudioEventCloseDown(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AudioEventCost::Flush();
+#endif
 	AudioKillAllEvents();
 	AudioFlushAllDeadEvents();
 
@@ -302,6 +384,12 @@ static void bucketAdd(AudioEvent * event)
 	eclass = event->eclass;
 	pri = eclass->Priority + event->adjustPriority;
 	vol = AudioAttribsGetVolume(&event->attribs) / VOLUME_QUANTIZE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// 16384 / (16384 / 10) is 10. Full volume belongs to the last bucket.
+	if (vol >= NUM_BUCKETS_VOL) vol = NUM_BUCKETS_VOL - 1;
+	if (pri < 0) pri = 0;
+	if (pri >= NUM_BUCKETS_PRI) pri = NUM_BUCKETS_PRI - 1;
+#endif
 	ecb = &eClassBucket[pri];
 
 	if (eclass->lastBucketStamp == bucketStamp) {
@@ -367,6 +455,7 @@ void AudioServiceAllEvents(void)
 	head = (AudioEvent *)&audioEvents;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AudioEventCost::Service capture;
 	FrameCost::Timer part(FrameCost::AudioSort);
 #endif
 	// Sort each class by volume and enforce its event limit.
@@ -677,6 +766,9 @@ VocClass * __fastcall bucketGetWeaker(int pri)
 	ListNode * node;
 	int i, v;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (pri > NUM_BUCKETS_PRI) pri = NUM_BUCKETS_PRI;
+#endif
 	for (i = 0, ecb = eClassBucket; i < pri; i++, ecb++) {
 		for (v = 0; v < NUM_BUCKETS_VOL; v++) {
 			node = ListFirstItem(&ecb->bucketVol[v]);
@@ -1124,8 +1216,13 @@ AudioChannel * __fastcall audioPrepareChannel(int pri, int flags)
 	FrameCost::Timer prepare(FrameCost::AudioChannelPrepare);
 	if (FrameCost::active && audioDevice)
 		FrameCost::metrics[FrameCost::AudioChannels] = audioDevice->channels;
+	AudioEventCost::Timer selectChannel(AudioEventCost::Select);
+	if (AudioEventCost::current) ++AudioEventCost::current->requests;
 #endif
 	if (audioDevice && (chan = AudioDeviceGetChannel(audioDevice, AUDIO_CHANNEL_TYPE_STD))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		selectChannel.Finish();
+#endif
 		if (!(chan->Control.Status & (mAUDIO_CTRL_PLAYING | mAUDIO_CTRL_PAUSED | mAUDIO_CTRL_INUSE)) || chan->Control.Priority <= pri) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (chan->Control.Status & (mAUDIO_CTRL_PLAYING | mAUDIO_CTRL_PAUSED | mAUDIO_CTRL_INUSE))

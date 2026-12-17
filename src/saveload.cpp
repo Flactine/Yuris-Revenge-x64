@@ -13,12 +13,18 @@
 #include "saveload.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "saveformat.h"
+#include "astar.h"
+#include "persistence/path_graph.h"
+#include "persistence/techno_order.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
 #include "persistence/policy_block.h"
 #include "persistence/line_snapshot.h"
 #include "game/extensions/production_lines.h"
+#include "persistence/autosave_job.h"
+#include "game/autosave.h"
 #include "game/engine_scenario.h"
+#include "game/save_cost.h"
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
 #include "game/building_index.h"
@@ -302,11 +308,55 @@ HRESULT __fastcall Speech_Save(IStream * stream);
 _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 bool Put_All(IStream * stream, int save_net);
 
+static void FillSaveInfo(SaveVersionInfo& info, const wchar_t* descr)
+{
+	info.Set_Internal_Version(ExpectedGameVersion);
+	info.Set_Scenario_Description(descr);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	info.Set_Version(SaveFormat::Version);
+#else
+	info.Set_Version(1);
+#endif
+	info.Set_Player_House(PlayerPtr->Class->UIName);
+	info.Set_Campaign_Number(Scen->Campaign);
+	info.Set_Scenario_Number(Scen->Scenario);
+	info.Set_Executable_Name("SUN.EXE");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	info.Set_Game_Type(Session.Type == GAME_IPX && YR::Spawn::LocalMultiplayer() ? GAME_SKIRMISH : Session.Type);
+#else
+	info.Set_Game_Type(Session.Type);
+#endif
+
+	FILETIME time;
+	CoFileTimeNow(&time);
+	info.Set_Last_Time(time);
+	info.Set_Start_Time(time);
+	info.Set_Play_Time(time);
+}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool NativeSave::StartAutoSave(AutoSaveJob& job, const char* name, const wchar_t* label)
+{
+	if (!YR::Common::Engine::CanSave() || YR::Spawn::SaveLoadDisabled()) return false;
+	const auto* cfg = YR::Spawn::Current();
+	if (!cfg || !YR::Spawn::CheckSaveDirectory(*cfg, true)) return false;
+	const auto target = YR::Spawn::SavePath(name, cfg);
+	const ClientSave client{Session.Type == GAME_NORMAL ? cfg->customMissionID : 0, Options.GameSpeed};
+	return job.Start(target.c_str(), client, [label](SaveVersionInfo& info, IStream* stream, AutoSaveState& state) {
+			FillSaveInfo(info, label);
+			return CapturePolicy(state.policy) && GameExtensions::Lines::Capture(state.lines) && Put_All(stream, 0);
+		});
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0067CEF0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static bool WriteNativeGame(const char *file_name, const wchar_t *descr, ILockBytes *memory)
 {
 	if (!YR::Common::Engine::CanSave()) return false;
+	if (!memory) NativeSave::WaitForAutoSave();
+	FrameCost::FileOperation operation(false);
+	FrameCost::FileTimer file_cost(FrameCost::FileStage::Prepare);
 	NativeSave::PendingFile pending;
 	if (!memory) {
 		if (YR::Spawn::SaveLoadDisabled()) return false;
@@ -331,6 +381,7 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file_cost.Next(FrameCost::FileStage::CreateStorage);
 	constexpr DWORD mode = STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE;
 	HRESULT error = memory ? StgCreateDocfileOnILockBytes(memory, mode, 0, &storage)
 		: StgCreateDocfile(pending.Path(), mode, 0, &storage);
@@ -344,29 +395,11 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 		return false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file_cost.Next(FrameCost::FileStage::Metadata);
+#endif
 	SaveVersionInfo info;
-	info.Set_Internal_Version(ExpectedGameVersion);
-	info.Set_Scenario_Description(descr);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	info.Set_Version(SaveFormat::Version);
-#else
-	info.Set_Version(1);
-#endif
-	info.Set_Player_House(PlayerPtr->Class->UIName);
-	info.Set_Campaign_Number(Scen->Campaign);
-	info.Set_Scenario_Number(Scen->Scenario);
-	info.Set_Executable_Name("SUN.EXE");
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	info.Set_Game_Type(Session.Type == GAME_IPX && YR::Spawn::LocalMultiplayer() ? GAME_SKIRMISH : Session.Type);
-#else
-	info.Set_Game_Type(Session.Type);
-#endif
-
-	FILETIME time;
-	CoFileTimeNow(&time);
-	info.Set_Last_Time(time);
-	info.Set_Start_Time(time);
-	info.Set_Play_Time(time);
+	FillSaveInfo(info, descr);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(info.Save(storage))) return false;
 	NativeSave::PolicyBlock policy;
@@ -389,6 +422,7 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 			Session.Type == GAME_NORMAL ? spawn->customMissionID : 0, Options.GameSpeed};
 		if (!values.Write(storage)) return false;
 	}
+	file_cost.Next(FrameCost::FileStage::LinkStream);
 #else
 	info.Save(storage);
 #endif
@@ -421,9 +455,13 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	}
 
 	IStreamPtr stream(link);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file_cost.Next(FrameCost::FileStage::Serialize);
+#endif
 	bool result = Put_All(stream, 0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!result) return false;
+	file_cost.Next(FrameCost::FileStage::Unlink);
 #endif
 
 	error = link->Unlink_Stream(NULL);
@@ -433,18 +471,25 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 
 	content.Release();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file_cost.Next(FrameCost::FileStage::Commit);
+#endif
 	error = storage->Commit(0);
 	if (SUCCEEDED(error) == false) {
 		return false;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file_cost.Next(FrameCost::FileStage::Release);
 	stream.Release();
 	link.Release();
 	storage.Release();
+	file_cost.Next(FrameCost::FileStage::Publish);
 	if (!memory) {
 		if (FAILED(pending.Publish())) return false;
 		if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::GameSaved(pending.Target(), record.frame ? &record : nullptr);
 	}
+	file_cost.Stop();
+	operation.sample.success = true;
 #endif
 
 	FUN_004068E0(
@@ -507,7 +552,7 @@ bool Put_All(IStream * stream, int save_net)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (FAILED(Logic.Save(stream))) return false;
+	if (!NativeSave::PathGraph::Save(stream, Map) || FAILED(Logic.Save(stream))) return false;
 #else
 	Logic.Save(stream);
 #endif
@@ -828,6 +873,9 @@ bool Put_All(IStream * stream, int save_net)
 	if (FAILED(Theme.Save(stream))) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NativeSave::SaveTechnoOrder(stream, Technos)) return false;
+#endif
 
 	return(true);
 }
@@ -1071,10 +1119,12 @@ bool Get_All(IStream * stream, bool save_net)
 		return(false);
 	}
 
-	Map.Reset_All_Subzones();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NativeSave::PathGraph::Load(stream, Map)) return false;
+	Search.Reset();
 	if (FAILED(Logic.Load(stream))) return false;
 #else
+	Map.Reset_All_Subzones();
 	Logic.Load(stream);
 #endif
 
@@ -1432,6 +1482,7 @@ bool Get_All(IStream * stream, bool save_net)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NativeSave::LoadTechnoOrder(stream, Technos, Feet)) return false;
 	Scen->UniqueID = savedID;
 #endif
 	return(true);

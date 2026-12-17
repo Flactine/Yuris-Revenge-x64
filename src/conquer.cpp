@@ -79,6 +79,7 @@
 #include "game_exit.h"
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
+#include "game/autosave.h"
 #include "game/spawn.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_replay_messages.h"
@@ -391,6 +392,7 @@ ret_addr:
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		NativeSave::WaitForAutoSave(false);
 		YR::Spawn::FlushStatistics();
 		YR::Spawn::Replay::Finish();
 		const bool exitApplication = GameExit::Is_Application_Exit_Queued();

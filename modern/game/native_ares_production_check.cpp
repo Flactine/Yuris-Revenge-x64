@@ -117,6 +117,8 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 extern bool DAT_00A8EDDC;
 HRESULT __fastcall Speech_Save(IStream *);
 HRESULT __fastcall Speech_Load(IStream *);
+#include "persistence/path_graph.h"
+#include "persistence/techno_order.h"
 #include "phobos_astar_check.inc"
 #include "phobos_wave_check.inc"
 #include "phobos_terrain_image_check.inc"
@@ -1101,6 +1103,7 @@ int main(int argc, char** argv)
     rules.MaximumQueuedObjects = 20;
     ScenarioClass scenario;
     Scen = &scenario;
+    YR::Tests::AStarCapacity::WalkReuse(Check);
     RestoreFailures::UnownedRecords();
     SpawnConfigChecks();
     SpawnStatisticsChecks();

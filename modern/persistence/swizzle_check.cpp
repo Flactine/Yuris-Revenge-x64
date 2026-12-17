@@ -181,7 +181,9 @@ int main()
 	static_assert(!SaveFormat::Accepts(5, 0x64000024));
 	static_assert(!SaveFormat::Accepts(6, 0x64000025));
 	static_assert(!SaveFormat::Accepts(6, 0x64000026));
-	static_assert(SaveFormat::Accepts(21, 0x64000035));
+	static_assert(SaveFormat::Accepts(22, 0x64000035));
+	static_assert(!SaveFormat::Accepts(21, 0x64000035));
+	static_assert(!SaveFormat::Accepts(22, 0x64000034));
 	static_assert(!SaveFormat::Accepts(20, 0x64000034));
 	static_assert(!SaveFormat::Accepts(20, 0x64000035));
 	static_assert(!SaveFormat::Accepts(21, 0x64000034));

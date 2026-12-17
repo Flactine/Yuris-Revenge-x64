@@ -9,16 +9,20 @@
 #include "save_file.h"
 #include "network_save.h"
 #include "client_save.h"
+#include "autosave_job.h"
+#include "game/autosave.h"
 #include "saveload.h"
 #include "load_scenario.h"
 #include "load_reference.h"
 #include "save_stream.h"
 #include "policy_block.h"
 #include "line_snapshot.h"
+#include "stream_fixture.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 ULONG COMRefCount = 0;
@@ -32,6 +36,11 @@ void Require(bool result, const char *message)
 }
 
 int Frame = 0;
+static NativeSave::AutoSaveJob autoSave;
+void NativeSave::WaitForAutoSave(bool)
+{
+    if (autoSave.Busy()) Require(autoSave.Finish(), "load waits for autosave publication");
+}
 
 namespace {
 using namespace YR::Common;
@@ -117,6 +126,248 @@ public:
 static uint32_t policyVersion = 1;
 static uint32_t variableVersion = 10;
 static bool policyMismatch{};
+HRESULT WriteGraph(IStream* stream, bool missing)
+{
+    Node first{}, second{};
+    first = {&second, 21}; second = {&first, 34};
+    if (missing) second.next = reinterpret_cast<Node*>(0x123400000005ULL);
+    DynamicVectorClass<Node*> references;
+    if (!references.Add(&second) || !references.Add(&first) || !references.Add(&second) || !references.Add(nullptr)) return E_OUTOFMEMORY;
+    // References precede their object announcements, as they can in game saves.
+    HRESULT result = Save_Reference_Vector(stream, references);
+    if (SUCCEEDED(result)) result = Write_Native_Object(stream, &first, sizeof(first));
+    if (SUCCEEDED(result)) result = Write_Native_Object(stream, &second, sizeof(second));
+    auto tail = Tail();
+    if (SUCCEEDED(result)) result = Write_Exact(stream, tail.data(), static_cast<ULONG>(tail.size()));
+    return result;
+}
+
+constexpr FILETIME startTime{11, 12}, lastTime{21, 22}, playTime{31, 32};
+
+static void FillPolicy(NativeSave::PolicyBlock& policy, int gameType)
+{
+    // Skirmish and network fixtures share a policy. The client campaign
+    // exercises the empty policy written when no extension rules are active.
+    if (gameType == NativeSave::Skirmish || gameType == NativeSave::Network) {
+        policy.header.semantics = 1;
+        policy.header.counts[1] = 1;
+        policy.data.push_back({"P4CARRIER",31u});
+        policy.header.mapVersion = 10;
+        policy.header.raidFlags = 3;
+        policy.header.chronoSphere = 0;
+        policy.header.chronoWarp = 3;
+        policy.header.scriptGroups = 2;
+        policy.header.scriptSlots = 3;
+        policy.scripts.ends = {2,3};
+        policy.scripts.slots = {0,-1,1};
+        for (int i = 0; i < 3; ++i) {
+            policy.header.variables[i] = 1;
+            policy.variables.scope[i].push_back({1000000, -15+i});
+        }
+    }
+}
+
+bool CaptureGraph(SaveVersionInfo& info, IStream* stream, NativeSave::AutoSaveState& state)
+{
+    FillPolicy(state.policy, NativeSave::Skirmish);
+    info.Set_Version(SaveFormat::Version);
+    info.Set_Internal_Version(SaveFormat::Layout);
+    info.Set_Game_Type(5);
+    info.Set_Scenario_Description(L"self-made x64 reference graph \u2605");
+    info.Set_Player_House(L"\u9635\u8425");
+    info.Set_Player_Name("Player");
+    info.Set_Executable_Name("engine-x64.exe");
+    info.Set_Scenario_Number(42);
+    info.Set_Campaign_Number(-3);
+    FILETIME start = startTime, last = lastTime, play = playTime;
+    info.Set_Start_Time(start);
+    info.Set_Last_Time(last);
+    info.Set_Play_Time(play);
+    return SUCCEEDED(WriteGraph(stream, false));
+}
+
+// Check the published file independently of SaveVersionInfo::Load, which
+// prefers the summary and does not consume the second player name.
+void CheckMetadata(IStorage* storage)
+{
+    IPropertySetStoragePtr sets(storage);
+    IPropertyStoragePtr summary;
+    Require(sets->Open(FMTID_SummaryInformation, STGM_READ | STGM_SHARE_EXCLUSIVE, &summary) == S_OK,
+        "reopen summary");
+    auto check = [&](PROPID id, const wchar_t* name, const auto& expected) {
+        PROPSPEC spec{PRSPEC_PROPID, {id}};
+        PROPVARIANT value{};
+        Require(summary->ReadMultiple(1, &spec, &value) == S_OK, "read required property");
+        using T = std::remove_cvref_t<decltype(expected)>;
+        if constexpr (std::is_array_v<T>) {
+            Require(value.vt == VT_LPWSTR && value.pwszVal && !wcscmp(value.pwszVal, expected), "wide property");
+        } else if constexpr (std::is_same_v<T, FILETIME>) {
+            Require(value.vt == VT_FILETIME && !CompareFileTime(&value.filetime, &expected), "time property");
+        } else {
+            Require(value.vt == VT_I4 && value.lVal == LONG(expected), "integer property");
+        }
+        PropVariantClear(&value);
+
+        IStreamPtr stream;
+        STATSTG stat{};
+        std::array<BYTE, sizeof(expected)> bytes{};
+        Require(storage->OpenStream(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream) == S_OK &&
+            stream->Stat(&stat, STATFLAG_NONAME) == S_OK && stat.cbSize.QuadPart == sizeof(expected) &&
+            Read_Exact(stream, bytes.data(), sizeof(expected)) == S_OK &&
+            !memcmp(bytes.data(), &expected, sizeof(expected)), "exact independent metadata stream");
+    };
+    check(PIDSI_SCEN_DESCRIP, L"Scenario Description", L"self-made x64 reference graph \u2605");
+    check(PIDSI_PLAYER_HOUSE, L"Player House", L"\u9635\u8425");
+    check(PIDSI_G_VERSION, L"Version", SaveFormat::Version);
+    check(PIDSI_INTERNAL_VER, L"Internal Version", SaveFormat::Layout);
+    check(PIDSI_G_START_TIME, L"Start Time", startTime);
+    check(PIDSI_LAST_SAVE_TIME, L"Last Save Time", lastTime);
+    check(PIDSI_G_PLAY_TIME, L"Play Time", playTime);
+    check(PIDSI_EXEC_NAME, L"Executable Name", L"engine-x64.exe");
+    check(PIDSI_PLAYER_NAME1, L"Player Name", L"Player");
+    check(PIDSI_PLAYER_NAME2, L"Player Name2", L"Player");
+    check(PIDSI_SCENARIO_NUM, L"Scenario Number", 42);
+    check(PIDSI_CAMPAIGN_NUM, L"Campaign", -3);
+    check(PIDSI_GAME_TYPE, L"GameType", 5);
+}
+
+// One stack-owned COM fixture. Reuse the observable stream after each release.
+class MetadataStorage final : public IStorage, public IPropertySetStorage, public IPropertyStorage {
+public:
+    struct FieldStream : StreamFixture {
+        unsigned cached{};
+        HRESULT STDMETHODCALLTYPE Commit(DWORD flags) override {
+            if (flags == STGC_DANGEROUSLYCOMMITMERELYTODISKCACHE) ++cached;
+            else Require(flags == STGC_DEFAULT, "known field commit flags");
+            return StreamFixture::Commit(flags);
+        }
+    } stream;
+    ULONG refs = 1;
+    unsigned opens{}, creates{}, batches{}, summaryCommits{}, streams{}, flushes{}, rejectStream{};
+    bool available = true, existing = false, transacted = false, unknownMode = false;
+    HRESULT createResult = S_OK, writeResult = S_OK, summaryResult = S_OK, flushResult = S_OK;
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == IID_IUnknown || iid == IID_IStorage) *out = static_cast<IStorage*>(this);
+        else if (iid == IID_IPropertySetStorage && available) *out = static_cast<IPropertySetStorage*>(this);
+        else if (iid == IID_IPropertyStorage && available) *out = static_cast<IPropertyStorage*>(this);
+        else return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Open(REFFMTID id, DWORD, IPropertyStorage** out) override {
+        Require(id == FMTID_SummaryInformation && ++opens == 1, "open summary only once");
+        if (!existing) return STG_E_FILENOTFOUND;
+        *out = this; AddRef(); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Create(REFFMTID id, const CLSID*, DWORD, DWORD, IPropertyStorage** out) override {
+        Require(id == FMTID_SummaryInformation && ++creates == 1 && !existing, "create missing summary only");
+        if (FAILED(createResult)) return createResult;
+        *out = this; AddRef(); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE WriteMultiple(ULONG count, const PROPSPEC*, const PROPVARIANT*, PROPID first) override {
+        Require(++batches == 1 && count == 13 && first == PID_FIRST_USABLE, "one complete summary batch");
+        return writeResult;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD flags) override {
+        Require(flags == STGC_DEFAULT, "summary and storage commit with default durability");
+        if (!streams) { ++summaryCommits; return summaryResult; }
+        Require(!transacted && stream.refs == 1 && stream.commits == 13, "flush after releasing all fields");
+        ++flushes;
+        return flushResult;
+    }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* stat, DWORD) override {
+        if (unknownMode) return E_NOTIMPL;
+        *stat = {};
+        stat->type = STGTY_STORAGE;
+        stat->grfMode = STGM_READWRITE | STGM_SHARE_EXCLUSIVE | (transacted ? STGM_TRANSACTED : STGM_DIRECT);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CreateStream(const wchar_t*, DWORD, DWORD, DWORD, IStream** out) override {
+        Require(stream.refs == 1 && (!available || summaryCommits == 1), "finish summary before independent fields");
+        if (++streams == rejectStream) return STG_E_FILEALREADYEXISTS;
+        return stream.QueryInterface(IID_PPV_ARGS(out));
+    }
+    HRESULT STDMETHODCALLTYPE ReadMultiple(ULONG, const PROPSPEC*, PROPVARIANT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE DeleteMultiple(ULONG, const PROPSPEC*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE ReadPropertyNames(ULONG, const PROPID*, LPOLESTR*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE WritePropertyNames(ULONG, const PROPID*, const LPOLESTR*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE DeletePropertyNames(ULONG, const PROPID*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetTimes(const FILETIME*, const FILETIME*, const FILETIME*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stat(STATPROPSETSTG*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Delete(REFFMTID) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Enum(IEnumSTATPROPSTG**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Enum(IEnumSTATPROPSETSTG**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetClass(REFCLSID) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenStream(LPCOLESTR, void*, DWORD, DWORD, IStream**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateStorage(LPCOLESTR, DWORD, DWORD, DWORD, IStorage**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenStorage(LPCOLESTR, IStorage*, DWORD, SNB, DWORD, IStorage**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CopyTo(DWORD, const IID*, SNB, IStorage*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE MoveElementTo(LPCOLESTR, IStorage*, LPCOLESTR, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnumElements(DWORD, void*, DWORD, IEnumSTATSTG**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE DestroyElement(LPCOLESTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE RenameElement(LPCOLESTR, LPCOLESTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetElementTimes(LPCOLESTR, const FILETIME*, const FILETIME*, const FILETIME*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetStateBits(DWORD, DWORD) override { return E_NOTIMPL; }
+};
+
+void CheckMetadataFailures()
+{
+    SaveVersionInfo info;
+    auto save = [&](MetadataStorage& store, HRESULT expected) {
+        Require(info.Save(&store) == expected && store.refs == 1 && store.stream.refs == 1,
+            "metadata propagates failures and releases all interfaces");
+    };
+    MetadataStorage create;
+    create.createResult = STG_E_ACCESSDENIED;
+    save(create, STG_E_ACCESSDENIED);
+    Require(!create.batches && !create.streams, "stop on summary creation failure");
+    MetadataStorage write;
+    write.existing = true;
+    write.writeResult = STG_E_MEDIUMFULL;
+    save(write, STG_E_MEDIUMFULL);
+    Require(!write.summaryCommits && !write.streams, "stop on summary write failure");
+    MetadataStorage commit;
+    commit.summaryResult = STG_E_CANTSAVE;
+    save(commit, STG_E_CANTSAVE);
+    Require(!commit.streams, "stop on summary commit failure");
+    MetadataStorage duplicate;
+    duplicate.rejectStream = 13;
+    save(duplicate, STG_E_FILEALREADYEXISTS);
+    Require(duplicate.stream.commits == 12 && !duplicate.flushes, "stop on final stream creation failure");
+    MetadataStorage shortWrite;
+    shortWrite.stream.shortWriteOn = 10;
+    save(shortWrite, STG_E_WRITEFAULT);
+    Require(shortWrite.streams == 10 && shortWrite.stream.commits == 9 && !shortWrite.flushes, "stop on short field");
+    MetadataStorage field;
+    field.stream.rejectCommit = true;
+    save(field, STG_E_ACCESSDENIED);
+    Require(field.streams == 1 && !field.flushes, "stop on field commit failure");
+    MetadataStorage flush;
+    flush.flushResult = STG_E_WRITEFAULT;
+    save(flush, STG_E_WRITEFAULT);
+    Require(flush.stream.cached == 13 && flush.flushes == 1, "report deferred file flush failure");
+    MetadataStorage transaction;
+    transaction.transacted = true;
+    save(transaction, S_OK);
+    Require(transaction.stream.commits == 13 && !transaction.stream.cached && !transaction.flushes,
+        "leave caller transaction open");
+    MetadataStorage unknown;
+    unknown.unknownMode = true;
+    save(unknown, S_OK);
+    Require(unknown.stream.commits == 13 && !unknown.stream.cached && !unknown.flushes, "unknown storage mode");
+    MetadataStorage fallback;
+    fallback.available = false;
+    save(fallback, S_OK);
+    Require(!fallback.opens && fallback.stream.commits == 13 && !fallback.stream.cached && !fallback.flushes,
+        "stream-only storage");
+}
+
 HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false, int gameType = 0,
     const NativeSave::NetworkRecord* network = nullptr, const NativeSave::ClientSave* client = nullptr)
@@ -137,25 +388,7 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     result = metadata.Save(storage);
     if (FAILED(result)) return result;
     NativeSave::PolicyBlock policy;
-    // Skirmish and network fixtures share a policy. The client campaign
-    // exercises the empty policy written when no extension rules are active.
-    if (gameType == NativeSave::Skirmish || gameType == NativeSave::Network) {
-        policy.header.semantics = 1;
-        policy.header.counts[1] = 1;
-        policy.data.push_back({"P4CARRIER",31u});
-        policy.header.mapVersion = 10;
-        policy.header.raidFlags = 3;
-        policy.header.chronoSphere = 0;
-        policy.header.chronoWarp = 3;
-        policy.header.scriptGroups = 2;
-        policy.header.scriptSlots = 3;
-        policy.scripts.ends = {2,3};
-        policy.scripts.slots = {0,-1,1};
-        for (int i = 0; i < 3; ++i) {
-            policy.header.variables[i] = 1;
-            policy.variables.scope[i].push_back({1000000, -15+i});
-        }
-    }
+    FillPolicy(policy, gameType);
     if (!policy.Write(storage)) return E_FAIL;
     if (!NativeSave::LineSnapshot{}.Write(storage)) return E_FAIL;
     IStreamPtr contents;
@@ -164,17 +397,7 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     CStreamClass writer;
     result = writer.Link_Stream(contents);
     if (FAILED(result)) return result;
-    Node first{}, second{};
-    first = {&second, 21}; second = {&first, 34};
-    if (missing) second.next = reinterpret_cast<Node*>(0x123400000005ULL);
-    DynamicVectorClass<Node*> references;
-    if (!references.Add(&second) || !references.Add(&first) || !references.Add(&second) || !references.Add(nullptr)) return E_OUTOFMEMORY;
-    // References precede their object announcements, as they can in game saves.
-    result = Save_Reference_Vector(&writer, references);
-    if (SUCCEEDED(result)) result = Write_Native_Object(&writer, &first, sizeof(first));
-    if (SUCCEEDED(result)) result = Write_Native_Object(&writer, &second, sizeof(second));
-    auto tail = Tail();
-    if (SUCCEEDED(result)) result = Write_Exact(&writer, tail.data(), static_cast<ULONG>(tail.size()));
+    result = WriteGraph(&writer, missing);
     if (FAILED(result)) return result;
     result = writer.Unlink_Stream(nullptr);
     if (FAILED(result)) return result;
@@ -599,14 +822,29 @@ void CheckProductionLoad(const SaveFixture &file)
     save();
     TruncateContents(file, 70000);
     Require(!Load_Game(file.name.c_str()), "production rejects a truncated later block before touching the scenario");
-    save();
-    {
+    const auto corruptTail = [&](bool large) {
+        save();
         IStoragePtr storage;
         Require(StgOpenStorage(file.path.c_str(), nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
             nullptr, 0, &storage) == S_OK, "open fixture to corrupt final LZO block");
         IStreamPtr contents;
         Require(storage->OpenStream(L"CONTENTS", nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
             0, &contents) == S_OK, "open fixture contents to corrupt");
+        if (large) {
+            // Append seven pairs of full blocks after the original partial tail.
+            // The corrupt final token will then be in the second slot of a large preflight.
+            Require(contents->Seek({}, STREAM_SEEK_END, nullptr) == S_OK, "append compressed test blocks");
+            const auto data = Tail();
+            CStreamClass writer;
+            Require(writer.Link_Stream(contents) == S_OK, "link fixture extension");
+            for (unsigned i = 0; i < 7; ++i) {
+                Require(Write_Exact(&writer, data.data(), 2 * CStreamClass::BUFFER_SIZE) == S_OK, "append block pair");
+            }
+            Require(writer.Unlink_Stream(nullptr) == S_OK, "close fixture extension");
+            STATSTG stat{};
+            Require(contents->Stat(&stat, STATFLAG_NONAME) == S_OK && stat.cbSize.QuadPart >= 1024 * 1024,
+                "large production preflight fixture");
+        }
         LARGE_INTEGER lastByte{};
         lastByte.QuadPart = -1;
         Require(contents->Seek(lastByte, STREAM_SEEK_END, nullptr) == S_OK, "seek to final LZO byte");
@@ -614,8 +852,11 @@ void CheckProductionLoad(const SaveFixture &file)
         Require(Write_Exact(contents, &invalid, sizeof(invalid)) == S_OK, "corrupt final LZO byte");
         contents.Release();
         Require(storage->Commit(0) == S_OK, "commit corrupt block");
-    }
-    Require(!Load_Game(file.name.c_str()), "production decodes and rejects a malformed final block before touching the scenario");
+    };
+    corruptTail(false);
+    Require(!Load_Game(file.name.c_str()), "production rejects a malformed final block in a small stream");
+    corruptTail(true);
+    Require(!Load_Game(file.name.c_str()), "production rejects a malformed final block in a large stream");
     save();
     factory.fault = StreamFault::Link;
     Require(!Load_Game(file.name.c_str()), "production rejects compression link failure");
@@ -624,24 +865,26 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(Swizzler.Reset() == S_OK && slot == &actual, "early failures preserve prior swizzle state");
     Require(COMRefCount == 0, "early failures release their stream interfaces");
 
-    Require(recorded == 7 && Scenario().Accepts(initial.generation), "preflight preserves the live generation");
+    Require(recorded == 8 && Scenario().Accepts(initial.generation), "preflight preserves the live generation");
     for (unsigned i = 0; i < recorded; ++i)
         Require(notices[i].event == ScenarioEvent::LoadRejected, "one rejection per failed preflight");
     factory.fault = StreamFault::None;
+    Require(autoSave.Start(file.name.c_str(), {0, 2}, CaptureGraph), "submit before production load");
     Require(Load_Game(file.name.c_str()) && early.finished && early.type == savedType && early.active && early.objectReads == 2,
         "retry after early failures loads a same-version scenario");
+    Require(!autoSave.Busy(), "no writer left after production load");
 
-    Require(recorded == 9 && notices[7].event == ScenarioEvent::Clearing &&
-        notices[8].event == ScenarioEvent::Restored && notices[8].state.frame == 74 &&
-        notices[8].state.mode == savedType && !Scenario().Accepts(initial.generation), "successful restore boundary");
+    Require(recorded == 10 && notices[8].event == ScenarioEvent::Clearing &&
+        notices[9].event == ScenarioEvent::Restored && notices[9].state.frame == 74 &&
+        notices[9].state.mode == savedType && !Scenario().Accepts(initial.generation), "successful restore boundary");
     Require(!NativeSave::restoringPolicy, "no snapshot escapes restore");
     const auto restored = Scenario();
     ScenarioFixture repeat{{}, file};
     scenario = &repeat;
     {
         YR::Common::Engine::InputScope input;
-        Require(Load_Game(file.name.c_str()) && recorded == 11 && notices[9].event == ScenarioEvent::Clearing &&
-            notices[10].event == ScenarioEvent::Restored && !Scenario().Accepts(restored.generation) &&
+        Require(Load_Game(file.name.c_str()) && recorded == 12 && notices[10].event == ScenarioEvent::Clearing &&
+            notices[11].event == ScenarioEvent::Restored && !Scenario().Accepts(restored.generation) &&
             !StopObservingScenario(3, CheckLoadBoundary),
             "repeat load from input permits listener renewal only inside Restored");
     }
@@ -811,6 +1054,85 @@ void CheckFreshProcess(const SaveFixture &file)
     Require(exited && exitCode == 0, "fresh process restores saved graph");
 }
 
+void CheckAutoSave(const SaveFixture& file)
+{
+    const char* name = file.name.c_str();
+    Require(autoSave.Start(name, {27, 2}, CaptureGraph) && autoSave.Busy(), "submit autosave");
+    Require(!autoSave.Start(name, {0, 2}, CaptureGraph), "reject overlapping capture");
+    Require(autoSave.Finish() && autoSave.Ready() && !COMRefCount, "publish without engine COM references");
+    CheckFreshProcess(file);
+    {
+        IStoragePtr storage;
+        IStreamPtr mission;
+        int id = 0;
+        Require(SUCCEEDED(StgOpenStorage(file.path.c_str(), nullptr, STGM_READ | STGM_SHARE_DENY_WRITE, nullptr, 0, &storage)) &&
+            SUCCEEDED(storage->OpenStream(L"CustomMissionID", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &mission)) &&
+            SUCCEEDED(Read_Exact(mission, &id, sizeof(id))) && id == 27, "preserve mission metadata");
+        mission.Release(); // ClientSave reopens this stream with exclusive sharing.
+        NativeSave::ClientSave client;
+        Require(client.Read(storage, true) && client.mission == 27 && client.speed == 2,
+            "autosave preserves client mission and speed");
+        CheckMetadata(storage);
+    }
+    Require(!autoSave.Start(name, {0, 2}, [](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState&) {
+        int value = 1;
+        return SUCCEEDED(Write_Exact(stream, &value, sizeof(value))) && FAILED(stream->Write(nullptr, 1, nullptr));
+    }) && !autoSave.Busy(), "ignored write error invalidates capture");
+    Require(!autoSave.Start(name, {0, 2}, [](SaveVersionInfo&, IStream*, NativeSave::AutoSaveState&) { return false; }), "reject failed capture");
+    HANDLE lock = CreateFileW(file.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    Require(lock != INVALID_HANDLE_VALUE, "lock previous slot");
+    Require(autoSave.Start(name, {0, 2}, [](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState&) {
+        int value = 5;
+        return SUCCEEDED(Write_Exact(stream, &value, sizeof(value)));
+    }) && !autoSave.Finish(), "publication failure reported");
+    CloseHandle(lock);
+    CheckFreshProcess(file);
+
+    // A discarded image must never seed the next stream's first delta.
+    Require(!autoSave.Start(name, {0, 2}, [](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState&) {
+        BYTE seed[128]{};
+        Require(SUCCEEDED(Write_Exact(stream, seed, sizeof(seed))), "seed abandoned image");
+        return false;
+    }), "discard partial snapshot");
+    std::vector<BYTE> bytes(2 * 1024 * 1024 + 7, 41);
+    bytes[1024 * 1024] = 23;
+    bytes.back() = 59;
+    Require(autoSave.Start(name, {0, 2}, [&](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState&) {
+        if (FAILED(Write_Exact(stream, bytes.data(), 5)) ||
+            FAILED(Write_Exact(stream, bytes.data() + 5, ULONG(bytes.size() - 5)))) return false;
+        // Interleaved IDs, changing record lengths, unaligned source, empty,
+        // sparse and dense masks on both sides of the 64-word boundary.
+        std::vector<BYTE> record(16386);
+        auto append = [&](const BYTE* data, ULONG n) {
+            bytes.insert(bytes.end(), data, data + n);
+            return SUCCEEDED(Write_Exact(stream, data, n));
+        };
+        for (ULONG n : {120, 128, 408, 512, 520, 9880, 16384, 16385}) {
+            BYTE* data = record.data() + 1;
+            memset(data, 0, n);
+            if (!append(data, n) || !append(reinterpret_cast<const BYTE*>(&n), sizeof(n)) ||
+                !append(data, n)) return false;
+            data[0] = 7;
+            data[n - 1] = 9;
+            if (n >= 520) data[511] = 61;
+            if (!append(data, n)) return false;
+            for (unsigned int j = 0; j < 20; ++j) {
+                memset(data, j + 1, n);
+                if (!append(data, n)) return false;
+            }
+        }
+        return true;
+    }) && autoSave.Finish(), "retry with split writes and repeated records across pages");
+    std::vector<BYTE> actual(bytes.size());
+    IStoragePtr storage;
+    IStreamPtr contents;
+    CStreamClass reader;
+    Require(SUCCEEDED(StgOpenStorage(file.path.c_str(), nullptr, STGM_READ | STGM_SHARE_DENY_WRITE, nullptr, 0, &storage)) &&
+        SUCCEEDED(storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &contents)) &&
+        SUCCEEDED(reader.Link_Stream(contents)) && SUCCEEDED(Read_Exact(&reader, actual.data(), ULONG(actual.size()))) &&
+        actual == bytes, "recover all snapshot bytes");
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     static_assert(sizeof(void*) == 8);
@@ -826,6 +1148,8 @@ int wmain(int argc, wchar_t **argv)
     {
         SaveFixture file;
         unsigned reads;
+        CheckMetadataFailures();
+        CheckAutoSave(file);
         Require(Save(file) == S_OK, "publish native save");
         CheckFreshProcess(file);
         Graph first;
@@ -838,10 +1162,11 @@ int wmain(int argc, wchar_t **argv)
         for (auto [version, layout] : {std::pair{1, 178328U}, std::pair{2, 0x64000001U},
                  std::pair{2, 0x64000015U}, std::pair{2, 0x64000016U}, std::pair{2, 0x64000017U}, std::pair{2, 0x64000018U}, std::pair{2, 0x64000019U}, std::pair{2, 0x6400001AU}, std::pair{2, 0x6400001BU},
                  std::pair{2, 0x6400001EU}, std::pair{2, 0x6400001FU}, std::pair{2, 0x64000021U},
-                 std::pair{5, 0x64000023U},
+                 std::pair{5, 0x64000023U}, std::pair{5, 0x64000024U},
                  std::pair{2, 0x64000020U}, std::pair{2, SaveFormat::Layout},
                  std::pair{3, 0x64000021U}, std::pair{3, SaveFormat::Layout},
                  std::pair{4, 0x64000022U}, std::pair{4, SaveFormat::Layout},
+                 std::pair{SaveFormat::Version, SaveFormat::Layout - 1},
                  std::pair{SaveFormat::Version, SaveFormat::Layout + 1},
                  std::pair{SaveFormat::Version + 1, SaveFormat::Layout}}) {
             Require(Save(file, version, layout) == S_OK, "publish incompatible fixture");

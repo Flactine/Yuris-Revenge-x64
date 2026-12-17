@@ -14,6 +14,9 @@ class FactoryClass;
 class BuildingClass;
 class WaypointClass;
 struct PathStruct;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct AStarPathResult;
+#endif
 
 class AircraftTrackerClass
 {
@@ -338,7 +341,11 @@ class FootClass : public TechnoClass
 		Cell Search_For_Weed(int rad);
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PathStruct * Find_Path(Cell const & dest, AStarPathResult & result, int path_offset, int avoidance);
+#else
 		PathStruct * Find_Path(Cell const & dest, FacingType * final_moves, int maxlen, MoveType threshhold, int path_offset, int avoidance);
+#endif
 };
 
 inline Cell FootClass::GetLastFlightMapCoords(void) const { return(LastFlightMapCoords); }

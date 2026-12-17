@@ -49,6 +49,25 @@ bool Compare(Batch& batch, const std::vector<Box>& bounds, const std::vector<Box
 
 int main()
 {
+    // Compare the short-circuit decision to the original branching, including
+    // the first pan and a camera coordinate change smaller than one pixel.
+    for (unsigned mask = 0; mask < 128; ++mask) {
+        const bool full = mask & 1, dirty = mask & 2, requested = mask & 4;
+        const bool first = mask & 8, moved = mask & 16, pixels = mask & 32, building = mask & 64;
+        bool expected = full;
+        if (!expected) {
+            bool pan = true;
+            if (first) expected = building;
+            else if (building) expected = true;
+            else if (!dirty) {
+                if (requested) expected = true;
+                else pan = moved;
+            }
+            if (!expected && pan) expected = requested || dirty || pixels;
+        }
+        const bool actual = full || YR::Display::Ground_Needs_Redraw(dirty || requested, first, moved, pixels) || building;
+        if (expected != actual) return 4;
+    }
     Batch batch;
     std::vector<Box> objects{{0,0,10,10}, {-5,-5,30,30}, {10,0,10,10}, {0,0,10,10}, {1,1,0,0}};
     const std::vector<Box> regions{{0,0,10,10}, {0,0,10,10}, {-10,-10,11,11}, {10,0,5,10}, {-30,-30,60,60}};

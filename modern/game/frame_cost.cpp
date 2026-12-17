@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "frame_cost.h"
+#include "save_cost.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <climits>
 #include <iterator>
 
 namespace FrameCost {
@@ -27,7 +29,9 @@ constexpr const char* names[] = {
     "tile_base", "tile_fog", "tile_overlay", "tile_terrain", "tile_shadow", "replay_select",
     "blit_setup", "blit_copy", "blit_fallback", "blit_publish", "publish_planes", "publish_commands", "input_controls", "input_screen_ai",
     "audio_sort", "audio_service", "audio_cleanup", "audio_start", "audio_samples", "spotlight_replay", "anim_replay",
-    "audio_channel_prepare", "audio_cache_miss", "overlay_resource", "overlay_other", "overlay_shadow", "overlay_replay", "gpu_scene_sample"
+    "audio_channel_prepare", "audio_cache_miss", "overlay_resource", "overlay_other", "overlay_shadow", "overlay_replay", "gpu_scene_sample",
+    "command_bins", "split_bins", "path_search", "threat_scan", "unit_base", "unit_techno", "unit_mission", "unit_move", "unit_fire",
+    "cell_walk", "approach_target", "mouse_wait"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -39,10 +43,21 @@ constexpr const char* counters[] = {
     "terrain_budget_drops", "terrain_reused", "visible_compared_pixels", "visible_fallbacks", "peak_ai_anim_index_plus_one",
     "spotlight_queued", "spotlight_fallback", "peak_draw_anim_index_plus_one", "peak_draw_anim_us", "audio_event_count",
     "audio_hits", "audio_misses", "audio_evictions", "audio_failures", "peak_sample_id_plus_one", "peak_sample_us",
-    "audio_channels", "audio_preemptions", "audio_rejected", "overlay_resources", "overlay_others", "overlay_shadows", "redraw_reasons"
+    "audio_channels", "audio_preemptions", "audio_rejected", "overlay_resources", "overlay_others", "overlay_shadows", "redraw_reasons",
+    "bin_batches", "bin_commands", "bin_indices", "split_batches", "split_commands", "split_indices", "bin_failures",
+    "path_calls", "path_failures", "path_retries", "path_nodes", "hier_nodes", "peak_path_us",
+    "threat_calls", "threat_cells", "threat_candidates", "peak_threat_us", "peak_unit_type_plus_one", "peak_unit_mission_plus_one",
+    "walk_calls", "walk_failures", "peak_walk_us", "approach_calls", "approach_target_checks", "approach_dest_checks",
+    "approach_target_repeats", "approach_dest_repeats", "approach_walk_mismatches", "approach_walk_untracked",
+    "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
+constexpr const char* fileStages[] = {
+    "prepare", "create_storage", "metadata", "link_stream", "serialize", "unlink", "commit", "release", "publish", "compress", "write",
+    "preflight", "preflight_read", "preflight_decode", "restore", "read", "decode", "fixups", "activate"
+};
+static_assert(std::size(fileStages) == static_cast<unsigned>(FileStage::Count));
 struct SlowFrame {
     unsigned batch;
     unsigned frame;
@@ -54,6 +69,8 @@ struct Report {
     long long ticks[Count]{};
     unsigned long long measured[(Count + 63) / 64]{};
     long long cpuStart{};
+    ULONG64 cycleStart{};
+    bool cyclesAvailable{};
     long long peakAi{}, peakEvent{}, peakDraw{};
     AnimLookup lookup{};
 
@@ -65,6 +82,9 @@ struct Report {
     SlowFrame slow[128]{};
     unsigned used{};
     wchar_t details[MAX_PATH + 16]{};
+    wchar_t files[MAX_PATH + 16]{};
+    FileSample pending[8]{};
+    unsigned fileCount{};
     Distribution data[3][Count]{};
     unsigned group{};
     unsigned match{};
@@ -103,20 +123,46 @@ struct Report {
             // Keep the summary wildcard frame-cost-*.csv unambiguous.
             const auto prefix = int(wcsrchr(path, L'\\') + 1 - path);
             swprintf_s(details, L"%.*lslong-frames-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
+            swprintf_s(files, L"%.*lssave-cost-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
         }
         if (!details[0]) {
             swprintf_s(details, L"%ls.slow.csv", path);
+            swprintf_s(files, L"%ls.save.csv", path);
             // Explicit paths can span upgrades. Do not append a wider row under
             // a previous build's header. Local captures already have unique names.
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",redraw_reasons,peak_ai_anim_name,peak_draw_anim_name"))
-                    swprintf_s(details, L"%ls.slow-v5.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,peak_ai_anim_name,peak_draw_anim_name"))
+                    swprintf_s(details, L"%ls.slow-v8.csv", path);
                 std::fclose(old);
             }
         }
         frequency = f.QuadPart;
+    }
+    void WriteFiles() {
+        if (!fileCount) return;
+        FILE* out = nullptr;
+        if (_wfopen_s(&out, files, L"a") != 0) {
+            OutputDebugStringA("YR_X64_FRAME_COST: cannot append save timings\n");
+            return;
+        }
+        fseek(out, 0, SEEK_END);
+        if (ftell(out) == 0) {
+            std::fputs("pid,match,frame,in_frame,operation,success,total_us", out);
+            for (const char* name : fileStages) fprintf(out, ",%s_us", name);
+            std::fputs(",writes,full_blocks,multi_writes,multi_blocks,max_blocks,compressed,checked,decoded\n", out);
+        }
+        for (unsigned i = 0; i < fileCount; ++i) {
+            const auto& s = pending[i];
+            fprintf(out, "%lu,%u,%u,%d,%s,%d,%lld", GetCurrentProcessId(), s.batch, s.frame, s.inFrame,
+                s.load ? "load" : "save", s.success, s.elapsed * 1000000 / frequency);
+            for (auto ticks : s.ticks) fprintf(out, ",%lld", ticks * 1000000 / frequency);
+            fprintf(out, ",%u,%u,%u,%u,%u,%u,%u,%u\n", s.writes, s.fullBlocks, s.multiWrites, s.multiBlocks, s.maxBlocks,
+                s.compressed, s.checked, s.decoded);
+        }
+        std::fclose(out);
+        fileCount = 0;
     }
     void WriteDetails() {
         if (!used) return;
@@ -158,6 +204,10 @@ struct Report {
     ~Report() { Flush(); }
 };
 Report* report;
+Report& Stats() {
+    static Report stats;
+    return stats;
+}
 
 // Kernel and user time for this thread only, in 100 ns units. Windows can
 // account in coarse increments, so do not infer exact waits on short frames.
@@ -175,8 +225,30 @@ long long Now() {
     QueryPerformanceCounter(&ticks);
     return ticks.QuadPart;
 }
+FileOperation::FileOperation(bool load) {
+    auto& stats = Stats();
+    if (!stats.frequency || fileSample) return;
+    report = &stats;
+    sample.inFrame = active;
+    sample.batch = active ? stats.match + 1 : 0;
+    sample.frame = active ? stats.frame : 0;
+    sample.load = load;
+    fileSample = &sample;
+    start = Now();
+}
+FileOperation::~FileOperation() {
+    if (fileSample != &sample) return;
+    sample.elapsed = Now() - start;
+    fileSample = nullptr;
+    RecordFile(sample);
+}
+void RecordFile(const FileSample& sample) {
+    if (report->fileCount < std::size(report->pending))
+        report->pending[report->fileCount++] = sample;
+    if (!active) report->WriteFiles();
+}
 void Begin(unsigned frame, AnimLookup lookup) {
-    static Report stats;
+    auto& stats = Stats();
     if (!stats.frequency) return;
     // Keep the sample open through the message pump and frame pacing. Close it
     // before taking the next timestamp, so checkpoint I/O isn't a render spike.
@@ -197,6 +269,7 @@ void Begin(unsigned frame, AnimLookup lookup) {
     }
     metrics[ProcessCpus] = stats.processCpus;
     metrics[DDrawLoaded] = stats.ddrawLoaded;
+    stats.cyclesAvailable = QueryThreadCycleTime(GetCurrentThread(), &stats.cycleStart) != FALSE;
     stats.cpuStart = ThreadTime();
     stats.start = Now();
 }
@@ -208,7 +281,7 @@ long long Record(Stage stage, long long start) {
         report->Accumulate(replayParent, end - start);
     return end;
 }
-void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne) {
+void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne, UnitSnapshot unit) {
     if (!active) return;
     const auto elapsed = Now() - start;
     auto& r = *report;
@@ -226,7 +299,11 @@ void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexP
     if (++calls == 1 || elapsed > peak) {
         peak = elapsed;
         metrics[event ? PeakEventType : PeakAiRtti] = kind;
-        if (!event) metrics[PeakAiAnimIndexPlusOne] = animIndexPlusOne;
+        if (!event) {
+            metrics[PeakAiAnimIndexPlusOne] = animIndexPlusOne;
+            metrics[PeakUnitTypePlusOne] = unit.typePlusOne;
+            metrics[PeakUnitMissionPlusOne] = unit.missionPlusOne;
+        }
     }
 }
 SceneSample CaptureScene() {
@@ -248,11 +325,27 @@ void RecordAudioMiss(int id, long long start) {
         metrics[PeakSampleIdPlusOne] = id >= 0 ? static_cast<unsigned>(id) + 1 : 0;
     }
 }
+void RecordSearch(Stage stage, long long start) {
+    if (!active) return;
+    const auto elapsed = Record(stage, start) - start;
+    ++metrics[stage == PathSearch ? PathCalls : stage == CellWalk ? WalkCalls : ThreatCalls];
+    auto& peak = metrics[stage == PathSearch ? PeakPathUs : stage == CellWalk ? PeakWalkUs : PeakThreatUs];
+    const auto us = static_cast<unsigned>(elapsed * 1000000 / report->frequency);
+    if (us > peak) peak = us;
+}
 void EndWork() {
     if (!active || (report->measured[0] & (1ull << Work))) return;
     auto& r = *report;
     r.Accumulate(Work, Now() - r.start);
     const auto end = ThreadTime();
+    // GetThreadTimes can read zero even on a busy frame. Keep raw kilocycles
+    // independent of clock frequency and never infer sleep duration from them.
+    ULONG64 cycles{};
+    if (r.cyclesAvailable && QueryThreadCycleTime(GetCurrentThread(), &cycles) && cycles >= r.cycleStart) {
+        const auto thousands = (cycles - r.cycleStart) / 1000;
+        metrics[WorkThreadKCycles] = thousands > UINT_MAX ? UINT_MAX : unsigned(thousands);
+        metrics[CycleTimeValid] = 1;
+    }
     if (r.cpuStart >= 0 && end >= r.cpuStart) {
         const auto cpu = end - r.cpuStart;
         r.Accumulate(WorkThreadCpu, cpu / 10000000 * r.frequency + cpu % 10000000 * r.frequency / 10000000);
@@ -298,6 +391,7 @@ void Finish() {
         }
     }
     std::fill_n(metrics, MetricCount, 0u);
+    if (r.fileCount) r.WriteFiles();
     if (detail && r.used == std::size(r.slow)) r.WriteDetails();
     if (r.untilFlush && --r.untilFlush == 0) {
         r.untilFlush = 1800;
@@ -308,6 +402,7 @@ void Flush() {
     if (!report || !report->frequency) return;
     if (active) Finish();
     report->WriteDetails();
+    report->WriteFiles();
     FILE* file = nullptr;
     for (unsigned g = 0; g < 3; ++g) {
         for (int i = 0; i < Count; ++i) {

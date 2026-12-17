@@ -108,7 +108,10 @@ bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
 {
     mutex = DAT_00B78168;
     if (mutex) {
+        FrameCost::Timer cost(FrameCost::MouseWait);
         const auto wait = WaitForSingleObject(mutex, timeout);
+        cost.Stop();
+        if (wait == WAIT_TIMEOUT) FrameCost::Add(FrameCost::MouseTimeouts);
         if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
             mutex = nullptr;
             return false;
@@ -435,6 +438,29 @@ void Advance_Row_Depth(const SpriteDraw& draw, int& baseZ, int& zFraction)
     }
 }
 
+// Alpha can be edited through borrowed pointers. Validate the same live
+// samples, using the high byte of eight words at once on contiguous rows.
+static bool Byte_Alpha_Row(unsigned short* alpha, unsigned width)
+{
+    if (reinterpret_cast<RasterBufferAddress>(alpha) + width * sizeof(*alpha) > AlphaBuffer->Get_Buffer_End()) {
+        for (unsigned x = 0; x < width; ++x)
+            if (*Blit_Wrap_A_Buffer(alpha + x) >= 256) return false;
+        return true;
+    }
+    unsigned x = 0;
+    if (width >= 8) {
+        const auto load = [&](unsigned at) {
+            return _mm_loadu_si128(reinterpret_cast<const __m128i*>(alpha + at));
+        };
+        // The last vector stays inside the requested span even for odd widths.
+        auto bits = load(width - 8);
+        for (; x < width - 8; x += 8) bits = _mm_or_si128(bits, load(x));
+        return _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(bits, 8), _mm_setzero_si128())) == 0xffff;
+    }
+    for (; x < width; ++x) if (alpha[x] >= 256) return false;
+    return true;
+}
+
 bool Can_Queue(const SpriteDraw& draw)
 {
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
@@ -483,10 +509,7 @@ bool Can_Queue(const SpriteDraw& draw)
     // Warp checks alpha at opaque, depth-passing pixels during raster or replay.
     if (!shadow && !warp && !unlit) {
         for (int y = 0; y < draw.height; ++y) {
-            auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
-            for (int x = 0; x < draw.width; ++x) {
-                if (*Blit_Wrap_A_Buffer(alpha + x) >= 256) return false;
-            }
+            if (!Byte_Alpha_Row(Alpha_Row(draw.alpha, draw.alphaStride, y), draw.width)) return false;
         }
     }
     return true;
@@ -944,9 +967,12 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
     // Ordinary opaque writes do not read the destination or sample it as
     // live RLE input. Hoist mode, table and ring checks out of their pixels.
-    const bool direct = pending.depth && command.depthWrite && !command.Ordered_RLE();
+    const bool writeDepth = command.depthWrite != 0;
+    const bool direct = pending.depth && !command.Ordered_RLE();
     const bool shadow = direct && command.mode == SceneRasterMode::ShadowSprite;
-    const bool opaque = direct && pending.alpha && !Is_Hud_Art(command) &&
+    const bool flat = !pending.depth && !writeDepth &&
+        (command.mode == SceneRasterMode::Terrain || command.mode == SceneRasterMode::TerrainExtra);
+    const bool opaque = (direct || flat) && pending.alpha && !Is_Hud_Art(command) &&
         (command.mode == SceneRasterMode::LitSprite || command.mode == SceneRasterMode::IndexedSprite ||
          command.mode == SceneRasterMode::Voxel || Is_Terrain(command.mode));
     const auto* palette = opaque ? batch.tables.data() + command.paletteOffset : nullptr;
@@ -961,22 +987,37 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
         if ((opaque || shadow) &&
-            reinterpret_cast<RasterBufferAddress>(depth) + rowBytes <= DepthBuffer->Get_Buffer_End() &&
+            (flat || reinterpret_cast<RasterBufferAddress>(depth) + rowBytes <= DepthBuffer->Get_Buffer_End()) &&
             (shadow || reinterpret_cast<RasterBufferAddress>(alpha) + rowBytes <= AlphaBuffer->Get_Buffer_End())) {
             auto* mirror = copyPixels ? copyPixels + stride * y : nullptr;
-            if (shadow) {
+            if (flat) {
+                // Flat TMP spans have no Z plane. Zero is transparent only
+                // for extra art, which Decode_Row handles before this store.
+                Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int) {
+                    dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
+                    if (mirror) mirror[x] = dest[x];
+                });
+            } else if (shadow) {
                 Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned, int incoming) {
                     if (incoming >= depth[x]) return;
                     dest[x] = static_cast<unsigned short>((dest[x] >> 1) & command.tint);
                     if (mirror) mirror[x] = dest[x];
-                    depth[x] = static_cast<unsigned short>(incoming);
+                    if (writeDepth) depth[x] = static_cast<unsigned short>(incoming);
                 });
-            } else {
+            } else if (writeDepth) {
                 Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
                     if (equal ? incoming > depth[x] : incoming >= depth[x]) return;
                     dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
                     if (mirror) mirror[x] = dest[x];
                     depth[x] = static_cast<unsigned short>(incoming);
+                });
+            } else {
+                // Only sprites test Z without writing it. Keep their strict
+                // comparison outside the depth-writing TMP/SHP pixel path.
+                Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
+                    if (incoming >= depth[x]) return;
+                    dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
+                    if (mirror) mirror[x] = dest[x];
                 });
             }
             continue;
@@ -1345,6 +1386,8 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     const auto replay = [&](const SidebarHudShapes& shapes) {
         const auto* bytes = reinterpret_cast<const unsigned char*>(shapes.bytes.data());
         for (const auto& command : shapes.commands) {
+            const auto* palette = Is_Hud_Art(command) && !Is_Blend(command.mode)
+                ? shapes.tables.data() + command.paletteOffset : nullptr;
             const auto x = command.x - pass.bounds.X;
             const auto top = command.y - pass.bounds.Y;
             for (int y = 0; y < command.height; ++y) {
@@ -1352,6 +1395,15 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
                 const auto& row = shapes.rows[Row_Index(command, y)];
                 if (Is_Color_Mask(command.mode)) {
                     Replay_Mask_Row(dest, bytes, row, command);
+                    continue;
+                }
+                // Unlit sidebar art uses a private palette. Skip lighting,
+                // blending and the destination read for each opaque pixel.
+                // Decode_Row still handles clipping and transparent runs.
+                if (palette) {
+                    Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
+                        dest[column] = static_cast<unsigned short>(palette[index] | command.tint);
+                    });
                     continue;
                 }
                 Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
@@ -3912,6 +3964,22 @@ static bool Same_Diamond_Rows(unsigned first, const TerrainDiamond& diamond,
     return true;
 }
 
+// (shade | 255) < paletteSize iff the high byte names a complete
+// 256-entry bank. Low bytes are arbitrary, including on custom palettes.
+static bool All_Shades_Fit(const unsigned short* shades, int paletteSize)
+{
+    if (paletteSize >= 65536) return true;
+    const auto* p = reinterpret_cast<const __m128i*>(shades);
+    auto peak = _mm_setzero_si128();
+    for (int i = 0; i < 256 / 8; i += 4) {
+        const auto a = _mm_max_epu8(_mm_loadu_si128(p + i), _mm_loadu_si128(p + i + 1));
+        const auto b = _mm_max_epu8(_mm_loadu_si128(p + i + 2), _mm_loadu_si128(p + i + 3));
+        peak = _mm_max_epu8(peak, _mm_max_epu8(a, b));
+    }
+    const auto last = _mm_set1_epi16(static_cast<short>((paletteSize >> 8) - 1));
+    return !_mm_movemask_epi8(_mm_cmpgt_epi16(_mm_srli_epi16(peak, 8), last));
+}
+
 static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const TerrainDiamond* diamond,
     int imageStride)
 {
@@ -3937,9 +4005,12 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
     };
 
     const bool deferred = Shroud_Deferred();
-    // Validate the possible shade range, independent of the as-yet unrendered alpha pixels.
-    if (deferred && std::any_of(draw.shadeTable, draw.shadeTable + 256,
-        [&](auto shade) { return (shade | 255) >= draw.paletteSize; })) return false;
+    // Deferred lighting requires all 256 entries. For a full diamond the
+    // same 32 vector loads replace up to 900 dependent shade lookups. With
+    // live alpha an unused bad shade is legal: fall back to exact samples.
+    const bool allShades = (deferred || (diamond && area.Width == TerrainDiamondWidth &&
+        area.Height == TerrainDiamondRows)) && All_Shades_Fit(draw.shadeTable, draw.paletteSize);
+    if (deferred && !allShades) return false;
     bool hasPixels = false;
     for (int y = 0; y < area.Height; ++y) {
         const auto row = rowAt(y);
@@ -3949,8 +4020,10 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
             row.sourceOffset >= TerrainDiamondBytes || row.pixelCount > TerrainDiamondBytes - row.sourceOffset)) {
             return false;
         }
-        if (deferred && diamond) {
+        if (allShades && diamond) {
             hasPixels = true;
+            if (!deferred && !Byte_Alpha_Row(Alpha_Row(draw.alpha, draw.alphaStride, y) + row.firstColumn,
+                    row.pixelCount)) return false;
             continue;
         }
         auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);

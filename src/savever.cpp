@@ -197,6 +197,72 @@ int SaveVersionInfo::Get_Game_Type(void)
 	return GameType;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// A single declaration supplies the OLE property and its independent stream.
+// The values and converted strings live through the synchronous Save call.
+template<PROPID Id>
+struct MetadataField {
+	PROPVARIANT property{};
+	const void *bytes;
+	ULONG size;
+
+	explicit MetadataField(wchar_t *text) : bytes(text), size(ULONG((wcslen(text) + 1) * sizeof(wchar_t))) {
+		property.vt = VT_LPWSTR;
+		property.pwszVal = text;
+	}
+	explicit MetadataField(const int &number) : bytes(&number), size(sizeof(number)) {
+		property.vt = VT_I4;
+		property.lVal = number;
+	}
+	explicit MetadataField(const FILETIME &time) : bytes(&time), size(sizeof(time)) {
+		property.vt = VT_FILETIME;
+		property.filetime = time;
+	}
+};
+
+template<PROPID... Ids>
+HRESULT SaveMetadata(IStorage *storage, const MetadataField<Ids> &...fields)
+{
+	constexpr DWORD mode = STGM_SHARE_EXCLUSIVE | STGM_READWRITE;
+	IPropertySetStoragePtr sets;
+	HRESULT result = storage->QueryInterface(IID_IPropertySetStorage, (void **)&sets);
+	if (SUCCEEDED(result)) {
+		IPropertyStoragePtr summary;
+		result = sets->Open(FMTID_SummaryInformation, mode, &summary);
+		if (FAILED(result)) {
+			result = sets->Create(FMTID_SummaryInformation, nullptr, PROPSETFLAG_DEFAULT, mode | STGM_CREATE, &summary);
+			if (FAILED(result)) return result;
+		}
+		static constexpr PROPSPEC specs[] = {{PRSPEC_PROPID, {Ids}}...};
+		const PROPVARIANT values[] = {fields.property...};
+		result = summary->WriteMultiple(ARRAY_SIZE(specs), specs, values, PID_FIRST_USABLE);
+		if (FAILED(result)) return result;
+		result = summary->Commit(STGC_DEFAULT);
+		if (FAILED(result)) return result;
+	}
+
+	// All field streams in a direct OLE docfile share a backing file. Check
+	// each commit and require a full file commit before reporting success.
+	// Keep default per-stream commits for stream-only or transacted stores.
+	STATSTG stat{};
+	const bool direct = sets && storage->Stat(&stat, STATFLAG_NONAME) == S_OK &&
+		stat.type == STGTY_STORAGE && !(stat.grfMode & STGM_TRANSACTED);
+	auto write = [&](PROPID id, const void *bytes, ULONG size) -> HRESULT {
+		IStreamPtr stream;
+		HRESULT hr = storage->CreateStream(Stream_Name_From_ID(id), mode, 0, 0, &stream);
+		if (FAILED(hr)) return hr;
+		hr = Write_Exact(stream, bytes, size);
+		if (FAILED(hr)) return hr;
+		return stream->Commit(direct ? STGC_DANGEROUSLYCOMMITMERELYTODISKCACHE : STGC_DEFAULT);
+	};
+	// Expand the fixed fields in order and stop at the first failed stream.
+	if (!(SUCCEEDED(result = write(Ids, fields.bytes, fields.size)) && ...)) return result;
+	return direct ? storage->Commit(STGC_DEFAULT) : S_OK;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006812E0
 HRESULT SaveVersionInfo::Save(IStorage *storage)
 {
@@ -204,6 +270,29 @@ HRESULT SaveVersionInfo::Save(IStorage *storage)
 		return(E_POINTER);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wchar_t executable[ARRAY_SIZE(ExecutableName)];
+	wchar_t player[ARRAY_SIZE(PlayerName)];
+	if (!MultiByteToWideChar(CP_ACP, 0, ExecutableName, -1, executable, ARRAY_SIZE(executable)) ||
+		!MultiByteToWideChar(CP_ACP, 0, PlayerName, -1, player, ARRAY_SIZE(player))) {
+		return STG_E_INVALIDHEADER;
+	}
+
+	return SaveMetadata(storage,
+		MetadataField<PIDSI_SCEN_DESCRIP>(ScenarioDescription),
+		MetadataField<PIDSI_PLAYER_HOUSE>(PlayerHouse),
+		MetadataField<PIDSI_G_VERSION>(Version),
+		MetadataField<PIDSI_INTERNAL_VER>(InternalVersion),
+		MetadataField<PIDSI_G_START_TIME>(StartTime),
+		MetadataField<PIDSI_LAST_SAVE_TIME>(LastSaveTime),
+		MetadataField<PIDSI_G_PLAY_TIME>(PlayTime),
+		MetadataField<PIDSI_EXEC_NAME>(executable),
+		MetadataField<PIDSI_PLAYER_NAME1>(player),
+		MetadataField<PIDSI_PLAYER_NAME2>(player),
+		MetadataField<PIDSI_SCENARIO_NUM>(ScenarioNumber),
+		MetadataField<PIDSI_CAMPAIGN_NUM>(CampaignNumber),
+		MetadataField<PIDSI_GAME_TYPE>(GameType));
+#else
 	IPropertySetStoragePtr storageset;
 	HRESULT res;
 
@@ -343,6 +432,7 @@ HRESULT SaveVersionInfo::Save(IStorage *storage)
 	}
 
 	return(S_OK);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00681840
@@ -1139,6 +1229,24 @@ HRESULT SaveVersionInfo::Save_Time_Set(IPropertySetStorage *storageset, int id, 
 // FUNCTION: GAMEMD 0x00683000
 const WCHAR *Stream_Name_From_ID(int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	switch (id) {
+		case PIDSI_SCEN_DESCRIP: return L"Scenario Description";
+		case PIDSI_PLAYER_HOUSE: return L"Player House";
+		case PIDSI_G_VERSION: return L"Version";
+		case PIDSI_INTERNAL_VER: return L"Internal Version";
+		case PIDSI_G_START_TIME: return L"Start Time";
+		case PIDSI_LAST_SAVE_TIME: return L"Last Save Time";
+		case PIDSI_G_PLAY_TIME: return L"Play Time";
+		case PIDSI_EXEC_NAME: return L"Executable Name";
+		case PIDSI_PLAYER_NAME1: return L"Player Name";
+		case PIDSI_PLAYER_NAME2: return L"Player Name2";
+		case PIDSI_SCENARIO_NUM: return L"Scenario Number";
+		case PIDSI_CAMPAIGN_NUM: return L"Campaign";
+		case PIDSI_GAME_TYPE: return L"GameType";
+		default: return nullptr;
+	}
+#else
 	static struct pidsiStruct {
 		int ID;
 		WCHAR const *Name;
@@ -1165,6 +1273,7 @@ const WCHAR *Stream_Name_From_ID(int id)
 	}
 
 	return(NULL);
+#endif
 }
 
 // TEMPLATE: GAMEMD 0x00683030

@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "parallel_bins.h"
+#include <chrono>
+#include <cstdio>
+#include <random>
+#include <string_view>
+
+namespace {
+using namespace YR::Display;
+using namespace YR::Display::RasterBins;
+using YR::Cpu::Pair;
+using Commands = std::vector<SpriteRasterCommand>;
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #x); return false; } } while(false)
+
+bool Equal(const Output& a, const Output& b)
+{
+    const RECT& x = a.work.bounds;
+    const RECT& y = b.work.bounds;
+    return a.work.direct == b.work.direct && a.work.longRuns == b.work.longRuns &&
+        x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom &&
+        a.indices == b.indices && std::equal(a.bins.begin(), a.bins.end(), b.bins.begin(), b.bins.end(),
+            [](CommandBin l, CommandBin r) { return l.first == r.first && l.count == r.count; });
+}
+
+// Independent oracle for small grids. Intersect half-open rectangles directly,
+// so a common bug in Visit cannot make the serial and parallel checks agree.
+bool Oracle(Grid grid, const Commands& cmds, const Output& out)
+{
+    CHECK(out.bins.size() == grid.size);
+    std::size_t pos = 0;
+    for (unsigned k = 0; k < grid.size; ++k) {
+        const int x = int(k % grid.across) * 16, y = int(k / grid.across) * 8;
+        const auto bin = out.bins[k];
+        CHECK(bin.first == pos);
+        for (unsigned i = 0; i < cmds.size(); ++i) {
+            const auto& c = cmds[i];
+            if (c.x < x + 16 && c.x + c.width > x && c.y < y + 8 && c.y + c.height > y) {
+                CHECK(pos < out.indices.size() && out.indices[pos++] == i);
+            }
+        }
+        CHECK(pos == std::size_t(bin.first) + bin.count);
+    }
+    return pos == out.indices.size();
+}
+
+bool Baseline(Grid grid, const Commands& commands, Output& out, bool initialize)
+{
+    out.work = {};
+    return Serial(grid, commands, out.bins, out.indices, [&](unsigned, const auto& c) {
+        out.work.Include(c, initialize);
+        return true;
+    });
+}
+
+Commands Generate(unsigned width, unsigned height, unsigned count, unsigned extent, unsigned seed)
+{
+    std::mt19937 rng(seed);
+    Commands cmds(count);
+    for (auto& c : cmds) {
+        c.x = rng() % width;
+        c.y = rng() % height;
+        c.width = (std::min)(width - c.x, 1u + unsigned(rng() % extent));
+        c.height = (std::min)(height - c.y, 1u + unsigned(rng() % (extent / 2 + 1)));
+        switch (rng() % 5) {
+        case 0: c.mode = SceneRasterMode::Terrain; break;
+        case 1: c.mode = SceneRasterMode::Blend25; break;
+        case 2: c.mode = SceneRasterMode::IndexedSprite; break;
+        case 3: c.Bind_Voxel(0, 0, 0); break;
+        }
+    }
+    return cmds;
+}
+
+bool CursorSeparation()
+{
+    Cursors scratch;
+    // Test growth, a non-multiple of the line size and reuse after shrinking.
+    for (const auto cells : {1u, 16u, 17u, 11300u, 16u, 64800u, 1u}) {
+        CHECK(scratch.Prepare(cells));
+        auto* last = scratch.data.get() + cells - 1;
+        auto* back = scratch.Back();
+        CHECK(reinterpret_cast<std::uintptr_t>(back) - reinterpret_cast<std::uintptr_t>(last)
+              >= std::hardware_destructive_interference_size);
+        *last = 1;
+        back[cells - 1] = 2;
+        CHECK(*last == 1 && back[cells - 1] == 2);
+    }
+    return true;
+}
+
+bool MoveCheck()
+{
+    Cursors source;
+    CHECK(source.Prepare(100));
+    source.schedule.commands = 8192;
+    auto* original = source.data.get();
+    auto target = std::move(source);
+    CHECK(target.capacity == 100 && target.data.get() == original && target.schedule.commands == 8192);
+    CHECK(!source.capacity && !source.data && !source.Back() && !source.schedule.commands);
+    CHECK(source.Prepare(50) && source.data && source.data.get() != original);
+    source = std::move(target);
+    CHECK(source.capacity == 100 && source.data.get() == original && source.schedule.commands == 8192);
+    CHECK(!target.capacity && !target.data && !target.Back() && !target.schedule.commands);
+    CHECK(target.Prepare(100) && target.data && target.data.get() != original);
+    CHECK(!target.Prepare(Cursors::Limit + 1) && target.Prepare(1));
+    return true;
+}
+
+struct ManualClock {
+    static inline Schedule::Clock::time_point time{};
+    static auto now() noexcept { return time; }
+};
+
+// Drive the real dispatch path, independent of CI preemption or timer resolution.
+bool Scheduling(Pair& pair)
+{
+    using namespace std::chrono_literals;
+    Grid grid(64, 64);
+    Cursors scratch;
+    Output ref, out;
+    Commands dense(8192, SpriteRasterCommand{0,0,64,32});
+    Commands sparse(8192, SpriteRasterCommand{0,0,1,1});
+    const auto active = pair.Enabled() ? Outcome::Parallel : Outcome::Serial;
+    auto run = [&](const Commands& commands, Outcome expected, bool init = false) {
+        CHECK(Baseline(grid, commands, ref, init));
+        CHECK(Build<ManualClock>(pair, grid, commands, init, false, out, scratch) == expected);
+        CHECK(Equal(ref, out));
+        return true;
+    };
+    ManualClock::time = Schedule::Clock::time_point{} + 1s;
+    CHECK(run(dense, Outcome::Serial));
+    ManualClock::time += Schedule::MaxGap - 1us;
+    CHECK(run(dense, active));
+    ManualClock::time += Schedule::MaxGap;
+    CHECK(run(dense, Outcome::Serial));
+    ManualClock::time -= 1us;
+    CHECK(run(dense, Outcome::Serial));
+    CHECK(run(dense, Outcome::Serial, true));
+    CHECK(run(dense, active, true));
+    for (int i = 0; i < 8; ++i) {
+        CHECK(run(sparse, Outcome::Serial, true));
+        CHECK(run(dense, active, true));
+    }
+
+    // An equal number of cells with different row strides must start cold.
+    grid = Grid(128, 32);
+    CHECK(run(dense, Outcome::Serial, true));
+    CHECK(run(dense, active, true));
+
+    // Exactly the index threshold, including a one-pixel boundary crossing.
+    Commands edge(4096, SpriteRasterCommand{15,7,2,18});
+    CHECK(run(edge, Outcome::Serial, true));
+    CHECK(ref.indices.size() == Schedule::MinIndices);
+    CHECK(run(edge, active, true));
+    edge.pop_back();
+    CHECK(run(edge, Outcome::Serial, true));
+    CHECK(!scratch.schedule.commands);
+    CHECK(run(dense, Outcome::Serial));
+
+    std::stop_source stop;
+    stop.request_stop();
+    CHECK(Build<ManualClock>(pair, grid, dense, false, false, out, scratch, stop.get_token()) == Outcome::Cancelled);
+    CHECK(run(dense, Outcome::Serial));
+    CHECK(Build<ManualClock>(pair, grid, dense, false, true, out, scratch) == Outcome::Unsupported);
+    CHECK(run(dense, Outcome::Serial));
+    CHECK(run(dense, active));
+    return true;
+}
+
+bool EstimateCheck()
+{
+    // Outlier-heavy regions at each extreme must leave a nonempty other
+    // half. Test the largest supported grid without allocating its indices.
+    Commands cmds(8192, SpriteRasterCommand{0,0,1,1});
+    const SpriteRasterCommand full{0,0,3840,2160};
+    CHECK(Schedule::Cut(cmds) == 0);
+    std::fill_n(cmds.begin(), 1024, full);
+    CHECK(Schedule::Cut(cmds) == 1024);
+    std::reverse(cmds.begin(), cmds.end());
+    CHECK(Schedule::Cut(cmds) == 7168);
+    std::fill(cmds.begin(), cmds.end(), full);
+    CHECK(Schedule::Cut(cmds) == 4096);
+    // Alternating light and heavy commands stress regular probe spacing.
+    for (unsigned i = 0; i < cmds.size(); i += 2) cmds[i] = {0,0,1,1};
+    const auto cut = Schedule::Cut(cmds);
+    CHECK(cut >= 3686 && cut <= 4506);
+    return true;
+}
+
+void SkewedBatches(Commands& a, Commands& b)
+{
+    a.assign(8192, SpriteRasterCommand{0,0,64,32});
+    b = a;
+    std::fill_n(a.begin() + 4096, 4096, SpriteRasterCommand{0,0,16,32});
+    std::fill_n(b.begin(), 4096, SpriteRasterCommand{0,0,16,32});
+}
+
+bool BalanceCheck(Pair& pair)
+{
+    Grid grid(64, 32);
+    Cursors scratch;
+    Output ref, out;
+    Commands a, b;
+    SkewedBatches(a, b);
+    // Reverse the skew on every batch, retaining the very same stream.
+    CHECK(Build<ManualClock>(pair, grid, a, false, false, out, scratch) == Outcome::Serial);
+    for (int i = 0; i < 16; ++i) {
+        const auto& cmds = i % 2 ? a : b;
+        CHECK(Baseline(grid, cmds, ref, false));
+        const auto cut = Schedule::Cut(cmds);
+        CHECK(cut > 0 && cut < cmds.size());
+        const auto status = Build<ManualClock>(pair, grid, cmds, false, false, out, scratch);
+        CHECK(status == (pair.Enabled() ? Outcome::Parallel : Outcome::Serial));
+        CHECK(Equal(ref, out));
+        // Every command hits cell zero. Its final front cursor is the actual split.
+        if (pair.Enabled()) CHECK(scratch.data[0] == cut);
+        CHECK(i % 2 ? cut < 4096 : cut > 4096);
+        const unsigned left = i % 2 ? cut * 16 : 4096 * 4 + (cut - 4096) * 16;
+        CHECK(left * 100 >= ref.indices.size() * 44 && left * 100 <= ref.indices.size() * 56);
+    }
+    return true;
+}
+
+bool Verify(Pair& pair)
+{
+    Output ref, out;
+    Cursors scratch;
+    const auto test = [&](unsigned w, unsigned h, const Commands& c, bool init) {
+        Grid grid(w, h);
+        CHECK(Baseline(grid, c, ref, init));
+        const auto cut = static_cast<unsigned>(c.size() / 2);
+        const auto mode = Partition(pair, grid, c, init, out, scratch, cut);
+        const bool parallel = pair.Enabled() && c.size() > 1 && grid.size <= Cursors::Limit;
+        CHECK(mode == (parallel ? Outcome::Parallel : Outcome::Serial));
+        CHECK(Equal(ref, out));
+        if (grid.size < 500) CHECK(Oracle(grid, c, out));
+        if (parallel) {
+            const unsigned last = static_cast<unsigned>(c.size()) - 1;
+            for (unsigned pivot : {1u, last}) {
+                CHECK(Partition(pair, grid, c, init, out, scratch, pivot) == Outcome::Parallel);
+                CHECK(Equal(ref, out));
+            }
+        }
+        return true;
+    };
+    CHECK(test(16, 8, {}, false));
+    CHECK(test(33, 17, {{0,0,16,8}, {15,7,2,2}, {16,8,16,8}, {32,16,1,1}, {0,0,33,17}}, false));
+    CHECK(test(32, 16, Commands(1001, SpriteRasterCommand{0,0,32,16}), true));
+    for (unsigned i = 1; i < 401; ++i) {
+        unsigned w = 1 + (i * 73) % 233, h = 1 + (i * 17) % 121;
+        CHECK(test(w, h, Generate(w, h, i % 130, 240, i), i % 2 != 0));
+    }
+    CHECK(test(3840, 2160, Generate(3840, 2160, 16383, 128, 17), false));
+    CHECK(test(3841, 2160, Generate(3841, 2160, 71, 200, 13), false));
+    CHECK(scratch.capacity <= Cursors::Limit);
+
+    Commands special(5, SpriteRasterCommand{0,0,1,1});
+    special[1].mode = SceneRasterMode::DepthAntialiasLine;
+    special[2].mode = SceneRasterMode::Chrono;
+    special[3].Bind_Ordered_RLE(4, 0);
+    Grid grid(1, 1);
+    scratch.schedule.commands = 8192;
+    CHECK(Build(pair, grid, special, false, true, out, scratch) == Outcome::Unsupported);
+    CHECK(!scratch.schedule.commands);
+    unsigned seen = 0;
+    CHECK(Serial(grid, special, ref.bins, ref.indices, [&](unsigned i, const auto&) { return seen++ == i; }));
+    CHECK(seen == 5 && ref.indices.size() == 2 && ref.indices[0] == 0 && ref.indices[1] == 4);
+    CHECK(!Serial(grid, special, ref.bins, ref.indices, [](unsigned i, const auto&) { return i != 1; }));
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    scratch.schedule.commands = 8192;
+    CHECK(Build(pair, grid, {}, false, false, out, scratch, cancelled.get_token()) == Outcome::Cancelled);
+    CHECK(!scratch.schedule.commands);
+    CHECK(test(2, 2, {{0,0,1,1}, {1,1,1,1}}, false));
+
+    CommandBin bin{};
+    unsigned front = unsigned(MaxIndices - 1), back = 1;
+    std::size_t total = 0;
+    CHECK(Prefix({&bin, 1}, &front, &back, total) && total == MaxIndices);
+    CHECK(front == 0 && back == MaxIndices);
+    front = unsigned(MaxIndices);
+    back = 1;
+    CHECK(!Prefix({&bin, 1}, &front, &back, total));
+    return true;
+}
+
+using Clock = std::chrono::steady_clock;
+
+// Instrument only --profile. Use the same synchronous calls and keep the
+// two sets of timestamps on separate cache lines. All output follows joins.
+struct TaskTime {
+    Clock::time_point start, end;
+
+    template<class F>
+    void Measure(F& fn) noexcept
+    {
+        start = Clock::now();
+        fn();
+        end = Clock::now();
+    }
+};
+
+struct PhaseTime {
+    Clock::time_point enter, leave;
+    TaskTime owner;
+    std::byte gap[std::hardware_destructive_interference_size];
+    TaskTime worker;
+};
+
+struct BatchTime {
+    PhaseTime phases[2];
+    Clock::time_point begin, end;
+    unsigned calls{};
+};
+
+struct TimedPair {
+    Pair& pair;
+    BatchTime& batch;
+    bool Enabled() const noexcept { return pair.Enabled(); }
+
+    template<class A, class B>
+    Pair::Result Run(A&& owner, B&& worker, std::stop_token cancel) noexcept
+    {
+        if (batch.calls >= std::size(batch.phases)) return Pair::Result::Cancelled;
+        auto& phase = batch.phases[batch.calls++];
+        phase.enter = Clock::now();
+        const auto result = pair.Run([&]() noexcept { phase.owner.Measure(owner); },
+                                     [&]() noexcept { phase.worker.Measure(worker); }, cancel);
+        phase.leave = Clock::now();
+        return result;
+    }
+};
+
+double Micros(Clock::time_point end, Clock::time_point begin)
+{
+    return std::chrono::duration<double, std::micro>(end - begin).count();
+}
+
+void PrintPhase(const PhaseTime& p)
+{
+    // Owner waits for Run to return. Worker slack is time to the same
+    // boundary, not a measurement of how long the OS parked the thread.
+    std::printf(",%.3f,%.3f,%.3f,%.3f,%.3f",
+        Micros(p.owner.end, p.owner.start), Micros(p.worker.end, p.worker.start),
+        Micros(p.leave, p.owner.end), Micros(p.leave, p.worker.end), Micros(p.worker.start, p.enter));
+}
+
+bool Profile(Pair& pair)
+{
+    CHECK(pair.Enabled());
+    std::puts("scene,batch,cut,wall_us,owner_count_us,worker_count_us,owner_count_wait_us,"
+              "worker_count_slack_us,count_start_lag_us,prefix_resize_us,worker_idle_to_fill_us,"
+              "owner_fill_us,worker_fill_us,owner_fill_wait_us,worker_fill_slack_us,fill_start_lag_us");
+    auto run = [&](Grid grid, const Commands& a, const Commands& b, const char* first, const char* second) {
+        Output ref, out;
+        Cursors scratch;
+        const unsigned cuts[] = {Schedule::Cut(a), Schedule::Cut(b)};
+        std::vector<BatchTime> samples(600);
+        for (unsigned i = 0; i < 12; ++i) {
+            const auto& cmds = i % 2 ? b : a;
+            CHECK(Baseline(grid, cmds, ref, false));
+            CHECK(Partition(pair, grid, cmds, false, out, scratch, cuts[i % 2]) == Outcome::Parallel);
+            CHECK(Equal(ref, out));
+        }
+        for (unsigned i = 0; i < samples.size(); ++i) {
+            auto& sample = samples[i];
+            TimedPair timer{pair, sample};
+            const auto& cmds = i % 2 ? b : a;
+            sample.begin = Clock::now();
+            const auto mode = Build(timer, grid, cmds, false, false, out, scratch);
+            sample.end = Clock::now();
+            CHECK((mode == Outcome::Parallel && sample.calls == 2) ||
+                  (mode == Outcome::Serial && !sample.calls));
+        }
+        CHECK(Equal(ref, out));
+        for (unsigned i = 0; i < samples.size(); ++i) {
+            const auto& sample = samples[i];
+            std::printf("%s,%u,%u,%.3f", i % 2 ? second : first, i, sample.calls ? cuts[i % 2] : 0,
+                        Micros(sample.end, sample.begin));
+            if (!sample.calls) {
+                std::puts(",,,,,,,,,,,,");
+                continue;
+            }
+            const auto& count = sample.phases[0];
+            const auto& fill = sample.phases[1];
+            PrintPhase(count);
+            std::printf(",%.3f,%.3f", Micros(fill.enter, count.leave), Micros(fill.worker.start, count.worker.end));
+            PrintPhase(fill);
+            std::putchar('\n');
+        }
+        return true;
+    };
+    Commands a, b;
+    SkewedBatches(a, b);
+    CHECK(run(Grid(64, 32), a, b, "heavy_front", "heavy_back"));
+    const auto random = Generate(1920, 1080, 8192, 96, 382);
+    return run(Grid(1920, 1080), random, random, "random", "random");
+}
+
+// Manual microbenchmark only. Compare warmed buffers, alternating which
+// implementation goes first. All validation and printing are outside timing.
+std::uint64_t CpuTime()
+{
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
+    auto stamp = [](FILETIME t) { return (std::uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    return stamp(kernel) + stamp(user);
+}
+
+template<class F>
+bool Measure(const char* mode, unsigned trial, unsigned n, std::size_t refs, unsigned samples, F run, const unsigned& dispatched)
+{
+    std::vector<double> us(samples);
+    const auto start = CpuTime();
+    for (auto& v : us) {
+        const auto begin = Clock::now();
+        CHECK(run());
+        v = std::chrono::duration<double, std::micro>(Clock::now() - begin).count();
+    }
+    const double cpu = double(CpuTime() - start) / (10 * samples);
+    std::sort(us.begin(), us.end());
+    std::printf("%s,%u,%u,%zu,%u,%.3f,%.3f,%.3f,%.3f,%u\n", mode, trial, n, refs, samples,
+                us[(samples-1)/2], us[(95*samples-1)/100], us[(99*samples-1)/100], cpu, dispatched);
+    return true;
+}
+
+bool Benchmark(Pair& pair)
+{
+    CHECK(pair.Enabled());
+    std::puts("mode,trial,commands,indices,samples,p50_us,p95_us,p99_us,process_cpu_us_per_run,parallel_batches");
+    auto empty = [&]() {
+        return pair.Run([]() noexcept {}, []() noexcept {}) == Pair::Result::Parallel;
+    };
+    CHECK(Measure("handoff", 0, 0, 0, 4096, empty, 4096));
+    for (const auto n : {128u, 2048u, 8192u, 32768u}) {
+        Grid grid(1920, 1080);
+        const auto cmds = Generate(1920, 1080, n, 96, 382);
+        Output a, b;
+        Cursors cursors;
+        auto serial = [&] { return Baseline(grid, cmds, a, false); };
+        unsigned dispatched = 0;
+        auto adaptive = [&] {
+            const auto status = Build(pair, grid, cmds, false, false, b, cursors);
+            dispatched += status == Outcome::Parallel;
+            return status == Outcome::Parallel || status == Outcome::Serial;
+        };
+        for (int i = 0; i < 12; ++i) CHECK(serial() && adaptive());
+        CHECK(Equal(a, b));
+        for (unsigned i = 0; i < 6; ++i) {
+            for (unsigned j = 0; j != 2; ++j) {
+                if ((i+j)%2 == 0) {
+                    CHECK(Measure("serial", i, n, a.indices.size(), 101, serial, 0));
+                } else {
+                    dispatched = 0;
+                    CHECK(Measure("adaptive", i, n, b.indices.size(), 101, adaptive, dispatched));
+                    if (n < Schedule::MinCommands) CHECK(!dispatched);
+                }
+            }
+            CHECK(Equal(a, b));
+        }
+    }
+    return true;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Pair pair;
+    if (argc == 2 && std::string_view(argv[1]) == "--bench") return Benchmark(pair) ? 0 : 1;
+    if (argc == 2 && std::string_view(argv[1]) == "--profile") return Profile(pair) ? 0 : 1;
+    Pair serial(false);
+    std::printf("worker=%d\n", pair.Enabled());
+    return pair.Enabled() == Pair::Available() && CursorSeparation() && MoveCheck() && EstimateCheck()
+        && Scheduling(serial) && Scheduling(pair) && BalanceCheck(pair)
+        && Verify(serial) && Verify(pair) ? 0 : 1;
+}

@@ -13,12 +13,14 @@ static void MissionFixChecks(RulesClass& rules, CellClass& center, WarheadTypeCl
         saved.CellID = Cell(1, 0);
         saved.Overlay = static_cast<OverlayType>(overlay);
         saved.OverlayData = 7;
+        saved.Passability = PASSABLE_CRUSH;
         auto* previous = Map.Array[1];
         Map.Array[1] = nullptr;
         IStream* stream = nullptr;
         const bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
             SUCCEEDED(saved.Save(stream, FALSE)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
             SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset()) && Map.Array[1] == &restored &&
+            restored.Passability == saved.Passability &&
             restored.Overlay == (keep ? saved.Overlay : OVERLAY_NONE) && restored.OverlayData == (keep ? 7 : 0);
         Map.Array[1] = previous;
         if (stream) stream->Release();

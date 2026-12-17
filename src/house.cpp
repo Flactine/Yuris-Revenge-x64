@@ -186,6 +186,10 @@ static inline bool Game_Options_Allow_Super_Weapons()
 HouseClass::HouseClass(NoInitClass const & x) :
 	BASECLASS(x),
 	Control(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// DidRepair and its remaining cooldown must survive the same image restore.
+	RepairTimer(x),
+#endif
 	AlertTime(x),
 	BorrowedTime(x),
 	PowerBlackoutTimer(x),
@@ -6842,14 +6846,23 @@ void HouseClass::FUN_005048A0(int index)
 	PathStruct * path = NULL;
 	Cell target = CELL_NONE;
 	Cell spot = CELL_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AStarPathResult result;
+	auto & moves = result.Moves;
+#else
 	FacingType moves[2048];
+#endif
 	UnitClass * unit = new UnitClass(UnitTypes[UnitTypeClass::From_Name("HARV")], this);
 	unit->Unlimbo(Coord(start), DIR_N);
 	while (!found && cells.Count() > 0) {
 		target = cells[0];
 		spot = Map.Nearby_Location(cells[0], SPEED_FOOT, zone, MZONE_NORMAL, false, Point2D(1, 1), false, false, false, true, Cell(0, 0));
 		if (spot != CELL_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			path = Search.Find_Path(start, spot, unit, result, -1, MZONE_NORMAL, AStarClass::AVOIDANCE_NONE);
+#else
 			path = Search.Find_Path(start, spot, unit, moves, -1, MZONE_NORMAL, AStarClass::AVOIDANCE_NONE);
+#endif
 		} else {
 			path = NULL;
 		}

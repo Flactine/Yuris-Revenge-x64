@@ -1024,6 +1024,11 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 		CellClass * cptr = &(*this)[c];
 
 		if (c != cell && !cptr->IsVisible) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// The tile lookup above already established that this neighbor is
+			// invisible. An unmapped one returns -2 and has no shadow update.
+			if (!cptr->IsMapped && this == &Map) continue;
+#endif
 			shadow = TacticalMap->Cell_Shadow(c, false);
 
 			if (shadow == -1) {

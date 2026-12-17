@@ -123,9 +123,13 @@ void __cdecl FUN_004068E0(char const * format, ...);
 // FUNCTION: GAMEMD 0x0047B360
 CellClass::CellClass(NoInitClass const & x) :
 	BASECLASS(x),
-	Drawer(NULL),
-	Passability(PASSABLE_LAND)
+	Drawer(NULL)
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+	, Passability(PASSABLE_LAND)
+#endif
 {
+	// Native loads retain the saved value. Wall_Update compares it before
+	// deciding whether to rebuild adjacent pathfinding subzones.
 
 }
 

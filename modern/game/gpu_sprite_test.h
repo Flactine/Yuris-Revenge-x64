@@ -38,6 +38,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
 bool Queue_Radar_Part(Surface& target, ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D position, bool header);
 bool Resolve_Sidebar_Area(const Rect& region);
+bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, const Point2D& shift);
 } // namespace SpriteDetail
 
 using namespace SpriteDetail;

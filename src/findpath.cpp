@@ -59,15 +59,25 @@
 // _$E66
 
 // FUNCTION: GAMEMD 0x004CBBA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+PathStruct * FootClass::Find_Path(Cell const & dest, AStarPathResult & result, int path_offset, int avoidance)
+#else
 PathStruct * FootClass::Find_Path(Cell const & dest, FacingType * final_moves, int maxlen, MoveType threshhold, int path_offset, int avoidance)
+#endif
 {
 	PathStruct * path;
 	Cell source = Destination_Coord();
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (!final_moves) return(NULL);
+#endif
 
 	source = Follow_Path(source, path_offset, Path);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	path = Search.Find_Path(source, dest, this, result, -1, MZONE_NONE, (AStarClass::ObstacleAvoidanceType)avoidance);
+#else
 	path = Search.Find_Path(source, dest, this, final_moves, -1, MZONE_NONE, (AStarClass::ObstacleAvoidanceType)avoidance);
+#endif
 
 	return(path);
 }

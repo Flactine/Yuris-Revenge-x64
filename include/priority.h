@@ -104,10 +104,15 @@ PriorityQueueClass<T>::PriorityQueueClass(int size)
 #endif
 	ActiveCount = 0;
 	Size = size;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Insert and Load initialize each slot before it becomes active.
+	Heap = new T * [size + 1];
+#else
 	Heap = new T * [size + 1]();
 	for (int index = 0; index <= Size; index++) {
 		Heap[index] = NULL;
 	}
+#endif
 }
 
 

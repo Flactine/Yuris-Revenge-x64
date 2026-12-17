@@ -18,7 +18,9 @@ enum Stage {
     TileBase, TileFog, TileOverlay, TileTerrain, TileShadow, ReplaySelect,
     BlitSetup, BlitCopy, BlitFallback, BlitPublish, PublishPlanes, PublishCommands, InputControls, InputScreenAI,
     AudioSort, AudioService, AudioCleanup, AudioStart, AudioSamples, SpotlightReplay, AnimReplay,
-    AudioChannelPrepare, AudioCacheMiss, OverlayResource, OverlayOther, OverlayShadow, OverlayReplay, GpuScene, Count
+    AudioChannelPrepare, AudioCacheMiss, OverlayResource, OverlayOther, OverlayShadow, OverlayReplay, GpuScene,
+    CommandBins, SplitBins, PathSearch, ThreatScan, UnitBase, UnitTechno, UnitMission, UnitMove, UnitFire,
+    CellWalk, ApproachTarget, MouseWait, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -29,7 +31,13 @@ enum Metric {
     TerrainBudgetDrops, TerrainReused, VisibleComparedPixels, VisibleFallbacks, PeakAiAnimIndexPlusOne,
     SpotlightQueued, SpotlightFallback, PeakDrawAnimIndexPlusOne, PeakDrawAnimUs, AudioEventCount,
     AudioHits, AudioMisses, AudioEvictions, AudioFailures, PeakSampleIdPlusOne, PeakSampleUs,
-    AudioChannels, AudioPreemptions, AudioRejected, OverlayResources, OverlayOthers, OverlayShadows, RedrawReasons, MetricCount
+    AudioChannels, AudioPreemptions, AudioRejected, OverlayResources, OverlayOthers, OverlayShadows, RedrawReasons,
+    BinBatches, BinCommands, BinIndices, SplitBatches, SplitCommands, SplitIndices, BinFailures,
+    PathCalls, PathFailures, PathRetries, PathNodes, HierNodes, PeakPathUs,
+    ThreatCalls, ThreatCells, ThreatCandidates, PeakThreatUs, PeakUnitTypePlusOne, PeakUnitMissionPlusOne,
+    WalkCalls, WalkFailures, PeakWalkUs, ApproachCalls, ApproachTargetChecks, ApproachDestChecks,
+    ApproachTargetRepeats, ApproachDestRepeats, ApproachWalkMismatches, ApproachWalkUntracked,
+    WorkThreadKCycles, CycleTimeValid, MouseTimeouts, MetricCount
 };
 constexpr unsigned SlowUs = 20000;
 enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };
@@ -84,14 +92,31 @@ void Flush();
 long long Now();
 long long Record(Stage stage, long long start);
 // Snapshot the ID before dispatch. AI and event handlers may remove their own object.
-void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne = 0);
+struct UnitSnapshot {
+    unsigned typePlusOne{}, missionPlusOne{};
+};
+void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne = 0, UnitSnapshot unit = {});
+void RecordSearch(Stage stage, long long start);
+struct SearchTimer {
+    Stage stage;
+    long long start;
+    explicit SearchTimer(Stage s) : stage(s), start(active ? Now() : 0) {}
+    ~SearchTimer() { if (start) RecordSearch(stage, start); }
+};
+inline void Binned(bool split, unsigned commands, unsigned indices) {
+    if (!active) return;
+    ++metrics[split ? SplitBatches : BinBatches];
+    metrics[split ? SplitCommands : BinCommands] += commands;
+    metrics[split ? SplitIndices : BinIndices] += indices;
+}
 struct CallTimer {
     Stage stage;
     unsigned kind;
     long long start;
     unsigned animIndexPlusOne;
+    UnitSnapshot unit;
     CallTimer(Stage s, unsigned id, unsigned anim = 0) : stage(s), kind(id), start(active ? Now() : 0), animIndexPlusOne(anim) {}
-    ~CallTimer() { if (start) RecordCall(stage, kind, start, animIndexPlusOne); }
+    ~CallTimer() { if (start) RecordCall(stage, kind, start, animIndexPlusOne, unit); }
 };
 struct Timer {
     Stage stage;

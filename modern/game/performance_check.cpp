@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "frame_cost.h"
+#include "save_cost.h"
 #include "path_edges.h"
 #include "shroud_changes.h"
 #include <cstdio>
@@ -29,6 +30,13 @@ static int LocalCapture() {
     CHECK(fs::create_directory("YR-Performance"));
     std::ofstream("YR-Performance/capture.ini") << "[Performance]\nFrameCost=1\n";
     SetEnvironmentVariableW(L"YR_X64_FRAME_COST", nullptr);
+    {
+        FileOperation load(true);
+        CHECK(fileSample && !active);
+        FileTimer preflight(FileStage::Preflight);
+        ++fileSample->checked;
+    }
+    CHECK(!fileSample && !active);
     Begin(0);
     CHECK(active);
     Finish();
@@ -54,9 +62,44 @@ static int LocalCapture() {
     SceneSample sample{};
     for (unsigned i = 2400; i < 2529; ++i) {
         Begin(i, [](unsigned index) { return index == 72 ? "TEST_AI" : "TEST,DRAW"; });
-        if (i == 2401) RecordScene(sample, 1753);
+        if (i == 2401) {
+            RecordScene(sample, 1753);
+            RecordCall(AiUnits, 1, Now() - hz.QuadPart / 500, 0, {37, 12});
+        }
         if (i == 2400) {
             sample = CaptureScene();
+            Binned(false, 13, 72);
+            Binned(false, 5, 11);
+            Binned(true, 7, 21);
+            RecordSearch(PathSearch, Now() - hz.QuadPart / 200);
+            RecordSearch(PathSearch, Now() - hz.QuadPart / 500);
+            RecordSearch(ThreatScan, Now() - hz.QuadPart / 500);
+            RecordSearch(CellWalk, Now() - hz.QuadPart / 250);
+            Add(ApproachTargetChecks, 8);
+            Add(ApproachDestChecks, 7);
+            Add(ApproachTargetRepeats, 1);
+            Add(ApproachDestRepeats, 3);
+            Add(ApproachWalkMismatches, 2);
+            Add(ApproachWalkUntracked, 4);
+            Record(MouseWait, Now() - hz.QuadPart / 500);
+            Add(MouseTimeouts);
+            Add(PathRetries);
+            Add(PathFailures);
+            Add(PathNodes, 33);
+            Add(HierNodes, 8);
+            Add(ThreatCells, 310);
+            Add(ThreatCandidates, 5);
+            {
+                FileOperation save(false);
+                CHECK(fileSample && fileSample->frame == i);
+                FileTimer part(FileStage::Serialize);
+                fileSample->CountWrite(0);
+                fileSample->CountWrite(1);
+                fileSample->CountWrite(3);
+                part.Next(FileStage::Unlink);
+                save.sample.success = true;
+            }
+            CHECK(!fileSample);
             RecordCall(ExecuteEvent, 17, Now() - hz.QuadPart / 500);
             RecordCall(ExecuteEvent, 8, Now());
             RecordCall(AiAnims, 4, Now() - hz.QuadPart / 100, 73);
@@ -105,6 +148,18 @@ static int LocalCapture() {
     CHECK(csv.find(",2,interval120,work,15,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work,2,") != std::string::npos);
     CHECK(csv.find(",3,interval120,draw_units,1,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,path_search,1,") != std::string::npos);
+    CHECK(csv.find(",3,interval120,threat_scan,1,") != std::string::npos);
+    const auto saves = output.parent_path() / (L"save-cost-" + output.filename().wstring().substr(11));
+    std::ifstream files(saves);
+    std::string columns, load, save;
+    CHECK(std::getline(files, columns) && std::getline(files, load) && std::getline(files, save));
+    CHECK(load.find(",0,0,0,load,0,") != std::string::npos && load.ends_with(",0,0,0,0,0,0,1,0"));
+    CHECK(save.find(",3,2400,1,save,1,") != std::string::npos && save.ends_with(",3,4,1,3,3,0,0,0"));
+    CHECK(std::count(columns.begin(), columns.end(), ',') == std::count(save.begin(), save.end(), ','));
+    CHECK(!std::getline(files, columns));
+    files.close();
+    fs::remove(saves);
     const auto detail = output.parent_path() / (L"long-frames-" + output.filename().wstring().substr(11));
     std::ifstream slow(detail);
     std::string line;
@@ -112,7 +167,9 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.ends_with(",cpu_time_valid,events_executed,peak_event_type,peak_event_us,ai_calls,peak_ai_rtti,peak_ai_us,shadow_culls,terrain_budget_drops,terrain_reused,visible_compared_pixels,visible_fallbacks,peak_ai_anim_index_plus_one,spotlight_queued,spotlight_fallback,peak_draw_anim_index_plus_one,peak_draw_anim_us,audio_event_count,audio_hits,audio_misses,audio_evictions,audio_failures,peak_sample_id_plus_one,peak_sample_us,audio_channels,audio_preemptions,audio_rejected,overlay_resources,overlay_others,overlay_shadows,redraw_reasons,peak_ai_anim_name,peak_draw_anim_name"));
+    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,dirty_rects,") != std::string::npos);
+    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,peak_ai_anim_name,peak_draw_anim_name"));
+    CHECK(std::count(line.begin(), line.end(), ',') == 3 + Count + MetricCount + 1);
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
     CHECK(csv.find(",3,interval120,ai_anims,1,") != std::string::npos);
@@ -148,20 +205,44 @@ static int LocalCapture() {
         CHECK(rows ? values[3 + SceneRaster] == 0 : values[3 + SceneRaster] >= 1999);
         CHECK(rows ? values[3 + LogicMap] == 0 : values[3 + LogicMap] >= 1999);
         CHECK(values[3 + Count + CpuTimeValid] == 1);
+        CHECK(values[3 + Count + CycleTimeValid] == 1);
+        CHECK(rows ? values[3 + MouseWait] == 0 : values[3 + MouseWait] >= 1999);
+        CHECK(values[3 + Count + MouseTimeouts] == (rows ? 0u : 1u));
         CHECK(values[3 + Count + EventsExecuted] == (rows ? 0u : 2u));
-        CHECK(values[3 + Count + AiCalls] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + AiCalls] == (!rows ? 2u : rows == 1 ? 1u : 0u));
+        CHECK(values[3 + Count + PeakUnitTypePlusOne] == (rows == 1 ? 37u : 0u));
+        CHECK(values[3 + Count + PeakUnitMissionPlusOne] == (rows == 1 ? 12u : 0u));
         CHECK(values[3 + Count + PeakEventType] == (rows ? 0u : 17u));
-        CHECK(values[3 + Count + PeakAiRtti] == (rows ? 0u : 4u));
+        CHECK(values[3 + Count + PeakAiRtti] == (!rows ? 4u : rows == 1 ? 1u : 0u));
         CHECK(values[3 + Count + PeakAiAnimIndexPlusOne] == (rows ? 0u : 73u));
         CHECK(values[3 + Count + TerrainReused] == (rows ? 0u : 2601u));
         CHECK(rows ? !values[3 + BlitPublish] : values[3 + BlitPublish] >= 1999);
         CHECK(rows ? values[3 + Count + PeakEventUs] == 0 : values[3 + Count + PeakEventUs] >= 1999);
-        CHECK(rows ? values[3 + Count + PeakAiUs] == 0 : values[3 + Count + PeakAiUs] >= 9999);
+        CHECK(!rows ? values[3 + Count + PeakAiUs] >= 9999 :
+            rows == 1 ? values[3 + Count + PeakAiUs] >= 1999 : values[3 + Count + PeakAiUs] == 0);
         CHECK(rows ? values[3 + ReplaySelect] == 0 : values[3 + ReplaySelect] >= 999);
         CHECK(values[3 + Count + ProcessCpus] == cpus);
         CHECK(values[3 + Count + DDrawLoaded] == ddraw);
         CHECK(values[3 + Count + ClientLaunch] == (rows ? 0u : 1u));
         CHECK(values[3 + Count + GameSpeed] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + BinBatches] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + BinCommands] == (rows ? 0u : 18u));
+        CHECK(values[3 + Count + BinIndices] == (rows ? 0u : 83u));
+        CHECK(values[3 + Count + SplitIndices] == (rows ? 0u : 21u));
+        CHECK(values[3 + Count + PathCalls] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + PathNodes] == (rows ? 0u : 33u));
+        CHECK(values[3 + Count + WalkCalls] == (rows ? 0u : 1u));
+        CHECK(rows ? !values[3 + Count + PeakWalkUs] : values[3 + Count + PeakWalkUs] >= 3999);
+        CHECK(values[3 + Count + ApproachTargetChecks] == (rows ? 0u : 8u));
+        CHECK(values[3 + Count + ApproachDestChecks] == (rows ? 0u : 7u));
+        CHECK(values[3 + Count + ApproachTargetRepeats] == (rows ? 0u : 1u));
+        CHECK(values[3 + Count + ApproachDestRepeats] == (rows ? 0u : 3u));
+        CHECK(values[3 + Count + ApproachWalkMismatches] == (rows ? 0u : 2u));
+        CHECK(values[3 + Count + ApproachWalkUntracked] == (rows ? 0u : 4u));
+        CHECK(values[3 + Count + ThreatCandidates] == (rows ? 0u : 5u));
+        CHECK(rows ? !values[3 + PathSearch] : values[3 + PathSearch] >= 6998);
+        CHECK(rows ? !values[3 + Count + PeakPathUs] : values[3 + Count + PeakPathUs] >= 4999);
+        CHECK(rows ? !values[3 + Count + PeakThreatUs] : values[3 + Count + PeakThreatUs] >= 1999);
         CHECK(values[3 + Count + WarpPresents] == (rows ? 0u : 1u));
         ++rows;
     }
@@ -177,6 +258,17 @@ static int LocalCapture() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--local") return LocalCapture();
     using namespace FrameCost;
+    if (argc == 2 && std::string(argv[1]) == "--disabled") {
+        SetEnvironmentVariableW(L"YR_X64_FRAME_COST", nullptr);
+        Begin(1);
+        FileOperation load(true);
+        FileTimer timer(FileStage::Preflight);
+        SearchTimer search(PathSearch);
+        Binned(false, 8, 11);
+        CHECK(!active && !fileSample && !timer.start && !search.start && !metrics[BinCommands]);
+        Finish();
+        return 0;
+    }
     CHECK(Group(0) == 2 && Group(8) == 1 && Group(119) == 0 && Group(120) == 2);
     Distribution d;
     for (unsigned i = 1; i <= 100; ++i) d.Record(i * 100);
@@ -278,9 +370,9 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v5.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v8.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
-    std::ofstream(legacy) << "pid,match,frame,work_us\n";
+    std::ofstream(legacy) << "pid,match,frame,work_us,redraw_reasons,peak_ai_anim_name,peak_draw_anim_name\n";
     const auto oldSize = std::filesystem::file_size(legacy);
     LARGE_INTEGER freq{};
     CHECK(QueryPerformanceFrequency(&freq));

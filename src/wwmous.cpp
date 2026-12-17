@@ -23,6 +23,7 @@
 #include "win.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "mouse_worker.h"
+#include "game/frame_cost.h"
 #include "display/window_presentation.h"
 #include <atomic>
 #include <chrono>
@@ -77,7 +78,15 @@ extern ConvertClass * MouseDrawer;
 #endif
 static inline void Block_Mouse(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer cost(FrameCost::MouseWait);
+	const auto wait = WaitForSingleObject(DAT_00B78168, 10000);
+	cost.Stop();
+	if (wait == WAIT_TIMEOUT) {
+		FrameCost::Add(FrameCost::MouseTimeouts);
+#else
 	if (WaitForSingleObject(DAT_00B78168, 10000) == WAIT_TIMEOUT) {
+#endif
 		FUN_004068E0("Warning: Probable deadlock occurred on MouseMutex. %s, line %d\n", __FILE__, __LINE__);
 	}
 }

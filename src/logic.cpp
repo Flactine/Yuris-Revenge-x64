@@ -51,6 +51,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
 #include "animtype.h"
+#include "unittype.h"
 #endif
 
 ULONG COMRefCount;
@@ -171,6 +172,10 @@ void LogicClass::Update_Objects()
 			const auto kind = pass.current->Fetch_RTTI();
 			const auto anim = kind == RTTI_ANIM ? static_cast<AnimClass*>(pass.current)->Type : nullptr;
 			FrameCost::CallTimer cost(AiStage(kind), static_cast<unsigned>(kind), anim ? unsigned(anim->HeapID) + 1 : 0);
+			if (kind == RTTI_UNIT) {
+				const auto* unit = static_cast<UnitClass*>(pass.current);
+				cost.unit = {unit->Class ? unsigned(unit->Class->HeapID) + 1 : 0, unsigned(unit->CurrentMission) + 1};
+			}
 			pass.current->AI();
 		} else {
 			pass.current->AI();

@@ -9,6 +9,7 @@
 #include "saveformat.h"
 #include "game/spawn_save.h"
 #include "persistence/client_save.h"
+#include "game/autosave.h"
 #include "unicode_text.h"
 
 namespace {
@@ -390,6 +391,9 @@ LRESULT CALLBACK LoadOptionsClass::Delete_Dialog_Proc(HWND window, UINT message,
 // FUNCTION: GAMEMD 0x00558DD0
 bool LoadOptionsClass::Dialog(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::WaitForAutoSave();
+#endif
 	HWND dialog = 0;
 	HWND list = 0;
 	HWND button = 0;
@@ -803,6 +807,10 @@ void LoadOptionsClass::Fill_List(HWND window)
 // FUNCTION: GAMEMD 0x00559C20
 bool LoadOptionsClass::Files_Present(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The options menu enables Load/Delete before it opens the file list.
+	if (_stricmp(Extension, "SAV") == 0) NativeSave::WaitForAutoSave();
+#endif
 	bool files_found = false;
 	char pattern[64];
 	WIN32_FIND_DATAA find_data;

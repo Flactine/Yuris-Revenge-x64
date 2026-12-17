@@ -6,7 +6,8 @@ namespace SaveFormat {
 // Scheduled lists store their remaining delays. Campaigns now include game options.
 // Radar saves the recall ring and growth queues store only live indices.
 // Mandatory versioned simulation rules stream alongside CONTENTS.
-inline constexpr int Version = 21;
+// Version 22 persists the live path graph and mixed-type target selection order.
+inline constexpr int Version = 22;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.

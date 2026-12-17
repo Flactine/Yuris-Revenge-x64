@@ -19,6 +19,7 @@ unsigned BuildingRosters(const AbstractClass* receiver, const void* site);
 void ListsChanged(const AbstractClass* receiver);
 void Restoring(AbstractClass* receiver, bool factoryOwned = false);
 bool Unresolved(const AbstractClass* receiver);
+bool OrderRestoring(AbstractClass* receiver);
 void Register(AbstractClass* receiver);
 void Unregister(AbstractClass* receiver);
 unsigned Dispatch(const AbstractClass* target, bool all);

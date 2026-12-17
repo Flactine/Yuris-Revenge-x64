@@ -849,9 +849,55 @@ int CheckBaseDispatch(Device& owner)
     return CheckPixels(owner, *view, scene, "fresh base after stale output");
 }
 
+int CheckSharedTerrainRows(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(7, 5, 0x1234);
+    scene.command = {0, 0, 2, 1, 0, 0, 256, 10, 0, SceneRasterMode::Terrain, 0};
+    std::array commands{scene.command, scene.command};
+    commands[1].x = 3;
+    commands[1].baseZ = 100;
+    std::array<SpriteRasterRow, 65> spans{};
+    spans[0] = {0, 1, SpriteRasterRow::FlatDepth, 0, 0, 1, 1};
+    spans[1] = spans[64] = {4, 1, SpriteRasterRow::FlatDepth, 0, 0, 0, 1};
+    auto input = scene.Native({});
+    input.commands = commands;
+    input.rows = spans;
+    RasterFailure failure{};
+    const auto render = [&] {
+        return raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, failure);
+    };
+    const auto valid = commands[1];
+    auto expected = scene;
+    expected.color[1] = expected.color[4] = Unlit;
+    auto* view = render();
+    if (!view || CheckPixels(owner, *view, expected, "shared TMP rows")) return 1;
+    const auto rejected = [&] {
+        const bool result = !render() && failure == RasterFailure::InvalidInput;
+        commands[1] = valid;
+        return result;
+    };
+    commands[1].width = 1;
+    if (!rejected()) return Fail("shared TMP rows", "accepted narrower span");
+    commands[1].height = 2;
+    if (!rejected()) return Fail("shared TMP rows", "accepted extra invalid row");
+    commands[1].mode = SceneRasterMode::TerrainDepth;
+    commands[1].depthWrite = 1;
+    if (!rejected()) return Fail("shared TMP rows", "accepted missing depth");
+    commands[1].firstRow = 64;
+    if (!rejected()) return Fail("shared TMP rows", "accepted colliding offset");
+    commands[1].paletteOffset = 513;
+    if (!rejected()) return Fail("shared TMP rows", "skipped per-command palette check");
+    spans[0].rleOffset = 4;
+    if (!rejected()) return Fail("shared TMP rows", "reused prior submission after edit");
+    spans[0].rleOffset = 0;
+    view = render();
+    return view ? CheckPixels(owner, *view, expected, "retry shared TMP rows") : 1;
+}
+
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
-    if (CheckBaseDispatch(owner)) return 1;
+    if (CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner)) return 1;
     if (CheckWideRle(owner)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;

@@ -3,11 +3,15 @@
 #pragma once
 
 #include "dsurface.h"
+#include "cpu_policy.h"
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <new>
+#include <utility>
 
 namespace AresScreenshot {
 #pragma pack(push, 1)
@@ -71,43 +75,112 @@ struct Image {
         return true;
     }
 
-    bool Write(char const *path) const
+    bool Write(wchar_t const *path) const
     {
         if (!pixels) return false;
-        HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) return false;
         DWORD written = 0;
         const bool ok = WriteFile(file, &header, sizeof(header), &written, nullptr) && written == sizeof(header) &&
             WriteFile(file, pixels.get(), header.info.biSizeImage, &written, nullptr) && written == header.info.biSizeImage;
         if (CloseHandle(file) && ok) return true;
-        DeleteFileA(path);
+        DeleteFileW(path);
         SetLastError(ERROR_WRITE_FAULT);
         return false;
     }
 };
 
-using Name = char[96];
+using Name = wchar_t[96];
 inline void Filename(Name &name, SYSTEMTIME const &t)
 {
-    sprintf_s(name, "SCRN.%04u%02u%02u-%02u%02u%02u-%05u.BMP",
+    swprintf_s(name, L"SCRN.%04u%02u%02u-%02u%02u%02u-%05u.BMP",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
 }
 
-inline bool Save(Image const &image)
+inline bool Save(Image const &image, wchar_t const *path)
 {
-    SYSTEMTIME time{};
-    GetLocalTime(&time);
-    Name name;
-    Filename(name, time);
-    if (image.Write(name)) return true;
+    if (image.Write(path)) return true;
     if (GetLastError() != ERROR_FILE_EXISTS) return false;
     // One bounded retry for simultaneous captures, without probing prior names.
     LARGE_INTEGER counter{};
     QueryPerformanceCounter(&counter);
-    Name alternate;
-    sprintf_s(alternate, "%.*s-%lu-%lld.BMP", int(std::strlen(name) - 4), name,
+    wchar_t alternate[MAX_PATH + 48];
+    swprintf_s(alternate, L"%.*ls-%lu-%lld.BMP", int(std::wcslen(path) - 4), path,
         GetCurrentProcessId(), counter.QuadPart);
     return image.Write(alternate);
+}
+
+// One game-thread producer, one owned BMP. No surface, game object or
+// current-directory lookup crosses into the system thread pool.
+class Writer {
+    using Output = bool (*)(Image const &, wchar_t const *);
+    Output output;
+    PTP_WORK work = nullptr;
+    std::atomic<bool> busy{false};
+    Image pending;
+    wchar_t path[MAX_PATH];
+
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void *context, PTP_WORK)
+    {
+        auto &self = *static_cast<Writer *>(context);
+        if (!self.output(self.pending, self.path))
+            OutputDebugStringA("Screen capture failed.\n");
+        self.pending.pixels.reset();
+        self.busy.store(false, std::memory_order_release);
+    }
+
+public:
+    static constexpr DWORD MaxBytes = 32u * 1024 * 1024;
+    enum class Result { Queued, Saved, Failed };
+
+    explicit Writer(Output save = Save) : output(save) {}
+    Writer(const Writer &) = delete;
+    Writer &operator=(const Writer &) = delete;
+
+    void Drain()
+    {
+        if (work) WaitForThreadpoolWorkCallbacks(work, FALSE);
+    }
+
+    ~Writer()
+    {
+        Drain();
+        if (work) CloseThreadpoolWork(work);
+    }
+
+    Result Submit(Image &image, SYSTEMTIME const &time, bool allowWorker)
+    {
+        if (!image.pixels) return Result::Failed;
+        Name name;
+        Filename(name, time);
+        wchar_t resolved[MAX_PATH];
+        const DWORD n = GetFullPathNameW(name, MAX_PATH, resolved, nullptr);
+        const bool absolute = n && n < MAX_PATH;
+        const bool full = busy.load(std::memory_order_acquire);
+        // An earlier write must complete even if this one is forced serial.
+        // Capture has already released the surface and restored the mouse.
+        if (full) Drain();
+        if (!full && allowWorker && absolute && image.header.info.biSizeImage <= MaxBytes) {
+            if (!work) work = CreateThreadpoolWork(Run, this, nullptr);
+            if (work) {
+                std::memcpy(path, resolved, (n + 1) * sizeof(wchar_t));
+                pending = std::move(image);
+                busy.store(true, std::memory_order_relaxed);
+                SubmitThreadpoolWork(work);
+                return Result::Queued;
+            }
+        }
+        return output(image, absolute ? resolved : name) ? Result::Saved : Result::Failed;
+    }
+};
+
+inline bool Submit(Image &image)
+{
+    static Writer writer; // CRT teardown drains accepted writes on normal exit.
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    const bool parallel = YR::Cpu::AllowWorker(L"YR_X64_SERIAL_SCREENSHOT");
+    return writer.Submit(image, time, parallel) != Writer::Result::Failed;
 }
 
 inline bool Capture(HWND window, DSurface &surface, Image &image)

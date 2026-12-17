@@ -11,6 +11,8 @@
 #include "factory.h"
 #include "game/extensions/production_lines.h"
 #include "game/ares_ore.h"
+#include "game/frame_cost.h"
+#include "game/approach_walk.h"
 #include "game/building_status.h"
 #include "game/animation_tick.h"
 #include "game/ares_operator.h"
@@ -397,9 +399,15 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 	bool found = false;
 	PathStruct path1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AStarPathResult result;
+	auto & workpath = result.Moves;
+	path = Find_Path(cell, result, path_offset, avoidance);
+#else
 	FacingType workpath[200*10];
 
 	path = Find_Path(cell, &workpath[0], ARRAY_SIZE(workpath), MOVE_OK, path_offset, avoidance);
+#endif
 
 	if (path && path->Cost) {
 		memcpy(&path1, path, sizeof(path1));
@@ -910,6 +918,10 @@ static inline int Point_Distance(Point2D const & a, Point2D const & b)
 AbstractClass * FootClass::Approach_Target(bool force)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer approach_cost(FrameCost::ApproachTarget);
+	FrameCost::Add(FrameCost::ApproachCalls);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (ShouldLoseTargetNow || InOpenToppedTransport || (CurrentMission == MISSION_GUARD && TarCom != NULL && TarCom->RTTI == RTTI_AIRCRAFT)) {
 		return NULL;
 	}
@@ -1091,6 +1103,16 @@ AbstractClass * FootClass::Approach_Target(bool force)
 
 			MZoneType mzone = Techno_Type_Class()->MZone;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// The candidate loop is read-only for ordinary units. Close-range
+			// probes temporarily unmark the unit, so keep their original searches.
+			ApproachWalk::Cache cache(!Techno_Type_Class()->CloseRange);
+			auto walk = [&](Cell const & from, Cell const & to, bool fromBridge, bool toBridge, int limit, ApproachWalk::Leg leg) {
+				FrameCost::Add(leg == ApproachWalk::Leg::Target ? FrameCost::ApproachTargetChecks : FrameCost::ApproachDestChecks);
+				const ApproachWalk::Request request{cache, leg};
+				return Search.Test_Cell_Walk(from, to, this, fromBridge, toBridge, MZONE_NONE, &request) <= limit;
+			};
+#endif
 			for (int range = maxrange; (double)range > CELL_LEPTON / 1.25 && found != true; range -= CELL_LEPTON) {
 				static int _angles[] = {
 					DIR_MIN,
@@ -1194,14 +1216,22 @@ passable:
 								break;
 							}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (walk(trycell, tcell, cellptr->IsUnderBridge, tarbridge, maxdist + 8, ApproachWalk::Leg::Target)) {
+#else
 							if (Search.Test_Cell_Walk(trycell, tcell, this, cellptr->IsUnderBridge, tarbridge, MZONE_NONE) <= maxdist + 8) {
+#endif
 								found = true;
 								break;
 							}
 
 							Cell destcell = Destination_Coord().As_Cell();
 							int destdist = MAX(abs(destcell.X - trycell.X), abs(destcell.Y - trycell.Y));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (walk(destcell, trycell, Is_Moving_Onto_Bridge(), cellptr->IsUnderBridge, destdist + 8, ApproachWalk::Leg::Destination)) {
+#else
 							if (Search.Test_Cell_Walk(destcell, trycell, this, Is_Moving_Onto_Bridge(), cellptr->IsUnderBridge, MZONE_NONE) <= destdist + 8) {
+#endif
 								found = true;
 								break;
 							}
@@ -2679,7 +2709,13 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 // FUNCTION: GAMEMD 0x004DA530
 void FootClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer techno_cost(FrameCost::UnitTechno, FrameCost::active && RTTI == RTTI_UNIT);
+#endif
 	BASECLASS::AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	techno_cost.Stop();
+#endif
 
 	if (IsActive) {
 		IsIdle = false;
@@ -2733,7 +2769,13 @@ void FootClass::AI(void)
 
 		int oldwalked = TotalFramesWalked;
 		if (Locomotion != NULL && !IsSinking && !IsFalling && (DirectRockerLinkedUnit == NULL || Techno_Type_Class()->Pushy) && !IsInLimbo) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Timer move_cost(FrameCost::UnitMove, FrameCost::active && RTTI == RTTI_UNIT);
+#endif
 			Locomotion->Process();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			move_cost.Stop();
+#endif
 			if (!IsActive) {
 				return;
 			}

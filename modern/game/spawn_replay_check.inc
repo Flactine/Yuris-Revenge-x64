@@ -382,10 +382,14 @@ static void SpawnReplayChecks()
         if (at >= bytes.size()) return false;
         auto bad = bytes;
         bad[at] ^= char(0xff);
-        return write(cfg.replayFileOut, bad) && !Replay::Open(cfg.replayFileOut, meta, error);
+        const bool rejected = write(cfg.replayFileOut, bad) && !Replay::Open(cfg.replayFileOut, meta, error);
+        Replay::Close(); // A missed rejection must not lock the next fixture.
+        return rejected;
     };
     const size_t base = 1084 + launch.size() + map.size() + 5;
-    Check(damage(4) && damage(24) && damage(base - 1) && damage(base + first + 12) &&
+    // Both random cursors are in [0, 249]. Flipping the low byte can leave
+    // another legal cursor, so corrupt their high bytes independently.
+    Check(damage(4) && damage(27) && damage(31) && damage(base - 1) && damage(base + first + 12) &&
         damage(base + events) && damage(base + events + 100) && damage(stats + 4),
         "reject invalid version, cursors, block, native marker, event, padding and statistics");
     if (stats > 12 && stats <= bytes.size()) {

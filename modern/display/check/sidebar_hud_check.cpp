@@ -1751,13 +1751,14 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     for (const int copyX : {0, Width - SideWidth}) {
         Shape raw(false), rle(true);
         Packet packet;
+        SidebarHudPass retained;
         Pixels base{}, expected{};
         if (!sidebar->Fill(Sidebar) || !Copy_Side(*visible, *sidebar, copyX) || !Read(*visible, base)) return false;
 
         const auto layer = [&](const Shape& shape, ConvertClass& convert, unsigned palette,
             Point2D at, const Rect& clip, ShapeFlags_Type flags) {
             const auto draw = Describe_Hud_Shape(*sidebar, convert, shape.Get(), 0, at, clip, flags);
-            if (!draw || !packet.Add(*draw, copyX, palette)) return false;
+            if (!draw || !packet.Add(*draw, copyX, palette) || !retained.Append(*draw, false)) return false;
             Draw_Shape(*sidebar, convert, shape.Get(), 0, at, clip, flags);
             return true;
         };
@@ -1782,8 +1783,18 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
         const SpriteRasterInput input{Width, Height, base, alpha, packet.commands, packet.rows,
             packet.bytes, packet.tables};
         if (!Copy_Side(*visible, *sidebar, copyX) || !Read(*visible, expected) || expected == base ||
-            !Compare(device, context, raster, input, expected) ||
-            !Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX)) return false;
+            !Compare(device, context, raster, input, expected)) return false;
+
+        // Replay the owned snapshot after the source SHPs have been cleared.
+        // Check both sidebar placements, clipped RLE, raw holes and blends.
+        Pixels replayed{};
+        if (!sidebar->Fill(Sidebar) || !Copy_Side(*visible, *sidebar, copyX) ||
+            !Replay_Sidebar_Hud(retained, *visible, {copyX, 0}) ||
+            !Read(*visible, replayed) || replayed != expected) {
+            std::fprintf(stderr, "Sidebar palette replay mismatch at x=%d.\n", copyX);
+            return false;
+        }
+        if (!Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX)) return false;
     }
     ButtonShape buttons;
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);

@@ -2815,16 +2815,16 @@ void Load_Modern_Expansion_Mixfiles()
 		ExpandMix.Add(expand);
 		DebugStringNoPrefix(" %s", name);
 	};
-	char name[32];
-	char suffix[3];
-	if (YR::Spawn::ReadAssetSuffix(suffix)) {
-		// MIX lookup takes the first match. Mount client patches before MD,
-		// highest number first, regardless of filesystem enumeration order.
+	auto loadSet = [&](const char* suffix, bool useMDProbes) {
+		// MIX lookup takes the first match. Enumerate each local prefix once
+		// at startup, then mount the 100 possible patch numbers highest first.
+		char name[32];
 		sprintf_s(name, "EXPAND%s??.MIX", suffix);
 		WIN32_FIND_DATAA entry{};
 		HANDLE handle = FindFirstFileA(name, &entry);
+		bool present[100]{};
+		bool complete = false;
 		if (handle != INVALID_HANDLE_VALUE) {
-			bool present[100]{};
 			do {
 				const char* file = entry.cFileName;
 				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || strlen(file) != 14 ||
@@ -2832,19 +2832,26 @@ void Load_Modern_Expansion_Mixfiles()
 				const unsigned tens = file[8] - '0', ones = file[9] - '0';
 				if (tens < 10 && ones < 10) present[tens * 10 + ones] = true;
 			} while (FindNextFileA(handle, &entry));
+			complete = GetLastError() == ERROR_NO_MORE_FILES;
 			FindClose(handle);
-			for (int index = 99; index >= 0; --index) {
-				if (!present[index]) continue;
-				sprintf_s(name, "EXPAND%s%02d.MIX", suffix, index);
-				mount(name);
-			}
+		} else if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+			return;
 		}
+
+		// Preserve the MD access check and fall back to its original probes
+		// when directory enumeration is unavailable or incomplete.
+		for (int index = 99; index >= 0; --index) {
+			if (!present[index] && (complete || !useMDProbes)) continue;
+			sprintf_s(name, "EXPAND%s%02d.MIX", suffix, index);
+			if (!useMDProbes || RawFileClass(name).Is_Available()) mount(name);
+		}
+	};
+	char suffix[3];
+	if (YR::Spawn::ReadAssetSuffix(suffix)) {
+		loadSet(suffix, false);
 		YR::Spawn::ResolveClientAssets(suffix);
 	}
-	for (int index = 99; index >= 0; --index) {
-		sprintf_s(name, "EXPANDMD%02d.MIX", index);
-		if (RawFileClass(name).Is_Available()) mount(name);
-	}
+	loadSet("MD", true);
 }
 #endif
 // FUNCTION: GAMEMD 0x005301A0
@@ -5065,7 +5072,7 @@ class ScreenCaptureCommandClass : public CommandClass
 			if (MouseCursor) Hide_Mouse();
 			const bool captured = AresScreenshot::Capture(MainWindow, *surface, image);
 			if (MouseCursor) Show_Mouse();
-			if (!captured || !AresScreenshot::Save(image)) DebugString("Screen capture failed.\n");
+			if (!captured || !AresScreenshot::Submit(image)) DebugString("Screen capture failed.\n");
 #else
 			RECT win_rect;
 			

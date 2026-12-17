@@ -288,7 +288,8 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     std::array<unsigned char, TerrainDiamondBytes> art{}, z{};
     art.fill(1);
     z.fill(7);
-    const unsigned short light[256]{}, colors565[256]{0, 0x1234, 0x4321};
+    unsigned short light[256]{};
+    const unsigned short colors565[256]{0, 0x1234, 0x4321};
     auto captureTile = [&](unsigned short* pixels, int x, int baseZ, bool shifted = false) {
         auto shape = diamond;
         shape.bounds.x = x;
@@ -299,6 +300,67 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
             view.Width, baseZ, light, colors565, 256};
         return Try_Queue_Terrain(cmd, shape);
     };
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture);
+        // The widest row ends in a partial vector. A bad high byte just
+        // beyond it is irrelevant, but any covered sample must reject.
+        auto* row = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({40, 14}));
+        row[60] = 256;
+        for (int x : {0, 7, 8, 31, 56, 59}) {
+            row[x] = 0x8000;
+            CHECK(!captureTile(pixels, 40, 1) && batch.pending.empty());
+            row[x] = 127;
+        }
+        // Unused invalid banks are legal on a live plane. A change in
+        // place to a used bank must invalidate that proof immediately.
+        light[255] = 0xff00;
+        CHECK(captureTile(pixels, 40, 1));
+        light[127] = 256;
+        CHECK(!captureTile(pixels, 40, 2) && batch.pending.size() == 1);
+        light[127] = light[255] = 0;
+        CHECK(captureTile(pixels, 40, 2) && tile.Unlock());
+    }
+    // A flat diamond paints index zero. The overlapping extra skips
+    // zero, then a read-only shadow fails at equal Z on both surfaces.
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture);
+        const unsigned short colors[256]{0x1234, 0xf800, 0x07e0};
+        const unsigned char extra[]{0, 2, 0, 2};
+        art.front() = 0;
+        auto* a = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({40, 0}));
+        const TerrainDraw flat{&tile, pixels + 40, tile.Stride(), art.data(), nullptr, nullptr, 0,
+            a, view.Width, 0, light, colors, 256};
+        CHECK(Try_Queue_Terrain(flat, diamond));
+        art.front() = 1;
+        const TerrainDraw edge{&tile, pixels + 68, tile.Stride(), extra, nullptr, nullptr, 0,
+            a + 28, view.Width, 0, light, colors, 256};
+        CHECK(Try_Queue_Terrain_Extra(edge, {68, view.Y, 4, 1}, 4));
+        SpriteBatchScope sprites(&tile);
+        SpriteCaptureGuard shadow(tile, true);
+        const unsigned char mask[]{1, 1, 0, 1};
+        auto* zRow = reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({68, 0}));
+        zRow[1] = 100;
+        SpriteDraw drawShadow{&tile, pixels + 68, tile.Stride(), 68, view.Y, 4, 1, 0, mask, nullptr, 0,
+            zRow, view.Width, a + 28, view.Width, 100, nullptr, 0x7bef, nullptr, 0, SceneRasterMode::ShadowSprite};
+        drawShadow.indexStride = 4;
+        CHECK(Try_Queue_Sprite(drawShadow) && tile.Unlock());
+    }
+    CHECK(draw(0, 0) && batch.pending.size() == 3);
+    CHECK(Replay_Selected({3}, "flat and shadow") && batch.pending.empty());
+    constexpr unsigned short expectedRow[]{(0x1234 >> 1) & 0x7bef, 0x07e0, 0xf800, (0x07e0 >> 1) & 0x7bef};
+    for (int i = 0; i < 4; ++i) {
+        const Point2D p(68 + i, view.Y);
+        CHECK(tile.Get_Pixel(p) == expectedRow[i] && composite.Get_Pixel(p) == expectedRow[i]);
+        CHECK(*reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({p.X, 0})) == (i == 1 ? 100 : 0xffff));
+    }
     CHECK(start());
     {
         TerrainBatchScope terrain(&tile);

@@ -27,6 +27,7 @@ extern int WestwoodOnline_GameID;
 #include "game/ares_sw.h"
 #include "game/ares_radar_jam.h"
 #include "game/frame_cost.h"
+#include "game/autosave.h"
 #include "game/engine_scenario.h"
 #include "persistence/load_scenario.h"
 void Clear_Anim_Attachments();
@@ -1129,6 +1130,7 @@ void Clear_Scenario(void)
 	YR::Common::Engine::ClearingScope clearing;
 	GameExtensions::ClearScenarioDisplay();
 	GameExtensions::ResetDisplay();
+	NativeSave::WaitForAutoSave(false);
 	FrameCost::Flush();
 	BuildingIndex::Clear();
 	ProductionIndex::Clear();

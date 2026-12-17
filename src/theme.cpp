@@ -64,6 +64,12 @@ extern bool DAT_00A8ED64;
 extern AudioAttribs * AudioScoreAttribs;
 extern AudioAttribs * AudioFadeAttribs;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Only the engine playlist is scanned at mount time. Do not cache eligibility
+// by owner or scenario, and leave explicit song requests independent of this.
+static bool NoThemeFiles;
+#endif
+
 // FUNCTION: GAMEMD 0x00720440
 ThemeControl::ThemeControl(void) :
 	Scenario(0),
@@ -104,6 +110,9 @@ bool ThemeControl::Fill_In(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x00720590
 void ThemeClass::Init_Themes(CCINIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (this == &Theme) NoThemeFiles = false;
+#endif
 	ThemeControl *ctrl;
 	int count = ini.Entry_Count("Themes");
 	for (int i = 0; i < count; i++) {
@@ -137,6 +146,7 @@ void ThemeClass::Init_Themes(CCINIClass & ini)
 void ThemeClass::Free_Themes(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (this == &Theme) NoThemeFiles = false;
 	// Waiting for the fade pumps callbacks. Retire the old playlist first.
 	Current = -1;
 	Score = THEME_NONE;
@@ -160,6 +170,10 @@ void ThemeClass::Free_Themes(void)
 void ThemeClass::Scan(void)
 {
 	char name[512];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool found = false;
+	if (this == &Theme) NoThemeFiles = false;
+#endif
 
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64) {
 		for (ThemeType theme = THEME_FIRST; theme < Themes.Count(); theme++) {
@@ -167,6 +181,9 @@ void ThemeClass::Scan(void)
 			CCFileClass file(name);
 			Themes[theme]->Available = file.Is_Available(0);
 			if (Themes[theme]->Available) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				found = true;
+#endif
 				AudioFormat format;
 				int length;
 				AudioFormatInit(&format);
@@ -176,6 +193,9 @@ void ThemeClass::Scan(void)
 				}
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (this == &Theme) NoThemeFiles = !found;
+#endif
 	}
 }
 
@@ -217,7 +237,15 @@ void ThemeClass::AI(void)
 		if (ScoresPresent && Volume > 0 && !Still_Playing()) {
 			if (Pending != THEME_NONE && Pending != THEME_QUIET && !ScenarioInit) {
 				if (Pending == THEME_PICK_ANOTHER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Keep the request pending across a rescan. A missing playlist
+					// must not probe the intro WAV on every audio service tick.
+					const auto next = Next_Song(Score);
+					if (next == THEME_NONE) return;
+					Pending = next;
+#else
 					Pending = Next_Song(Score);
+#endif
 					FUN_004068E0("Theme::AI(Next song = %d)\n", Pending);
 				}
 				Play_Song(Pending);
@@ -230,6 +258,10 @@ void ThemeClass::AI(void)
 // FUNCTION: GAMEMD 0x00720A80
 ThemeType ThemeClass::Next_Song(ThemeType theme) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Themes.Count() || (this == &Theme && NoThemeFiles)) return THEME_NONE;
+	if (theme >= Themes.Count()) theme = THEME_NONE;
+#endif
 	int i;
 
 	if (theme > THEME_NONE && (!Themes[theme]->Repeat && !IsRepeat) || theme < THEME_FIRST) {
@@ -241,6 +273,10 @@ ThemeType ThemeClass::Next_Song(ThemeType theme) const
 				i++;
 			} while (i < 1000 && (newtheme == theme || !Is_Allowed(newtheme)));
 			if (i == 1000) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Is_Allowed(newtheme)) return newtheme;
+				if (!Is_Allowed(THEME_FIRST)) return THEME_NONE;
+#endif
 				newtheme = THEME_FIRST;
 			}
 			return(newtheme);
@@ -255,7 +291,11 @@ ThemeType ThemeClass::Next_Song(ThemeType theme) const
 				}
 				i--;
 				if (i == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					return THEME_NONE;
+#else
 					return(THEME_FIRST);
+#endif
 				}
 			} while (!Is_Allowed(theme));
 		}
