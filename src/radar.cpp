@@ -34,6 +34,7 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/radar_drag.h"
 #include "game/extensions/mouse_control.h"
 #endif
 #include "houstype.h"
@@ -359,6 +360,9 @@ void RadarClass::Init_For_House(void)
 // FUNCTION: GAMEMD 0x00653010
 void RadarClass::Init_IO(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Spawn::radarDrag = {};
+#endif
 	BASECLASS::Init_IO();
 
 	if (!Debug_Map) {
@@ -637,7 +641,13 @@ void RadarClass::AI(KeyNumType & input, Point2D const & xy)
 // FUNCTION: GAMEMD 0x006539D0
 int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int modifier)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned physical = flags;
+	const bool dragging = YR::Spawn::radarDrag.Moving(physical);
+	if (!dragging && (flags & (RIGHTHELD | LEFTHELD))) {
+#else
 	if (flags & (RIGHTHELD | LEFTHELD)) {
+#endif
 		return(false);
 	}
 	if (Map.Is_Playing_Movie()) {
@@ -699,6 +709,7 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 		shadow = (Map.Is_Shrouded(coord) && MainWindow);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (dragging) flags = RIGHTPRESS; // Use the live cursor above, then follow the camera path.
 		bool right = (flags & (RIGHTPRESS | RIGHTRELEASE)) != 0;
 		if (!right && Map.IsTargettingMode != SUPER_NONE) {
 			// The minimap uses the same validation, cursor and selected slot as the battlefield.
@@ -831,6 +842,16 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 				}
 #endif
 				Coord coord = Map[cell].Cell_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (dragging) {
+					TacticalMap->DesiredTacticalCoord = TacticalMap->Coord_To_Pixel_Absolute(coord);
+					goto finish_input;
+				}
+				if (right && YR::Spawn::Enabled()) {
+					Flags |= RIGHTHELD;
+					YR::Spawn::radarDrag.Start(physical, flags);
+				}
+#endif
 				TacticalMap->Set_Tactical_Position(coord);
 				Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 				if (DepthBuffer) {

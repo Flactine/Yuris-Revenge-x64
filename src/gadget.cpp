@@ -11,6 +11,7 @@
 #include "gadget.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/sidebar_scale.h"
+#include "game/radar_drag.h"
 #endif
 #include "_keyboar.h"
 #include "globals.h"
@@ -337,6 +338,10 @@ KeyNumType GadgetClass::Input(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Release can arrive outside the radar or be consumed by another gadget.
+	if (YR::Spawn::radarDrag.button) YR::Spawn::radarDrag.Input(flags);
+#endif
 	if (StuckOn) {
 		StuckOn->Draw_Me(false);
 		GadgetClass * oldstuck = StuckOn;
