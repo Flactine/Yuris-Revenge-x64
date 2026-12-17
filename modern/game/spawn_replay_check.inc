@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/spawn_replay.h"
+#include "game/spawn_keyframe_file.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
@@ -75,7 +76,16 @@ static void SpawnReplayChecks()
         const bool created = SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &backing)) &&
             SUCCEEDED(StgCreateDocfileOnILockBytes(backing, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
                 0, &partial)) && SUCCEEDED(partial->Commit(0));
-        partial.Release();
+        if (partial) partial.Release();
+        {
+            Replay::KeyframeFile file;
+            IStoragePtr recovered;
+            ILockBytesPtr bytes;
+            if (created && file.Store(backing, UINT64_MAX)) bytes = file.Read();
+            Check(bytes && SUCCEEDED(StgOpenStorageOnILockBytes(bytes, nullptr,
+                STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &recovered)),
+                "native structured storage reopens from an automatic disk keyframe");
+        }
         Check(created && !Load_Replay_Checkpoint(backing) && !Save_Replay_Checkpoint(nullptr) &&
             Frame == before && Scen->RandomNumber.Diagnostic_State_Hash() == rng,
             "incomplete in-memory checkpoint rejected before modifying the scenario");
@@ -118,6 +128,55 @@ static void SpawnReplayChecks()
     if (!n || n >= _countof(cwd) || !CreateDirectoryW(dir.c_str(), nullptr) || !SetCurrentDirectoryW(dir.c_str())) {
         Check(false, "create isolated replay fixture");
         return;
+    }
+    {
+        // Isolate TMP so we can verify deletion without touching other files.
+        wchar_t prior[32768]{}, here[MAX_PATH]{};
+        const auto count = GetEnvironmentVariableW(L"TMP", prior, _countof(prior));
+        const auto length = GetCurrentDirectoryW(_countof(here), here);
+        if (count < _countof(prior) && length && length < _countof(here) &&
+            SetEnvironmentVariableW(L"TMP", here)) {
+            auto empty = [] {
+                WIN32_FIND_DATAW data{};
+                HANDLE search = FindFirstFileW(L"{*}", &data);
+                if (search == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+                FindClose(search);
+                return false;
+            };
+            ILockBytesPtr backing;
+            Replay::KeyframeFile file;
+            constexpr char sample[] = "native checkpoint";
+            constexpr DWORD size = sizeof(sample);
+            ULONG written = 0;
+            const bool ready = SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &backing)) &&
+                SUCCEEDED(backing->WriteAt({}, sample, size, &written)) && written == size;
+            Check(ready && !file.Read() && !file.Store(backing, size - 1) && empty(),
+                "oversized keyframes never touch disk");
+            const auto stored = file.Store(backing, size);
+            Check(stored == size && !empty(), "write exactly the lock bytes, not heap capacity");
+            SetEnvironmentVariableW(L"TMP", (std::wstring(here) + L"\\missing").c_str());
+            Check(!file.Store(backing, size), "missing temp directory rejects new cache image");
+            SetEnvironmentVariableW(L"TMP", count ? prior : nullptr);
+            if (backing) backing.Release();
+            Replay::KeyframeCache<Replay::KeyframeFile> cache;
+            cache.Reset(size);
+            Check(cache.Insert(0, 10, stored, std::move(file)) && !file.Read(),
+                "cache takes sole ownership of a temporary keyframe");
+            const auto* saved = cache.Best(0, 10, -1, nullptr);
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                ILockBytesPtr image;
+                if (saved) image = saved->Read();
+                char data[size]{};
+                ULONG read = 0;
+                Check(image && SUCCEEDED(image->ReadAt({}, data, size, &read)) &&
+                    read == size && !memcmp(sample, data, size),
+                    "repeated seeks rewind the same file after a failed replacement");
+            }
+            cache.Reset(0);
+            Check(empty(), "reset removes temporary replay files");
+        } else {
+            Check(false, "isolate temporary replay cache");
+        }
     }
     auto write = [](const char* path, const std::string& bytes) {
         FILE* f = nullptr;

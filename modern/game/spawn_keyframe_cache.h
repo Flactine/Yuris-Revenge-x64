@@ -109,6 +109,7 @@ public:
         entries_.erase(it);
     }
 
+    std::uint64_t Limit() const { return byteLimit_; }
     std::uint64_t Bytes() const { return bytes_; }
 
     std::size_t Size() const { return order_.size(); }

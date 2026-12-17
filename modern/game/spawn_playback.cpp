@@ -7,6 +7,7 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_bar.h"
 #include "game/spawn_keyframe_cache.h"
+#include "game/spawn_keyframe_file.h"
 #include "geometry.h"
 #include "globals.h"
 #include "goptions.h"
@@ -25,6 +26,7 @@ DecodedFrame current;
 
 struct Checkpoint {
     ILockBytesPtr bytes;
+    KeyframeFile file;
     StreamCursor cursor;
     CheckpointView view;
     int seat = navigation.seat;
@@ -89,7 +91,7 @@ void SeekTo(int frame, std::int64_t target)
 static bool SaveCheckpoint(int x, int y, int fps, bool camera, bool selection,
                            std::span<const int> ids, bool automatic)
 {
-    if (!Playing() || navigation.Seeking() || navigation.restarting || !GameActive || !Scen ||
+    if (!Playing() || restored || navigation.Seeking() || navigation.restarting || !GameActive || !Scen ||
         !PlayerPtr || !NativeSave::IsOffline(Session.Type) || Frame <= 0 || Frame > navigation.last ||
         current.frame != Frame - 1 || ids.size() > 4096) return false;
 
@@ -98,7 +100,10 @@ static bool SaveCheckpoint(int x, int y, int fps, bool camera, bool selection,
     if (!CaptureCursor(next.cursor, error) || next.cursor.NextFrame() != Frame ||
         FAILED(CreateILockBytesOnHGlobal(nullptr, TRUE, &next.bytes))) return false;
     next.view = {x, y, fps, camera, selection, {}};
-    if (selection) next.view.ids.assign(ids.begin(), ids.end());
+    if (selection) {
+        try { next.view.ids.assign(ids.begin(), ids.end()); }
+        catch (const std::bad_alloc&) { return false; }
+    }
     // No game tick can run between the stream bookmark and the world image.
     // Leave the previous checkpoint usable even if the new save is rejected.
     const bool ok = Save_Replay_Checkpoint(next.bytes);
@@ -106,11 +111,9 @@ static bool SaveCheckpoint(int x, int y, int fps, bool camera, bool selection,
     NonCriticalRandomNumber = next.cosmetic;
     if (!ok) return false;
     if (automatic) {
-        HGLOBAL handle{};
-        if (FAILED(GetHGlobalFromILockBytes(next.bytes, &handle))) return false;
-        const auto allocated = GlobalSize(handle);
-        if (!allocated) return false;
-        const auto size = allocated + sizeof(Checkpoint) + next.view.ids.capacity() * sizeof(int);
+        const auto size = next.file.Store(next.bytes, keyframes.Limit());
+        if (!size) return false;
+        next.bytes.Release();
         return keyframes.Insert(navigation.seat, Frame, size, std::move(next));
     }
     checkpoint.emplace(std::move(next));
@@ -140,7 +143,9 @@ bool TryRestoreCheckpoint(bool& loaded)
     const auto& saved = *best;
     // PreparePlayback already rewound and validated the file and the map.
     // Keep frame zero staged until the world has passed native load checks.
-    if (!Load_Replay_Checkpoint(saved.bytes)) {
+    // Only the manual bookmark keeps its backing memory between seeks.
+    ILockBytesPtr image = saved.bytes ? saved.bytes : saved.file.Read();
+    if (!image || !Load_Replay_Checkpoint(image)) {
         if (checkpoint && best == &*checkpoint) checkpoint.reset();
         else keyframes.Erase(saved.seat, saved.cursor.NextFrame());
         OutputDebugStringW(L"Replay checkpoint rejected. Replaying from frame zero.\n");
