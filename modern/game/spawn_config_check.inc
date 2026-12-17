@@ -4,11 +4,27 @@
 #include "game/spawn.h"
 #include "game/player_name.h"
 #include "game/client_assets.h"
+#include "mapgen.h"
 #include <string_view>
 
 static void SpawnConfigChecks()
 {
     using namespace YR::Spawn;
+    {
+        CCINIClass map;
+        MapSeedClass data;
+        Check(!data.Read_Client_Seed(map, 1), "random map requires player count");
+        map.Put_Int("RandomMap", "NumPlayers", 8);
+        map.Put_Int("RandomMap", "Seed", 2);
+        map.Put_Int("RandomMap", "Time", 40);
+        map.Put_Int("RandomMap", "MapType", 20);
+        data.Width = 3;
+        Check(data.Read_Client_Seed(map, 0xfedc0123u) && unsigned(data.Seed) == 0xfedc0123u &&
+            data.Width == 0 && data.Time == 3 && data.MapType == 4 && data.NumPlayers == 8,
+            "client seed and safe generator indices independent of preview state");
+        map.Put_Int("RandomMap", "Theater", 99);
+        Check(!data.Read_Client_Seed(map, 1), "reject invalid generator theater");
+    }
     char suffix[3]{};
     int width = 1280, height = 720;
     ReadClientResolution(width, height);

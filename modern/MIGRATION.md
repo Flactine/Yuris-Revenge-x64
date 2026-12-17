@@ -187,7 +187,7 @@ S6 在 CnCNet 实时联机中默认开启以下选项，均位于 `[Settings]`�
 
 后续对照 CnCNet/yrpp-spawner 与本地 wod-replays 分支，`RA2Mode` 和 `Tournament` 不在移植范围内。
 
-- S7 合作模式载入时优先按 Scenario 匹配 CoopCampMD.ini，找不到时使用 MapID 的文件主名，忽略大小写。两者共用原来的载入期查询，每张图最多三个候选名。MapID 只用于界面，客户端席位与组队保持不变。随机地图和 ForceMultiplayer 待处理。
+- S7 合作模式载入时优先按 Scenario 匹配 CoopCampMD.ini，找不到时使用 MapID 的文件主名，忽略大小写。两者共用原来的载入期查询，每张图最多三个候选名。MapID 只用于界面，客户端席位与组队保持不变。客户端地图的 [Basic] RandomMap=yes 启用随机地图生成，使用启动器 Seed，支持温带和雪地，NumPlayers 为 2 至 8。生成时保留地图规则，最多尝试 16 次布局，每次清除 8 个出生点以免残留，复用生成器的路点计数，完成后校验席位。ForceMultiplayer 待处理。
 - S8 已接入雷达拖动。启动器对局中，按住雷达上的视角定位键移动即可拖动镜头，默认右键，交换操作时跟随按键映射。拖动只更新目标坐标，松键或读档时清除状态。其余客户端选项待复核。
 - S9 至 S10 继续核对录像、存档和多机验收。
 

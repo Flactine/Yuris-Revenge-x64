@@ -2707,6 +2707,13 @@ void MapRegionClass::Pick_Start_Points(int first_waypoint)
 	}
 
 	DynamicVectorClass<Cell> * layout = Pick_Spread_Cells(cells);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Small or impassable regions can yield fewer candidates than assigned slots.
+	if (layout && layout->Count() < Unknown20) {
+		delete layout;
+		return;
+	}
+#endif
 	if (layout == NULL) {
 		return;
 	}
@@ -3914,6 +3921,40 @@ bool MapSeedClass::Save_File(const char * file_name, const wchar_t * descr)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool MapSeedClass::Read_Client_Seed(CCINIClass const& ini, unsigned seed)
+{
+	// The generator survives matches. Missing fields must not inherit local
+	// preview settings. Validate table indices before entering the generator.
+	const auto number = [&](const char* key, int fallback = 0) {
+		return ini.Get_Int("RandomMap", key, fallback);
+	};
+	const int players = number("NumPlayers");
+	const int theater = number("Theater");
+	if (players < 2 || players > 8 || (theater != THEATER_TEMPERATE && theater != THEATER_SNOW))
+		return false;
+	NumPlayers = players;
+	Biome = theater;
+	Width = number("Width");
+	Height = number("Height");
+	MapType = number("MapType", 1);
+	Time = number("Time", 1);
+	Cliffs = number("RegionSize");
+	Hills = number("Ruggedness");
+	Accessibility = number("Accessibility");
+	WaterAmount = number("WaterAmount");
+	Tiberium = number("Tiberium");
+	TiberiumLayout = number("TiberiumLayout");
+	Vegetation = number("Vegetation");
+	Cities = number("UrbanPresence");
+	Resources = number("Resources", 1);
+	ini.Get_UnicodeString("RandomMap", "Description", L"", MapDescription, 128);
+	Fixup_Settings();
+	Seed = static_cast<int>(seed); // Keep all 32 bits after the editor's 16-bit clamp.
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00597A10
 bool MapSeedClass::Load(const char * name)
 {
@@ -4170,7 +4211,11 @@ void MapGeneratorClass::Load_Settings(void)
 }
 
 // FUNCTION: GAMEMD 0x00598960
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog, CCINIClass* client)
+#else
 void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
+#endif
 {
 	int index;
 	CellClass *cell;
@@ -4186,7 +4231,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	}
 	if (RMGCallback) RMGCallback();
 	DebugString("RMG: Init random map\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Init_Map(full_init, client)) return false;
+#else
 	Init_Map(full_init);
+#endif
 	if (RMGCallback) RMGCallback();
 	ScenarioInit++;
 	if (full_init) {
@@ -4270,8 +4319,27 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	Update_Progress(75);
 	DebugString("RMG: Creating starting points\n");
 	bool starts = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	unsigned attempts = 0;
+#endif
 	while (!starts) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (client) {
+			if (++attempts > 16) {
+				--ScenarioInit;
+				Cleanup();
+				return false;
+			}
+			// Clear only the eight spawn slots. A failed layout may have
+			// populated a subset, while the other waypoints belong to triggers.
+			for (int slot = 0; slot < 8; ++slot) Scen->Set_Waypoint(slot, CELL_NONE);
+		}
+#endif
 		starts = Generate_Starting_Points();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Generate_Starting_Points already counted contiguous waypoints.
+		if (client && DAT_00ABED0C != SeedData.NumPlayers) starts = false;
+#endif
 		if (starts) starts = Init_Start_Points();
 	}
 	DebugString("RMG: Adding tech buildings\n");
@@ -4388,6 +4456,9 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 		Update_Progress(0);
 		Progress.Clear_Dialog();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00599530
@@ -4411,7 +4482,11 @@ void MapGeneratorClass::Cleanup(void)
 static float const _waterfall_chance = 0.25f;
 
 // FUNCTION: GAMEMD 0x00599650
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool MapGeneratorClass::Init_Map(bool full_init, CCINIClass* client)
+#else
 void MapGeneratorClass::Init_Map(bool full_init)
+#endif
 {
 	static const int _width_min[] = {70, 70, 70, 80, 90, 100, 100};
 	static const int _width_max[] = {80, 80, 80, 90, 100, 110, 120};
@@ -4437,9 +4512,16 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 	CellHeight = 4;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Overlay generated geometry on the client's already parsed map so
+	// scenario rules, triggers and map-specific units survive generation.
+	CCINIClass generated;
+	CCINIClass& ini = client ? *client : generated;
+#else
 	CCINIClass ini;
 
 	ini.Clear();
+#endif
 
 	CellHeight = 4;
 
@@ -4474,11 +4556,21 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	TiberiumClass::Deinit_Tiberium_Growth_System();
 	if (!full_init) {
 		ScenarioInit++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!client)
+#endif
 		Scen->Set_Scenario_Name("");
 		if (Debug_Map) {
 			Clear_Scenario();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Read_Scenario_INI(ini, true) && client) {
+			--ScenarioInit;
+			return false;
+		}
+#else
 		Read_Scenario_INI(ini, true);
+#endif
 		Fill_In_Data();
 		Cell c(Map.PlayRect.Width / 2 + Map.PlayRect.Height / 2 + 1, Map.PlayRect.Width / 2 + Map.PlayRect.Height / 2);
 		Scen->Set_Waypoint(WAYPT_REINF, c);
@@ -4707,6 +4799,9 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		wcscpy(SeedData.MapDescription, StringTable::LoadString("TXT_RANDOM_MAP_DESCRIPTION", NULL, "D:\\ra2mdpost\\MapGen.cpp", 6746));
 #endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0059A670
@@ -6669,6 +6764,9 @@ bool MapGeneratorClass::Init_Start_Points(void)
 				for (; dir < FACING_COUNT; dir++) {
 					Cell ncell = Adjacent_Cell(node->Element, dir);
 					if (My_In_Radar(ncell) && MapRegionClass::Get_Cell_Data(ncell).SpreadID == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (node_count >= 800) break;
+#endif
 						if (Map[ncell].Is_Tile_Clear()) {
 							newnode->Element = ncell;
 							int dx = ncell.X - seed.X;

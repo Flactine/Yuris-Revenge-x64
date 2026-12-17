@@ -9,6 +9,9 @@
 
 #include "isotype.hh"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class CCINIClass;
+#endif
 class BuildingTypeClass;
 class CellClass;
 class MapPreviewClass;
@@ -201,6 +204,9 @@ class MapSeedClass : public LoadOptionsClass
 
 	public:
 		MapSeedClass(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Read_Client_Seed(CCINIClass const& ini, unsigned seed);
+#endif
 		void Reload_Description(void);
 
 		bool Save(const char * name);
@@ -269,8 +275,13 @@ class MapGeneratorClass
 		MapGeneratorClass(void);
 		~MapGeneratorClass(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Generate_Random_Map(bool full_init, HWND dialog, CCINIClass* client = nullptr);
+		bool Init_Map(bool full_init, CCINIClass* client);
+#else
 		void Generate_Random_Map(bool full_init, HWND dialog);
 		void Init_Map(bool full_init);
+#endif
 		void Cleanup(void);
 		void Update_Progress(int percent_progress);
 		void Seed_Land(void);

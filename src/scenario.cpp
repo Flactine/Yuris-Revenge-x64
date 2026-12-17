@@ -1785,6 +1785,21 @@ bool Read_Scenario_INI(char const * fname, bool)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->HasRoster() &&
+			ini.Get_Bool("Basic", "RandomMap", false)) {
+		if (!RandomMapGen.SeedData.Read_Client_Seed(ini, cfg->seed))
+			return YR::Spawn::Fail(L"Invalid [RandomMap] NumPlayers or Theater.");
+		if (const auto* error = YR::Spawn::StartError(*cfg, RandomMapGen.SeedData.NumPlayers))
+			return YR::Spawn::Fail(error);
+		Scen->IsRandom = true;
+		Scen->Set_Scenario_Name(fname);
+		if (!RandomMapGen.Generate_Random_Map(false, nullptr, &ini))
+			return YR::Spawn::Fail(L"Unable to generate the client random map.");
+		if (!YR::Spawn::ValidateStarts()) return false;
+		Session.MPGameMode->StartingPositionsToHouseBaseCells(true);
+		Multiplayer_Last_Minute_Fixups(true);
+		return true;
+	}
 	if (YR::Spawn::Enabled() && !ini.Is_Present("Map", "Size")) return false;
 #endif
 	strcpy(Scen->ScenarioName, fname);
@@ -2079,7 +2094,8 @@ again:
 	if (Session.Type != GAME_NORMAL) {
 		Scen->Read_Waypoints(ini);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!YR::Spawn::ValidateStarts()) {
+		const bool generateStarts = is_mapgen && SpawnRoster();
+		if (!generateStarts && !YR::Spawn::ValidateStarts()) {
 			--ScenarioInit;
 			return false;
 		}
@@ -2107,12 +2123,18 @@ again:
 		size = ini.Get_Rect("Map", "LocalSize", Map.LocalRect);
 		Map.Set_Local_Dimensions(size);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!generateStarts) {
+#endif
 		Session.MPGameMode->StartingPositionsToHouseBaseCells(official);
 		if (Session.WOLWelcomeChoice == 2) {
 			FUN_005EE9D0(official);
 		} else {
 			Session.MPGameMode->StartingPositionsToHouseBaseCells2(official);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+#endif
 	}
 
 #if defined(YR_X64_DX11)
