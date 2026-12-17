@@ -261,7 +261,8 @@ bool PreparePlayback(Config& request, std::wstring& error)
     }
     if (recorded.replayFile[0] ||
         !((recorded.mode == Mode::Mission && initial.mode == GAME_NORMAL) ||
-          (recorded.mode == Mode::Skirmish && initial.mode == GAME_SKIRMISH) ||
+          (recorded.mode == Mode::Skirmish && (initial.mode == GAME_SKIRMISH ||
+              (initial.mode == GAME_IPX && recorded.playerCount == 1))) ||
           (recorded.mode == Mode::Network && initial.mode == GAME_IPX))) {
         error = L"The replay header does not match the recorded x64 lobby.";
         ClosePlayback();
@@ -327,7 +328,7 @@ bool PreparePlayback(Config& request, std::wstring& error)
     navigation.seat = spectator ? -1 : recorded.replayViewPlayer;
     revealMap = spectator || !recorded.replayShroudEnabled || (recorded.HasRoster() && recorded.Observer(house));
     request = recorded;
-    playback = recorded.mode == Mode::Network ? Playback::Multiplayer : Playback::Offline;
+    playback = initial.mode == GAME_IPX ? Playback::Multiplayer : Playback::Offline;
     return true;
 }
 

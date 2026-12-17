@@ -7,7 +7,10 @@
 #include "_rules.h"
 #include "ccini.h"
 #include "globals.h"
+#include "ipxmgr.h"
+#include "wsproto.h"
 #include "houstype.h"
+#include "house.h"
 #include "mplayer.h"
 #include "multiplayer.h"
 #include "rules.h"
@@ -193,6 +196,44 @@ bool NetworkPreparation(bool guest)
     ok = ok && Check(PrepareSkirmish(cfg) && Game::ObserverMode && Session.NumPlayers == 3 &&
         Session.Players.Count() == 3 && Session.Players[guest ? 1 : 0]->Slot.SpectatorFlag != -1 &&
         ObserveRandom() == before, "virtual observer neither adds a seat nor displaces the active player");
+    cfg = Config{};
+    cfg.forceMultiplayer = true;
+    cfg.aiPlayers = 1;
+    cfg.slots[0] = {0, 2, 1};
+    cfg.slots[1] = {1, 4, 0, 1};
+    cfg.frameSendRate = 3;
+    cfg.maxAhead = 18;
+    ok = ok && Check(PrepareSkirmish(cfg) && StartLocalMultiplayer(cfg) &&
+        Session.Type == GAME_IPX && !Session.LoadGame && Session.NumPlayers == 1 &&
+        Session.Players.Count() == 1 && Session.Options.AIPlayers == 1 &&
+        Session.FrameSendRate == 3 && Session.MaxAhead == 18 && !Session.NetOpen &&
+        PacketTransport && PacketTransport->Get_Protocol() == PROTOCOL_NONE &&
+        !Ipx.Num_Connections() && !wcscmp(Session.MasterPlayerName, Session.Players[0]->Name),
+        "forced multiplayer starts the real queues without a socket or remote peers");
+    delete PacketTransport;
+    PacketTransport = nullptr;
+    {
+        HouseClass saved(&second);
+        saved.IsHuman = true;
+        saved.StartingPoint = 3;
+        saved.Scheme = Session.Color_Index_To_Scheme(0);
+        auto* previous = PlayerPtr;
+        PlayerPtr = &saved;
+        cfg.mode = Mode::Load;
+        wcscpy_s(cfg.name, L"Renamed");
+        Session.Type = GAME_SKIRMISH;
+        const auto state = ObserveRandom();
+        ok = ok && Check(RestoreLocalPlayer(cfg) && StartLocalMultiplayer(cfg) &&
+            Session.LoadGame && Session.NumPlayers == 1 && Session.Players.Count() == 1 &&
+            Session.Players[0]->Player.ID == saved.HeapID && Session.Players[0]->Get_Start() == 3 &&
+            !wcscmp(saved.UIName, L"Renamed") && !wcscmp(Session.MasterPlayerName, saved.UIName) &&
+            Session.Create_Connections() && !Ipx.Num_Connections() &&
+            Session.MasterPlayerID == saved.HeapID && ObserveRandom() == state,
+            "forced multiplayer rebinds the saved local house by ID without rerolling it");
+        PlayerPtr = previous;
+        delete PacketTransport;
+        PacketTransport = nullptr;
+    }
     Session.MPGameMode = nullptr;
     Game_Modes().Delete(&mode);
     return ok;

@@ -677,6 +677,9 @@ void Toggle_Display_Mode(bool ingame)
 // FUNCTION: GAMEMD 0x00684370
 bool Wait_For_Players_To_Load(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::LocalMultiplayer()) return true;
+#endif
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		return(true);
 	}

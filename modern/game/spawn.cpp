@@ -150,13 +150,22 @@ bool Prepare()
         char suffix[3] = "MD", path[16], value[16]{};
         ReadAssetSuffix(suffix);
         sprintf_s(path, ".\\RA2%s.INI", suffix);
-        GetPrivateProfileStringA("Debug", "WriteStatistics", "", value, sizeof value, path);
-        request.writeStatistics |= !_stricmp(value, "yes") || !_stricmp(value, "true") ||
-            !_stricmp(value, "on") || !strcmp(value, "1");
+        const auto flag = [&](const char* key) {
+            GetPrivateProfileStringA("Debug", key, "", value, sizeof value, path);
+            return !_stricmp(value, "yes") || !_stricmp(value, "true") ||
+                !_stricmp(value, "on") || !strcmp(value, "1");
+        };
+        request.writeStatistics |= flag("WriteStatistics");
+        request.forceMultiplayer |= !request.LiveNetwork() && flag("ForceMultiplayer");
     }
     Session.LoadGame = false;
     Session.Type = request.mode == Mode::Skirmish ? GAME_SKIRMISH : GAME_NORMAL;
-    if (request.mode == Mode::Load) return LoadSaved(request);
+    if (request.mode == Mode::Load) {
+        if (!LoadSaved(request)) return false;
+        // The save, not the launcher's dummy map or current name, owns this seat.
+        if (Session.Type != GAME_SKIRMISH) request.forceMultiplayer = false;
+        return !request.LocalMultiplayer() || (RestoreLocalPlayer(request) && StartLocalMultiplayer(request));
+    }
     // A resumed match uses the stored map. Rebuild the local-first transport
     // nodes from the new endpoints without starting the client's dummy map.
     if (request.LiveNetwork() && request.saveGame[0])
@@ -171,6 +180,7 @@ bool Prepare()
     Options.GameSpeed = Session.Options.GameSpeed = request.gameSpeed;
     if (request.HasRoster()) {
         if (!PrepareSkirmish(request)) return false;
+        if (request.LocalMultiplayer()) return StartLocalMultiplayer(request);
         return !request.LiveNetwork() || StartNetwork(request);
     }
 

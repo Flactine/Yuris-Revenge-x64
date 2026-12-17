@@ -140,6 +140,41 @@ bool PrepareNetworkPlayers(const Config& config, const AISlotsType& ai)
 }
 }
 
+bool RestoreLocalPlayer(const Config& config)
+{
+    if (!config.LocalMultiplayer() || config.mode != Mode::Load || Session.Type != GAME_SKIRMISH ||
+        !PlayerPtr || !PlayerPtr->Class || !PlayerPtr->IsHuman ||
+        unsigned(PlayerPtr->HeapID) >= unsigned(Houses.Count()) || Houses[PlayerPtr->HeapID] != PlayerPtr)
+        return Fail(L"Could not identify the local player in this skirmish save.");
+
+    // A local save restores the house graph, not the lobby. Do not reroll slots
+    // or replace any saved AI, alliance, starting position or RNG state.
+    Clear_Vector(&Session.Players);
+    auto* node = new NodeNameType{};
+    if (!node || !Session.Players.Add(node)) {
+        delete node;
+        return Fail(L"Could not restore the local multiplayer seat.");
+    }
+    PlayerName::local.Set(Session.Handle, config.name);
+    wcsncpy_s(node->Name, config.name, _TRUNCATE);
+    wcsncpy_s(PlayerPtr->UIName, node->Name, _TRUNCATE);
+    node->Set_Country(PlayerPtr->Class->HeapID);
+    // The save stores a scheme, not its UI index. Resolve it once on load
+    // against at most 16 configured colors, never against the object list.
+    int color = 0;
+    while (color < AresUI::PlayerColors.Count && Session.Color_Index_To_Scheme(color) != PlayerPtr->Scheme)
+        ++color;
+    node->Set_Color(color);
+    node->Set_Start(PlayerPtr->StartingPoint);
+    node->Set_Team(-1);
+    node->Slot.SpectatorFlag = DAT_00AC1198 == PlayerPtr ? -1 : 0;
+    node->Player.ID = PlayerPtr->HeapID;
+    node->Player.SquadID = PlayerPtr->SquadID;
+    Session.NumPlayers = 1;
+    Session.MasterPlayerID = node->Player.ID;
+    return true;
+}
+
 bool PrepareSkirmish(Config& config)
 {
     const bool network = config.mode == Mode::Network;

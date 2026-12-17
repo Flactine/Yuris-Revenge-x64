@@ -141,6 +141,15 @@ static void SpawnConfigChecks()
     Check(parse("[Settings]\nLoadSaveGame=yes\nSaveGameName=SAVE0001.SAV\nGameSpeed=3\n") &&
         cfg.mode == Mode::Load && cfg.gameSpeed == 3,
         "a client-launched campaign save honors the requested speed");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nForceMultiplayer=yes\nAIPlayers=7\nFrameSendRate=3\n") &&
+        cfg.LocalMultiplayer() && !cfg.LiveNetwork() && cfg.HasRoster() && cfg.aiPlayers == 7 &&
+        cfg.playerCount == 1 && cfg.frameSendRate == 3 && cfg.maxAhead == 18 &&
+        parse("[Settings]\nScenario=spawnmap.ini\nForceMultiplayer=yes\nIsSinglePlayer=yes") &&
+        cfg.mode == Mode::Mission && !cfg.LocalMultiplayer() &&
+        parse("[Settings]\nForceMultiplayer=yes\nReplayFile=test.yrpl") && !cfg.LocalMultiplayer() &&
+        parse("[Settings]\nForceMultiplayer=1\nLoadSaveGame=1\nSaveGameName=SAVE0001.SAV") &&
+        cfg.mode == Mode::Load && cfg.LocalMultiplayer() && !cfg.LiveNetwork(),
+        "forced multiplayer keeps one local seat, defers saves and excludes missions and playback");
     auto rejected = [&](const char* extra) {
         return !parse(std::string("[Settings]\nScenario=spawnmap.ini\n") + extra) && !error.empty();
     };
@@ -148,7 +157,9 @@ static void SpawnConfigChecks()
         rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=89") &&
         rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=90x"),
         "observer marker cannot replace a player or AI start or admit invalid waypoints");
-    Check(rejected("PlayerCount=2") && rejected("[Other1]\nName=second") && rejected("ForceMultiplayer=True") &&
+    Check(rejected("PlayerCount=2") && rejected("[Other1]\nName=second") && rejected("ForceMultiplayer=maybe") &&
+        rejected("ForceMultiplayer=yes\n[Other1]\nName=second") &&
+        rejected("ForceMultiplayer=yes\nFrameSendRate=0") && rejected("ForceMultiplayer=yes\n[Tunnel]\nPort=5000") &&
         rejected("[Tunnel]\nPort=5000") && rejected("ReplayFile=../x.yrpl"),
         "spawn refuses incomplete network and playback requests before launching an offline scenario");
     Check(rejected("AIPlayers=8") && rejected("Seed=4294967296") && rejected("GameSpeed=1x") &&

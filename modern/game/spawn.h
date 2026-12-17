@@ -76,6 +76,7 @@ struct Config {
             replayViewPlayer > 0 && replayViewPlayer < playerCount && replayViewPlayer < 8 ? replayViewPlayer : 0;
     }
     bool replayFreeCamera = false, replayShowSelections = true, replayShowChatAndBeacons = true;
+    bool forceMultiplayer = false;
     bool recordReplay = false;
     char replayFileOut[260] = "replay.yrrp";
     bool writeStatistics = false;
@@ -105,6 +106,11 @@ struct Config {
     const wchar_t* DisplayName(const wchar_t* name) const { return quickMatch ? L"Player" : name; }
     bool HasRoster() const { return mode == Mode::Skirmish || mode == Mode::Network; }
     // A recorded multiplayer lobby still needs all its houses, but no transport.
+    // A single local seat can exercise multiplayer simulation without peers.
+    bool LocalMultiplayer() const {
+        return forceMultiplayer && !replayFile[0] && playerCount == 1 &&
+            (mode == Mode::Skirmish || mode == Mode::Load);
+    }
     bool LiveNetwork() const { return mode == Mode::Network && !replayFile[0]; }
     // Initial spectators can stay for the AI battle. Promoting one defeated
     // player must never change the shared decision on that peer alone.
@@ -144,6 +150,8 @@ bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
 bool ReadConfig(Config& cfg, std::wstring& error);
 const wchar_t* StartError(const Config& config, int count);
 bool PrepareSkirmish(Config& config);
+bool RestoreLocalPlayer(const Config& config);
+bool StartLocalMultiplayer(const Config& config);
 void ConfigureNetworkNode(NodeNameType& node, const Config& config, int index);
 bool IsInitialObserver(const HouseClass* house);
 bool ValidateStarts();
@@ -157,6 +165,11 @@ void FlushStatistics();
 bool Failed();
 void Enable();
 const Config* Current();
+inline bool LocalMultiplayer()
+{
+    const auto* cfg = Current();
+    return cfg && cfg->LocalMultiplayer();
+}
 inline const Config* NetworkConfig()
 {
     const auto* cfg = Current();

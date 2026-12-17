@@ -352,7 +352,11 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	info.Set_Campaign_Number(Scen->Campaign);
 	info.Set_Scenario_Number(Scen->Scenario);
 	info.Set_Executable_Name("SUN.EXE");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	info.Set_Game_Type(Session.Type == GAME_IPX && YR::Spawn::LocalMultiplayer() ? GAME_SKIRMISH : Session.Type);
+#else
 	info.Set_Game_Type(Session.Type);
+#endif
 
 	FILETIME time;
 	CoFileTimeNow(&time);
@@ -795,7 +799,7 @@ bool Put_All(IStream * stream, int save_net)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH ||
-		(Session.Type == GAME_IPX && YR::Spawn::NetworkConfig())) {
+		(Session.Type == GAME_IPX && (YR::Spawn::NetworkConfig() || YR::Spawn::LocalMultiplayer()))) {
 		FUN_004068E0("Writing Session.Options\n");
 #else
 	if (Session.Type == GAME_SKIRMISH) {

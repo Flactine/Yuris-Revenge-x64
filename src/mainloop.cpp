@@ -810,7 +810,7 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 	}
 	static YR::Spawn::AutoSaveRotation rotation;
 	if (!cfg.autoSaveInterval || !cfg.autoSaveCount || Session.Play ||
-		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)) return;
+		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && !cfg.LocalMultiplayer())) return;
 	const auto slot = rotation.Due(cfg, YR::Common::Scenario().generation, unsigned(Frame));
 	if (!slot) return;
 

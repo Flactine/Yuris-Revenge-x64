@@ -41,6 +41,36 @@ bool MapChecksum(const char* path, unsigned& value)
     return true;
 }
 
+// The stock multiplayer pump services IPX queues even with zero connections.
+// Supply only the queue lifecycle. Never initialize Winsock or bind a port.
+class LocalTransport final : public WinsockInterfaceClass {
+public:
+    bool Open_Socket(SOCKET) override { return true; }
+    bool Start_Listening() override { return true; }
+    void Stop_Listening() override {}
+    void Close_Socket() override {}
+    int Read(void*, int&, void*, int&, unsigned short&) override { return 0; }
+    void WriteTo(void*, int, void*, int, bool, bool, unsigned short) override {}
+    void Broadcast(void*, int, bool) override {}
+};
+
+void ConfigureSession(const Config& config)
+{
+    FUN_0053F1F0(1);
+    if (config.quickMatch) {
+        Session.EnableMultiplayerDebug = Session.DrawMPDebugStats = false;
+        Game::EnableMPSyncDebug = false;
+    }
+    Session.NetOpen = false;
+    Session.ViaPacketRouter = false;
+    Session.UsePacketRouter = false;
+    Session.UniqueID = config.gameID;
+    Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
+    Session.FrameSendRate = config.frameSendRate;
+    Session.MaxAhead = config.maxAhead;
+    Session.LatencyFudge = Session.PrecalcMaxAhead = Session.PrecalcDesiredFrameRate = 0;
+}
+
 // A spawned game has a fixed roster, no lobby discovery. The queue and
 // retransmission protocol above this layer is the ordinary LAN game code.
 class SpawnTransport final : public WinsockInterfaceClass {
@@ -215,6 +245,34 @@ public:
 bool CheckRestoredPlayers(std::uint32_t frame);
 void BindRestoredObserver(const Config& config);
 
+bool StartLocalMultiplayer(const Config& config)
+{
+    if (!config.LocalMultiplayer() || Session.Type != GAME_SKIRMISH || PacketTransport ||
+        Session.NumPlayers != 1 || Session.Players.Count() != 1 || !Session.Players[0])
+        return Fail(L"Forced multiplayer requires exactly one local skirmish player.");
+
+    auto& local = *Session.Players[0];
+    NetNumType net{};
+    NetNodeType address{};
+    local.Address.Set_Address(net, address, 0);
+    Session.HostAddress = local.Address;
+    wcsncpy_s(Session.MasterPlayerName, local.Name, _TRUNCATE);
+    wcsncpy_s(Session.GameName, local.Name, _TRUNCATE);
+    Session.Type = GAME_IPX;
+    ConfigureSession(config);
+    PacketTransport = new LocalTransport;
+    if (!Ipx.Init() || Ipx.Num_Connections() != 0) {
+        delete PacketTransport;
+        PacketTransport = nullptr;
+        Session.Type = GAME_SKIRMISH;
+        return Fail(L"Unable to initialize local multiplayer queues.");
+    }
+    Session.LoadGame = config.mode == Mode::Load;
+    Session.EmergencySave = false;
+    Ipx.Set_Timing(30, static_cast<unsigned>(-1), 600);
+    return true;
+}
+
 bool StartNetwork(Config& config)
 {
     if (PacketTransport || Session.Players.Count() != config.playerCount)
@@ -240,19 +298,7 @@ bool StartNetwork(Config& config)
     } else if (!MapChecksum(config.scenario, config.networkMap)) {
         return Fail(L"Unable to read the multiplayer map.");
     }
-    FUN_0053F1F0(1);
-    if (config.quickMatch) {
-        Session.EnableMultiplayerDebug = Session.DrawMPDebugStats = false;
-        Game::EnableMPSyncDebug = false;
-    }
-    Session.NetOpen = false;
-    Session.ViaPacketRouter = false;
-    Session.UsePacketRouter = false;
-    Session.UniqueID = config.gameID;
-    Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
-    Session.FrameSendRate = config.frameSendRate;
-    Session.MaxAhead = config.maxAhead;
-    Session.LatencyFudge = Session.PrecalcMaxAhead = Session.PrecalcDesiredFrameRate = 0;
+    ConfigureSession(config);
     match.BindSnapshot(config.networkMap, config.resumeFrame, config.resumeCRC);
     auto* transport = new SpawnTransport(config, match);
     PacketTransport = transport;

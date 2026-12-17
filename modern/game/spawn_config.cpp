@@ -130,24 +130,10 @@ bool ReadAddress(const char* text, char (&ip)[16], bool allowZero)
     return true;
 }
 
-bool ReadNetwork(const Reader& read, Config& cfg)
+bool ReadTiming(const Reader& read, Config& cfg)
 {
     auto reject = [&](const wchar_t* message) { read.error = message; return false; };
-    if (!read.Get("Host") || !read.Get("GameID") || !read.Get("Seed"))
-        return reject(L"Network matches require Host, GameID and Seed in [Settings].");
-    read.Flag("Host", cfg.host);
-    read.Number("GameID", cfg.gameID, 0, UINT32_MAX);
     read.Number("Protocol", cfg.protocol, 0, INT_MAX);
-    read.Number("ConnTimeout", cfg.connTimeout, 1, INT_MAX);
-    read.Number("ReconnectTimeout", cfg.reconnectTimeout, 1, INT_MAX);
-    read.Flag("DisableChat", cfg.disableChat);
-    read.Flag("QuickMatch", cfg.quickMatch);
-    read.Flag("FrameAwareGate", cfg.frameAwareGate);
-    read.Flag("FastRetransmit", cfg.delivery.fast);
-    read.Flag("RetransmitBackoff", cfg.delivery.backoff);
-    read.Flag("PacketRedundancy", cfg.delivery.redundant);
-    read.Flag("AdaptiveRedundancy", cfg.delivery.adaptive);
-    read.Number("RedundancyCopies", cfg.delivery.copies, 1, 2);
     // Timing events enforce at least three send intervals. FrameInfo.Delay
     // carries that many frames in a single byte.
     read.Number("FrameSendRate", cfg.frameSendRate, 1, UINT8_MAX / 3);
@@ -169,6 +155,27 @@ bool ReadNetwork(const Reader& read, Config& cfg)
     if (!read.error.empty()) return false;
     if (cfg.protocol != 0 && cfg.protocol != 2)
         return reject(L"Network matches require the same Protocol=0 or Protocol=2 on all x64 players.");
+    return true;
+}
+
+bool ReadNetwork(const Reader& read, Config& cfg)
+{
+    auto reject = [&](const wchar_t* message) { read.error = message; return false; };
+    if (!read.Get("Host") || !read.Get("GameID") || !read.Get("Seed"))
+        return reject(L"Network matches require Host, GameID and Seed in [Settings].");
+    read.Flag("Host", cfg.host);
+    read.Number("GameID", cfg.gameID, 0, UINT32_MAX);
+    read.Number("ConnTimeout", cfg.connTimeout, 1, INT_MAX);
+    read.Number("ReconnectTimeout", cfg.reconnectTimeout, 1, INT_MAX);
+    read.Flag("DisableChat", cfg.disableChat);
+    read.Flag("QuickMatch", cfg.quickMatch);
+    read.Flag("FrameAwareGate", cfg.frameAwareGate);
+    read.Flag("FastRetransmit", cfg.delivery.fast);
+    read.Flag("RetransmitBackoff", cfg.delivery.backoff);
+    read.Flag("PacketRedundancy", cfg.delivery.redundant);
+    read.Flag("AdaptiveRedundancy", cfg.delivery.adaptive);
+    read.Number("RedundancyCopies", cfg.delivery.copies, 1, 2);
+    if (!ReadTiming(read, cfg)) return false;
     if (read.ini.Is_Present("Tunnel")) {
         read.Number("Port", cfg.tunnelPort, 1, UINT16_MAX, "Tunnel");
         if (!cfg.tunnelPort || !ReadAddress(read.Get("Ip", "Tunnel"), cfg.tunnelIp, false))
@@ -347,7 +354,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     const bool network = humans > 1;
     if (network && mission)
         return reject(L"Campaign missions cannot be launched as multiplayer matches.");
-    if (!network && (force || ini.Is_Present("Tunnel") || read.Get("Host") || read.Get("GameID")))
+    if (!network && (ini.Is_Present("Tunnel") || (!force && (read.Get("Host") || read.Get("GameID")))))
         return reject(L"Network matches require at least two human players.");
     for (int i = 1; i <= 8; ++i) {
         char other[16];
@@ -359,6 +366,11 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     Config cfg;
     cfg.playerCount = humans;
     cfg.mode = network ? Mode::Network : load ? Mode::Load : mission ? Mode::Mission : Mode::Skirmish;
+    cfg.forceMultiplayer = force && !network && !mission;
+    if (cfg.LocalMultiplayer()) {
+        if (!ReadTiming(read, cfg)) return false;
+        read.Number("GameID", cfg.gameID, 0, UINT32_MAX);
+    }
     // On load the client may emit a dummy spawnmap.ini. Never start it.
     if (load) {
         const auto* file = read.Get("SaveGameName");
