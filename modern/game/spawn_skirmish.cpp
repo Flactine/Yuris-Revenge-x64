@@ -40,6 +40,41 @@ bool IsInitialObserver(const HouseClass* house)
     return house == DAT_00AC1198;
 }
 
+// Session nodes were rebuilt from this launch. Validate every restored human
+// house before Create_Connections indexes Houses or assigns current endpoints.
+bool CheckRestoredPlayers(std::uint32_t frame)
+{
+    const auto* cfg = NetworkConfig();
+    if (!cfg || unsigned(Frame) != frame || Session.Players.Count() != cfg->playerCount ||
+        Houses.Count() < cfg->playerCount + cfg->aiPlayers || PlayerPtr != Houses[cfg->players[0].house])
+        return false;
+    for (int i = 0; i < cfg->playerCount; ++i) {
+        const int id = cfg->players[i].house;
+        auto* house = Houses[id];
+        auto* node = Session.Players[i];
+        if (!house || !node || house->HeapID != id || !house->IsHuman || house->LostConnection ||
+            wcsncmp(node->Name, house->UIName, 20)) return false;
+        if (node->Player.ID != id) return false;
+    }
+    return true;
+}
+
+void BindRestoredObserver(const Config& cfg)
+{
+    DAT_00AC1198 = nullptr;
+    // The launcher's first entry is local, including multi-observer matches.
+    if (cfg.hasSpectators) {
+        for (int i = 0; i < cfg.playerCount; ++i) {
+            const int id = cfg.players[i].house;
+            if (cfg.Observer(id)) {
+                DAT_00AC1198 = Houses[id];
+                break;
+            }
+        }
+    }
+    Game::ObserverMode = DAT_00AC1198 == PlayerPtr || (PlayerPtr->IsDefeated && cfg.defeatedBecomesObserver);
+}
+
 void ConfigureNetworkNode(NodeNameType& node, const Config& config, int index)
 {
     const auto& peer = config.players[index];
@@ -163,7 +198,7 @@ bool PrepareSkirmish(const Config& config)
     Session.NumPlayers = humans;
     Session.ScenarioIsOfficial = false;
     Session.ScenarioDigest[0] = 0;
-    Session.ScenarioFileLength = CCFileClass(config.scenario).Size();
+    Session.ScenarioFileLength = config.saveGame[0] ? 0 : CCFileClass(config.scenario).Size();
     Session.ScenarioMaxPlayers = 8;
     strcpy_s(Session.ScenarioFileName, config.scenario);
     BuildLevel = config.techLevel;

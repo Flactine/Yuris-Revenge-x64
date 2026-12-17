@@ -57,7 +57,8 @@ class SwizzleManagerClass : public ISwizzle
 
 		virtual HRESULT STDMETHODCALLTYPE Reset(void) override;
 		// Validate scenario roots while the batch still owns every staged object.
-		HRESULT ResolveChecked(bool (*validate)());
+		HRESULT ResolveChecked(bool (*validate)(), bool (*extra)(const void *) = nullptr,
+			const void *context = nullptr);
 		void Discard(void);
 		// Optional derived-state hook, invoked once after fixups or cancellation.
 		void (*FinishObjectLinks)(bool resolved) = nullptr;

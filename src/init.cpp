@@ -1458,7 +1458,7 @@ restart:
 		Game::ObserverMode = false;
 		Session.Suspended = 0;
 		if (!YR::Spawn::Prepare()) return false;
-		gameloaded = spawn->mode == YR::Spawn::Mode::Load;
+		gameloaded = spawn->mode == YR::Spawn::Mode::Load || spawn->resumeFrame != 0;
 		if (spawn->mode == YR::Spawn::Mode::Mission) {
 			new (&Environment) EnvironmentClass;
 			selection = 8;

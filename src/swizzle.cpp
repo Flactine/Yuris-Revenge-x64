@@ -40,10 +40,11 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Reset(void)
 	return ResolveChecked(nullptr);
 }
 
-HRESULT SwizzleManagerClass::ResolveChecked(bool (*validate)())
+HRESULT SwizzleManagerClass::ResolveChecked(bool (*validate)(), bool (*extra)(const void *),
+	const void *context)
 {
 	HRESULT result = FAILED(Status) ? Status : Process_Tables();
-	if (SUCCEEDED(result) && validate && !validate()) {
+	if (SUCCEEDED(result) && ((validate && !validate()) || (extra && !extra(context)))) {
 		// The validator reads the fixed-up graph without modifying it. On
 		// rejection every slot must be cleared before any owner is destroyed.
 		for (int i = 0; i < RequestTable.Count(); ++i) {

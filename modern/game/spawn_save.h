@@ -38,13 +38,42 @@ struct AutoSaveRotation {
     }
 };
 
+// Coalesce synchronous SAVEGAME events. Never write from inside Queue_AI.
+// A new scenario (including a restored game) starts a fresh interval.
+struct NetworkSaveSchedule {
+    std::uint64_t generation = 0;
+    unsigned start = 0;
+    bool pending = false;
+
+    void Begin(std::uint64_t current, unsigned frame)
+    {
+        generation = current;
+        start = frame;
+        pending = false;
+    }
+
+    bool Due(const Config& cfg, std::uint64_t current, unsigned frame)
+    {
+        if (!cfg.LiveNetwork() || cfg.disableSaveLoad || generation != current) {
+            pending = false;
+            return false;
+        }
+        if (!pending && (!cfg.autoSaveInterval || frame - start < cfg.autoSaveInterval)) return false;
+        pending = false;
+        start = frame;
+        return true;
+    }
+};
+inline NetworkSaveSchedule networkSaves;
+
 // CnCNet lists only top-level .SAV files and sends the basename in spawn.ini.
 // A campaign's automatic save can derive from a scenario in a subdirectory.
 inline std::string SavePath(const char* name, const Config* config = Current())
 {
     if (!name) return {};
     const auto dot = strrchr(name, '.');
-    if (!config || !dot || _stricmp(dot, ".sav") != 0) return name;
+    if (!config || !dot) return name;
+    if (_stricmp(dot, ".sav") && (!config->LiveNetwork() || _stricmp(dot, ".net"))) return name;
     std::string path(name);
     const auto slash = path.find_last_of("\\/");
     if (slash != std::string::npos) path.erase(0, slash + 1);

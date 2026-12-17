@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "game/spawn_save.h"
 #endif
 #include "geometry.h"
 #include "rect.h"
@@ -825,6 +826,13 @@ void EventClass::Execute(void)
 			break;
 
 		case SAVEGAME:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Spawn::Enabled()) {
+				if (YR::Spawn::NetworkConfig() && Session.Type == GAME_IPX && !Session.Play)
+					YR::Spawn::networkSaves.pending = true;
+				break;
+			}
+#endif
 			if (SpecialDialog == SDLG_NONE) {
 				CDTimerClass<SystemTimerClass> timer;
 				timer = TICKS_PER_SECOND * 4;

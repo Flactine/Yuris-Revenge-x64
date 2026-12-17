@@ -154,6 +154,17 @@ static void SpawnConfigChecks()
     const auto withNetworkSettings = [&](const std::string& settings) {
         return parse(room + settings + "Host=True\n" + first + peer + second + houses);
     };
+    const std::string resume = "LoadSaveGame=yes\nSaveGameName=SVGM_001.NET\n";
+    Check(withNetworkSettings(resume + "SavedGameDir=Profiles/Games\nAutoSaveInterval=9\n"
+        "ShowMPSaveGameButton=no\nEnableReplayRecording=yes\n") && cfg.LiveNetwork() &&
+        !cfg.recordReplay && cfg.autoSaveInterval == 9 && !cfg.showMPSaveGameButton &&
+        !strcmp(cfg.saveGame, "SVGM_001.NET") && !strcmp(cfg.savedGameDir, "Profiles\\Games"),
+        "client network resume keeps the roster and disables fresh recording");
+    Check(!withNetworkSettings(resume + "DisableSaveLoad=yes\n") &&
+        !withNetworkSettings(resume + "SavedGameDir=..\\outside\n") &&
+        !withNetworkSettings("LoadSaveGame=yes\nSaveGameName=sub/SVGM_001.NET\n") &&
+        !withNetworkSettings("LoadSaveGame=yes\nSaveGameName=CON.net\n") &&
+        !parse("[Settings]\n" + resume), "network saves cannot cross modes or escape the client directory");
     bool allowed[8] = {true, true};
     Check(withNetworkSettings("QuickMatch=yes\nDisableChat=1\nConnTimeout=1200\nReconnectTimeout=600\n") &&
         cfg.quickMatch && cfg.disableChat && cfg.connTimeout == 1200 && cfg.reconnectTimeout == 600 &&
@@ -346,7 +357,7 @@ static void SpawnConfigChecks()
         invalid(direct, "Seed=0", "") && invalid(direct, "Host=True", "") && invalid(direct, "GameID=42", "") &&
         invalid(direct, "Host=True", "Host=Yes\nIsSinglePlayer=1") &&
         invalid(direct, "Host=True", "Host=Yes\nLoadSaveGame=Yes\nSaveGameName=game.SAV"),
-        "spawn network rejects unsupported timing, incomplete game metadata, missions and saved games");
+        "spawn network rejects unsupported timing, incomplete game metadata, missions and offline saves");
     Check(invalid(direct, "Other1", "Other2") && invalid(direct, "PlayerCount=2", "PlayerCount=3") &&
         invalid(direct, "AIPlayers=1", "AIPlayers=7") && invalid(full, "127.0.0.2", "127.0.0.1") &&
         invalid(direct, "Name=Plum", "Name=PEAR") && invalid(direct, "Name=Plum", "Name=12345678901234567890") &&

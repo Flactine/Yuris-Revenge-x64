@@ -80,7 +80,8 @@ CompatibilityCheckExecutables=WDLauncher.exe,gamemd_x64.exe
 - `[CreditsFactor] Multi2=1.5` 将第二个席位的开局资金设为 `Credits` 的 1.5 倍，小数部分舍去。联机时真人按颜色编号升序排列，AI 接在其后。
 - `[Settings]` 中可用 `DefeatedBecomesObserver=yes` 让战败者在对局继续时转为观察者，用 `ContinueWithoutHumans=yes` 让最后一名真人出局后 AI 继续对战。两项默认关闭，已有开局观察者的对局仍可观看 AI 决出胜负。
 - 房主和多名客机玩家可以同时观战。每名观察者占用八个席位中的一个并参与同步，不占用地图出生点，不列入结算排名。多人观战仍待实际联机验证。
-- 此入口不加载 Syringe 或 32 位插件。暂不支持与 32 位客户端混玩、联机读档、录像回放和客户端成就上报。
+- [联机存档与恢复](modern/MIGRATION.md#联机存档与恢复)处于实验阶段。保留原对局席位，每人使用自己在同一帧保存的文件。允许更新网络地址和端口，仍待跨机实测。
+- 此入口不加载 Syringe 或 32 位插件。暂不支持与 32 位客户端混玩、旧引擎录像和客户端成就上报。
 
 ### 可选的 Bink 动画支持
 

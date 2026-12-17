@@ -10,6 +10,7 @@
 #include "saveformat.h"
 #include "savever.h"
 #include "persistence/load_scenario.h"
+#include "persistence/network_save.h"
 #include "persistence/save_file.h"
 #include "persistence/save_stream.h"
 #include <optional>
@@ -18,7 +19,7 @@ extern "C" const CLSID CLSID_CompressStream;
 void __cdecl FUN_004068E0(char const *format, ...);
 _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 
-static bool ReadOfflineGame(const char *file_name, ILockBytes *memory)
+static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave::NetworkLoad *network = nullptr)
 {
 	// A notification is read-only. Reject reentry before constructing a
 	// transition, otherwise rejection itself would recursively notify.
@@ -44,10 +45,11 @@ static bool ReadOfflineGame(const char *file_name, ILockBytes *memory)
 		if (FAILED(info.Load(storage)) || !info.MatchesNativeFormat()) {
 			return false;
 		}
-		// This entry point reads an offline scenario.
-		// Reject renamed network saves before pausing or clearing the game.
+		// The caller selects the permitted game type, never the file name.
 		const int type = info.Get_Game_Type();
-		if (!NativeSave::IsOffline(type)) return false;
+		if (network) {
+			if (type != NativeSave::Network || !network->checkPlayers || !network->record.Read(storage)) return false;
+		} else if (!NativeSave::IsOffline(type)) return false;
 
 		IStreamPtr content;
 		if (FAILED(storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &content))) {
@@ -75,9 +77,15 @@ static bool ReadOfflineGame(const char *file_name, ILockBytes *memory)
 		const HRESULT unlinked = link->Unlink_Stream(nullptr);
 		loaded = loaded && SUCCEEDED(unlinked);
 	}
+	// Validate restored players while the swizzle batch still owns the graph.
+	// A failed match must revoke every resolved slot before disposal.
+	const auto checkNetwork = [](const void* context) {
+		const auto* request = static_cast<const NativeSave::NetworkLoad*>(context);
+		return !request || request->checkPlayers(request->record.frame);
+	};
 	// Close the file first. Only transfer ownership once the restored roots
 	// also belong to the scenario registries.
-	loaded = loaded && saved && SUCCEEDED(Swizzler.ResolveChecked(NativeSave::ValidateScenarioRoots));
+	loaded = loaded && saved && SUCCEEDED(Swizzler.ResolveChecked(NativeSave::ValidateScenarioRoots, checkNetwork, network));
 	pending.reset();
 	if (!loaded) {
 		NativeSave::DiscardScenarioRestore();
@@ -94,14 +102,19 @@ static bool ReadOfflineGame(const char *file_name, ILockBytes *memory)
 	return true;
 }
 
+bool NativeSave::LoadNetwork(const char* file, NetworkLoad& request)
+{
+	return ReadNativeGame(file, nullptr, &request);
+}
+
 bool Load_Game(const char *file_name)
 {
-	return ReadOfflineGame(file_name, nullptr);
+	return ReadNativeGame(file_name, nullptr);
 }
 
 bool Load_Replay_Checkpoint(ILockBytes *memory)
 {
-	return memory && ReadOfflineGame("replay checkpoint", memory);
+	return memory && ReadNativeGame("replay checkpoint", memory);
 }
 
 #endif

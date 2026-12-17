@@ -79,7 +79,7 @@ struct Reader {
     }
 };
 
-enum class LocalPath { Map, Save, Directory, Replay };
+enum class LocalPath { Map, Save, NetworkSave, Directory, Replay };
 
 bool SafePath(std::string_view path, LocalPath kind)
 {
@@ -97,13 +97,14 @@ bool SafePath(std::string_view path, LocalPath kind)
         if (stem.size() == 4 && stem[3] >= '0' && stem[3] <= '9' &&
             (!_strnicmp(stem.data(), "COM", 3) || !_strnicmp(stem.data(), "LPT", 3))) return false;
         if (end == path.npos) break;
-        if (kind == LocalPath::Save) return false;
+        if (kind == LocalPath::Save || kind == LocalPath::NetworkSave) return false;
         path.remove_prefix(end + 1);
     }
     if (kind == LocalPath::Directory) return true;
     const auto dot = path.rfind('.');
     if (dot == path.npos) return false;
     const char* ext = path.data() + dot;
+    if (kind == LocalPath::NetworkSave) return !_stricmp(ext, ".net");
     if (kind == LocalPath::Replay) return !_stricmp(ext, ".yrrp") || !_stricmp(ext, ".yrpl");
     return kind == LocalPath::Save ? !_stricmp(ext, ".sav") :
         !_stricmp(ext, ".ini") || !_stricmp(ext, ".map") || !_stricmp(ext, ".yrm") || !_stricmp(ext, ".mpr");
@@ -327,8 +328,8 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         return true;
     }
     const bool network = humans > 1;
-    if (network && (load || mission))
-        return reject(L"Only new multiplayer matches are supported, without missions or saved games.");
+    if (network && mission)
+        return reject(L"Campaign missions cannot be launched as multiplayer matches.");
     if (!network && (force || ini.Is_Present("Tunnel") || read.Get("Host") || read.Get("GameID")))
         return reject(L"Network matches require at least two human players.");
     for (int i = 1; i <= 8; ++i) {
@@ -344,10 +345,13 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
     // On load the client may emit a dummy spawnmap.ini. Never start it.
     if (load) {
         const auto* file = read.Get("SaveGameName");
-        if (!file || strlen(file) >= sizeof cfg.saveGame || !SafePath(file, LocalPath::Save))
-            return reject(L"Expected a local .SAV filename in [Settings] SaveGameName.");
+        const auto kind = network ? LocalPath::NetworkSave : LocalPath::Save;
+        if (!file || strlen(file) >= sizeof cfg.saveGame || !SafePath(file, kind))
+            return reject(network ? L"Expected a local .NET filename in [Settings] SaveGameName."
+                                  : L"Expected a local .SAV filename in [Settings] SaveGameName.");
         strcpy_s(cfg.saveGame, file);
-    } else {
+    }
+    if (!load || (network && read.Get("Scenario"))) {
         const auto* file = read.Get("Scenario");
         if (!file || strlen(file) >= sizeof cfg.scenario || !SafePath(file, LocalPath::Map))
             return reject(L"Expected a relative map filename in [Settings] Scenario.");
@@ -384,7 +388,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         read.Flag("Observer.ShowAIOnSidebar", cfg.observerShowAI);
         read.Text("UIGameMode", cfg.uiGameMode);
     }
-    if (!network) {
+    {
         if (const auto* dir = read.Get("SavedGameDir")) {
             std::string path(dir);
             if (path.size() >= sizeof cfg.savedGameDir)
@@ -397,6 +401,11 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         }
         read.Flag("DisableSaveLoad", cfg.disableSaveLoad);
         read.Number("AutoSaveInterval", cfg.autoSaveInterval, 0, INT_MAX);
+    }
+    if (network) {
+        read.Flag("ShowMPSaveGameButton", cfg.showMPSaveGameButton);
+        if (load && cfg.disableSaveLoad) return reject(L"DisableSaveLoad blocks network saves.");
+    } else {
         read.Number("AutoSaveCount", cfg.autoSaveCount, 0, INT_MAX);
         read.Number("NextAutoSaveNumber", cfg.nextAutoSaveNumber, 0, INT_MAX);
         if (cfg.autoSaveCount) cfg.nextAutoSaveNumber %= cfg.autoSaveCount;

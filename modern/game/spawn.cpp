@@ -12,7 +12,7 @@
 #include <windows.h>
 
 namespace YR::Spawn {
-bool StartNetwork(const Config& config);
+bool StartNetwork(Config& config);
 namespace {
 bool requested = false;
 bool failed = false;
@@ -143,7 +143,7 @@ bool Prepare()
     if (!(Replay::Playing() && Replay::navigation.restarting) && !ReadConfig(request, error))
         return Fail(error.c_str());
     if (request.replayFile[0] && !Replay::PreparePlayback(request, error)) return Fail(error.c_str());
-    if (request.mode != Mode::Network && (request.mode == Mode::Load || !request.disableSaveLoad)
+    if (!Replay::Playing() && (request.mode == Mode::Load || !request.disableSaveLoad)
         && !CheckSaveDirectory(request, false))
         return Fail(L"Cannot access [Settings] SavedGameDir. Use a local folder without links or junctions.");
     if (request.mode != Mode::Mission && !Replay::Playing()) {
@@ -157,6 +157,10 @@ bool Prepare()
     Session.LoadGame = false;
     Session.Type = request.mode == Mode::Skirmish ? GAME_SKIRMISH : GAME_NORMAL;
     if (request.mode == Mode::Load) return LoadSaved(request);
+    // A resumed match uses the stored map. Rebuild the local-first transport
+    // nodes from the new endpoints without starting the client's dummy map.
+    if (request.LiveNetwork() && request.saveGame[0])
+        return PrepareSkirmish(request) && StartNetwork(request);
     if (strlen(request.scenario) < 5 || !CCFileClass(request.scenario).Is_Available()) {
         wchar_t message[384]{};
         swprintf_s(message, L"Cannot find the spawn.ini scenario '%ls' in the game directory or loaded MIX files.",

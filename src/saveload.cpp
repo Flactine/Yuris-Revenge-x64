@@ -25,6 +25,8 @@
 #include "game/ares_bounty.h"
 #include "game/common_rule_config.h"
 #include "game/spawn_save.h"
+#include "persistence/network_save.h"
+extern unsigned int DAT_00AC51FC;
 #include "game/spawn_replay.h"
 #include "game/sidebar_scale.h"
 #include "tracker.h"
@@ -298,7 +300,7 @@ bool Put_All(IStream * stream, int save_net);
 
 // FUNCTION: GAMEMD 0x0067CEF0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static bool WriteOfflineGame(const char *file_name, const wchar_t *descr, ILockBytes *memory)
+static bool WriteNativeGame(const char *file_name, const wchar_t *descr, ILockBytes *memory)
 {
 	if (!YR::Common::Engine::CanSave()) return false;
 	NativeSave::PendingFile pending;
@@ -359,6 +361,14 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	info.Set_Play_Time(time);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(info.Save(storage))) return false;
+	static_assert(GAME_IPX == NativeSave::Network);
+	if (Session.Type == GAME_IPX) {
+		if (const auto* cfg = YR::Spawn::NetworkConfig()) {
+			const NativeSave::NetworkRecord record{cfg->networkKey, unsigned(PlayerPtr->HeapID),
+				cfg->networkMap, unsigned(Frame), DAT_00AC51FC};
+			if (memory || !record.Write(storage)) return false;
+		}
+	}
 	// CnCNet's OLE reader uses this optional stream to recover custom mission
 	// resources before launching the save. It is outside the scenario graph.
 	if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->customMissionID && Session.Type == GAME_NORMAL) {
@@ -434,12 +444,12 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool Save_Game(const char *file_name, const wchar_t *descr, bool)
 {
-	return WriteOfflineGame(file_name, descr, nullptr);
+	return WriteNativeGame(file_name, descr, nullptr);
 }
 
 bool Save_Replay_Checkpoint(ILockBytes *memory)
 {
-	return memory && WriteOfflineGame("replay checkpoint", L"Replay", memory);
+	return memory && WriteNativeGame("replay checkpoint", L"Replay", memory);
 }
 #endif
 
@@ -784,7 +794,8 @@ bool Put_All(IStream * stream, int save_net)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH ||
+		(Session.Type == GAME_IPX && YR::Spawn::NetworkConfig())) {
 		FUN_004068E0("Writing Session.Options\n");
 #else
 	if (Session.Type == GAME_SKIRMISH) {
@@ -1370,7 +1381,8 @@ bool Get_All(IStream * stream, bool save_net)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH ||
+		(Session.Type == GAME_IPX && YR::Spawn::NetworkConfig())) {
 		FUN_004068E0("Reading Session.Options\n");
 #else
 	if (Session.Type == GAME_SKIRMISH) {
@@ -1382,7 +1394,7 @@ bool Get_All(IStream * stream, bool save_net)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Direct launches never entered the lobby to bind the saved mode.
-		if (Session.Type == GAME_SKIRMISH && YR::Spawn::Enabled()) {
+		if ((Session.Type == GAME_SKIRMISH || Session.Type == GAME_IPX) && YR::Spawn::Enabled()) {
 			Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
 			if (!Session.MPGameMode) return false;
 		}

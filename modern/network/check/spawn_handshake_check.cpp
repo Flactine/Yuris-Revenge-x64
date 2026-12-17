@@ -142,6 +142,36 @@ void NegativeCases()
         Message packet(other);
         return receiver.Accept(1, packet.bytes, packet.size) && receiver.Failed() && !receiver.Complete();
     };
+    auto resumed = host;
+    resumed.resumeFrame = 8000;
+    resumed.resumeCRC = 354;
+    Check(rejects(Handshake(resumed, 1, 2, 3)), "resuming peers cannot join a fresh match");
+    auto other = guest;
+    other.players[0].port = 54000;
+    Check(Handshake(host, 1, 2, 3).MatchKey() == Handshake(other, 1, 2, 3).MatchKey(),
+        "local-first order and new endpoint do not change the save key");
+    const auto acceptsResume = [&] {
+        Handshake receiver(other, 1, 2, 3);
+        Message packet(Handshake(resumed, 1, 2, 3));
+        return receiver.Accept(1, packet.bytes, packet.size) && !receiver.Failed();
+    };
+    other.resumeFrame = resumed.resumeFrame;
+    other.resumeCRC = resumed.resumeCRC;
+    Check(acceptsResume(), "same multiplayer snapshot");
+    Handshake bound(host, 1, 2, 3);
+    bound.BindSnapshot(1234, resumed.resumeFrame, resumed.resumeCRC);
+    Message snapshot(bound);
+    Handshake loading(other, 1, 2, 3, 1234);
+    Check(loading.Accept(1, snapshot.bytes, snapshot.size) && !loading.Failed(),
+        "late binding the saved map and frame reuses the original match digest");
+    ++other.resumeCRC;
+    Check(!acceptsResume(), "different snapshot checksum");
+    other.resumeCRC = resumed.resumeCRC;
+    ++other.resumeFrame;
+    Check(!acceptsResume(), "different restored frame");
+    other = guest;
+    ++other.autoSaveInterval;
+    Check(rejects(Handshake(other, 1, 2, 3)), "different network save interval");
     Check(rejects(Handshake(host, 1, 2, 3, 1234)), "different map with the same file name");
     Handshake waiting(host, 1, 2, 3, 1234), mismatch(guest, 1, 2, 3);
     Message hello(waiting);

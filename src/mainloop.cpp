@@ -802,6 +802,12 @@ ReplayView replay_view;
 
 static void Client_Autosave(const YR::Spawn::Config& cfg)
 {
+	if (cfg.LiveNetwork()) {
+		auto& schedule = YR::Spawn::networkSaves;
+		const auto generation = YR::Common::Scenario().generation;
+		if (generation != schedule.generation) schedule.Begin(generation, unsigned(Frame));
+		return;
+	}
 	static YR::Spawn::AutoSaveRotation rotation;
 	if (!cfg.autoSaveInterval || !cfg.autoSaveCount || Session.Play ||
 		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)) return;
@@ -1211,6 +1217,21 @@ bool Main_Loop(void)
 		Planning_Update();
 		DAT_00ABCD58 = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The snapshot resumes at the next simulation frame, after Queue_AI,
+		// deferred deletions and planning cleanup have all finished.
+		if (GameActive && Session.Type == GAME_IPX && !Session.Play) {
+			if (const auto* cfg = YR::Spawn::NetworkConfig(); cfg &&
+				YR::Spawn::networkSaves.Due(*cfg, YR::Common::Scenario().generation, unsigned(Frame))) {
+				FrameCost::Timer save_cost(FrameCost::AutoSave);
+				const auto* title = StringTable::LoadString("TXT_MULTIPLAYER_GAME", nullptr, __FILE__, __LINE__);
+				const bool ok = Session.NumPlayers == cfg->playerCount &&
+					Save_Game("SAVEGAME.NET", title ? title : L"Multiplayer", false);
+				const auto* message = StringTable::LoadString(ok ? "TXT_GAME_WAS_SAVED" : "TXT_ERROR_SAVING_GAME",
+					nullptr, __FILE__, __LINE__);
+				if (message) Session.Messages.Add_Message(nullptr, 0, message, PlayerPtr->Scheme, TPF_TEXT,
+					int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
+			}
+		}
 		if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: Main_Loop returned", S_OK);
 #endif
 		return !GameActive;

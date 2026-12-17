@@ -56,6 +56,34 @@ static void SpawnLoadChecks()
     cfg.mode = Mode::Network;
     Check(!loaded.Due(cfg, 4, 15100), "network sessions never emit offline autosaves");
 
+    NetworkSaveSchedule schedule;
+    cfg.disableSaveLoad = false;
+    cfg.autoSaveInterval = 10;
+    cfg.autoSaveCount = 0;
+    schedule.Begin(17, 900);
+    Check(SavePath("SAVEGAME.NET", &cfg) == "Saved Games\\SAVEGAME.NET" &&
+        SavePath("SVGM_012.net", &cfg) == "Saved Games\\SVGM_012.net" &&
+        !schedule.Due(cfg, 17, 909) && schedule.Due(cfg, 17, 910),
+        "restored network interval uses the saved frame and ignores offline rotation");
+    schedule.pending = true;
+    Check(schedule.Due(cfg, 17, 913) && !schedule.Due(cfg, 17, 920) && schedule.Due(cfg, 17, 923),
+        "manual network save restarts the automatic interval");
+    schedule.pending = true;
+    Check(schedule.Due(cfg, 17, 933) && !schedule.Due(cfg, 17, 933), "one write for simultaneous requests");
+    cfg.autoSaveInterval = 0;
+    schedule.pending = true;
+    Check(schedule.Due(cfg, 17, 934) && !schedule.Due(cfg, 17, 999), "manual-only network saves");
+    schedule.pending = true;
+    schedule.Begin(18, 0);
+    Check(!schedule.Due(cfg, 18, 1), "no stale save across games");
+    cfg.disableSaveLoad = true;
+    schedule.pending = true;
+    Check(!schedule.Due(cfg, 18, 2) && !schedule.pending, "disabled network save discarded");
+    cfg.disableSaveLoad = false;
+    strcpy_s(cfg.replayFile, "replay.yrrp");
+    schedule.pending = true;
+    Check(!schedule.Due(cfg, 18, 3), "replays never write network saves");
+
     Check(parse(mission) && !strcmp(cfg.savedGameDir, "Saved Games"), "default saved-game directory");
     Check(SavePath("SAVE0001.SAV", &cfg) == "Saved Games\\SAVE0001.SAV" &&
         SavePath("*.SAV", &cfg) == "Saved Games\\*.SAV",

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "network/spawn_handshake.h"
+#include "game/spawn_save.h"
+#include "persistence/network_save.h"
+#include "goptions.h"
 #include "geometry.h"
 #include "ccfile.h"
 #include "crc.h"
@@ -87,9 +90,7 @@ class SpawnTransport final : public WinsockInterfaceClass {
     }
 
 public:
-    SpawnTransport(const Config& cfg, unsigned mapCrc) : config(cfg),
-        hello(cfg, RulesClass::Get_Rule_Unique_ID(), RulesClass::Get_AI_Unique_ID(),
-            RulesClass::Get_Art_Unique_ID(), mapCrc) {}
+    SpawnTransport(const Config& cfg, const Handshake& match) : config(cfg), hello(match) {}
 
     ~SpawnTransport() override { Discard_In_Buffers(); }
 
@@ -211,13 +212,34 @@ public:
 };
 }
 
-bool StartNetwork(const Config& config)
+bool CheckRestoredPlayers(std::uint32_t frame);
+void BindRestoredObserver(const Config& config);
+
+bool StartNetwork(Config& config)
 {
     if (PacketTransport || Session.Players.Count() != config.playerCount)
         return Fail(L"Network session was not initialized correctly.");
-    unsigned mapCrc;
-    if (!MapChecksum(config.scenario, mapCrc))
+    // Capture the launch rules before a scenario applies any map overrides.
+    Handshake match(config, RulesClass::Get_Rule_Unique_ID(), RulesClass::Get_AI_Unique_ID(),
+        RulesClass::Get_Art_Unique_ID(), 0);
+    if (match.Failed()) return Fail(L"Invalid network roster.");
+    config.networkKey = match.MatchKey();
+    if (config.saveGame[0]) {
+        NativeSave::NetworkLoad load{{config.networkKey, unsigned(config.players[0].house), 0, 0, 0},
+            CheckRestoredPlayers};
+        const auto path = SavePath(config.saveGame, &config);
+        if (!NativeSave::LoadNetwork(path.c_str(), load))
+            return Fail(L"Cannot resume this .NET save. Use your own x64 save for the same match and player slots.");
+        BindRestoredObserver(config);
+        config.networkMap = load.record.map;
+        config.resumeFrame = load.record.frame;
+        config.resumeCRC = load.record.crc;
+        Session.LoadGame = true;
+        Session.EmergencySave = false;
+        Options.GameSpeed = Session.Options.GameSpeed;
+    } else if (!MapChecksum(config.scenario, config.networkMap)) {
         return Fail(L"Unable to read the multiplayer map.");
+    }
     FUN_0053F1F0(1);
     if (config.quickMatch) {
         Session.EnableMultiplayerDebug = Session.DrawMPDebugStats = false;
@@ -231,7 +253,8 @@ bool StartNetwork(const Config& config)
     Session.FrameSendRate = config.frameSendRate;
     Session.MaxAhead = config.maxAhead;
     Session.LatencyFudge = Session.PrecalcMaxAhead = Session.PrecalcDesiredFrameRate = 0;
-    auto* transport = new SpawnTransport(config, mapCrc);
+    match.BindSnapshot(config.networkMap, config.resumeFrame, config.resumeCRC);
+    auto* transport = new SpawnTransport(config, match);
     PacketTransport = transport;
     const auto abort = [&](const wchar_t* message) {
         PacketTransport = nullptr;

@@ -47,7 +47,10 @@ struct Config {
     int credits = 10000, unitCount = 0, techLevel = 10;
     int campaignID = -1, humanDifficulty = 1, computerDifficulty = 1, customMissionID = 0;
     unsigned autoSaveInterval = 7200, autoSaveCount = 5, nextAutoSaveNumber = 0;
-    bool disableSaveLoad = false;
+    bool disableSaveLoad = false, showMPSaveGameButton = true;
+    // Populated by the native network launcher only, never accepted from INI.
+    std::uint64_t networkKey = 0;
+    std::uint32_t networkMap = 0, resumeFrame = 0, resumeCRC = 0;
     char replayFile[260]{};
     int replayKeyframeInterval = 0, replayKeyframeStorageLimitMB = 512;
     int replayPlaybackSpeed = 0; // Target FPS; zero follows the recorded speed.

@@ -34,12 +34,16 @@ class Handshake {
     // Compute the comparison value once per launch. Config is local-first
     // and holds endpoint and display data that legitimately differ by peer.
     // Hash the common settings and active MultiN slots in house order only.
-    static std::uint64_t Digest(const Config& cfg, const int byHouse[8], std::uint32_t mapCrc)
+    static std::uint64_t Digest(const Config& cfg, const int byHouse[8])
     {
         std::uint64_t result = 14695981039346656037ULL;
         const auto add = [&](std::uint32_t value) {
             result = (result ^ value) * 1099511628211ULL;
         };
+        // Old peers save mid-event. Require the same frame boundary and timer.
+        add(0x4e455401);
+        add(cfg.disableSaveLoad);
+        add(cfg.disableSaveLoad ? 0 : cfg.autoSaveInterval);
         add(cfg.protocol);
         add(cfg.frameSendRate);
         add(cfg.maxAhead);
@@ -67,8 +71,6 @@ class Handshake {
         add(cfg.playerCount);
         add(cfg.aiPlayers);
         add(cfg.aiDifficulty);
-        // Different maps can have the same launcher-generated file name.
-        add(mapCrc);
         for (unsigned char ch : cfg.scenario) {
             add(ch);
             if (!ch) break;
@@ -94,6 +96,25 @@ class Handshake {
     }
 
 public:
+    // Once per launch, after the original map or the save has been read.
+    // No second pass over the roster, rules INI or game mode list.
+    void BindSnapshot(std::uint32_t map, std::uint32_t frame, std::uint32_t crc)
+    {
+        if (!map && !frame) return;
+        for (auto word : {map, frame, crc})
+            local.settings = (local.settings ^ word) * 1099511628211ULL;
+    }
+
+    // Before binding a map or a resume frame, this identifies the original
+    // match independently of the client's local-first order and UDP endpoints.
+    std::uint64_t MatchKey() const
+    {
+        auto key = local.settings;
+        for (auto word : {local.gameID, local.seed, local.rules, local.ai, local.art})
+            key = (key ^ word) * 1099511628211ULL;
+        return key;
+    }
+
     Handshake(const Config& cfg, std::uint32_t rules, std::uint32_t ai, std::uint32_t art,
               std::uint32_t mapCrc = 0)
     {
@@ -118,7 +139,8 @@ public:
         }
         local.gameID = cfg.gameID;
         local.seed = cfg.seed;
-        local.settings = Digest(cfg, byHouse, mapCrc);
+        local.settings = Digest(cfg, byHouse);
+        if (mapCrc || cfg.resumeFrame) BindSnapshot(mapCrc, cfg.resumeFrame, cfg.resumeCRC);
         local.rules = rules;
         local.ai = ai;
         local.art = art;

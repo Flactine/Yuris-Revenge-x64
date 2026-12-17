@@ -152,6 +152,10 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 	static CDTimerClass<SystemTimerClass> LatencyTimer;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_IPX && LOWORD(wparam) == IDC_SAVE_GAME) {
+		const auto* cfg = YR::Spawn::NetworkConfig();
+		if (!cfg || !cfg->showMPSaveGameButton || Session.Play) return TRUE;
+	}
 	if (YR::Spawn::SaveLoadDisabled() && (LOWORD(wparam) == IDC_SAVE_GAME ||
 		LOWORD(wparam) == IDC_LOAD_GAME || LOWORD(wparam) == IDC_DELETE_GAME)) return TRUE;
 #endif
@@ -357,6 +361,13 @@ void Game_Options_On_INITDIALOG(HWND window)
 		if (handle) {
 			EnableWindow(handle, present);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else if (Session.Type == GAME_IPX) {
+		const auto* cfg = YR::Spawn::NetworkConfig();
+		if (auto button = GetDlgItem(window, IDC_SAVE_GAME))
+			ShowWindow(button, cfg && cfg->showMPSaveGameButton && !cfg->disableSaveLoad && !Session.Play
+				? SW_SHOW : SW_HIDE);
+#endif
 	} else if (Session.Type == GAME_INTERNET && !Session.MultiplayerObserver) {
 		handle = GetDlgItem(window, 0x3EF);
 		if (handle) {

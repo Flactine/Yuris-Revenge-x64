@@ -6,6 +6,7 @@
 #include "saveformat.h"
 #include "savever.h"
 #include "save_file.h"
+#include "network_save.h"
 #include "saveload.h"
 #include "load_scenario.h"
 #include "load_reference.h"
@@ -110,7 +111,8 @@ public:
 };
 
 HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
-    unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false, int gameType = 0)
+    unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false, int gameType = 0,
+    const NativeSave::NetworkRecord* network = nullptr)
 {
     NativeSave::PendingFile pending;
     HRESULT result = pending.Prepare(file.name.c_str());
@@ -123,6 +125,7 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     metadata.Set_Internal_Version(layout);
     metadata.Set_Game_Type(gameType);
     metadata.Set_Scenario_Description(L"self-made x64 reference graph");
+    if (network && !network->Write(storage)) return E_FAIL;
     result = metadata.Save(storage);
     if (FAILED(result)) return result;
     IStreamPtr contents;
@@ -579,6 +582,45 @@ void CheckProductionLoad(const SaveFixture &file)
         "retry from Idle publishes only N05 and cannot reactivate the failed generation");
     Require(StopObservingScenario(3, CheckLoadBoundary) && StopObservingScenario(2, Record),
         "remove management recorders");
+    ScenarioFixture multiplayer{{}, file};
+    scenario = &multiplayer;
+    NativeSave::NetworkRecord stamp{0x12345678abcdef00ull, 1, 122, 9900, 77};
+    NativeSave::NetworkLoad request{stamp, [](std::uint32_t frame) { return frame == 9900; }};
+    const auto resume = [&] { return NativeSave::LoadNetwork(file.name.c_str(), request); };
+    const auto publish = [&](const NativeSave::NetworkRecord* record) {
+        Require(Save(file, SaveFormat::Version, SaveFormat::Layout, false, false, NativeSave::Network,
+            record) == S_OK, "publish network save");
+    };
+    Require(!resume(), "network reader refuses offline payloads");
+    publish(nullptr);
+    Require(!resume(), "missing network stream");
+    auto incompatible = stamp;
+    --incompatible.revision;
+    publish(&incompatible);
+    Require(!resume(), "reject old network layout");
+    incompatible = stamp;
+    ++incompatible.protocol;
+    publish(&incompatible);
+    Require(!resume(), "reject incompatible network protocol");
+    publish(&stamp);
+    request.record.house = 0;
+    Require(!resume(), "another local player");
+    request.record = stamp;
+    ++request.record.match;
+    Require(!resume() && !Load_Game(file.name.c_str()) && !multiplayer.paused && !multiplayer.objectReads,
+        "wrong match and wrong mode rejected before retiring the current world");
+    request.record = stamp;
+    incompatible = stamp;
+    ++incompatible.frame;
+    publish(&incompatible);
+    Require(!resume() && !multiplayer.finished && Scenario().phase == Phase::Idle,
+        "inconsistent restored frame cannot activate");
+    ScenarioFixture resumed{{}, file};
+    scenario = &resumed;
+    publish(&stamp);
+    Require(resume() && resumed.finished && resumed.type == NativeSave::Network &&
+        request.record.frame == 9900 && request.record.crc == 77 && request.record.map == 122,
+        "network save retry restores the graph, map and synchronization point");
     scenario = nullptr;
     Require(CoRevokeClassObject(cookie) == S_OK, "revoke test compression class");
     std::puts("x64 Load_Game: file and compression failures preserve the scenario, same-version retry succeeds, incomplete loads release streams and requests");

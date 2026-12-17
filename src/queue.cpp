@@ -972,7 +972,13 @@ static void __fastcall Queue_AI_Multiplayer(void)
 
 		for (i = 0; i < MAX_PLAYERS - 1; i++) {
 			Session.PlayerLatency[i] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// The initial barrier has already confirmed this restored frame.
+			// Zero would immediately stall both peers waiting for MaxAhead.
+			TheirFrameSync[i].frame = Session.LoadGame && YR::Spawn::NetworkConfig() ? Frame : 0;
+#else
 			TheirFrameSync[i].frame = 0;
+#endif
 		}
 
 		net->Reset_Response_Time(true);

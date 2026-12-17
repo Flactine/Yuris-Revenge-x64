@@ -80,7 +80,8 @@ Some older clients pin the game to a single logical processor. If the game stutt
 - In `[CreditsFactor]`, `Multi2=1.5` gives the second slot 1.5 times the starting `Credits`, rounded down. Network games order humans by ascending color ID, followed by AI players.
 - In `[Settings]`, `DefeatedBecomesObserver=yes` promotes a defeated player to observer if play continues. `ContinueWithoutHumans=yes` keeps the remaining AI players fighting after the last human falls. Both default to off. Initial spectators can still watch the AI finish.
 - Hosts and guests can observe the same match. Each observer counts toward the eight slots and joins synchronization without reserving a map start or appearing in the score table. Multiple observers still need live multiplayer testing.
-- This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, multiplayer saves, replay playback and client achievement reporting are unsupported.
+- Multiplayer saves are experimental. Resume with the original roster and each player's own save from the same frame. The client can change addresses and ports. Live multi-PC testing is pending.
+- This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, legacy replays and client achievement reporting are unsupported.
 
 ### Optional Bink video playback
 
