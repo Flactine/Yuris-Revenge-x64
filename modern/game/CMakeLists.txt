@@ -133,7 +133,7 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     shell32 advapi32 version ws2_32 wsock32 dxguid dsound imm32
     d3d11 dxgi d3dcompiler dwrite)
 
-set(YR_PHOBOS_DIR "${CMAKE_SOURCE_DIR}/../Phobos-x64" CACHE PATH "Optional native Phobos checkout")
+set(YR_PHOBOS_DIR "" CACHE PATH "Opt in to a joint build with this Phobos checkout")
 if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
     add_subdirectory("${YR_PHOBOS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/phobos")
 endif()

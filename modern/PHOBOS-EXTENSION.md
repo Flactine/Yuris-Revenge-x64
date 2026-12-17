@@ -2,7 +2,7 @@
 
 目标是在同一份 gamemd_x64.exe 上按需加载 Phobos-x64.dll。卸下 DLL 后引擎仍能独立运行。主机和插件分别构建，旧版 Win32 Phobos.dll 继续服务原版游戏。
 
-插件现位于同级独立 Git 仓库 [Phobos-x64](../../Phobos-x64/README.md)。引擎保留接口和游戏对象接点。独立构建的 DLL 在 Phobos-x64/build/v145-x64/Release，联合构建的 DLL 在 ra2-decomp/build/v145-x64/modern/game/Release。两者由同一份源码生成。引擎可通过 CMake 的 YR_PHOBOS_DIR 设置插件路径，设为空可仅构建引擎。
+插件现位于同级独立 Git 仓库 [Phobos-x64](../../Phobos-x64/README.md)。引擎保留接口和游戏对象接点。独立构建的 DLL 在 Phobos-x64/build/v145-x64/Release，联合构建的 DLL 在 ra2-decomp/build/v145-x64/modern/game/Release。两者由同一份源码生成。引擎默认独立构建。联合构建时显式指定 `YR_PHOBOS_DIR`。旧构建目录可能缓存了相邻仓库路径，传 `-DYR_PHOBOS_DIR=` 即可清除。
 
 ## 范围和分工
 
@@ -89,7 +89,7 @@ P02、P03 仅先处理本地显示。任何改变模拟结果的部分都依赖 
 使用仓库的 VS2026 v145 x64 环境和现有 CMake 预设，命令从仓库根目录执行。插件目标只依赖 [C 接口](game/extensions/extension.h) 和标准库，构建 DLL 本身不需要重编游戏对象。首次使用 V2 需要一并更新引擎。
 
 ```powershell
-cmake --preset v145-x64
+cmake --preset v145-x64 -DYR_PHOBOS_DIR=../Phobos-x64
 cmake --build --preset v145-x64 --target yr_game_x64 yr_phobos yr_extension_check yr_phobos_check
 ctest --preset v145-x64 -R '^(yr_phobos_check|yr_extension_check)$'
 .\tools\test-native-ares.ps1 -Configuration Release -SkipBuild -Suite phobos
