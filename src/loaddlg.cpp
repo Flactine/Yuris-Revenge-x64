@@ -8,6 +8,7 @@
 #include "../modern/dialog_data.h"
 #include "saveformat.h"
 #include "game/spawn_save.h"
+#include "persistence/client_save.h"
 #include "unicode_text.h"
 
 namespace {
@@ -871,7 +872,11 @@ bool LoadOptionsClass::Load_File(const char * file_name)
 	Session.Pause();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool loaded = Load_Game(YR::Spawn::SavePath(file_name).c_str());
+	const auto path = YR::Spawn::SavePath(file_name);
+	NativeSave::ClientSave values;
+	const bool client = YR::Spawn::Enabled();
+	const bool loaded = client ? NativeSave::LoadLocal(path.c_str(), values) : Load_Game(path.c_str());
+	if (client && loaded) YR::Spawn::RestoreClientSettings(values.mission, values.speed);
 #else
 	bool loaded = Load_Game(file_name);
 #endif

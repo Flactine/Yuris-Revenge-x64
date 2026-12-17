@@ -26,6 +26,7 @@
 #include "game/common_rule_config.h"
 #include "game/spawn_save.h"
 #include "persistence/network_save.h"
+#include "persistence/client_save.h"
 extern unsigned int DAT_00AC51FC;
 #include "game/spawn_replay.h"
 #include "game/sidebar_scale.h"
@@ -373,13 +374,12 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 			if (memory || !record.Write(storage)) return false;
 		}
 	}
-	// CnCNet's OLE reader uses this optional stream to recover custom mission
-	// resources before launching the save. It is outside the scenario graph.
-	if (const auto* spawn = YR::Spawn::Current(); spawn && spawn->customMissionID && Session.Type == GAME_NORMAL) {
-		IStreamPtr mission;
-		if (FAILED(storage->CreateStream(L"CustomMissionID", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
-			0, 0, &mission)) || FAILED(Write_Exact(mission, &spawn->customMissionID, sizeof(spawn->customMissionID))))
-			return false;
+	// The client reads these streams without opening the simulation payload.
+	if (const auto* spawn = YR::Spawn::Current(); spawn && !memory &&
+		(NativeSave::IsOffline(Session.Type) || spawn->LocalMultiplayer())) {
+		const NativeSave::ClientSave values{
+			Session.Type == GAME_NORMAL ? spawn->customMissionID : 0, Options.GameSpeed};
+		if (!values.Write(storage)) return false;
 	}
 #else
 	info.Save(storage);
@@ -1797,7 +1797,16 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 	if (FAILED(result)) {
 		return(false);
 	}
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Filter the existing file list on its open handle. Explicit client loads
+	// recover the mission from the selected file instead of filtering it.
+	if (const auto* cfg = YR::Spawn::Current()) {
+		int mission = 0;
+		if (info->Get_Game_Type() == GAME_NORMAL &&
+			!NativeSave::ClientSave::ReadNumber(storage, L"CustomMissionID", mission)) return false;
+		if (mission != (Session.Type == GAME_NORMAL ? cfg->customMissionID : 0)) return false;
+	}
+#endif
 	return(true);
 }
 

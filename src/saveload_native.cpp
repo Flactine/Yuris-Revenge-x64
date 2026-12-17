@@ -11,6 +11,7 @@
 #include "savever.h"
 #include "persistence/load_scenario.h"
 #include "persistence/network_save.h"
+#include "persistence/client_save.h"
 #include "persistence/save_file.h"
 #include "persistence/save_stream.h"
 #include <optional>
@@ -19,7 +20,8 @@ extern "C" const CLSID CLSID_CompressStream;
 void __cdecl FUN_004068E0(char const *format, ...);
 _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 
-static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave::NetworkLoad *network = nullptr)
+static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave::NetworkLoad *network = nullptr,
+	NativeSave::ClientSave *client = nullptr)
 {
 	// A notification is read-only. Reject reentry before constructing a
 	// transition, otherwise rejection itself would recursively notify.
@@ -30,6 +32,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 
 	FUN_004068E0("\nLOADING GAME [%s]\n", file_name);
 
+	NativeSave::ClientSave values;
 	bool loaded;
 	std::optional<SwizzleLoadScope> pending;
 	std::optional<NativeSave::RandomState> previous, saved;
@@ -50,6 +53,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		if (network) {
 			if (type != NativeSave::Network || !network->checkPlayers || !network->record.Read(storage)) return false;
 		} else if (!NativeSave::IsOffline(type)) return false;
+		if (client && !values.Read(storage, type == NativeSave::Campaign)) return false;
 
 		IStreamPtr content;
 		if (FAILED(storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &content))) {
@@ -97,6 +101,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	// Constructors, pointer fixups and activation are outside simulation time.
 	// Observers must see exactly the state at the saved frame.
 	NativeSave::RestoreRandom(*saved);
+	if (client) *client = values;
 	transition.Commit();
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return true;
@@ -105,6 +110,11 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 bool NativeSave::LoadNetwork(const char* file, NetworkLoad& request)
 {
 	return ReadNativeGame(file, nullptr, &request);
+}
+
+bool NativeSave::LoadLocal(const char* path, ClientSave& values)
+{
+	return ReadNativeGame(path, nullptr, nullptr, &values);
 }
 
 bool Load_Game(const char *file_name)

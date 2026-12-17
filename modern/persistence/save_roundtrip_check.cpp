@@ -7,6 +7,7 @@
 #include "savever.h"
 #include "save_file.h"
 #include "network_save.h"
+#include "client_save.h"
 #include "saveload.h"
 #include "load_scenario.h"
 #include "load_reference.h"
@@ -112,7 +113,7 @@ public:
 
 HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false, int gameType = 0,
-    const NativeSave::NetworkRecord* network = nullptr)
+    const NativeSave::NetworkRecord* network = nullptr, const NativeSave::ClientSave* client = nullptr)
 {
     NativeSave::PendingFile pending;
     HRESULT result = pending.Prepare(file.name.c_str());
@@ -126,6 +127,7 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     metadata.Set_Game_Type(gameType);
     metadata.Set_Scenario_Description(L"self-made x64 reference graph");
     if (network && !network->Write(storage)) return E_FAIL;
+    if (client && !client->Write(storage)) return E_FAIL;
     result = metadata.Save(storage);
     if (FAILED(result)) return result;
     IStreamPtr contents;
@@ -582,6 +584,35 @@ void CheckProductionLoad(const SaveFixture &file)
         "retry from Idle publishes only N05 and cannot reactivate the failed generation");
     Require(StopObservingScenario(3, CheckLoadBoundary) && StopObservingScenario(2, Record),
         "remove management recorders");
+    ScenarioFixture campaign{{}, file};
+    scenario = &campaign;
+    const NativeSave::ClientSave saved{777, 0};
+    NativeSave::ClientSave loaded{19, 2};
+    Require(Save(file, SaveFormat::Version, SaveFormat::Layout, false, false,
+        NativeSave::Campaign, nullptr, &saved) == S_OK, "publish client mission and fastest speed");
+    {
+        IStoragePtr storage;
+        Require(StgOpenStorage(file.path.c_str(), nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            nullptr, 0, &storage) == S_OK, "open client metadata fixture");
+        NativeSave::ClientSave check;
+        Require(check.Read(storage, false) && !check.mission && check.speed == 0,
+            "skirmish ignores campaign IDs and retains speed zero");
+        Require(check.WriteNumber(storage, L"GameSpeed", 7) && check.Read(storage, true) &&
+            check.speed == -1 && check.mission == 777, "invalid speed falls back independently");
+        IStreamPtr truncated;
+        Require(storage->CreateStream(L"CustomMissionID", STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE,
+            0, 0, &truncated) == S_OK, "create incomplete mission id");
+    }
+    Require(!NativeSave::LoadLocal(file.name.c_str(), loaded) && !campaign.paused &&
+        loaded.mission == 19 && loaded.speed == 2, "bad client metadata cannot change the active mission");
+    Require(Save(file, SaveFormat::Version, SaveFormat::Layout, false, false,
+        NativeSave::Campaign, nullptr, &saved) == S_OK && NativeSave::LoadLocal(file.name.c_str(), loaded) &&
+        campaign.finished && loaded.mission == 777 && loaded.speed == 0, "restore client mission and speed");
+    ScenarioFixture ordinary{{}, file};
+    scenario = &ordinary;
+    save();
+    Require(NativeSave::LoadLocal(file.name.c_str(), loaded) && ordinary.finished &&
+        loaded.mission == 0 && loaded.speed == -1, "missing client streams clear the prior mission and speed");
     ScenarioFixture multiplayer{{}, file};
     scenario = &multiplayer;
     NativeSave::NetworkRecord stamp{0x12345678abcdef00ull, 1, 122, 9900, 77};

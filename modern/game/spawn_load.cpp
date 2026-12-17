@@ -5,7 +5,6 @@
 #include "geometry.h"
 #include "loaddlg.h"
 #include "globals.h"
-#include "goptions.h"
 
 namespace YR::Spawn {
 bool CheckSaveDirectory(const Config& config, bool create)
@@ -47,8 +46,6 @@ bool LoadSaved(const Config& config)
     if (!LoadOptionsClass().Load_File(config.saveGame))
         return Fail(L"Unable to load the .SAV file from [Settings] SavedGameDir. Select a local campaign or skirmish save from this x64 build.");
 
-    Options.GameSpeed = config.gameSpeed;
-    Session.Options.GameSpeed = config.gameSpeed;
     return true;
 }
 }

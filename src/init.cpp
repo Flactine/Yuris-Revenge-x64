@@ -1963,6 +1963,7 @@ restart:
 				? static_cast<CampaignType>(id) : CAMPAIGN_NONE;
 			if (!Start_Scenario(spawn->scenario, mission, campaign))
 				return YR::Spawn::Fail(L"Unable to start the scenario specified in spawn.ini.");
+			if (mission && spawn->customMissionID) Scen->IsEndOfGame = true;
 		} else
 #endif
 		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Session.Play) {

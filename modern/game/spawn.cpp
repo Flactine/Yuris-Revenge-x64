@@ -136,6 +136,15 @@ const char* MissionSection(const char* scenario)
     return requested && request.readMissionSection && request.missionSection[0] ? request.missionSection : scenario;
 }
 
+void RestoreClientSettings(int mission, int speed)
+{
+    request.customMissionID = Session.Type == GAME_NORMAL ? mission : 0;
+    if (request.customMissionID) Scen->IsEndOfGame = true;
+    if (unsigned(speed) > 6) speed = Session.Options.GameSpeed;
+    if (unsigned(speed) > 6) speed = request.gameSpeed;
+    Options.GameSpeed = Session.Options.GameSpeed = request.gameSpeed = speed;
+}
+
 bool Prepare()
 {
     std::wstring error;
