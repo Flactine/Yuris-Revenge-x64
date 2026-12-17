@@ -839,6 +839,16 @@ static bool Execute(SuperClass &sw, Cell const &cell, bool player)
     }
 }
 
+static bool ScheduleDelivery(SuperClass &sw, Cell const &cell)
+{
+    const int delay = sw.Class->SW.Deferment < 0 ? 20 : sw.Class->SW.Deferment;
+    if (!sw.Class->Delivery.Delivery.Count() || Frame > INT_MAX - delay) return false;
+    sw.DeliveryFrame = Frame + delay;
+    sw.DeliveryX = cell.X;
+    sw.DeliveryY = cell.Y;
+    return true;
+}
+
 static void Activated(SuperClass &sw, Cell const &cell)
 {
     int sound = sw.Class->ActivationSound;
@@ -849,6 +859,44 @@ static void Activated(SuperClass &sw, Cell const &cell)
 
 }
 namespace YR::Common::SuperWeapons {
+// Trigger actions 505/506 can use a configured but ungranted weapon. Never
+// grant it temporarily or send an order through the player/AI purchase path.
+Result Engine::ExecuteMapStrike(SuperClass &action, Cell const &cell)
+{
+    using namespace AresSW;
+    if (!YR::Common::OnSimulationThread() || !action.Class || !action.House ||
+        !Map.In_Radar(cell) || !Map.Is_Valid(cell) || action.Firing) return Result::Rejected;
+
+    const auto kind = action.Class->Type;
+    // A toggle has no standalone effect independent of its running drain.
+    if (action.Class->UseChargeDrain || kind == SUPER_BATTERY || kind == SUPER_FIRESTORM)
+        return Result::Rejected;
+    const bool warp = kind == SUPER_CHRONO_WARP;
+    auto* source = warp ? AresPowers::ChronoSource(action) : &action;
+    if (!source || source->Firing || source->DeliveryFrame >= 0) return Result::Rejected;
+    auto& sw = *source;
+    struct Guard {
+        SuperClass& source;
+        ~Guard() { source.Firing = false; }
+    } guard{sw};
+    sw.Firing = true;
+    if (kind == SUPER_CHRONO_SPHERE) {
+        if (sw.House->ChronoSourceIndex >= 0) return Result::Rejected;
+        return Execute(sw, cell, false) ? Result::Selected : Result::Rejected;
+    }
+    const bool deferred = kind == SUPER_UNIT_DELIVERY && sw.Class->SW.Deferment != 0;
+    if (deferred) {
+        if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
+    } else if (!Execute(action, cell, false)) return Result::Rejected;
+    if (warp) sw.House->ChronoSourceIndex = -1;
+    Visual(sw, cell);
+    Notify(sw, AresSW::Launch);
+    if (!deferred && kind != SUPER_LIGHTNING_STORM && kind != SUPER_PSYCHIC_DOMINATOR)
+        Activated(sw, cell);
+    Announce(sw, cell, true);
+    return deferred ? Result::Deferred : Result::Activated;
+}
+
 Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player, bool automatic)
 {
     using namespace AresSW;
@@ -894,10 +942,7 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
         AresFirestorm::Click(sw);
         if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return Result::Rejected;
     } else if (deferred) {
-        if (!sw.Class->Delivery.Delivery.Count()) return Result::Rejected;
-        sw.DeliveryFrame = Frame + (cfg.Deferment < 0 ? 20 : cfg.Deferment);
-        sw.DeliveryX = cell.X;
-        sw.DeliveryY = cell.Y;
+        if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
     } else if (!battery && !Execute(action,cell,player)) {
         if (player) Notify(sw,Abort);
         return Result::Rejected;

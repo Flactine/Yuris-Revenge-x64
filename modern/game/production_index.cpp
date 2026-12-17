@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "production_index.h"
+#include "extensions/core_delivery.h"
 #include "engine_production.h"
 #include "globals.h"
 #include "_rules.h"
@@ -137,9 +138,13 @@ FactoryClass *Producing(HouseClass const &owner, ObjectTypeClass const *type) {
     return type ? First(&owner, type) : nullptr;
 }
 FactoryClass *Gatherer(HouseClass const &owner) { return First(&owner, nullptr); }
-bool InProduction(TechnoClass const &product) {
+FactoryClass *ProductFactory(TechnoClass const &product) {
     auto it = byProduct.find(&product);
-    return it != byProduct.end() && it->second->Is_Building();
+    return it != byProduct.end() ? it->second : nullptr;
+}
+bool InProduction(TechnoClass const &product) {
+    auto *f = ProductFactory(product);
+    return f && f->Is_Building();
 }
 void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta) {
     // Teardown can remove queued entries after the indexes are retired.
@@ -192,6 +197,7 @@ void Forget(HouseClass const &owner) {
     }
 }
 void Clear() {
+    GameExtensions::Core::Clear();
     records.clear();
     products.clear();
     byProduct.clear();
@@ -203,14 +209,18 @@ void Rebuild() {
     Clear();
     // Only after the swizzle barrier. The save contains neither hidden
     // counts nor reverse product links. Read each source exactly once.
-    for (int i = 0; i < Units.Count(); ++i)
-        AddThief(Units[i]->House, Units[i]->EnteredByInfType);
+
     for (int i = 0; i < Factories.Count(); ++i) {
         auto &f = *Factories[i];
         Register(f);
         ProductChanged(f);
+        GameExtensions::Core::Restore(f);
         for (int n = 0; auto *type = YR::Common::Production::Engine::Orders::Queued(f, n); ++n)
             AdjustQueue(f, *type, 1);
+    }
+    for (int i = 0; i < Units.Count(); ++i) {
+        AddThief(Units[i]->House, Units[i]->EnteredByInfType);
+        GameExtensions::Core::Reconnect(*Units[i]);
     }
 }
 }

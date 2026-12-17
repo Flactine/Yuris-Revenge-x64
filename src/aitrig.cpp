@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "aitrig.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/team_flow.h"
+#endif
 #include "_rules.h"
 #include "airctype.h"
 #include "builtype.h"
@@ -91,6 +94,10 @@ AITriggerTypeClass::AITriggerTypeClass(const char *name) :
 	TimesSucceded(0),
 	TimesExecuted(0)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RawTriggerLevel = 0;
+	ConditionGate = {};
+#endif
 	memset(Params.Data, 0, sizeof(Params.Data));
 
 	AITriggerTypes.Add(this);
@@ -99,6 +106,9 @@ AITriggerTypeClass::AITriggerTypeClass(const char *name) :
 // FUNCTION: GAMEMD 0x0041E480
 AITriggerTypeClass::~AITriggerTypeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::TeamFlow::InvalidateTriggers();
+#endif
 	AITriggerTypes.Delete(this);
 }
 
@@ -118,6 +128,10 @@ HRESULT STDMETHODCALLTYPE AITriggerTypeClass::Load(IStream * stream)
 		new (this) AITriggerTypeClass(NoInitClass());
 
 		Swizzle_Pointer(&ConditionObject);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::TeamFlow::InvalidateTriggers();
+		if (!GameExtensions::AIConditions::Valid(ConditionGate)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+#endif
 		Swizzle_Pointer(&TeamTypeOne);
 		Swizzle_Pointer(&TeamTypeTwo);
 
@@ -146,6 +160,9 @@ void AITriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(TrigHouse);
 	crc(House);
 	crc(TechLevelNeeded);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ConditionGate.root) GameExtensions::AIConditions::Checksum(ConditionGate,crc);
+#endif
 
 	switch (Type) {
 		case AIT_ENEMY_OWNS_X_COND_N:
@@ -291,6 +308,13 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 	}
 
 	bool res = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int overrideResult = ConditionGate.root
+		? GameExtensions::AIConditions::Evaluate(ConditionGate,*house,enemy) : -1;
+	if (overrideResult >= 0) {
+		res = overrideResult != 0;
+	} else
+#endif
 	if (enemy != NULL) {
 		switch (Type) {
 			case AIT_NONE:
@@ -760,6 +784,9 @@ bool AITriggerTypeClass::Read_INI(CCINIClass & ini)
 		strncpy(objname, tok, sizeof(objname));
 		objname[sizeof(objname)-1] = 0;
 		strtrim(objname);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::TeamFlow::InvalidateTriggers();
+#endif
 		TeamTypeOne = NULL;
 		if (strcmpi(objname, DAT_00818114) != 0) {
 			TeamTypeOne = TeamTypeClass::From_Name(objname);
@@ -789,6 +816,10 @@ bool AITriggerTypeClass::Read_INI(CCINIClass & ini)
 			return(false);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		RawTriggerLevel = GameExtensions::AIConditions::RawLevel(tok);
+		ConditionGate = {};
+#endif
 		TechLevelNeeded = 0;
 		tok = strtok(NULL, ",");
 		if (tok == NULL) {
@@ -1027,12 +1058,18 @@ void AITriggerTypeClass::Set_Condition_Object(TechnoTypeClass *obj)
 // FUNCTION: GAMEMD 0x0041FD40
 void AITriggerTypeClass::Set_First_TeamType(TeamTypeClass *team)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::TeamFlow::InvalidateTriggers();
+#endif
 	TeamTypeOne = team;
 }
 
 // FUNCTION: GAMEMD 0x0041FD50
 void AITriggerTypeClass::Set_Second_TeamType(TeamTypeClass *team)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::TeamFlow::InvalidateTriggers();
+#endif
 	TeamTypeTwo = team;
 }
 

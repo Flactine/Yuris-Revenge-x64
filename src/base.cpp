@@ -20,6 +20,7 @@
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "game/extensions/tech_routes.h"
 #endif
 #include "vector.h"
 
@@ -230,6 +231,13 @@ BaseNodeClass * BaseClass::Next_Buildable(StructType type)
 int BaseClass::Next_Buildable_Index(StructType type)
 {
 	for (int i = 0; i < Nodes.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Skip disallowed scripted or pre-existing nodes without deleting
+		// their placements or excluding the negative control markers.
+		const auto id=Nodes[i].Type;
+		if (House && unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] &&
+		    !GameExtensions::TechRoutes::Allows(*House,*BuildingTypes[id])) continue;
+#endif
 		if (type == STRUCT_NONE) {
 			if (!Is_Built(i)) {
 				if (Session.Type == GAME_NORMAL || !Nodes[i].Placed) {

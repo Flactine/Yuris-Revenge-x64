@@ -15,6 +15,9 @@
 #include "saveformat.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
+#include "persistence/policy_block.h"
+#include "persistence/line_snapshot.h"
+#include "game/extensions/production_lines.h"
 #include "game/engine_scenario.h"
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
@@ -366,6 +369,10 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	info.Set_Play_Time(time);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(info.Save(storage))) return false;
+	NativeSave::PolicyBlock policy;
+	if (!NativeSave::CapturePolicy(policy) || !policy.Write(storage)) return false;
+	NativeSave::LineSnapshot lines;
+	if (!GameExtensions::Lines::Capture(lines) || !lines.Write(storage)) return false;
 	static_assert(GAME_IPX == NativeSave::Network);
 	if (Session.Type == GAME_IPX) {
 		if (const auto* cfg = YR::Spawn::NetworkConfig()) {
@@ -916,10 +923,11 @@ void NativeSave::DiscardScenarioRestore()
 	::Frame = 0;
 }
 
-void NativeSave::FinishScenarioLoad()
+bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 {
 	// Post_Load_Game owns the single building and radar jam rebuilds.
 	Post_Load_Game();
+	if (!GameExtensions::Lines::Restore(lines)) return false;
 
 	Map.Init_IO();
 	Map.Activate(1);
@@ -930,6 +938,7 @@ void NativeSave::FinishScenarioLoad()
 	TacticalActive = true;
 	Toggle_Display_Mode(true);
 	Free_Interface_Art();
+	return true;
 }
 #else
 bool Get_All(IStream * stream, bool save_net);
@@ -1794,6 +1803,15 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 	}
 
 	result = info->Load(storage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the description visible while marking incompatible saves as old.
+	if (SUCCEEDED(result) && info->MatchesNativeFormat()) {
+		NativeSave::PolicyBlock policy;
+		NativeSave::LineSnapshot lines;
+		if (!lines.Read(storage) || (!lines.words.empty() && !GameExtensions::Lines::Supported())) info->Set_Internal_Version(0);
+		if (!policy.Read(storage, NativeSave::PolicyVersion(),NativeSave::VariableVersion())) info->Set_Internal_Version(0);
+	}
+#endif
 	if (FAILED(result)) {
 		return(false);
 	}

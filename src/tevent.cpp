@@ -7,6 +7,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
+#include "game/extensions/map_rules.h"
+#include "game/extensions/map_events.h"
 #endif
 #include "tevent.h"
 #include "geometry.h"
@@ -93,10 +95,27 @@ TEventClass::~TEventClass(void)
 	Events.Delete(this);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static constexpr bool IsVariableComparison(int event)
+{
+	return event >= 500 && event <= 535;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0071E940
 bool TEventClass::operator () (TEventType event, HouseClass const * house, ObjectClass const * object, CDTimerClass<FrameTimerClass> & timer, bool & tripped, TechnoClass * source)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A live condition, like LOCAL_SET. It can accompany any raised event
+	// and must be tested again on the next activation of a repeating tag.
+	if (IsVariableComparison(Event))
+		return String[0] && GameExtensions::MapRules::Event(Event, Data.Value, String);
+
+	if (GameExtensions::MapEvents::Ownership(Event))
+		return GameExtensions::MapEvents::Evaluate(*this, house, nullptr);
+	if (GameExtensions::MapEvents::Entry(Event))
+		return event == TEVENT_PLAYER_ENTERED && GameExtensions::MapEvents::Evaluate(*this, house, object);
+
 	extern HouseClass * __fastcall FUN_00510ED0(int);
 	const bool needsOwner = Event_Needs(Event) == NEED_HOUSE;
 	const bool playerSlot = needsOwner && Data.House >= 4475 && Data.House <= 4482;
@@ -451,6 +470,12 @@ void TEventClass::Read_INI(void)
 // FUNCTION: GAMEMD 0x0071F5B0
 NeedType Event_Needs(TEventType event)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// FA2 code 2 stores the numeric operand in the existing String field.
+	// This also preserves it in Build_INI_Entry and Compute_CRC.
+	if (IsVariableComparison(event) || GameExtensions::MapEvents::Ownership(event) ||
+		GameExtensions::MapEvents::Entry(event)) return NEED_NUMBER_AND_TECHNO;
+#endif
 	switch (event) {
 		case TEVENT_THIEVED:
 		case TEVENT_PLAYER_ENTERED:
@@ -531,6 +556,13 @@ NeedType Event_Needs(TEventType event)
 // FUNCTION: GAMEMD 0x0071F680
 AttachType Attaches_To(TEventType event)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::MapEvents::Entry(event))
+		return GameExtensions::MapRules::Active() && GameExtensions::MapEvents::Available() ? ATTACH_CELL : ATTACH_NONE;
+	if (GameExtensions::MapEvents::Ownership(event) && !GameExtensions::MapEvents::Available()) return ATTACH_NONE;
+	if (IsVariableComparison(event) || GameExtensions::MapEvents::Ownership(event))
+		return GameExtensions::MapRules::Active() ? ATTACH_GENERAL : ATTACH_NONE;
+#endif
 	AttachType attach = ATTACH_NONE;
 
 	switch (event) {

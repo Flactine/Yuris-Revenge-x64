@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "extensions/rules_session.h"
+#include "extensions/airport.h"
+#include "extensions/production_lines.h"
 #include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_requirements.h"
@@ -10,6 +13,7 @@
 #include "_rules.h"
 #include "airctype.h"
 #include "building.h"
+#include "factory.h"
 #include "builtype.h"
 #include "ccini.h"
 #include "crc.h"
@@ -499,7 +503,7 @@ bool FactoryAllowed(HouseClass const &owner, TechnoTypeClass const &type)
 {
     const auto &cfg = type.Requirements;
     if (!(cfg.Owners | cfg.Forbidden)) return true;
-    const auto kind = type.Fetch_RTTI();
+    const auto kind = GameExtensions::Airport::Kind(type);
     if (kind == RTTI_BUILDINGTYPE && !owner.Is_Human_Player()) return true;
     const unsigned allowed = (cfg.Owners ? cfg.Owners : ~0u) & ~cfg.Forbidden;
     if (allowed & owner.PermanentPlans) return true;
@@ -512,7 +516,8 @@ namespace YR::Common::Production {
 Reason Prerequisites(HouseClass const &owner, TechnoTypeClass const &type)
 {
     if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
-    return AresRequirements::Matches(owner, type, nullptr, 0) ? Reason::Allowed : Reason::MissingPrerequisite;
+    return GameExtensions::ProductionAllowed(owner, type) && AresRequirements::Matches(owner, type, nullptr, 0)
+        ? Reason::Allowed : Reason::MissingPrerequisite;
 }
 
 Reason Build(HouseClass const &owner, TechnoTypeClass const &type, bool includeInProgress)
@@ -539,13 +544,15 @@ Producer FindProducer(HouseClass &owner, TechnoTypeClass const &type, FactoryUse
     BuildingClass *site = nullptr;
     // Only this owner's matching production lane, in house order. Live power,
     // queued sale and leader changes can disqualify any number of candidates.
-    for (std::uint64_t token = 0; auto candidate = BuildingIndex::NextFactory(&owner, kind, naval, token);) {
+    const auto lane = GameExtensions::Airport::Kind(type);
+    for (std::uint64_t token = 0; auto candidate = BuildingIndex::NextFactory(&owner, lane, naval, token);) {
         token = candidate.Token;
         auto *factory = candidate.Building;
         if (factory->House != &owner || factory->IsInLimbo || !factory->IsActive ||
             factory->Mission == MISSION_DECONSTRUCTION || factory->MissionQueue == MISSION_DECONSTRUCTION ||
+            GameExtensions::Lines::Replaces(*factory,type) ||
             (!owner.IsHuman && !(factory->Class->Get_Ownable() & ownable)) ||
-            !AresFactories::Allows(*factory->Class, type)) continue;
+            !GameExtensions::Airport::Allows(*factory->Class,type) || !AresFactories::Allows(*factory->Class, type)) continue;
         if (use == FactoryUse::Sidebar) {
             if (!factory->IsOn || factory->EMPLockRemaining) continue;
             // Forced mode only checks the house-wide owned or lifetime cap.
@@ -567,7 +574,16 @@ Reason Visible(HouseClass &owner, TechnoTypeClass const &type)
 Reason Sidebar(HouseClass &owner, TechnoTypeClass const &type, bool buildingBusy)
 {
     if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
-    if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE && buildingBusy) return Reason::BuildingBusy;
+    if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+        if (!GameExtensions::QueueBuildings()) {
+            if (buildingBusy) return Reason::BuildingBusy;
+        } else {
+            const int lane = static_cast<BuildingTypeClass const&>(type).BuildCat;
+            auto* factory = owner.Fetch_Factory(RTTI_BUILDINGTYPE,type.Naval,lane);
+            if (factory && factory->Has_Completed() && !factory->Is_Currently_Producing(&type))
+                return Reason::BuildingBusy;
+        }
+    }
     const auto producer = FindProducer(owner, type, FactoryUse::Sidebar);
     if (!producer.Site) return producer.Status;
     const auto build = Build(owner, type, false);

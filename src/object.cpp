@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/yard_ui.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
@@ -538,6 +539,8 @@ bool ObjectClass::Select(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::Spawn::Replay::SelectionChanged();
 	GameExtensions::SelectionChanged();
+	if (Fetch_RTTI() == RTTI_BUILDING)
+		GameExtensions::Yard::Building(*static_cast<BuildingClass*>(this), false);
 #endif
 
 	return(true);

@@ -18,6 +18,7 @@
 #include "bench.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_orders.h"
+#include "game/extensions/placing.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x005B2B90 SYMBOL
@@ -238,6 +239,9 @@ void MissionClass::Set_Mission(MissionType mission)
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT) GameExtensions::Placing::EndAuto(*this);
+#endif
 	CurrentMission = mission;
 	MissionQueue = MISSION_NONE;
 	IsMissionUnloadStandby = false;
@@ -326,6 +330,9 @@ bool MissionClass::Commence(void)
 			MissionQueue = MISSION_NONE;
 			return false;
 		}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT) GameExtensions::Placing::EndAuto(*this);
 #endif
 		CurrentMission = MissionQueue;
 		MissionQueue = MISSION_NONE;

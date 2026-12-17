@@ -10,6 +10,7 @@
 #include "techno.h"
 
 class UnitClass;
+class FactoryClass;
 class BuildingClass;
 class WaypointClass;
 struct PathStruct;
@@ -62,6 +63,7 @@ class FootClass : public TechnoClass
 		Cell LastAdjacencyCell;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int ActiveSensorCell;
+		FactoryClass * MobileFactory;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		short LastOreX, LastOreY;

@@ -66,6 +66,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/techno_ref.h"
+#include "game/extensions/simulation_bridge.h"
 #endif
 #include "factory.h"
 #include "fly.h"
@@ -690,7 +692,15 @@ static void __cdecl Log_Native_Extension(void *, const char * message)
 	OutputDebugStringA("\n");
 }
 
-static GameExtensions::Module Game_Extension(Log_Native_Extension);
+static int32_t __cdecl Publish_Game_Services(const YR_ServicesV1* registry)
+{
+	return registry->publish(registry->context, YR_TECHNO_READER_SERVICE, 1,
+		GameExtensions::TechnoRefs::Reader(), sizeof(YR_TechnoReaderV1)) ||
+		registry->publish(registry->context, YR_SIMULATION_SERVICE, 1,
+			GameExtensions::SimulationBridge::Service(), sizeof(YR_SimulationV1));
+}
+
+static GameExtensions::Module Game_Extension(Log_Native_Extension, nullptr, Publish_Game_Services);
 
 GameExtensions::Module& GameExtensions::GameModule()
 {

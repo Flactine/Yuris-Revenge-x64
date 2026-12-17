@@ -9,6 +9,9 @@
 #include "coord.h"
 #include <cmath>
 #include "enviro.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/map_rules.h"
+#endif
 #include "house.h"
 #include "scenario.h"
 
@@ -66,6 +69,9 @@ EnvironmentClass::~EnvironmentClass(void)
 // FUNCTION: GAMEMD 0x004C6180
 void EnvironmentClass::Store(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::MapRules::StoreGlobals();
+#endif
 	for (int i = 0; i < 50; i++) {
 		Globals[i] = Scen->GlobalFlags[i].Value;
 	}
@@ -80,8 +86,15 @@ void EnvironmentClass::Store(void)
 void EnvironmentClass::Restore(void)
 {
 	for (int i = 0; i < 50; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int declared;
+		if (GameExtensions::MapRules::Get(true,i,declared)) continue;
+#endif
 		Scen->Set_Global_To(i, Globals[i]);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::MapRules::RestoreGlobals();
+#endif
 
 	int cap = Scen->CarryOverCap;
 	double money = (double)CarryOverMoney * Scen->CarryOverPercent;

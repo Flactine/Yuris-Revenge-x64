@@ -5,6 +5,7 @@
 #include "sw_sidebar.h"
 #include "sw_sidebar_api.h"
 #include "extension_ui.h"
+#include "game/extensions/yard_ui.h"
 #include "extension_host.h"
 #include "game/common_draw.h"
 #include "game/ares_ui.h"
@@ -96,10 +97,9 @@ Image Load(const char* name, const char* fallback)
     return converted;
 }
 
-void Paint(Surface& target, const Image& image, int x, int y)
+void Paint(Surface& target, const Image& image, const Image& old, int edge, int x, int y)
 {
-    if (image) target.Blit_From(Rect(x, y, Width(image), Height(image)),
-        *image, image->Get_Rect(), true, true);
+    if (image) Yard::Blit(target,*image,old.get(),edge,x,y,Width(image),Height(image));
 }
 
 struct Column {
@@ -114,7 +114,8 @@ struct Local {
     int side = -1, skin = -1, width{}, height{}, lastCount = -1;
     bool dirty = true, expanded = true, pressed{};
     PhobosSWOptionsV1 options{};
-    Art art;
+    Art art, previous;
+    int previousSkin = -1;
     std::vector<PhobosSWItemV1> slots;
     std::vector<Column> columns;
     Rect panel{0,0,0,0}, toggle{0,0,0,0};
@@ -136,6 +137,8 @@ void Skin(int skin)
         cfg.side = SideName(skin);
         s.api->skin(&cfg, &requested);
     }
+    s.previous = std::move(s.art);
+    s.previousSkin = s.skin;
     s.art = {Load(requested.top,home.top), Load(requested.center,home.center),
         Load(requested.bottom,home.bottom), Load(requested.on,home.on), Load(requested.off,home.off)};
     if ((!s.art.on || !s.art.off) && !s.options.toggle_key) s.expanded = true;
@@ -192,6 +195,9 @@ void Rebuild()
     s.pressed = false;
     s.lastCount = PlayerPtr->SuperWeapon.Count();
     s.slots.clear();
+    s.columns.clear();
+    s.toggle.Set(0,0,0,0);
+    s.panel.Set(0,0,0,0);
     const YR_SidebarConfigV2 cfg{SideName(s.side), nullptr, Read, nullptr};
     // Enumerate the current player's SW slots only on grant/loss, a viewer
     // switch, a resize or configuration change. Never enumerate Technos.
@@ -243,14 +249,16 @@ bool Prepare()
     }
     if (s.slots.empty()) return false;
     const int skin = YardSkin(side);
+    const int from = Yard::Source(skin);
+    if (from >= 0 && s.skin != from && (s.skin != skin || s.previousSkin != from)) Skin(from);
     const bool refresh = s.skin != skin || s.columns.empty();
-    if (refresh) Skin(skin);
+    if (s.skin != skin) Skin(skin);
     if (update || refresh) Position();
     return true;
 }
 
 constexpr int None = -1, Toggle = -2, FrameOnly = -3;
-int Find(int x, int y)
+int Find(int x, int y, int* anchorX = nullptr, int* anchorY = nullptr)
 {
     const auto& s = state;
     const Point2D p(x, y);
@@ -263,7 +271,10 @@ int Find(int x, int y)
     const int row = (y - c.area.Y - Height(s.art.top)) / s.options.height;
     if (unsigned(row) >= unsigned(c.count)) return FrameOnly;
     const auto& slot = s.slots[c.first + row];
-    return Rect(slot.x, slot.y, 60, 48).Is_Point_Within(p) ? slot.index : FrameOnly;
+    if (!Rect(slot.x, slot.y, 60, 48).Is_Point_Within(p)) return FrameOnly;
+    if (anchorX) *anchorX = c.area.X+c.area.Width+2;
+    if (anchorY) *anchorY = slot.y+3;
+    return slot.index;
 }
 
 const wchar_t* FireLabel(int row);
@@ -425,6 +436,7 @@ void Draw()
     if (!target || !Prepare()) return;
     const auto& s = state;
     const auto& art = s.art;
+    const int edge = Yard::Boundary(s.previousSkin,s.skin);
     const int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
     const auto mouse = MouseCursor ? MouseCursor->Get_Mouse_Point() : Point2D(-1, -1);
     const int hover = Find(mouse.X, mouse.Y);
@@ -432,11 +444,11 @@ void Draw()
         const auto& r = s.panel;
         if (SeparateHud()) target->Fill_Rect(r, 0xf81f);
         for (const auto& col : s.columns) {
-            Paint(*target, art.top, col.area.X, col.area.Y);
-            Paint(*target, art.bottom, col.area.X, col.area.Y + col.area.Height - Height(art.bottom));
+            Paint(*target, art.top, s.previous.top, edge, col.area.X, col.area.Y);
+            Paint(*target, art.bottom, s.previous.bottom, edge, col.area.X, col.area.Y + col.area.Height - Height(art.bottom));
         }
         for (const auto& item : s.slots) {
-            Paint(*target, art.center, item.x - s.options.offset, item.y - (s.options.height - 48) / 2);
+            Paint(*target, art.center, s.previous.center, edge, item.x - s.options.offset, item.y - (s.options.height - 48) / 2);
             Button(*target, item, color, hover);
         }
         PublishHud(r.X, r.Y, r.Width, r.Height, 8);
@@ -444,18 +456,19 @@ void Draw()
     const auto& t = s.toggle;
     if (t.Is_Valid()) {
         if (SeparateHud()) target->Fill_Rect(t, 0xf81f);
-        Paint(*target, s.expanded ? art.on : art.off, t.X, t.Y);
+        Paint(*target, s.expanded ? art.on : art.off, s.expanded ? s.previous.on : s.previous.off, edge, t.X, t.Y);
         if (hover == Toggle) target->Draw_Rect(t, color);
         PublishHud(t.X, t.Y, t.Width, t.Height, 9);
     }
 }
 
 void CancelInput() { state.pressed = false; }
-int HoveredSpecial(int x, int y)
+int HoveredSpecial(int x, int y, int* anchorX, int* anchorY)
 {
-    if (!state.expanded || state.dirty || state.revision != ServiceRevision() ||
-        state.owner != PlayerPtr || !state.options.enabled || !UIInteractive()) return -1;
-    const int id = Find(x, y);
+    if (!state.expanded || state.dirty || state.slots.empty() || state.revision != ServiceRevision() ||
+        state.owner != PlayerPtr || !PlayerPtr || PlayerPtr->IsDefeated || !Scen || Scen->IsInputLocked ||
+        state.configRevision != GameModule().DisplayRevision() || !state.options.enabled || !UIInteractive()) return -1;
+    const int id = Find(x, y, anchorX, anchorY);
     return id >= 0 && Current(id) ? id : -1;
 }
 

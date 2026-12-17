@@ -58,6 +58,9 @@ static void Counter() {
 
 static void HouseState() {
     HouseClass source;
+    source.MapForcedEnemy = -2;
+    source.MapRadarMode = 3;
+    source.MapTeamDelay = 78;
     source.Base.Nodes.Add(BaseNodeClass(STRUCT_NONE, Cell(3, 4)));
     source.Base.InnerCells.Add(Cell(5, 6));
     source.Base.OuterCells.Add(Cell(7, 8));
@@ -80,6 +83,7 @@ static void HouseState() {
                 return FAILED(result) && SUCCEEDED(Swizzler.Reset());
             }
             return SUCCEEDED(result) && SUCCEEDED(Swizzler.Reset()) &&
+                copy.MapForcedEnemy == -2 && copy.MapRadarMode == 3 && copy.MapTeamDelay == 78 &&
                 copy.Base.Nodes.Count() == 1 && copy.Base.InnerCells.Count() == 1 &&
                 copy.Base.OuterCells.Count() == 1 && copy.ScoutNodes.Count() == 1 &&
                 copy.ScoutNodes[0].House == &copy && copy.StartingUnits.Count() == 1 &&
@@ -122,6 +126,7 @@ static void Building(HouseClass &owner) {
     FactoryClass factory;
     CaptureManagerClass controller(&source, 1, false);
     source.Factory = &factory;
+    source.DropCrateOverride = 18;
     source.CaptureManager = &controller;
     source.RadioLinks[0] = &troop;
     source.Overpowerers.Add(&troop);
@@ -152,7 +157,7 @@ static void Building(HouseClass &owner) {
             const auto resolved = Swizzler.Reset();
             const bool ok = complete ? SUCCEEDED(result) && SUCCEEDED(resolved) &&
                 copy->Class == &type && copy->House == &owner &&
-                copy->Factory == &factory && copy->CaptureManager == &controller &&
+                copy->DropCrateOverride == 18 && copy->Factory == &factory && copy->CaptureManager == &controller &&
                 copy->RadioLinkCount() == 1 && copy->RadioLinks[0] == &troop &&
                 copy->Overpowerers.Count() == 1 && copy->Overpowerers[0] == &troop &&
                 copy->Occupants.Count() == 1 && copy->Occupants[0] == &troop &&

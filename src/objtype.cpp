@@ -29,6 +29,10 @@
 #include "data.h"
 #include "techtype.h"
 #include "msanim.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/production_lines.h"
+#include "game/extensions/airport.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x005F6DE0 SYMBOL
 // _$E2
@@ -276,21 +280,30 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 	BuildingClass * freebuilding = NULL;
 	int ownable = Get_Ownable();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* productType = (RTTI == RTTI_UNITTYPE || RTTI == RTTI_AIRCRAFTTYPE)
+		? static_cast<TechnoTypeClass const *>(this) : nullptr;
+	const auto factoryKind = productType ? GameExtensions::Airport::Kind(*productType) : RTTI;
+#endif
 	int count = house->Buildings.Count();
 	for (int index = 0; index < count; index++) {
 		BuildingClass * building = house->Buildings[index];
 
 		if (!building->IsInLimbo &&
-			building->Class->ToBuild == RTTI &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			building->Class->ToBuild == factoryKind &&
+			(!productType || GameExtensions::Airport::Allows(*building->Class,*productType)) &&
 			(!needsnopower || (building->IsOn && !building->EMPLockRemaining)) &&
 #else
+			building->Class->ToBuild == RTTI &&
 			(!needsnopower || building->IsOn) &&
 #endif
 			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			(house->IsHuman || (building->Class->Get_Ownable() & ownable))) {
+			if ((RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE || RTTI == RTTI_AIRCRAFTTYPE || RTTI == RTTI_BUILDINGTYPE) &&
+				GameExtensions::Lines::Replaces(*building, *static_cast<TechnoTypeClass const *>(this))) continue;
 			if (RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE) {
 				auto &product = *static_cast<TechnoTypeClass const *>(this);
 				if (!AresFactories::Allows(*building->Class, product)) continue;
@@ -298,7 +311,7 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 					if (building->Class->Naval != (RTTI == RTTI_UNITTYPE && product.Naval)) continue;
 					if (intheory || (building->Get_Mission() != MISSION_UNLOAD &&
 						building->MissionQueue != MISSION_UNLOAD && building->Get_Mission() != MISSION_CONSTRUCTION &&
-						(building->Class->IsWeaponsFactory || building->HasFreeLink()))) return building;
+						(building->Class->IsWeaponsFactory || GameExtensions::Airport::Native(product) || building->HasFreeLink()))) return building;
 					continue;
 				}
 			}

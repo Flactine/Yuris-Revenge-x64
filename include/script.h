@@ -33,6 +33,11 @@ class ScriptClass : public AbstractClass
 		TeamMissionClass Get_Current_Mission(void);
 		TeamMissionClass Get_Next_Mission(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Current_Line() const { return CurrentLineNumber; }
+		ScriptTypeClass* Current_Type() const { return Class; }
+		void Switch_Type(ScriptTypeClass* type, int line) { Class = type; CurrentLineNumber = line; }
+#endif
 		bool Stop_Script(void);
 		bool Set_Line(int linenum);
 

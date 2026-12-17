@@ -38,6 +38,12 @@ class BuildingClass : public TechnoClass
 		BuildingTypeClass * Class;
 
 		FactoryClass * Factory;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FactoryClass * IndependentFactory;
+		FactoryClass * IndependentInfantry;
+		FactoryClass * IndependentAircraft;
+		int IndependentExitFrame;
+#endif
 
 		CDTimerClass<FrameTimerClass> CountDown;
 

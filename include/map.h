@@ -92,6 +92,9 @@ class MapClass: public GScreenClass
 		Cell Pick_Random_Location(void) const;
 		bool Place_Random_Crate(void);
 		bool PlacePowerupCrate(Cell cell, int powerup);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CrateClass * Free_Crate_Slot();
+#endif
 		bool Remove_Crate(Cell const & cell);
 		void Shroud_The_Map(HouseClass * house);
 		void FUN_00577C90(HouseClass * house);

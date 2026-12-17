@@ -2,10 +2,13 @@
 #include "always.h"
 #include "geometry.h"
 #include "extension_ui.h"
+#include "banners.h"
+#include "game/extensions/yard_ui.h"
 #include "service_lookup.h"
 #include "companion_ui.h"
 #include "cinema.h"
 #include "selected_display.h"
+#include "production_lines.h"
 #include "sw_sidebar.h"
 #include "globals.h"
 #include "game/common_house.h"
@@ -20,6 +23,17 @@
 #include "tactical.h"
 #include "game/battlefield_camera.h"
 #include "display/battle_presentation.h"
+#include "game/ares_ui.h"
+#include "factory.h"
+#include "conquer.h"
+#include "draw.h"
+#include "dialog.h"
+#include "shapeset.h"
+#include "_convert.h"
+#include "color.hh"
+#include <algorithm>
+
+#include "line_cards.inc"
 
 extern bool UserInputLocked, GameInFocus;
 
@@ -34,14 +48,14 @@ namespace {
 const KaleidoscopeHudV1* Companion()
 {
     auto* hud = Lookup<PhobosHudV1>("Phobos.HUD", 1);
-    return hud ? hud->companion : nullptr;
+    return hud && hud->companion ? hud->companion : Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
 }
-enum class Panel { None, Selected, Special };
+enum class Panel { None, Selected, Special, Lines };
 Panel captured[2]{};
 bool Visible()
 {
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || !PlayerPtr ||
-        !Map.IsSidebarActive || Debug_Map || CinemaFrame.hide_hud || !Lookup<PhobosHudV1>("Phobos.HUD", 1)) return false;
+        !Map.IsSidebarActive || Debug_Map || CinemaFrame.hide_hud) return false;
     auto* peer = Companion();
     return !peer || !peer->hidden || !peer->hidden(peer->context);
 }
@@ -75,6 +89,9 @@ int HudWidth() { return YR::Display::Battlefield_Screen_Width(); }
 int HudHeight() { return VisibleRect.Height; }
 void PublishHud(int x, int y, int width, int height, unsigned slot)
 {
+    if (slot == 6 || slot == 8 || slot == 9) {
+        if (auto* dst = HudSurface()) Yard::Decorate(*dst, x, y, width, height);
+    }
     if (SeparateHud()) YR::Display::Publish_Battle_Hud(x, y, width, height, slot);
     else if (TacticalMap) {
         Rect r = Intersect(Rect(x,y,width,height), TacticalRect);
@@ -83,9 +100,12 @@ void PublishHud(int x, int y, int width, int height, unsigned slot)
 }
 void DrawUI()
 {
-    if (!Visible()) { CancelUIInput(); return; }
+    Banners::Draw();
+    if (!Visible()) { CancelUIInput(); LineCards::Reset(); return; }
+    Yard::BeginFrame(GetTickCount(), HudHeight());
     SWBar::Draw();
     SelectedDisplay::Draw();
+    LineCards::Draw();
 }
 void CancelUIInput()
 {
@@ -98,14 +118,18 @@ void ResetUI()
     CancelUIInput();
     SelectedDisplay::Reset();
     SWBar::Reset();
+    LineCards::Reset();
     YR::Display::battleHud.mask &= ~((1u<<6) | (1u<<8) | (1u<<9));
 }
-void SelectionChanged() { SelectedDisplay::Changed(); }
+void SelectionChanged() {
+    SelectedDisplay::Changed();
+    Lines::SelectionChanged();
+}
 void SupersChanged() { SWBar::Changed(); }
 
 bool UIWheel(int x, int y, bool up)
 {
-    return UIInteractive() && (SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
+    return UIInteractive() && (LineCards::Wheel(x,y,up) || SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
 }
 bool UIInput(unsigned key, int x, int y)
 {
@@ -114,7 +138,7 @@ bool UIInput(unsigned key, int x, int y)
     if (!UIInteractive()) { CancelUIInput(); return false; }
     if (!key) {
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
-        return captured[0] != Panel::None || captured[1] != Panel::None || selected || SWBar::Hit(x,y);
+        return captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) || selected || SWBar::Hit(x,y);
     }
     const int i = code == KN_RMOUSE;
     const bool down = !(key & KN_RLSE_BIT);
@@ -126,7 +150,8 @@ bool UIInput(unsigned key, int x, int y)
         if (panel == Panel::Special) SWBar::Mouse(x,y,i+1,false);
         return panel != Panel::None;
     }
-    if (SelectedDisplay::Input(x,y,1+i*2,Keyboard->Down(KN_LSHIFT),Keyboard->Down(KN_LCTRL)))
+    if (LineCards::Mouse(x,y,i == 0)) owner = Panel::Lines;
+    else if (SelectedDisplay::Input(x,y,1+i*2,Keyboard->Down(KN_LSHIFT),Keyboard->Down(KN_LCTRL)))
         owner = Panel::Selected;
     else if (SWBar::Mouse(x,y,i+1,true)) owner = Panel::Special;
     else owner = Panel::None;

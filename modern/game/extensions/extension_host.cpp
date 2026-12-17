@@ -123,9 +123,13 @@ struct Module::Group {
         return nullptr;
     }
 
-    const char* Bind() {
+    const char* Bind(Publisher host) {
         const YR_ServicesV1 services{sizeof(YR_ServicesV1), YR_SERVICES_ABI_V1, this, Publish, FindDuringConnect};
         phase = Publishing;
+        if (host && (host(&services) || badPublication)) {
+            phase = Idle;
+            return "Native game service registration failed";
+        }
         for (const auto& dll : loaded) {
             if (dll->hooks && dll->hooks->publish &&
                 (dll->hooks->publish(dll->state, &services) || badPublication)) {
@@ -148,8 +152,8 @@ struct Module::Group {
     }
 };
 
-Module::Module(Logger logger, void* log_context)
-    : Host{sizeof(Host), YR_EXTENSION_ABI_V1, log_context, logger}
+Module::Module(Logger logger, void* log_context, Publisher publisher)
+    : Host{sizeof(Host), YR_EXTENSION_ABI_V1, log_context, logger}, PublishHost(publisher)
 {
 }
 
@@ -175,7 +179,7 @@ const char* Module::Activate(const wchar_t* primary, const wchar_t* companions, 
             if (auto error = group->Start(path, Host)) return error;
         }
     }
-    if (auto error = group->Bind()) return error;
+    if (auto error = group->Bind(PublishHost)) return error;
     // Preserve a primary sidebar. A service-only primary may instead be paired
     // with a V2 sidebar provider. Resolve one owner once, never per frame.
     auto* owner = group->loaded.front().get();

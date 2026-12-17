@@ -4,6 +4,8 @@
 #include "game/spawn_save.h"
 #include "persistence/network_save.h"
 #include "goptions.h"
+#include "game/extensions/techno_policy.h"
+#include <optional>
 #include "geometry.h"
 #include "ccfile.h"
 #include "crc.h"
@@ -79,7 +81,7 @@ class SpawnTransport final : public WinsockInterfaceClass {
     sockaddr_in endpoints[8]{};
     IPXAddressClass addresses[8];
     int byHouse[8]{};
-    bool started = false;
+    std::optional<Handshake> loaded;
 
     // Optional CnCNet routing IDs precede the native x64 datagram. The
     // sender's house is a constant-time index even for peers sharing an IP.
@@ -92,7 +94,7 @@ class SpawnTransport final : public WinsockInterfaceClass {
     static constexpr unsigned AwaitingReply = 0x80;
     static_assert(Header == 13);
 
-    void Send(int peer, const void* data, int size)
+    void Send(int peer, const void* data, int size, bool waiting = false)
     {
         if (!data || size <= 0 || size > WS_INTERNET_BUFFER_LEN || peer <= 0 || peer >= config.playerCount) return;
         WinsockBufferType buffer;
@@ -102,7 +104,7 @@ class SpawnTransport final : public WinsockInterfaceClass {
         Datagram packet;
         packet.from = htons(config.players[0].port);
         packet.to = htons(config.players[peer].port);
-        packet.house = static_cast<unsigned char>(config.players[0].house | (started ? 0 : AwaitingReply));
+        packet.house = static_cast<unsigned char>(config.players[0].house | (waiting ? AwaitingReply : 0));
         memcpy(packet.game, &config.gameID, 4);
         memcpy(packet.crc, &buffer.CRC, 4);
         memcpy(packet.data, buffer.Buffer, size);
@@ -111,12 +113,19 @@ class SpawnTransport final : public WinsockInterfaceClass {
             reinterpret_cast<const sockaddr*>(&endpoints[peer]), sizeof(sockaddr_in));
     }
 
-    void Announce(int peer = 0)
+    void SendAll(const void* data, int size, bool waiting = false)
+    {
+        // Once per broadcast or handshake retry. Direct and tunnel mode
+        // both require a separate datagram per destination (1..7).
+        for (int i = 1; i < config.playerCount; ++i) Send(i, data, size, waiting);
+    }
+
+    void Announce(const Handshake& round, int peer = 0)
     {
         unsigned char body[64];
-        const int size = hello.Make(body, sizeof body);
+        const int size = round.Make(body, sizeof body);
         if (peer) Send(peer, body, size);
-        else Broadcast(body, size, false);
+        else SendAll(body, size, !round.Complete());
     }
 
 public:
@@ -164,9 +173,7 @@ public:
 
     void Broadcast(void* data, int size, bool) override
     {
-        // Only a broadcast/handshake needs delivery to all 1..7 destinations.
-        // Direct and tunnel mode both require a separate datagram per peer.
-        for (int i = 1; i < config.playerCount; ++i) Send(i, data, size);
+        SendAll(data, size);
     }
 
     int Message_Handler(HWND, UINT message, WPARAM socketId, LPARAM event) override
@@ -193,10 +200,16 @@ public:
         memcpy(&received.CRC, packet.crc, 4);
         memcpy(received.Buffer, packet.data, received.BufferLen);
         if (!Passes_CRC_Check(&received)) return 0;
+        // A faster peer may send YRH2 while our map is loading. Do not
+        // acknowledge until we have our own digest; its next retry suffices.
+        if (Handshake::IsLoadedRules(received.Buffer, received.BufferLen)) {
+            if (loaded && loaded->Accept(peer, received.Buffer, received.BufferLen) &&
+                loaded->Complete() && waiting) Announce(*loaded, peer);
+            return 0;
+        }
         if (hello.Accept(peer, received.Buffer, received.BufferLen)) {
-            // Only the still-waiting side needs a final response. Serving a
-            // late retry must not turn two finished players into an echo loop.
-            if (started && waiting) Announce(peer);
+            // Do not turn two finished players into an echo loop.
+            if (hello.Complete() && waiting) Announce(hello, peer);
             return 0;
         }
         if (!hello.Complete() || InBuffers.Count() >= WS_MAX_STATIC_BUFFERS) return 0;
@@ -215,31 +228,52 @@ public:
         return 0;
     }
 
-    int Connect()
+    int Connect() { return Exchange(hello); }
+
+    int Confirm(const GameExtensions::TechnoRuleSummary& policy)
+    {
+        if (loaded) return -2;
+        loaded.emplace(hello.LoadedRules(policy.semantics, policy.types, policy.features, policy.digest));
+        return Exchange(*loaded);
+    }
+
+private:
+    int Exchange(Handshake& round)
     {
         const auto deadline = GetTickCount64() + 30000;
         ULONGLONG next = 0;
-        while (!hello.Complete() && !hello.Failed()) {
+        while (!round.Complete() && !round.Failed()) {
             const auto now = GetTickCount64();
             if (now >= deadline) return -1;
             if (now >= next) {
-                Announce();
+                Announce(round);
                 next = now + 250;
             }
             Windows_Message_Handler();
-            if (!hello.Complete()) MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+            if (!round.Complete()) MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
         }
-        if (hello.Failed()) {
+        if (round.Failed()) {
             unsigned char refusal[64];
-            const int size = hello.MakeDecline(refusal, sizeof refusal);
+            const int size = round.MakeDecline(refusal, sizeof refusal);
             if (size) Broadcast(refusal, size, false);
             return -2;
         }
-        started = true;
-        Announce();
-        return hello.HostIndex();
+        Announce(round);
+        return round.HostIndex();
     }
 };
+}
+
+bool ConfirmTechnoRules()
+{
+    auto* transport = dynamic_cast<SpawnTransport*>(PacketTransport);
+    if (!transport) return Fail(L"Missing multiplayer transport for the loaded rules check.");
+    const auto policy = GameExtensions::TechnoRules();
+    const int host = transport->Confirm(policy);
+    if (host == -1) return Fail(L"Timed out waiting for the other players to confirm the loaded rules.");
+    if (host < 0) return Fail(L"The loaded Phobos type rules differ or could not be prepared.");
+    if (policy.semantics) GameExtensions::TechnoPolicy::ConfirmNetwork();
+    return true;
 }
 
 bool CheckRestoredPlayers(std::uint32_t frame);
@@ -279,7 +313,7 @@ bool StartNetwork(Config& config)
         return Fail(L"Network session was not initialized correctly.");
     // Capture the launch rules before a scenario applies any map overrides.
     Handshake match(config, RulesClass::Get_Rule_Unique_ID(), RulesClass::Get_AI_Unique_ID(),
-        RulesClass::Get_Art_Unique_ID(), 0);
+        RulesClass::Get_Art_Unique_ID(), 0, GameExtensions::TechnoPolicy::Available() ? 1u : 0u);
     if (match.Failed()) return Fail(L"Invalid network roster.");
     config.networkKey = match.MatchKey();
     if (config.saveGame[0]) {
@@ -310,7 +344,7 @@ bool StartNetwork(Config& config)
     };
     if (!transport->Init() || !Ipx.Init()) return abort(L"Unable to open the configured multiplayer port.");
     const int host = transport->Connect();
-    if (host == -2) return abort(L"Different x64 protocol, game data, host or multiplayer settings.");
+    if (host == -2) return abort(L"Different x64 protocol, Phobos rule support, game data, host or multiplayer settings.");
     if (host < 0) return abort(L"Timed out waiting for the other x64 players.");
     Session.HostAddress = Session.Players[host]->Address;
     wcscpy_s(Session.MasterPlayerName, config.players[host].name);

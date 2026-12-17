@@ -24,6 +24,7 @@ struct Record {
     std::array<int, BUILDING_UPGRADE_MAX> Upgrades{-1, -1, -1};
     AresRequirements::Provider Plans;
     bool Academy = false, Cloner = false, Forwarder = false;
+    int Unscored = -1;
     int FactorySlot = -1;
     int Source = -1, Tunnel = 0;
     bool FirestormWall = false;
@@ -32,6 +33,7 @@ struct Record {
 struct OwnerState {
     AresRequirements::OwnerPlans Plans;
     std::vector<unsigned> Upgrades;
+    std::unordered_map<int, unsigned> Unscored;
     struct Supply { std::uint64_t Revision = 0; bool Online = false; };
     std::uint64_t PowerRevision = 0;
     std::vector<unsigned> SourceCounts, OnlineSources;
@@ -64,6 +66,11 @@ int FactorySlot(RTTIType type, bool naval)
 }
 void Adjust(OwnerState& state, Record const& record, bool add)
 {
+    if (record.Unscored >= 0) {
+        if (add) ++state.Unscored[record.Unscored];
+        else if (auto it = state.Unscored.find(record.Unscored); it != state.Unscored.end() && !--it->second)
+            state.Unscored.erase(it);
+    }
     if (record.Source >= 0) {
         const auto id = unsigned(record.Source);
         if (state.SourceCounts.size() <= id) {
@@ -156,6 +163,9 @@ void Synchronize(BuildingClass* building)
     }
     Record next;
     next.Owner = building->House;
+    // ABQuantity skips DontScore. Include only these types in the extra index.
+    if (building->Class->DontScore && building->Strength > 0)
+        next.Unscored = building->Class->Fetch_Heap_ID();
     if (building->Class->Tunnel.ID && building->Strength > 0 && building->Get_Mission() != MISSION_DECONSTRUCTION)
         next.Tunnel = building->Class->Tunnel.ID;
     if (building->Class->IsPowerProvider && building->WasOnline && building->IsOn &&
@@ -177,10 +187,11 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (!next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (next.Unscored < 0 && !next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
-    if (previous != index.Buildings.end() && previous->second.Owner == next.Owner && previous->second.Tunnel == next.Tunnel &&
+    if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
+        previous->second.Unscored == next.Unscored && previous->second.Tunnel == next.Tunnel &&
         previous->second.Academy == next.Academy && previous->second.Cloner == next.Cloner &&
         previous->second.FirestormWall == next.FirestormWall &&
         previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
@@ -271,11 +282,23 @@ bool HasBoon(HouseClass const* owner, TechnoTypeClass const* type)
     return found != State().Owners.end() && found->second.Boons.contains(type);
 }
 
+bool HasUnscored(HouseClass const* owner, int type)
+{
+    const auto& owners = State().Owners;
+    const auto it = owners.find(owner);
+    return it != owners.end() && it->second.Unscored.contains(type);
+}
+
 bool HasUpgrade(HouseClass const* owner, int type)
+{
+    return UpgradeCount(owner, type) != 0;
+}
+
+unsigned UpgradeCount(HouseClass const* owner, int type)
 {
     auto found = State().Owners.find(owner);
     return found != State().Owners.end() && type >= 0 &&
-        static_cast<std::size_t>(type) < found->second.Upgrades.size() && found->second.Upgrades[type] != 0;
+        static_cast<std::size_t>(type) < found->second.Upgrades.size() ? found->second.Upgrades[type] : 0;
 }
 
 Candidate NextFactory(HouseClass const* owner, RTTIType type, bool naval, std::uint64_t after)

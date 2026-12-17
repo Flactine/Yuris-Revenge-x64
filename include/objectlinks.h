@@ -9,7 +9,8 @@ class AbstractClass;
 namespace ObjectLinks {
 class Collector;
 void Link(Collector& links, const void* target);
-void EmbeddedChanged(const void* member, std::size_t offset);
+// Borrowed registered owner, or null for a detached collection / pending fixups.
+AbstractClass* EmbeddedChanged(const void* member, std::size_t offset);
 void Changed(const AbstractClass* receiver);
 bool IsPassenger(const AbstractClass* object);
 void EditList(const AbstractClass* receiver, const void* previous, const void* value,

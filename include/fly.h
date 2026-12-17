@@ -68,6 +68,9 @@ class FlyLocomotionClass : public LocomotionClass
 		bool Needs_To_Land(void);
 		bool Is_Locked_To_Straight_Flight(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool IsStationaryOnPad() const { return !IsLanding && !IsTakingOff && CurrentSpeed == 0.0; }
+#endif
 	private:
 
 		bool AirportBound;

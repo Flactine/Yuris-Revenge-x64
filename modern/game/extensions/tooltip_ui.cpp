@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "tooltip_ui.h"
 #include "tooltip_api.h"
+#include "production_lines.h"
 #include "extension_ui.h"
 #include "service_lookup.h"
 #include "sw_sidebar.h"
@@ -13,6 +14,7 @@
 #include "game/sidebar_scale.h"
 #include "display/battle_presentation.h"
 #include "globals.h"
+#include "_map.h"
 #include "scenario.h"
 #include "side.h"
 #include "_rules.h"
@@ -29,6 +31,7 @@
 #include "color.hh"
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
@@ -38,8 +41,24 @@ namespace GameExtensions::Tips {
 namespace {
 const PhobosTooltipV1* ServiceTable()
 {
-    auto* table = Lookup<PhobosTooltipV1>("Phobos.Tooltips",1);
-    return table && table->configure && table->format && table->keys ? table : nullptr;
+    // Older DLLs end at format. Keep the original configuration buffer and
+    // only expose the optional callbacks if the registry also covers them.
+    static uint64_t revision{};
+    static PhobosTooltipV1 table{};
+    auto& module = GameModule();
+    if (revision != module.ServiceRevision()) {
+        revision = module.ServiceRevision();
+        table = {};
+        const auto* api = static_cast<const PhobosTooltipV1*>(
+            module.FindService("Phobos.Tooltips",1,PHOBOS_TOOLTIP_V1_BASE_SIZE));
+        if (api && api->struct_size >= PHOBOS_TOOLTIP_V1_BASE_SIZE) {
+            if (api->struct_size >= sizeof(table) && module.FindService("Phobos.Tooltips",1,sizeof(table)) == api)
+                table = *api;
+            else
+                table = {PHOBOS_TOOLTIP_V1_BASE_SIZE,api->configure,api->keys,api->format};
+        }
+    }
+    return table.configure && table.format && table.keys ? &table : nullptr;
 }
 
 // One hovered item, no pointers into the INI, string table or object heap.
@@ -51,11 +70,32 @@ struct Last {
     int player = -1, frame = -1, speed{}, fps{}, limit{}, width{}, height{};
     bool special{}, selected{}, measured{};
     wchar_t text[4096]{};
+    std::wstring grouped;
+
+    // Never append to the cached Phobos output. A changed selection can
+    // replace the suffix even if the hovered cameo and frame are unchanged.
+    const wchar_t* WithDetails(const wchar_t* base, std::wstring_view details)
+    {
+        if (details.empty()) {
+            if (!grouped.empty()) {
+                grouped.clear();
+                measured = false;
+            }
+            return base;
+        }
+        const std::wstring_view old(grouped), prefix(base);
+        if (old.size() != prefix.size()+details.size() || !old.starts_with(prefix) || !old.ends_with(details)) {
+            grouped.assign(prefix).append(details);
+            measured = false;
+        }
+        return grouped.c_str();
+    }
 };
 struct Local {
     uint64_t revision{}, service{};
     int side = -1;
     PhobosTipOptions options{};
+    float blurSize{};
     Last last{};
     std::unordered_map<std::string,PhobosTipKeys> overrides;
 } ui;
@@ -65,6 +105,7 @@ void Configure(const PhobosTooltipV1& api, int side)
     const auto cfg = ConfigView(nullptr,side >= 0 && side < Sides.Count() && Sides[side] ?
         Sides[side]->Name() : "");
     api.configure(&cfg,&ui.options);
+    ui.blurSize = api.blur_size ? api.blur_size(&cfg) : 0;
     ui.side = side;
     ui.service = ServiceRevision();
     ui.revision = GameModule().DisplayRevision();
@@ -135,11 +176,12 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
             v.price = sw->Class->SW.Amount;
             v.ticks = sw->GetRechargeTime();
         }
-        wchar_t next[4096]{};
+        wchar_t next[4096];
+        next[0] = 0;
         api.format(&opt,&v,next,4096);
         next[4095] = 0;
         if (wcscmp(last.text,next)) {
-            wcscpy_s(last.text,next);
+            wcsncpy_s(last.text,next,_TRUNCATE);
             last.measured = false;
         }
         last.frame = Frame;
@@ -149,11 +191,14 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
     return *last.text != 0;
 }
 
-bool Paint(Surface& target, Point2D mouse, bool production, bool special)
+bool Paint(const PhobosTooltipV1* api, Surface& target, Point2D mouse, bool production, bool special,
+    const wchar_t* base, std::wstring_view details)
 {
     using namespace YR::Display;
     auto& last = ui.last;
-    auto& o = ui.options;
+    static constexpr PhobosTipOptions native{.anchored=1,.opacity=100};
+    const auto& o = api ? ui.options : native;
+    const auto* text = last.WithDetails(base,details);
     auto* font = BitFont::Instance;
     if (!font || !BitText::Instance) return false;
     const int left = Battlefield_Screen_Left();
@@ -165,7 +210,7 @@ bool Paint(Surface& target, Point2D mouse, bool production, bool special)
     const int limit = std::clamp(o.max_width > 0 ? o.max_width : available,40,available);
     if (!last.measured || last.limit != limit) {
         int w = 0, h = 0;
-        font->GetTextDimension(last.text,&w,&h,limit-8);
+        font->GetTextDimension(text,&w,&h,limit-8);
         if (w <= 0 || h <= 0) return false;
         last.limit = limit;
         last.width = (std::min)(limit,w+8);
@@ -178,8 +223,8 @@ bool Paint(Surface& target, Point2D mouse, bool production, bool special)
         x = Options.IsSidebarOnRight || Floating_Radar() ? right-w-2 : left+2;
         y = mouse.Y-40;
     } else if (special && o.anchored) {
-        x = mouse.X+60;
-        y = mouse.Y-18;
+        x = mouse.X;
+        y = mouse.Y;
     } else {
         if (x+w > right) x = mouse.X-w-8;
         if (y+h > bottom) y = mouse.Y-h-8;
@@ -189,10 +234,22 @@ bool Paint(Surface& target, Point2D mouse, bool production, bool special)
     const Rect box(x,y,w,h);
     const RGBClass bg((o.rgb>>16)&255,(o.rgb>>8)&255,o.rgb&255);
     const bool overlay = SeparateHud();
-    const bool black = overlay && !o.rgb;
-    if (black) target.Fill_Rect(box,0xf81f);
-    else if (overlay || o.opacity >= 100) target.Fill_Rect(box,DSurface::Build_Hicolor_Pixel(bg));
+    if (overlay) target.Fill_Rect(box,0xf81f); // Tooltip shader tints only keyed pixels.
+    else if (o.opacity >= 100) target.Fill_Rect(box,DSurface::Build_Hicolor_Pixel(bg));
     else if (o.opacity > 0) target.Fill_Rect_Trans(box,bg,o.opacity);
+    // A separate HUD has no battlefield pixels. Never read back the scene.
+    if (!overlay && o.opacity < 100 && ui.blurSize > 0 && api && api->blur_rgb565 &&
+        target.Bytes_Per_Pixel() == 2 && DSurface::Build_Hicolor_Pixel(0,255,0) == 0x07e0) {
+        const Rect region = Intersect(box,target.Get_Rect());
+        if (region.Is_Valid()) {
+            if (auto* pixels = static_cast<uint16_t*>(target.Lock(region.Top_Left()))) {
+                const int stride = target.Stride();
+                if (stride > 0 && !(stride & 1) && stride/2 >= region.X + region.Width)
+                    api->blur_rgb565(pixels,region.Width,region.Height,stride/2,ui.blurSize);
+                target.Unlock();
+            }
+        }
+    }
     const auto ink = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
     target.Draw_Rect(box,ink);
     auto saved = font->Bounds;
@@ -202,14 +259,19 @@ bool Paint(Surface& target, Point2D mouse, bool production, bool special)
     LTRBStruct bounds{x+1,y+1,x+w-2,y+h-2};
     font->SetBounds(&bounds);
     font->SetColor(ink);
-    BitText::Instance->DrawText(font,&target,last.text,x+4,y+2,w-8,h-4,0,0,0);
+    BitText::Instance->DrawText(font,&target,text,x+4,y+2,w-8,h-4,0,0,0);
     font->Set_Tab_Origin(origin);
     font->SetColor(color);
     font->SetBounds(&saved);
     font->SetClipMode(clip);
-    constexpr unsigned slot = 10;
+    constexpr unsigned slot = BattleHud::TooltipSlot;
     PublishHud(x,y,w,h,slot);
-    if (black) battleHud.layers[slot].backdropOpacity = o.opacity;
+    if (overlay && (battleHud.mask & (1u << slot))) {
+        auto& layer = battleHud.layers[slot];
+        layer.backdropOpacity = o.opacity;
+        layer.backdropRGB = o.rgb;
+        layer.backdropBlur = o.opacity < 100 ? ui.blurSize : 0;
+    }
     return true;
 }
 }
@@ -236,26 +298,46 @@ void Apply(const YR_SidebarConfigV2& cfg, const char* name)
 bool Draw(bool sidebar, int id)
 {
     const auto* api = ServiceTable();
-    if (!api || !UIInteractive() || !Scen || !Rule || !MouseCursor) return false;
     const bool production = id >= 1000;
-    if (sidebar && !production) return false;
-    const int side = YardSkin(Scen->PlayerSideIndex);
-    if (ui.side != side || ui.revision != GameModule().DisplayRevision() || ui.service != ServiceRevision())
-        Configure(*api,side);
-    const auto mouse = MouseCursor->Get_Mouse_Point();
+    if (!production && (sidebar || !api)) return false;
+    if (!Scen || !Rule || !MouseCursor || !PlayerPtr) return false;
+    if (api) {
+        if (!UIInteractive()) return false;
+        const int side = YardSkin(Scen->PlayerSideIndex);
+        if (ui.side != side || ui.revision != GameModule().DisplayRevision() || ui.service != ServiceRevision())
+            Configure(*api,side);
+    }
+    const bool phobos = api && (!production || ui.options.enabled);
+    if (!phobos && CurrentObject.Count()<2) return false;
+    auto mouse = MouseCursor->Get_Mouse_Point();
     const TechnoTypeClass* type = nullptr;
     int special = -1;
     bool selected = false;
+    std::wstring_view details;
     if (production) {
-        if (!ui.options.enabled || !Cameo(id-1000,type,special)) return false;
-        if (sidebar) return true; // paint only once after the rest of the HUD
+        if (!Cameo(id-1000,type,special)) return false;
+        if (sidebar && phobos) return true; // paint only once after the rest of the HUD
+        if (type && CurrentObject.Count()>=2) details = Lines::GroupDetails(*PlayerPtr,*type);
+        if (!phobos && details.empty()) return false;
+        if (sidebar) return true;
     } else {
         type = SelectedDisplay::HoveredType(mouse.X,mouse.Y);
         selected = type != nullptr;
-        if (!type) special = SWBar::HoveredSpecial(mouse.X,mouse.Y);
+        if (!type) {
+            int x = 0, y = 0;
+            special = SWBar::HoveredSpecial(mouse.X,mouse.Y,&x,&y);
+            if (special >= 0 && ui.options.anchored) mouse = Point2D(x,y);
+        }
         if (!type && special < 0) return false;
     }
     auto* dst = HudSurface();
-    return dst && Compose(*api,type,special,selected) && Paint(*dst,mouse,production,special>=0);
+    if (!dst) return false;
+    if (phobos && Compose(*api,type,special,selected))
+        return Paint(api,*dst,mouse,production,special>=0,ui.last.text,details);
+    if (details.empty()) return false;
+    // Keep the game's own name and price formatting. Its 256-character
+    // sidebar buffer cannot hold a row for every selected producer.
+    const auto* base = reinterpret_cast<const wchar_t*>(Map.Help_Text(id));
+    return base && *base && Paint(nullptr,*dst,mouse,true,false,base,details);
 }
 }

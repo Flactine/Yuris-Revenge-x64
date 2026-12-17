@@ -8,6 +8,13 @@
 #include "game/passenger_limbo.h"
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/health_bar.h"
+#include "game/extensions/factory_overlay.h"
+#include "game/extensions/site.h"
+#include "game/extensions/sw_sidebar.h"
+#include "game/extensions/country_crew.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/techno_policy.h"
+#include "game/extensions/drop_crate.h"
 #include "game/extensions/service_lookup.h"
 #include "game/ares_ui.h"
 #include "game/shroud_changes.h"
@@ -319,7 +326,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	SinkingYOffset(0),
 	CountedAsOwned(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	BountyAwarded(false), DestructionSettled(false),
+	BountyAwarded(false), DestructionSettled(false), DropCrateOverride(-2),
 	DriverKilled(false), SurvivorsDone(false),
 	OperatorDeactivated(false), PowerDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
 #endif
@@ -1586,6 +1593,37 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 	}
 #endif
 
+#if defined(YR_X64_DX11)
+	if (RTTI == RTTI_BUILDING && visibleMarker && NormalDrawer && TacticalMap) {
+		const auto& building = *static_cast<const BuildingClass*>(this);
+		if (const int frame=GameExtensions::Site::BuildingClock(building)) {
+			const auto* clock=GameExtensions::SWBar::Effect(true);
+			const auto cell=Get_Cell();
+			if (SidebarDrawer && clock && frame<clock->Get_Count() && Map.Is_Valid(cell) &&
+				!Map[cell].Is_Shrouded() && !Map[cell].Is_Fogged())
+				Draw_Unit_Marker(*SidebarDrawer,clock,frame,point+Point2D(0,-48),cliprect,SHAPE_TRANSLUCENT50);
+		}
+		GameExtensions::FactoryOverlay::Bars bars;
+		if (GameExtensions::FactoryOverlay::Plan(building, bars)) {
+			const auto* shape = bars.shape ? bars.shape : static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
+			const auto cell = Get_Cell();
+			if (shape && bars.frame < shape->Get_Count() && (IsSelected || IsMouseHovering ||
+				(Map.Is_Valid(cell) && !Map[cell].Is_Shrouded() && !Map[cell].Is_Fogged()))) {
+				const auto dim = TClass->Lepton_Dimensions();
+				const auto delta = TacticalMap->Coord_To_Pixel_Absolute(Coord(-dim.X/2, dim.Y/2, dim.Z));
+				const auto start = point + delta + Point2D(10 + bars.length*4,
+					7 - bars.length*2 + TClass->PixelSelectionBracketDelta);
+				for (int row=0; row<bars.count; ++row) {
+					const auto x = int64_t(start.X) + bars.x + 6*row;
+					const auto y = int64_t(start.Y) + bars.y + 3*row;
+					if (x < -32768 || x > 32767 || y < -32768 || y > 32767) continue;
+					for (int i=0; i<bars.filled[row]; ++i)
+						Draw_Unit_Marker(*NormalDrawer, shape, bars.frame, Point2D(int(x)-4*i, int(y)+2*i), cliprect);
+				}
+			}
+		}
+	}
+#endif
 	if (TalkBubbleOwner == this && TalkBubbleType > 0 && (int)TalkBubbleTimer > 0) {
 #if defined(YR_X64_DX11)
 		Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::TalkBubbleShapes, TalkBubbleType - 1, point, cliprect);
@@ -2605,9 +2643,16 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 
 	TargetScan++;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* fireType = Techno_Type_Class();
+	if ((fireType->IsNoAutoFire && House->Is_Human_Player()) ||
+		(GameExtensions::TechnoFlag(fireType, PH_NO_AUTO_FIRE_AI) && !House->Is_Human_Player()))
+		return nullptr;
+#else
 	if (Techno_Type_Class()->IsNoAutoFire && House->Is_Human_Player()) {
 		return(NULL);
 	}
+#endif
 
 	if (!(method & THREAT_RANGE) && RTTI != RTTI_BUILDING && RTTI != RTTI_AIRCRAFT) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5515,9 +5560,14 @@ bool TechnoClass::Can_Player_Move(void) const
 	if (BunkerLinkedItem != NULL) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* moveType = Techno_Type_Class();
+	if (moveType->Spawned || GameExtensions::TechnoFlag(moveType, PH_NO_MANUAL_MOVE)) return false;
+#else
 	if (Techno_Type_Class()->Spawned) {
 		return(false);
 	}
+#endif
 	if (IsParalyzed()) {
 		return(false);
 	}
@@ -6456,13 +6506,16 @@ static bool DestructionTriggers(TechnoClass& victim, TechnoClass*& attacker, Hou
 void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool captureLoss = !destroyer && YR::Common::Combat::Engine::captureLoss == this;
 	if (!YR::Common::Combat::Engine::BeginSettlement(*this, !destroyer)) return;
+	if (destroyer) GameExtensions::TeamCombat::Killed(*destroyer,*this);
 	if (destroyer && !BountyAwarded) AresBounty::Award(*this, *destroyer);
 #endif
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Tag && !DestructionTriggers(*this, destroyer, nullptr)) return;
+	if (!captureLoss) GameExtensions::DropCrate::OnDeath(*this);
 #else
 	if (IsActive && Tag && destroyer) Tag->Spring(TEVENT_ATTACKED, this);
 	if (IsActive && Tag && destroyer) Tag->Spring(TEVENT_DISCOVERED, this);
@@ -6565,6 +6618,7 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	TechnoClass* noAttacker = nullptr;
 	if (Tag && !DestructionTriggers(*this, noAttacker, source)) return;
+	GameExtensions::DropCrate::OnDeath(*this);
 #else
 	if (IsActive && Tag && source) Tag->Spring(TEVENT_ATTACKED, this);
 	if (IsActive && Tag && source) Tag->Spring(TEVENT_DISCOVERED, this);
@@ -8160,11 +8214,28 @@ InfantryTypeClass const * TechnoClass::Crew_Type(void) const
 	const int side = House->Class->Side;
 	const int chance = type->TechnicianChance >= 0 ? type->TechnicianChance :
 		(Fetch_RTTI() == RTTI_BUILDING && type->Weapons[0].Weapon ? 15 : 0);
+	const InfantryTypeClass* crew;
 	if (side == SIDE_NONE || (chance > 0 && Scen->RandomNumber(1, 100) <= chance))
-		return House->Default_Technician();
-	if (side >= 0 && side < type->SurvivorBySide.Count() && type->SurvivorBySide[side])
-		return type->SurvivorBySide[side];
-	return House->Default_Crew();
+		crew = House->Default_Technician();
+	else if (side >= 0 && side < type->SurvivorBySide.Count() && type->SurvivorBySide[side])
+		crew = type->SurvivorBySide[side];
+	else
+		crew = House->Default_Crew();
+
+	// Apply a country override only at the common return. Keep the native
+	// early exit above, technician RNG consumption and building engineer path.
+	if (GameExtensions::RulesActive() && InfantryTypes.Count() > 0) {
+		const auto* service = GameExtensions::Lookup<YR_CountryCrewV1>(YR_COUNTRY_CREW_SERVICE, 1);
+		if (service && service->resolve) {
+			const auto cfg = GameExtensions::ConfigView(nullptr, "");
+			const auto index = service->resolve(service->state, &cfg, House->Class->Name(),
+				[](const char* name) -> int32_t {
+					return name && *name ? int32_t(InfantryTypeClass::From_Name(name)) : -1;
+				});
+			if (index >= 0 && index < InfantryTypes.Count() && InfantryTypes[index]) return InfantryTypes[index];
+		}
+	}
+	return crew;
 #else
 	if (!TClass->IsCrew) {
 		return(NULL);
@@ -9913,7 +9984,8 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		QueuedVoiceIndex = -1;
 		PlayingVoiceIndex = -1;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (FAILED(result = Effects.Load(stream)) ||
+		if (DropCrateOverride < -2 || DropCrateOverride >= CRATE_COUNT ||
+			FAILED(result = Effects.Load(stream)) ||
 			FAILED(result = Load_Reference_Vector(stream, CurrentTargets.data, true)) ||
 			FAILED(result = Load_Native_Vector(stream, CurrentTargetThreatValues)) ||
 			CurrentTargets.Count() != CurrentTargetThreatValues.Count() ||
@@ -9950,7 +10022,7 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	crc(BountyAwarded); crc(DestructionSettled);
+	crc(BountyAwarded); crc(DestructionSettled); crc(int(DropCrateOverride));
 	crc(DriverKilled); crc(SurvivorsDone);
 	crc(OperatorDeactivated); crc(PowerDeactivated);
 	if (TClass && TClass->Gunner) { crc(CurrentWeaponNumber); crc(CurrentTurretNumber); }
@@ -10498,6 +10570,10 @@ extern BulletClass * __fastcall Create_Bullet(BulletTypeClass const * type, Abst
 // FUNCTION: GAMEMD 0x0070D690
 int TechnoClass::FireDeathWeapon(int additional_damage)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Fetch_RTTI()==RTTI_BUILDING && !GameExtensions::Site::DeathWeapon(*static_cast<BuildingClass*>(this)))
+		return 0;
+#endif
 	WeaponTypeClass const * weapon;
 	TechnoTypeClass const * type;
 	int damage;

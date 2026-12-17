@@ -9,6 +9,22 @@
 #include "game/passenger_limbo.h"
 #include "game/ares_ui.h"
 #include "game/building_status.h"
+#include "game/extensions/yard_ui.h"
+#include "game/extensions/map_actions.h"
+#include "game/extensions/reactor_power.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/site.h"
+#include "game/extensions/core_delivery.h"
+#include "game/extensions/production_lines.h"
+#include "game/extensions/placing.h"
+#include "game/extensions/line_job.h"
+#include "game/extensions/service_lookup.h"
+#include <algorithm>
+#include "game/extensions/refund.h"
+#include "game/extensions/production_cash.h"
+#include "game/extensions/techno_policy.h"
+#include "game/extensions/airport.h"
+#include "game/extensions/airport_exit.h"
 #endif
 #include "ftimer.h"
 #include "geometry.h"
@@ -305,6 +321,12 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	BASECLASS(house),
 	Class((BuildingTypeClass *)type),
 	Factory(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IndependentFactory(nullptr),
+	IndependentInfantry(nullptr),
+	IndependentAircraft(nullptr),
+	IndependentExitFrame(-1),
+#endif
 	CountDown(0),
 	BState(BSTATE_NONE),
 	QueueBState(BSTATE_NONE),
@@ -457,6 +479,8 @@ static void Retire_Building_Placement(BuildingClass & site)
 // building may already be in limbo, with no tactical view to detach it.
 static void Retire_Building_Links(BuildingClass & site)
 {
+	GameExtensions::Placing::Cancel(site);
+	GameExtensions::Lines::Remove(site);
 	site.Unselect();
 	if (Map.Object_To_Follow() == &site) Map.Set_To_Follow(nullptr);
 	if (Map.PendingObjectPtr == &site) Map.PendingObjectPtr = nullptr;
@@ -491,6 +515,8 @@ BuildingClass::~BuildingClass(void)
 		IsActive = false;
 		return;
 	}
+	// Active removal must observe the product link before Detach clears it.
+	if (GameActive && GameExtensions::Site::Order(*this)) Limbo();
 	Retire_Building_Links(*this);
 #endif
 	Audio8.EndLooping();
@@ -553,6 +579,14 @@ BuildingClass::~BuildingClass(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete IndependentFactory;
+	IndependentFactory = nullptr;
+	delete IndependentInfantry;
+	IndependentInfantry = nullptr;
+	delete IndependentAircraft;
+	IndependentAircraft = nullptr;
+#endif
 	delete Factory;
 	Factory = NULL;
 
@@ -1398,6 +1432,8 @@ bool BuildingStatus::Selected_Funds(const BuildingClass &site, int &amount)
 const TechnoClass* AresUI::Selected_Product(const BuildingClass& building)
 {
 	if (!building.Class || !building.House) return nullptr;
+	if (auto* local = GameExtensions::LineJob::Progress(building, 0)) return local->Get_Object();
+	if (GameExtensions::Lines::Independent(building)) return nullptr;
 	const auto kind = building.Class->ToBuild;
 	if (kind == RTTI_NONE) return nullptr;
 	auto* owner = building.House;
@@ -1862,6 +1898,9 @@ bool BuildingClass::Mark(MarkType mark)
 // FUNCTION: GAMEMD 0x0043FB20
 void BuildingClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IndependentFactory || IndependentInfantry || IndependentAircraft) GameExtensions::Lines::Update(*this);
+#endif
 	bool powered;
 	if (IsPowerOnline() && Get_Mission() != MISSION_CONSTRUCTION && Get_Mission() != MISSION_DECONSTRUCTION) {
 		powered = true;
@@ -2316,7 +2355,10 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		}
 
 		House->Recalc_Center();
-		House->Active_Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!GameExtensions::Site::Order(*this))
+#endif
+			House->Active_Add(this);
 		House->IsRecalcNeeded = true;
 		LastStrength = 0;
 
@@ -3033,6 +3075,10 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, Cell
 			}
 		}
 		if (Class->UndeploysInto != NULL && !blocked) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Keep the factory rally point above, but do not automatically pack up.
+			if (GameExtensions::TechnoFlag(Class, PH_NO_MANUAL_MOVE)) return true;
+#endif
 			OutList.Add(EventClass(Owner(), EventClass::SELL, TargetClass(this)));
 		}
 	}
@@ -3098,11 +3144,75 @@ none:
 	BASECLASS::Assign_Target(target);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// RADIO_HELLO assigns the first vacant link. An ordinary building has a
+// radio link too, so it must also be a helipad with a real docking offset.
+static int Independent_Dock(const BuildingClass& pad, const AircraftTypeClass& plane)
+{
+	if (!pad.Class || !pad.Class->IsHelipad || (plane.Dock.Count() && !plane.Dock.Is_In_List(pad.Class))) return -1;
+	for (int i = 0; i < pad.RadioLinkCount() && i < pad.Class->NumberOfDocks && i < pad.Class->DockingOffsets.Length(); ++i)
+		if (!pad.RadioLinks[i]) return i;
+	return -1;
+}
+
+bool GameExtensions::LineJob::HasDock(BuildingClass& site, const TechnoTypeClass& type)
+{
+	return type.Fetch_RTTI() != RTTI_AIRCRAFTTYPE ||
+		Independent_Dock(site, static_cast<const AircraftTypeClass&>(type)) >= 0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00443C60
 int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 {
 	if (!base) return(0);
 
+	bool vehicleExit = Class->IsWeaponsFactory;
+	bool infantryExit = Class->ToBuild == RTTI_INFANTRYTYPE || Class->IsHospital || Class->IsArmory || Class->Cloning;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (base->Fetch_RTTI()==RTTI_UNIT && GameExtensions::Airport::Restricted(*base->Techno_Type_Class()) &&
+		Class->ToBuild==RTTI_AIRCRAFTTYPE) {
+		if (!GameExtensions::Airport::Allows(*Class,*base->Techno_Type_Class())) return 1;
+		return GameExtensions::AirportExit::Release(*this,*base)==2 ? 2 : 1;
+	}
+	const bool independent = (IndependentFactory && IndependentFactory->Get_Object() == base) ||
+		(IndependentInfantry && IndependentInfantry->Get_Object() == base) ||
+		(IndependentAircraft && IndependentAircraft->Get_Object() == base);
+	if (independent && GameExtensions::LineJob::NeedsNearby(*this, *base->Techno_Type_Class())) {
+		return GameExtensions::LineJob::ExitNearby(*this, *base) ? 2 : 1;
+	}
+	if (independent && base->Fetch_RTTI() == RTTI_INFANTRY) {
+		// Select the barracks path locally without changing the building
+		// type shared by every other producer.
+		vehicleExit = false;
+		infantryExit = true;
+	}
+	if (independent && base->Fetch_RTTI() == RTTI_AIRCRAFT) {
+		// Never redirect a paid local order to the map edge or another pad.
+		auto* plane = static_cast<AircraftClass*>(base);
+		const int dock = Independent_Dock(*this, *plane->Class);
+		if (dock < 0 || House->IonSensitivesShouldBeOffline()) return 1;
+		const Coord position = Center_Coord() + Class->DockingOffsets[dock];
+		plane->Set_Height(0);
+		++ScenarioInit;
+		const bool placed = plane->Unlimbo(position, plane->Pose_Dir());
+		--ScenarioInit;
+		if (!placed) return 1;
+		if (RadioLinks[dock] || Transmit_Message(RADIO_HELLO, plane) != RADIO_ROGER) {
+			plane->Limbo();
+			return 1;
+		}
+		plane->IsInPlayfield = true;
+		Transmit_Message(RADIO_TETHER, plane);
+		plane->Set_Coord(Docking_Coord(plane));
+		plane->DockNowHeadingTo = this;
+		if (ArchiveTarget && !plane->Class->IsAirportBound) {
+			plane->Assign_Destination(ArchiveTarget);
+			plane->QueueMission(MISSION_MOVE, false);
+		}
+		return 2;
+	}
+#endif
 	base->IsInPlayfield = true;
 
 	AircraftClass * air = NULL;
@@ -3199,7 +3309,8 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!Class->IsHospital && !Class->IsArmory && !AresFactories::IsCloner(*Class)) {
+			if (!Class->IsHospital && !Class->IsArmory && !AresFactories::IsCloner(*Class) &&
+				!independent) {
 				House->Update_Production_Mode(base->Fetch_RTTI());
 #else
 			if (!Class->IsHospital && !Class->IsArmory) {
@@ -3232,7 +3343,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 				}
 			} else {
 
-				if (Class->IsWeaponsFactory) {
+				if (vehicleExit) {
 
 					if (Class->Naval) {
 
@@ -3319,8 +3430,12 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						ScenarioInit--;
 						return(2);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// A blocked independent order remains live for another attempt.
+					if (independent) --ScenarioInit;
+#endif
 
-				} else if (Class->ToBuild == RTTI_INFANTRYTYPE || Class->IsHospital || Class->IsArmory || Class->Cloning) {
+				} else if (infantryExit) {
 
 					base->Assign_Archive_Target(ArchiveTarget);
 
@@ -3411,6 +3526,9 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						ScenarioInit--;
 						return(2);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (independent) --ScenarioInit;
+#endif
 				} else {
 
 					Coord exitcoord;
@@ -3520,7 +3638,16 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 
 				if (placementcoord != COORD_NONE) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    // A friendly unit walking off a reserved footprint is not
+                    // a failed base node. Preserve the finished factory order.
+                    const int plan=Factory && !Factory->Is_AI_Site() && Factory->Get_Object()==base &&
+                        Factory->Has_Completed() ? GameExtensions::Placing::AIPlacement(*building,placementcoord.As_Cell()) : -1;
+                    if (plan==1) return 1;
+                    switch (plan<0 ? buildingtype->Flush_For_Placement(placementcoord.As_Cell(),House) : plan) {
+#else
 					switch (((BuildingTypeClass *)base->Class_Of())->Flush_For_Placement(placementcoord.As_Cell(), House)) {
+#endif
 
 						default:
 							return(0);
@@ -3634,6 +3761,9 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_UNITTYPE:
 				for (u = UNIT_FIRST; u < UnitTypes.Count(); u++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (GameExtensions::Airport::Restricted(*UnitTypes[u])) continue;
+#endif
 					if (PlayerPtr->Can_Build((const ObjectTypeClass *)UnitTypes[u], false, true)) {
 						Map.Add(RTTI_UNITTYPE, u);
 					}
@@ -3649,7 +3779,13 @@ void BuildingClass::Update_Buildables(void)
 				break;
 
 			case RTTI_AIRCRAFTTYPE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::Airport::AddIcons(*this);
+#endif
 				for (a = AIRCRAFT_FIRST; a < AircraftTypes.Count(); a++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!GameExtensions::Airport::Allows(*Class,*AircraftTypes[a])) continue;
+#endif
 					if (PlayerPtr->Can_Build((const ObjectTypeClass *)AircraftTypes[a], false, true)) {
 						Map.Add(RTTI_AIRCRAFTTYPE, a);
 					}
@@ -3800,7 +3936,10 @@ bool BuildingClass::Limbo(void)
 				BuildingLight->Delete_Me();
 			}
 
-			House->Active_Remove(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!GameExtensions::Site::Order(*this))
+#endif
+				House->Active_Remove(this);
 			House->IsRecalcNeeded = true;
 			House->Recalc_Center();
 
@@ -4599,6 +4738,9 @@ bool BuildingClass::Toggle_Primary(void)
 		}
 		if (Class->ToBuild == RTTI_BUILDINGTYPE) {
 			House->FUN_0050DB00(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Yard::Building(*this, true);
+#endif
 		}
 	}
 	Mark(MARK_CHANGE);
@@ -4610,7 +4752,7 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 {
 	if (newowner != House) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (Class->Tunnel.ID) return false;
+		if (Class->Tunnel.ID || GameExtensions::Site::Order(*this)) return false;
 		YR::Common::Engine::OwnerTransfer transfer(*this, newowner);
 		BeforeRaid = -1;
 #endif
@@ -5081,6 +5223,65 @@ int BuildingClass::Do_MISSION_GUARD_AREA(void)
 }
 
 // FUNCTION: GAMEMD 0x00449A50
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Advance_Site_Queue(BuildingClass& b,FactoryClass& order)
+{
+	if (GameExtensions::Lines::ManagedBuilding(*b.House,b.Fetch_ID())) {
+		GameExtensions::Lines::Placed(*b.House,b.Fetch_ID());
+		return;
+	}
+	if (b.House==PlayerPtr) Map.Abandon_Production(RTTI_BUILDINGTYPE,b.Class->HeapID,&order);
+	order.Resume_Queue();
+}
+static void Retire_Site_Particles(BuildingClass& b)
+{
+	auto* system=b.ParticleSystems[2];
+	if (system && system->Class==b.Class->NaturalParticleSystem && GameExtensions::Site::ContinuousParticles(b))
+		system->IsMarkedForDeletion=true;
+}
+
+void GameExtensions::Site::UpdateParticles(BuildingClass& b,FactoryClass& order)
+{
+	if (!b.Class->NaturalParticleSystem) return;
+	if (!b.IsActive || b.Strength<=0 || b.IsInLimbo || b.Cloak!=UNCLOAKED ||
+		order.Is_Suspended() || order.Is_On_Hold() || order.Has_Completed()) {
+		Retire_Site_Particles(b);
+		return;
+	}
+	// Native Unlimbo owns the initial emitter. A fading system continues to
+	// own its particles until the engine retires it, even after we replace it.
+	auto* current=b.ParticleSystems[2];
+	if (current && (!current->IsMarkedForDeletion || current->Class!=b.Class->NaturalParticleSystem)) return;
+	if (ContinuousParticles(b))
+		b.ParticleSystems[2]=new ParticleSystemClass(b.Class->NaturalParticleSystem,
+			b.PositionCoord+b.Class->NaturalParticleLocation,&Map[b.Get_Coord()],nullptr,COORD_NONE,nullptr);
+}
+
+void GameExtensions::Site::Lost(BuildingClass& b,FactoryClass& order)
+{
+	// Explicit cancellation owns the refund and queue under ScenarioInit.
+	Retire_Site_Particles(b);
+	if (!GameActive || ScenarioInit || order.Get_Object()!=&b) return;
+	order.Detach(&b);
+	if (!order.Is_AI_Site() && !Core::Delivery(order)) Advance_Site_Queue(b,order);
+}
+bool GameExtensions::Site::Finish(BuildingClass& b,FactoryClass& order)
+{
+	if (b.Strength<=0 || Order(b)!=&order || !order.Completed()) return false;
+	Retire_Site_Particles(b);
+	b.House->Tracking_Active_Add(&b,false);
+	b.House->Active_Add(&b);
+	b.House->IsRecalcNeeded=true;
+	if (Core::Delivery(order)) {
+		b.House->Just_Built(&b);
+	} else if (order.Is_AI_Site()) {
+		if (b.House->BuildStructure==b.Class->HeapID) b.House->BuildStructure=STRUCT_NONE;
+		b.House->Just_Built(&b);
+	} else Advance_Site_Queue(b,order);
+	return true;
+}
+#endif
+
 int BuildingClass::Do_MISSION_CONSTRUCTION(void)
 {
 	switch (Status) {
@@ -5103,6 +5304,16 @@ int BuildingClass::Do_MISSION_CONSTRUCTION(void)
 		case 1:
 			IsToDisplay = true;
 			FUN_00750D40(PositionCoord, &Audio7);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto* order=GameExtensions::Site::Order(*this)) {
+				// AI yards own delivery, including their sound and queue teardown.
+				if (order->Is_AI_Site() || !GameExtensions::Site::Finish(*this,*order)) {
+					IsReadyToCommence=false;
+					return 1;
+				}
+				IsReadyToCommence=true;
+			}
+#endif
 			if (IsReadyToCommence) {
 				Transmit_Message(RADIO_COMPLETE);
 				Transmit_Message(RADIO_OVER_OUT);
@@ -5130,6 +5341,12 @@ bool BuildingClass::Can_Be_Undeployed(void)
 		if (!Class->IsConstructionYard) {
 			return(true);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An accepted 511 order is already committed. Later changes to the
+		// redeploy option must not turn the running pack animation into a sale.
+		if (CurrentMission == MISSION_DECONSTRUCTION && GameExtensions::MapActions::Packing(Status))
+			return true;
+#endif
 		if (Session.Type && ArchiveTarget && House->Is_Human_Player()) {
 			if (Session.Type && Session.Options.MCVRedeploy && MindControlledBy == NULL) {
 				return(true);
@@ -5147,7 +5364,31 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 	Repair(0);
 	bool selected = IsSelected;
 	enum { INITIAL, HOLDING, DURING };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// MissionClass saves Status. Keep all three existing phases unchanged,
+	// and carry a completed prepayment through both waiting states, including
+	// after load when the original rules or extension may no longer be active.
+	enum { HOLDING_PAID = 3, DURING_PAID = 4 };
+	namespace Script = GameExtensions::MapActions;
+	const auto settle = [this](bool begin, int native) {
+		if (Status == DURING_PAID || Status == HOLDING_PAID) return;
+		const auto* api = GameExtensions::RefundService();
+		const auto flags = api ? api->sale_flags(api->state, Class->Name()) : 0u;
+		if (begin) {
+			if (!(flags & YR_REFUND_EARLY)) return;
+			native = Refund_Amount();
+			Status = HOLDING_PAID; // mark even zero before crediting the house
+		}
+		const int amount = api ? api->amount(api->state, Class->Name(), YR_REFUND_SELL,
+			native, Class->Soylent, Strength, Class->MaxStrength) : native;
+		House->Refund_Money(amount);
+		if ((flags & YR_REFUND_DISPLAY) && amount >= 0) GameExtensions::ShowIncome(this, amount);
+	};
+#endif
 	switch (Status) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	case Script::PackInitial:
+#endif
 	case INITIAL:
 		if (Can_Be_Undeployed() && (Class->IsArtillary || Class->IsTickTank)) {
 			Assign_Target(NULL);
@@ -5158,6 +5399,9 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				VocClass::PlayAt(Techno_Type_Class()->DeploySound, PositionCoord);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		else if (!UpgradeLevel) settle(true, 0);
+#endif
 		if (SlaveManager != NULL && ArchiveTarget != Get_Cell_Ptr()
 			&& Is_Target_Cell(ArchiveTarget) && As_Cell(ArchiveTarget)->Land_Type() == LAND_TIBERIUM) {
 			SlaveManager->FUN_006B0DB0();
@@ -5178,9 +5422,20 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 		SendToEachLink(RADIO_RUN_AWAY);
 		if (Class->IsLaserFencePost) Toggle_Laser_Fence_Post(false);
 		Remove_Damage_Fires();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Status == HOLDING_PAID) break;
+		if (Status == Script::PackInitial) {
+			Status = Script::PackHolding;
+			break;
+		}
+#endif
 		Status = HOLDING;
 		break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	case Script::PackHolding:
+	case HOLDING_PAID:
+#endif
 	case HOLDING:
 		SendToEachLink(RADIO_OVER_OUT);
 		if (!IsTethered) {
@@ -5290,13 +5545,22 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				if (!Can_Be_Undeployed()) VocClass::PlayAt(Rule->SellSound, PositionCoord);
 				if (Class->PackupSound != -1) VocClass::PlayAt(Class->PackupSound, PositionCoord, &Audio7);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Status == Script::PackHolding) Status = Script::PackDuring;
+			else Status = Status == HOLDING_PAID ? int(DURING_PAID) : int(DURING);
+#else
 			Status = DURING;
+#endif
 			Begin_Mode(BSTATE_CONSTRUCTION);
 			IsReadyToCommence = false;
 			if (selected) Select();
 		}
 		break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	case Script::PackDuring:
+	case DURING_PAID:
+#endif
 	case DURING:
 		FUN_00750D40(PositionCoord, &Audio7);
 		if (IsReadyToCommence) {
@@ -5386,11 +5650,17 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						delete unit;
-#endif
+						settle(false, refund);
+#else
 						House->Refund_Money(refund);
+#endif
 					}
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					settle(false, Refund_Amount());
+#else
 					House->Refund_Money(Refund_Amount());
+#endif
 				}
 				Detach_All(true);
 				Audio7.EndLooping();
@@ -5405,7 +5675,11 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				WhoLastHurtMe = HOUSE_NONE;
 				RegisterDestruction(NULL);
 				if (LightSource != NULL) LightSource->Disable(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				settle(false, Refund_Amount());
+#else
 				House->Refund_Money(Refund_Amount());
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				AresIncome::Remove(*House, *this, true);
 				YR::Common::Engine::Sold(*this);
@@ -6365,6 +6639,9 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 bool BuildingClass::Revealed(HouseClass * house)
 {
 	if (BASECLASS::Revealed(house)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Site::Order(*this)) return true;
+#endif
 		if (!ScenarioInit) {
 			House->JustBuiltStructure = Class->HeapID;
 			House->IsBuiltSomething = true;
@@ -6766,11 +7043,33 @@ int BuildingClass::Do_MISSION_OPEN(void)
 	return(1);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int ReactorOutput(const CargoClass& cargo, int fallback, int output)
+{
+	const auto* api = GameExtensions::Lookup<YR_ReactorPowerV1>(YR_REACTOR_POWER_SERVICE, 1);
+	if (!api || !api->power || !api->active || !api->active(api->state)) return output;
+
+	// The native count cannot distinguish mixed infantry. Inspect only this
+	// plant's occupants during power calculation, never the global foot list.
+	long long total = output;
+	auto* rider = cargo.Attached_Object();
+	for (int left = cargo.How_Many(); left > 0 && rider; --left) {
+		if (rider->RTTI == RTTI_INFANTRY) {
+			const auto* type = rider->Techno_Type_Class();
+			const int replacement = type ? api->power(api->state, type->Name()) : -1;
+			if (replacement >= 0) total += static_cast<long long>(replacement) - fallback;
+		}
+		rider = static_cast<FootClass*>(rider->Next);
+	}
+	return static_cast<int>((std::clamp)(total, 0LL, 2147483647LL));
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0044E7B0
 int BuildingClass::Power_Output(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (EMPLockRemaining) return 0;
+	if (EMPLockRemaining || GameExtensions::Site::Order(*this)) return 0;
 #endif
 	int power = Class->Power;
 	if (!IsBeingWarpedOut()) {
@@ -6790,6 +7089,11 @@ int BuildingClass::Power_Output(void) const
 				}
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsOn && Class->InfantryAbsorb && Cargo.Is_Something_Attached() &&
+			IsAbsorbAllowed() && GameExtensions::RulesActive())
+			power = ReactorOutput(Cargo, (std::max)(0, Class->ExtraPower), power);
+#endif
 		if (power > 0 && IsOn) {
 			return(int(power * HealthRatio));
 		}
@@ -6801,7 +7105,7 @@ int BuildingClass::Power_Output(void) const
 int BuildingClass::Power_Drain(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	return IsOn && !IsBeingWarpedOut() ? Online_Drain() : 0;
+	return IsOn && !IsBeingWarpedOut() && !GameExtensions::Site::Order(*this) ? Online_Drain() : 0;
 }
 
 int BuildingClass::Online_Drain() const
@@ -6867,6 +7171,11 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 		if (Factory == target) {
 			Factory = NULL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IndependentFactory == target) IndependentFactory = nullptr;
+		if (IndependentInfantry == target) IndependentInfantry = nullptr;
+		if (IndependentAircraft == target) IndependentAircraft = nullptr;
+#endif
 		if (BuildingLight == target) {
 			BuildingLight = NULL;
 		}
@@ -7127,7 +7436,11 @@ bool BuildingClass::Can_Player_Move(void) const
 			return(false);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Class->UndeploysInto && !GameExtensions::TechnoFlag(Class, PH_NO_MANUAL_MOVE);
+#else
 	return(Class->UndeploysInto != NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0044F640
@@ -7446,10 +7759,55 @@ void BuildingClass::Factory_AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (EMPLockRemaining || !IsPoweredOn) return;
+	// A yard owns this order even after its product leaves limbo. The
+	// yard registers delivery once, then lets the construction mission open it.
+	if (Factory && Factory->Is_AI_Site()) {
+		auto* order=Factory;
+		auto* product=order->Get_Object();
+		if (!product) {
+			delete order;
+			Factory=nullptr;
+			return;
+		}
+		if (!product->IsInLimbo) {
+			if (!order->Has_Completed()) return;
+			auto& site=*static_cast<BuildingClass*>(product);
+			if (!GameExtensions::Site::Finish(site,*order)) return;
+			site.IsReadyToCommence=true;
+			VocClass::PlayIndexAtPos(Class->CreateUnitSound,PositionCoord,0);
+			if (Factory==order) {
+				delete order;
+				Factory=nullptr;
+			}
+			return;
+		}
+		if (order->Is_Suspended() || PlacementDelay!=0) return;
+		const auto target=House->BuildStructure;
+		auto* owner=House;
+		const auto id=static_cast<BuildingClass*>(product)->Class->HeapID;
+		const int result=Exit_Object(product,CELL_NONE);
+		// Placement can detach the order or transfer the yard.
+		if (Factory!=order || House!=owner || order->Get_Object()!=product) return;
+		if (House->BuildStructure==STRUCT_NONE)
+			House->BuildStructure=target!=STRUCT_NONE ? target : StructType(id);
+		if (result==1 && product->IsInLimbo) {
+			PlacementDelay=MAX(1,int(Rule->PlacementDelay*TICKS_PER_MINUTE));
+			return;
+		}
+		if (result==2 && !product->IsInLimbo) return;
+		if (static_cast<BuildingClass*>(product)->Class->Naval) House->NodeLogic_1F0=false;
+		order->Abandon();
+		delete order;
+		Factory=nullptr;
+		return;
+	}
 	// Suspended orders own their product until resumed or explicitly cancelled.
 	if (Factory && Factory->Is_Suspended() && !Factory->Has_Completed()) return;
 #endif
 	if (Factory != NULL && Factory->Has_Completed() && PlacementDelay == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Factory->Redeem_Production(this)) return;
+#endif
 		TechnoClass * product = Factory->Get_Object();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -7466,6 +7824,7 @@ void BuildingClass::Factory_AI(void)
 					if (pad == this || pad->Factory || pad->House != House || !pad->IsActive || pad->IsInLimbo ||
 						pad->IsBeingWarpedOut() || pad->Deactivated || !pad->IsPoweredOn || !pad->IsPowerOnline() ||
 						pad->MissionQueue == MISSION_DECONSTRUCTION || pad->MissionQueue == MISSION_CONSTRUCTION ||
+						!GameExtensions::Airport::Allows(*pad->Class, plane) ||
 						!Can_Dock_Order(*pad, plane, product)) continue;
 					pad->Factory = Factory;
 					Factory = nullptr;
@@ -7487,6 +7846,14 @@ void BuildingClass::Factory_AI(void)
 				break;
 
 			case 1:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (product && product->Fetch_RTTI()==RTTI_BUILDING) {
+                    if (const int retry=GameExtensions::Placing::AIDelay(*product)) {
+                        PlacementDelay=retry;
+                        break;
+                    }
+                }
+#endif
 				PlacementDelay = int(Rule->PlacementDelay * TICKS_PER_MINUTE);
 				break;
 
@@ -7521,7 +7888,34 @@ void BuildingClass::Factory_AI(void)
 #endif
 				TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (techno && !AresFactories::Allows(*Class, *techno)) return;
+				if (techno && Class->ToBuild==RTTI_BUILDINGTYPE && !House->Is_Human_Player()) {
+					// The planner keeps this target until opening. A parallel yard
+					// must not create a second foundation for the same request.
+					auto* current=House->Factory_Producing_This(techno);
+					if (current && current->Is_AI_Site()) return;
+				}
+				if (!House->Is_Human_Player() && GameExtensions::Airport::NativeSite(*Class)) {
+					// Both requests retain their real type and existing deficit bookkeeping.
+					// Alternate preference without consuming simulation RNG; each idle
+					// airport considers at most these two already selected requests.
+					auto* jumpjet = House->Suggest_New_Object(RTTI_UNITTYPE, false);
+					if (jumpjet && (!GameExtensions::Airport::Native(*jumpjet) ||
+						House->Factory_Producing_This(jumpjet))) jumpjet = nullptr;
+					auto eligible = [&](TechnoTypeClass const* candidate) {
+						if (!candidate || !GameExtensions::Airport::Allows(*Class, *candidate) ||
+							!AresFactories::Allows(*Class, *candidate)) return false;
+						if (candidate->Fetch_RTTI() == RTTI_AIRCRAFTTYPE) {
+							auto& plane = *static_cast<const AircraftTypeClass*>(candidate);
+							if (plane.IsAirportBound && !Can_Dock_Order(*this, plane, nullptr)) return false;
+						}
+						return true;
+					};
+					auto* first = (Frame / TICKS_PER_SECOND) & 1 ? jumpjet : techno;
+					auto* second = first == jumpjet ? techno : jumpjet;
+					techno = eligible(first) ? first : eligible(second) ? second : nullptr;
+				}
+				if (techno && (!GameExtensions::Airport::Allows(*Class, *techno) ||
+					!AresFactories::Allows(*Class, *techno))) return;
 				if (slot && techno && techno->Fetch_RTTI() == RTTI_AIRCRAFTTYPE) {
 					auto& plane = *static_cast<const AircraftTypeClass*>(techno);
 					if (plane.IsAirportBound && !Can_Dock_Order(*this, plane, nullptr)) return;
@@ -7544,6 +7938,7 @@ void BuildingClass::Factory_AI(void)
 						} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (slot) *slot = Factory;
+							if (Class->ToBuild==RTTI_BUILDINGTYPE) GameExtensions::Site::BindAI(*Factory);
 #endif
 							House->Production_Begun(Factory->Get_Object());
 							Factory->Start(false);
@@ -7727,6 +8122,21 @@ void BuildingClass::Repair_AI(void)
 // FUNCTION: GAMEMD 0x004509D0
 void BuildingClass::Animation_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (BState==BSTATE_CONSTRUCTION) {
+		if (auto* order=GameExtensions::Site::Order(*this)) {
+			GameExtensions::Site::UpdateParticles(*this,*order);
+			const auto& anim=Class->Anims[BSTATE_CONSTRUCTION];
+			const int stage=anim.Start+(anim.Count>1 ? (anim.Count-1)*order->Completion()/54 : 0);
+			if (stage!=Animation.Fetch_Stage()) {
+				Animation.Set_Stage(stage);
+				Mark(MARK_CHANGE);
+			}
+			IsReadyToCommence=false;
+			return;
+		}
+	}
+#endif
 	bool stagechange = Animation.Graphic_Logic();
 	bool toloop = false;
 
@@ -9059,6 +9469,9 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 	HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_BUILDINGTYPE);
 	if (FAILED(result)) {
 		Factory = nullptr;
+		IndependentFactory = nullptr;
+		IndependentInfantry = nullptr;
+		IndependentAircraft = nullptr;
 		LightSource = nullptr;
 		return result;
 	}
@@ -9076,6 +9489,11 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		Swizzle_Pointer(&Class);
 #endif
 		Swizzle_Pointer(&Factory);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&IndependentFactory);
+		Swizzle_Pointer(&IndependentInfantry);
+		Swizzle_Pointer(&IndependentAircraft);
+#endif
 		Swizzle_Pointer(&YR_RAW_LINK(WhomToRepay));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&Stock.Space.Prev);

@@ -43,12 +43,16 @@ class CCINIClass;
 class CRCEngine;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/ai_conditions.h"
 namespace YR::Tests { struct AIReachability; }
 #endif
 class AITriggerTypeClass : public AbstractTypeClass
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     friend struct YR::Tests::AIReachability;
+    friend uint64_t GameExtensions::AIConditions::Configure(CCINIClass*,NativeSave::PolicyBlock*);
+    int RawTriggerLevel;
+    GameExtensions::AIConditions::Binding ConditionGate;
 #endif
 		typedef AbstractTypeClass BASECLASS;
 
@@ -84,6 +88,14 @@ class AITriggerTypeClass : public AbstractTypeClass
 		void Set_First_TeamType(TeamTypeClass *team);
 		void Set_Second_TeamType(TeamTypeClass *team);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const GameExtensions::AIConditions::Binding& Condition_Binding() const { return ConditionGate; }
+		void Adjust_Script_Weight(double delta) {
+			CurWeight += delta;
+			if (CurWeight > MaxWeight) CurWeight = MaxWeight;
+			else if (CurWeight < MinWeight) CurWeight = MinWeight;
+		}
+#endif
 		void Record_Success(void);
 		void Record_Failure(void);
 

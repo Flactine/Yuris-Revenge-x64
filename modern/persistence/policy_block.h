@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "persiststream.h"
+#include "../game/extensions/ai_conditions_api.h"
+#include "../game/extensions/build_limits_api.h"
+#include <comdef.h>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include <set>
+#include <string_view>
+
+namespace NativeSave {
+// Separate mandatory stream in the native save format. A zero service version
+// records an offline match without Phobos rules, even on a modded client.
+inline constexpr wchar_t PolicyStream[] = L"YR.Phobos.TechnoPolicy";
+// Bits 8..12 hold Powerup + 1. Zero preserves the no-drop default.
+inline constexpr unsigned DropShift = 8, DropMask = 31u << DropShift;
+struct PolicyEntry {
+    char name[24]; // Fixed-width INI ID, no terminator when all 24 bytes are used.
+    uint32_t flags;
+};
+// 0 local, 1 global, 2 global checkpoint inherited by campaign retries.
+struct VariableEntry { int32_t index, value; };
+struct VariableState { std::vector<VariableEntry> scope[3]; };
+// Exclusive group ends and indices into the native ScriptTypes save vector.
+// -1 preserves the probability of selecting a missing or empty script.
+// Target groups use 4 * heap ID + category (I/U/A/B), with no missing slots.
+struct ScriptListState {
+    std::vector<uint32_t> ends;
+    std::vector<int32_t> slots;
+};
+// Screen percentages and render clocks only. No resolved artwork or pointers.
+struct BannerType {
+    char name[32]{}, pcx[128]{}, shp[128]{}, palette[128]{}, csf[128]{};
+    int32_t duration{-1}, delay{-1}, format{}, rgb{-1}, background{}, refresh{}, clamp{1}, horizontal{1}, vertical{1};
+};
+struct BannerRecord {
+    int32_t type{}, id{}, x{}, y{}, variable{}, global{}, duration{}, delay{}, frame{};
+};
+static_assert(sizeof(BannerType)==580 && sizeof(BannerRecord)==36);
+// Members then bonus providers in one contiguous table per product.
+struct LimitGroup {
+    int32_t product, factor, ceiling;
+    uint32_t first, members, extras, flags;
+};
+static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
+struct PolicyHeader {
+    uint32_t magic = 0x31504850u; // PHP1
+    uint32_t schema = 9, semantics{}, counts[4]{};
+    uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
+    uint32_t targetGroups{}, targetSlots{};
+    int32_t chronoSphere{-1}, chronoWarp{-1};
+    uint32_t raidFlags{}, conditionNodes{}, conditionEdges{}, routeWords{};
+    uint32_t timerConfigured{}, timerMode{}, timerReverse{};
+    int32_t timerBase{};
+    uint32_t bannerTypes{}, banners{};
+    uint32_t limitGroups{}, limitTerms{};
+    uint32_t checksum{};
+};
+static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 120 && sizeof(PolicyEntry) == 28);
+struct PolicyBlock {
+    PolicyHeader header{};
+    std::vector<PolicyEntry> data;
+    VariableState variables;
+    ScriptListState scripts, targets;
+    std::vector<PH_AIConditionNodeV1> nodes;
+    std::vector<uint32_t> edges, routes;
+    std::vector<BannerType> bannerTypes;
+    std::vector<BannerRecord> banners;
+    std::vector<LimitGroup> limitGroups;
+    std::vector<PH_LimitTermV1> limitTerms;
+
+    uint64_t Bytes() const {
+        const auto* sizes = header.variables;
+        return Count()*sizeof(PolicyEntry) + (uint64_t(sizes[0])+sizes[1]+sizes[2])*sizeof(VariableEntry) +
+            (uint64_t(header.scriptGroups)+header.targetGroups)*sizeof(uint32_t) +
+            (uint64_t(header.scriptSlots)+header.targetSlots)*sizeof(int32_t) +
+            uint64_t(header.conditionNodes)*sizeof(PH_AIConditionNodeV1) +
+            (uint64_t(header.conditionEdges)+header.routeWords)*sizeof(uint32_t) +
+            uint64_t(header.bannerTypes)*sizeof(BannerType) + uint64_t(header.banners)*sizeof(BannerRecord) +
+            uint64_t(header.limitGroups)*sizeof(LimitGroup) + uint64_t(header.limitTerms)*sizeof(PH_LimitTermV1);
+    }
+
+    uint64_t Count() const {
+        const auto* n = header.counts;
+        return uint64_t(n[0])+n[1]+n[2]+n[3];
+    }
+    // Index within each native category is stable in the save. No raw
+    // handles, addresses, object registration numbers or player UI state.
+    size_t Offset(unsigned kind) const {
+        const auto* n = header.counts;
+        return (kind >= 1 ? n[0] : 0u) + (kind >= 2 ? n[1] : 0u) + (kind >= 3 ? n[2] : 0u);
+    }
+    bool ValidHeader(uint32_t available, uint32_t mapAvailable = 0) const {
+        if (header.timerConfigured > 1 || header.timerMode > 4 || header.timerReverse > 1 ||
+            (header.mapVersion < 18 && header.timerConfigured) ||
+            (!header.timerConfigured && (header.timerMode || header.timerReverse || header.timerBase))) return false;
+        if ((header.mapVersion < 22 && (header.bannerTypes || header.banners)) ||
+            (!header.bannerTypes && header.banners)) return false;
+        if ((header.mapVersion < 24 && header.limitGroups) || header.limitGroups>Count() ||
+            (!header.limitGroups && header.limitTerms) || header.limitTerms<header.limitGroups) return false;
+        if (header.mapVersion) {
+            if ((header.mapVersion < 10 || header.mapVersion > 25) || !header.semantics || mapAvailable != header.mapVersion ||
+                (!header.conditionNodes && header.conditionEdges) || header.raidFlags > 3 || header.chronoSphere < -1 || header.chronoWarp < -1 || (!header.scriptGroups && header.scriptSlots) ||
+                (!header.targetGroups && header.targetSlots)) return false;
+        } else if (header.conditionNodes || header.conditionEdges || header.routeWords || header.raidFlags || header.variables[0] || header.variables[1] || header.variables[2] ||
+            header.scriptGroups || header.scriptSlots || header.targetGroups || header.targetSlots ||
+            header.chronoSphere != -1 || header.chronoWarp != -1) return false;
+        return header.magic == PolicyHeader{}.magic && header.schema == PolicyHeader{}.schema && Bytes() <= (64u << 20) &&
+            (header.semantics ? header.semantics == 1 && available == 1 : Count() == 0);
+    }
+    uint32_t Checksum() const {
+        // Guard the category boundaries too. Both structs are padding-free.
+        uint32_t hash = 2166136261u;
+        auto add = [&](const void* buffer, size_t size) {
+            const auto* p = static_cast<const unsigned char*>(buffer);
+            for (size_t i = 0; i < size; ++i) hash = (hash ^ p[i]) * 16777619u;
+        };
+        add(&header,sizeof(header)-sizeof(header.checksum));
+        add(data.data(),data.size()*sizeof(PolicyEntry));
+        for (const auto& list : variables.scope) add(list.data(),list.size()*sizeof(VariableEntry));
+        auto groups = [&](const ScriptListState& list) {
+            add(list.ends.data(),list.ends.size()*sizeof(uint32_t));
+            add(list.slots.data(),list.slots.size()*sizeof(int32_t));
+        };
+        groups(scripts);
+        groups(targets);
+        add(nodes.data(),nodes.size()*sizeof(PH_AIConditionNodeV1));
+        add(edges.data(),edges.size()*sizeof(uint32_t));
+        add(routes.data(),routes.size()*sizeof(uint32_t));
+        add(bannerTypes.data(),bannerTypes.size()*sizeof(BannerType));
+        add(banners.data(),banners.size()*sizeof(BannerRecord));
+        add(limitGroups.data(),limitGroups.size()*sizeof(LimitGroup));
+        add(limitTerms.data(),limitTerms.size()*sizeof(PH_LimitTermV1));
+        return hash;
+    }
+    bool ValidEntries() const {
+        if (limitGroups.size()!=header.limitGroups || limitTerms.size()!=header.limitTerms) return false;
+        const auto known = [&](int key){ return key>=0 && uint32_t(key/4)<header.counts[key%4]; };
+        size_t nextTerm=0;
+        int previousProduct=-1;
+        for (const auto& g : limitGroups) {
+            if (g.product<=previousProduct || !known(g.product) || g.flags>7 || g.factor<1 ||
+                g.ceiling<0 || !g.members || g.first!=nextTerm ||
+                nextTerm+g.members+g.extras>limitTerms.size()) return false;
+            previousProduct=g.product;
+            for (size_t j=0; j<size_t(g.members)+g.extras; ++j) {
+                const auto& t=limitTerms[nextTerm++];
+                if (!known(t.slot) || t.weight<1 || t.limit<0) return false;
+            }
+        }
+        if (nextTerm!=limitTerms.size()) return false;
+        if (bannerTypes.size()!=header.bannerTypes || banners.size()!=header.banners) return false;
+        if (!bannerTypes.empty()) {
+            std::set<std::string_view> names;
+            std::set<int32_t> ids;
+            for (const auto& t : bannerTypes) {
+                if (!*t.name || t.name[31] || t.pcx[127] || t.shp[127] || t.palette[127] || t.csf[127] ||
+                    unsigned(t.format)>3 || t.rgb < -1 || t.rgb > 0xffffff || unsigned(t.background)>1 ||
+                    unsigned(t.refresh)>1 || unsigned(t.clamp)>1 || unsigned(t.horizontal)>2 || unsigned(t.vertical)>2 ||
+                    !names.insert(t.name).second) return false;
+                for (const char* c=t.name; *c; ++c) if (*c>='a' && *c<='z') return false;
+            }
+            for (const auto& b : banners)
+                if (unsigned(b.type)>=header.bannerTypes || unsigned(b.global)>1 || b.frame<0 ||
+                    !ids.insert(b.id).second) return false;
+        }
+        if (nodes.size()!=header.conditionNodes || edges.size()!=header.conditionEdges ||
+            routes.size()!=header.routeWords) return false;
+        const auto valid = [](const ScriptListState& list,uint32_t groups,uint32_t slots) {
+            if (list.ends.size() != groups || list.slots.size() != slots) return false;
+            uint32_t previous = 0;
+            for (const auto limit : list.ends) {
+                if (limit < previous || limit > slots) return false;
+                previous = limit;
+            }
+            return previous == slots;
+        };
+        if (!valid(scripts,header.scriptGroups,header.scriptSlots) ||
+            !valid(targets,header.targetGroups,header.targetSlots)) return false;
+        for (const auto key : targets.slots)
+            if (key < 0 || uint32_t(key/4) >= header.counts[key%4]) return false;
+        for (const auto index : scripts.slots) if (index < -1) return false;
+        for (unsigned n = 0; n != 3; ++n) {
+            const auto& list = variables.scope[n];
+            if (list.size() != header.variables[n]) return false;
+            for (size_t i = 1; i < list.size(); ++i)
+                if (list[i-1].index >= list[i].index) return false;
+        }
+        const size_t units = Offset(1), end = Offset(2);
+        for (size_t i = 0; i < data.size(); ++i) {
+            const auto& e = data[i];
+            // Semantics 1 has two common bits and three vehicle-only bits.
+            const unsigned mask = i >= units && i < end ? 31u : 5u;
+            const unsigned drop = (e.flags & DropMask) >> DropShift;
+            if (e.flags & ~(mask | DropMask) || !e.name[0] ||
+                drop > 19 || (drop && header.mapVersion < 20)) return false;
+        }
+        return true;
+    }
+    bool Write(IStorage* storage) {
+        if (!storage || !ValidHeader(1,header.mapVersion) || Count() != data.size() || !ValidEntries()) return false;
+        IStreamPtr stream;
+        header.checksum = Checksum();
+        if (FAILED(storage->CreateStream(PolicyStream,STGM_CREATE|STGM_WRITE|STGM_SHARE_EXCLUSIVE,0,0,&stream)) ||
+            FAILED(Write_Exact(stream,&header,sizeof(header))) ||
+            (!data.empty() && FAILED(Write_Exact(stream,data.data(),ULONG(data.size()*sizeof(PolicyEntry)))))) return false;
+        for (const auto& list : variables.scope)
+            if (!list.empty() && FAILED(Write_Exact(stream,list.data(),ULONG(list.size()*sizeof(VariableEntry))))) return false;
+        const auto write = [&](const ScriptListState& list) {
+            return (list.ends.empty() || SUCCEEDED(Write_Exact(stream,list.ends.data(),ULONG(list.ends.size()*sizeof(uint32_t))))) &&
+                (list.slots.empty() || SUCCEEDED(Write_Exact(stream,list.slots.data(),ULONG(list.slots.size()*sizeof(int32_t)))));
+        };
+        const auto save = [&](const auto& list) {
+            return list.empty() || SUCCEEDED(Write_Exact(stream,list.data(),ULONG(list.size()*sizeof(list[0]))));
+        };
+        return write(scripts) && write(targets) && save(nodes) && save(edges) && save(routes) && save(bannerTypes) && save(banners) &&
+            save(limitGroups) && save(limitTerms);
+    }
+    bool Read(IStorage* storage, uint32_t available, uint32_t mapAvailable = 0) {
+        IStreamPtr stream;
+        STATSTG stat{};
+        if (!storage || FAILED(storage->OpenStream(PolicyStream,nullptr,STGM_READ|STGM_SHARE_EXCLUSIVE,0,&stream)) ||
+            FAILED(stream->Stat(&stat,STATFLAG_NONAME)) || FAILED(Read_Exact(stream,&header,sizeof(header))) ||
+            !ValidHeader(available,mapAvailable) || stat.cbSize.QuadPart != sizeof(header)+Bytes()) return false;
+        try {
+            data.resize(size_t(Count()));
+            for (unsigned n = 0; n != 3; ++n) variables.scope[n].resize(header.variables[n]);
+            scripts.ends.resize(header.scriptGroups);
+            scripts.slots.resize(header.scriptSlots);
+            targets.ends.resize(header.targetGroups);
+            targets.slots.resize(header.targetSlots);
+            nodes.resize(header.conditionNodes);
+            edges.resize(header.conditionEdges);
+            routes.resize(header.routeWords);
+            bannerTypes.resize(header.bannerTypes);
+            banners.resize(header.banners);
+            limitGroups.resize(header.limitGroups);
+            limitTerms.resize(header.limitTerms);
+        } catch (const std::bad_alloc&) { return false; }
+        if (!data.empty() && FAILED(Read_Exact(stream,data.data(),ULONG(data.size()*sizeof(PolicyEntry))))) return false;
+        for (auto& list : variables.scope)
+            if (!list.empty() && FAILED(Read_Exact(stream,list.data(),ULONG(list.size()*sizeof(VariableEntry))))) return false;
+        const auto read = [&](ScriptListState& list) {
+            return (list.ends.empty() || SUCCEEDED(Read_Exact(stream,list.ends.data(),ULONG(list.ends.size()*sizeof(uint32_t))))) &&
+                (list.slots.empty() || SUCCEEDED(Read_Exact(stream,list.slots.data(),ULONG(list.slots.size()*sizeof(int32_t)))));
+        };
+        const auto load = [&](auto& list) {
+            return list.empty() || SUCCEEDED(Read_Exact(stream,list.data(),ULONG(list.size()*sizeof(list[0]))));
+        };
+        return read(scripts) && read(targets) && load(nodes) && load(edges) && load(routes) &&
+            load(bannerTypes) && load(banners) && load(limitGroups) && load(limitTerms) &&
+            header.checksum == Checksum() && ValidEntries();
+    }
+};
+
+// Only bound during the synchronous post-fixup phase. Clear_Scenario and
+// preflight failures never publish data from an uncommitted load.
+inline thread_local PolicyBlock* restoringPolicy{};
+struct PolicyRestore {
+    PolicyBlock* prior;
+    explicit PolicyRestore(PolicyBlock& block) : prior(restoringPolicy) { restoringPolicy = &block; }
+    ~PolicyRestore() { restoringPolicy = prior; }
+};
+uint32_t PolicyVersion();
+uint32_t VariableVersion();
+bool CapturePolicy(PolicyBlock& block);
+bool MatchesPolicyTypes(const PolicyBlock& block);
+}

@@ -6,6 +6,12 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/site.h"
+#include "game/extensions/production_lines.h"
+#include "game/extensions/airport.h"
+#include "game/extensions/line_sidebar.h"
+#include <algorithm>
 #include "game/extensions/tooltip_ui.h"
 #include "game/extensions/sw_sidebar.h"
 #include "game/extensions/cameo_order.h"
@@ -172,6 +178,83 @@ ShapeButtonClass SidebarClass::Waypoint;
 // _$E197
 SidebarClass::StripClass::SelectClass SidebarClass::StripClass::SelectButton[SidebarClass::StripClass::SELECT_BUTTONS];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions::LineSidebar {
+namespace {
+constexpr int infantry = 2, vehicles = 3;
+int selected = -1, priorTab = 0, priorTop[SidebarClass::STRIPS]{};
+StripView views[SidebarClass::STRIPS];
+bool mapped{}, selectionOnly{};
+}
+bool Filtered() { return selected != -1; }
+int Visible(int tab, int count) {
+	return unsigned(tab) < SidebarClass::STRIPS ? views[tab].Visible(count) : 0;
+}
+int Source(int tab, int index, int count) {
+	return unsigned(tab) < SidebarClass::STRIPS ? views[tab].Source(index,count) : count;
+}
+static int Selection() {
+	return PlayerPtr && RulesActive() ? Lines::SelectionKey(*PlayerPtr) : -1;
+}
+static bool Routed(const TechnoTypeClass* product) {
+	if (!product || !PlayerPtr || !RulesActive()) return false;
+	const auto kind = product->Fetch_RTTI();
+	if (kind != RTTI_INFANTRYTYPE && kind != RTTI_UNITTYPE && kind != RTTI_AIRCRAFTTYPE && kind != RTTI_BUILDINGTYPE) return false;
+	return Lines::Available(*PlayerPtr,*product) || Lines::Count(*PlayerPtr,*product) > 0;
+}
+static bool NativeReady(const TechnoTypeClass& product, FactoryClass* factory) {
+	return !Filtered() && factory && product.Fetch_RTTI()==RTTI_BUILDINGTYPE &&
+		factory->Has_Completed() && factory->Is_Currently_Producing(&product);
+}
+static bool Click(const TechnoTypeClass& product, FactoryClass* native, bool right, bool shift) {
+	// This path is restricted to unrecorded offline games. Bind to the
+	// current selection now, before an ordinary event could change targets.
+	// A card can become ineligible before the next repaint. A targeted
+	// order must never escape to the ordinary house queue in that gap.
+	if (!Routed(&product)) return Filtered();
+	if (!right && NativeReady(product,native)) return false;
+	auto* active = Lines::Current(*PlayerPtr,product);
+	if (!right && product.Fetch_RTTI()==RTTI_BUILDINGTYPE && active &&
+		Site::Prompt(active,product.Fetch_Heap_ID())) return true;
+	if (!right && product.Fetch_RTTI() == RTTI_BUILDINGTYPE && active && active->Has_Completed()) {
+        auto* object = active->Get_Object();
+        if (object) {
+            const auto placement = Lines::ReadyBuilding(*PlayerPtr, object->Fetch_ID());
+            if (placement.producer && placement.producer->Fetch_RTTI() == RTTI_BUILDING && placement.factory == active && object->Fetch_RTTI() == RTTI_BUILDING) {
+                PlayerPtr->Manual_Place(static_cast<BuildingClass*>(placement.producer), static_cast<BuildingClass*>(object));
+                return true;
+            }
+        }
+        VoxClass::Play("EVA_UnableToComply", -1, -1);
+        return true;
+    }
+    const bool pause = right && active && !active->Is_Suspended() && !active->Has_Completed();
+	const auto action = !right ? Lines::Action::Order : pause ? Lines::Action::Pause : Lines::Action::Cancel;
+	const int batch = shift && !right ? 5 : 1;
+	int accepted = 0;
+	for (; accepted < batch; ++accepted) {
+		const int result = Lines::Command(*PlayerPtr,product,action,shift && right);
+		if (result < 0 && !accepted) return Filtered();
+		if (result < 1) break;
+	}
+	if (accepted) {
+		VocClass::PlayGlobal(Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
+		const bool troop = product.Fetch_RTTI() == RTTI_INFANTRYTYPE;
+		const char* begin = troop ? "EVA_Training" : "EVA_Building";
+		VoxClass::Play(!right ? begin : pause ? "EVA_OnHold" : "EVA_Canceled", -1, -1);
+		if (product.Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+			if (!right) Site::Prompt(Lines::Current(*PlayerPtr,product),product.Fetch_Heap_ID());
+			Map.RepaintSidebar(0);
+			Map.RepaintSidebar(1);
+		}
+        else Map.RepaintSidebar(troop ? infantry : vehicles);
+	} else if (!right) VoxClass::Play("EVA_UnableToComply", -1, -1);
+	return true;
+}
+}
+namespace LineUI = GameExtensions::LineSidebar;
+#endif
+
 // FUNCTION: GAMEMD 0x006A4E60
 SidebarClass::SidebarClass(void) :
 	BASECLASS(),
@@ -224,6 +307,11 @@ void SidebarClass::One_Time(void)
 // FUNCTION: GAMEMD 0x006A5030
 void SidebarClass::Init_Clear(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LineUI::selected = -1;
+	LineUI::mapped = false;
+	for (auto& view : LineUI::views) view.Reset();
+#endif
 #if defined(YR_X64_DX11)
 	YR::Display::quickBar = {};
 #endif
@@ -1108,7 +1196,11 @@ void SidebarClass::UpdateScrollButtons(void)
 {
 	if (!Observer_Sidebar()) {
 		int visible = GetVisibleCameoCount();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (LineUI::Visible(ActiveTabIndex, Column[ActiveTabIndex].BuildableCount) > visible) {
+#else
 		if (Column[ActiveTabIndex].BuildableCount > visible) {
+#endif
 			if (!Upgrade.Is_Enabled()) {
 				Upgrade.Enable();
 			}
@@ -1556,6 +1648,10 @@ void SidebarClass::FUN_006A74A0(int tab)
 // FUNCTION: GAMEMD 0x006A7590
 void SidebarClass::SetTab(int tab)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((LineUI::Filtered() || LineUI::mapped) &&
+		(unsigned(tab) >= STRIPS || !LineUI::Visible(tab,Column[tab].BuildableCount))) return;
+#endif
 	if (tab != ActiveTabIndex) {
 		TabButtons[ActiveTabIndex].Turn_Off();
 		Column[ActiveTabIndex].RemoveButtons();
@@ -1589,6 +1685,15 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 	Point2D relative = xy - Point2D(sidebar_origin.X, 0);
 	if (!Debug_Map) {
 		Activate(1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (PlayerPtr && LineUI::Selection() != LineUI::selected) {
+			// A UI selection is not a technology change and must not produce
+			// ABANDON events for jobs belonging to another queue.
+			LineUI::selectionOnly = true;
+			Recalc();
+			LineUI::selectionOnly = false;
+		}
+#endif
 		for (int index = 0; index < STRIPS; index++) {
 			Column[index].AI(input, relative);
 		}
@@ -1654,12 +1759,68 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 void SidebarClass::Recalc(void)
 {
 	bool redraw = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool previous = LineUI::Filtered();
+	const bool mapped = LineUI::mapped;
+	const int selected = LineUI::Selection();
+	const bool changed = selected != LineUI::selected;
+	LineUI::selected = selected;
+	if (!previous && LineUI::Filtered()) LineUI::priorTab = ActiveTabIndex;
+	const int initial = ActiveTabIndex;
+	LineUI::mapped = false;
+	if (PlayerPtr && GameExtensions::RulesActive()) GameExtensions::Lines::AddIcons(*PlayerPtr);
+#endif
 	for (int index = 0; index < STRIPS; index++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!previous && LineUI::Filtered()) LineUI::priorTop[index] = Column[index].TopIndex;
+		LineUI::views[index].Reset();
+#endif
 		if (Column[index].Recalc() && index == ActiveTabIndex) {
 			Column[index].IsToRedraw = true;
 			redraw = true;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LineUI::mapped |= LineUI::views[index].Mapped();
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (previous || LineUI::Filtered() || mapped || LineUI::mapped) {
+#if defined(YR_X64_DX11)
+		if (changed) YR::Display::quickBar.drag = -1;
+#endif
+		const int rows = Map.Max_Visible(), columns = Sidebar_Grid_Columns();
+		int first = -1;
+		for (int tab = 0; tab < STRIPS; ++tab) {
+			auto& strip = Column[tab];
+			if (changed) {
+				strip.IsScrolling = false;
+				strip.Scroller = 0;
+				strip.TopIndex = LineUI::Filtered() ? 0 : LineUI::priorTop[tab];
+			}
+			const int count = LineUI::Visible(tab,strip.BuildableCount);
+			const int last = (count + columns - 1) / columns - rows;
+			strip.TopIndex = (std::min)(strip.TopIndex,(std::max)(0,last));
+			if (count) {
+				if (first < 0) first = tab;
+				TabButtons[tab].Enable();
+			} else TabButtons[tab].Disable();
+		}
+		auto visible = [&](int tab) {
+			return unsigned(tab) < STRIPS && LineUI::Visible(tab,Column[tab].BuildableCount) > 0;
+		};
+		// Prefer the producer's own pages when entering, but keep the
+		// player's current page (including public powers) on later refreshes.
+		int target = previous && !LineUI::Filtered() ? LineUI::priorTab : initial;
+		if (LineUI::Filtered() && !visible(target)) {
+			target = first;
+		}
+		if (visible(target)) SetTab(target);
+		else if (first >= 0) SetTab(first);
+		UpdateScrollButtons();
+		IsForceCompleteRedraw = true;
+		redraw = true;
+	}
+#endif
 	if (redraw) {
 		IsToRedraw = true;
 		Flag_To_Redraw();
@@ -2030,7 +2191,7 @@ bool SidebarClass::StripClass::Add(RTTIType type, int id)
 		if (type != RTTI_SPECIAL) {
 			auto *choice = Fetch_Techno_Type(type, id);
 			auto *count = choice && PlayerPtr ? PlayerPtr->Factory_Counter(type, choice->Naval) : nullptr;
-			if (!count || *count <= 0) return false;
+			if ((!count || *count <= 0) && !LineUI::Routed(choice)) return false;
 		}
 #endif
 		if (!ScenarioInit && type != RTTI_SPECIAL) {
@@ -2063,7 +2224,7 @@ bool SidebarClass::StripClass::Scroll(bool up, int amount)
 				return false;
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		} else if ((TopIndex + rows) * Sidebar_Grid_Columns() >= BuildableCount) {
+		} else if ((TopIndex + rows) * Sidebar_Grid_Columns() >= LineUI::Visible(ID, BuildableCount)) {
 #else
 		} else if ((TopIndex + rows) * 2 >= BuildableCount) {
 #endif
@@ -2114,6 +2275,7 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 		int rows = Map.Max_Visible();
 		int count = BuildableCount;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		count = LineUI::Visible(ID,count);
 		int columns = Sidebar_Grid_Columns();
 		int visible = rows * columns;
 #else
@@ -2225,13 +2387,22 @@ building:
 						switch (pending->Fetch_RTTI()) {
 						case RTTI_BUILDING: {
 							VoxClass::Play("EVA_ConstructionComplete");
-							FUN_00734250(As_Building(pending));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (pending->IsInLimbo)
+#endif
+								FUN_00734250(As_Building(pending));
 							break;
 						}
 						case RTTI_UNIT:
 						case RTTI_AIRCRAFT:
 						case RTTI_INFANTRY:
+							// PLACE with id -1 names a queue, not a product.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							OutList.Add(EventClass(pending->Owner(), EventClass::PLACE,
+								GameExtensions::Airport::Native(*pending->Techno_Type_Class()) ? RTTI_AIRCRAFT : pending->Fetch_RTTI(), -1,
+#else
 							OutList.Add(EventClass(pending->Owner(), EventClass::PLACE, pending->Fetch_RTTI(), -1,
+#endif
 								pending->Techno_Type_Class()->Naval, CELL_NONE));
 							Buildables[index].unknown_10 = 0;
 							break;
@@ -2313,6 +2484,7 @@ bool GameExtensions::Tips::Cameo(int slot, const TechnoTypeClass*& type, int& sp
 	if (unsigned(tab) >= 4) return false;
 	const auto& owner = Map.Column[tab];
 	if (!grid.columns) index += owner.TopIndex * Sidebar_Grid_Columns();
+	if (!grid.columns || slot >= grid.upper.count) index = LineUI::Source(tab,index,owner.BuildableCount);
 	if (unsigned(index) >= unsigned(owner.BuildableCount)) return false;
 	const auto& item = owner.Buildables[index];
 	if (item.BuildableType == RTTI_SPECIAL) special = item.BuildableID;
@@ -2329,7 +2501,7 @@ unsigned short const * SidebarClass::StripClass::Help_Text(int id)
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int i = id + TopIndex * Sidebar_Grid_Columns();
+	int i = LineUI::Source(ID,id + TopIndex * Sidebar_Grid_Columns(),BuildableCount);
 #else
 	int i = id + TopIndex * 2;
 #endif
@@ -2502,6 +2674,15 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					bool production = false;
 					bool completed = false;
 					bool darken = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+					// Pinned entries already hold the native strip index.
+					if (!grouped || slot >= grid.upper.count)
+#endif
+						index = LineUI::Source(ID,index,BuildableCount);
+					bool independent = false;
+					int lineCount = 0;
+#endif
 					int x = X + SidebarClass::Cameos_Width(col) - SidebarRect.X;
 					int y = Y + SidebarClass::Cameos_Height(row);
 					bool hover = false;
@@ -2533,7 +2714,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								bool isbusy = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                                 using namespace YR::Common::Production;
-                                const auto reason = YR::Common::Production::Sidebar(*PlayerPtr, *obj, inproduction);
+                                independent = LineUI::Routed(obj) && !LineUI::NativeReady(*obj,Buildables[index].Factory);
+                                const auto reason = independent ? Reason::Allowed :
+                                    YR::Common::Production::Sidebar(*PlayerPtr, *obj, inproduction);
                                 if (reason != Reason::BuildingBusy && reason != Reason::NoFactory)
                                     production = reason == Reason::AtLimit;
                                 isbusy = reason != Reason::Allowed;
@@ -2561,6 +2744,15 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								shapefile = (ShapeSet const *)obj->Get_Cameo_Data();
 #endif
 								factory = Buildables[index].Factory;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (independent) {
+									// Do not write this pointer back to Buildables. The native
+									// factory link issues PLACE events and owns its own lifetime.
+									lineCount = GameExtensions::Lines::Count(*PlayerPtr,*obj);
+									factory = GameExtensions::Lines::Current(*PlayerPtr,*obj);
+									redraw = true;
+								}
+#endif
 								if (factory != NULL) {
 									production = true;
 									completed = factory->Has_Completed();
@@ -2569,11 +2761,18 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									} else {
 										redraw = true;
 									}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									stage = independent ? factory->Completion() : FUN_006A94F0(index);
+#else
 									stage = FUN_006A94F0(index);
+#endif
 									darken = false;
 								} else {
 									darken = isbusy;
 									production = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									if (!independent)
+#endif
 									switch (Buildables[index].unknown_10) {
 										case 1:
 											redraw = true;
@@ -2721,10 +2920,22 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
 					bool hasqueuecount = false;
 					if (obj != NULL) {
-						FactoryClass * builder = PlayerPtr->Fetch_Factory(obj->Fetch_RTTI(), obj->Naval, 0);
+						int lane = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (obj->Fetch_RTTI() == RTTI_BUILDINGTYPE && GameExtensions::QueueBuildings())
+							lane = Buildables[index].IsAlt;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						auto* builder = independent ? factory : PlayerPtr->Fetch_Factory(GameExtensions::Airport::Kind(*obj), obj->Naval, lane);
+						if (builder || lineCount) {
+							const int total = independent ? lineCount : builder->Total(obj);
+							if (total > 1 || (total > 0 && (!builder || !builder->Is_Currently_Producing(obj)))) {
+#else
+						FactoryClass * builder = PlayerPtr->Fetch_Factory(obj->Fetch_RTTI(), obj->Naval, lane);
 						if (builder != NULL) {
 							int total = builder->Total(obj);
 							if (total > 1 || total > 0 && !builder->Is_Currently_Producing(obj)) {
+#endif
 								wchar_t buffer[256];
 								swprintf(buffer, L"%d", total);
 								TextPrintType style = TextPrintType(0x242);
@@ -2759,10 +2970,13 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						}
 
 						if (!completed) {
-							Draw_Shape(*target, *SidebarDrawer, (ShapeSet const *)FileSystem::GCLOCK2_SHP, stage + 1, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (GameExtensions::Site::SidebarClock(factory))
+#endif
+								Draw_Shape(*target, *SidebarDrawer, (ShapeSet const *)FileSystem::GCLOCK2_SHP, stage + 1, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							if ((factory && !factory->Is_Building()) || (index < BuildableCount && Buildables[index].unknown_10 == 2)) {
+							if ((factory && !factory->Is_Building()) || (!independent && index < BuildableCount && Buildables[index].unknown_10 == 2)) {
 #else
 							if (factory && !factory->Is_Building() || Buildables[index].unknown_10 == 2) {
 #endif
@@ -3002,11 +3216,17 @@ bool SidebarClass::StripClass::Recalc(void)
 	bool redraw = false;
 	for (int index = 0; index < BuildableCount; index++) {
 		TechnoTypeClass const * tech = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool offered = LineUI::Routed(tech);
+#endif
 		if (tech != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
             using namespace YR::Common::Production;
             const auto reason = YR::Common::Production::Visible(*PlayerPtr, *tech);
-            ok = reason == Reason::Allowed || reason == Reason::AtLimit;
+            // Selection changes only hide cards; they must not abandon another
+            // producer's live order or the ordinary factory's queue.
+            ok = offered || reason == Reason::Allowed || reason == Reason::AtLimit ||
+                GameExtensions::Lines::HasOrder(*PlayerPtr,*tech);
 #else
 			BuildingClass const * who = tech->Who_Can_Build_Me(true, false, false, PlayerPtr);
 			ok = who != NULL && who->House->Can_Build(tech, false, true);
@@ -3022,6 +3242,16 @@ bool SidebarClass::StripClass::Recalc(void)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Only game-rule reconciliation may remove a native slot. In
+		// particular SelectedOnly is a view filter, not a build restriction.
+		if (ok || LineUI::selectionOnly) {
+			const bool hidden = tech && GameExtensions::RulesActive() && GameExtensions::Lines::SelectedOnly(*tech);
+			LineUI::views[ID].Observe(index, ok && LineUI::Show(LineUI::Filtered(),
+				Buildables[index].BuildableType == RTTI_SPECIAL,offered,hidden));
+			continue;
+		}
+#endif
 		if (!ok) {
 			if (Buildables[index].Factory != NULL) {
 				RTTIType object_type = Buildables[index].BuildableType;
@@ -3036,7 +3266,19 @@ bool SidebarClass::StripClass::Recalc(void)
 					Map.Set_Cursor_Shape(NULL);
 				}
 			}
-			if (tech != NULL && PlayerPtr->Fetch_Factory(tech->Fetch_RTTI(), tech->Naval, 0)) {
+			int lane = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (tech && tech->Fetch_RTTI() == RTTI_BUILDINGTYPE && GameExtensions::QueueBuildings())
+				lane = Buildables[index].IsAlt;
+			// Another producer may still have this order even when the
+			// currently selected factory cannot offer it. An unrelated shared
+			// factory is not evidence of a shared order for this type.
+			auto* shared = tech ? PlayerPtr->Fetch_Factory(GameExtensions::Airport::Kind(*tech), tech->Naval, lane) : nullptr;
+			if (shared && (
+				!GameExtensions::RulesActive() || !GameExtensions::Lines::Supported() || shared->Total(tech))) {
+#else
+			if (tech != NULL && PlayerPtr->Fetch_Factory(tech->Fetch_RTTI(), tech->Naval, lane)) {
+#endif
 				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::ABANDON_ALL,
 					Buildables[index].BuildableType, Buildables[index].BuildableID, tech->Naval));
 			}
@@ -3073,6 +3315,9 @@ bool SidebarClass::StripClass::Recalc(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!LineUI::selectionOnly)
+#endif
 	Map.FUN_006A6820(ID);
 
 	if (scroll) {
@@ -3212,6 +3457,10 @@ int SidebarClass::StripClass::SelectClass::Action(
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	if (!YR::Display::buildGrid.columns || Index >= YR::Display::buildGrid.upper.count)
+#endif
+		index = LineUI::Source(owner->ID,index,owner->BuildableCount);
 	if (index < 0 || index >= owner->BuildableCount) return 1;
 #endif
 	RTTIType kind = owner->Buildables[index].BuildableType;
@@ -3225,7 +3474,8 @@ int SidebarClass::StripClass::SelectClass::Action(
 	auto enqueue = [&](bool naval) {
 		// Reuse the normal synchronized queue and per-item build-limit checks.
 		const EventClass order(PlayerPtr->HeapID, EventClass::PRODUCE, kind, id, naval);
-		const int count = multiple && kind != RTTI_BUILDINGTYPE && kind != RTTI_BUILDING ? 5 : 1;
+		const int count = multiple && ((kind != RTTI_BUILDINGTYPE && kind != RTTI_BUILDING)
+			|| GameExtensions::QueueBuildings()) ? 5 : 1;
 		for (int n = 0; n < count; ++n) if (!OutList.Add(order)) break;
 	};
 #endif
@@ -3238,6 +3488,10 @@ int SidebarClass::StripClass::SelectClass::Action(
 		}
 	}
 
+	RTTIType laneKind=kind;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (choice && GameExtensions::Airport::Native(*choice)) laneKind=RTTI_AIRCRAFTTYPE;
+#endif
 	if (spc != -1) {
 		if (flags & LEFTUP) {
 			flags &= ~LEFTUP;
@@ -3294,6 +3548,13 @@ int SidebarClass::StripClass::SelectClass::Action(
 		if (flags & LEFTUP) {
 			flags &= ~LEFTUP;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((flags & (LEFTPRESS | RIGHTPRESS)) &&
+			(LineUI::Selection() != LineUI::selected || LineUI::Click(*choice,factory,(flags & RIGHTPRESS) != 0,multiple))) {
+			ControlClass::Action(flags, key, 0);
+			return 1;
+		}
+#endif
 
 		if (flags & RIGHTPRESS) {
 			if (factory != 0) {
@@ -3338,7 +3599,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 						kind, id, choice->Naval));
 				}
 				FactoryClass *fptr =
-					PlayerPtr->Fetch_Factory(kind, choice->Naval, arg);
+					PlayerPtr->Fetch_Factory(laneKind, choice->Naval, arg);
 				if (fptr != 0 && fptr->Is_Queued(choice)) {
 					VocClass::PlayGlobal(
 						Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
@@ -3356,6 +3617,12 @@ int SidebarClass::StripClass::SelectClass::Action(
 		}
 
 		if (flags & LEFTPRESS) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (kind==RTTI_BUILDINGTYPE && GameExtensions::Site::Prompt(factory,id)) {
+				ControlClass::Action(flags,key,0);
+				return 1;
+			}
+#endif
 			if (factory != 0 && (!factory->Is_Building())) {
 				if (factory->Has_Completed()) {
 					TechnoClass *pending =
@@ -3386,7 +3653,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 						} else {
 							OutList.Add(EventClass(
 								pending->Owner(), EventClass::PLACE,
-								kind, -1, choice->Naval, CELL_NONE));
+								laneKind, -1, choice->Naval, CELL_NONE));
 						}
 					}
 				} else {
@@ -3401,7 +3668,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 						owner->Buildables[index].BuildableType,
 						owner->Buildables[index].BuildableID);
 					bool naval = type && type->Naval;
-					PlayerPtr->FUN_005005B0(kind, choice->Naval, arg);
+					PlayerPtr->FUN_005005B0(laneKind, choice->Naval, arg);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					enqueue(naval);
 #else
@@ -3420,7 +3687,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 				}
 			} else {
 				factory = PlayerPtr->Fetch_Factory(
-					kind, choice->Naval, arg);
+					laneKind, choice->Naval, arg);
 				TechnoTypeClass const *type = Fetch_Techno_Type(
 					owner->Buildables[index].BuildableType,
 					owner->Buildables[index].BuildableID);
@@ -3432,7 +3699,11 @@ int SidebarClass::StripClass::SelectClass::Action(
 					&& (factory->Is_Building()
 						|| factory->Has_Production_Target())) {
 					busy = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (kind == RTTI_BUILDINGTYPE && (!GameExtensions::QueueBuildings() || factory->Has_Completed())) {
+#else
 					if (kind == RTTI_BUILDINGTYPE) {
+#endif
 						VoxClass::Play("EVA_UnableToComply", -1, -1);
 					} else {
 						produce = true;
@@ -3453,13 +3724,13 @@ int SidebarClass::StripClass::SelectClass::Action(
 
 				if (produce) {
 					unsigned char queued =
-						PlayerPtr->FUN_00500700(kind, choice->Naval, arg);
+						PlayerPtr->FUN_00500700(laneKind, choice->Naval, arg);
 					bool started = false;
 					if (!limited) {
 						VocClass::PlayGlobal(
 							Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
 						if (factory == 0 && !queued) {
-							PlayerPtr->FUN_005005B0(kind, choice->Naval, arg);
+							PlayerPtr->FUN_005005B0(laneKind, choice->Naval, arg);
 							started = true;
 						}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

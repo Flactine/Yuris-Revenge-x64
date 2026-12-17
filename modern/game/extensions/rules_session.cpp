@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "geometry.h"
+#include "rules_session.h"
+#include "techno_policy.h"
+#include "map_rules.h"
+#include "game/spawn.h"
+#include "game/spawn_playback.h"
+#include "service_lookup.h"
+#include "queue_policy.h"
+#include "range_policy.h"
+#include "site_policy.h"
+#include "site.h"
+#include "core_delivery.h"
+#include "factory.h"
+#include "range_extras.h"
+#include "adjacency_api.h"
+#include "unittype.h"
+#include "infatype.h"
+#include "airctype.h"
+#include <unordered_map>
+#include "build_range.h"
+#include "placing.h"
+#include "side.h"
+#include "production_cash.h"
+#include "production_dispatch.h"
+#include "production_lines.h"
+#include "airport_exit.h"
+#include "refund.h"
+#include "reactor_power.h"
+#include "production_gate.h"
+#include "recruit_identity.h"
+#include "engineer_rules.h"
+#include "country_crew.h"
+#include "build_speed.h"
+#include "../production_index.h"
+#include "globals.h"
+#include "_rules.h"
+#include "session.h"
+#include "ccini.h"
+#include "house.h"
+#include "builtype.h"
+#include "houstype.h"
+#include "building.h"
+#include "cell.h"
+#include "_map.h"
+#include "mouse.h"
+#include <algorithm>
+
+namespace GameExtensions {
+namespace {
+uint64_t revision{};
+bool aliases{};
+bool queueBuildings{};
+int maxAdjacent=-1;
+const YR_RangePolicyV1* Range() { return Lookup<YR_RangePolicyV1>(YR_RANGE_POLICY_SERVICE,1); }
+const YR_RangeFilterV1* Providers() { return Lookup<YR_RangeFilterV1>(YR_RANGE_FILTER_SERVICE,1); }
+const YR_SitePolicyV1* Sites() { return Lookup<YR_SitePolicyV1>(YR_SITE_POLICY_SERVICE,1); }
+bool siteEnabled{};
+bool rangeEnabled{}, adjacencyEnabled{};
+const PhobosAdjacencyV1* Adjacency() { return Lookup<PhobosAdjacencyV1>(PH_ADJACENCY_SERVICE,1); }
+bool useExtras{}, checkUnits{}, trackBuildings{}, trackFeet{};
+std::unordered_map<const TechnoTypeClass*,int> extraTypes;
+std::unordered_map<TechnoClass*,int> extraUnits;
+const YR_RangeExtrasV1* Extras() { return Lookup<YR_RangeExtrasV1>(YR_RANGE_EXTRAS_SERVICE,1); }
+// Native type registries have overlapping heap IDs.
+int extraKey(const TechnoTypeClass& t) {
+    switch (t.Fetch_RTTI()) {
+        case RTTI_UNITTYPE: return static_cast<const UnitTypeClass&>(t).HeapID;
+        case RTTI_INFANTRYTYPE: return int(static_cast<const InfantryTypeClass&>(t).HeapID)|(1<<28);
+        case RTTI_AIRCRAFTTYPE: return int(static_cast<const AircraftTypeClass&>(t).HeapID)|(2<<28);
+        case RTTI_BUILDINGTYPE: return int(static_cast<const BuildingTypeClass&>(t).HeapID)|(3<<28);
+        default: return -1;
+    }
+}
+int32_t __cdecl findExtra(const char* id) {
+    if (const int i=UnitTypeClass::From_Name(id);i>=0) return i;
+    if (const int i=InfantryTypeClass::From_Name(id);i>=0) return i|(1<<28);
+    if (const int i=AircraftTypeClass::From_Name(id);i>=0) return i|(2<<28);
+    if (const int i=BuildingTypeClass::From_Name(id);i>=0) return i|(3<<28);
+    return -1;
+}
+void resetRange() {
+    extraUnits.clear();
+    extraTypes.clear();
+    useExtras=checkUnits=trackBuildings=trackFeet=false;
+    if (auto* e=Extras(); e && e->begin) e->begin(nullptr);
+    siteEnabled=false;
+    if (auto* s=Sites(); s && s->reset) s->reset();
+    rangeEnabled=adjacencyEnabled=false;
+    maxAdjacent=-1;
+    if (auto* r=Range(); r && r->reset) r->reset();
+    if (auto* f=Providers(); f && f->reset) f->reset();
+}
+const YR_DispatchV1* DispatchService() {
+    return Lookup<YR_DispatchV1>(YR_DISPATCH_SERVICE,1);
+}
+void __cdecl Entries(void* context,uint32_t source,const char* section,YR_EntryVisitV1 visit,void* data) {
+    auto* ini = source == YR_INI_MAP ? static_cast<CCINIClass*>(context) :
+        source == YR_INI_RULES ? RuleINI : nullptr;
+    if (!ini || !section || !visit) return;
+    ini->Reset();
+    if (auto* bucket = ini->Find_Section(section))
+        for (auto* entry = bucket->EntryList.First(); entry && entry->Is_Valid(); entry = entry->Next())
+            if (entry->Value) visit(data,entry->Value);
+    ini->Reset();
+}
+const YR_RefundV1* Refunds() {
+    return Lookup<YR_RefundV1>(YR_REFUND_SERVICE,1);
+}
+const YR_ProductionCashV1* Income() {
+    return Lookup<YR_ProductionCashV1>(YR_PRODUCTION_CASH_SERVICE,1);
+}
+const YR_ReactorPowerV1* Reactor() {
+    return Lookup<YR_ReactorPowerV1>(YR_REACTOR_POWER_SERVICE,1);
+}
+const YR_QueuePolicyV1* QueuePolicy() {
+    return Lookup<YR_QueuePolicyV1>(YR_QUEUE_POLICY_SERVICE,1);
+}
+const YR_RecruitIdentityV1* Recruitment() {
+    return Lookup<YR_RecruitIdentityV1>(YR_RECRUIT_IDENTITY_SERVICE, 1);
+}
+uint32_t Category(const TechnoTypeClass& type) {
+    switch (type.Fetch_RTTI()) {
+    case RTTI_UNITTYPE: return YR_RECRUIT_VEHICLE;
+    case RTTI_AIRCRAFTTYPE: return YR_RECRUIT_AIRCRAFT;
+    case RTTI_INFANTRYTYPE: return YR_RECRUIT_INFANTRY;
+    default: return YR_RECRUIT_KINDS;
+    }
+}
+const YR_ProductionGateV1* Gate() {
+    return Lookup<YR_ProductionGateV1>(YR_PRODUCTION_GATE_SERVICE, 1);
+}
+const YR_CountryCrewV1* Crew() {
+    return Lookup<YR_CountryCrewV1>(YR_COUNTRY_CREW_SERVICE, 1);
+}
+const YR_EngineerRulesV1* Engineer() {
+    return Lookup<YR_EngineerRulesV1>(YR_ENGINEER_RULES_SERVICE, 1);
+}
+const YR_BuildSpeedV1* Speed() {
+    return Lookup<YR_BuildSpeedV1>(YR_BUILD_SPEED_SERVICE, 1);
+}
+int32_t __cdecl FindBuilding(const char* name) {
+    return BuildingTypeClass::From_Name(name);
+}
+int32_t __cdecl Count(const void* owner, int32_t index) {
+    if (!owner || index < 0 || index >= BuildingTypes.Count()) return 0;
+    return static_cast<const HouseClass*>(owner)->ABQuantity.Peek(index);
+}
+int32_t __cdecl HasEntry(void* context, uint32_t source, const char* section, const char* key) {
+    auto* ini = source == YR_INI_MAP ? static_cast<CCINIClass*>(context) :
+        source == YR_INI_RULES ? RuleINI : nullptr;
+    if (!ini || !section || !key) return 0;
+    ini->Reset();
+    const bool present = ini->Is_Present(section,key);
+    ini->Reset();
+    return present;
+}
+bool Offline() {
+    // Separate services without replay/network manifests remain offline-only.
+    return !Session.Play && !Session.Record && !YR::Spawn::Replay::Playing() &&
+        (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
+}
+}
+
+bool RulesActive() noexcept {
+    return revision && revision == GameModule().ServiceRevision() && Offline();
+}
+bool QueueBuildings() noexcept {
+    return queueBuildings && RulesActive();
+}
+bool HaveRulesServices() {
+    return TechnoPolicy::Available() || (Providers() && Adjacency()) || Gate() || Crew() || Engineer() || Speed() || Recruitment() ||
+        QueuePolicy() || Refunds() || Income() || Reactor() || DispatchService() || Sites();
+}
+bool BeginRules(const YR_SidebarConfigV2& config) {
+    Placing::Clear();
+    resetRange();
+    Lines::Clear();
+    TechnoPolicy::Clear();
+    revision = 0;
+    aliases = false;
+    queueBuildings = false;
+    if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
+    const bool policy = TechnoPolicy::Begin();
+    if (policy) MapRules::Configure(static_cast<CCINIClass*>(config.context));
+    if (!Offline() || !HaveRulesServices()) return policy;
+    // Launcher recording has its own switch. Decide before the first order,
+    // even though its writer only opens later in scenario initialization.
+    if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->recordReplay && cfg->mode != YR::Spawn::Mode::Load)
+        return policy;
+    if (auto* refund = Refunds(); refund && refund->configure) refund->configure(refund->state,&config);
+    auto* range=Range();
+    auto* filter=Providers();
+    const bool filtered=filter && filter->reset && filter->configure && filter->test;
+    const auto* adjacency=Adjacency();
+    adjacencyEnabled=filtered && adjacency && adjacency->flags;
+    rangeEnabled=filtered && range && range->reset && range->configure && range->policy;
+    auto* sites=Sites();
+    siteEnabled=sites && sites->reset && sites->configure && sites->enabled;
+    if (rangeEnabled || siteEnabled) {
+        for (int i=0;i<Sides.Count();++i) if (Sides[i]) {
+            if (rangeEnabled) range->configure(&config,HasEntry,1,i,Sides[i]->Name());
+            if (siteEnabled) sites->configure(&config,HasEntry,FindBuilding,1,i,Sides[i]->Name());
+        }
+    }
+    if (rangeEnabled || adjacencyEnabled) {
+        auto* extras=Extras();
+        useExtras=extras && extras->begin && extras->unit && extras->target && extras->distance && extras->accept;
+        checkUnits=useExtras && extras->begin(&config);
+    }
+    if (auto* cash = Income(); cash && cash->reset) cash->reset(cash->state);
+    if (auto* reactor = Reactor(); reactor && reactor->reset) reactor->reset(reactor->state);
+    if (auto* queue = QueuePolicy(); queue && queue->queue_buildings)
+        queueBuildings = queue->queue_buildings(&config) != 0;
+    if (auto* d = DispatchService(); d && d->configure) d->configure(d->state,&config,Entries,queueBuildings);
+    if (auto* crew = Crew(); crew && crew->configure) crew->configure(crew->state, &config);
+    if (auto* gate = Gate(); gate && gate->reset) gate->reset(gate->state);
+    revision = GameModule().ServiceRevision();
+    Placing::Configure(static_cast<CCINIClass*>(config.context));
+    return true;
+}
+void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& type) {
+    TechnoPolicy::Configure(config,type);
+    if (!revision) return;
+    if (siteEnabled && type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
+        Sites()->configure(&config,HasEntry,FindBuilding,0,type.Fetch_Heap_ID(),type.Name());
+    if ((rangeEnabled || adjacencyEnabled) && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
+        const auto& b=static_cast<const BuildingTypeClass&>(type);
+        if (rangeEnabled) {
+            maxAdjacent=(std::max)(maxAdjacent,b.Adjacent);
+            Range()->configure(&config,HasEntry,0,b.HeapID,b.Name());
+        }
+        Providers()->configure(&config,HasEntry,FindBuilding,b.HeapID,b.Name());
+        if (useExtras) Extras()->target(&config,HasEntry,findExtra,b.HeapID,b.Name());
+    }
+    if (checkUnits && (adjacencyEnabled || type.Fetch_RTTI()!=RTTI_BUILDINGTYPE)) {
+        const int key=extraKey(type);
+        if (key>=0 && Extras()->unit(&config,key,type.Name())) {
+            extraTypes.emplace(&type,key);
+            if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) trackBuildings=true;
+            else trackFeet=true;
+        }
+    }
+    if (auto* d = DispatchService(); d && d->add_type) {
+        AirportExit::Configure(config,type,HasEntry);
+        const auto kind = type.Fetch_RTTI();
+        d->add_type(d->state,&config,type.Name(),
+            kind == RTTI_BUILDINGTYPE ? 1 : (kind == RTTI_UNITTYPE || kind == RTTI_AIRCRAFTTYPE ? 2 : 0),HasEntry);
+        Lines::Configure(type);
+    }
+    if (auto* refund = Refunds(); refund && refund->configure_type)
+        refund->configure_type(refund->state,&config,type.Name());
+    if (type.Fetch_RTTI() == RTTI_INFANTRYTYPE)
+        if (auto* reactor = Reactor(); reactor && reactor->configure_type)
+            reactor->configure_type(reactor->state,&config,type.Name(),HasEntry);
+    if (Category(type) < YR_RECRUIT_KINDS)
+        if (auto* cash = Income(); cash && cash->configure_type)
+            cash->configure_type(cash->state,&config,type.Name());
+    if (auto* recruit = Recruitment(); recruit && recruit->add) {
+        const auto kind = Category(type);
+        if (kind < YR_RECRUIT_KINDS)
+            recruit->add(recruit->state,&config,type.Name(),kind,type.Fetch_Heap_ID(),HasEntry);
+    }
+    if (auto* gate = Gate(); gate && gate->configure_type)
+        gate->configure_type(gate->state,&config,type.Name(),FindBuilding,HasEntry);
+    if (auto* speed = Speed(); speed && speed->configure_type)
+        speed->configure_type(speed->state,&config,type.Name());
+    if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE)
+        if (auto* engineer = Engineer(); engineer && engineer->configure_type)
+            engineer->configure_type(engineer->state,&config,type.Name());
+}
+void FinalizeRules() {
+    TechnoPolicy::Finalize();
+    if (!revision) return;
+    auto* api = Recruitment();
+    aliases = api && api->add && api->finalize && api->same && api->finalize(api->state);
+    Lines::Ready();
+}
+bool RecruitAliases(const HouseClass* house) {
+    return aliases && RulesActive() && house && !house->Is_Human_Player();
+}
+bool SameRecruit(const TechnoTypeClass* a, const TechnoTypeClass* b) {
+    if (!aliases || !a || !b || a == b || !RulesActive()) return false;
+    const auto kind = Category(*a);
+    if (kind >= YR_RECRUIT_KINDS || kind != Category(*b)) return false;
+    const auto* api = Recruitment();
+    return api && api->same && api->same(api->state,kind,a->Fetch_Heap_ID(),b->Fetch_Heap_ID());
+}
+void EndRules() {
+    Placing::Clear();
+    resetRange();
+    Lines::Clear();
+    TechnoPolicy::Clear();
+    if (auto* d = DispatchService(); d && d->configure) d->configure(d->state,nullptr,nullptr,0);
+    queueBuildings = false;
+    revision = 0;
+    aliases = false;
+    if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
+    if (auto* crew = Crew(); crew && crew->configure) crew->configure(crew->state,nullptr);
+    if (auto* refund = Refunds(); refund && refund->configure) refund->configure(refund->state,nullptr);
+    if (auto* cash = Income(); cash && cash->reset) cash->reset(cash->state);
+    if (auto* reactor = Reactor(); reactor && reactor->reset) reactor->reset(reactor->state);
+    if (auto* gate = Gate(); gate && gate->reset) gate->reset(gate->state);
+}
+bool ProductionAllowed(const HouseClass& owner, const TechnoTypeClass& type) {
+    if (!RulesActive()) return true;
+    auto* gate = Gate();
+    return !gate || !gate->allows || gate->allows(gate->state,type.Name(),&owner,Count);
+}
+void ActiveBuildingChanged(HouseClass& owner, int index) {
+    if (!RulesActive()) return;
+    if (auto* gate = Gate(); gate && gate->watches && gate->watches(gate->state,index))
+        owner.Production_Status_Changed();
+}
+bool KeepEmptyRule(const char* key) {
+    if (auto* s=Sites(); s && s->keep_empty && s->keep_empty(key)) return true;
+    if (auto* r=Range(); r && r->keep_empty && r->keep_empty(key)) return true;
+    if (auto* f=Providers(); f && f->keep_empty && f->keep_empty(key)) return true;
+    if (auto* d = DispatchService(); d && d->keep_empty && d->keep_empty(key)) return true;
+    if (auto* reactor = Reactor(); reactor && reactor->keep_empty && reactor->keep_empty(key)) return true;
+    auto* gate = Gate();
+    if (gate && gate->keep_empty && gate->keep_empty(key)) return true;
+    auto* recruit = Recruitment();
+    return recruit && recruit->keep_empty && recruit->keep_empty(key);
+}
+
+namespace Site {
+bool Enabled(const HouseClass& h,const BuildingTypeClass& t) {
+    if (!siteEnabled || !RulesActive() || !h.Class || t.IsWall || t.IsFirestormWall ||
+        t.ToOverlay || t.PowersUpBuilding[0]) return false;
+    if (h.Is_Human_Player()) return Sites()->enabled(int(h.Class->Side),t.HeapID);
+    auto* ai=Lookup<YR_SiteAIV1>(YR_SITE_AI_SERVICE,1);
+    return ai && ai->enabled && ai->enabled(int(h.Class->Side),t.HeapID);
+}
+void BindAI(FactoryClass& f) {
+    auto* h=f.Get_House();
+    auto* obj=f.Get_Object();
+    if (!h || h->Is_Human_Player() || !obj || !obj->IsInLimbo ||
+        obj->House!=h || obj->Fetch_RTTI()!=RTTI_BUILDING || f.Completion()!=0) return;
+    auto* t=static_cast<BuildingClass*>(obj)->Class;
+    if (t && Enabled(*h,*t)) f.Bind_AI_Site();
+}
+// Use the saved product link once placed, even on a rules reload.
+FactoryClass* Order(const BuildingClass& b) {
+    if (!b.Class || !b.House || b.IsInLimbo) return nullptr;
+    auto* f=b.House->Fetch_Factory(RTTI_BUILDINGTYPE,b.Class->Naval,b.Class->BuildCat);
+    if (f && f->Get_Object()==&b) return f!=ReadyPlacement::current ? f : nullptr;
+    if (auto* retiring=Cancelling::current; retiring && retiring->Get_Object()==&b) return retiring;
+    if (b.ActuallyPlacedOnMap) return nullptr;
+    if (auto* yard=ProductionIndex::ProductFactory(b); yard && (yard->Is_AI_Site() || Core::Delivery(*yard)) &&
+        yard->Get_House()==b.House && yard->Get_Object()==&b) return yard;
+    f=Lines::FoundationFactory(b);
+    return f!=ReadyPlacement::current ? f : nullptr;
+}
+static unsigned Effects(const BuildingClass& b) {
+    if (RulesActive()) {
+        auto* api=Lookup<YR_SiteEffectsV1>(YR_SITE_EFFECTS_SERVICE,1);
+        if (api && api->flags) return api->flags(b.Class->HeapID);
+    }
+    return YR_SITE_DEATH_WEAPON; // Older provider: keep the native explosion.
+}
+bool DeathWeapon(const BuildingClass& b) {
+    return !Order(b) || (Effects(b)&YR_SITE_DEATH_WEAPON)!=0;
+}
+bool ContinuousParticles(const BuildingClass& b) {
+    return b.Class && b.Class->NaturalParticleSystem && (Effects(b)&YR_SITE_CONTINUOUS_PARTICLES)!=0;
+}
+static unsigned Display(const BuildingClass& b) {
+    if (!RulesActive()) return YR_SITE_SIDEBAR;
+    const auto* api=Lookup<YR_SiteDisplayV1>(YR_SITE_DISPLAY_SERVICE,1);
+    return api && api->flags ? api->flags(b.Class->HeapID) : unsigned(YR_SITE_SIDEBAR);
+}
+bool SidebarClock(FactoryClass* f) {
+    auto* obj=f ? f->Get_Object() : nullptr;
+    if (!obj || obj->IsInLimbo || obj->Fetch_RTTI()!=RTTI_BUILDING) return true;
+    auto& b=*static_cast<BuildingClass*>(obj);
+    return Order(b)!=f || (Display(b)&YR_SITE_SIDEBAR)!=0;
+}
+int BuildingClock(const BuildingClass& b) {
+    if (!PlayerPtr || b.House!=PlayerPtr || b.ActuallyPlacedOnMap || !b.IsActive || b.Strength<=0) return 0;
+    auto* f=Order(b);
+    return f && !f->Has_Completed() && (Display(b)&YR_SITE_BUILDING) ?
+        std::clamp(f->Completion(),0,53)+1 : 0;
+}
+BuildingClass* Waiting(FactoryClass* f) {
+    auto* obj=f ? f->Get_Object() : nullptr;
+    if (!obj || !obj->IsInLimbo || obj->Fetch_RTTI()!=RTTI_BUILDING || f->Completion()!=0) return nullptr;
+    auto* b=static_cast<BuildingClass*>(obj);
+    if (f->Is_AI_Site()) return b->House==f->Get_House() ? b : nullptr;
+    if (!b->House || !b->Class || b->House!=f->Get_House() || !b->House->Is_Human_Player() ||
+        (b->House->Fetch_Factory(RTTI_BUILDINGTYPE,b->Class->Naval,b->Class->BuildCat)!=f &&
+         Lines::FoundationFactory(*b)!=f)) return nullptr;
+    return Enabled(*b->House,*b->Class) ? b : nullptr;
+}
+bool Prompt(FactoryClass* f,int id) {
+    auto* b=Waiting(f);
+    if (!b || b->Class->HeapID!=id || b->House!=PlayerPtr || f->Is_Suspended()) return false;
+    if (Lines::FoundationFactory(*b)==f) {
+        const auto placement=Lines::ReadyBuilding(*b->House,b->Fetch_ID());
+        return placement.factory==f && placement.producer->Fetch_RTTI()==RTTI_BUILDING &&
+            b->House->Manual_Place(static_cast<BuildingClass*>(placement.producer),b);
+    }
+    return b->House->Manual_Place(b->Who_Can_Build_Me(false,false),b);
+}
+}
+
+namespace BuildRange {
+bool TrackUnits() { return trackFeet; }
+bool TrackBuildings() { return trackBuildings; }
+void Register(TechnoClass& unit) {
+    if (extraTypes.empty() || !RulesActive()) return;
+    const auto it=extraTypes.find(unit.Techno_Type_Class());
+    if (it!=extraTypes.end()) extraUnits.insert_or_assign(&unit,it->second);
+    else Remove(unit);
+}
+void Remove(TechnoClass& unit) {
+    if (!extraUnits.empty()) extraUnits.erase(&unit);
+}
+unsigned Policy(const HouseClass* owner,const BuildingTypeClass* target) {
+    if (!rangeEnabled || !owner || !target || !RulesActive()) return 0;
+    return Range()->policy(owner->Class ? int(owner->Class->Side) : -1,target->HeapID);
+}
+bool Unlimited(const HouseClass* owner,const BuildingTypeClass* target) {
+    return (Policy(owner,target)&YR_UNLIMITED_PLACEMENT)!=0;
+}
+// Use the map's occupied cells, so capture, custom foundations and removals are
+// observed immediately. Clamp before adding one even for INT_MAX Adjacent.
+static bool Nearby(const HouseClass& owner,const BuildingTypeClass& target,int x,int y,
+                   bool providerRadius,bool veto) {
+    const auto* extras=useExtras ? Extras() : nullptr;
+    const int overrideRadius=veto && extras ? extras->distance(target.HeapID) : 0;
+    const int normal=providerRadius ? maxAdjacent : (std::max)(-1,target.Adjacent);
+    const int limit=overrideRadius>0 ? (std::max)(normal,overrideRadius) : normal;
+    const int maxRadius=1+(std::min)(limit,int(MAP_CELL_H));
+    const int right=x+target.Width()-1, bottom=y+target.Height()-1;
+    const int left=(std::max)(0,x-maxRadius), top=(std::max)(0,y-maxRadius);
+    const int endX=(std::min)(int(MAP_CELL_W)-1,right+maxRadius);
+    const int endY=(std::min)(int(MAP_CELL_H)-1,bottom+maxRadius);
+    const auto* filter=Providers();
+    bool found=false;
+    for (int row=top;row<=endY;++row) {
+        const int dy=(std::max)(y-row,row-bottom);
+        const int offset=row*MAP_CELL_H;
+        for (int col=left;col<=endX;++col) {
+            // A target cannot provide its own adjacency. Preserve the companion's
+            // original provider-radius behavior for occupied footprint cells.
+            if (!providerRadius && dy<=0 && col>=x && col<=right) continue;
+            const int pos=offset+col;
+            auto* cell=pos<Map.Array.Length()?Map.Array[pos]:nullptr;
+            if (!cell) continue;
+            const auto* b=cell->Cell_Building();
+            if (!b || b->DeliveryNoBase || b->IsInLimbo || !b->Class || !b->House) continue;
+            const int distance=(std::max)(dy,(std::max)(x-col,col-right));
+            const int radius=providerRadius ? b->Class->Adjacent : target.Adjacent;
+            const bool inRange=radius>=0 && distance-1<=radius;
+            const bool inVeto=overrideRadius>0 ? distance-1<=overrideRadius : inRange;
+            if (!inRange && !inVeto) continue;
+            const bool own=b->House==&owner;
+            if (!own && (!Session.Options.BuildOffAlly || !b->House->Is_Ally(&owner))) continue;
+            const int answer=filter->test(target.HeapID,b->Class->HeapID,own,b->CurrentMission==MISSION_CONSTRUCTION);
+            if (answer<0 && inVeto) return false;
+            // Outside a positive override the disallowed list is skipped,
+            // but a normal exclusion (whitelist or buildup) still applies.
+            if (!inRange || answer==0) continue;
+            const bool eligible=own ? (b->Class->IsBase || (!providerRadius &&
+                Session.Options.BuildOffAlly && b->Class->EligibleForAllyBuilding)) : b->Class->EligibleForAllyBuilding;
+            if (!eligible) continue;
+            if (!veto) return true;
+            found=true;
+        }
+    }
+    if (found || !extras || extraUnits.empty() || target.Adjacent<0) return found;
+    // Extra providers always use the target's radius and their anchor cell.
+    // Only types opting in are registered, never the entire object pool.
+    for (const auto& [unit,key]:extraUnits) {
+        if (!unit->IsActive || unit->IsInLimbo || unit->Strength<=0 || !unit->House ||
+            unit->Deactivated || unit->TemporalTargetingMe || unit->IsBeingWarpedOut() || unit->IsUnderEMP() ||
+            unit->Transporter || unit->IsInTransport) continue;
+        const auto at=unit->Get_Cell();
+        if (at==CELL_NONE) continue;
+        const int distance=(std::max)({x-at.X,at.X-right,y-at.Y,at.Y-bottom,0});
+        if (distance-1>target.Adjacent) continue;
+        const bool own=unit->House==&owner;
+        if (!own && (!Session.Options.BuildOffAlly || !unit->House->Is_Ally(&owner))) continue;
+        if (unit->Fetch_RTTI()==RTTI_BUILDING) {
+            const auto& building=*static_cast<const BuildingClass*>(unit);
+            if (!building.Class || building.DeliveryNoBase || Site::Order(building)) continue;
+            if (building.CurrentMission==MISSION_CONSTRUCTION &&
+                (Adjacency()->flags(building.Class->HeapID)&PH_ADJ_NO_BUILDUP)) continue;
+        }
+        if (extras->accept(target.HeapID,key,own)) return true;
+    }
+    return false;
+}
+
+Decision Proximity(const HouseClass& owner,const BuildingTypeClass& target,int x,int y) {
+    if ((!rangeEnabled && !adjacencyEnabled) || !RulesActive()) return Decision::Native;
+    const auto policy=rangeEnabled ? Range()->policy(owner.Class ? int(owner.Class->Side) : -1,target.HeapID) : 0u;
+    if (policy&YR_UNLIMITED_PLACEMENT) return Decision::Allow;
+    const bool providerRadius=(policy&YR_PROVIDER_RADIUS)!=0;
+    // Older filter services only participate in the companion path. They
+    // cannot advertise short-circuit safety, so always finish their scan.
+    const auto flags=adjacencyEnabled ? Adjacency()->flags(target.HeapID) : 0u;
+    if (!providerRadius && (!adjacencyEnabled || (!(flags&PH_ADJ_FILTER) && extraUnits.empty())))
+        return Decision::Native;
+    const bool veto=!adjacencyEnabled || (flags&PH_ADJ_VETO)!=0;
+    return Nearby(owner,target,x,y,providerRadius,veto) ? Decision::Allow : Decision::Deny;
+}
+}
+}

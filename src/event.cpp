@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "game/extensions/placing.h"
 #include "game/spawn_save.h"
 #endif
 #include "geometry.h"
@@ -723,6 +724,12 @@ void EventClass::Execute(void)
 					techno->SetTargetForPassengers(NULL);
 				}
 				if (techno->Fetch_RTTI() == RTTI_UNIT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    if (GameExtensions::Placing::EndAuto(*techno) && techno->CurrentMission==MISSION_UNLOAD) {
+                        techno->QueueMission(MISSION_GUARD,false);
+                        techno->Commence();
+                    }
+#endif
 					if (((UnitClass *)techno)->Class->Harvester && (techno->CurrentMission == MISSION_HARVEST || techno->CurrentMission == MISSION_RETURN)) {
 						techno->QueueMission(MISSION_GUARD, false);
 						techno->Commence();

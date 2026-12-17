@@ -8,6 +8,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #include "game/building_status.h"
+#include "game/extensions/techno_policy.h"
+#include "game/extensions/refund.h"
+#include "game/extensions/placing.h"
+#include "game/extensions/core_delivery.h"
 #endif
 #include "ftimer.h"
 #include "geometry.h"
@@ -261,6 +265,8 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 UnitClass::~UnitClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Core::Removed(*this);
+	GameExtensions::Placing::EndAuto(*this);
 	const YR::Common::Engine::Removal removal(*this);
 #endif
 	if (ElectricBolt != NULL) {
@@ -1896,12 +1902,14 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				VocClass::PlayAt(sounds[rnd % (unsigned int)sounds.Count()], coord, NULL);
 			}
 
-			building->House->Refund_Money(Refund_Amount());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			building->House->Refund_Money(GameExtensions::GrindingRefund(*this));
 			if (EnteredByInfType >= 0 && EnteredByInfType < InfantryTypes.Count()) {
 				auto *thief = InfantryTypes[EnteredByInfType];
 				if (thief && thief->IsVehicleThief) building->House->Refund_Money(thief->GetRefund(House, false));
 			}
+#else
+			building->House->Refund_Money(Refund_Amount());
 #endif
 
 			while (Cargo.Is_Something_Attached()) {
@@ -1910,11 +1918,19 @@ void UnitClass::Per_Cell_Process(PCPType why)
 					while (passenger->Cargo.Is_Something_Attached()) {
 						FootClass * inner = passenger->RemoveFirstPassenger();
 						if (inner != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							building->House->Refund_Money(GameExtensions::GrindingRefund(*inner));
+#else
 							building->House->Refund_Money(inner->Refund_Amount());
+#endif
 							inner->Delete_Me();
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					building->House->Refund_Money(GameExtensions::GrindingRefund(*passenger));
+#else
 					building->House->Refund_Money(passenger->Refund_Amount());
+#endif
 					passenger->Delete_Me();
 				}
 			}
@@ -3093,13 +3109,31 @@ bool UnitClass::Harvesting(void)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Mix tests the passenger branch itself, including team unload missions.
+// Only the initial tick may switch an empty transport to another deploy action.
+// Once unloading has started it must be able to close the door.
+static bool Deploy_Uses_Passengers(const UnitClass& unit, bool executing)
+{
+	if (unit.Class->Max_Passengers() <= 0) return false;
+	unsigned skip = PH_NO_MANUAL_EJECT | PH_DEPLOY_SKIP_PASSENGER_UNLOAD;
+	if ((!executing || unit.Status == 0) && unit.Cargo.How_Many() <= 0)
+		skip |= PH_DEPLOY_NO_PASSENGER;
+	return !GameExtensions::TechnoFlag(unit.Class, skip);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0073D630
 int UnitClass::Do_MISSION_UNLOAD(void)
 {
 	Cell cell;
 	if (BunkerLinkedItem != NULL) {
 		if (Get_Cell_Ptr()->Cell_Building() != NULL) Get_Cell_Ptr()->Cell_Building()->EmptyBunker();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else if (Deploy_Uses_Passengers(*this, true)) {
+#else
 	} else if (Class->Max_Passengers() > 0) {
+#endif
 		enum { INITIAL, MANEUVERING, OPENING_DOOR, UNLOADING, CLOSING_DOOR };
 		switch (Status) {
 		case INITIAL: {
@@ -3231,6 +3265,33 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 				// Initial setup falls through into the movement check.
 			case 1:
 				if (!Locomotion->Is_Moving()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    // Keep the native unload mission in its initial phase. Do
+                    // not unmark the vehicle or set IsDeploying while waiting:
+                    // rotation callbacks could otherwise deploy it prematurely.
+                    if (MissionQueue!=MISSION_NONE && MissionQueue!=MISSION_UNLOAD &&
+                        GameExtensions::Placing::EndAuto(*this)) {
+                        Commence();
+                        return 1;
+                    }
+                    const int retry=GameExtensions::Placing::DeployDelay(*this);
+                    if (retry>0) {
+                        const auto facing=Class->DeploysInto->Deploy_Facing();
+                        if (PrimaryFacing.Current().As_Dir256()!=facing && !PrimaryFacing.Is_Rotating() &&
+                            !Locomotion->Is_Moving_Now()) {
+                            DirType dir(facing);
+                            Locomotion->Do_Turn((DirStruct&)dir);
+                        }
+                        return retry;
+                    }
+                    if (retry<0) {
+                        if (House->Is_Player_Control() && !Class->ResourceGatherer)
+                            VoxClass::Play("EVA_CannotDeployHere",-1,-1);
+                        QueueMission(House->Is_Human_Player() || Session.Type==GAME_NORMAL ?
+                            MISSION_GUARD : MISSION_HUNT,false);
+                        return 1;
+                    }
+#endif
 					Try_To_Deploy();
 					if (IsActive) {
 						if (IsDeploying) Status = 2;
@@ -3992,7 +4053,8 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                 if (!Class->DeploysInto->IsCanPlaceAnywhere &&
-                    !Class->DeploysInto->Legal_Placement_Except(cell, nullptr, this)) {
+                    !Class->DeploysInto->Legal_Placement_Except(cell, nullptr, this) &&
+                    !GameExtensions::Placing::DeployPreview(*this, cell)) {
                     action = ACTION_NO_DEPLOY;
                 }
 #else
@@ -4009,7 +4071,11 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 				action = ACTION_NO_DEPLOY;
 #endif
 			} else if (!Class->IsSimpleDeployer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (BunkerLinkedItem == NULL && Deploy_Uses_Passengers(*this, false)) {
+#else
 				if (Class->MaxPassengers > 0 && BunkerLinkedItem == NULL) {
+#endif
 					if (Cargo.How_Many() == 0) {
 						action = ACTION_NO_DEPLOY;
 					} else if (!IsOnBridge) {
@@ -5428,6 +5494,9 @@ bool UnitClass::Limbo(void)
 	YR::Common::Engine::WorldChange change(*this, YR::Common::ObjectEvent::LeftWorld);
 #endif
 	if (BASECLASS::Limbo()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::Placing::EndAuto(*this);
+#endif
 		if (Flagged != HOUSE_NONE) {
 			Houses[Flagged]->Flag_Attach(Get_Cell(), false);
 			Flagged = HOUSE_NONE;

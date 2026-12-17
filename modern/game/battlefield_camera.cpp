@@ -4,6 +4,7 @@
 #include "game/extensions/cinema.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/tactical_zoom.h"
+#include "game/extensions/line_sidebar.h"
 #include "game/sidebar_scale.h"
 #include "game/sidebar_modules.h"
 #include "display/battle_presentation.h"
@@ -20,6 +21,7 @@
 #include "shapeset.h"
 #include "_tactica.h"
 #include "globals.h"
+#include "scenario.h"
 #include "session.h"
 #include "mouse.h"
 #include "tactical.h"
@@ -32,6 +34,7 @@
 #include <utility>
 
 extern bool Debug_Map;
+extern bool GameInFocus;
 extern bool UserInputLocked;
 extern HouseClass* DAT_00AC1198;
 bool Exchange_Window_Surface(DSurface*, Surface*&);
@@ -40,6 +43,15 @@ namespace YR::Display {
 namespace {
 BattleCamera camera;
 BattleZoomRequest request;
+struct CameraCut {
+    int target{};
+    bool smooth{};
+    uint64_t revision{};
+    int retries{};
+    int width{}, height{};
+    Coord center{};
+} pendingCut, pinned;
+Point2D pinnedPosition{};
 struct ZoomOptions {
     int duration{BattleView::Duration};
     bool smooth{};
@@ -128,7 +140,7 @@ void UpdateMargins()
 
 BattleCamera Current()
 {
-    return camera.percent != 100 ? camera :
+    return !camera.Native() ? camera :
         BattleCamera::Make(TacticalRect.X, TacticalRect.Width, TacticalRect.Height, 100);
 }
 
@@ -152,16 +164,23 @@ void PrepareWiderView(std::int64_t remaining)
     request.widenAt = 0; // Let Install handle a failed allocation once.
 }
 
-bool Install(int zoom, Point2D center, bool floating = Floating_Radar())
+bool Install(int zoom, Point2D center, bool floating = Floating_Radar(), const CameraCut* fixed = &pinned)
 {
     const bool layoutChange = floating != Floating_Radar();
-    if (zoom == camera.percent && !layoutChange) return true;
+    const bool lock = fixed && fixed->width > 0;
+    if (zoom == camera.percent && !layoutChange && lock == camera.fixed &&
+        (!lock || (camera.width == fixed->width && camera.height == fixed->height))) return true;
     const auto old = Current();
     const auto base = Floating_Radar() ? docked : old;
-    const auto next = BattleCamera::Make(floating ? 0 : base.left,
+    auto next = BattleCamera::Make(floating ? 0 : base.left,
         floating ? VisibleRect.Width : base.screenWidth, base.screenHeight, zoom);
+    if (lock) {
+        next.fixed = true;
+        next.width = fixed->width;
+        next.height = fixed->height;
+    }
     const int sidebar = VisibleRect.Width - next.screenWidth;
-    const bool reset = zoom == 100 && !floating;
+    const bool reset = next.Native() && !floating;
     const auto panel = !floating ? RadarPanelLayout{} : layoutChange
         ? Floating_Radar_Layout(VisibleRect.Width, SidebarClass::TabButtons[0].Y) : floatingRadar;
     if (floating && (!SidebarSurface || panel.sourceHeight <= 0 ||
@@ -191,7 +210,7 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar())
     if (!Exchange_Window_Surface(target.primary.get(), previous)) return false;
     target.primary.release();
     Planes retired;
-    auto& prior = old.percent == 100 && !Floating_Radar() ? native : retired;
+    auto& prior = old.Native() && !Floating_Radar() ? native : retired;
     prior.primary.reset(static_cast<DSurface*>(previous));
     prior.composite.reset(std::exchange(CompositeSurface, target.composite.release()));
     prior.tile.reset(std::exchange(TileSurface, target.tile.release()));
@@ -216,6 +235,10 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar())
             {next.left, 0, next.left + next.width, next.height},
             {next.left, 0, next.left + next.screenWidth, next.screenHeight}});
         battlePresentation.smoothDownscale = zoomOptions.smooth;
+        if (next.fixed) {
+            const auto d = next.Destination();
+            battlePresentation.image = {d.x, d.y, d.x+d.w, d.y+d.h};
+        }
         Shroud_Reset(*AlphaBuffer, true);
     }
     Note_Terrain_Clear(*CompositeSurface, 0);
@@ -260,7 +283,7 @@ void ClearMotion()
 {
     motion = {};
     battlePresentation.crop = {};
-    if (camera.percent == 100 && !Floating_Radar()) {
+    if (camera.Native() && !Floating_Radar()) {
         Set_Battle_Presentation();
         hud.reset();
     }
@@ -365,13 +388,15 @@ static bool AtRightLimit() noexcept
 
 bool Battlefield_Edge_Scroll(bool east, bool apply) noexcept
 {
+    if (camera.fixed) return false;
     if (!Floating_Radar() || !TacticalMap || Debug_Map || SpecialDialog || UserInputLocked) return false;
     if (east ? !AtRightLimit() : !edge.Active()) return false;
     if (apply) edge.Aim(east, NowMs());
     return true;
 }
 
-bool Battlefield_Active() noexcept { return Floating_Radar() || camera.percent != 100 || motion.target != 0; }
+bool Battlefield_Active() noexcept { return Floating_Radar() || !camera.Native() || motion.target != 0; }
+bool Battlefield_Fixed() noexcept { return camera.fixed; }
 int Battlefield_Screen_Width() noexcept { return Battlefield_Active() ? camera.screenWidth : TacticalRect.Width; }
 int Battlefield_Screen_Height() noexcept { return Battlefield_Active() ? camera.screenHeight : TacticalRect.Height; }
 int Battlefield_Screen_Left() noexcept { return TacticalRect.X; }
@@ -385,6 +410,7 @@ bool Battlefield_Contains(int x, int y) noexcept
     if (!camera.Contains(x, y)) return false;
     x += int(battlePresentation.shift);
     if (x >= camera.left + camera.screenWidth) return false;
+    if (camera.fixed && !camera.Destination().Contains(x-camera.left, y)) return false;
     const auto gap = battlePresentation.outside;
     const auto view = Battlefield_View();
     return (!gap.cx || unsigned(view.X(x, camera) - gap.cx / 2) < unsigned(camera.width - gap.cx)) &&
@@ -399,8 +425,48 @@ void Battlefield_To_Render(int& x, int& y) noexcept
     y = view.Y(y, camera);
 }
 
+void Battlefield_Camera_Action(int action, int param3, int param4, int param5) noexcept
+{
+    if (!ScenarioActive) return;
+    const auto* fixed = GameExtensions::Lookup<YR_FixedViewV1>(YR_FIXED_VIEW_SERVICE, 1);
+    if (fixed && fixed->plan && fixed->accept) {
+        const int mode = fixed->plan(fixed->state, action, param3, param4, param5);
+        if (mode) {
+            CameraCut next{100, false, GameExtensions::GameModule().ServiceRevision()};
+            if (mode > 0) {
+                auto plane = Current();
+                plane.width = param3;
+                plane.height = param4;
+                if (param3 < 1 || param3 > 8192 || param4 < 1 || param4 > 8192 ||
+                    !plane.Fits(VisibleRect.Width - plane.screenWidth) ||
+                    !Scen || !Scen->Is_Valid_Waypoint(param5) ||
+                    !Map.Is_Valid(Scen->Get_Waypoint_Cell(param5))) return;
+                next.width = param3;
+                next.height = param4;
+                next.center = Scen->Get_Waypoint_Coord(param5);
+            }
+            fixed->accept(fixed->state);
+            pendingCut = next;
+            return;
+        }
+    }
+    if (camera.fixed || pendingCut.width) return;
+    const auto* api = GameExtensions::Lookup<YR_CameraActionV1>(YR_CAMERA_ACTION_SERVICE, 1);
+    if (!api || !api->cut) return;
+    const auto current = Current();
+    const auto rev = GameExtensions::GameModule().ServiceRevision();
+    const int target = pendingCut.target && pendingCut.revision == rev ? pendingCut.target : request.target;
+    const YR_ZoomInputV1 input{current.screenWidth, current.screenHeight,
+        current.MinimumZoom(VisibleRect.Width - current.screenWidth), 200, target};
+    YR_ZoomDecisionV1 out{};
+    if (api->cut(api->state, action, param3, &input, &out) &&
+        out.percent >= input.minimum && out.percent <= input.maximum)
+        pendingCut = {out.percent, out.smooth_downscale != 0, rev};
+}
+
 bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool control) noexcept
 {
+    if (camera.fixed || pendingCut.width) return true;
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || UserInputLocked ||
         drawer.Active() || Debug_Map || SpecialDialog != SDLG_NONE || TacticalMap->ZoomFactor != 1.0 || !Battlefield_Contains(x, y))
         return false;
@@ -453,6 +519,11 @@ void Change_Build_Grid(bool toggleQuick) noexcept
     }
 }
 
+static int VisibleCameos(int tab)
+{
+    return GameExtensions::LineSidebar::Visible(tab, Map.Column[tab].BuildableCount);
+}
+
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept
 {
     if (!buildGrid.Contains(x, y)) return false;
@@ -464,7 +535,7 @@ bool Scroll_Build_Grid(int x, int y, bool up) noexcept
     }
     auto& start = offsets[pane.tab];
     if (up) start = (std::max)(0, start - stride);
-    else if (start + pane.rows * stride < Map.Column[pane.tab].BuildableCount) start += stride;
+    else if (start + pane.rows * stride < VisibleCameos(pane.tab)) start += stride;
     return true;
 }
 
@@ -488,9 +559,12 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
             return true;
         }
         if (!right && slot >= g.lower.first) {
-            const auto item = g.Entry(slot);
-            if (item.tab == Map.ActiveTabIndex && item.index < Map.Column[item.tab].BuildableCount &&
-                quickBar.Add(item)) quickBar.offset = quickBar.count - 1;
+            auto item = g.Entry(slot);
+            if (item.tab == Map.ActiveTabIndex && unsigned(item.tab) < 4) {
+                const int count = Map.Column[item.tab].BuildableCount;
+                item.index = GameExtensions::LineSidebar::Source(item.tab,item.index,count);
+                if (item.index < count && quickBar.Add(item)) quickBar.offset = quickBar.count - 1;
+            }
             return true;
         }
     }
@@ -526,8 +600,7 @@ static void ClearGrid()
 
 static void UpdateGrid()
 {
-    const auto available = Grid_Tabs(Map.Column[0].BuildableCount, Map.Column[1].BuildableCount,
-        Map.Column[2].BuildableCount, Map.Column[3].BuildableCount);
+    const auto available = Grid_Tabs(VisibleCameos(0), VisibleCameos(1), VisibleCameos(2), VisibleCameos(3));
     if (!available || PlayerPtr == DAT_00AC1198) {
         offsets[0] = offsets[1] = offsets[2] = offsets[3] = 0;
         ClearGrid();
@@ -557,9 +630,10 @@ static void UpdateGrid()
     if (base <= 0 || slots < 2) { ClearGrid(); return; }
     const int fit = 3 + (std::max)(0, camera.screenWidth - SidebarMinFieldWidth - r.width) * 3 / base;
     const int desired = (std::min)(fit, requestedColumns ? requestedColumns : buildGrid.columns);
-    const int primaryCount = Map.Column[Map.ActiveTabIndex].BuildableCount;
+    const int primaryCount = VisibleCameos(Map.ActiveTabIndex);
     const int pairColumns = Grid_Columns(desired, primaryCount, quickBar.count, slots);
-    const bool showQuick = quickBar.enabled && slots >= 4 && pairColumns >= 2 &&
+    // Quick slots contain persistent native indices, never selected-line indices.
+    const bool showQuick = !GameExtensions::LineSidebar::Filtered() && quickBar.enabled && slots >= 4 && pairColumns >= 2 &&
         space >= g.header + 2 * Sidebar_To_Screen(pairColumns == 2 ? 50 : 33);
     g.columns = showQuick ? pairColumns : Grid_Columns(desired, primaryCount, 0, slots);
     if (g.columns < 2) { ClearGrid(); return; }
@@ -609,7 +683,7 @@ static void UpdateDrawer()
         // unless the map limit forces the wider camera to move left.
         const int origin = TacticalMap->TacPixelX;
         const auto wide = BattleCamera::Make(0, VisibleRect.Width, TacticalRect.Height, camera.percent);
-        center.X = origin + wide.width / 2;
+        if (!camera.fixed) center.X = origin + wide.width / 2;
         if (!Install(camera.percent, center, true)) {
             wantRadar = false;
             return;
@@ -633,7 +707,7 @@ static void UpdateDrawer()
         dockShift = 0;
     } else if (!wantRadar && drawer.elapsed == BattleSlide::Duration) {
         const auto narrow = BattleCamera::Make(docked.left, docked.screenWidth, docked.screenHeight, camera.percent);
-        center.X = TacticalMap->TacPixelX + int(battlePresentation.shift) * camera.width / camera.screenWidth
+        if (!camera.fixed) center.X = TacticalMap->TacPixelX + int(battlePresentation.shift) * camera.width / camera.screenWidth
             + narrow.width / 2;
         if (!Install(camera.percent, center, false)) wantRadar = true;
         else if (camera.percent == 100) ClearMotion();
@@ -641,9 +715,68 @@ static void UpdateDrawer()
     if (Map.PendingObject) Map.Set_Cursor_Pos();
 }
 
+static void ApplyCameraCut()
+{
+    // Is_Scrolling also reports a cinematic input lock. Fixed views must
+    // still be allowed to begin and end while the script owns the controls.
+    if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap ||
+        (!camera.fixed && !pendingCut.width && Map.Is_Scrolling()) ||
+        SpecialDialog || TacticalMap->ZoomFactor != 1.0) return;
+    if (!GameInFocus || !Scen || Scen->IsGamePaused || Map.Is_Playing_Movie()) return;
+    const auto view = Battlefield_View();
+    const auto current = Current();
+    const auto minimum = current.MinimumZoom(VisibleRect.Width - current.screenWidth);
+    const int target = std::max(minimum, pendingCut.target);
+    const auto previous = zoomOptions;
+    zoomOptions = {0, pendingCut.smooth, 0};
+    if (!Install(target, {TacticalMap->TacPixelX + view.x + view.width / 2,
+            TacticalMap->TacPixelY + view.y + view.height / 2}, Floating_Radar(), &pendingCut)) {
+        zoomOptions = previous;
+        // A locked surface can become available next frame. Do not keep
+        // retrying an allocation failure on every frame of the mission.
+        if (++pendingCut.retries >= 3) pendingCut = {};
+        return;
+    }
+    pinned = {};
+    if (pendingCut.width) {
+        pinned = pendingCut;
+        TacticalMap->Set_Tactical_Position(pinned.center);
+        pinnedPosition = TacticalMap->Get_Tactical_Position();
+        edge = {};
+        battlePresentation.shift = 0;
+    }
+    request = {};
+    request.target = target;
+    pendingCut = {};
+    preparing = {};
+    ClearMotion();
+    if (Map.PendingObject) Map.Set_Cursor_Pos();
+}
+
 void Apply_Battlefield_Zoom()
 {
-    if (forcedWide && !motion.target) return;
+    // Scripted cuts are also valid with the HUD hidden. Do not let a queued
+    // cut reopen the sidebar or re-enable wheel input during a cinematic.
+    if (pendingCut.target && pendingCut.revision != GameExtensions::GameModule().ServiceRevision()) pendingCut = {};
+    if (camera.fixed && !pendingCut.target) {
+        if (pinned.revision != GameExtensions::GameModule().ServiceRevision())
+            pendingCut = {100, false, GameExtensions::GameModule().ServiceRevision()};
+        else if (GameActive && ScenarioActive && TacticalActive && TacticalMap &&
+                 TacticalMap->Get_Tactical_Position() != pinnedPosition) {
+            TacticalMap->Set_Tactical_Position(pinned.center);
+            pinnedPosition = TacticalMap->Get_Tactical_Position();
+            Map.IsForceCompleteRedraw = true;
+            Map.Flag_To_Redraw(GS_REDRAW_ALL);
+        }
+    }
+    if ((camera.fixed || pendingCut.width) && pendingCut.target) {
+        ApplyCameraCut();
+        return;
+    }
+    if (forcedWide && !motion.target) {
+        if (pendingCut.target) ApplyCameraCut();
+        return;
+    }
     if ((wantRadar != Floating_Radar() || drawer.Active()) && !motion.target && GameActive && ScenarioActive &&
         TacticalActive && TacticalMap && !Map.Is_Scrolling() && !SpecialDialog &&
         TacticalMap->ZoomFactor == 1.0 && !Map.Is_Playing_Movie()) UpdateDrawer();
@@ -660,6 +793,10 @@ void Apply_Battlefield_Zoom()
             battlePresentation.shift = shift;
             if (Map.PendingObject) Map.Set_Cursor_Pos();
         }
+    }
+    if (pendingCut.target) {
+        ApplyCameraCut();
+        return;
     }
     if (!motion.target && request.target == camera.percent) return;
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || Map.Is_Scrolling() ||
@@ -698,6 +835,7 @@ void Reset_Battlefield_Zoom(bool resume)
     zoomOptions.messageRevision = 0;
     GameExtensions::CinemaFrame = {};
     if (!resume) {
+        pendingCut = {};
         zoomOptions = {};
         wantRadar = false;
         requestedColumns = 0;
@@ -708,10 +846,12 @@ void Reset_Battlefield_Zoom(bool resume)
     request = {};
     preparing = {};
     if (!Battlefield_Active()) return;
-    if ((camera.percent != 100 || Floating_Radar()) && !Install(100, TacticalMap->Get_Tactical_Position(), false)) {
+    if ((!camera.Native() || Floating_Radar()) && !Install(100, TacticalMap->Get_Tactical_Position(), false, nullptr)) {
         request.target = zoom;
         return;
     }
+    if (resume && pinned.width && !pendingCut.target) pendingCut = pinned;
+    pinned = {};
     ClearMotion();
     if (resume) {
         request.target = zoom;
@@ -806,7 +946,7 @@ static bool DrawGrid()
                 }
             }
         }
-        const int total = pane.tab < 0 ? quickBar.count : Map.Column[pane.tab].BuildableCount;
+        const int total = pane.tab < 0 ? quickBar.count : VisibleCameos(pane.tab);
         if (pane.tab >= 0 && total > pane.count) {
             const int track = pane.rows * g.rowHeight;
             gridPanel->Fill_Rect(clip, {g.width - 8, pane.y + header + track * pane.offset / total,
@@ -833,7 +973,7 @@ static bool DrawGrid()
         return trim(y, height, foot);
     };
     if (!drawFooter(g.rowHeight, quickFooter, g.upper, quickBar.count) ||
-        !drawFooter(g.height - g.footer, g.footer, g.lower, Map.Column[g.lower.tab].BuildableCount)) return false;
+        !drawFooter(g.height - g.footer, g.footer, g.lower, VisibleCameos(g.lower.tab))) return false;
     const SpriteLockScope prepared(gridPanel.get());
     const auto* pixels = static_cast<const unsigned short*>(gridPanel->Lock());
     if (!pixels) return false;

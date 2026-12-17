@@ -8,6 +8,12 @@
 #include "ftimer.h"
 #include "timer.h"
 #include "tmission.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/team_flow.h"
+#include "game/extensions/team_combat.h"
+#include "game/extensions/team_raid.h"
+class BuildingClass;
+#endif
 #include "vector.h"
 
 #include "result.hh"
@@ -101,6 +107,12 @@ class TeamClass : public AbstractClass
 		bool Suspended;
 
 		bool Succeeded;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::TeamFlow::State Flow;
+		GameExtensions::TeamCombat::State Combat;
+		YR_OBJECT_LINK(BuildingClass, RaidObjective);
+		GameExtensions::TeamRaid::State Raid;
+#endif
 
 		TeamClass(TeamTypeClass const * team=0, HouseClass * owner=0, void * = NULL);
 		TeamClass(NoInitClass const & x) : BASECLASS(x), TimeOut(x), SuspendTimer(x) {};

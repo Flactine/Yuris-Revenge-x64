@@ -8,7 +8,7 @@ void RegisterCommands();
 void ClearHotkeys();
 void BindingChanged(const CommandClass* command, int key);
 // Read the last prepared layout only. Returns -1 for decoration or stale slots.
-int HoveredSpecial(int x, int y);
+int HoveredSpecial(int x, int y, int* anchorX = nullptr, int* anchorY = nullptr);
 void CancelInput();
 void Draw();
 bool Hit(int x, int y);

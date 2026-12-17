@@ -36,11 +36,40 @@ namespace {
 void Verify(bool ok, const char* message)
 {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", message);
+    std::fflush(stdout);
     if (!ok) std::exit(1);
 }
 }
 
 #include "pcx_backdrop_check.inc"
+#include "yard_ui_check.inc"
+#include "manual_policy_check.inc"
+#include "map_trigger_check.inc"
+#include "map_events_check.inc"
+#include "map_actions_check.inc"
+#include "map_strike_check.inc"
+#include "house_actions_check.inc"
+#include "mission_actions_check.inc"
+#include "drop_crate_check.inc"
+#include "banner_check.inc"
+#include "build_limits_check.inc"
+#include "team_orders_check.inc"
+#include "team_load_check.inc"
+#include "team_flow_check.inc"
+#include "team_masks_check.inc"
+#include "team_combat_orders_check.inc"
+#include "team_repair_check.inc"
+#include "team_chrono_check.inc"
+#include "team_raid_orders_check.inc"
+#include "condition_values_check.inc"
+#include "tech_routes_check.inc"
+#include "ai_conditions_check.inc"
+#include "script_lists_check.inc"
+#include "map_rules_check.inc"
+#include "adjacency_check.inc"
+#include "placing_check.inc"
+#include "techno_ref_check.inc"
+#include "simulation_bridge_check.inc"
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -222,10 +251,29 @@ int wmain(int argc, wchar_t** argv)
         unit.House = nullptr;
         unit.Class = nullptr;
     }
+    CheckYardRows();
+    CheckYardUI(player);
+    CheckManualPolicy(player);
+    CheckMapRules(player);
+    CheckAdjacency(player);
+    CheckPlacingOrders(player);
+    if (argc == 3) {
+        const auto directory=std::filesystem::path(argv[2]).parent_path();
+        CheckWoDPolicy(directory);
+        CheckWoDRaids(directory);
+    }
+    Verify(module.FindService(YR_TECHNO_READER_SERVICE,1,sizeof(YR_TechnoReaderV1)) == TechnoRefs::Reader(),
+        "engine reference reader published alongside extension services");
+    CheckTechnoRef(player);
+    Verify(module.FindService(YR_SIMULATION_SERVICE,1,sizeof(YR_SimulationV1)) == SimulationBridge::Service(),
+        "simulation API published");
+    CheckSimulationBridge(player);
     ResetDisplay();
     RuleINI = nullptr;
     module.Stop();
     Verify(!Tips::Available() && !CameoOrder::Available(), "release clears tooltip and sorting services");
+    Verify(!GameExtensions::Lookup<PhobosPlacingV1>(PH_PLACING_SERVICE,1),"evacuation released on unload");
+    Verify(!GameExtensions::Lookup<PhobosAdjacencyV1>(PH_ADJACENCY_SERVICE,1),"adjacency released on unload");
     Verify(!module.FindService("Phobos.SelectedDisplay",1,1), "native HUD services released");
     player.Credits = 5000;
     credits.AI(false);

@@ -8,6 +8,8 @@
 #include "foot.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "jumpjet.h"
+#include "factory.h"
+#include "game/extensions/production_lines.h"
 #include "game/ares_ore.h"
 #include "game/building_status.h"
 #include "game/animation_tick.h"
@@ -162,6 +164,7 @@ FootClass::FootClass(HouseClass * house) :
 	LastAdjacencyCell(0,0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ActiveSensorCell(-1),
+	MobileFactory(nullptr),
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LastOreX(0), LastOreY(0),
@@ -225,6 +228,9 @@ FootClass::~FootClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Destruction is also safe if the caller did not send an invalidation first.
+	GameExtensions::Lines::Remove(*this);
+	delete MobileFactory;
+	MobileFactory = nullptr;
 	if (LastFlightMapCoords != CELL_NONE) AircraftTracker.Remove(this);
 #endif
 	if (Team != NULL && GameActive) {
@@ -2279,6 +2285,9 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 	int index;
 
 	BASECLASS::Detach(target, all);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MobileFactory == target) MobileFactory = nullptr;
+#endif
 
 	if (Team == target) {
 		Team = NULL;
@@ -2679,6 +2688,7 @@ void FootClass::AI(void)
 		auto const &conversion = Techno_Type_Class()->Conversion;
 		if (AresFirestorm::ActiveCount && !IsInLimbo && AresFirestorm::Contact(*this)) return;
 		if (conversion.Water || conversion.Land) Ares_Convert_Terrain(*this);
+		if (MobileFactory && !IsInLimbo && IsActive) GameExtensions::Lines::Update(*this);
 		if ((Rule->TiberiumDamageEnabled || Rule->TiberiumHealEnabled) && !IsInLimbo && AresOre::Tick(*this)) return;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2997,6 +3007,7 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 	new (&RouteQueue) decltype(RouteQueue);
 	new (&NavQueue) decltype(NavQueue);
 	if (FAILED(result)) {
+		MobileFactory = nullptr;
 		Team = nullptr;
 		ParasiteImUsing = nullptr;
 		MoveSoundAudioController.Init();
@@ -3043,6 +3054,9 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 		OleLoadFromStream(stream, IID_ILocomotion, (LPVOID *)&Locomotion);
 #endif
 		unknown_5A0 = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&MobileFactory);
+#endif
 		Swizzle_Pointer(&Team);
 		Swizzle_Pointer(&YR_RAW_LINK(Member));
 		Swizzle_Pointer(&YR_RAW_LINK(NavCom));

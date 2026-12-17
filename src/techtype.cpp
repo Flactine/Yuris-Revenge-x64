@@ -21,6 +21,10 @@
 #include "game/ares_drop.h"
 #include "game/common_config.h"
 #include "game/ares_emp.h"
+#include "game/extensions/build_speed.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/airport.h"
+#include "game/extensions/service_lookup.h"
 #include "warhead.h"
 #endif
 #include "building.h"
@@ -658,7 +662,7 @@ static int Production_Ticks(double value)
 	return value >= INT_MAX ? INT_MAX : static_cast<int>(value);
 }
 
-int TechnoTypeClass::Build_Time_For(HouseClass const &owner) const
+int TechnoTypeClass::Build_Time_For(HouseClass const &owner, bool factoryBonus) const
 {
 	const auto &settings = BuildTime;
 	int ticks = Production_Ticks(Time_To_Build() * owner.FUN_0050C0A0(this));
@@ -676,9 +680,9 @@ int TechnoTypeClass::Build_Time_For(HouseClass const &owner) const
 
 	const double factor = settings.MultipleFactory >= 0 ? settings.MultipleFactory : Rule->MultipleFactory;
 	const auto kind = Fetch_RTTI();
-	if (factor > 0 && factor != 1 && ticks) {
+	if (factoryBonus && factor > 0 && factor != 1 && ticks) {
 		// Ares truncates after each factory. A single power would round differently.
-		int count = owner.FUN_00500910(kind, kind == RTTI_UNITTYPE && Naval);
+		int count = owner.FUN_00500910(GameExtensions::Airport::Kind(*this), kind == RTTI_UNITTYPE && Naval);
 		while (count > 1) {
 			const int next = Production_Ticks(ticks * factor);
 			if (next == ticks) break;
@@ -688,6 +692,16 @@ int TechnoTypeClass::Build_Time_For(HouseClass const &owner) const
 	}
 	if (kind == RTTI_BUILDINGTYPE && settings.Speed < 0 && static_cast<BuildingTypeClass const *>(this)->IsWall)
 		ticks = Production_Ticks(ticks * Rule->WallBuildSpeedCoefficient);
+	// This is the shared epilogue for actual products and sidebar estimates.
+	if (GameExtensions::RulesActive()) {
+		const auto* speed = GameExtensions::Lookup<YR_BuildSpeedV1>(YR_BUILD_SPEED_SERVICE, 1);
+		if (speed && speed->scale) {
+			static_assert(DIFF_EASY == 0 && DIFF_NORMAL == 1 && DIFF_HARD == 2);
+			const bool human = owner.Is_Human_Player();
+			const uint32_t level = human ? 0u : static_cast<uint32_t>(owner.AI_Difficulty());
+			return speed->scale(speed->state, Name(), human, level, ticks);
+		}
+	}
 	return ticks;
 }
 #endif

@@ -3,11 +3,14 @@
 #include "geometry.h"
 #include "extension_sidebar.h"
 #include "extension_ui.h"
+#include "game/extensions/yard_ui.h"
 #include "cameo_order.h"
 #include "tooltip_ui.h"
 #include "extension_host.h"
 #include "service_lookup.h"
+#include "rules_session.h"
 #include "scenario_display.h"
+#include "factory_overlay.h"
 #include "health_bar.h"
 #include "globals.h"
 #include "ccfile.h"
@@ -34,7 +37,7 @@
 #include <algorithm>
 
 extern RGBClass DAT_00B0FA1C;
-extern CCINIClass RA2MDINI, UIMDINI;
+extern CCINIClass RA2MDINI, UIMDINI, ArtINI;
 
 namespace GameExtensions {
 namespace {
@@ -44,7 +47,7 @@ int32_t __cdecl Read(void* context, uint32_t source, const char* section, const 
     if (!buffer || !size || size > INT_MAX) return 0;
     buffer[0] = 0;
     auto* ini = source == YR_INI_UI ? &UIMDINI : source == YR_INI_PLAYER ? &RA2MDINI :
-        source == YR_INI_RULES ? RuleINI :
+        source == YR_INI_RULES ? RuleINI : source == YR_INI_ART ? &ArtINI :
         source == YR_INI_MAP ? static_cast<CCINIClass*>(context) : nullptr;
     if (!ini) return 0;
     // Find_Entry keys its one-section cache by caller address. Neither
@@ -181,10 +184,17 @@ YR_SidebarConfigV2 ConfigView(CCINIClass* map, const char* side)
 void ConfigureScenarioDisplay(CCINIClass* map)
 {
     const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
-    if ((!service || !service->configure) && !CameoOrder::Available() && !Tips::Available()) return;
+    const auto* selection = Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
+    const auto* health = Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
+    if ((!service || !service->configure) && (!selection || !selection->configure_type) &&
+        (!health || !health->configure_type) && !CameoOrder::Available() && !Tips::Available() &&
+        !Yard::Available() && !FactoryOverlay::Available() && !HaveRulesServices()) return;
     const auto* defaults = PlayerPtr && PlayerPtr->Class ? PlayerPtr->Side_Defaults() : nullptr;
     const auto config = ConfigView(map, defaults ? defaults->Name() : "");
     if (service && service->configure) service->configure(service->state, &config);
+    const bool rules = BeginRules(config);
+    Yard::Configure(&config);
+    FactoryOverlay::Configure(&config);
     const bool ordering = CameoOrder::Begin(config);
     const bool tips = Tips::Begin(config);
     // Share one pass over type definitions at scenario start / restore. The
@@ -194,13 +204,12 @@ void ConfigureScenarioDisplay(CCINIClass* map)
         if (ordering) CameoOrder::Apply(config, type);
         if (tips) Tips::Apply(config, type.Name());
     };
-    const auto* selection = Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
-    const auto* health = Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
-    if (ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
+    if (rules || ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
         for (int i = 0; i < TechnoTypes.Count(); ++i) {
             const auto* type = TechnoTypes[i];
             if (!type) continue;
             display(*type);
+            if (rules) ConfigureRuleType(config, *type);
             if (selection && selection->configure_type)
                 selection->configure_type(selection->state, &config, type->Name());
             if (health && health->configure_type &&
@@ -208,6 +217,7 @@ void ConfigureScenarioDisplay(CCINIClass* map)
                 health->configure_type(health->state, &config, type->Name());
         }
     }
+    if (rules) FinalizeRules();
     if (ordering || tips) {
         for (int i = 0; i < SuperWeaponTypes.Count(); ++i)
             if (const auto* type = SuperWeaponTypes[i]) display(*type);
@@ -216,6 +226,9 @@ void ConfigureScenarioDisplay(CCINIClass* map)
 
 void ClearScenarioDisplay()
 {
+    EndRules();
+    Yard::Configure(nullptr);
+    FactoryOverlay::Configure(nullptr);
     CameoOrder::Clear();
     Tips::Clear();
     const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
@@ -225,8 +238,9 @@ void ClearScenarioDisplay()
 void RestoreScenarioDisplay(const char* name)
 {
     if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1) &&
-        !CameoOrder::Available() && !Tips::Available()) return;
-    // Local display metadata is not serialized. Only re-open the map once on load.
+        !CameoOrder::Available() && !Tips::Available() && !Yard::Available() &&
+        !FactoryOverlay::Available() && !HaveRulesServices()) return;
+    // Rebuild derived configuration after object fixups. Open the map only once.
     if (name && *name) {
         CCFileClass file(name);
         CCINIClass map;

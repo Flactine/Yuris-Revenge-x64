@@ -12,7 +12,9 @@ class Module {
 public:
     using Logger = void (__cdecl *)(void* context, const char* message);
 
-    explicit Module(Logger logger, void* log_context = nullptr);
+    // Optional game-owned tables are published before any DLL binds.
+    using Publisher = int32_t (__cdecl *)(const YR_ServicesV1*);
+    explicit Module(Logger logger, void* log_context = nullptr, Publisher publisher = nullptr);
     ~Module();
     Module(const Module&) = delete;
     Module& operator=(const Module&) = delete;
@@ -43,6 +45,7 @@ public:
 
 private:
     YR_ExtensionHostV1 Host;
+    Publisher PublishHost;
     YR_ExtensionApiV2 Api{};
     YR_DisplayExtrasV2 Display{};
     uint64_t Revision{};

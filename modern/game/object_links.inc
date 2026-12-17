@@ -210,9 +210,17 @@ public:
 
 void Link(Collector& links, const void* target) { links.Link(target); }
 
-void EmbeddedChanged(const void* member, std::size_t offset) {
+static AbstractClass* QueueChanged(const AbstractClass* receiver) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end() || it->second.loading) return nullptr;
+    it->second.Queue(registry.dirty);
+    return it->second.object;
+}
+
+AbstractClass* EmbeddedChanged(const void* member, std::size_t offset) {
     // A standalone collection has no registered owner. Only use the address as a key.
-    Changed(reinterpret_cast<const AbstractClass*>(reinterpret_cast<std::uintptr_t>(member) - offset));
+    return QueueChanged(reinterpret_cast<const AbstractClass*>(reinterpret_cast<std::uintptr_t>(member) - offset));
 }
 
 bool IsPassenger(const AbstractClass* object) {
@@ -277,10 +285,7 @@ void Unregister(AbstractClass* receiver) {
 }
 
 void Changed(const AbstractClass* receiver) {
-    auto& registry = State();
-    const auto it = registry.receivers.find(receiver);
-    if (it != registry.receivers.end() && !it->second.loading)
-        it->second.Queue(registry.dirty);
+    QueueChanged(receiver);
 }
 
 bool Unresolved(const AbstractClass* receiver) {
@@ -445,6 +450,7 @@ void TeamClass::Collect_Object_Links(Collector& links) const
     links.Link(Target);
     links.Link(Zone);
     links.Link(MissionTarget);
+    links.Link(RaidObjective);
     links.Link(UnusedPtr1);
 }
 

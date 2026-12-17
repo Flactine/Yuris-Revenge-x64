@@ -46,8 +46,8 @@ bool Recruitable(Object &object, Owner const *owner)
 // Team_Members expands quantities then deletes one matching slot per live
 // member. Work directly on the (at most six) rows. A forced passenger may
 // not match any row, and repeated rows of a type must share the deductions.
-template<class TeamList, class Owner, class Emit>
-void Collect(TeamList const & teams, Owner const * owner, Emit emit)
+template<class TeamList, class Owner, class Emit, class Match = decltype(nullptr)>
+void Collect(TeamList const & teams, Owner const * owner, Emit emit, Match extra = nullptr)
 {
     for (int i = 0; i < teams.Count(); ++i) {
         auto const * team = teams[i];
@@ -62,10 +62,21 @@ void Collect(TeamList const & teams, Owner const * owner, Emit emit)
         }
         for (auto * member = team->Member; member; member = member->Member) {
             auto const * type = member->TClass;
-            for (int row = 0; row < force.ClassCount; ++row) {
+            int row = 0;
+            for (; row < force.ClassCount; ++row) {
                 if (remaining[row] > 0 && force.Members[row].Class == type) {
                     --remaining[row];
                     break;
+                }
+            }
+            if constexpr (!std::is_same_v<Match,decltype(nullptr)>) {
+                if (row == force.ClassCount && extra) {
+                    for (int alt = 0; alt < force.ClassCount; ++alt) {
+                        if (remaining[alt] > 0 && extra(type,force.Members[alt].Class)) {
+                            --remaining[alt];
+                            break;
+                        }
+                    }
                 }
             }
         }

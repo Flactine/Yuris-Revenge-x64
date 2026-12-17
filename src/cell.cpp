@@ -10,6 +10,8 @@
 #include "game/shroud_changes.h"
 #include "game/spawn.h"
 #include "game/light_grid.h"
+#include "game/extensions/build_range.h"
+#include "game/extensions/placing.h"
 #include <climits>
 #include <cstdint>
 #endif
@@ -540,7 +542,7 @@ static inline CellClass const & LAT_Neighbor(CellClass const & cell, FacingType 
 
 // FUNCTION: GAMEMD 0x0047C620
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who, TechnoClass const *ignore) const
+bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who, TechnoClass const *ignore, bool surfaceOnly) const
 #else
 bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who) const
 #endif
@@ -562,7 +564,12 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
     };
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // The evacuation planner separately checks every ground occupant.
+    if (what && !surfaceOnly) {
+#else
 	if (what != 0) {
+#endif
 		if (what->IsLaserFence) {
 			if (Cell_Building() != 0 || Cell_Terrain() != 0) {
 				return false;
@@ -1396,7 +1403,11 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			Coord coord = Coord(CellID);
 			coord.Z = Map.Get_Height_GL(coord);
 
-			if (Map.Is_Shrouded(coord)) {
+			if (Map.Is_Shrouded(coord)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !GameExtensions::BuildRange::Unlimited(PlayerPtr,static_cast<BuildingTypeClass const*>(Map.PendingObject))
+#endif
+			) {
 				if (Map.ProximityCheck && Map.PendingObject != NULL
 						&& Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
 						&& ((BuildingTypeClass *)Map.PendingObject)->ToTile != NULL) {
@@ -1415,7 +1426,12 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			} else {
 				if (Map.ProximityCheck && Map.PendingObject != NULL
 						&& Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						&& (Is_Clear_To_Build(loco, (BuildingTypeClass *)Map.PendingObject, PlayerPtr) ||
+							GameExtensions::Placing::Preview(*this, *(BuildingTypeClass *)Map.PendingObject, *PlayerPtr))
+#else
 						&& Is_Clear_To_Build(loco, (BuildingTypeClass *)Map.PendingObject, PlayerPtr)
+#endif
 						&& !(((BuildingTypeClass *)Map.PendingObject)->ToTile != NULL && Land == LAND_ROAD)) {
 					ok = true;
 				}

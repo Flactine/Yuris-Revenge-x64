@@ -310,7 +310,7 @@ class TechnoTypeClass : public ObjectTypeClass
 			}
 		} Harvest;
 		void Detach(AbstractClass const *target, bool all = true) override;
-		int Build_Time_For(HouseClass const &owner) const;
+		int Build_Time_For(HouseClass const &owner, bool factoryBonus = true) const;
 #endif
 		int MindControlRingOffset;
 

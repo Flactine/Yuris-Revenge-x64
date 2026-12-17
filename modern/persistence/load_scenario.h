@@ -39,6 +39,7 @@ void DiscardUnownedRecords();
 void DiscardScenarioRestore();
 // Post_Load_Game invokes this once, after resolving and validating roots.
 void RebuildScenarioIndexes();
-void FinishScenarioLoad();
+struct LineSnapshot;
+bool FinishScenarioLoad(const LineSnapshot&);
 
 }

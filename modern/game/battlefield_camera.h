@@ -10,6 +10,25 @@ namespace YR::Display {
 
 struct BattleCamera {
     int left{}, screenWidth{}, screenHeight{}, width{}, height{}, percent{100};
+    bool fixed{};
+    constexpr bool Native() const noexcept { return !fixed && percent == 100; }
+    // Local half-open target inside the logical battlefield. Match the
+    // original fixed view's integer truncation and right/bottom odd pixel.
+    struct Target {
+        int x, y, w, h;
+        constexpr bool Contains(int px, int py) const noexcept {
+            return px >= x && py >= y && px < x+w && py < y+h;
+        }
+    };
+    constexpr Target Destination() const noexcept {
+        if (!fixed) return {0, 0, screenWidth, screenHeight};
+        int w = screenWidth, h = int(std::int64_t(w) * height / width);
+        if (h > screenHeight) {
+            h = screenHeight;
+            w = int(std::int64_t(h) * width / height);
+        }
+        return {(screenWidth-w)/2, (screenHeight-h)/2, (std::max)(1,w), (std::max)(1,h)};
+    }
     static constexpr int Bar = 32;
 
     static constexpr BattleCamera Make(int x, int w, int h, int zoom) noexcept
@@ -87,11 +106,13 @@ struct BattleView {
     int x{}, y{}, width{}, height{};
     constexpr int X(int px, const BattleCamera& plane) const noexcept
     {
-        return x + BattleCamera::Sample(px - plane.left, width, plane.screenWidth);
+        const auto d = plane.Destination();
+        return x + BattleCamera::Sample(px - plane.left - d.x, width, d.w);
     }
     constexpr int Y(int py, const BattleCamera& plane) const noexcept
     {
-        return y + BattleCamera::Sample(py, height, plane.screenHeight);
+        const auto d = plane.Destination();
+        return y + BattleCamera::Sample(py - d.y, height, d.h);
     }
     constexpr BattleView Towards(const BattleView& end, int ms, int duration = Duration) const noexcept
     {
@@ -138,6 +159,7 @@ bool Battlefield_Edge_Scroll(bool east, bool apply) noexcept;
 BattleView Battlefield_Visible_View() noexcept;
 BattleView Battlefield_View() noexcept;
 bool Battlefield_Active() noexcept;
+bool Battlefield_Fixed() noexcept;
 void Toggle_Floating_Radar() noexcept;
 void Change_Build_Grid(bool toggleQuick) noexcept;
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept;

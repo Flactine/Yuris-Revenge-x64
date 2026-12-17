@@ -23,6 +23,8 @@
 #include "msgloop.h"
 #include "game/skirmish_seed.h"
 #include "network/protocol.h"
+#include "game/recording_rules.h"
+#include "game/extensions/map_rules.h"
 #include "game/spawn.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
@@ -1244,6 +1246,9 @@ static void Campaign_List_Init(HWND window, HWND list, CampaignSelection const &
 
 bool Load_Recording_Values(CCFileClass & file);
 bool Save_Recording_Values(CCFileClass & file);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Reject_Recording();
+#endif
 
 struct CheatEntryStruct {
 	bool * State;
@@ -1405,6 +1410,8 @@ bool Select_Game(bool )
 
 restart:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Recording::Reset();
+	GameExtensions::MapRules::ResetCampaign();
 	selected_skirmish_seed.reset();
 #endif
 	gameloaded = false;
@@ -1467,6 +1474,9 @@ restart:
 #endif
 	if (!Debug_Map) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Session.Play && !Session.RecordFile.Is_Available()) Session.Play = false;
+#endif
 		if (Session.Play && Session.RecordFile.Is_Available()) {
 			if (Session.RecordFile.Open(FileClass::READ) && Load_Recording_Values(Session.RecordFile)) {
 				process = false;
@@ -1956,6 +1966,9 @@ restart:
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Session.Play) Session.Record = false;
+		if (Session.Record && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH))
+			YR::Recording::BeginCapture();
 		if (spawn) {
 			const bool mission = spawn->mode == YR::Spawn::Mode::Mission;
 			const auto id = spawn->campaignID;
@@ -1968,6 +1981,9 @@ restart:
 #endif
 		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Session.Play) {
 			if (!Start_Scenario(Scen->ScenarioName, true, CAMPAIGN_NONE)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Session.Play) Reject_Recording();
+#endif
 				if (Debug_Map) {
 					FUN_0078ABF0(false, L"");
 					return(false);
@@ -1986,8 +2002,18 @@ restart:
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Includes alternate map paths that never reached rule finalization.
+		if (Session.Play && !YR::Recording::Playing()) {
+			Reject_Recording();
+			goto restart;
+		}
+#endif
 		if (Session.Record) {
 			if (!Session.RecordFile.Open(FileClass::WRITE) || !Save_Recording_Values(Session.RecordFile)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Recording::Reset();
+#endif
 				Session.Record = false;
 			}
 		}
@@ -3311,12 +3337,49 @@ struct RecordingHeader {
 	unsigned magic;
 	std::int32_t protocol;
 	unsigned size;
-	int buildLevel, seed, scenario;
+	YR::Recording::Stamp rules;
+	int gameType, buildLevel, seed, scenario;
 	char name[sizeof(Scen->ScenarioName)];
 	int extra;
 	unsigned special;
 	unsigned char options[sizeof(OptionsClass)];
 };
+RecordingHeader previousRecordingSettings{};
+
+RecordingHeader Recording_Settings()
+{
+	RecordingHeader header{RecordingMagic, NetworkProtocol::Version, sizeof(RecordingHeader),
+		YR::Recording::Encode(GameExtensions::TechnoRules()), int(Session.Type), BuildLevel, Seed, Scen->Scenario};
+	memcpy(header.name, Scen->ScenarioName, sizeof(header.name));
+	header.extra = DAT_00A8EC90;
+	memcpy(&header.special, &Special, sizeof(header.special));
+	memcpy(header.options, &Options, sizeof(header.options));
+	return header;
+}
+
+void Apply_Recording(const RecordingHeader& header)
+{
+	BuildLevel = header.buildLevel;
+	Seed = header.seed;
+	Scen->Scenario = header.scenario;
+	memcpy(Scen->ScenarioName, header.name, sizeof(header.name));
+	DAT_00A8EC90 = header.extra;
+	memcpy(&Special, &header.special, sizeof(header.special));
+	memcpy(&Options, header.options, sizeof(header.options));
+}
+}
+
+static void Reject_Recording()
+{
+	// Only the scenario reader can check the final rules. A late rejection
+	// must not install the recording's options in the next menu or match.
+	Session.RecordFile.Close();
+	Session.Play = false;
+	YR::Recording::Reset();
+	if (previousRecordingSettings.magic == RecordingMagic)
+		Apply_Recording(previousRecordingSettings);
+	previousRecordingSettings = {};
+	FUN_004068E0("Recording scenario or rule verification failed.\n");
 }
 #endif
 
@@ -3325,13 +3388,9 @@ bool Save_Recording_Values(CCFileClass & file)
 {
 	FUN_004068E0("Saving recording values for scenario : %s\n", Scen->ScenarioName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	RecordingHeader header{RecordingMagic, NetworkProtocol::Version, sizeof(RecordingHeader),
-		BuildLevel, Seed, Scen->Scenario};
-	memcpy(header.name, Scen->ScenarioName, sizeof(header.name));
-	header.extra = DAT_00A8EC90;
-	memcpy(&header.special, &Special, sizeof(header.special));
-	memcpy(header.options, &Options, sizeof(header.options));
-	if (file.Write(&header, sizeof(header)) != sizeof(header)) {
+	const auto header = Recording_Settings();
+	if ((GameExtensions::TechnoPolicy::Available() && header.rules.semantics == 0) ||
+		file.Write(&header, sizeof(header)) != sizeof(header)) {
 		file.Close();
 		return false;
 	}
@@ -3352,19 +3411,17 @@ bool Load_Recording_Values(CCFileClass & file)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RecordingHeader header;
+	YR::Recording::Reset();
+	previousRecordingSettings = {};
 	if (file.Read(&header, sizeof(header)) != sizeof(header) || header.magic != RecordingMagic ||
 		header.protocol != NetworkProtocol::Version || header.size != sizeof(header) ||
-		!memchr(header.name, 0, sizeof(header.name))) {
+		header.gameType != int(Session.Type) || !memchr(header.name, 0, sizeof(header.name)) ||
+		!YR::Recording::PreparePlayback(header.rules, GameExtensions::TechnoPolicy::Available())) {
 		file.Close();
 		return false;
 	}
-	BuildLevel = header.buildLevel;
-	Seed = header.seed;
-	Scen->Scenario = header.scenario;
-	memcpy(Scen->ScenarioName, header.name, sizeof(header.name));
-	DAT_00A8EC90 = header.extra;
-	memcpy(&Special, &header.special, sizeof(header.special));
-	memcpy(&Options, header.options, sizeof(header.options));
+	previousRecordingSettings = Recording_Settings();
+	Apply_Recording(header);
 #else
 	file.Read(&BuildLevel, sizeof(BuildLevel));
 	file.Read(&Seed, sizeof(Seed));

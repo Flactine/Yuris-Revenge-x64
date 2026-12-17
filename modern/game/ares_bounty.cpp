@@ -4,6 +4,9 @@
 #include "geometry.h"
 #include "ares_bounty.h"
 #include "ares_income.h"
+#include "extensions/production_cash.h"
+#include "extensions/rules_session.h"
+#include "extensions/service_lookup.h"
 #include "_rules.h"
 #include "rules.h"
 #include "builtype.h"
@@ -23,6 +26,43 @@
 #include "dialog.h"
 #include <cstring>
 #include <cwchar>
+
+namespace GameExtensions {
+namespace {
+bool Income_Visible(Coord const& where)
+{
+    return Map.Is_Valid(where.As_Cell()) && !Map.Is_Shrouded(where) && !Map.Is_Under_Fog(where);
+}
+
+void __cdecl Draw_Income(void* raw, int32_t x, int32_t y, int32_t z, int32_t lift, const wchar_t* text)
+{
+    auto& view = *static_cast<Tactical*>(raw);
+    const Coord where(x, y, z);
+    Point2D pos;
+    if (!text || !view.Coord_To_Pixel(where, pos) || !Income_Visible(where)) return;
+    pos.Y -= lift;
+    const auto green = DSurface::Build_Hicolor_Pixel(RGBClass(0, 255, 0));
+    Simple_Text_Print_Wide(text, LogicalSurface, &TacticalRect, &pos, green, 0, (TextPrintType)0x149, 1);
+}
+
+void Draw_Incomes(Tactical& view)
+{
+    if (!RulesActive()) return;
+    const auto* api = Lookup<YR_ProductionCashV1>(YR_PRODUCTION_CASH_SERVICE, 1);
+    if (api && api->draw) api->draw(api->state, Frame, Draw_Income, &view);
+}
+}
+
+void ShowIncome(TechnoClass* producer, int amount, bool production)
+{
+    if (!RulesActive() || !producer || !producer->House || !producer->House->Is_Player_Control()) return;
+    const auto* api = Lookup<YR_ProductionCashV1>(YR_PRODUCTION_CASH_SERVICE, 1);
+    if (!api || !api->post) return;
+    const auto where = producer->PositionCoord;
+    if (!Income_Visible(where) || producer->Visual_Character() == VISUAL_HIDDEN) return;
+    api->post(api->state, Frame, where.X, where.Y, where.Z, amount, production);
+}
+}
 
 namespace AresBounty {
 namespace {
@@ -110,5 +150,7 @@ void Draw(Tactical &view)
         const auto color = DSurface::Build_Hicolor_Pixel(n.Gain ? RGBClass(0, 255, 0) : RGBClass(255, 0, 0));
         Simple_Text_Print_Wide(n.Text, LogicalSurface, &TacticalRect, &pos, color, 0, (TextPrintType)0x149, 1);
     }
+    // Reuse the same screen-space pass without sharing bounty caps or lifetime.
+    GameExtensions::Draw_Incomes(view);
 }
 }

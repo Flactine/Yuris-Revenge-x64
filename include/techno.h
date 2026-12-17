@@ -301,6 +301,7 @@ class TechnoClass : public RadioClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BountyAwarded;
 		bool DestructionSettled;
+		signed char DropCrateOverride; // -2 inherit type, -1 disable, 0..18 powerup
 		bool DriverKilled;
 		bool SurvivorsDone;
 		void Credit_Kill_Experience(TechnoClass &killer, int points) const;

@@ -414,6 +414,17 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 	public:
 
 		HousesType Enemy;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ScriptEnemyOverride;
+		int MapForcedEnemy; // -2 none, -1 automatic, otherwise a house slot
+		int MapRadarMode;
+		int MapTeamDelay;
+		void Reconsider_Enemy();
+		void Set_Map_Team_Delay(int frames);
+		int Team_Delay_Remaining() const { return TeamTime.Value(); }
+		int Effective_Team_Delay() const;
+		bool Radar_Override(bool &enabled) const;
+#endif
 
 		DynamicVectorClass<AngerStruct> AngerNodes;
 
@@ -620,7 +631,8 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		int Base_Defense_Count() const;
 		TypeList<BuildingTypeClass const *> const &Base_Defenses() const;
 		BuildingTypeClass const *Choose_Power_Plant() const;
-		int Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai) const;
+		int Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai,
+			bool waivePrerequisites = false, bool waiveHouses = false) const;
 #endif
 
 		WaypointPathClass * Ensure_Path(PathType path);

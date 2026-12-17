@@ -59,10 +59,44 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_status.cpp
     ares_ui.cpp
     extensions/extension_sidebar.cpp
+    extensions/rules_session.cpp
+    extensions/production_lines.cpp
+    extensions/airport_exit.cpp
+    extensions/airport.cpp
+    extensions/line_job.cpp
+    extensions/core_delivery.cpp
     extensions/extension_ui.cpp
+    extensions/yard_ui.cpp
+    extensions/techno_policy.cpp
+    extensions/map_rules.cpp
+    extensions/team_load.cpp
+    extensions/script_lists.cpp
+    extensions/team_chrono.cpp
+    extensions/team_repair.cpp
+    extensions/team_flow.cpp
+    extensions/team_combat.cpp
+    extensions/team_raid.cpp
+    extensions/team_raid_orders.cpp
+    extensions/ai_conditions.cpp
+    extensions/condition_values.cpp
+    extensions/tech_routes.cpp
+    extensions/team_combat_orders.cpp
+    extensions/team_masks.cpp
+    extensions/team_orders.cpp
+    extensions/map_actions.cpp
+    extensions/map_events.cpp
+    extensions/map_strike.cpp
+    extensions/house_actions.cpp
+    extensions/mission_actions.cpp
+    extensions/drop_crate.cpp
+    extensions/banners.cpp
+    extensions/build_limits.cpp
+    extensions/placing.cpp
+    extensions/simulation_bridge.cpp
     extensions/tooltip_ui.cpp
     extensions/cameo_order.cpp
     extensions/selected_display.cpp
+    extensions/factory_overlay.cpp
     extensions/sw_sidebar.cpp
     ares_effects.cpp
     ares_weapon_options.cpp

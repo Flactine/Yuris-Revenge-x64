@@ -25,6 +25,7 @@
 #include "network/compressed_events.h"
 #include "game/engine_scenario.h"
 #include "game/common_orders.h"
+#include "game/extensions/map_rules.h"
 #include <memory>
 #endif
 #include "_keyboar.h"
@@ -2474,6 +2475,8 @@ void Compute_Game_CRC(void)
 		Add_CRC(&DAT_00AC51FC, rulesCRC());
 	}
 	Add_CRC(&DAT_00AC51FC, TargetTracker.PowerSequence());
+	if (const auto variables = GameExtensions::MapRules::SyncWord())
+		Add_CRC(&DAT_00AC51FC, variables);
 	// Replace the three category passes with the existing registration
 	// order. Every sync sample needs the live poses and settlement bits,
 	// including aircraft outside Logic. No parallel registry or dirty list.

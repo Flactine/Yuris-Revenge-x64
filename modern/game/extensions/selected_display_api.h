@@ -14,7 +14,7 @@ enum { PH_VALUE_NONE, PH_VALUE_HP, PH_VALUE_AMMO, PH_VALUE_PASSENGERS, PH_VALUE_
     PH_VALUE_GATTLING_TIMER, PH_VALUE_CASH, PH_VALUE_SUPER, PH_VALUE_IRON,
     PH_VALUE_TEMPORAL, PH_VALUE_FACTORY };
 // Only valid in the details callback, resolved against the art section.
-enum { PH_SELECTED_ART = 0x53504152 };
+enum { PH_SELECTED_ART = YR_INI_ART };
 typedef struct PhobosSelectedLine {
     int32_t value, divisor;
     uint32_t color;

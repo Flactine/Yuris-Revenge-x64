@@ -10,6 +10,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/production_lines.h"
+#include "game/extensions/line_placement.h"
+#include "game/extensions/build_range.h"
+#include "game/extensions/range_policy.h"
 #include "game/phobos_ai.h"
 #include "game/map_pack.h"
 #include "b64pipe.h"
@@ -466,6 +470,11 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 	}
 
 	BuildingTypeClass const * building = static_cast<BuildingTypeClass const *>(object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto decision=GameExtensions::BuildRange::Proximity(*PlayerPtr,*building,trycell.X,trycell.Y);
+	if (decision!=GameExtensions::BuildRange::Decision::Native)
+		return decision==GameExtensions::BuildRange::Decision::Allow;
+#endif
 	Rect footprint(trycell.X, trycell.Y, building->Width(), building->Height());
 	int adj = building->Adjacent + 1;
 	Rect range(footprint.X - adj, footprint.Y - adj, footprint.Width + adj * 2, footprint.Height + adj * 2);
@@ -507,6 +516,7 @@ bool DisplayClass::Passes_Shroud_Check(ObjectTypeClass const * object, HousesTyp
 
 	BuildingTypeClass const * building = static_cast<BuildingTypeClass const *>(object);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::BuildRange::Unlimited(PlayerPtr,building)) return true;
 	if (building->CustomFoundation && !building->ToTile) {
 		for (; *list != REFRESH_EOL; ++list) {
 			Cell c = trycell + *list;
@@ -718,6 +728,7 @@ bool DisplayClass::Scroll_Map(FacingType facing, int & distance, bool really)
 	if (distance == 0 && !really) return(false);
 
 #if defined(YR_X64_DX11)
+	if (YR::Display::Battlefield_Fixed()) return false;
 	const bool east = facing == FACING_E || facing == FACING_NE || facing == FACING_SE;
 	const bool west = facing == FACING_W || facing == FACING_NW || facing == FACING_SW;
 	if (distance > 0 && (east || west) && YR::Display::Battlefield_Edge_Scroll(east, really)) {
@@ -1996,8 +2007,21 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		if (ProximityCheck && ShroudCheck) {
 			TechnoTypeClass const * type = dynamic_cast<TechnoTypeClass const *>(PendingObject);
 			bool naval = type && type->Naval;
-			OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::PLACE, PendingObjectPtr->RTTI,
-				PendingObject->Fetch_Heap_ID(), naval, cell + ZoneOffset));
+			int placementId = PendingObject->Fetch_Heap_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (PendingObjectPtr && PendingObjectPtr->RTTI == RTTI_BUILDING &&
+				GameExtensions::Lines::ManagedBuilding(*PlayerPtr, PendingObjectPtr->Fetch_ID())) {
+				placementId = GameExtensions::Lines::EncodePlacement(PendingObjectPtr->Fetch_ID());
+				if (placementId == -1) return;
+			}
+#endif
+			const bool queued = OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::PLACE, PendingObjectPtr->RTTI,
+				placementId, naval, cell + ZoneOffset));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!queued && placementId <= -2) return;
+#else
+			(void)queued;
+#endif
 			ObjectClass * pending = PendingObjectPtr;
 			BuildingClass * building;
 			if (pending == NULL) {

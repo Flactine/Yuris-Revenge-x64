@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -39,6 +40,8 @@ cbuffer FrameViewport : register(b0) {
 #else
     uint smoothDownscale;
 #endif
+    uint2 imageOrigin;
+    uint2 imageSize;
 };
 // A sliding steel insert. Texture coordinates follow the leading rail, so
 // revealing another column never stretches the visible part of the plate.
@@ -100,7 +103,13 @@ float4 PS(Vertex input) : SV_TARGET {
     uint color = LoadPixel(pixel);
     // Opt-in text layers rasterize onto black, so antialiased edges don't
     // pick up the magenta key. Ordinary keyed layers remain unchanged.
-    if (backdropOpacity) {
+    if (frameSize.y != 0u) {
+        // Tooltip uses the ordinary magenta key even with a tinted backing.
+        uint rgb = frameSize.y;
+        if (color == 0xf81fu)
+            return float4(float3((rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u) / 255.0f,
+                          float(backdropOpacity) / 100.0f);
+    } else if (backdropOpacity) {
         if (!color) return float4(0, 0, 0, float(backdropOpacity) / 100.0f);
     } else if (color == 0xf81fu) discard;
 #else
@@ -112,7 +121,9 @@ float4 PS(Vertex input) : SV_TARGET {
             if (p.y < worldSize.y) {
                 p.x += shift;
                 [branch] if (p.x >= worldSize.x) return Steel(p.x - worldSize.x, p.y);
-                uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (worldSize * 2u);
+                p -= imageOrigin;
+                if (any(p >= imageSize)) return float4(0, 0, 0, 1);
+                uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (imageSize * 2u);
                 if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
                 [branch] if (smoothDownscale) {
                     // At most 2:1. Blend after unpacking RGB565 and keep all
@@ -120,7 +131,7 @@ float4 PS(Vertex input) : SV_TARGET {
                     uint2 lo = max(cropOrigin, outside / 2u);
                     uint2 hi = min(cropOrigin + cropSize, sourceWorldSize - outside + outside / 2u) - 1u;
                     float2 pos = clamp(float2(cropOrigin) + (float2(p) + 0.5f) *
-                        float2(cropSize) / float2(worldSize) - 0.5f, float2(lo), float2(hi));
+                        float2(cropSize) / float2(imageSize) - 0.5f, float2(lo), float2(hi));
                     uint2 a = worldOrigin + uint2(pos);
                     uint2 b = min(a + 1u, worldOrigin + hi);
                     float2 f = frac(pos);
@@ -161,9 +172,35 @@ struct SceneViewportConstants {
     UINT outsideX, outsideY;
     UINT cropX, cropY, cropWidth, cropHeight;
     UINT shift, panelWidth, panelHeight, passOption; // HUD backdrop opacity or world downsampling
+    UINT imageX, imageY, imageWidth, imageHeight;
 };
 
-static_assert(sizeof(SceneViewportConstants) == 96);
+static_assert(sizeof(SceneViewportConstants) == 112);
+
+// A fixed separable approximation keeps cost independent of BlurSize. Clamp
+// to the copied rectangle, not the larger texture retained between tooltips.
+constexpr char BlurShader[] = R"(
+Texture2D<float4> backdrop : register(t0);
+SamplerState linearClamp : register(s0);
+cbuffer BlurViewport : register(b0) {
+    float2 origin;
+    float2 delta;
+    float2 extent;
+    float2 inverseSize;
+};
+float3 Fetch(float2 p) {
+    return backdrop.SampleLevel(linearClamp, clamp(p, 0.5f, extent - 0.5f) * inverseSize, 0).rgb;
+}
+float4 Blur(float4 position : SV_POSITION) : SV_TARGET {
+    float2 p = position.xy - origin;
+    float3 rgb = Fetch(p) * 16.0f
+        + (Fetch(p + delta) + Fetch(p - delta)) * 12.0f
+        + (Fetch(p + delta * 2) + Fetch(p - delta * 2)) * 8.0f
+        + (Fetch(p + delta * 3) + Fetch(p - delta * 3)) * 3.0f
+        + Fetch(p + delta * 4) + Fetch(p - delta * 4);
+    return float4(rgb / 64.0f, 1.0f);
+}
+)";
 
 HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** shader)
 {
@@ -216,7 +253,17 @@ void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         constants.cropY = crop.top;
         constants.cropWidth = crop.right ? crop.right - crop.left : constants.sourceWorldWidth;
         constants.cropHeight = crop.bottom ? crop.bottom - crop.top : constants.sourceWorldHeight;
-        constants.passOption = layout.smoothDownscale && constants.cropWidth * 2 >= constants.worldWidth * 3;
+        const auto& image = layout.image;
+        constants.imageWidth = constants.worldWidth;
+        constants.imageHeight = constants.worldHeight;
+        if (image.left >= 0 && image.top >= 0 && image.right > image.left && image.bottom > image.top &&
+            UINT(image.right) <= constants.worldWidth && UINT(image.bottom) <= constants.worldHeight) {
+            constants.imageX = image.left;
+            constants.imageY = image.top;
+            constants.imageWidth = image.right - image.left;
+            constants.imageHeight = image.bottom - image.top;
+        }
+        constants.passOption = layout.smoothDownscale && constants.cropWidth * 2 >= constants.imageWidth * 3;
     }
     context.UpdateSubresource(dimensions, 0, nullptr, &constants, 0, 0);
     constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -274,6 +321,7 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     result = device.CreateBuffer(&viewportDesc, nullptr, spriteDimensions.GetAddressOf());
     if (FAILED(result)) return result;
+    tooltipBlur.Initialize(device); // Optional. A tint still works without this shader.
 
     // The normal presenter supports feature level 10. The indexed scene shader
     // is optional, so failure here leaves the software frame presenter active.
@@ -456,6 +504,107 @@ HRESULT Dx11FrameRenderer::HudTexture::Update(ID3D11Device& device, ID3D11Device
     return S_OK;
 }
 
+void Dx11FrameRenderer::TooltipBlur::Initialize(ID3D11Device& device)
+{
+    ComPtr<ID3DBlob> code;
+    if (FAILED(D3DCompile(BlurShader, sizeof(BlurShader) - 1, "DX11 tooltip", nullptr, nullptr,
+        "Blur", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, code.GetAddressOf(), nullptr))) return;
+    if (FAILED(device.CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
+        nullptr, shader.GetAddressOf()))) return;
+    D3D11_SAMPLER_DESC desc{};
+    desc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    desc.MaxAnisotropy = 1;
+    if (FAILED(device.CreateSamplerState(&desc, sampler.GetAddressOf()))) shader.Reset();
+}
+
+bool Dx11FrameRenderer::TooltipBlur::Reserve(ID3D11Device& device, UINT w, UINT h)
+{
+    if (width >= w && height >= h) return true;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = (w + 63u) & ~63u;
+    desc.Height = (h + 31u) & ~31u;
+    // Bound the two retained BGRA surfaces together to 16 MiB.
+    constexpr UINT maxPixels = 2u * 1024u * 1024u;
+    if (desc.Width * desc.Height > maxPixels) return false;
+    const auto wide = (std::max)(width, desc.Width), tall = (std::max)(height, desc.Height);
+    if (wide * tall <= maxPixels) {
+        desc.Width = wide;
+        desc.Height = tall;
+    }
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> next, temporary;
+    ComPtr<ID3D11ShaderResourceView> source, filtered;
+    ComPtr<ID3D11RenderTargetView> output;
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, next.GetAddressOf())) ||
+        FAILED(device.CreateShaderResourceView(next.Get(), nullptr, source.GetAddressOf()))) return false;
+    desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, temporary.GetAddressOf())) ||
+        FAILED(device.CreateShaderResourceView(temporary.Get(), nullptr, filtered.GetAddressOf())) ||
+        FAILED(device.CreateRenderTargetView(temporary.Get(), nullptr, output.GetAddressOf()))) return false;
+    snapshot = std::move(next);
+    input = std::move(source);
+    intermediate = std::move(filtered);
+    scratch = std::move(output);
+    width = desc.Width;
+    height = desc.Height;
+    return true;
+}
+
+bool Dx11FrameRenderer::TooltipBlur::Draw(ID3D11Device& device, ID3D11DeviceContext& context,
+    ID3D11RenderTargetView& target, ID3D11Buffer& dimensions, const D3D11_VIEWPORT& fit,
+    const BattleHud::Layer& layer)
+{
+    if (!shader || !std::isfinite(layer.backdropBlur)) return false;
+    const auto logical = battlePresentation.logical;
+    // Invert the HUD shader's integer pixel-center transform exactly. Rounding
+    // outward like the foreground (which uses discard) would bleed a pixel.
+    auto edge = [](UINT p, UINT scaled, UINT original) {
+        return UINT((2ull * p * scaled + original - 1) / (2ull * original));
+    };
+    const auto& r = layer.bounds;
+    const UINT x = edge(r.left, UINT(fit.Width), logical.cx);
+    const UINT y = edge(r.top, UINT(fit.Height), logical.cy);
+    const UINT w = edge(r.right, UINT(fit.Width), logical.cx) - x;
+    const UINT h = edge(r.bottom, UINT(fit.Height), logical.cy) - y;
+    if (!w || !h || (w == UINT(fit.Width) && h == UINT(fit.Height))) return false;
+    D3D11_RENDER_TARGET_VIEW_DESC desc{};
+    target.GetDesc(&desc);
+    if (desc.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || desc.Texture2D.MipSlice ||
+        desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !Reserve(device, w, h)) return false;
+    ComPtr<ID3D11Resource> backBuffer;
+    target.GetResource(backBuffer.GetAddressOf());
+    const UINT left = UINT(fit.TopLeftX) + x, top = UINT(fit.TopLeftY) + y;
+    const D3D11_BOX region{left, top, 0, left + w, top + h, 1};
+    context.OMSetRenderTargets(1, scratch.GetAddressOf(), nullptr);
+    context.OMSetBlendState(nullptr, nullptr, ~0u);
+    context.CopySubresourceRegion(snapshot.Get(), 0, 0, 0, 0, backBuffer.Get(), 0, &region);
+    context.PSSetShader(shader.Get(), nullptr, 0);
+    context.PSSetSamplers(0, 1, sampler.GetAddressOf());
+    // Reuse the bound viewport buffer. Two draws over just the visible box
+    // read the current scene and all earlier HUD layers, never the new text.
+    const float step = (std::min)(layer.backdropBlur, 64.0f) * 0.6f;
+    auto pass = [&](float ox, float oy, float dx, float dy, ID3D11ShaderResourceView* source) {
+        const D3D11_VIEWPORT clip{ox, oy, float(w), float(h), 0, 1};
+        const float params[sizeof(SceneViewportConstants) / sizeof(float)]{
+            ox, oy, dx, dy, float(w), float(h), 1.0f / width, 1.0f / height};
+        context.UpdateSubresource(&dimensions, 0, nullptr, params, 0, 0);
+        context.RSSetViewports(1, &clip);
+        context.PSSetShaderResources(0, 1, &source);
+        context.Draw(3, 0);
+    };
+    pass(0, 0, step * fit.Width / logical.cx, 0, input.Get());
+    ID3D11RenderTargetView* output = &target;
+    context.OMSetRenderTargets(1, &output, nullptr);
+    pass(float(left), float(top), 0, step * fit.Height / logical.cy, intermediate.Get());
+    ID3D11SamplerState* unbind = nullptr;
+    context.PSSetSamplers(0, 1, &unbind);
+    return true;
+}
+
 HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context,
     ID3D11RenderTargetView& target, UINT clientWidth, UINT clientHeight)
 {
@@ -494,7 +643,14 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.cropY = index == BattleHud::RadarSlot ? battlePresentation.radarLift : 0;
         constants.passOption = layer.backdropOpacity;
         constants.sceneWidth = layer.opacity;
-        if (blending != (layer.backdropOpacity || layer.opacity != 1000)) {
+        const bool tooltip = index == BattleHud::TooltipSlot;
+        constants.sceneHeight = tooltip ? (0x1000000u | layer.backdropRGB) : 0;
+        if (tooltip && layer.backdropBlur > 0 && layer.backdropOpacity < 100 &&
+            tooltipBlur.Draw(device, context, target, *spriteDimensions.Get(), fit, layer)) {
+            blending = false;
+            context.PSSetShader(hudShader.Get(), nullptr, 0);
+        }
+        if (blending != (tooltip || layer.backdropOpacity || layer.opacity != 1000)) {
             blending = !blending;
             context.OMSetBlendState(blending ? hudBlend.Get() : nullptr, nullptr, ~0u);
         }

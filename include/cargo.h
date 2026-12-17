@@ -44,7 +44,7 @@ class CargoClass {
 
 	private:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		void RosterChanged();
+		void RosterChanged(FootClass const* single = nullptr);
 #endif
 
 		unsigned Quantity;

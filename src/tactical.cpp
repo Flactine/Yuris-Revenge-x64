@@ -8,6 +8,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/production_lines.h"
+#include "game/extensions/mission_actions.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -964,6 +966,11 @@ void Tactical::Render_Terrain(Rect const & xpanrect, Rect const & ypanrect, bool
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t const * text,
+    unsigned __int64 * flashtime, bool * flashstate, wchar_t const * value);
+#endif
+
 // FUNCTION: GAMEMD 0x006D3D10
 void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 {
@@ -1285,6 +1292,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		Draw_Radial_Indicators();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresBounty::Draw(*this);
+		GameExtensions::Lines::DrawGroup(*this);
 #endif
 #if defined(YR_X64_DX11)
 		{
@@ -1359,7 +1367,13 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 		int line = 0;
 		if (Scen->MissionTimer.Is_Active()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int remaining = Scen->MissionTimer / 15;
+			Draw_Timer_Value(0, ColorSchemes[PlayerPtr->Scheme], remaining, Scen->MissionTimerTextCSF,
+				nullptr, nullptr, GameExtensions::MissionActions::TimerText(remaining));
+#else
 			DrawTimer(0, ColorSchemes[PlayerPtr->Scheme], Scen->MissionTimer / 15, Scen->MissionTimerTextCSF, NULL, NULL);
+#endif
 			++line;
 		}
 		line = Draw_Super_Weapon_Timers(line);
@@ -1381,11 +1395,6 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 }
 
 #include "audtimer.h"
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t const * text,
-    unsigned __int64 * flashtime, bool * flashstate, wchar_t const * value);
-#endif
 
 // FUNCTION: GAMEMD 0x006D4B50
 void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t const * text, unsigned __int64 * flashtime, bool * flashstate)

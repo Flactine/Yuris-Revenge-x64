@@ -70,7 +70,11 @@ DWORD DAT_00B78158;
 #include "_surface.h"
 extern ConvertClass * MouseDrawer;
 
-#line 1274 "D:\\ra2mdpost\\wwmous.cpp"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#line 1271 "wwmous.cpp"
+#else
+#line 1273 "D:\\ra2mdpost\\wwmous.cpp"
+#endif
 static inline void Block_Mouse(void)
 {
 	if (WaitForSingleObject(DAT_00B78168, 10000) == WAIT_TIMEOUT) {

@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "ini.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rules_session.h"
+#endif
 #include "b64pipe.h"
 #include "b64straw.h"
 #include "cstraw.h"
@@ -324,7 +327,11 @@ int INIClass::Load(Straw & ffile, bool keepcomments)
 				}
 
 				strtrim(divider);
-				if (!strlen(divider)) {
+				if (!*divider
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& !GameExtensions::KeepEmptyRule(buffer)
+#endif
+				) {
 					free(line_comment);
 					continue;
 				}

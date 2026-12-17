@@ -13,6 +13,9 @@
 #include "persistence/network_save.h"
 #include "persistence/client_save.h"
 #include "persistence/save_file.h"
+#include "persistence/policy_block.h"
+#include "persistence/line_snapshot.h"
+#include "game/extensions/production_lines.h"
 #include "persistence/save_stream.h"
 #include <optional>
 
@@ -32,6 +35,8 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 
 	FUN_004068E0("\nLOADING GAME [%s]\n", file_name);
 
+	NativeSave::PolicyBlock policy;
+	NativeSave::LineSnapshot lines;
 	NativeSave::ClientSave values;
 	bool loaded;
 	std::optional<SwizzleLoadScope> pending;
@@ -54,7 +59,9 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 			if (type != NativeSave::Network || !network->checkPlayers || !network->record.Read(storage)) return false;
 		} else if (!NativeSave::IsOffline(type)) return false;
 		if (client && !values.Read(storage, type == NativeSave::Campaign)) return false;
+		if (!policy.Read(storage, NativeSave::PolicyVersion(),NativeSave::VariableVersion())) return false;
 
+		if (!lines.Read(storage) || (!lines.words.empty() && !GameExtensions::Lines::Supported())) return false;
 		IStreamPtr content;
 		if (FAILED(storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &content))) {
 			return false;
@@ -89,7 +96,14 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	};
 	// Close the file first. Only transfer ownership once the restored roots
 	// also belong to the scenario registries.
-	loaded = loaded && saved && SUCCEEDED(Swizzler.ResolveChecked(NativeSave::ValidateScenarioRoots, checkNetwork, network));
+	if (loaded && saved) {
+		NativeSave::PolicyRestore restoring(policy);
+		loaded = SUCCEEDED(Swizzler.ResolveChecked([] {
+			return NativeSave::ValidateScenarioRoots() && NativeSave::MatchesPolicyTypes(*NativeSave::restoringPolicy);
+		}, checkNetwork, network));
+	} else {
+		loaded = false;
+	}
 	pending.reset();
 	if (!loaded) {
 		NativeSave::DiscardScenarioRestore();
@@ -97,7 +111,14 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		return false;
 	}
 
-	NativeSave::FinishScenarioLoad();
+	{
+		NativeSave::PolicyRestore restoring(policy);
+		if (!NativeSave::FinishScenarioLoad(lines)) {
+			NativeSave::DiscardScenarioRestore();
+			NativeSave::RestoreRandom(*previous);
+			return false;
+		}
+	}
 	// Constructors, pointer fixups and activation are outside simulation time.
 	// Observers must see exactly the state at the saved frame.
 	NativeSave::RestoreRandom(*saved);

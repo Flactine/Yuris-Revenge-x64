@@ -15,6 +15,8 @@ class TechnoClass;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace YR::Common::Production::Engine { struct Orders; }
+namespace GameExtensions::LineJob { struct Job; }
+namespace GameExtensions::Core { struct Job; }
 #endif
 
 class FactoryClass : public AbstractClass
@@ -22,7 +24,10 @@ class FactoryClass : public AbstractClass
 		friend class HouseClass;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         friend struct YR::Common::Production::Engine::Orders;
-        bool Cancel_Current(int &refund);
+        friend struct GameExtensions::LineJob::Job;
+        friend struct GameExtensions::Core::Job;
+        void Advance_Production(TechnoClass* producer);
+        bool Cancel_Current(int &refund, bool consume = false);
 #endif
 
 		typedef AbstractClass BASECLASS;
@@ -58,6 +63,7 @@ class FactoryClass : public AbstractClass
 		bool Start(bool onhold);
 		bool Suspend(bool onhold=true);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Redeem_Production(TechnoClass* producer = nullptr);
 		// A building-local order is independent of the house sidebar queue.
 		void Set_Local_Power(bool online)
 		{
@@ -72,6 +78,13 @@ class FactoryClass : public AbstractClass
 		void AI(void);
 		void Set(TechnoClass & object);
 		HouseClass * Get_House(void) {return(House);};
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Native yard orders never probe aircraft pads. Keep this order's
+		// mode in the saved probe slot (-1 idle, >=0 pad retry frame).
+		static constexpr int AI_SITE_PROBE = -2;
+		bool Is_AI_Site() const { return !LineInterval && LineProbe==AI_SITE_PROBE; }
+		void Bind_AI_Site() { LineProbe=AI_SITE_PROBE; }
+#endif
 		char const * Name(void) {return("Factory");}
 
 		int Build_Rate(void) const;
@@ -136,6 +149,11 @@ class FactoryClass : public AbstractClass
 		bool IsSuspended;
 
 		bool IsOnHold;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A nonzero interval makes the producer the sole clock owner.
+		// No member initializers: NoInit must preserve the saved clock.
+		int LineInterval, LineElapsed, LineFrame, LineProbe;
+#endif
 };
 
 void Recalc_House_Factories(HouseClass *house);

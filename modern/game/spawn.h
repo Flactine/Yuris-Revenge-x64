@@ -155,6 +155,7 @@ bool StartLocalMultiplayer(const Config& config);
 void ConfigureNetworkNode(NodeNameType& node, const Config& config, int index);
 bool IsInitialObserver(const HouseClass* house);
 bool ValidateStarts();
+bool ConfirmTechnoRules();
 bool LoadSaved(const Config& config);
 bool Fail(const wchar_t* reason);
 bool Enabled();

@@ -12,6 +12,17 @@ static void Require(bool condition)
 
 int main()
 {
+    constexpr BattleCamera wide{168, 100, 100, 640, 480, 100, true};
+    constexpr BattleView view{0,0,640,480};
+    constexpr auto image = wide.Destination();
+    static_assert(image.x == 0 && image.y == 12 && image.w == 100 && image.h == 75);
+    static_assert(!image.Contains(0,11) && image.Contains(0,12) &&
+        image.Contains(99,86) && !image.Contains(99,87));
+    static_assert(view.X(168, wide) == 3 && view.Y(12, wide) == 3 &&
+        view.X(267, wide) == 636 && view.Y(86, wide) == 476);
+    constexpr BattleCamera tall{0, 100, 100, 480, 640, 100, true};
+    static_assert(tall.Destination().x == 12 && tall.Destination().w == 75 && !tall.Native());
+    static_assert(BattleCamera{0, 100, 100, 8192, 64, 100, true}.Destination().h == 1);
     BattleSlide edge;
     Require(!edge.Active());
     edge.Aim(true, 1000);

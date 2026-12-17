@@ -7,6 +7,16 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/site.h"
+#include "game/extensions/core_delivery.h"
+#include "game/extensions/production_lines.h"
+#include "game/extensions/build_range.h"
+#include "game/extensions/line_placement.h"
+#include "game/extensions/airport.h"
+#include "game/extensions/tech_routes.h"
+#include "game/extensions/build_limits.h"
+#include "game/extensions/placing.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
@@ -398,6 +408,12 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PreferredDefensiveCellStartTime(-100),
 	Attack(),
 	Enemy(HOUSE_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ScriptEnemyOverride(-1),
+	MapForcedEnemy(-1),
+	MapRadarMode(0),
+	MapTeamDelay(-1),
+#endif
 	AngerNodes(),
 	ScoutNodes(),
 	AITimer(0),
@@ -1090,7 +1106,8 @@ BuildingTypeClass const *HouseClass::Choose_Power_Plant() const
 	return eligible[count == 1 ? 0 : Scen->RandomNumber(0, count - 1)];
 }
 
-int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai) const
+int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai,
+	bool waivePrerequisites, bool waiveHouses) const
 {
 #endif
 	TechnoTypeClass const * ttype = (TechnoTypeClass const *)type;
@@ -1099,9 +1116,12 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		if (ttype->IsUnbuildable) return(0);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ttype->Fetch_RTTI()==RTTI_BUILDINGTYPE &&
+		    !GameExtensions::TechRoutes::Allows(*this,*static_cast<const BuildingTypeClass*>(ttype))) return 0;
+		if (!waivePrerequisites && !GameExtensions::ProductionAllowed(*this, *ttype)) return 0;
 		if (!AresRequirements::Allowed(*this, *ttype)) return 0;
 		if (AresRequirements::Reversed(*this, *ttype)) {
-			if (!FUN_00500910(ttype->Fetch_RTTI(), ttype->Naval)) return 0;
+			if (!FUN_00500910(GameExtensions::Airport::Kind(*ttype), ttype->Naval)) return 0;
 			goto classify;
 		}
 		TypeList<int> const & over = ttype->PrerequisiteOverride;
@@ -1137,6 +1157,9 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		if (ttype->RequiresStolenSovietTech && !Side1TechInfiltrated) return(0);
 		if (ttype->RequiresStolenThirdTech && !Side2TechInfiltrated) return(0);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!waiveHouses) {
+#endif
 		if (ttype->RequiredHouses != -1 && !((1 << Class->House) & ttype->RequiredHouses) &&
 			!((InfantryAltOwner & ttype->RequiredHouses) && ttype->Fetch_RTTI() == RTTI_INFANTRYTYPE) &&
 			!((UnitAltOwner & ttype->RequiredHouses) && ttype->Fetch_RTTI() == RTTI_UNITTYPE) &&
@@ -1146,6 +1169,9 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		}
 
 		if (ttype->ForbiddenHouses != -1 && ((1 << Class->House) & ttype->ForbiddenHouses)) return(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+#endif
 
 		if (!Game_Options_Allow_Super_Weapons() && ttype->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
 			BuildingTypeClass const * btype = (BuildingTypeClass const *)ttype;
@@ -1162,7 +1188,7 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		if (!Is_Human_Player()) return(1);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!AresRequirements::Satisfied(*this, *ttype)) return 0;
+		if (!waivePrerequisites && !AresRequirements::Satisfied(*this, *ttype)) return 0;
 #else
 		for (int i = 0; i < pre.Count(); i++) {
 			switch (pre[i]) {
@@ -1276,6 +1302,10 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 	}
 
 classify:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::BuildLimits::Blocked(*this,*ttype,false) &&
+		(!include_in_progress || !Factory_Producing_This(type))) return -1;
+#endif
 	switch (type->Fetch_RTTI()) {
 		case RTTI_UNITTYPE: {
 			int limit = ttype->BuildLimit;
@@ -1414,6 +1444,11 @@ int DAT_00A8F040;
 // FUNCTION: GAMEMD 0x004F8440
 void HouseClass::AI()
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Core::Tick(*this);
+	GameExtensions::Lines::Tick(*this);
+	GameExtensions::Placing::Tick(*this);
+#endif
 	if (PowerBlackoutTimer.Value() == 1) {
 		PowerBlackoutTimer = CDTimerClass<FrameTimerClass>(0);
 		RecalcPower = true;
@@ -1536,7 +1571,7 @@ void HouseClass::AI()
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		TeamTime = CDTimerClass<FrameTimerClass>(AI_Rule_Value(Rule->TeamDelays));
+		TeamTime = CDTimerClass<FrameTimerClass>(Effective_Team_Delay());
 #else
 		TeamTime = CDTimerClass<FrameTimerClass>(Rule->TeamDelays[Difficulty]);
 #endif
@@ -1972,6 +2007,9 @@ void HouseClass::Make_Ally(HouseClass * house, bool announce)
 		Allies |= (1L << house->HeapID);
 
 		Recalc_Threat_Regions();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (MapForcedEnemy == house->HeapID) MapForcedEnemy = -1;
+#endif
 		Clear_Anger(house);
 
 		if (Enemy == house->HeapID) {
@@ -2244,9 +2282,42 @@ static inline void Assign_Primary_Factory(HouseClass * house, RTTIType type, boo
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static TechnoTypeClass const * Line_Product(RTTIType type, int id, bool naval)
+{
+	if (id < 0 || (naval && type!=RTTI_UNITTYPE && type!=RTTI_BUILDINGTYPE)) return nullptr;
+	switch (type) {
+		case RTTI_BUILDINGTYPE: return id < BuildingTypes.Count() && BuildingTypes[id] && BuildingTypes[id]->Naval==naval ? BuildingTypes[id] : nullptr;
+		case RTTI_UNITTYPE: return id < UnitTypes.Count() && UnitTypes[id] && UnitTypes[id]->Naval==naval ? UnitTypes[id] : nullptr;
+		case RTTI_INFANTRYTYPE: return id < InfantryTypes.Count() ? InfantryTypes[id] : nullptr;
+		case RTTI_AIRCRAFTTYPE: return id < AircraftTypes.Count() ? AircraftTypes[id] : nullptr;
+		default: return nullptr;
+	}
+}
+#endif
+
+// The command and product retain their original RTTI and index. Only the
+// queue slot and its short-lived input flag belong to the aircraft lane.
+static inline RTTIType Production_Lane(RTTIType type, int id, bool naval)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((type == RTTI_UNITTYPE || type == RTTI_UNIT) && !naval && id >= 0 &&
+		id < UnitTypes.Count() && UnitTypes[id] && GameExtensions::Airport::Native(*UnitTypes[id]))
+		return RTTI_AIRCRAFTTYPE;
+#endif
+	return type;
+}
+
 // FUNCTION: GAMEMD 0x004FA350
 ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, bool resume)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto* product = resume ? nullptr : Line_Product(type, id, naval)) {
+		const auto result = GameExtensions::Lines::SharedCommand(*this, *product,
+			GameExtensions::Lines::Action::Order);
+		if (result >= 0) return result ? PROD_OK : PROD_CANT;
+	}
+#endif
 	int result = true;
 	FactoryClass * fptr;
 	TechnoTypeClass const * tech;
@@ -2262,8 +2333,9 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 			buildcat = 0;
 		}
 	}
-	unsigned char flag = Production_Flag(this, type, naval, buildcat);
-	FUN_00500660(type, naval, buildcat);
+	const auto lane = Production_Lane(type, id, naval);
+	unsigned char flag = Production_Flag(this, lane, naval, buildcat);
+	FUN_00500660(lane, naval, buildcat);
 
 	tech = Fetch_Techno_Type(type, id);
 
@@ -2282,7 +2354,15 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 		}
 	}
 
-	fptr = Primary_Factory(this, type, naval, buildcat);
+	fptr = Primary_Factory(this, lane, naval, buildcat);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A promoted order already owns a reservation. A paused product owns its
+	// slot outright. Neither may be tested as a brand new click.
+	if (!resume && !(fptr && fptr->IsSuspended && fptr->Get_Object() &&
+		fptr->Get_Object()->TClass == tech) && (GameExtensions::BuildLimits::Blocked(*this,*tech,true) ||
+		GameExtensions::Core::Full(*this,*tech)))
+		return PROD_CANT;
+#endif
 
 	if (fptr == NULL) {
 		fptr = new FactoryClass;
@@ -2294,13 +2374,18 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 	}
 
 	if (fptr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (tech->Fetch_RTTI() == RTTI_BUILDINGTYPE && (GameExtensions::QueueBuildings()
+				? fptr->Has_Completed() : fptr->Is_Building())) {
+#else
 		if (fptr->Is_Building() && type == RTTI_BUILDINGTYPE) {
+#endif
 			DebugString("Request to Begin_Production of '%s' was rejected. Cannot queue buildings.\n", (const char *)tech->GivenName);
 			return(PROD_CANT);
 		}
 	}
 
-	Assign_Primary_Factory(this, type, naval, buildcat, fptr);
+	Assign_Primary_Factory(this, lane, naval, buildcat, fptr);
 
 	bool has_suspended = false;
 	if (fptr->IsSuspended) {
@@ -2333,13 +2418,20 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 				if (steps >= 53) {
 					steps = 53;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (flag && !GameExtensions::Core::Fabricating(*fptr) && !GameExtensions::Site::Waiting(fptr)) {
+#else
 				if (flag) {
+#endif
 					fptr->Production.Set_Stage(steps);
 				}
 			}
 
 			if (PlayerPtr == this) {
 				Map.Factory_Link(fptr, type, id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::Site::Prompt(fptr,id);
+#endif
 			}
 		}
 
@@ -2357,7 +2449,7 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 		DebugString("IsSuspended\t= %d\n", fptr->IsSuspended);
 
 		delete fptr;
-		Assign_Primary_Factory(this, type, naval, buildcat, NULL);
+		Assign_Primary_Factory(this, lane, naval, buildcat, NULL);
 	}
 
 	return(PROD_CANT);
@@ -2366,6 +2458,13 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 // FUNCTION: GAMEMD 0x004FA910
 ProdFailType HouseClass::Suspend_Production(RTTIType type, int id, bool naval)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto* product = Line_Product(type, id, naval)) {
+		const auto result = GameExtensions::Lines::SharedCommand(*this, *product,
+			GameExtensions::Lines::Action::Pause);
+		if (result >= 0) return result ? PROD_OK : PROD_CANT;
+	}
+#endif
 	int buildcat;
 
 	if (id < 0) {
@@ -2379,7 +2478,7 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type, int id, bool naval)
 		}
 	}
 
-	FactoryClass * fptr = Primary_Factory(this, type, naval, buildcat);
+	FactoryClass * fptr = Primary_Factory(this, Production_Lane(type, id, naval), naval, buildcat);
 
 	if (fptr == NULL) return(PROD_CANT);
 
@@ -2395,6 +2494,13 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type, int id, bool naval)
 // FUNCTION: GAMEMD 0x004FAA10
 ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto* product = Line_Product(type, id, naval)) {
+		const auto result = GameExtensions::Lines::SharedCommand(*this, *product,
+			GameExtensions::Lines::Action::Cancel, all);
+		if (result >= 0) return result ? PROD_OK : PROD_CANT;
+	}
+#endif
 	int buildcat;
 
 	if (id < 0) {
@@ -2408,13 +2514,22 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 		}
 	}
 
-	FactoryClass * fptr = Primary_Factory(this, type, naval, buildcat);
+	FactoryClass * fptr = Primary_Factory(this, Production_Lane(type, id, naval), naval, buildcat);
 
 	if (fptr == NULL) {
 		return(PROD_CANT);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Placement already detached the product. Never cancel another copy
+	// of the just-placed type before advancing to the waiting front.
+	const bool structure = type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING;
+	if ((structure || Production_Lane(type,id,naval)==RTTI_AIRCRAFTTYPE) &&
+		!all && !fptr->Object && fptr->QueuedObjects.Count()) goto abandon;
+	if (fptr->QueuedObjects.Count() > 0 && id >= 0 && (buildcat == 0 || structure)) {
+#else
 	if (fptr->QueuedObjects.Count() > 0 && id >= 0 && buildcat == 0) {
+#endif
 		TechnoTypeClass const * tech = Fetch_Techno_Type(type, id);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const bool removed = tech &&
@@ -2438,6 +2553,10 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 
 	if (id != -1) {
 		TechnoClass * obj = fptr->Object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (obj && type == RTTI_UNITTYPE && obj->Fetch_RTTI() != RTTI_UNIT) return PROD_OK;
+		if (obj && type == RTTI_AIRCRAFTTYPE && obj->Fetch_RTTI() != RTTI_AIRCRAFT) return PROD_OK;
+#endif
 		if (obj == NULL || id != obj->Class_Of()->Fetch_Heap_ID()) {
 			return(PROD_OK);
 		}
@@ -2447,7 +2566,11 @@ abandon:
 	if (PlayerPtr == this) {
 		Map.Abandon_Production(type, id, fptr);
 
-		if (type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING) {
+		if ((type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !GameExtensions::Placing::PreserveCursor()
+#endif
+		) {
 			Map.PendingObjectPtr = 0;
 			Map.PendingObject = 0;
 			Map.PendingHouse = HOUSE_NONE;
@@ -2459,7 +2582,7 @@ abandon:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	fptr->Resume_Queue();
 	if (!fptr->Has_Production_Target()) {
-		Assign_Primary_Factory(this, type, naval, buildcat, NULL);
+		Assign_Primary_Factory(this, Production_Lane(type, id, naval), naval, buildcat, NULL);
 		delete fptr;
 	}
 #else
@@ -2581,9 +2704,31 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 		}
 	}
 
-	FactoryClass * factory = Primary_Factory(this, type, naval, buildcat);
+	FactoryClass * factory;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool independentPlacement = id <= -2;
+	const int productObjectId = GameExtensions::Lines::DecodePlacement(id);
+	GameExtensions::Lines::Placement placement{};
+	if (independentPlacement) {
+		if ((type != RTTI_BUILDING && type != RTTI_BUILDINGTYPE) || cell == CELL_NONE || cell == Cell(-1, -1)) return false;
+		placement = GameExtensions::Lines::ReadyBuilding(*this, productObjectId);
+		if (!placement.factory || !placement.producer) return false;
+		factory = placement.factory;
+	} else
+#endif
+	factory = Primary_Factory(this, Production_Lane(type, id, naval), naval, buildcat);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* site=GameExtensions::Site::Waiting(factory);
+	if (site && ((!independentPlacement && site->Class->HeapID!=id) || factory->Is_Suspended() ||
+		(type!=RTTI_BUILDING && type!=RTTI_BUILDINGTYPE) || cell==CELL_NONE || cell==Cell(-1,-1))) return false;
+	if (factory && (site || factory->Has_Completed())) {
+		if (!independentPlacement && factory->Get_Object() && !factory->Get_Object()->IsInLimbo &&
+			factory->Get_Object()->Fetch_RTTI()==RTTI_BUILDING) return false;
+		if (!independentPlacement && !site && factory->Redeem_Production()) return true;
+#else
 	if (factory && factory->Has_Completed()) {
+#endif
 		tech = factory->Get_Object();
 
 		if (cell == CELL_NONE || cell == Cell(-1, -1)) {
@@ -2592,9 +2737,19 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 				if (builder == NULL && tech->Fetch_RTTI() == RTTI_AIRCRAFT) {
 					builder = tech->Who_Can_Build_Me(true, true);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const bool airportOrder=GameExtensions::Airport::Native(*tech->Techno_Type_Class());
+				if (!builder && airportOrder) factory->LineProbe=Frame;
+#endif
 
 				if (builder != NULL) {
 					int exit = builder->Exit_Object(tech, CELL_NONE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (exit == 1 && airportOrder) {
+						factory->LineProbe=Frame;
+						return false;
+					}
+#endif
 					if (exit == 2 || (exit == 1 && builder->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)builder)->Factory != NULL)) {
 						if (Is_Player_Control()) {
 							if (RadarEventClass::Create(RADAREVENT_UNIT_PRODUCED, builder->Center_Coord().As_Cell())) {
@@ -2619,9 +2774,32 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 		} else {
 			Cell pos = cell;
 			if (tech) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				TechnoClass * builder = independentPlacement ? placement.producer : tech->Who_Can_Build_Me(false, false);
+#else
 				TechnoClass * builder = tech->Who_Can_Build_Me(false, false);
+#endif
 				if (builder) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!site && tech->Fetch_RTTI()==RTTI_BUILDING &&
+					GameExtensions::Placing::Wait(*this,*static_cast<BuildingClass*>(tech),id,pos))
+						return false;
+					if (!independentPlacement && GameExtensions::Core::Fabricating(*factory)) {
+						if (builder->Fetch_RTTI()!=RTTI_BUILDING ||
+							!GameExtensions::Core::Launch(*factory,*static_cast<BuildingClass*>(builder),pos)) return false;
+						Abandon_Production(type,id,naval,false);
+						if (PlayerPtr==this && !Debug_Map && !GameExtensions::Placing::PreserveCursor()) {
+							Map.FUN_004A8D50(0);
+							Map.CurrentBuildingCopy=0;
+							Map.CurrentBuildingTypeCopy=0;
+						}
+						return true; // Just_Built runs only after deployment finishes.
+					}
+#endif
 					builder->Transmit_Message(RADIO_HELLO, tech);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					GameExtensions::Site::ReadyPlacement ready(site ? nullptr : factory);
+#endif
 					if (tech->Unlimbo(Coord(pos), DIR_N)) {
 						if (tech->Fetch_RTTI() == RTTI_BUILDING) {
 							if (((BuildingClass *)tech)->SlaveManager) {
@@ -2634,9 +2812,19 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 								Map.Place_Wall(pos, this, btype);
 							}
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!site) {
+#endif
 						factory->Completed();
 						tech->Transmit_Message(RADIO_COMPLETE, builder);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (independentPlacement) GameExtensions::Lines::Placed(*this, productObjectId);
+						else
+#endif
 						Abandon_Production(type, id, naval, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						}
+#endif
 						placed = true;
 
 						if (PlayerPtr == this) {
@@ -2649,6 +2837,10 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 #else
 							VocClass::PlayGlobal(Rule->BuildingSlam, 1.0f, 0x2000);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							// An earlier deferred order must not clear a newer placement cursor.
+							if (!GameExtensions::Placing::PreserveCursor()) {
+#endif
 							if (!Debug_Map) {
 								Map.FUN_004A8D50(0);
 								Map.CurrentBuildingCopy = 0;
@@ -2658,13 +2850,20 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							Map.PendingObjectPtr = 0;
 							Map.PendingObject = 0;
 							Map.PendingHouse = HOUSE_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							}
+#endif
 						}
 					} else {
 						placed = false;
 						if (this == PlayerPtr) {
 							VoxClass::Play("EVA_CannotDeployHere", -1, -1);
 						}
-						if (!Debug_Map && this == PlayerPtr) {
+						if (!Debug_Map && this == PlayerPtr
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& !GameExtensions::Placing::PreserveCursor()
+#endif
+						) {
 							Map.PendingObjectPtr = Map.CurrentBuildingCopy;
 							Map.PendingObject = Map.CurrentBuildingTypeCopy;
 							Map.PendingHouse = Map.CurrentBuildingOwnerArrayIndexCopy;
@@ -2697,7 +2896,11 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 		if (placed) {
 			Just_Built(tech);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			TechnoClass * builder = independentPlacement ? placement.producer : tech->Who_Can_Build_Me(false, true);
+#else
 			TechnoClass * builder = tech->Who_Can_Build_Me(false, true);
+#endif
 			if (builder != NULL && builder->Fetch_RTTI() == RTTI_BUILDING) {
 				int sound = ((BuildingClass *)builder)->Class->CreateUnitSound;
 				if (sound != -1) {
@@ -2771,7 +2974,13 @@ void __fastcall Unselect_All(void);
 // FUNCTION: GAMEMD 0x004FB840
 bool HouseClass::Manual_Place(BuildingClass * builder, BuildingClass * object)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (object && GameExtensions::Site::Order(*object)) return false;
+#endif
 	if (this == PlayerPtr && !Map.PendingObject && builder && object) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Placing::Cancel(*object);
+#endif
 		Unselect_All();
 		Map.Repair_Mode_Control(0);
 		Map.Sell_Mode_Control(0);
@@ -3652,7 +3861,9 @@ int HouseClass::Expert_AI(void)
 	if (PickEnemyTimer == 0) {
 		if (Enemy == HOUSE_NONE && Session.Type != GAME_NORMAL && !Class->IsMultiplayPassive) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-            if (auto *enemy = YR::AI::Closest_Enemy(*this)) Add_Anger(1, enemy);
+            if (MapForcedEnemy == -1) {
+                if (auto *enemy = YR::AI::Closest_Enemy(*this)) Add_Anger(1, enemy);
+            }
 #else
 			Coord center = FUN_0050DF30();
 			if (center != COORD_NONE) {
@@ -3682,8 +3893,15 @@ int HouseClass::Expert_AI(void)
 		HouseClass * h = Houses[Enemy];
 
 		if (h->IsDefeated) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool forced = MapForcedEnemy == h->HeapID;
+			if (forced) MapForcedEnemy = -1;
+			Clear_Anger(h);
+			if (!forced) Enemy = HOUSE_NONE;
+#else
 			Clear_Anger(h);
 			Enemy = HOUSE_NONE;
+#endif
 		}
 	}
 
@@ -4099,7 +4317,7 @@ struct HouseClass::ProductionDemand {
 					case RTTI_AIRCRAFTTYPE: Planes.Add(type->Fetch_Heap_ID(), quantity, frame, AircraftTypes.Count()); break;
 					default: break;
 				}
-			});
+			}, GameExtensions::RecruitAliases(house) ? GameExtensions::SameRecruit : nullptr);
 			Ready = true;
 		}
 		category.Cover(objects, house);
@@ -4412,7 +4630,12 @@ void HouseClass::Production_Begun(TechnoClass const * product)
 void HouseClass::Tracking_Remove(TechnoClass const * techno)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Core::Removed(*techno);
 	GameExtensions::Removed(*this, *techno);
+	// Losing ownership (including capture in a transport) ends a mobile job.
+	// Temporary limbo only freezes it until this producer returns.
+	if (techno->Fetch_RTTI() == RTTI_UNIT || techno->Fetch_RTTI() == RTTI_AIRCRAFT)
+		GameExtensions::Lines::Remove(*const_cast<TechnoClass*>(techno));
 	if (techno->CountedAsOwned) AresTriggers::Track(*this, *techno->TClass, -1);
 #endif
 	((TechnoClass *)techno)->CountedAsOwned = false;
@@ -5437,8 +5660,20 @@ HRESULT STDMETHODCALLTYPE HouseClass::FindConnectionPoint(REFIID riid, IConnecti
 void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->Fetch_RTTI() == RTTI_BUILDING) GameExtensions::Lines::Remove(*static_cast<BuildingClass *>(techno));
+	else {
+		GameExtensions::BuildRange::Remove(*techno);
+		GameExtensions::Lines::HideCards(*techno);
+	}
 	AresRadarJam::Remove(techno);
-	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Remove(static_cast<BuildingClass *>(techno));
+	if (techno->Fetch_RTTI() == RTTI_BUILDING) {
+		auto& b=*static_cast<BuildingClass*>(techno);
+		BuildingIndex::Remove(&b);
+		if (auto* order=GameExtensions::Site::Order(b)) {
+			GameExtensions::Site::Lost(b,*order);
+			return;
+		}
+	}
 #endif
 	if (techno->Techno_Type_Class()->ResourceGatherer) {
 		CountResourceGatherers--;
@@ -5478,6 +5713,9 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 		case RTTI_BUILDING:
 			if (!techno->Techno_Type_Class()->DontScore) {
 				ABQuantity.Decrement(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::ActiveBuildingChanged(*this, techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			if (techno != NULL) {
 				BuildingClass * bptr = (BuildingClass *)techno;
@@ -5545,6 +5783,10 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The foundation occupies cells, but provides no economy, prerequisite,
+	// independent line or recruitment until the primary order is paid.
+	if (techno->Fetch_RTTI()==RTTI_BUILDING && GameExtensions::Site::Order(*static_cast<BuildingClass*>(techno))) return;
+	GameExtensions::Lines::Register(*techno);
 	GameExtensions::Placed(*this, *techno);
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Synchronize(static_cast<BuildingClass *>(techno));
 	if (techno->Fetch_RTTI() == RTTI_BUILDING || techno->Techno_Type_Class()->RadarJamRadius > 0)
@@ -5561,6 +5803,9 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 		case RTTI_BUILDING:
 			if (!techno->Techno_Type_Class()->DontScore) {
 				ABQuantity.Increment(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::ActiveBuildingChanged(*this, techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			if (techno != NULL && techno->Fetch_RTTI() == RTTI_BUILDING) {
 				BuildingClass * bptr = (BuildingClass *)techno;
@@ -5694,6 +5939,12 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(MapIsClear);
 	crc(WhoLastHurtMe);
 	crc(Enemy);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ScriptEnemyOverride);
+	crc(MapForcedEnemy);
+	crc(MapRadarMode);
+	crc(MapTeamDelay);
+#endif
 	Base.Compute_CRC(crc);
 }
 
@@ -5859,6 +6110,10 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		} catch (const std::bad_alloc &) { return Swizzler.Fail(E_OUTOFMEMORY); }
 		int hasaigen;
 		if (FAILED(result = Read_Exact(stream, &hasaigen, sizeof(hasaigen)))) return Swizzler.Fail(result);
+		if (ScriptEnemyOverride < -1 || ScriptEnemyOverride > 1 ||
+			MapForcedEnemy < -2 || MapForcedEnemy >= 32 || MapForcedEnemy == HeapID ||
+			unsigned(MapRadarMode) > 3 || MapTeamDelay < -1)
+			return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (hasaigen != 0 && hasaigen != 1) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (hasaigen) {
 			result = OleLoadFromStream(stream, IID_IAIHouse, (void **)&AIGeneral);
@@ -6475,11 +6730,33 @@ void HouseClass::Add_Anger(int level, HouseClass const * house)
 		if (AngerNodes[i].House == house) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (Session.Type != GAME_NORMAL && house->Class->IsMultiplayPassive) break;
-#endif
+			AngerNodes[i].Level = int(unsigned(AngerNodes[i].Level) + unsigned(level));
+			break;
+#else
 			AngerNodes[i].Level += level;
+#endif
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Reconsider_Enemy();
+}
 
+void HouseClass::Reconsider_Enemy()
+{
+	if (MapForcedEnemy == -2) {
+		Enemy = HOUSE_NONE;
+		return;
+	}
+	if (MapForcedEnemy >= 0) {
+		auto *target = MapForcedEnemy < Houses.Count() ? Houses[MapForcedEnemy] : nullptr;
+		if (target && !target->IsDefeated && !Is_Ally(target)) {
+			Enemy = target->HeapID;
+			return;
+		}
+		MapForcedEnemy = -1;
+	}
+	int i;
+#endif
 	int maxanger = 0;
 	HouseClass * mostangry = NULL;
 
@@ -6716,6 +6993,8 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!type || !AresRequirements::Allowed(*this, *type)) return false;
+	if (type->Fetch_RTTI()==RTTI_BUILDINGTYPE &&
+	    !GameExtensions::TechRoutes::Allows(*this,*static_cast<const BuildingTypeClass*>(type))) return false;
 	if (AresRequirements::Reversed(*this, *type)) return true;
 	for (int i = 0; i < type->PrerequisiteOverride.Count(); ++i)
 		if (AresRequirements::Owns(*this, type->PrerequisiteOverride[i])) return true;
@@ -6815,6 +7094,12 @@ void HouseClass::Make_Base_Nodes(void)
 				continue;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An existing yard is still the planning anchor even if the route
+		// excludes its reconstruction. Check_Build_Options remains authoritative.
+		if (!GameExtensions::TechRoutes::Allows(*this,*b) &&
+		    !(ABQuantity.Peek(b->Fetch_Heap_ID()) > 0 && Rule->BuildConst.Is_In_List(b))) continue;
+#endif
 		buildables.Add(b);
 		isadded.Add(false);
 	}
@@ -6846,7 +7131,8 @@ void HouseClass::Make_Base_Nodes(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int yard_count = startingqueue.Count();
-	if (auto *plant = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower))
+	if (auto *plant = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower);
+	    plant && GameExtensions::TechRoutes::Allows(*this,*plant))
 		enqueue(plant);
 #else
 	startingqueue.Add((BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower));
@@ -7910,6 +8196,30 @@ void HouseClass::Recalc_Power_Drain(void)
 	RecalcRadar = true;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool HouseClass::Radar_Override(bool &enabled) const
+{
+	if (!MapRadarMode && !RadarBlackoutTimer.Value()) return false;
+	enabled = MapRadarMode == 2 || (MapRadarMode == 1 && !RadarBlackoutTimer.Value());
+	return true;
+}
+
+int HouseClass::Effective_Team_Delay() const
+{
+	return MapTeamDelay >= 0 ? MapTeamDelay : AI_Rule_Value(Rule->TeamDelays);
+}
+
+void HouseClass::Set_Map_Team_Delay(int frames)
+{
+	MapTeamDelay = frames < 0 ? -1 : frames;
+	const int limit = Effective_Team_Delay();
+	const bool paused = !TeamTime.Is_Active();
+	if (limit < 0 || (paused && !limit) || TeamTime.Value() <= limit) return;
+	TeamTime = CDTimerClass<FrameTimerClass>(limit);
+	if (paused) TeamTime.Stop();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00508DF0
 void HouseClass::Recalc_Radar_Availability(void)
 {
@@ -7918,7 +8228,11 @@ void HouseClass::Recalc_Radar_Availability(void)
 	if (this == PlayerPtr) {
 		bool radar_on = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Radar_Override(radar_on)) {
+#else
 		if ((int)RadarBlackoutTimer == 0) {
+#endif
 			if (Scen->IsFreeRadar) {
 				radar_on = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -7932,7 +8246,7 @@ void HouseClass::Recalc_Radar_Availability(void)
 					BuildingClass * b = Buildings[i];
 					if (b && b->IsOn && b->Class->IsRadar && !b->IsInLimbo && b->IsDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if ((lowPower && !b->BatteryOnline) || b->EMPLockRemaining || b->IsBeingWarpedOut() ||
+						if (GameExtensions::Site::Order(*b) || (lowPower && !b->BatteryOnline) || b->EMPLockRemaining || b->IsBeingWarpedOut() ||
 							YR::Common::House::Index::Jammed(*b)) continue;
 #endif
 						if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
@@ -7963,7 +8277,8 @@ void HouseClass::Recalc_Spy_Satellite(void)
 		BuildingClass * b = Buildings[i];
 		if (b && b->Class->SpySat && !b->IsInLimbo && b->IsDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!b->IsOn || b->EMPLockRemaining || b->IsBeingWarpedOut() || YR::Common::House::Index::Jammed(*b)) continue;
+			if (!b->IsOn || b->EMPLockRemaining || b->IsBeingWarpedOut() || GameExtensions::Site::Order(*b) ||
+				YR::Common::House::Index::Jammed(*b)) continue;
 #endif
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 			if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
@@ -8112,7 +8427,12 @@ void HouseClass::Clear_Anger(HouseClass const * house)
 {
 	for (int i = 0; i < AngerNodes.Count(); i++) {
 		if (AngerNodes[i].House == house) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Session.Type == GAME_NORMAL || !house->Class->IsMultiplayPassive) AngerNodes[i].Level = 0;
+			Reconsider_Enemy();
+#else
 			Add_Anger(-AngerNodes[i].Level, house);
+#endif
 			break;
 		}
 	}
@@ -8988,8 +9308,20 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 		return(true);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::BuildLimits::Blocked(*this,*type,true)) return true;
+#endif
 	int queued = 0;
-	FactoryClass * factory = Primary_Factory(this, type->Fetch_RTTI(), type->Naval, 0);
+	int lane = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type->Fetch_RTTI() == RTTI_BUILDINGTYPE && GameExtensions::QueueBuildings())
+		lane = static_cast<BuildingTypeClass const*>(type)->BuildCat;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FactoryClass * factory = Primary_Factory(this, GameExtensions::Airport::Kind(*type), type->Naval, lane);
+#else
+	FactoryClass * factory = Primary_Factory(this, type->Fetch_RTTI(), type->Naval, lane);
+#endif
 	if (factory != NULL) {
 		queued = factory->Total(type);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -9006,6 +9338,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 		case RTTI_UNITTYPE:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		case RTTI_INFANTRYTYPE:
+			queued += GameExtensions::Lines::Reserved(*this, *type);
 			return queued >= Remaining_Mobile_Build_Slots(*this, type);
 #else
 			if (type->BuildLimit <= 0) {
@@ -9046,6 +9379,9 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 #endif
 
 		case RTTI_BUILDINGTYPE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			queued += GameExtensions::Lines::Reserved(*this,*type);
+#endif
 			if (type->BuildLimit <= 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (static_cast<std::int64_t>(queued) + PBQuantity.Peek(type->Fetch_Heap_ID()) >= -static_cast<std::int64_t>(type->BuildLimit)) {
@@ -9070,7 +9406,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 			AircraftTypeClass const * airt = (AircraftTypeClass const *)type;
 			if (airt->IsAirportBound) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (ProductionIndex::Pads(*this, factory) >= AirportDocks) return true;
+				if (ProductionIndex::Pads(*this, factory) + GameExtensions::Lines::ReservedPads(*this) >= AirportDocks) return true;
 #else
 				int owned = 0;
 				int building = 0;
@@ -9086,6 +9422,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 #endif
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			queued += GameExtensions::Lines::Reserved(*this, *type);
 			return queued >= Remaining_Mobile_Build_Slots(*this, type);
 #else
 			else

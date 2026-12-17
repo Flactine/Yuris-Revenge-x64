@@ -7,6 +7,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/service_lookup.h"
+#include "game/recording_rules.h"
+#include "game/extensions/map_rules.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -958,6 +960,7 @@ bool Read_Scenario(char const * fname)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!all_loaded && Session.Type == GAME_IPX && YR::Spawn::Enabled())
 		return YR::Spawn::Fail(L"Not all multiplayer clients completed map loading.");
+	if (Session.Type == GAME_IPX && YR::Spawn::NetworkConfig() && !YR::Spawn::ConfirmTechnoRules()) return false;
 #endif
 
 	for (int house = Houses.Count() - 1; house >= 0; house--) {
@@ -1263,6 +1266,20 @@ class MPScoreScreen { public: MPScoreScreen(void); void Present(void); };
 #endif
 class STLScoreScreen { public: STLScoreScreen(void); void Present(void); };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// RECORD.BIN describes one scenario. Chaining a campaign mission or a retry
+// into the same stream would leave the next map without a verified header.
+static void Stop_Scenario_Recording()
+{
+	if (!YR::Recording::Capturing()) return;
+	if (Session.Record) {
+		Session.RecordFile.Close();
+		Session.Record = false;
+	}
+	YR::Recording::Reset();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00685670
 void Do_Win(void)
 {
@@ -1356,6 +1373,14 @@ void Do_Win(void)
 
 	Play_Movie(Scen->WinMovie, THEME_NONE, true, true, true);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// No second header is available for the next mission. Return to the
+	// main loop, which closes the playback file and restores the cursor.
+	if (Session.Play) {
+		GameActive = false;
+		return;
+	}
+#endif
 	if (!Session.Play) {
 		Keyboard->Clear();
 
@@ -1479,6 +1504,9 @@ void Do_Win(void)
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Stop_Scenario_Recording();
+#endif
 	while (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
 	}
 
@@ -1652,6 +1680,9 @@ void Do_Lose(void)
 			Keyboard->Clear();
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Stop_Scenario_Recording();
+#endif
 		Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
 
 		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
@@ -1684,6 +1715,13 @@ void Do_Lose(void)
 // FUNCTION: GAMEMD 0x006863E0
 void Do_Restart(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Play) {
+		GameActive = false;
+		return;
+	}
+	Stop_Scenario_Recording();
+#endif
 	Load_Interface_Art();
 	Toggle_Display_Mode(false);
 	ScenarioActive = false;
@@ -2399,7 +2437,10 @@ again:
 
 	Map.Complete_Radar_Refresh();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!preview) GameExtensions::ConfigureScenarioDisplay(&ini);
+	if (!preview) {
+		GameExtensions::ConfigureScenarioDisplay(&ini);
+		if (Session.Play && !YR::Recording::FinishPlayback(GameExtensions::TechnoRules())) return false;
+	}
 #endif
 
 	return(true);
@@ -3200,6 +3241,10 @@ void ScenarioClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x00689670
 bool ScenarioClass::Set_Global_To(int global, bool value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool oldFlag;
+	if (this == Scen && GameExtensions::MapRules::SetFlag(true,global,value,oldFlag)) return oldFlag;
+#endif
 	if ((unsigned)global < ARRAY_SIZE(Scen->GlobalFlags)) {
 		bool previous = GlobalFlags[global].Value;
 		if (previous != value) {
@@ -3225,6 +3270,14 @@ bool ScenarioClass::Set_Global_To(char const * variable_name, bool value)
 // FUNCTION: GAMEMD 0x00689760
 bool ScenarioClass::Fetch_Global_Value(int global, bool & value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int number;
+	if (this == Scen && GameExtensions::MapRules::Get(true,global,number)) {
+		value = number != 0;
+		return true;
+	}
+	value = false;
+#endif
 	if (global >= 0 && global < ARRAY_SIZE(GlobalFlags)) {
 		value = GlobalFlags[global].Value;
 		return(true);
@@ -3256,6 +3309,10 @@ int ScenarioClass::Global_From_Name(char const * variable_name)
 // FUNCTION: GAMEMD 0x00689880
 bool ScenarioClass::Read_Global_INI(CCINIClass const & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::MapRules::ReadFlags(*this,ini,true);
+	return true;
+#else
 	char const * const SECTION = "VariableNames";
 	int length = MIN(ini.Entry_Count(SECTION), ARRAY_SIZE(GlobalFlags));
 	for (int i = 0; i < length; i++) {
@@ -3265,11 +3322,16 @@ bool ScenarioClass::Read_Global_INI(CCINIClass const & ini)
 		ini.Get_String(SECTION, entry, NULL, GlobalFlags[index].VariableName, sizeof(GlobalFlags[index].VariableName));
 	}
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00689910
 bool ScenarioClass::Set_Local_To(int index, bool value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool oldFlag;
+	if (this == Scen && GameExtensions::MapRules::SetFlag(false,index,value,oldFlag)) return oldFlag;
+#endif
 	if ((unsigned)index < ARRAY_SIZE(Scen->LocalFlags)) {
 		bool previous = LocalFlags[index].Value;
 		if (previous != value) {
@@ -3295,6 +3357,14 @@ bool ScenarioClass::Set_Local_To(char const * variable_name, bool value)
 // FUNCTION: GAMEMD 0x00689A00
 bool ScenarioClass::Fetch_Local_Value(int index, bool & value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int number;
+	if (this == Scen && GameExtensions::MapRules::Get(false,index,number)) {
+		value = number != 0;
+		return true;
+	}
+	value = false;
+#endif
 	if (index >= 0 && index < ARRAY_SIZE(LocalFlags)) {
 		value = LocalFlags[index].Value;
 		return(true);
@@ -3326,6 +3396,10 @@ int ScenarioClass::Local_From_Name(char const * variable_name)
 // FUNCTION: GAMEMD 0x00689B20
 bool ScenarioClass::Read_Local_INI(CCINIClass const & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::MapRules::ReadFlags(*this,ini,false);
+	return true;
+#else
 	char buffer[128];
 	int index;
 
@@ -3350,6 +3424,7 @@ bool ScenarioClass::Read_Local_INI(CCINIClass const & ini)
 	}
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00689C60

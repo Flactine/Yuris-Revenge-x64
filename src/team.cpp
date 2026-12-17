@@ -9,6 +9,12 @@
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
 #include "game/team_production.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/map_rules.h"
+#include "game/extensions/team_orders.h"
+#include "game/extensions/team_load.h"
+#include "game/extensions/team_chrono.h"
+#include "game/extensions/team_repair.h"
 #endif
 #include "geometry.h"
 #include "cast.h"
@@ -215,6 +221,12 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	IsRegrouping(false),
 	NeedsReinforcement(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Flow = {};
+	Combat = {};
+	YR_RAW_LINK(RaidObjective) = nullptr;
+	Raid = {};
+#endif
 	Teams.Add(this);
 	AbstractTypePtrTracker.Add(this);
 	TagPtrTracker.Add(this);
@@ -245,6 +257,9 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 // FUNCTION: GAMEMD 0x006E8DE0
 TeamClass::~TeamClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::TeamFlow::Clear(Flow);
+#endif
 	for (int i = 0; i < AITriggerTypes.Count(); i++) {
 		AITriggerTypeClass *ptr = AITriggerTypes[i];
 		if (ptr->Get_First_TeamType() == Class) {
@@ -398,10 +413,17 @@ void TeamClass::AI(void)
 	bool warping = Member != NULL && Member->IsWarpingIn();
 
 	if (IsMoving && !IsReforming && !IsUnderStrength && !warping) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Retargeting the current step must not restart its timer.
+		const bool started = IsNextMission;
+#endif
 		bool is_next = false;
 		if (IsNextMission) {
 			is_next = true;
 			IsNextMission = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Combat.active) GameExtensions::TeamCombat::Reset(Combat);
+#endif
 			Script->Next_Mission();
 			FootClass * techno = Member;
 			while (techno) {
@@ -435,7 +457,15 @@ void TeamClass::AI(void)
 			Target = NULL;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Flow.period && GameExtensions::TeamFlow::Timeout(*this)) return;
+#endif
 		TeamMissionClass mission = Script->Get_Current_Mission();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Raid.phase && started && !(Raid.phase==2 &&
+		    (mission.Mission==TMISSION_UNLOAD || int(mission.Mission)==20003)))
+			GameExtensions::TeamRaid::Cancel(*this);
+#endif
 
 		#define INVOKE(e) case TMISSION_ ## e: TMission_ ## e (&mission, is_next); break;
 		#define INVOKE_YR(n, e) case (TeamMissionType)n: TMission_ ## e (&mission, is_next); break;
@@ -506,6 +536,44 @@ void TeamClass::AI(void)
 			INVOKE_YR(0x3F, ENTER_BATTLE_BUNKER);
 			INVOKE_YR(0x40, GARRISON_STRUCTURE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case (TeamMissionType)20002:
+			case (TeamMissionType)20003:
+				if (GameExtensions::MapRules::Active() &&
+				    GameExtensions::TeamRaid::Step(*this,int(mission.Mission)==20003))
+					IsNextMission = true;
+				break;
+			case (TeamMissionType)10100:
+			case (TeamMissionType)10101:
+			case (TeamMissionType)10102:
+				if (GameExtensions::MapRules::Active() &&
+					GameExtensions::TeamOrders::Step(*this, int(mission.Mission), mission.Data.Value, started))
+					IsNextMission = true;
+				break;
+			case (TeamMissionType)10103:
+				if (GameExtensions::MapRules::Active() && GameExtensions::TeamLoad::Step(*this))
+					IsNextMission = true;
+				break;
+			case (TeamMissionType)10104:
+				if (GameExtensions::MapRules::Active() && GameExtensions::TeamChrono::Step(*this,mission.Data.Value))
+					IsNextMission = true;
+				break;
+			case (TeamMissionType)10105:
+				if (GameExtensions::MapRules::Active() && GameExtensions::TeamRepair::Step(*this,mission.Data.Value))
+					IsNextMission = true;
+				break;
+			case (TeamMissionType)14001:
+			case (TeamMissionType)14002:
+			case (TeamMissionType)14003:
+			case (TeamMissionType)16000:
+			case (TeamMissionType)16001:
+			case (TeamMissionType)16002:
+			case (TeamMissionType)16003:
+			case (TeamMissionType)16004:
+			case (TeamMissionType)16005:
+				if (GameExtensions::MapRules::Active() &&
+					GameExtensions::TeamFlow::Step(*this,int(mission.Mission),mission.Data.Value))
+					IsNextMission = true;
+				break;
 			case (TeamMissionType)65:
 				if (House) AresTriggers::AddPower(*House, mission.Data.Value);
 				IsNextMission = true;
@@ -525,6 +593,17 @@ void TeamClass::AI(void)
 			case (TeamMissionType)70:
 				AresStatus::TeamAction(Member, (int)mission.Mission, mission.Data.Value);
 				IsNextMission = true;
+				break;
+			default:
+				if (GameExtensions::TeamCombat::Handles(int(mission.Mission))) {
+					if (GameExtensions::MapRules::Active() &&
+					    GameExtensions::TeamCombat::Step(*this,int(mission.Mission),mission.Data.Value))
+						IsNextMission = true;
+					break;
+				}
+				if (mission.Mission >= 18000 && mission.Mission <= 18071 &&
+				    GameExtensions::MapRules::Script(int(mission.Mission),mission.Data.Value))
+					IsNextMission = true;
 				break;
 #endif
 		}
@@ -708,6 +787,24 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 	return(true);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The native exact slot always has first refusal. Only search a second
+// time on a miss/full slot and only in the six task-force rows.
+static int Recruit_Slot(TeamClass const& team, TechnoTypeClass const* actual, int exact, bool leaving)
+{
+	const auto& force = *team.Class->TaskForce;
+	const int n = force.ClassCount;
+	if (n <= 0 || n > MAX_TEAM_CLASSCOUNT) return exact;
+	auto available = [&](int i) {
+		return leaving ? team.Quantity[i] > 0 : team.Quantity[i] < force.Members[i].Quantity;
+	};
+	if ((exact >= 0 && exact < n && available(exact)) || !GameExtensions::RecruitAliases(team.House)) return exact;
+	for (int i = 0; i < n; ++i)
+		if (available(i) && GameExtensions::SameRecruit(actual, force.Members[i].Class)) return i;
+	return exact;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006EA610
 bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool flag) const
 {
@@ -731,6 +828,9 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool flag) const
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!flag) typeindex = Recruit_Slot(*this, obj->TClass, typeindex, false);
+#endif
 	if (typeindex == Class->TaskForce->ClassCount && !flag) {
 		return(false);
 	}
@@ -810,6 +910,9 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool flag)
 				break;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		typeindex = Recruit_Slot(*this, obj->TClass, typeindex, true);
+#endif
 	}
 
 	if (Class != NULL && Class->TaskForce != NULL && (unsigned)typeindex < (unsigned)Class->TaskForce->ClassCount) {
@@ -957,11 +1060,16 @@ int TeamClass::Recruit(int typeindex)
 				{
 					UnitClass * best = 0;
 					int bestdist = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto* wanted = Class->TaskForce->Members[typeindex].Class;
+					const bool shared = GameExtensions::RecruitAliases(House);
+#endif
 
 					for (int index = 0; index < Units.Count(); index++) {
 						UnitClass * unit = Units[index];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (unit->House != House || unit->Team == this || unit->Class != Class->TaskForce->Members[typeindex].Class) continue;
+						if (unit->House != House || unit->Team == this) continue;
+						if (unit->Class != wanted && (!shared || !GameExtensions::SameRecruit(unit->Class,wanted))) continue;
 #endif
 						if (group == -2 || unit->Group == group || Class->IsRecruiter) {
 							int d = unit->Relative_Distance(center);
@@ -970,9 +1078,17 @@ int TeamClass::Recruit(int typeindex)
 								d += 12800;
 							}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							{
+								// Can_Add writes the selected row. Keep the requested row
+								// stable for every subsequent candidate.
+								int candidate = typeindex;
+								if ((d < bestdist || bestdist == -1) && Can_Add(unit, candidate, false)) {
+#else
 							if (unit->House == House && unit->Class == Class->TaskForce->Members[typeindex].Class) {
 
 								if ((d < bestdist || bestdist == -1) && Can_Add(unit, typeindex, false)) {
+#endif
 									best = unit;
 									bestdist = d;
 								}
@@ -1025,6 +1141,9 @@ void TeamClass::Detach(AbstractClass const * target, bool all)
 	if (Target == target) {
 		Target = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RaidObjective == target) RaidObjective = nullptr;
+#endif
 	if (MissionTarget == target) {
 		MissionTarget = NULL;
 	}
@@ -1504,7 +1623,14 @@ void TeamClass::Scan_Limit(void)
 // FUNCTION: GAMEMD 0x006EC450
 HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::TeamFlow::Clear(Flow);
+#endif
 	HRESULT result = BASECLASS::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The native image contains the old process address, never a live stack.
+	Flow.calls = nullptr;
+#endif
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ObjectLinks::Restoring(this);
@@ -1522,6 +1648,12 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 		Swizzle_Pointer(&YR_RAW_LINK(MissionTarget));
 		Swizzle_Pointer(&HouseToScout);
 		Swizzle_Pointer(&YR_RAW_LINK(UnusedPtr1));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&YR_RAW_LINK(RaidObjective));
+		if (!GameExtensions::TeamRaid::Valid(Raid)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (!GameExtensions::TeamCombat::Valid(Combat)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (FAILED(result = GameExtensions::TeamFlow::Load(Flow,stream))) return Swizzler.Fail(result);
+#endif
 
 		result = S_OK;
 	}
@@ -1533,7 +1665,11 @@ HRESULT STDMETHODCALLTYPE TeamClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = GameExtensions::TeamFlow::Save(Flow,stream);
+#else
 		result = S_OK;
+#endif
 	}
 	return(result);
 }
@@ -1566,6 +1702,11 @@ void TeamClass::Compute_CRC(CRCEngine & crc) const
 		crc(Member->Fetch_ID());
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::TeamFlow::Checksum(*this,crc);
+	GameExtensions::TeamCombat::Checksum(*this,crc);
+	GameExtensions::TeamRaid::Checksum(*this,crc);
+#endif
 	crc((int)TimeOut);
 	crc((int)SuspendTimer);
 
@@ -2745,7 +2886,19 @@ void TeamClass::Team_Members(TEAM_MEMBER_LIST & list)
 
 	FootClass *unit = Member;
 	while (unit != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!list.Delete(unit->TClass) && GameExtensions::RecruitAliases(House)) {
+			// Preserve the original expanded list order and consume one slot.
+			for (int i = 0; i < list.Count(); ++i) {
+				if (GameExtensions::SameRecruit(unit->TClass, list[i])) {
+					list.Delete_Index(i);
+					break;
+				}
+			}
+		}
+#else
 		list.Delete(unit->TClass);
+#endif
 		unit = unit->Member;
 	}
 }

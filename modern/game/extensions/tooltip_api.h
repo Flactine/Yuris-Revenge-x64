@@ -20,5 +20,10 @@ typedef struct PhobosTooltipV1 {
     void (__cdecl *configure)(const YR_SidebarConfigV2*, PhobosTipOptions*);
     void (__cdecl *keys)(const YR_SidebarConfigV2*, uint32_t, const char*, PhobosTipKeys*);
     void (__cdecl *format)(const PhobosTipOptions*, const PhobosTipValues*, wchar_t*, uint32_t);
+    // Optional tail. Both registry bytes and struct_size must cover it.
+    // pixels points to the clipped tooltip's top left, pitch is in pixels.
+    float (__cdecl *blur_size)(const YR_SidebarConfigV2*);
+    void (__cdecl *blur_rgb565)(uint16_t* pixels, int32_t width, int32_t height, int32_t pitch, float size);
 } PhobosTooltipV1;
+#define PHOBOS_TOOLTIP_V1_BASE_SIZE offsetof(PhobosTooltipV1, blur_size)
 #pragma pack(pop)

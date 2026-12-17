@@ -8,6 +8,7 @@
 #include "game/frame_trace.h"
 #include "network/compressed_events.h"
 #include "network/protocol.h"
+#include "game/recording_rules.h"
 #include "ccfile.h"
 
 extern bool Load_Recording_Values(CCFileClass&);
@@ -139,6 +140,7 @@ static void CheckQueueIsolation(HouseClass& owner, BuildingTypeClass& type, Phas
 }
 
 static void CheckRecordingProtocol() {
+    namespace Replay = YR::Recording;
     struct Recording final : CCFileClass {
         std::array<unsigned char, 2048> data{};
         int length{};
@@ -163,11 +165,19 @@ static void CheckRecordingProtocol() {
     Seed ^= 1;
     auto rejected = [&] {
         file.closed = false;
-        return !Load_Recording_Values(file) && file.closed && Seed == (seed ^ 1);
+        return !Load_Recording_Values(file) && file.closed && Seed == (seed ^ 1) &&
+            !Replay::Preparing() && !Replay::Playing();
     };
     for (int version : {NetworkProtocol::Version - 1, NetworkProtocol::Version + 1}) {
         std::memcpy(file.data.data() + 4, &version, sizeof(version));
         Check(rejected(), "a different event protocol cannot change playback settings");
+    }
+    for (int offset : {8, 12, 16, 20, 24, 28, 32, 36}) {
+        // No simulation extension in this fixture. Each word of the empty
+        // rule stamp and the mode must match before settings are installed.
+        file.data = original;
+        file.data[offset] ^= 1;
+        Check(rejected(), "bad recording size, rule stamp or game mode refused");
     }
     file.data = original;
     file.data[0] ^= 1;
@@ -176,7 +186,26 @@ static void CheckRecordingProtocol() {
     file.length = length - 1;
     Check(rejected(), "truncated recording header leaves the seed unchanged");
     file.length = length;
-    Check(Load_Recording_Values(file) && Seed == seed, "recording header round trips after rejection");
+    Check(Load_Recording_Values(file) && Seed == seed && Replay::Preparing() &&
+        Replay::FinishPlayback({}) && Replay::Accept({}), "recording header round trips after rejection");
+    Replay::BeginCapture();
+    Check(Replay::Capturing() && !Replay::Accept({}), "new recording clears old playback state");
+    Replay::Reset();
+    Check(!Replay::Capturing() && !Replay::FinishPlayback({}), "no unnegotiated playback");
+    constexpr Replay::Summary rules{1, 3, PH_NO_MANUAL_MOVE, 0xabcdef0123456789ull};
+    constexpr auto stamp = Replay::Encode(rules);
+    auto unknown = stamp;
+    unknown.features |= 0x80000000u;
+    Check(!Replay::PreparePlayback(stamp, false) && !Replay::PreparePlayback(Replay::Encode({}), true) &&
+        !Replay::PreparePlayback(unknown, true), "reject missing, unexpected or incompatible policy");
+    auto different = rules;
+    different.digest ^= 1ull << 50;
+    Check(Replay::PreparePlayback(stamp, true) && !Replay::Accept(rules) &&
+        !Replay::FinishPlayback(different) && !Replay::Preparing() && !Replay::Accept(rules),
+        "map override changes the high digest word and cancels pending playback");
+    Check(Replay::PreparePlayback(stamp, true) && Replay::FinishPlayback(rules) &&
+        Replay::Accept(rules) && !Replay::Accept(different), "verified playback accepts only matching rules");
+    Replay::Reset();
     Seed = seed;
     file.closed = false;
     file.shortWrite = true;

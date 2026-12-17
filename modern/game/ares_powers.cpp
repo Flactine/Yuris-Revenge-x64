@@ -5,6 +5,7 @@
 #include "rect.h"
 #include "geometry.h"
 #include "ares_powers.h"
+#include "game/extensions/team_chrono.h"
 #include "ares_sw.h"
 #include "ares_triggers.h"
 #include "super.h"
@@ -458,6 +459,8 @@ SuperClass *ChronoSource(SuperClass const &warp)
     int index = owner.ChronoSourceIndex;
     if (index < 0 || index >= owner.SuperWeapon.Count()) return nullptr;
     auto sw = owner.SuperWeapon[index];
+    if (sw && sw == GameExtensions::TeamChrono::Detail::source &&
+        &warp == GameExtensions::TeamChrono::Detail::destination) return sw;
     return sw && sw->Class->Type == SUPER_CHRONO_SPHERE && WarpIndex(*sw->Class) == warp.Class->HeapID ? sw : nullptr;
 }
 static bool Select(SuperClass &sw, Cell const &cell, bool player)

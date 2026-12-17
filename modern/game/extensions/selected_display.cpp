@@ -4,7 +4,12 @@
 #include "selected_display.h"
 #include "selected_display_api.h"
 #include "extension_ui.h"
+#include "game/extensions/yard_ui.h"
 #include "extension_host.h"
+#include "service_lookup.h"
+#include "rules_session.h"
+#include "line_job.h"
+#include "production_lines.h"
 #include "game/common_house.h"
 #include "game/ares_ui.h"
 #include "ccini.h"
@@ -36,27 +41,12 @@
 #include <string_view>
 #include <cwchar>
 
-extern CCINIClass RA2MDINI, UIMDINI, ArtINI;
 namespace FPSCounter {
 extern unsigned CurrentFrameRate, TotalFramesElapsed, TotalTimeElapsed;
 }
 
 namespace GameExtensions::SelectedDisplay {
 namespace {
-int32_t __cdecl Read(void*, uint32_t source, const char* section, const char* key, char* dest, uint32_t size)
-{
-    if (!dest || !size || size > INT_MAX) return 0;
-    dest[0] = 0;
-    auto* ini = source == YR_INI_PLAYER ? &RA2MDINI : source == YR_INI_UI ? &UIMDINI :
-        source == PH_SELECTED_ART ? &ArtINI : RuleINI;
-    if (!ini) return 0;
-    // INIClass caches the address of the last caller-provided section.
-    ini->Reset();
-    int n = ini->Get_String(section, key, "", dest, int(size));
-    ini->Reset();
-    return n;
-}
-
 struct Art {
     const ShapeSet* image{};
     void Load(const char* name, int minFrames, int maxWidth, int maxHeight) {
@@ -64,9 +54,21 @@ struct Art {
         if (shp && shp->Get_Count() >= minFrames && shp->Get_Width() > 0 && shp->Get_Width() <= maxWidth &&
             shp->Get_Height() > 0 && shp->Get_Height() <= maxHeight) image = shp;
     }
-    void Paint(Surface& dst, ConvertClass* palette, int frame, int x, int y) const {
-        if (image && palette && unsigned(frame) < unsigned(image->Get_Count()))
-            Draw_Shape(dst, *palette, image, frame, Point2D(x,y), dst.Get_Rect(), SHAPE_WIN_REL);
+    void Paint(Surface& dst, ConvertClass* palette, int frame, int x, int y, int edge = -1,
+        const Art* previous = nullptr, ConvertClass* oldPalette = nullptr) const {
+        if (!image || !palette || unsigned(frame) >= unsigned(image->Get_Count())) return;
+        Rect clip = dst.Get_Rect();
+        if (edge >= 0 && previous && previous->image && oldPalette && frame < previous->image->Get_Count() &&
+            previous->image->Get_Width() == image->Get_Width() && previous->image->Get_Height() == image->Get_Height()) {
+            if (edge < y + image->Get_Height() && edge < clip.Height) {
+                // SHAPE_WIN_REL coordinates are relative to the clipped window.
+                const Rect lower(0,edge,clip.Width,clip.Height-edge);
+                Draw_Shape(dst,*oldPalette,previous->image,frame,Point2D(x,y-edge),lower,SHAPE_WIN_REL);
+            }
+            if (edge <= y) return;
+            clip.Height = (std::min)(edge,clip.Height);
+        }
+        Draw_Shape(dst,*palette,image,frame,Point2D(x,y),clip,SHAPE_WIN_REL);
     }
 };
 
@@ -121,14 +123,20 @@ struct GroupEqual {
     }
 };
 
-struct State {
+struct SkinArt {
+    Art bottom, toggle, main;
+    std::unique_ptr<BSurface> panel, emblem;
+    ConvertClass* palette{};
+};
+struct State : SkinArt {
     uint64_t generation{}, revision{}, configRevision{};
     int skin = -1, selection = -1, owner = -1;
     bool dirty = true;
     int hovered{}, pressed{}, button{}, offset{};
-    Art bottom, toggle, main, protocol;
-    std::unique_ptr<BSurface> panel, emblem;
-    ConvertClass *palette{}, *protocolPalette{};
+    SkinArt previous;
+    int previousSkin = -1, edge = -1;
+    Art protocol;
+    ConvertClass* protocolPalette{};
     PhobosSelectedOptions options{};
     PhobosSelectedView view{};
     PhobosSelectedLayout layout{};
@@ -168,7 +176,7 @@ const TypeView& Details(const PhobosSelectedV1& api, const TechnoTypeClass& type
     auto [it,fresh] = ui.types.try_emplace(&type);
     auto& view = it->second;
     if (fresh) {
-        const YR_SidebarConfigV2 cfg{"", nullptr, Read, nullptr};
+        const auto cfg = ConfigView(nullptr,"");
         auto& config = view.config;
         if (hasDetails) api.details(&cfg,type.Name(),type.Graphic_Name(),&config);
         else {
@@ -183,24 +191,40 @@ const TypeView& Details(const PhobosSelectedV1& api, const TechnoTypeClass& type
 
 void Load(const PhobosSelectedV1& api, int skin, uint64_t generation)
 {
-    ui = {};
+    const bool reset = generation != ui.generation || ui.revision != ServiceRevision() ||
+        ui.configRevision != GameModule().DisplayRevision();
+    if (reset) ui = {};
+    ui.previousSkin = ui.skin;
+    ui.previous = std::move(static_cast<SkinArt&>(ui));
+    static_cast<SkinArt&>(ui) = {};
     ui.skin = skin;
     ui.generation = generation;
     ui.revision = ServiceRevision();
     ui.configRevision = GameModule().DisplayRevision();
-    if (skin < 0 || skin >= Sides.Count() || !Sides[skin]) return;
-    const YR_SidebarConfigV2 cfg{Sides[skin]->Name(), nullptr, Read, nullptr};
-    auto& o = ui.options;
-    api.configure(&cfg, &o);
-    ui.bottom.Load(o.bottom, 3, 440, 21);
+    const int home = Scen->PlayerSideIndex;
+    if (home < 0 || home >= Sides.Count() || !Sides[home]) return;
+    auto cfg = ConfigView(nullptr,Sides[home]->Name());
+    PhobosSelectedOptions base{}, target{};
+    api.configure(&cfg,&base);
+    if (skin != home && skin >= 0 && skin < Sides.Count() && Sides[skin]) {
+        cfg.side = Sides[skin]->Name();
+        api.configure(&cfg,&target);
+    } else target = base;
+    if (reset || ui.previousSkin < 0) ui.options = base;
+    ui.bottom.Load(target.bottom,3,440,21);
+    if (!ui.bottom.image) ui.bottom.Load(base.bottom,3,440,21);
     if (!ui.bottom.image) return;
-    ui.toggle.Load(o.toggle, 8, 10, 14);
-    ui.main.Load(o.main, 1, 253, 79);
-    ui.protocol.Load(o.protocol, 3, 80, 21);
-    ui.palette = AresUI::Palette(o.palette, AnimDrawer);
-    ui.protocolPalette = AresUI::Palette(o.protocolPalette, ui.palette);
-    ui.panel = Picture(o.panel,253,440,100);
-    ui.emblem = Picture(o.emblem,60,60,48);
+    ui.toggle.Load(target.toggle,8,10,14);
+    if (!ui.toggle.image) ui.toggle.Load(base.toggle,8,10,14);
+    ui.main.Load(target.main,1,253,79);
+    if (!ui.main.image) ui.main.Load(base.main,1,253,79);
+    ui.protocol.Load(base.protocol,3,80,21);
+    ui.palette = AresUI::Palette(target.palette,AresUI::Palette(base.palette,AnimDrawer));
+    ui.protocolPalette = AresUI::Palette(base.protocolPalette,ui.palette);
+    ui.panel = Picture(target.panel,253,440,100);
+    if (!ui.panel && skin != home) ui.panel = Picture(base.panel,253,440,100);
+    ui.emblem = Picture(target.emblem,60,60,48);
+    if (!ui.emblem && skin != home) ui.emblem = Picture(base.emblem,60,60,48);
 }
 
 TechnoClass* At(int i)
@@ -320,7 +344,10 @@ Gauge Timer(const CDTimerClass<FrameTimerClass>& timer, int fallback = 0)
 
 FactoryClass* Production(BuildingClass& b, int index)
 {
-    if (!b.House || !b.Class || b.Class->ToBuild == RTTI_NONE) return nullptr;
+    if (!b.House || !b.Class) return nullptr;
+    if (auto* local = LineJob::Progress(b,index)) return local;
+    if (Lines::Independent(b)) return nullptr;
+    if (b.Class->ToBuild == RTTI_NONE) return nullptr;
     if (!b.House->Is_Human_Player()) return index == 2 ? nullptr : b.Factory;
     if (!b.IsLeader) return nullptr;
     if (index != 2) {
@@ -411,8 +438,8 @@ Gauge Measure(TechnoClass& t, const TechnoTypeClass& type, int kind, int index)
                 return Timer(b->CashProductionTimer,b->Class->ProduceCashDelay);
             break;
         case PH_VALUE_FACTORY:
-            if (b) {
-                auto* factory = Production(*b,index);
+            {
+                auto* factory = b ? Production(*b,index) : LineJob::Progress(t,index);
                 if (factory && factory->Get_Object()) return {factory->Completion(),FactoryClass::STEP_COUNT};
             }
             break;
@@ -461,6 +488,7 @@ int StatusIndex(TechnoClass& t)
     // The CSF status list diverges from MissionType after ParadropApproach.
     if (t.Deactivated || t.IsUnderEMP()) return 30;
     const auto m = t.Get_Mission();
+    if (LineJob::Progress(t,0)) return 29;
     if (t.Fetch_RTTI() == RTTI_BUILDING && t.House) {
         auto& b = static_cast<BuildingClass&>(t);
         auto producing = [](FactoryClass* f) { return f && f->Get_Object(); };
@@ -510,10 +538,10 @@ const wchar_t* Status(TechnoClass& t)
 void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
 {
     if (skin)
-        dst.Blit_From(Rect(0,y,ui.panel->Get_Width(),100), *ui.panel,ui.panel->Get_Rect(),true,true);
-    else ui.main.Paint(dst,ui.palette,0,0,y);
+        Yard::Blit(dst,*ui.panel,ui.previous.panel.get(),ui.edge,0,y,ui.panel->Get_Width(),100);
+    else ui.main.Paint(dst,ui.palette,0,0,y,ui.edge,&ui.previous.main,ui.previous.palette);
     if (ui.items.empty()) {
-        if (ui.emblem) dst.Blit_From(Rect(6,y+5,60,48), *ui.emblem,ui.emblem->Get_Rect(),true,true);
+        if (ui.emblem) Yard::Blit(dst,*ui.emblem,ui.previous.emblem.get(),ui.edge,6,y+5,60,48);
         return;
     }
     auto* t = At(ui.items.front().index);
@@ -580,16 +608,16 @@ void Footer(Surface& dst, bool skin, int points, int progress)
     if (skin && !l.panel) {
         // Stretch only the last trim column and keep the 15px cap intact.
         const int body = ui.panel->Get_Width()-15;
-        dst.Blit_From(Rect(0,y,body,21),*ui.panel,Rect(0,79,body,21),true,true);
-        if (l.multi) dst.Blit_From(Rect(body,y,36,21),*ui.panel,Rect(body-1,79,1,21),true,true);
-        dst.Blit_From(Rect(l.footer-15,y,15,21),*ui.panel,Rect(body,79,15,21),true,true);
-    } else if (!skin) ui.bottom.Paint(dst,ui.palette,ui.options.enabled ? 1+l.multi : 0,0,y);
-    ui.toggle.Paint(dst,ui.palette,ui.options.enabled ? 1 : 0,l.toggleX,y+4);
+        Yard::Blit(dst,*ui.panel,ui.previous.panel.get(),ui.edge,0,y,body,21,0,79,body);
+        if (l.multi) Yard::Blit(dst,*ui.panel,ui.previous.panel.get(),ui.edge,body,y,36,21,body-1,79,1);
+        Yard::Blit(dst,*ui.panel,ui.previous.panel.get(),ui.edge,l.footer-15,y,15,21,body,79,15);
+    } else if (!skin) ui.bottom.Paint(dst,ui.palette,ui.options.enabled ? 1+l.multi : 0,0,y,ui.edge,&ui.previous.bottom,ui.previous.palette);
+    ui.toggle.Paint(dst,ui.palette,ui.options.enabled ? 1 : 0,l.toggleX,y+4,ui.edge,&ui.previous.toggle,ui.previous.palette);
     if (!ui.options.enabled) return;
     if (l.multi) {
-        ui.toggle.Paint(dst,ui.palette,ui.options.expand ? 3 : 2,l.toggleX+12,y+4);
-        ui.toggle.Paint(dst,ui.palette,l.first ? 4 : 5,l.toggleX+24,y+4);
-        ui.toggle.Paint(dst,ui.palette,l.first < l.lastStart ? 6 : 7,l.toggleX+36,y+4);
+        ui.toggle.Paint(dst,ui.palette,ui.options.expand ? 3 : 2,l.toggleX+12,y+4,ui.edge,&ui.previous.toggle,ui.previous.palette);
+        ui.toggle.Paint(dst,ui.palette,l.first ? 4 : 5,l.toggleX+24,y+4,ui.edge,&ui.previous.toggle,ui.previous.palette);
+        ui.toggle.Paint(dst,ui.palette,l.first < l.lastStart ? 6 : 7,l.toggleX+36,y+4,ui.edge,&ui.previous.toggle,ui.previous.palette);
     }
     if (ui.fps != FPSCounter::CurrentFrameRate || ui.elapsed != FPSCounter::TotalTimeElapsed) {
         ui.fps = FPSCounter::CurrentFrameRate;
@@ -690,9 +718,15 @@ void Draw()
     if (!api) return;
     const auto generation = YR::Common::Scenario().generation;
     const int skin = YardSkin(Scen->PlayerSideIndex);
-    if (generation != ui.generation || ui.skin != skin || ui.revision != ServiceRevision() ||
-        ui.configRevision != GameModule().DisplayRevision()) Load(*api,skin,generation);
+    const int from = Yard::Source(skin);
+    const bool reset = generation != ui.generation || ui.revision != ServiceRevision() ||
+        ui.configRevision != GameModule().DisplayRevision();
+    // An opening map trigger may have fired before the first visible HUD.
+    if (from >= 0 && (reset || (ui.skin != from && (ui.skin != skin || ui.previousSkin != from))))
+        Load(*api,from,generation);
+    if (reset || ui.skin != skin) Load(*api,skin,generation);
     if (!ui.bottom.image || !ui.palette) return;
+    ui.edge = Yard::Boundary(ui.previousSkin,ui.skin);
     if (ui.options.enabled && ui.view.observer != int(Session.MultiplayerObserver != 0)) ui.dirty = true;
     if (ui.options.enabled && (ui.dirty || ui.selection != CurrentObject.Count() || ui.owner != PlayerPtr->ID)) Rebuild();
     auto& v = ui.view;

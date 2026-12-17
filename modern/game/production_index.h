@@ -16,6 +16,7 @@ void ProductChanged(FactoryClass &factory);
 void Converted(TechnoClass &product);
 FactoryClass *Producing(HouseClass const &owner, ObjectTypeClass const *type);
 FactoryClass *Gatherer(HouseClass const &owner);
+FactoryClass *ProductFactory(TechnoClass const &product);
 bool InProduction(TechnoClass const &product);
 void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta);
 int Waiting(FactoryClass const &factory, TechnoTypeClass const *type);

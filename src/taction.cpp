@@ -7,12 +7,21 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/extensions/tactical_zoom.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "scheme.h"
 #include "game/ares_triggers.h"
+#include "game/extensions/map_rules.h"
+#include "game/extensions/map_actions.h"
+#include "game/extensions/map_strike.h"
+#include "game/extensions/house_actions.h"
+#include "game/extensions/mission_actions.h"
+#include "game/extensions/drop_crate.h"
+#include "game/extensions/banners.h"
 #include "game/extensions/cinema.h"
+#include "game/extensions/yard_ui.h"
 #include "game/extensions/service_lookup.h"
 #endif
 #include "globals.h"
@@ -221,6 +230,9 @@ void TActionClass::Build_INI_Entry(char * ptr) const
 		str = TechnoID;
 	} else if (mode == 0x2d) {
 		type = 0xa;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Action == 511) type = -10;
+#endif
 		str = TechnoID;
 	} else if (Team != NULL && mode == 0x28) {
 		val = Team->HeapID;
@@ -275,6 +287,9 @@ void TActionClass::Read_INI(void)
 	Data.Value = 0;
 	Action = TActionType(atoi(strtok(NULL, ",")));
 	int code = atoi(strtok(NULL, ","));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Action == 511 && code == -10) code = 10;
+#endif
 	char * text = strtok(NULL, ",");
 	int val = atoi(text);
 
@@ -326,6 +341,10 @@ void TActionClass::Read_INI(void)
 						src++;
 					}
 					if (*src) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Never resolve a truncated save label, scenario name or banner type.
+						if ((Action == 500 || Action == 611 || Action == 800 || Action == 801) && strlen(src) >= sizeof(Text)) break;
+#endif
 						strncpy(Text, src, 0x1f);
 						Text[0x1f] = 0;
 						int len = strlen(Text);
@@ -534,11 +553,39 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		case 144: success = TAction_SET_TINT_BLUE(house, object, trig, cell); break;
 		case 145: success = TAction_CENTER_ON_BASE(house, object, trig, cell); break;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 501: case 502: case 503: case 504:
+			// Mix overlays Param3..6 on the four native rectangle fields.
+			// With no negotiated service keep the original unknown-action no-op.
+			return !GameExtensions::MapRules::Active() || GameExtensions::MapRules::Action(
+				Action, Data.Value, TriggerRect.X, TriggerRect.Y, TriggerRect.Width, TriggerRect.Height);
+		case 800: case 801: case 802:
+			GameExtensions::Banners::Execute(*this);
+			return true;
+		case 600:
+			GameExtensions::DropCrate::Execute(*this, trig);
+			return true;
+		case 500: case 513:
+			GameExtensions::MissionActions::Execute(*this);
+			return true;
+		case 606: case 607: case 608: case 609: case 610:
+			GameExtensions::HouseActions::Execute(*this, house);
+			return true;
+		case 505: case 506:
+			GameExtensions::MapStrike::Execute(*this);
+			return true; // Invalid targets must not interrupt later actions.
+		case 510: case 511: case 512: case 611:
+			return GameExtensions::MapActions::Execute(*this, trig);
+		case YR_YARD_MAP_ACTION:
+			GameExtensions::Yard::MapAction(TriggerRect.X);
+			return true; // Local UI availability must never affect trigger completion.
 		case 146: case 147: case 148: case 149:
 			return AresTriggers::Action(Action, Data.Value, Value2, object, trig);
 #endif
 
 		default:
+#if defined(YR_X64_DX11)
+			YR::Display::Battlefield_Camera_Action(Action, TriggerRect.X, TriggerRect.Y, TriggerRect.Width);
+#endif
 			break;
 	}
 	return(success);
@@ -2168,6 +2215,11 @@ int TActionClass::GetMode(TActionType action)
 {
 	switch (action) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 501: case 502: case 503: case 504:
+		case 606: case 607: case 608: case 609: case 610:
+		case 505: case 506: case 510: case 512: case 513: case 600: case 802: return NEED_NUMBER;
+		case 511: return 0x2d;
+		case 500: case 611: case 800: case 801: return 0x27;
 		case 146: return 0x2e;
 		case 147: return 0xd;
 		case 148: case 149: return 0xa;
@@ -2324,6 +2376,19 @@ void TActionClass::Compute_CRC(CRCEngine & crc) const
 	crc(Action);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Action == 146) crc(Value2);
+	if (Action >= 510 && Action <= 512) crc(TriggerRect.X);
+	if (Action == 511) {
+		crc(static_cast<const char*>(TechnoID));
+		crc(EffectLocation);
+	}
+	if (Action == 500 || Action == 611 || Action == 800 || Action == 801) crc(Text);
+	if (Action == 600) crc(TriggerRect.X);
+	if (Action == 800 || Action == 801 || Action == 513 || (Action >= 501 && Action <= 506) || (Action >= 606 && Action <= 610)) {
+		crc(TriggerRect.X);
+		crc(TriggerRect.Y);
+		crc(TriggerRect.Width);
+		crc(TriggerRect.Height);
+	}
 #endif
 	if (Team != NULL) crc(Team->Fetch_ID());
 	if (Tag != NULL) crc(Tag->Fetch_ID());

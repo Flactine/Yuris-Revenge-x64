@@ -42,11 +42,30 @@
 #include "techtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/extensions/reactor_power.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/service_lookup.h"
+#include "building.h"
+#include "builtype.h"
+#include "house.h"
 
-void CargoClass::RosterChanged()
+void CargoClass::RosterChanged(FootClass const* single)
 {
 	InvalidateOperator();
-	ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Cargo));
+	auto* host = ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Cargo));
+	if (!host || !GameExtensions::RulesActive() || host->RTTI != RTTI_BUILDING) return;
+	auto* site = static_cast<BuildingClass*>(host);
+	if (!site->Class || !site->Class->InfantryAbsorb || !site->House || !site->IsAbsorbAllowed()) return;
+	const auto* api = GameExtensions::Lookup<YR_ReactorPowerV1>(YR_REACTOR_POWER_SERVICE, 1);
+	if (!api || !api->power || !api->active || !api->active(api->state)) return;
+	// Also invalidate the final removed custom slot when native extra power
+	// is zero. Bulk transfers invalidate once without walking either roster.
+	if (single) {
+		if (single->RTTI != RTTI_INFANTRY) return;
+		const auto* type = single->Techno_Type_Class();
+		if (type && api->power(api->state, type->Name()) < 0) return;
+	}
+	site->House->RecalcPower = true;
 }
 
 bool CargoClass::TransferTo(CargoClass & destination)
@@ -104,7 +123,7 @@ void CargoClass::Attach(FootClass * object)
 	tail->Next = CargoHold;
 	CargoHold = object;
 	Quantity += added;
-	RosterChanged();
+	RosterChanged(added == 1 ? object : nullptr);
 #else
 	object->Limbo();
 
@@ -148,7 +167,7 @@ FootClass * CargoClass::Detach_Object(void)
 		CargoHold = (FootClass *)(ObjectClass *)unit->Next;
 		unit->Next = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		RosterChanged();
+		RosterChanged(unit);
 #endif
 		Quantity--;
 	}
@@ -201,7 +220,7 @@ void CargoClass::Detach(FootClass * object)
 			previous->Next = object->Next;
 			object->Next = nullptr;
 			--Quantity;
-			RosterChanged();
+			RosterChanged(object);
 			return;
 		}
 		previous = static_cast<FootClass*>(previous->Next);

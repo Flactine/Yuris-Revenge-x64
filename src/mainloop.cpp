@@ -85,6 +85,8 @@ int __fastcall Play_Taunt(char taunt);
 #include "game/performance_hud.h"
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/mission_actions.h"
+#include "game/engine_scenario.h"
 void Trace_Startup(char const * stage, HRESULT result);
 #endif
 
@@ -800,6 +802,28 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 ReplayView replay_view;
 }
 
+static void Mission_Save()
+{
+	if (!YR::Common::Engine::CanSave()) return;
+	wchar_t label[128];
+	if (!GameExtensions::MissionActions::TakeSave(label)) return;
+	FrameCost::Timer cost(FrameCost::AutoSave);
+	const auto notify = [](const char* key) {
+		const auto* message = StringTable::LoadString(key, nullptr, __FILE__, __LINE__);
+		if (message && PlayerPtr && Rule) Session.Messages.Add_Message(nullptr, 0, message,
+			PlayerPtr->Scheme, TPF_TEXT, int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
+	};
+	// The trigger supplies a CSF label only. Never use it as a path.
+	SYSTEMTIME now{};
+	GetLocalTime(&now);
+	char file[48];
+	sprintf_s(file, "Map.%04u%02u%02u-%02u%02u%02u-%05u.sav", now.wYear, now.wMonth,
+		now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+	notify("TXT_SAVING_GAME");
+	const bool ok = Save_Game(file, label, false);
+	notify(ok ? "TXT_GAME_WAS_SAVED" : "TXT_ERROR_SAVING_GAME");
+}
+
 static void Client_Autosave(const YR::Spawn::Config& cfg)
 {
 	if (cfg.LiveNetwork()) {
@@ -1089,6 +1113,7 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	sort_cost.Stop();
+	if (GameExtensions::MissionActions::SavePending()) Mission_Save();
 	if (const auto* request = YR::Spawn::Current(); request && !replay) Client_Autosave(*request);
 	if (!replay && Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved && !YR::Spawn::SaveLoadDisabled()) {
 #else

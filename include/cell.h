@@ -261,7 +261,7 @@ class CellClass : public AbstractClass
 		bool Goodie_Check(FootClass * object);
 		bool TryAssignJumpjet(FootClass * foot);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL, TechnoClass const *ignore = nullptr) const;
+		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL, TechnoClass const *ignore = nullptr, bool surfaceOnly = false) const;
 #else
 		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL) const;
 #endif

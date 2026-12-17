@@ -12,6 +12,8 @@
 #include "load_scenario.h"
 #include "load_reference.h"
 #include "save_stream.h"
+#include "policy_block.h"
+#include "line_snapshot.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -111,6 +113,9 @@ public:
     ~SaveFixture() { DeleteFileW(path.c_str()); RemoveDirectoryW(directory.c_str()); }
 };
 
+static uint32_t policyVersion = 1;
+static uint32_t variableVersion = 10;
+static bool policyMismatch{};
 HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false, int gameType = 0,
     const NativeSave::NetworkRecord* network = nullptr, const NativeSave::ClientSave* client = nullptr)
@@ -130,6 +135,28 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     if (client && !client->Write(storage)) return E_FAIL;
     result = metadata.Save(storage);
     if (FAILED(result)) return result;
+    NativeSave::PolicyBlock policy;
+    // Skirmish and network fixtures share a policy. The client campaign
+    // exercises the empty policy written when no extension rules are active.
+    if (gameType == NativeSave::Skirmish || gameType == NativeSave::Network) {
+        policy.header.semantics = 1;
+        policy.header.counts[1] = 1;
+        policy.data.push_back({"P4CARRIER",31u});
+        policy.header.mapVersion = 10;
+        policy.header.raidFlags = 3;
+        policy.header.chronoSphere = 0;
+        policy.header.chronoWarp = 3;
+        policy.header.scriptGroups = 2;
+        policy.header.scriptSlots = 3;
+        policy.scripts.ends = {2,3};
+        policy.scripts.slots = {0,-1,1};
+        for (int i = 0; i < 3; ++i) {
+            policy.header.variables[i] = 1;
+            policy.variables.scope[i].push_back({1000000, -15+i});
+        }
+    }
+    if (!policy.Write(storage)) return E_FAIL;
+    if (!NativeSave::LineSnapshot{}.Write(storage)) return E_FAIL;
     IStreamPtr contents;
     result = storage->CreateStream(L"CONTENTS", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &contents);
     if (FAILED(result)) return result;
@@ -322,6 +349,22 @@ void CheckLoadBoundary(const ScenarioNotice& notice) noexcept
 }
 void __cdecl FUN_004068E0(const char *, ...) {}
 
+uint32_t NativeSave::VariableVersion() { return variableVersion; }
+uint32_t NativeSave::PolicyVersion() { return policyVersion; }
+bool NativeSave::MatchesPolicyTypes(const PolicyBlock& block)
+{
+    if (scenario->type == NativeSave::Campaign) {
+        return !policyMismatch && !block.header.semantics && !block.header.mapVersion &&
+            !block.Count() && block.data.empty() && block.scripts.ends.empty() && block.scripts.slots.empty();
+    }
+    return !policyMismatch && block.header.mapVersion == 10 &&
+        block.header.raidFlags == 3 && block.header.chronoSphere == 0 && block.header.chronoWarp == 3 &&
+        block.scripts.ends == std::vector<uint32_t>{2,3} && block.scripts.slots == std::vector<int32_t>{0,-1,1} && block.variables.scope[0].at(0).value == -15 &&
+        block.variables.scope[1].at(0).index == 1000000 && block.variables.scope[2].at(0).value == -13 &&
+        block.header.semantics == 1 && block.header.counts[1] == 1 &&
+        block.data.size() == 1 && !strcmp(block.data[0].name,"P4CARRIER") && block.data[0].flags == 31u;
+}
+
 NativeSave::RandomState NativeSave::CaptureRandom()
 {
     return {matchRandom, matchSeed};
@@ -376,8 +419,11 @@ void NativeSave::DiscardScenarioRestore()
     scenario->graph.references.Clear();
 }
 
-void NativeSave::FinishScenarioLoad()
+namespace GameExtensions::Lines { bool Supported() { return false; } }
+bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 {
+    Require(lines.words.empty(), "unmodded save needs no order provider");
+    Require(restoringPolicy && MatchesPolicyTypes(*restoringPolicy), "validated policy survives to activation");
     Require(COMRefCount == 0, "finishing releases compressed stream interfaces");
     Require(Scenario().phase == Phase::Loading, "no queries during reference restoration");
     Frame = 74;
@@ -388,6 +434,7 @@ void NativeSave::FinishScenarioLoad()
     scenario->derived = scenario->graph.first.next;
     scenario->finished = true;
     scenario->active = true;
+    return true;
 }
 
 void CheckReferenceRead()
@@ -468,6 +515,64 @@ void CheckProductionLoad(const SaveFixture &file)
     };
     rejectVersion(SaveFormat::Version - 1, SaveFormat::Layout);
     rejectVersion(4, 0x64000022U);
+    rejectVersion(5, 0x64000024U);
+    rejectVersion(6, 0x64000026U);
+    rejectVersion(7, 0x64000027U);
+    rejectVersion(8, 0x64000028U);
+    rejectVersion(9, 0x64000029U);
+    rejectVersion(10, 0x6400002AU);
+    rejectVersion(11, 0x6400002BU);
+    rejectVersion(12, 0x6400002CU);
+    rejectVersion(15, 0x6400002FU);
+    save();
+    auto rejectPolicy = [&] {
+        const auto before = recorded;
+        Require(!Load_Game(file.name.c_str()) && recorded == before+1 &&
+            notices[before].event == ScenarioEvent::LoadRejected && Scenario().Accepts(initial.generation) &&
+            !NativeSave::restoringPolicy && early.active && !early.objectReads,
+            "bad rules rejected before touching the live world");
+    };
+    variableVersion = 0;
+    rejectPolicy();
+    variableVersion = 1;
+    rejectPolicy();
+    variableVersion = 2;
+    rejectPolicy();
+    variableVersion = 11;
+    rejectPolicy();
+    variableVersion = 10;
+    policyVersion = 0;
+    rejectPolicy();
+    policyVersion = 2;
+    rejectPolicy();
+    policyVersion = 1;
+    for (int fault = 0; fault < 3; ++fault) {
+        save();
+        {
+            IStoragePtr storage;
+            Require(StgOpenStorage(file.path.c_str(),nullptr,STGM_READWRITE|STGM_SHARE_EXCLUSIVE,
+                nullptr,0,&storage) == S_OK,"open policy container");
+            if (!fault) {
+                Require(storage->DestroyElement(NativeSave::PolicyStream) == S_OK,"remove mandatory policy");
+            } else {
+                IStreamPtr stream;
+                Require(storage->OpenStream(NativeSave::PolicyStream,nullptr,STGM_READWRITE|STGM_SHARE_EXCLUSIVE,
+                    0,&stream) == S_OK,"open policy stream");
+                if (fault == 1) {
+                    ULARGE_INTEGER length{};
+                    length.QuadPart = sizeof(NativeSave::PolicyHeader);
+                    Require(stream->SetSize(length) == S_OK,"truncate policy data");
+                } else {
+                    LARGE_INTEGER offset{};
+                    offset.QuadPart = sizeof(NativeSave::PolicyHeader);
+                    Require(stream->Seek(offset,STREAM_SEEK_SET,nullptr) == S_OK &&
+                        Write_Exact(stream,"X",1) == S_OK,"change name without checksum");
+                }
+            }
+            Require(storage->Commit(0) == S_OK,"commit broken policy");
+        }
+        rejectPolicy();
+    }
     rejectVersion(SaveFormat::Version + 1, SaveFormat::Layout);
     rejectVersion(SaveFormat::Version, SaveFormat::Layout + 1);
     recorded = 0;
@@ -528,6 +633,7 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(recorded == 9 && notices[7].event == ScenarioEvent::Clearing &&
         notices[8].event == ScenarioEvent::Restored && notices[8].state.frame == 74 &&
         notices[8].state.mode == savedType && !Scenario().Accepts(initial.generation), "successful restore boundary");
+    Require(!NativeSave::restoringPolicy, "no snapshot escapes restore");
     const auto restored = Scenario();
     ScenarioFixture repeat{{}, file};
     scenario = &repeat;
@@ -571,6 +677,9 @@ void CheckProductionLoad(const SaveFixture &file)
     expectIncomplete();
     save();
     expectIncomplete(true);
+    policyMismatch = true;
+    expectIncomplete();
+    policyMismatch = false;
     factory.fault = StreamFault::Unlink;
     expectIncomplete();
 

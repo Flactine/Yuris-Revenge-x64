@@ -2249,6 +2249,14 @@ bool MapClass::PlacePowerupCrate(Cell cell, int powerup)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+CrateClass * MapClass::Free_Crate_Slot()
+{
+	for (auto &slot : Crates) if (!slot.Is_Valid()) return &slot;
+	return nullptr;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0056C020
 bool MapClass::Remove_Crate(Cell const & cell)
 {

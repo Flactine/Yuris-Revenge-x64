@@ -18,38 +18,7 @@
 #include <wchar.h>
 #include <windows.h>
 #undef LoadString
-#include "csf.h"
-
-// The game's localised text, keyed by label; the source file and line of each lookup
-// are passed for its error report.
-class StringTable
-{
-	public:
-		static CSFString * LastLoadedString;
-		static int MaxLabelLen;
-		static int LabelCount;
-		static int ValueCount;
-		static CSFLanguages Language;
-		static int IsLoaded;
-		static char * FileName;
-		static CSFLabel * Labels;
-		static wchar_t ** Values;
-		static char ** ExtraValues;
-
-		static wchar_t const * LoadString(char const * label, char ** extra, char const * file, int line);
-		static int __fastcall LoadFile(char const * filename);
-		static int __fastcall ReadFile(char const * filename);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		static int ReadTable(char const *name, bool archiveFallback);
-		static void PublishTable();
-#endif
-		static CSFLanguage const * __fastcall GetLanguage(CSFLanguages language);
-		static char const * __fastcall GetLanguageName(CSFLanguages language);
-		static void Unload(void);
-};
-
-char * __fastcall FUN_007350C0(wchar_t const * text);
-wchar_t * __fastcall Narrow_To_Wide(char const * text);
+#include "stringtable.h"
 
 // SYNTHETIC: GAMEMD 0x00734430 SYMBOL
 // _$E2
@@ -503,7 +472,7 @@ int __fastcall Is_Narrow_Text(wchar_t const * text)
 }
 
 // FUNCTION: GAMEMD 0x00734E60
-wchar_t const * StringTable::LoadString(char const * label, char ** extra, char const * file, int line)
+wchar_t const * StringTable::LoadString(char const * label, char ** extra, StringLookupFile file, int line)
 {
 	if (extra) {
 		*extra = NULL;
@@ -544,7 +513,7 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, char 
 	std::wstring value(wide, length);
 	if (!literal) {
 		value = L"MISSING:'" + value + L"'";
-		FUN_004068E0("***NO_STRING*** '%s' -> file:%s line:%d\n", label, file ? file : "", line);
+		FUN_004068E0("***NO_STRING*** '%s' -> file:%s line:%d\n", label, file.name, line);
 	}
 	return text.Dynamic.emplace(std::string(key), std::move(value)).first->second.c_str();
 #else

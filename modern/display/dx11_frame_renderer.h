@@ -32,6 +32,18 @@ private:
         HRESULT Update(ID3D11Device& device, ID3D11DeviceContext& context, const BattleHud::Layer& layer);
     };
     HudTexture hudTextures[BattleHud::Capacity];
+    struct TooltipBlur {
+        Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
+        Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> snapshot;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input, intermediate;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> scratch;
+        UINT width{}, height{};
+        void Initialize(ID3D11Device& device);
+        bool Reserve(ID3D11Device& device, UINT w, UINT h);
+        bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
+            ID3D11Buffer& dimensions, const D3D11_VIEWPORT& fit, const BattleHud::Layer& layer);
+    } tooltipBlur;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> hudShader;
     Microsoft::WRL::ComPtr<ID3D11BlendState> hudBlend;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;

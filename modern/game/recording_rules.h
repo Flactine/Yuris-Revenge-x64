@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "game/extensions/techno_policy.h"
+
+namespace YR::Recording {
+using Summary = GameExtensions::TechnoRuleSummary;
+
+// Header words contain no padding, object references or plugin addresses.
+// Version the rule description separately from the native event layout.
+inline constexpr uint32_t Version = 1;
+struct Stamp {
+    uint32_t version, semantics, types, features, digestLow, digestHigh;
+};
+static_assert(sizeof(Stamp) == 24);
+inline constexpr Stamp Encode(Summary value) noexcept
+{
+    return {Version, value.semantics, value.types, value.features,
+        uint32_t(value.digest), uint32_t(value.digest >> 32)};
+}
+
+namespace Detail {
+enum class Mode { Idle, Capturing, Preparing, Playing };
+inline Mode mode{};
+inline Summary expected{};
+}
+
+inline void Reset() noexcept
+{
+    Detail::mode = Detail::Mode::Idle;
+    Detail::expected = {};
+}
+inline void BeginCapture() noexcept
+{
+    Reset();
+    Detail::mode = Detail::Mode::Capturing;
+}
+inline bool Capturing() noexcept { return Detail::mode == Detail::Mode::Capturing; }
+inline bool Preparing() noexcept { return Detail::mode == Detail::Mode::Preparing; }
+inline bool Playing() noexcept { return Detail::mode == Detail::Mode::Playing; }
+
+// A peer without simulation extensions must not silently acquire local rules,
+// and a missing or incompatible extension must fail before settings are read.
+inline bool PreparePlayback(Stamp stamp, bool available) noexcept
+{
+    Reset();
+    constexpr uint32_t known = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AUTO_FIRE_AI |
+        PH_DEPLOY_SKIP_PASSENGER_UNLOAD | PH_DEPLOY_NO_PASSENGER | PH_HAS_DROP_CRATE;
+    if (stamp.version != Version || stamp.semantics != (available ? 1u : 0u) ||
+        (stamp.features & ~known) || (!stamp.types && stamp.features)) return false;
+    Summary expected{stamp.semantics,stamp.types,stamp.features,
+        uint64_t(stamp.digestLow) | (uint64_t(stamp.digestHigh) << 32)};
+    if (!available && expected != Summary{}) return false;
+    Detail::expected = expected;
+    Detail::mode = Detail::Mode::Preparing;
+    return true;
+}
+
+// The map overlay is known only after all types have been configured.
+// No rule becomes active during the pending phase.
+inline bool FinishPlayback(const Summary& actual) noexcept
+{
+    if (!Preparing() || Detail::expected != actual) {
+        Reset();
+        return false;
+    }
+    Detail::mode = Detail::Mode::Playing;
+    return true;
+}
+inline bool Accept(const Summary& actual) noexcept
+{
+    return Playing() && Detail::expected == actual;
+}
+} // namespace YR::Recording

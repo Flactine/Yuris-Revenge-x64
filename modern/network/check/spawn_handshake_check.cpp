@@ -44,9 +44,9 @@ Config Room(int local, int count, int host)
 struct Message {
     unsigned char bytes[64]{};
     int size;
-    explicit Message(const Handshake& from) : size(from.Make(bytes, sizeof bytes))
+    explicit Message(const Handshake& from, const char* marker = "YRH1") : size(from.Make(bytes, sizeof bytes))
     {
-        Check(size == 40 && !std::memcmp(bytes, "YRH1", 4), "fixed wire size and prefix");
+        Check(size == 40 && !std::memcmp(bytes, marker, 4), "fixed wire size and prefix");
     }
 };
 
@@ -147,8 +147,62 @@ void TwoPlayers()
         "guest recognizes host at nonzero index from an unaligned packet");
     Message final(guest);
     Check(host.Accept(1, final.bytes, final.size) && host.Complete(), "host receives final confirmation");
+    auto noPolicy = guest.LoadedRules(0, 0, 0, 0);
+    auto vanilla = host.LoadedRules(0, 0, 0, 0);
+    const Message ready(noPolicy, "YRH2");
+    vanilla.Accept(1, ready.bytes, ready.size);
+    const Message echo(vanilla, "YRH2");
+    noPolicy.Accept(1, echo.bytes, echo.size);
+    const Message done(noPolicy, "YRH2");
+    Check(vanilla.Accept(1, done.bytes, done.size) && vanilla.Complete() && noPolicy.Complete() &&
+        host.LoadedRules(0, 1, 0, 0).Failed(), "both peers without optional policy");
     Check(host.Accept(1, final.bytes, final.size) && host.Accept(1, first.bytes, first.size) &&
         host.Complete() && !host.Failed(), "duplicate and out-of-order announcements");
+}
+
+void LoadedRules()
+{
+    const auto alice = Room(0, 2, 1), bob = Room(1, 2, 1);
+    Handshake guest(alice, 1, 2, 3, 4, 1), host(bob, 1, 2, 3, 4, 1);
+    Message first(guest);
+    Handshake absent(bob, 1, 2, 3, 4), changed(bob, 1, 2, 3, 4, 2);
+    Check(absent.Accept(1, first.bytes, first.size) && absent.Failed() &&
+        changed.Accept(1, first.bytes, first.size) && changed.Failed(), "missing or incompatible type policy");
+    constexpr auto digest = 0x1122334455667788ull;
+    Check(host.LoadedRules(1, 100, 31, digest).Failed(), "cannot skip the lobby check");
+    host.Accept(1, first.bytes, first.size);
+    Message reply(host);
+    guest.Accept(1, reply.bytes, reply.size);
+    Message final(guest);
+    host.Accept(1, final.bytes, final.size);
+    Check(guest.Complete() && host.Complete() && guest.LoadedRules(0, 0, 0, 0).Failed() &&
+        guest.LoadedRules(1, 0, 0, 0).Failed(), "required policy disappeared or failed to prepare");
+    auto left = guest.LoadedRules(1, 100, 31, digest);
+    auto right = host.LoadedRules(1, 100, 31, digest);
+    Message packet(left, "YRH2");
+    Check(!right.Complete() && !left.Complete() && !right.Accept(1, final.bytes, final.size) &&
+        Handshake::IsLoadedRules(packet.bytes, packet.size) && !host.Accept(1, packet.bytes, packet.size),
+        "each phase requires separate acknowledgements");
+    auto rejects = [&](Handshake other) {
+        auto receiver = right;
+        Message wrong(other, "YRH2");
+        return receiver.Accept(1, wrong.bytes, wrong.size) && receiver.Failed() &&
+            receiver.MakeDecline(wrong.bytes, sizeof wrong.bytes) == wrong.size &&
+            other.Accept(1, wrong.bytes, wrong.size) && other.Failed();
+    };
+    Check(rejects(guest.LoadedRules(1, 101, 31, digest)) &&
+        rejects(guest.LoadedRules(1, 100, 15, digest)) &&
+        rejects(guest.LoadedRules(1, 100, 31, digest ^ (1ull << 63))), "type count, flags and full digest");
+    right.Accept(1, packet.bytes, packet.size);
+    Message response(right, "YRH2");
+    left.Accept(1, response.bytes, response.size);
+    Check(left.Complete() && !right.Complete(), "second phase needs a return packet");
+    Message done(left, "YRH2");
+    right.Accept(1, done.bytes, done.size);
+    Check(right.Complete() && left.HostIndex() == 1 && right.HostIndex() == 0, "map rules confirmed");
+    auto altered = guest.LoadedRules(1, 100, 31, digest);
+    response.bytes[37] = 0;
+    Check(altered.Accept(1, response.bytes, response.size) && altered.Failed(), "host cannot change after load");
 }
 
 void EightPlayers(bool observers)
@@ -206,7 +260,9 @@ void NegativeCases()
         return recipient.Accept(1, packet.bytes, packet.size) && recipient.Failed() && !recipient.Complete();
     };
     Handshake future(guest, 1, 2, 3);
-    Check(rejectVersion(local, 0x6401000bu), "reject engine without synchronized wait settings");
+    Handshake prior(guest, 1, 2, 3);
+    Check(rejectVersion(prior, 0x6401000fu), "reject engine without nested team scripts");
+    Check(rejectVersion(local, 0x6401000cu), "reject engine without loaded rules handshake");
     Check(rejectVersion(future, NetworkProtocol::Version + 1u), "reject unknown future engine");
     Check(local.Accept(1, stale.bytes, stale.size) && local.Failed() && !local.Make(stale.bytes, 64),
         "failure cannot be cleared by a later packet");
@@ -295,8 +351,9 @@ int main()
     DeliveryChecks();
     DynamicTiming();
     TwoPlayers();
+    LoadedRules();
     EightPlayers(false);
     EightPlayers(true); // Host and two guests observing five active players.
     NegativeCases();
-    std::puts("PASS x64 spawn handshake: two and eight players, confirmations and mismatches");
+    std::puts("PASS x64 spawn handshake: two and eight players, settings and loaded rules");
 }

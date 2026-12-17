@@ -16,6 +16,10 @@
 #include "game/ares_hijack.h"
 #include "game/ares_operator.h"
 #include "game/ares_engineer.h"
+#include "game/extensions/engineer_rules.h"
+#include "game/extensions/refund.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/service_lookup.h"
 #endif
 #include "_bench.h"
 #include "_keyboar.h"
@@ -766,13 +770,23 @@ static bool Can_Sabotage(InfantryClass const &infantry, BuildingClass const &tar
 		!target.IsBeingWarpedOut() && target.Get_Mission() != MISSION_DECONSTRUCTION;
 }
 
-static AresEngineer::Result Engineer_Action(BuildingClass const &target)
+static AresEngineer::Result Engineer_Action(BuildingClass const &target, float* entryDamage = nullptr)
 {
 	const bool enabled = Session.Type != GAME_NORMAL &&
 		(Session.Type != GAME_SKIRMISH || Session.Options.CrapEngineers || YR::Spawn::Replay::PlayingNetwork());
 	const bool exempt = Rule->EngineerAlwaysCaptureTech && target.InitialOwner &&
 		target.InitialOwner->Class && target.InitialOwner->Class->IsMultiplayPassive;
-	return AresEngineer::Decide(enabled, exempt, target.HealthRatio, Rule->EngineerCaptureLevel, Rule->EngineerDamage);
+	float threshold = Rule->EngineerCaptureLevel, damage = Rule->EngineerDamage;
+	if (enabled && !exempt && target.Class && GameExtensions::RulesActive()) {
+		const auto* api = GameExtensions::Lookup<YR_EngineerRulesV1>(YR_ENGINEER_RULES_SERVICE, 1);
+		if (api && api->resolve) {
+			api->resolve(api->state, target.Class->Name(), &threshold, &damage);
+			if (!(threshold >= 0 && threshold <= 1)) threshold = Rule->EngineerCaptureLevel;
+			if (!(damage >= 0 && damage <= 1)) damage = Rule->EngineerDamage;
+		}
+	}
+	if (entryDamage) *entryDamage = damage;
+	return AresEngineer::Decide(enabled, exempt, target.HealthRatio, threshold, damage);
 }
 #endif
 
@@ -854,7 +868,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 				if (Techno_Type_Class()->DieSound.Count() > 0) {
 					VocClass::PlayAt(Techno_Type_Class()->DieSound.Pick(NonCriticalRandomNumber()), PositionCoord, 0);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				building->House->Refund_Money(GameExtensions::GrindingRefund(*this));
+#else
 				building->House->Refund_Money(Refund_Amount());
+#endif
 				if (Tag) {
 					Tag->Spring(TEVENT_DESTROYED_ANY, this);
 				}
@@ -971,7 +989,8 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						const auto result = Engineer_Action(*tech);
+						float entryDamage;
+						const auto result = Engineer_Action(*tech, &entryDamage);
 						if (!iscapturable || result == AresEngineer::Result::Denied ||
 							tech->CurrentMission == MISSION_DECONSTRUCTION || tech->IsBeingWarpedOut()) {
 							Assign_Destination(NULL, true);
@@ -979,7 +998,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							return;
 						}
 						if (result == AresEngineer::Result::Damage) {
-							int damage = AresEngineer::Damage(tech->Class->MaxStrength, Rule->EngineerDamage);
+							int damage = AresEngineer::Damage(tech->Class->MaxStrength, entryDamage);
 #else
 						if (Session.Type != GAME_NORMAL && Session.Options.CrapEngineers && tech->HealthRatio > Rule->ConditionRed) {
 							int maxdamage = tech->Strength - int(tech->Techno_Type_Class()->MaxStrength * Rule->ConditionRed / 2);

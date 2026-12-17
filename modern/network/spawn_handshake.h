@@ -25,6 +25,7 @@ class Handshake {
     static_assert(sizeof(Packet) == 40 && offsetof(Packet, gameID) == 8 && offsetof(Packet, seen) == 38);
 
     Packet local{};
+    std::uint32_t policyVersion = 0;
     std::uint8_t houses[8]{};
     std::uint8_t everyone = 0, confirmed = 0;
     int hostIndex = -1;
@@ -117,7 +118,7 @@ public:
     }
 
     Handshake(const Config& cfg, std::uint32_t rules, std::uint32_t ai, std::uint32_t art,
-              std::uint32_t mapCrc = 0)
+              std::uint32_t mapCrc = 0, std::uint32_t policy = 0) : policyVersion(policy)
     {
         if (cfg.mode != Mode::Network || cfg.playerCount < 2 || cfg.playerCount > 8 ||
             cfg.aiPlayers < 0 || cfg.aiPlayers > 8 - cfg.playerCount ||
@@ -141,7 +142,9 @@ public:
         }
         local.gameID = cfg.gameID;
         local.seed = cfg.seed;
-        local.settings = Digest(cfg, byHouse);
+        // The map is not loaded yet. Negotiate simulation support here;
+        // never include UI-only services or DLL load addresses.
+        local.settings = (Digest(cfg, byHouse) ^ policyVersion) * 1099511628211ULL;
         if (mapCrc || cfg.resumeFrame) BindSnapshot(mapCrc, cfg.resumeFrame, cfg.resumeCRC);
         local.rules = rules;
         local.ai = ai;
@@ -151,6 +154,30 @@ public:
         local.count = std::uint8_t(cfg.playerCount);
         local.seen = confirmed = std::uint8_t(1u << local.house);
         if (cfg.host) hostIndex = 0;
+    }
+
+    // Second barrier, after map overrides. Reuse the agreed roster and host,
+    // but not a single acknowledgement. The phase marker keeps retries from
+    // either round out of the other round and the game queue.
+    Handshake LoadedRules(std::uint32_t semantics, std::uint32_t types,
+                          std::uint32_t features, std::uint64_t digest) const
+    {
+        Handshake check = *this;
+        auto& packet = check.local;
+        check.failed = !Complete() || local.magic[3] != '1' || semantics != policyVersion ||
+            (!semantics && (types || features || digest)) || (semantics && !types);
+        packet.magic[3] = '2';
+        packet.settings = digest;
+        packet.rules = semantics;
+        packet.ai = types;
+        packet.art = features;
+        packet.seen = check.confirmed = std::uint8_t(1u << packet.house);
+        return check;
+    }
+
+    static bool IsLoadedRules(const void* data, int len)
+    {
+        return data && len >= 4 && !std::memcmp(data, "YRH2", 4);
     }
 
     int Make(void* out, int capacity) const
@@ -172,7 +199,7 @@ public:
         return int(sizeof reply);
     }
 
-    // True consumes YRH1 traffic, including late packets from an old game.
+    // True consumes this round, including late packets from an old game.
     // False leaves an ordinary game datagram for the normal receiver.
     bool Accept(int peerIndex, const void* data, int len)
     {
@@ -200,7 +227,8 @@ public:
             remote.house != houses[peerIndex] || remote.role > Host ||
             (remote.seen & ~everyone) || !(remote.seen & bit) ||
             (remote.role == Host && hostIndex >= 0 && hostIndex != peerIndex) ||
-            ((local.seen & bit) && (remote.role == Host) != (hostIndex == peerIndex))) {
+            (remote.role != Host && hostIndex == peerIndex) ||
+            ((local.seen & bit) && remote.role == Host && hostIndex != peerIndex)) {
             failed = true;
             return true;
         }

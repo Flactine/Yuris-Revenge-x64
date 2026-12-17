@@ -947,7 +947,7 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
         Set_Battle_Hud(radar.data(), 4, {15, 0, 17, 2}, BattleHud::RadarSlot);
         Set_Battle_Hud(radar.data(), 4, {15, 3, 17, 5}, BattleHud::DrawerSlot);
         std::array<unsigned, client.cx * client.cy> expected{};
-        for (unsigned phase = 0; phase < 7; ++phase) {
+        for (unsigned phase = 0; phase < 9; ++phase) {
             battlePresentation.drawerWidth = phase < 2 ? 2 - phase : 0;
             battlePresentation.radarLift = phase == 1 ? 1 : 0;
             if (phase == 1) {
@@ -962,9 +962,11 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
             if (phase == 3) battlePresentation.crop = {2, 1, world.cx - 1, world.cy - 1};
             if (phase >= 4) {
                 battlePresentation.panelWidth = 2;
-                battlePresentation.shift = phase == 6 ? 0 : phase - 3;
+                battlePresentation.shift = phase >= 6 ? 0 : phase - 3;
                 Set_Battle_Hud(radar.data(), 4, {15, 0, 17, 2}, BattleHud::RadarSlot);
             }
+            if (phase == 7) battlePresentation.image = {2,0,10,9};
+            if (phase == 8) battlePresentation.image = {0,1,13,7};
             for (LONG y = 0; y < client.cy; ++y) for (LONG x = 0; x < client.cx; ++x) {
                 auto& pixel = expected[y * client.cx + x];
                 const auto hit = Map_Viewport_Point(viewport, logical, {x, y});
@@ -982,7 +984,18 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
                             else pixel = 0xff10141d;
                             continue;
                         }
-                        src = Map_Viewport_Point(dest, {world.cx - 3, world.cy - 2}, moved).logical;
+                        auto target = dest;
+                        if (phase >= 7) {
+                            target = battlePresentation.image;
+                            OffsetRect(&target, left, 0);
+                            if (!PtInRect(&target, moved)) {
+                                pixel = p.x >= 15 && p.y < 2 ?
+                                    (p.y ? (p.x == 15 ? 0xff0000ff : 0xffffffff)
+                                         : (p.x == 15 ? 0xffff0000 : 0xff00ff00)) : 0xff000000;
+                                continue;
+                            }
+                        }
+                        src = Map_Viewport_Point(target, {world.cx - 3, world.cy - 2}, moved).logical;
                         src.x += 2;
                         src.y++;
                     }
@@ -1032,9 +1045,61 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
     return 0;
 }
 
+int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr unsigned short key = 0xf81f;
+    constexpr unsigned short scene[]{0xf800, 0, 0, 0, 0, 0, 0xf800};
+    constexpr unsigned short white[]{0xffff};
+    constexpr unsigned short tip[]{0x001f, key, key, key, key};
+    constexpr auto slot = BattleHud::TooltipSlot;
+    constexpr std::uint32_t red = 0xffff0000, black = 0xff000000, blue = 0xff0000ff;
+    Set_Battle_Presentation({{7,1}, {7,1}, {0,0,7,1}, {0,0,7,1}});
+    if (FAILED(renderer.Upload(device, context, {scene, 7, 1, 14}))) return Fail("Upload tooltip test");
+    Set_Battle_Hud(white, 2, {3,0,4,1}, 2);
+    Set_Battle_Hud(tip, 10, {1,0,6,1}, slot);
+    auto& layer = battleHud.layers[slot];
+    // The impulse comes from an earlier HUD layer. The blue text stays sharp,
+    // and the two red end caps are never sampled or changed.
+    layer.backdropBlur = 5.0f / 3;
+    const std::uint32_t filtered[]{red, blue, 0xff303030, 0xff404040, 0xff303030, 0xff202020, red};
+    if (CompareDraw(renderer, device, context, 7, 1, filtered)) return Fail("Blur local tooltip");
+    layer.backdropBlur *= 7.0f / 11;
+    const std::uint32_t scaled[]{
+        black, black, black, black, black, black, black, black, black, black, black,
+        red, red, blue, 0xff202020, 0xff303030, 0xff404040, 0xff303030, 0xff202020, 0xff0c0c0c, red, red,
+        black, black, black, black, black, black, black, black, black, black, black};
+    if (CompareDraw(renderer, device, context, 11, 3, scaled)) return Fail("Scale tooltip clip");
+    layer.backdropBlur = 0;
+    const std::uint32_t unfiltered[]{red, blue, black, 0xffffffff, black, black, red};
+    if (CompareDraw(renderer, device, context, 7, 1, unfiltered)) return Fail("Disable tooltip blur");
+    layer.backdropOpacity = 100;
+    layer.backdropRGB = 0x123456;
+    constexpr std::uint32_t tint = 0xff123456;
+    const std::uint32_t tinted[]{red, blue, tint, tint, tint, tint, red};
+    if (CompareDraw(renderer, device, context, 7, 1, tinted)) return Fail("Opaque tooltip tint");
+    Set_Battle_Hud(nullptr, 0, {}, slot);
+    Set_Battle_Hud(tip, 10, {1,0,6,1}, slot - 1);
+    battleHud.layers[slot - 1].backdropBlur = 64;
+    if (CompareDraw(renderer, device, context, 7, 1, unfiltered)) return Fail("Ignore other HUD blur");
+    Set_Battle_Presentation({{1,7}, {1,7}, {0,0,1,7}, {0,0,1,7}});
+    if (FAILED(renderer.Upload(device, context, {scene, 1, 7, 2}))) return Fail("Vertical tooltip upload");
+    Set_Battle_Hud(white, 2, {0,3,1,4}, 2);
+    Set_Battle_Hud(tip, 2, {0,1,1,6}, slot);
+    layer.backdropBlur = 5.0f / 3;
+    if (CompareDraw(renderer, device, context, 1, 7, filtered)) return Fail("Vertical tooltip blur");
+    constexpr unsigned short full[]{key, 0x001f, key, key, key, key, key};
+    Set_Battle_Hud(full, 2, {0,0,1,7}, slot);
+    layer.backdropBlur = 64;
+    if (CompareDraw(renderer, device, context, 1, 7, unfiltered)) return Fail("No full-frame backdrop");
+    Set_Battle_Presentation();
+    std::puts("Tooltip backdrop clipping, tint, foreground and retained redraw passed.");
+    return 0;
+}
+
 int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
 {
     if (CheckBattlePresentation(renderer, device, context)) return 1;
+    if (CheckTooltipBackdrop(renderer, device, context)) return 1;
     constexpr std::uint32_t black = 0xff000000;
     constexpr std::uint32_t red = 0xffff0000;
     constexpr std::uint32_t green = 0xff00ff00;

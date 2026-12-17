@@ -21,6 +21,7 @@ struct BattlePresentation {
     UINT shift{}, panelWidth{}, panelHeight{};
     UINT drawerWidth{}, radarLift{};
     bool smoothDownscale{};
+    RECT image{}; // Local letterbox destination. Empty uses the entire logical world.
 
     bool Matches(UINT width, UINT height) const noexcept
     {
@@ -45,9 +46,12 @@ struct BattleHud {
         std::uint64_t revision;
         UINT backdropOpacity; // Optional black backing for RGB565 text. Percentage.
         UINT opacity = 1000; // Keyed foreground opacity in thousandths.
+        float backdropBlur{}; // Tooltip only, in logical pixels (0..64).
+        UINT backdropRGB{}; // Tooltip tint in 0xRRGGBB, beneath keyed text.
     };
     static constexpr unsigned DrawerSlot = 4;
     static constexpr unsigned RadarSlot = 5;
+    static constexpr unsigned TooltipSlot = 10;
     static constexpr unsigned CinemaTopSlot = 12;
     static constexpr unsigned CinemaBottomSlot = CinemaTopSlot + 1;
     static constexpr unsigned CinemaPanelSlot = CinemaBottomSlot + 1;
