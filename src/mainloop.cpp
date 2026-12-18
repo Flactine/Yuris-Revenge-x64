@@ -1325,6 +1325,10 @@ void Keyboard_Process(KeyNumType & input)
 				static_cast<unsigned char>(original) == hold.key) hold.Cancel();
 		}
 	} release{input};
+	// Movies consume Escape-up directly from the keyboard queue. Only
+	// suppress it here, before it can request another options dialog.
+	if (UserInputLocked && (input & (WWKEY_BTN_BIT | KN_RLSE_BIT | 0xff)) == (KN_ESC | KN_RLSE_BIT))
+		return;
 #endif
 	Message_Input(input);
 	if (input == KN_NONE) {
@@ -1362,6 +1366,13 @@ void Keyboard_Process(KeyNumType & input)
 	if (plain == KN_ESC) {
 		Queue_Options();
 	} else if (plain == KN_TAB) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (input & (KN_RLSE_BIT | WWKEY_ALT_BIT)) return;
+		if (Session.Type == GAME_NORMAL) {
+			SpecialDialog = SpecialDialogType(9); // Restate_Mission, as on the radar button.
+			return;
+		}
+#endif
 		Map.Zoom_Mode_Control();
 	} else if (plain == KN_LEFT) {
 		DAT_00ABCE14 = (input & KN_RLSE_BIT) ? (DAT_00ABCE14 & ~0x100) : (DAT_00ABCE14 | 0x100);

@@ -129,7 +129,19 @@ bool WWKeyboardClass::Put(unsigned short key)
 bool WWKeyboardClass::Put_Key_Message(unsigned short vk_key, bool release)
 {
 	if (!ChronoScreenEffect::Active()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (UserInputLocked && vk_key == VK_TAB) {
+			// Keep the playback key state balanced without queuing a release.
+			if (release) {
+				Set_Key_State(VK_TAB, true);
+				return true;
+			}
+			if (FUN_0053EC70(VK_MENU) & 0x8000) return true;
+		}
+		if (!UserInputLocked || vk_key == VK_ESCAPE || vk_key == VK_TAB) {
+#else
 		if (!UserInputLocked || vk_key == VK_ESCAPE) {
+#endif
 			Set_Key_State(vk_key, release);
 
 			if (!Is_Mouse_Key(vk_key) && !Is_Wheel_Key(vk_key)) {

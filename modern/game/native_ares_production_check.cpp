@@ -145,6 +145,7 @@ HRESULT __fastcall Speech_Load(IStream *);
 #include "ares_tunnels_check.inc"
 #include "ares_debug_keys_check.inc"
 #include "performance_hud_check.inc"
+#include "spawn_input_check.inc"
 #include "save_state_check.inc"
 #include "game/spawn_progress.h"
 void Init_Random(void);
@@ -1196,6 +1197,7 @@ int main(int argc, char** argv)
     AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");
     HouseClass owner(&country);
     owner.Credits = 10000;
+    YR::Tests::SpawnerInput::Run(Check, owner);
     YR::Tests::PowerCommand::Run(Check, owner);
     YR::Tests::PowerOverlayCheck::Run(Check, owner, rules);
     YR::Tests::PowerAI::Run(Check);
