@@ -36,8 +36,16 @@ enum {
     PH_BUILDING_WAYPOINTS = 1u << 30, // Global; buildings can be selected for waypoint planning.
     PH_CRATE_REROLL = 1u << 31, // Unit policy: CrateGoodie can reroll random unit crates.
     PH_ADJACENT_WALL_DAMAGE = 1u << 15, // Global summary only; type values use PH_NO_RELOAD_TEMPORAL_SET.
-    PH_ENGINEER_REPAIR = 1u << 9, // Global summary only: configure_engineer_repair supplies a limit.
-    PH_REPAIRED_SOUND_SET = 1u // PhobosEngineerRepairV1.repairedSound overrides the global sound.
+    PH_ENGINEER_REPAIR = 1u << 9, // Global summary only; callback results use it below.
+    PH_REPAIRED_SOUND_SET = 1u, // PhobosEngineerRepairV1.repairedSound overrides the global sound.
+    PH_NO_KICK_OUT_PASSENGERS = 1u << 10, // Weapon policy: firing keeps carried passengers aboard.
+    PH_ALLOW_DAMAGE_ON_SELF = 1u << 11, // Warhead policy: explosions damage their owner.
+    PH_HAS_IGNORE_FOR_BASE_CENTER = 1u << 12, // Global summary only; type values use PH_FREE_MCV's bit.
+    PH_IGNORE_FOR_BASE_CENTER = 1u << 24, // Type policy: omit this type from base-center calculations.
+    PH_TECHNO_CAP_ENGINEER_REPAIR = 1u << 7,
+    PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS = 1u << 8,
+    PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF = 1u << 9,
+    PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER = 1u << 10
 };
 typedef struct PhobosCrateOptionsV1 {
     int32_t unitCrateVehicleCap;
@@ -77,6 +85,8 @@ typedef struct PhobosTechnoPolicyV1 {
     // Optional tail. Called once per infantry and building type; find_sound resolves a borrowed name.
     uint32_t (__cdecl *configure_engineer_repair)(const YR_SidebarConfigV2*, int32_t kind, const char* section,
         int32_t (__cdecl *find_sound)(const char*), PhobosEngineerRepairV1* value);
+    // Optional tail. Capabilities not implied by the original callback layout.
+    uint32_t capabilities;
 } PhobosTechnoPolicyV1;
 #pragma pack(pop)
 #ifdef __cplusplus

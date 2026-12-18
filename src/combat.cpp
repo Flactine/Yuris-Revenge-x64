@@ -32,6 +32,7 @@
 #include "game/cell_spread.h"
 #include "game/ares_emp.h"
 #include "game/ares_operator.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #include "overtype.h"
 #include "ovrlight.h"
@@ -217,6 +218,9 @@ int __fastcall Explosion_Damage(
 				for (int index = 0; index < bin.Count(); ++index) {
 					auto* techno = bin[index];
 					if (!techno || !techno->IsActive || !techno->IsDown || techno->Strength <= 0) continue;
+					if (techno == source && !GameExtensions::AreaDamageAllowsSelf(
+						source->Techno_Type_Class()->DamageSelf,
+						GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead), false)) continue;
 					distance = coord.Distance_To(techno->PositionCoord);
 					if (distance > range) continue;
 					if (close && distance < 0x55 && techno->IsIronCurtained() && !techno->ForceShielded) blocked = true;
@@ -326,10 +330,15 @@ int __fastcall Explosion_Damage(
 
 		for (; object; object = object->Next) {
 #endif
-			if ((object != source ||
-				 source->Techno_Type_Class()->DamageSelf ||
-				 crush) &&
-				object->IsActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool selfDamageAllowed = object != source || GameExtensions::AreaDamageAllowsSelf(
+				source->Techno_Type_Class()->DamageSelf,warhead &&
+				GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead),crush);
+#else
+			const bool selfDamageAllowed = object != source ||
+				source->Techno_Type_Class()->DamageSelf || crush;
+#endif
+			if (selfDamageAllowed && object->IsActive) {
 				if (object->Fetch_RTTI() == RTTI_UNIT &&
 					Scen->Special.IsHarvesterImmune) {
 					if (Rule->HarvesterUnit.Is_In_List(

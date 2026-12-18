@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #include <math.h>
 #include "aircraft.h"
@@ -949,8 +950,15 @@ static inline void Reveal_Aircraft_Coord(Coord coord, int range, HouseClass *hou
 BulletClass * AircraftClass::Fire_At(AbstractClass * target, int which)
 {
 	if (Cargo.Is_Something_Attached()) {
-		Paradrop_Cargo();
-		return 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto * data = Get_Class_Weapon_Data(which);
+		if (GameExtensions::WeaponPolicy::KickOutPassengers(data ? data->Weapon : nullptr)) {
+#endif
+			Paradrop_Cargo();
+			return 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+#endif
 	}
 	BulletClass * bullet = BASECLASS::Fire_At(target, which);
 	if (bullet) {

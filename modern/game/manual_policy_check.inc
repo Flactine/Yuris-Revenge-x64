@@ -472,6 +472,108 @@ static void CheckCrateOptionsPolicy()
     Session.Type = mode;
 }
 
+static void CheckRoundOnePolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    constexpr uint32_t roundOneCapabilities = PH_TECHNO_CAP_ENGINEER_REPAIR |
+        PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS | PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF |
+        PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER;
+    Verify(sizeof(PhobosTechnoPolicyV1) == 88 &&
+        !TechnoPolicy::CapabilityMask(80,~0u) &&
+        TechnoPolicy::CapabilityMask(sizeof(PhobosTechnoPolicyV1),~0u) == roundOneCapabilities &&
+        (TechnoPolicy::Capabilities() & roundOneCapabilities) == roundOneCapabilities,
+        "optional capabilities require the extended policy table and ignore unknown bits");
+    Verify(!AreaDamageAllowsSelf(false,false,false) &&
+        AreaDamageAllowsSelf(false,true,false) && AreaDamageAllowsSelf(true,false,false) &&
+        AreaDamageAllowsSelf(false,false,true),
+        "only a self-damaging type, a permitting warhead or crush damage admits the explosion source");
+
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules","HealBaseNoScatter","no");
+    WarheadTypeClass friendly("P4_SELF_DAMAGE");
+    rules.Put_String(friendly.Name(),"AllowDamageOnSelf","yes");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(WarheadPolicy::AllowDamageOnSelf(&friendly) &&
+        (TechnoRules().features & PH_ALLOW_DAMAGE_ON_SELF),
+        "AllowDamageOnSelf enables self damage and enters the rule summary");
+    map.Put_String(friendly.Name(),"AllowDamageOnSelf","no");
+    ConfigureScenarioDisplay(&map);
+    Verify(!WarheadPolicy::AllowDamageOnSelf(&friendly) &&
+        !(TechnoRules().features & PH_ALLOW_DAMAGE_ON_SELF),
+        "a map AllowDamageOnSelf override removes self damage");
+    map.Clear();
+
+    WeaponTypeClass gun("P4_KICK");
+    rules.Put_String(gun.Name(),"KickOutPassengers","no");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(!WeaponPolicy::KickOutPassengers(&gun) &&
+        (TechnoRules().features & PH_NO_KICK_OUT_PASSENGERS),
+        "KickOutPassengers=false disables passenger ejection and enters the rule summary");
+    map.Put_String(gun.Name(),"KickOutPassengers","yes");
+    ConfigureScenarioDisplay(&map);
+    Verify(WeaponPolicy::KickOutPassengers(&gun) &&
+        !(TechnoRules().features & PH_NO_KICK_OUT_PASSENGERS),
+        "a map KickOutPassengers override restores passenger ejection");
+    map.Clear();
+    rules.Clear();
+    rules.Put_String("CrateRules","HealBaseNoScatter","no");
+    rules.Put_String("General","AircraftWeapon.KickOutPassengers","no");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(!WeaponPolicy::KickOutPassengers(&gun),"KickOutPassengers inherits the General setting");
+    rules.Put_String(gun.Name(),"KickOutPassengers","yes");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(WeaponPolicy::KickOutPassengers(&gun),
+        "a per-weapon KickOutPassengers setting overrides the General setting");
+
+    UnitTypeClass ignoredUnit("P4_IGNORE_UNIT");
+    BuildingTypeClass ignoredBuilding("P4_IGNORE_BLD");
+    rules.Put_String(ignoredUnit.Name(),"IgnoreForBaseCenter","yes");
+    rules.Put_String(ignoredBuilding.Name(),"IgnoreForBaseCenter","yes");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(TechnoPolicy::IgnoreForBaseCenter(&ignoredUnit) &&
+        TechnoPolicy::IgnoreForBaseCenter(&ignoredBuilding) &&
+        TechnoFlag(&ignoredUnit,PH_IGNORE_FOR_BASE_CENTER) &&
+        (TechnoRules().features & PH_HAS_IGNORE_FOR_BASE_CENTER),
+        "IgnoreForBaseCenter indexes eligible types and enters the rule summary");
+    map.Put_String(ignoredUnit.Name(),"IgnoreForBaseCenter","no");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoPolicy::IgnoreForBaseCenter(&ignoredUnit) &&
+        TechnoPolicy::IgnoreForBaseCenter(&ignoredBuilding),
+        "a map IgnoreForBaseCenter override applies per type");
+    rules.Put_String(friendly.Name(),"AllowDamageOnSelf","yes");
+    rules.Put_String(gun.Name(),"KickOutPassengers","no");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved) && saved.ValidEntries() &&
+        saved.header.warheads > 0 && saved.header.weapons > 0,
+        "new policy features validate in the structured save block");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr,TRUE,&memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
+        saved.Write(file) && loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
+        loaded.ValidEntries(),
+        "new policy features round trip through structured storage");
+    ClearScenarioDisplay();
+    {
+        NativeSave::PolicyRestore restoring(loaded);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == active && !TechnoPolicy::IgnoreForBaseCenter(&ignoredUnit) &&
+        TechnoPolicy::IgnoreForBaseCenter(&ignoredBuilding) &&
+        WarheadPolicy::AllowDamageOnSelf(&friendly) && !WeaponPolicy::KickOutPassengers(&gun),
+        "restoring new policy features retains their lookups and digest");
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
 static void CheckWarheadPolicy()
 {
     using namespace GameExtensions;
@@ -1098,8 +1200,9 @@ static void CheckEngineerPolicy(HouseClass& player)
         EngineerRepairHealth(0,0,50) == 0,
         "engineer repair amounts respect full, bounded and percentage modes");
     ClearScenarioDisplay();
-    Verify((TechnoPolicy::Capabilities() & 128u) != 0 &&
-        !TechnoPolicy::EngineerRenovate(site,&engineerType),
+    Verify((TechnoPolicy::Capabilities() & PH_TECHNO_CAP_ENGINEER_REPAIR) != 0,
+        "engineer repair publishes its capability");
+    Verify(!TechnoPolicy::EngineerRenovate(site,&engineerType),
         "unconfigured engineer repair retains the native renovation path");
 
     const auto originalSound = Rule->BuildingRepairedSound;

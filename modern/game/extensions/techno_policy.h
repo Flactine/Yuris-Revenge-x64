@@ -39,9 +39,14 @@ inline int EngineerRepairHealth(int health, int maximum, int amount) noexcept
     const double fraction = std::clamp(double(health) / maximum - double(amount) / 100.0,0.0,1.0);
     return static_cast<int>(std::round(double(maximum) * fraction));
 }
+inline bool AreaDamageAllowsSelf(bool typeAllows, bool warheadAllows, bool crush) noexcept
+{
+    return typeAllows || warheadAllows || crush;
+}
 
 namespace TechnoPolicy {
 bool Available();
+uint32_t CapabilityMask(uint32_t tableSize, uint32_t advertised) noexcept;
 uint32_t Capabilities();
 bool Authorized() noexcept;
 bool Begin();
@@ -59,6 +64,7 @@ int CrateVehicleCap(int legacy) noexcept;
 int FreeMCVCreditsThreshold(int legacy) noexcept;
 int AdjacentWallDamage(int legacy) noexcept;
 float CrateGoodieRerollChance(const TechnoTypeClass* type) noexcept;
+bool IgnoreForBaseCenter(const TechnoTypeClass* type) noexcept;
 void FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which);
 void FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept;
 bool EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept;
@@ -67,10 +73,12 @@ bool EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) 
 namespace WarheadPolicy {
 bool Available();
 bool SuppressKill(const WarheadTypeClass* type) noexcept;
+bool AllowDamageOnSelf(const WarheadTypeClass* type) noexcept;
 }
 
 namespace WeaponPolicy {
 bool Available();
 bool BurstNoDelay(const WeaponTypeClass* type) noexcept;
+bool KickOutPassengers(const WeaponTypeClass* type) noexcept;
 }
 }

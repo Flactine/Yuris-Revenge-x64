@@ -14,6 +14,7 @@
 #include "game/extensions/line_placement.h"
 #include "game/extensions/build_range.h"
 #include "game/extensions/range_policy.h"
+#include "game/extensions/techno_policy.h"
 #include "game/phobos_ai.h"
 #include "game/map_pack.h"
 #include "b64pipe.h"
@@ -2401,6 +2402,7 @@ void DisplayClass::Compute_Start_Pos(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const Coord pos = tech->PositionCoord;
 			if (!YR::AI::Valid_Start_Position(pos)) continue;
+			if (GameExtensions::TechnoPolicy::IgnoreForBaseCenter(tech->Techno_Type_Class())) continue;
 			x += pos.X;
 			y += pos.Y;
 #else

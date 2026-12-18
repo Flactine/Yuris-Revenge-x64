@@ -2692,7 +2692,11 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 #endif
 	ResultType res = RESULT_NONE;
 
-	if (this != source || source->Techno_Type_Class()->DamageSelf) {
+	if (this != source || source->Techno_Type_Class()->DamageSelf
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| (warhead && GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead))
+#endif
+		) {
 		float healthratio = HealthRatio;
 		int shapenum = Shape_Number();
 

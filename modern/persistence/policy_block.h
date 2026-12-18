@@ -49,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 23, semantics{}, counts[4]{};
+    uint32_t schema = 24, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -177,18 +177,22 @@ struct PolicyBlock {
         if (limitGroups.size()!=header.limitGroups || limitTerms.size()!=header.limitTerms) return false;
         if (warheads.size()!=header.warheads) return false;
         if (weapons.size()!=header.weapons) return false;
-        bool noKill=false;
+        bool warheadFeature=false;
         for (const auto& w : warheads) {
-            if (!w.name[0] || (w.flags & ~uint32_t(PH_NO_KILL))) return false;
-            noKill |= (w.flags & PH_NO_KILL) != 0;
+            constexpr unsigned mask = PH_NO_KILL | PH_ALLOW_DAMAGE_ON_SELF;
+            if (!w.name[0] || (w.flags & ~uint32_t(mask))) return false;
+            if ((w.flags & PH_ALLOW_DAMAGE_ON_SELF) && !(available & 512u)) return false;
+            warheadFeature |= (w.flags & mask) != 0;
         }
-        if (!warheads.empty() && !noKill) return false;
-        bool noDelay=false;
+        if (!warheads.empty() && !warheadFeature) return false;
+        bool weaponFeature=false;
         for (const auto& w : weapons) {
-            if (!w.name[0] || (w.flags & ~uint32_t(PH_BURST_NO_DELAY))) return false;
-            noDelay |= (w.flags & PH_BURST_NO_DELAY) != 0;
+            constexpr unsigned mask = PH_BURST_NO_DELAY | PH_NO_KICK_OUT_PASSENGERS;
+            if (!w.name[0] || (w.flags & ~uint32_t(mask))) return false;
+            if ((w.flags & PH_NO_KICK_OUT_PASSENGERS) && !(available & 256u)) return false;
+            weaponFeature |= (w.flags & mask) != 0;
         }
-        if (!weapons.empty() && !noDelay) return false;
+        if (!weapons.empty() && !weaponFeature) return false;
         if (unitCrateRerollValues.size()!=header.unitCrateRerolls) return false;
         bool reroll=false;
         for (const auto bits : unitCrateRerollValues) {
@@ -258,13 +262,14 @@ struct PolicyBlock {
             constexpr unsigned approach = PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET;
             const unsigned mask = (i >= units && i < end ? 31u : 5u) | approach;
             const unsigned drop = (e.flags & DropMask) >> DropShift;
-            if (e.flags & ~(mask | DropMask | timerFlags) || !e.name[0] ||
+            if (e.flags & ~(mask | DropMask | timerFlags | uint32_t(PH_IGNORE_FOR_BASE_CENTER)) || !e.name[0] ||
                 ((e.flags & PH_APPROACH_STOP_IN_RANGE) && !(e.flags & PH_APPROACH_STOP_IN_RANGE_SET)) ||
                 ((e.flags & PH_NO_REARM_UNDER_EMP) && !(e.flags & PH_NO_REARM_UNDER_EMP_SET)) ||
                 ((e.flags & PH_NO_REARM_TEMPORAL) && !(e.flags & PH_NO_REARM_TEMPORAL_SET)) ||
                 ((e.flags & PH_NO_RELOAD_UNDER_EMP) && !(e.flags & PH_NO_RELOAD_UNDER_EMP_SET)) ||
                 ((e.flags & PH_NO_RELOAD_TEMPORAL) && !(e.flags & PH_NO_RELOAD_TEMPORAL_SET)) ||
                 ((e.flags & timerFlags) && !(available & 16u)) ||
+                ((e.flags & PH_IGNORE_FOR_BASE_CENTER) && !(available & 1024u)) ||
                 (e.engineerRepairAmount && (!(available & 128u) || (i >= units && i < buildings))) ||
                 drop > 19 || (drop && header.mapVersion < 20)) return false;
         }
@@ -272,7 +277,7 @@ struct PolicyBlock {
     }
     bool Write(IStorage* storage) {
         if (!storage || !ValidHeader(1u | (header.warheads ? 2u : 0u) |
-            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u,header.mapVersion) ||
+            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u | 256u | 512u | 1024u,header.mapVersion) ||
             Count() != data.size() || !ValidEntries()) return false;
         IStreamPtr stream;
         header.checksum = Checksum();

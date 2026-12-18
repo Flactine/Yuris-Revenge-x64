@@ -17,6 +17,7 @@
 #include "game/extensions/tech_routes.h"
 #include "game/extensions/build_limits.h"
 #include "game/extensions/placing.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
@@ -3763,7 +3764,8 @@ void HouseClass::Recalc_Center(void)
 	if (CurBuildings > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto eligible = [](BuildingClass const *b) {
-			return b && !b->IsInLimbo && b->Strength > 0 && YR::AI::Valid_Start_Position(b->PositionCoord);
+			return b && !b->IsInLimbo && b->Strength > 0 && YR::AI::Valid_Start_Position(b->PositionCoord) &&
+				!GameExtensions::TechnoPolicy::IgnoreForBaseCenter(b->Class);
 		};
 		long long x = 0, y = 0, count = 0;
 #else
