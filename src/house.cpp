@@ -9796,6 +9796,10 @@ void HouseClass::Cheer(void)
 			techno->Cheer(false);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Local preference only. All peers still process the same unit animations.
+	if (!Session.Cheer_Sound_Enabled()) return;
+#endif
 	VocClass::PlayGlobal(Rule->CheerSound, 1.0f, 0x2000);
 }
 

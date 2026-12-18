@@ -393,6 +393,27 @@ static void SpawnConfigChecks()
         !cfg.TauntRecipient(8, allowed), "taunts skip muted, local and non-human slots");
     allowed[0] = true;
     Check(cfg.TauntRecipient(0, allowed), "taunts resume for an unmuted connection by its MultiN slot");
+    {
+        const auto mode = Session.Type;
+        const bool lan = Session.LANTaunts, wol = Session.WOLTaunts;
+        Session.Type = GAME_IPX;
+        Session.LANTaunts = false;
+        Session.WOLTaunts = true;
+        Check(!Session.Cheer_Sound_Enabled(), "muted LAN taunts silence the house cheer");
+        Session.LANTaunts = true;
+        Session.WOLTaunts = false;
+        Check(Session.Cheer_Sound_Enabled(), "unmuting LAN taunts restores the cheer immediately");
+        Session.Type = GAME_INTERNET;
+        Check(!Session.Cheer_Sound_Enabled(), "Internet cheers follow the separate WOL taunt switch");
+        Session.LANTaunts = false;
+        Session.Type = GAME_NORMAL;
+        Check(Session.Cheer_Sound_Enabled(), "campaign cheers ignore multiplayer mute flags");
+        Session.Type = GAME_SKIRMISH;
+        Check(Session.Cheer_Sound_Enabled(), "skirmish cheers ignore multiplayer mute flags");
+        Session.Type = mode;
+        Session.LANTaunts = lan;
+        Session.WOLTaunts = wol;
+    }
     const auto direct = room + "Host=True\n" + first + peer + second + houses;
     Check(parse(direct + "[HandicapDifficulty]\nMulti1=2\nMulti2=1\nMulti3=0\n") &&
         cfg.slots[cfg.players[0].house].handicapDifficulty == 1 &&

@@ -108,7 +108,7 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 | `[Options]` | `SkipScoreScreen=yes` | 默认跳过多人结算（含遭遇战）。`spawn.ini` 的 `[Settings] SkipScoreScreen` 优先，明确写 `no` 可恢复结算。战役结算不受影响。 |
 | `[Options]` | `DisableEdgeScrolling=yes` | 关闭鼠标触边滚屏。保留键盘、右键拖动和雷达定位，不改变地图自身的滚屏许可。 |
 | `[Options]` | `AllowChat=no` | 联机开局静音所有席位，参战者可在外交面板逐个恢复。转入观战时重新应用本机偏好。房间的 `DisableChat=yes` 仍禁止收发聊天。 |
-| `[Options]` | `AllowTaunts=no` | 联机开局关闭语音嘲讽的发送和播放。省略时沿用现有 LAN 偏好。 |
+| `[Options]` | `AllowTaunts=no` | 联机开局关闭语音嘲讽的发送和播放，同时静音全军喝彩音效。外交面板中的嘲讽开关立即生效。喝彩动作、战役和普通遭遇战不受影响。省略时沿用现有 LAN 偏好。 |
 | `[Video]` | `Video.Windowed=yes` 和 `NoWindowFrame=yes` | 同时开启时，DX11 窗口居中且无边框，沿用游戏分辨率。仅影响窗口模式，不覆盖 `-FULLSCREEN`。 |
 | `[Debug]` | `DumpTypes=yes` | 载入成功后向游戏目录导出 `DumpRulesTypes.ini`。也可临时使用 `-SPAWN -DumpTypes`，命令行优先。默认关闭。 |
 | `[Debug]` | `MPDebug=yes` | 在联机或 `ForceMultiplayer` 中启用原生同步诊断，优先于 `[Options] MPDEBUG`。快速匹配始终关闭。 |
