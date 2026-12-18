@@ -9,6 +9,9 @@
 #include "dialog_paint_budget.h"
 #include "game/spawn.h"
 #include "game/ares_csf.h"
+#include "game/coop_briefing.h"
+#include "resource_ids.h"
+extern int VideoModeWidth, VideoModeHeight, SidebarWidth;
 #endif
 #include "goptions.h"
 #include "_keyboar.h"
@@ -280,6 +283,21 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 
 // FUNCTION: GAMEMD 0x004F11B0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Add_Coop_Briefing(HWND window, WORD resource)
+{
+	const auto* cfg = YR::Spawn::Current();
+	if ((resource != IDD_OPT_CTRL_SP && resource != IDD_OPT_CTRL_MP) ||
+		!YR::Spawn::Cooperative(cfg) || !cfg->coopBriefing[0] || GetDlgItem(window, YR::Spawn::CoopBriefingLabel)) return;
+	RECT native{61, 45, 362, 310}; // Dialog 268, in dialog units.
+	if (!MapDialogRect(window, &native)) return;
+	const auto area = YR::Spawn::BriefingArea(VideoModeWidth, VideoModeHeight, SidebarWidth, native);
+	if (IsRectEmpty(&area)) return;
+	CreateWindowExA(WS_EX_TRANSPARENT, "Static", "GUI:Blank", WS_CHILD | WS_VISIBLE,
+		area.left, area.top, area.right - area.left, area.bottom - area.top, window,
+		reinterpret_cast<HMENU>(INT_PTR(YR::Spawn::CoopBriefingLabel)),
+		reinterpret_cast<HINSTANCE>(GetWindowLongPtr(window, GWLP_HINSTANCE)), nullptr);
+}
+
 INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -287,6 +305,8 @@ BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	// Register the label with the normal owner-drawn controls.
+	if (message == WM_INITDIALOG && lparam) Add_Coop_Briefing(window, *reinterpret_cast<const WORD*>(lparam));
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
 	BOOL rc = UI::StandardWndProc(window, message, wparam, lparam);
@@ -301,6 +321,16 @@ BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 	switch (message) {
 
 		case 0x497:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const auto* cfg = YR::Spawn::Current(); YR::Spawn::Cooperative(cfg)) {
+				if (auto label = GetDlgItem(window, YR::Spawn::CoopBriefingLabel)) {
+					const auto* text = StringTable::LoadString(cfg->coopBriefing, nullptr, __FILE__, __LINE__);
+					if (text && *text && wcsncmp(text, L"MISSING:", 8))
+						SendMessage(label, 0x4b2, 0, reinterpret_cast<LPARAM>(text));
+					else ShowWindow(label, SW_HIDE);
+				}
+			}
+#endif
 			Game_Options_On_INITDIALOG(window);
 			break;
 

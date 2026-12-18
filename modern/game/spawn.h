@@ -6,6 +6,7 @@
 #include "../network/spawn_delivery.h"
 
 class HouseClass;
+class INIClass;
 struct NodeNameType;
 
 namespace YR::Spawn {
@@ -29,8 +30,10 @@ struct Config {
     char scenario[260] = "spawnmap.ini", saveGame[260]{};
     char savedGameDir[260] = "Saved Games";
     char missionSection[260]{};
-    char mapID[260]{}; // Original client map, for artwork lookup only.
-    bool coopLoading = false;
+    char mapID[260]{}; // Original client map for artwork and briefing lookup.
+    bool coopLoading = false; // Requested mode, before replacing the legacy lobby.
+    char coopBriefing[256]{}; // Presentation only. Never retain a string table pointer.
+    void ReadCoopBriefing(const INIClass& ini);
 
     static constexpr std::string_view MapStem(std::string_view path)
     {
@@ -179,6 +182,10 @@ void FlushStatistics();
 bool Failed();
 void Enable();
 const Config* Current();
+inline bool Cooperative(const Config* cfg = Current())
+{
+    return cfg && cfg->HasRoster() && cfg->coopLoading;
+}
 inline bool LocalMultiplayer()
 {
     const auto* cfg = Current();

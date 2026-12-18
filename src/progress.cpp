@@ -107,6 +107,12 @@ ProgressScreenClass::ProgressScreenClass(void) :
 	PlayerCount(0), Field62(false), Dialog(0), Pos(0, 0), Field70(false),
 	Field78(-1), Percentage(0), Side(-1)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A local progress screen can receive a report before any art or callback is bound.
+	Callback = nullptr;
+	Field71 = false;
+	GraphicDrawer = nullptr;
+#endif
 	int count = MAX_PLAYERS;
 	for (int i = 0; i < count; i++) {
 		PlayerProgress[i] = 0;

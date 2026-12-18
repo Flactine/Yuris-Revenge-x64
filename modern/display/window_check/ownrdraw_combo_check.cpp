@@ -260,6 +260,11 @@ void Check_Reading(HWND parent, int dialog, int id)
     HWND label = CreateWindowExA(WS_EX_TRANSPARENT, "Static", "", WS_CHILD | WS_VISIBLE,
         32, 40, 180, 115, parent, reinterpret_cast<HMENU>(INT_PTR(id)), ProgramInstance, nullptr);
     Require(label && OwnerDraw::InitializeCtrl(label, 0), "subclass reading label");
+    if (id == YR::Spawn::CoopBriefingLabel) {
+        YR::Display::PauseControls area{};
+        Require(YR::Display::Pause_Control_Area(parent, dialog, area) && area.left <= 32 &&
+            area.top <= 40 && area.right >= 212 && area.bottom >= 155, "DX11 reserves co-op text and scrollbar");
+    }
     auto* data = Find_Data(label);
     Require(data && data->Font, "reading font");
     data->Static.textColor = RGB(255,255,255);
@@ -336,6 +341,10 @@ void Check_Reading_Controls(HWND parent)
     const bool wasFocused = GameInFocus;
     GameInFocus = true;
     g_TopWindow = parent;
+    constexpr auto compactArea = YR::Spawn::BriefingArea(640, 480, 168, {0, 0, 480, 430});
+    static_assert(compactArea.left > 0 && compactArea.right < 472 && compactArea.top > 0 && compactArea.bottom < 448);
+    Check_Reading(parent, IDD_OPT_CTRL_SP, YR::Spawn::CoopBriefingLabel);
+    Check_Reading(parent, IDD_OPT_CTRL_MP, YR::Spawn::CoopBriefingLabel);
     Check_Reading(parent, 268, 1767);
     Check_Reading(parent, IDD_OPT_KEYBOARD, IDC_KEY_DESCRIPTION);
     g_TopWindow = oldDialog;
@@ -406,7 +415,7 @@ int main()
         std::fprintf(stderr, "FAIL %s\n", error.what());
         return 1;
     }
-    std::puts("PASS multiplayer save button drawing and help, briefing and hotkey scrolling, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
+    std::puts("PASS co-op briefing scroll and DX11 bounds, multiplayer save button drawing and help, briefing and hotkey scrolling, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
         "disabled controls, screen-switch capture loss, replacement capture, scrollbar handoff, cancellation, "
         "creation failure/retry and popup/owner destruction through the real modal dispatcher (20 hidden Win32 controls), "
         "and first-frame publication before the nested map-selection wait");

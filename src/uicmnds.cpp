@@ -10,6 +10,7 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/type_select.h"
+#include "game/spawn.h"
 #endif
 
 extern bool AllowVoice;
@@ -504,6 +505,10 @@ place:
 // FUNCTION: GAMEMD 0x00731840
 void __fastcall FUN_00731840(int house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The alliance hotkey shares this entry point with diplomacy checkboxes.
+	if (YR::Spawn::Cooperative()) return;
+#endif
 	if (Session.Type != GAME_NORMAL && !Scen->Special.IsAllianceFixed && Rule->AlliesAllowed && Rule->AllyChangeAllowed) {
 		OutList.Add(EventClass(PlayerPtr->HeapID, (unsigned char)EventClass::ALLY, house));
 	}

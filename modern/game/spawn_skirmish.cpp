@@ -194,6 +194,14 @@ bool PrepareSkirmish(Config& config)
     // Keep the requested loading screen even when the client supplies the
     // teams and the engine cannot enter the old two-player campaign lobby.
     config.coopLoading = mode && mode->vt_entry_08();
+    if (config.coopLoading && !config.readMissionSection) {
+        // Resolve once on entry, not on every pause or menu redraw.
+        config.coopBriefing[0] = 0;
+        CCFileClass file(MissionFile("MISSIONMD.INI"));
+        CCINIClass mission;
+        if (file.Is_Available() && mission.Load(file, false, false))
+            config.ReadCoopBriefing(mission);
+    }
     if (!mode || mode->vt_entry_04() || !mode->IsAIAllowed())
         mode = MultiplayerGameMode::Get(1);
     if (!mode || mode->vt_entry_04() || !mode->IsAIAllowed())

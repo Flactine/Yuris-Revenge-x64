@@ -617,6 +617,11 @@ void RadarClass::AI(KeyNumType & input, Point2D const & xy)
 #endif
 
 	if (input == 0x80F2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::Cooperative()) {
+			SpecialDialog = SDLG_SPECIAL;
+		} else
+#endif
 		if (Session.Type != GAME_NORMAL && !((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode && Session.MPGameMode->vt_entry_08() && Session.MPGameMode->vt_entry_04())) {
 			SpecialDialog = SDLG_SPECIAL;
 		} else {
@@ -2465,6 +2470,9 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 			Clear_Diplomacy_Label(dialog, DiplomacyKillsIDs[slot]);
 		}
 		bool hasAllianceControls = false, hasChatControls = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool fixedCoop = YR::Spawn::Cooperative() && !Session.MultiplayerObserver && DAT_00AC1198 != PlayerPtr;
+#endif
 		int count = Houses.Count();
 		for (slot = 1; slot < 8; slot++) {
 			int allianceID = DiplomacyAllianceIDs[slot];
@@ -2477,7 +2485,11 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 			}
 			HouseClass * house;
 			if (houseIndex < count && (house = Houses[houseIndex]) != NULL && house->Class->IsMultiplay) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!fixedCoop && (!Rule->AlliesAllowed || DAT_00AC1198 == PlayerPtr || Session.WOLWelcomeChoice == 2)) {
+#else
 				if (!Rule->AlliesAllowed || DAT_00AC1198 == PlayerPtr || Session.WOLWelcomeChoice == 2) {
+#endif
 					ShowWindow(allianceControl, SW_HIDE);
 				} else {
 					FUN_00603DB0(allianceControl, true);
@@ -2485,7 +2497,11 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 					SendMessage(allianceControl, BM_SETCHECK, ally, 0);
 					FUN_00603DD0(allianceControl, house->Is_Ally(PlayerPtr));
 					hasAllianceControls = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (fixedCoop || Session.MultiplayerObserver || !house->Is_Human_Player()) {
+#else
 					if (Session.MultiplayerObserver || !house->Is_Human_Player()) {
+#endif
 						EnableWindow(allianceControl, FALSE);
 					}
 				}
@@ -2580,6 +2596,9 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 #endif
 			}
 		} else if (Is_Diplomacy_Control(DiplomacyAllianceIDs, id)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Spawn::Cooperative()) return TRUE;
+#endif
 			int code = HIWORD(wparam);
 			if (code == 1 || code == 0) {
 				int houseIndex = Find_Diplomacy_Control(DiplomacyAllianceIDs, id);

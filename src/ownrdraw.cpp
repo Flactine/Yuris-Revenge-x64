@@ -13534,6 +13534,10 @@ static int Reading_Label(HWND dialog)
 {
 	switch (FUN_0060D320(dialog)) {
 		case 268: return 1767; // Tab mission briefing
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case IDD_OPT_CTRL_SP:
+		case IDD_OPT_CTRL_MP: return YR::Spawn::CoopBriefingLabel;
+#endif
 		case IDD_OPT_KEYBOARD: return IDC_KEY_DESCRIPTION;
 		default: return 0;
 	}

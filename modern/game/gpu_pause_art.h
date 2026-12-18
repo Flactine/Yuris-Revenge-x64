@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game/gpu_page_art.h"
+#include "game/coop_briefing.h"
 #include "display/menu_paint.h"
 #include "draw.h"
 #include "resource_ids.h"
@@ -182,7 +183,13 @@ inline bool Pause_Control_Area(HWND dialog, int type, PauseControls& controls)
 {
     // Only controls in the playfield need a hole. Side buttons and the
     // help line occupy separate artwork outside the background rectangle.
-    if (type == IDD_OPT_CTRL_SP || type == IDD_OPT_CTRL_MP) return true;
+    if (type == IDD_OPT_CTRL_SP || type == IDD_OPT_CTRL_MP) {
+        // The scroll bar is inside the text bounds. Keep the software text
+        // and bar visible through the DX11 background, including on refresh.
+        HWND label = GetDlgItem(dialog, YR::Spawn::CoopBriefingLabel);
+        return !label || !(GetWindowLong(label, GWL_STYLE) & WS_VISIBLE) ||
+            Include_Pause_Control(dialog, YR::Spawn::CoopBriefingLabel, controls);
+    }
     if (type == IDD_MISSION_ABORT) return Include_Pause_Control(dialog, -1, controls);
     const int list = Pause_List_ID(type);
     if (!list || !Include_Pause_Control(dialog, 1036, controls) || !Include_Pause_Control(dialog, list, controls))

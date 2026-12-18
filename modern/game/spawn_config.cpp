@@ -304,6 +304,33 @@ void ReadSlots(const Reader& read, Config& cfg)
 }
 }
 
+void Config::ReadCoopBriefing(const INIClass& ini)
+{
+    coopBriefing[0] = 0;
+    auto read = [&](const char* section) {
+        return *section && ini.Get_String(section, "Briefing", "", coopBriefing, sizeof coopBriefing) > 0;
+    };
+    // A copied mission section in spawn.ini has priority. For MISSIONxx.INI
+    // prefer the original filename over the client's generated spawnmap.ini.
+    if (readMissionSection && read(missionSection)) return;
+    const auto stem = MapStem(mapID);
+    char original[sizeof mapID];
+    if (!stem.empty() && stem.size() + sizeof(".MAP") <= sizeof original) {
+        memcpy(original, stem.data(), stem.size());
+        memcpy(original + stem.size(), ".MAP", sizeof(".MAP"));
+        // The engine hashes INI section names case-sensitively. Stock co-op
+        // sections are uppercase, while custom missions may keep the map case.
+        if (read(original)) return;
+        char upper[sizeof original];
+        memcpy(upper, original, stem.size() + sizeof(".MAP"));
+        for (size_t i = 0; i < stem.size(); ++i) {
+            if (upper[i] >= 'a' && upper[i] <= 'z') upper[i] -= 'a' - 'A';
+        }
+        if (strcmp(upper, original) != 0 && read(upper)) return;
+    }
+    read(scenario);
+}
+
 bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bool skipScoreDefault)
 {
     error.clear();
@@ -498,6 +525,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bo
                 return reject(L"Mission section name in spawn.ini is too long.");
             strcpy_s(cfg.missionSection, section->Section);
         }
+        if (cfg.HasRoster()) cfg.ReadCoopBriefing(ini);
     }
     output = cfg;
     return true;

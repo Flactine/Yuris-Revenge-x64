@@ -446,7 +446,30 @@ static void SpawnConfigChecks()
         Config::MapStem(cfg.mapID) == "Task.01" && Config::MapStem("Maps.v2/COOP1") == "COOP1" &&
         Config::MapStem(".map").empty() && Config::MapStem("Maps/").empty() &&
         Config::MapStem("..").empty(), "co-op artwork keeps original map stem separate from scenario");
-    Check(parse(input) && !cfg.mapID[0] && cfg.scenario == scenario && cfg.name == nickname,
+    {
+        CCINIClass mission;
+        mission.Put_String("TASK.01.MAP", "Briefing", "Brief:Original");
+        mission.Put_String(cfg.scenario, "Briefing", "Brief:Generated");
+        cfg.ReadCoopBriefing(mission);
+        Check(!strcmp(cfg.coopBriefing, "Brief:Original") && !Cooperative(&cfg) && !Cooperative(nullptr),
+            "map stem wins over generated filename without enabling co-op by itself");
+        cfg.coopLoading = true;
+        Check(Cooperative(&cfg), "co-op skirmish retains requested mode after lobby substitution");
+        cfg.mode = Mode::Network;
+        Check(Cooperative(&cfg), "co-op network diplomacy is read-only");
+        cfg.mode = Mode::Mission;
+        Check(!Cooperative(&cfg), "campaign keeps original briefing and diplomacy rules");
+        cfg.mapID[0] = 0;
+        cfg.ReadCoopBriefing(mission);
+        Check(!strcmp(cfg.coopBriefing, "Brief:Generated"), "missing map ID falls back to scenario");
+        CCINIClass empty;
+        cfg.ReadCoopBriefing(empty);
+        Check(!cfg.coopBriefing[0], "no briefing survives a missing mission entry");
+    }
+    Check(parse(game + "ReadMissionSection=yes\nMapID=Original\n[spawnmap.ini]\nBriefing=Brief:Client\n"
+                "[Original.MAP]\nBriefing=Brief:Other\n") && !strcmp(cfg.coopBriefing, "Brief:Client"),
+        "co-op client-provided briefing comes from the selected spawn section");
+    Check(parse(input) && !cfg.mapID[0] && !cfg.coopBriefing[0] && cfg.scenario == scenario && cfg.name == nickname,
         "UTF-8 map path and nickname");
     const auto wide = L"\ufeff" + YR::Unicode::Wide(input);
     Check(parse({reinterpret_cast<const char*>(wide.data()),wide.size()*sizeof(wchar_t)}) &&
@@ -708,6 +731,7 @@ static void SpawnConfigChecks()
         peers.Add(&local);
         peers.Add(&remote);
         ProgressScreenClass screen;
+        Check(!screen.Callback && !screen.GraphicDrawer && !screen.Field71, "local progress starts without a callback or art");
         screen.MainProgress = 200.0;
         screen.PlayerCount = 2;
         screen.IsActive = true;
