@@ -269,6 +269,7 @@ int wmain(int argc, wchar_t** argv)
     CheckAdjacentWallPolicy();
     CheckEngineerPolicy(player);
     CheckTargetingOptionsPolicy();
+    CheckCombatTargetingPolicy();
     CheckRoundOnePolicy();
     CheckMapRules(player);
     CheckAdjacency(player);

@@ -575,6 +575,118 @@ static void CheckTargetingOptionsPolicy()
     Session.Type = mode;
 }
 
+static void CheckCombatTargetingPolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules","HealBaseNoScatter","no");
+    UnitTypeClass unit("P4_COMBAT_TARGET"), gattling("P4_COMBAT_GUN");
+    gattling.IsGattling = true;
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoPolicy::AutoTargetOwnPosition(&unit) &&
+        !TechnoPolicy::AutoTargetOwnPositionSelf(&unit) &&
+        !TechnoFlag(&gattling,PH_RATE_DOWN_RESET),
+        "combat targeting policies retain native behavior before configuration");
+    const auto baseline = TechnoRules();
+    rules.Put_String(unit.Name(),"AutoTargetOwnPosition","yes");
+    rules.Put_String(gattling.Name(),"RateDown.Reset","yes");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    Verify(TechnoPolicy::AutoTargetOwnPosition(&unit) &&
+        !TechnoPolicy::AutoTargetOwnPositionSelf(&unit) &&
+        TechnoFlag(&unit,PH_AUTO_TARGET_OWN_POSITION) &&
+        !TechnoFlag(&unit,PH_AUTO_TARGET_OWN_POSITION_SELF) &&
+        TechnoFlag(&gattling,PH_RATE_DOWN_RESET) && active.digest != baseline.digest,
+        "own-position targeting and gattling resets enter the policy digest");
+    const auto capabilities = TechnoPolicy::Capabilities();
+    const auto stamp = YR::Recording::Encode(active);
+    Verify(YR::Recording::PreparePlayback(stamp,capabilities) &&
+        YR::Recording::FinishPlayback(active) && YR::Recording::Accept(active),
+        "native playback carries own-position targeting and gattling resets");
+    YR::Recording::Reset();
+
+    map.Put_String(unit.Name(),"AutoTargetOwnPosition.Self","yes");
+    ConfigureScenarioDisplay(&map);
+    const auto self = TechnoRules();
+    Verify(TechnoPolicy::AutoTargetOwnPosition(&unit) &&
+        TechnoPolicy::AutoTargetOwnPositionSelf(&unit) &&
+        TechnoFlag(&unit,PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF) &&
+        self.digest != active.digest, "map own-position self targeting overrides the rules value");
+
+    NativeSave::PolicyBlock saved;
+    const auto offset = saved.Offset(YR_TECHNO_UNIT) + unit.Fetch_Heap_ID();
+    const auto gattlingOffset = saved.Offset(YR_TECHNO_UNIT) + gattling.Fetch_Heap_ID();
+    Verify(NativeSave::CapturePolicy(saved) && saved.ValidEntries() &&
+        (saved.data.at(offset).flags & (PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF)) ==
+            (PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF) &&
+        (saved.data.at(gattlingOffset).flags & PH_RATE_DOWN_RESET),
+        "combat targeting type flags are saved");
+    Verify(!saved.ValidEntries(capabilities & ~PH_TECHNO_CAP_COMBAT_TARGETING),
+        "saved combat targeting flags require their policy capability");
+    auto invalid = saved;
+    invalid.data.at(offset).flags = PH_AUTO_TARGET_OWN_POSITION_SELF;
+    Verify(!invalid.ValidEntries(), "own-position self targeting requires own-position targeting");
+    auto previous = saved;
+    --previous.header.schema;
+    Verify(!previous.ValidHeader(NativeSave::PolicyVersion(),saved.header.mapVersion),
+        "earlier policy schema rejects combat targeting flags");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr,TRUE,&memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
+        saved.Write(file) &&
+        loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
+        loaded.header.schema == saved.header.schema &&
+        loaded.data.at(offset).flags == saved.data.at(offset).flags &&
+        loaded.data.at(gattlingOffset).flags == saved.data.at(gattlingOffset).flags,
+        "combat targeting policies round trip through structured storage");
+
+    struct Gun final : UnitClass {
+        ~Gun() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
+    } gun;
+    gun.Class = &gattling;
+    gun.GattlingValue = 7;
+    gun.CurrentGattlingStage = 1;
+    gun.IsGattlingSoundPlaying = true;
+    TechnoPolicy::ResetGattlingOnRetarget(gun);
+    Verify(!gun.GattlingValue && !gun.CurrentGattlingStage && !gun.IsGattlingSoundPlaying,
+        "gattling reset clears charge and sound on retargeting");
+    gun.Class = &unit;
+    gun.GattlingValue = 7;
+    gun.CurrentGattlingStage = 1;
+    TechnoPolicy::ResetGattlingOnRetarget(gun);
+    Verify(gun.GattlingValue == 7 && gun.CurrentGattlingStage == 1,
+        "gattling reset ignores types without the policy");
+
+    ClearScenarioDisplay();
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == self && TechnoPolicy::AutoTargetOwnPosition(&unit) &&
+        TechnoPolicy::AutoTargetOwnPositionSelf(&unit) &&
+        TechnoFlag(&gattling,PH_RATE_DOWN_RESET),
+        "restoring combat targeting retains flags and policy digest");
+    map.Put_String(gattling.Name(),"RateDown.Reset","no");
+    ConfigureScenarioDisplay(&map);
+    gun.Class = &gattling;
+    gun.GattlingValue = 7;
+    gun.CurrentGattlingStage = 1;
+    TechnoPolicy::ResetGattlingOnRetarget(gun);
+    Verify(gun.GattlingValue == 7 && gun.CurrentGattlingStage == 1 &&
+        TechnoRules().digest != self.digest,
+        "map false disables gattling reset independently");
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
 static void CheckRoundOnePolicy()
 {
     using namespace GameExtensions;
@@ -582,7 +694,8 @@ static void CheckRoundOnePolicy()
     Session.Type = GAME_NORMAL;
     constexpr uint32_t roundOneCapabilities = PH_TECHNO_CAP_ENGINEER_REPAIR |
         PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS | PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF |
-        PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER | PH_TECHNO_CAP_TARGETING_OPTIONS;
+        PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER | PH_TECHNO_CAP_TARGETING_OPTIONS |
+        PH_TECHNO_CAP_COMBAT_TARGETING;
     Verify(sizeof(PhobosTechnoPolicyV1) == 88 &&
         !TechnoPolicy::CapabilityMask(80,~0u) &&
         TechnoPolicy::CapabilityMask(sizeof(PhobosTechnoPolicyV1),~0u) == roundOneCapabilities &&

@@ -4654,6 +4654,7 @@ void FootClass::UpdateAttackMove(void)
 				return;
 			}
 			TarCom = NULL;
+			GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
 		}
 		if (Target_Something_Nearby(Coord(Position), THREAT_RANGE)) {
 			QueueMission(MISSION_ATTACK, true);
@@ -4667,11 +4668,13 @@ void FootClass::UpdateAttackMove(void)
 			return;
 		}
 		TarCom = NULL;
+		GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
 		if (Target_Something_Nearby(Coord(Position), THREAT_RANGE)) {
 			QueueMission(MISSION_ATTACK, true);
 			HasAttackMoveTarget = true;
 		} else {
 			TarCom = MegaTarget;
+			GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
 		}
 	}
 }

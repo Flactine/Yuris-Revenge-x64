@@ -4170,6 +4170,7 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 	}
 
 	TarCom = target;
+	GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
 
 	if (SpawnManager != NULL && target == NULL) {
 		SpawnManager->SetTarget(NULL);
@@ -9052,6 +9053,21 @@ bool TechnoClass::Target_Something_Nearby(Coord const & coord, ThreatType threat
 			Assign_Target(NULL);
 		}
 	}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* targetingType = Techno_Type_Class();
+	if (GameExtensions::TechnoPolicy::AutoTargetOwnPosition(targetingType)) {
+		if (GameExtensions::TechnoPolicy::AutoTargetOwnPositionSelf(targetingType)) {
+			if (TarCom != this) {
+				Assign_Target(NULL);
+				TarCom = this;
+			}
+		} else {
+			Assign_Target(&Map[(Coord const &)PositionCoord]);
+		}
+		return TarCom != NULL;
+	}
+#endif
 
 	if (TarCom == NULL) {
 		AbstractClass * found = Greatest_Threat(threat, coord, false);

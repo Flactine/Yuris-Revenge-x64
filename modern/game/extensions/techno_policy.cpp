@@ -103,7 +103,9 @@ constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AU
     PH_DEPLOY_SKIP_PASSENGER_UNLOAD | PH_DEPLOY_NO_PASSENGER |
     PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET | timerValues;
 constexpr uint32_t aircraftLoaner = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
-constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER | aircraftLoaner;
+constexpr uint32_t autoTargetOwnPosition = PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF;
+constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER | aircraftLoaner |
+    autoTargetOwnPosition | PH_RATE_DOWN_RESET;
 constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
     PH_DISABLE_OVEROPTIMIZATION |
     PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
@@ -226,7 +228,7 @@ uint32_t CapabilityMask(uint32_t tableSize, uint32_t advertised) noexcept
     if (tableSize < capabilitiesPrefix) return 0;
     return advertised & (PH_TECHNO_CAP_ENGINEER_REPAIR | PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS |
         PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF | PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER |
-        PH_TECHNO_CAP_TARGETING_OPTIONS);
+        PH_TECHNO_CAP_TARGETING_OPTIONS | PH_TECHNO_CAP_COMBAT_TARGETING);
 }
 uint32_t Capabilities()
 {
@@ -341,6 +343,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     auto flags = snapshot ? snapshot->data[snapshot->Offset(kind) + key.id].flags :
         Api()->configure_type(&input,kind,type.Name()) & (acceptedTypeFlags & ~timerFlags);
     if (kind != YR_TECHNO_AIRCRAFT) flags &= ~aircraftLoaner;
+    if (!(flags & PH_AUTO_TARGET_OWN_POSITION)) flags &= ~PH_AUTO_TARGET_OWN_POSITION_SELF;
     if (!snapshot && Api()->configure_timers)
         flags |= Api()->configure_timers(&input,kind,type.Name()) & timerFlags;
     if (!snapshot && rules.crates) {
@@ -702,6 +705,28 @@ int TechnoPolicy::AircraftIsALoaner(const AircraftTypeClass* type) noexcept
     const auto* entry = FindEntry(type,YR_TECHNO_AIRCRAFT);
     if (!entry || !(entry->flags & PH_AIRCRAFT_IS_A_LOANER_SET)) return -1;
     return (entry->flags & PH_AIRCRAFT_IS_A_LOANER) != 0;
+}
+
+bool TechnoPolicy::AutoTargetOwnPosition(const TechnoTypeClass* type) noexcept
+{
+    return (TypeFlags(type,PH_AUTO_TARGET_OWN_POSITION) & PH_AUTO_TARGET_OWN_POSITION) != 0;
+}
+
+bool TechnoPolicy::AutoTargetOwnPositionSelf(const TechnoTypeClass* type) noexcept
+{
+    const unsigned flags = TypeFlags(type,autoTargetOwnPosition);
+    return (flags & autoTargetOwnPosition) == autoTargetOwnPosition;
+}
+
+void TechnoPolicy::ResetGattlingOnRetarget(TechnoClass& techno) noexcept
+{
+    if (!rules.ready || !Enabled()) return;
+    const auto* type = techno.Techno_Type_Class();
+    if (!type || !type->IsGattling || !(TypeFlags(type,PH_RATE_DOWN_RESET) & PH_RATE_DOWN_RESET)) return;
+    const int oldStage = techno.CurrentGattlingStage;
+    techno.GattlingValue = 0;
+    techno.CurrentGattlingStage = 0;
+    if (oldStage != 0) techno.GattlingRateDown(0);
 }
 
 void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)

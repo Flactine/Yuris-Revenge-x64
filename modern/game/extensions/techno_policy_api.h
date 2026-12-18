@@ -45,11 +45,15 @@ enum {
     PH_IGNORE_FOR_BASE_CENTER = 1u << 24, // Type policy: omit this type from base-center calculations.
     PH_AIRCRAFT_IS_A_LOANER_SET = 1u << 16, // Aircraft type: explicit IsALoaner value follows.
     PH_AIRCRAFT_IS_A_LOANER = 1u << 17,
+    PH_AUTO_TARGET_OWN_POSITION = 1u << 18, // Type policy: search from the own position instead of a nearby target.
+    PH_AUTO_TARGET_OWN_POSITION_SELF = 1u << 19, // With the above: use the object itself rather than its cell.
+    PH_RATE_DOWN_RESET = 1u << 20, // Gattling type policy: reset the rate-down stage on retargeting.
     PH_TECHNO_CAP_ENGINEER_REPAIR = 1u << 7,
     PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS = 1u << 8,
     PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF = 1u << 9,
     PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER = 1u << 10,
-    PH_TECHNO_CAP_TARGETING_OPTIONS = 1u << 11
+    PH_TECHNO_CAP_TARGETING_OPTIONS = 1u << 11,
+    PH_TECHNO_CAP_COMBAT_TARGETING = 1u << 12
 };
 typedef struct PhobosCrateOptionsV1 {
     int32_t unitCrateVehicleCap;
