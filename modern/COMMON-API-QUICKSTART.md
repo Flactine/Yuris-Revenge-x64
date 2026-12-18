@@ -6,6 +6,8 @@
 
 ## 先选开发入口
 
+参与 Phobos 或万花镜移植时，先按[移植工作规则](EXTENSION-PORTING.md)核对已有能力。要新增或改变公共入口时，先在[共享登记表](EXTENSION-WORK.md)核对主责和声明来源。
+
 | 你想做的事 | 从这里开始 |
 | --- | --- |
 | 改引擎源码，开发新玩法、AI 条件、生产规则或界面 | 继续往下读。引擎内的 C++ 接口位于 `YR::Common`，与 `yr_game_x64` 一起编译 |
@@ -34,6 +36,8 @@ PASS API example: sale ends eligibility before destruction
 只改示例头文件或测试时，可以重跑最后一条。改了游戏源码或游戏依赖的头文件，先重新构建游戏。改动 `include/` 下的旧引擎头文件时，从第一条重新配置，刷新构建目录里的头文件副本。
 
 ## 2. 看懂这个判断
+
+**API 引用（示例调用）**　[示例代码](examples/active_buildings.h)在引擎内部直接调用 `YR::Common::Scenario`、`YR::Common::TypeKey::From` 和 `YR::Common::Active`。三者的使用范围见[API 暴露索引](COMMON-API.md#api-暴露索引)。
 
 打开 [active_buildings.h](examples/active_buildings.h)。完整判断只需要两个查询。
 

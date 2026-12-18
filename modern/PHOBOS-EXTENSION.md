@@ -1,5 +1,7 @@
 # Phobos 新增功能原生 x64 DLL 移植计划
 
+与万花镜共用[移植工作规则](EXTENSION-PORTING.md)和[共享登记表](EXTENSION-WORK.md)。每项先查现有能力。新增或修改公共接口时先确定唯一主责和声明来源，再并行接入。本计划记录功能范围和验证结果。
+
 目标是在同一份 gamemd_x64.exe 上按需加载 Phobos-x64.dll。卸下 DLL 后引擎仍能独立运行。主机和插件分别构建，旧版 Win32 Phobos.dll 继续服务原版游戏。
 
 插件现位于同级独立 Git 仓库 [Phobos-x64](../../Phobos-x64/README.md)。引擎保留接口和游戏对象接点。独立构建的 DLL 在 Phobos-x64/build/v145-x64/Release，联合构建的 DLL 在 ra2-decomp/build/v145-x64/modern/game/Release。两者由同一份源码生成。引擎默认独立构建。联合构建时显式指定 `YR_PHOBOS_DIR`。旧构建目录可能缓存了相邻仓库路径，传 `-DYR_PHOBOS_DIR=` 即可清除。
@@ -386,6 +388,8 @@ ShowTimer.Percentage=yes
 原生回归在 `modern/game/adjacency_check.inc`，覆盖原生回退、施工、名单清空、越过正常范围的严格否决、盟友权限、移动与建筑来源、双插件半径、跨局清理和卸载。
 
 ## P06 建筑放置自动让路
+
+**API 引用（直接调用）**　[宿主放置逻辑](game/extensions/placing.cpp)调用 Phobos 发布的 [`Phobos.ExtendedBuildingPlacing` ABI 1](game/extensions/placing_api.h)。基础表使用 `PhobosPlacingV1.schedule`、`PhobosPlacingV1.assign`。部署和 AI 放置另查可选的 `PhobosPlacingAutoV1.decide`，缺少该尾部时保留手动放置能力。见[API 暴露索引](COMMON-API.md#api-暴露索引)。
 
 第三批。离线手动放置已完工建筑时读取 [General] ExtendedBuildingPlacing，默认为 no，地图可覆盖。通过 `Phobos.ExtendedBuildingPlacing v1` 查询重试时机和分配不同落脚点。普通、防御和万花镜独立产线保留各自工厂与成品身份。生产者、视野、邻接或成品失效时停止。重选、销毁、场景结束和读档清理等待项，不新增存档字段。仅在让路结束后重入原生 Place_Object，避免覆盖新光标或多推进队列。Construction.PlaceFirst 未付款地基、墙和升级件等特殊放置、盟友放置预览另行处理。服务缺失、联机、录制与回放沿用原路径。
 

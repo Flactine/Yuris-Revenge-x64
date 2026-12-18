@@ -8,6 +8,8 @@
 
 想给引擎开发新功能？从 [通用 API 入门指南](modern/COMMON-API-QUICKSTART.md) 开始。用一座建筑的放置、占领和出售，跑通第一条 C++ 规则及其测试。
 
+移植功能前先查 [API 暴露索引](modern/API-INDEX.md)，按用途、服务名或引擎函数查找声明和引用章节。每次推送生成的可搜索离线版见[索引自动生成说明](modern/CI.md#api-索引自动生成)。
+
 ## 项目开发者
 
 - [凌风之云awa（@wenrui1245）](https://github.com/wenrui1245)

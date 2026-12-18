@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>原生 x64 · API 暴露索引</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#162933;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main,header>div{max-width:1200px;margin:auto;padding:24px 4%}
+header{background:#102d3b;color:white;border-bottom:4px solid #30b8a7}
+h1{margin:5px 0;font-size:clamp(22px,4vw,32px)}
+header small{color:#8ce0cf;letter-spacing:1px;font:14px monospace}
+#summary{color:#c8d8de}
+section{position:sticky;top:0;padding:10px 0;background:#f4f6f8}
+form{display:flex;gap:10px;flex-wrap:wrap}
+input,select,button{font:inherit;color:inherit;background:white;border:1px solid #b4c6cd;border-radius:7px;padding:8px 12px}
+input{flex:1;min-width:180px}
+button,select{cursor:pointer}
+button:hover,a:hover{color:#005948;background:#dbf5f2}
+a{color:#075d99;text-underline-offset:3px;overflow-wrap:anywhere}
+#count,small,.note{color:#506875;font-size:13px}
+#count{margin:8px 0 0}
+article{margin:0 0 12px;padding:16px 20px;border:1px solid #dbe4e8;border-radius:10px;background:white;overflow-wrap:anywhere}
+h2{font:600 17px/1.4 ui-monospace,Consolas,monospace;margin:6px 0}
+code{display:block;background:#eff4f7;padding:8px 12px;font:14px/1.6 Consolas,monospace;border-radius:4px}
+article a,article button{margin:4px 12px 0 0;display:inline-block;font-size:13px}
+article button{color:#00685b;padding:1px 8px;background:#e5f5f2;border-color:#cde6e3}
+#more{display:block;margin:0 auto 24px}
+#more[hidden]{display:none}
+</style>
+<header><div><small id="build"></small><h1>原生 x64 · API 暴露索引</h1><div id="summary"></div></div></header>
+<main>
+<div class="note">按用途、字段、服务 ID 或函数名搜索。空格分隔多个条件。宿主查询不保证 DLL 已提供服务，章节引用包含示例和说明。源码链接需要联网。</div>
+<section>
+<form id="filters">
+<input id="query" type="search" aria-label="搜索接口" placeholder="试试 生命、生产线、SetHealth、Phobos.HUD">
+<select id="scope" aria-label="接口范围"><option value="">全部范围</option></select>
+<select id="status" aria-label="引用状态"><option value="">全部引用</option><option value="yes">有章节引用</option><option value="no">无明确引用</option></select>
+<button type="reset">重置</button>
+</form>
+<div id="count" role="status"></div>
+</section>
+<div id="results"></div>
+<button id="more">显示更多</button>
+</main>
+<script type="application/json" id="data">__INDEX_DATA__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("data").textContent);
+el("build").textContent = "YURIS-REVENGE / " + data.revision.slice(0, 10);
+el("summary").textContent = data.summary;
+const rows = [];
+for (const [name, s] of Object.entries(data.services)) {
+  rows.push({...s, name, kind:s.role, scope:"服务目录", signature:s.tables.join(" · "), services:[name]});
+}
+rows.push(...data.entries);
+for (const [id, chapter] of Object.entries(data.chapters)) {
+  rows.push({scope:"章节反查", name:chapter.title, topic:id.split("#")[0], kind:"文档",
+             signature:[...chapter.symbols,...chapter.headers].join(" · "), refs:[id], services:[]});
+}
+for (const scope of new Set(rows.map(r => r.scope))) el("scope").add(new Option(scope,scope));
+const title = id => id.split("#")[0].split("/").pop() + " · " + data.chapters[id].title;
+for (const r of rows) r.text = [r.name,r.topic,r.kind,r.signature,r.path,r.note,
+  ...r.services,...r.refs.map(title),r.optional?"可选":""].join(" ").toLowerCase();
+function add(parent, tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function link(parent, text, path) {
+  const a = add(parent,"a",text);
+  a.href = data.base + path.replace(".md#",".md?plain=1#");
+  a.target = "_blank";
+  a.rel = "noopener";
+}
+let matches, limit;
+function page() {
+  const fragment = document.createDocumentFragment();
+  for (const r of matches.slice(limit,limit+40)) {
+    const block = add(fragment,"article","");
+    add(block,"small",[r.scope,r.topic,r.kind,r.optional?"可选":""].filter(Boolean).join("   /   "));
+    add(block,"h2",r.name);
+    add(block,"code",r.signature);
+    if (r.note) add(block,"div",r.note).className = "note";
+    for (const service of r.services) {
+      const b = add(block,"button",service);
+      b.onclick = () => { el("filters").reset(); el("query").value=service; refresh(); };
+    }
+    if (r.path) link(block,r.path.split("/").pop()+" · L"+r.line,r.path+"#L"+r.line);
+    for (const site of r.sites || []) link(block,site.split("/").pop(),site);
+    for (const id of r.refs) link(block,title(id),id);
+    if (r.header_refs?.length) {
+      const group = add(block,"details","");
+      add(group,"summary","引用本头文件的章节（"+r.header_refs.length+"）");
+      for (const id of r.header_refs) link(group,title(id),id);
+    }
+  }
+  el("results").append(fragment);
+  limit = Math.min(matches.length,limit+40);
+  el("more").hidden = limit === matches.length;
+  el("count").textContent = matches.length ? "找到 "+matches.length+" 项，已显示 "+limit+" 项" :
+    "未找到匹配项。可清除筛选、改用原生字段名，或核对共享登记表。";
+}
+function refresh() {
+  const terms = el("query").value.trim().toLowerCase().split(/\s+/);
+  const scope = el("scope").value, status = el("status").value;
+  matches = rows.filter(r => (!scope || r.scope===scope) &&
+    (!status || (status==="yes")===Boolean(r.refs.length)) && terms.every(t=>r.text.includes(t)));
+  el("results").replaceChildren();
+  limit=0;
+  page();
+  window.scrollTo(0,0);
+}
+el("more").onclick = page;
+el("filters").oninput = refresh;
+el("filters").onsubmit = e => e.preventDefault();
+el("filters").onreset = () => queueMicrotask(refresh);
+refresh();
+</script>
+</html>
