@@ -61,6 +61,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/battlefield_bounds.h"
 #include "game/gpu_hud_shape.h"
 #include "game/gpu_radar.h"
 #include "game/gpu_radar_overlays.h"
@@ -2128,13 +2129,9 @@ void RadarClass::Render_Radar(void)
 	RadarViewRect -= Point2D(view.Width / (60 / ZoomFactor), (2 * view.Height) / (30 / ZoomFactor) * 0.5f);
 
 #if defined(YR_X64_DX11)
-	// Both the outline and the next frame's edge repair must stay in bounds
-	// even if only one axis fits completely inside the battlefield view.
-	if (RadarViewRect.Width >= RadarRect.Width) {
-		RadarViewRect.Width = RadarRect.Width;
-		RadarViewRect.X = RadarRect.X;
-	} else
-#endif
+	// The frame already draws its last pixel at origin + extent - 1.
+	YR::Display::Clamp_Radar_View(RadarViewRect, RadarRect);
+#else
 	if (RadarViewRect.X < RadarRect.X) {
 		RadarViewRect.X = RadarRect.X;
 	} else {
@@ -2143,12 +2140,6 @@ void RadarClass::Render_Radar(void)
 		}
 	}
 
-#if defined(YR_X64_DX11)
-	if (RadarViewRect.Height >= RadarRect.Height) {
-		RadarViewRect.Height = RadarRect.Height;
-		RadarViewRect.Y = RadarRect.Y;
-	} else
-#endif
 	if (RadarViewRect.Y < RadarRect.Y) {
 		RadarViewRect.Y = RadarRect.Y;
 	} else {
@@ -2157,6 +2148,7 @@ void RadarClass::Render_Radar(void)
 		}
 	}
 
+#endif
 	if (FullRedraw) {
 		OldRadarViewRect = RadarViewRect;
 	}

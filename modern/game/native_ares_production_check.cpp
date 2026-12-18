@@ -85,6 +85,10 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "_tactica.h"
 #include "tactical.h"
 #include "game/shroud_changes.h"
+#include "game/battlefield_bounds.h"
+#include "game/battlefield_camera.h"
+#include "bsurface.h"
+#include "_rect.h"
 namespace Game { extern int ObserverMode; }
 #include "cell.h"
 #include "taction.h"
@@ -379,6 +383,61 @@ void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
         Check(huge.Can_Build(&core, true, false) == 1 && !queue.Add(core),
             "the last pending order reaches the wide mobile lifetime limit without overflow");
     }
+}
+
+void SmallMapChecks()
+{
+    using namespace YR::Display;
+    const auto oldView = TacticalRect;
+    const auto oldLocal = Map.LocalRect;
+    const bool debug = Debug_Map;
+    Debug_Map = false;
+    TacticalRect = Rect(3, 5, 125, 172);
+    Map.LocalRect = Rect(8, 7, 2, 1); // 120 by 165 pixels with vertical allowance
+    BSurface surface(132, 182, 2);
+    auto pixel = [&](int x, int y) { return surface.Get_Pixel(Point2D(x, y)); };
+    auto draw = [&] {
+        surface.Fill(0x1234);
+        Mask_Native_Map_Edges(surface);
+    };
+    draw();
+    Check(!pixel(4, 8) && !pixel(125, 172) && !pixel(5, 7) && !pixel(124, 173) &&
+        pixel(5, 8) == 0x1234 && pixel(124, 172) == 0x1234,
+        "small map odd margins preserve the first and last map pixels");
+    Check(pixel(2, 5) == 0x1234 && pixel(128, 5) == 0x1234 && pixel(3, 4) == 0x1234 &&
+        pixel(3, 177) == 0x1234, "small map masking stays clear of sidebar and HUD");
+    Check(Battlefield_Contains(5, 8) && Battlefield_Contains(124, 172) &&
+        !Battlefield_Contains(4, 8) && !Battlefield_Contains(125, 172) &&
+        !Battlefield_Contains(5, 7) && !Battlefield_Contains(124, 173),
+        "small map input and rendering share the same half-open bounds");
+    Map.LocalRect.Height = 4;
+    draw();
+    Check(pixel(5, 5) && pixel(124, 176) && !pixel(125, 5), "small map horizontal margins only");
+    Map.LocalRect = Rect(0, 0, 4, 1);
+    draw();
+    Check(pixel(3, 8) && pixel(127, 172) && !pixel(3, 7), "small map vertical margins only");
+    Debug_Map = true;
+    draw();
+    Check(pixel(3, 5) && Battlefield_Contains(3, 5), "debug map retains unrestricted native view");
+    Debug_Map = false;
+    Map.LocalRect.Height = 4;
+    draw();
+    Check(pixel(3, 5) && pixel(127, 176) && Battlefield_Contains(3, 5),
+        "mission area expansion immediately releases small map margins");
+    TacticalRect = oldView;
+    Map.LocalRect = oldLocal;
+    Debug_Map = debug;
+
+    const Rect radar(5, 7, 100, 80);
+    Rect frame(85, 77, 20, 10);
+    Clamp_Radar_View(frame, radar);
+    Check(frame == Rect(85, 77, 20, 10), "radar frame can touch right and bottom pixels");
+    frame = Rect(-30, 113, 120, 20);
+    Clamp_Radar_View(frame, radar);
+    Check(frame == Rect(5, 67, 100, 20), "radar frame clamps axes independently");
+    frame = Rect(20, -8, 120, 190);
+    Clamp_Radar_View(frame, radar);
+    Check(frame == radar, "radar frame covers the full map for an oversized viewport");
 }
 
 void RefineryFunds()
@@ -1306,6 +1365,7 @@ int main(int argc, char** argv)
     PowersChecks(rules);
     SWChecks(rules);
     PhobosBridgeChecks();
+    SmallMapChecks();
     RefineryFunds();
     PhobosDockChecks(owner);
     PhobosGrinderChecks(owner);

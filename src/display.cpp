@@ -566,6 +566,9 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 		} else
 #endif
 		if (bounds.Is_Point_Within(current)) {
+#if defined(YR_X64_DX11)
+			if (!YR::Display::Battlefield_Contains(current.X, current.Y)) return ZoneCell;
+#endif
 			result = Map.Click_Cell_Calc(Get_Mouse_Point());
 			if (result != CELL_NONE) {
 				pos = result;
@@ -1352,7 +1355,7 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 	pixel -= TacticalRect.Top_Left();
 
 #if defined(YR_X64_DX11)
-	if (YR::Display::Battlefield_Active() && !YR::Display::Battlefield_Contains(x, y)) return false;
+	if (!YR::Display::Battlefield_Contains(x, y)) return false;
 #endif
 	Map.Resolve_Point(pixel, cell, coord, object, fog, shadow);
 
@@ -3367,7 +3370,7 @@ char const * DisplayClass::Help_Text(int id)
 	Point2D const & mp = MouseCursor->Get_Mouse_Point();
 	Point2D point(mp.X - bx, mp.Y - by);
 #if defined(YR_X64_DX11)
-	if (YR::Display::Battlefield_Active() && !YR::Display::Battlefield_Contains(mp.X, mp.Y)) return NULL;
+	if (!YR::Display::Battlefield_Contains(mp.X, mp.Y)) return NULL;
 #endif
 	Map.Resolve_Point(point, cell, coord, object, fog, shadow);
 
