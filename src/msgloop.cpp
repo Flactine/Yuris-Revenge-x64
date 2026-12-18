@@ -13,6 +13,8 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_paint_budget.h"
+#include "dialog_escape.h"
+#include "windlg.h"
 #include "globals.h"
 #endif
 
@@ -94,6 +96,10 @@ void Windows_Message_Handler(void)
 			ToolTips->Message_Handler(&msg);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && GameActive && _ModelessDialogs.Count() &&
+			DialogEscape::Route(msg, MainWindow, WS_Top_Window(), WS_Top_Window_ID())) continue;
+#endif
 		bool processed = false;
 		for (int index = 0; index < _ModelessDialogs.Count(); index++) {
 			if (IsDialogMessage(_ModelessDialogs[index], &msg)) {

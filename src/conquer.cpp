@@ -76,6 +76,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_paint_budget.h"
+#include "dialog_escape.h"
 #include "game_exit.h"
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
@@ -233,6 +234,11 @@ void Ingame_Menu_Dialog(void)
 					GameExit::Begin_Match_Exit_Confirmation();
 #endif
 					switch (Abort_Dialog()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						case DialogEscape::BackToOptions:
+							SpecialDialog = SDLG_OPTIONS;
+							continue;
+#endif
 						case 2:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (Queue_Exit()) GameExit::Note_Match_Exit_Queued();
