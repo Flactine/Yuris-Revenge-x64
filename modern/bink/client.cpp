@@ -3,11 +3,13 @@
 #include "video_planes.h"
 #include "audio.h"
 #include "wwfile.h"
+#include "game/cpu_policy.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <limits>
+#include <xmmintrin.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -42,6 +44,68 @@ Codec OpenCodec(const AVCodecParameters* parameters)
     return codec;
 }
 
+bool DecodeVideo(AVCodecContext* codec, AVPacket* packet, AVFrame* frame)
+{
+    const int sent = avcodec_send_packet(codec, packet);
+    av_packet_unref(packet);
+    return sent >= 0 && avcodec_receive_frame(codec, frame) >= 0;
+}
+
+// A single predictive stream has a single writer. While submitted, only
+// this job may use the video codec and packet. The displayed AVFrame stays
+// referenced separately until the owner publishes the next frame.
+struct VideoJob {
+    PTP_WORK work{};
+    AVCodecContext* codec{};
+    AVPacket* packet{};
+    AVFrame* frame{};
+    unsigned rounding{};
+    bool decoded{};
+
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* data, PTP_WORK) noexcept
+    {
+        auto& job = *static_cast<VideoJob*>(data);
+        // Pool threads need not share the game's x64 rounding mode.
+        const unsigned saved = _mm_getcsr();
+        _mm_setcsr((saved & ~_MM_ROUND_MASK) | job.rounding);
+        job.decoded = DecodeVideo(job.codec, job.packet, job.frame);
+        _mm_setcsr(saved);
+    }
+
+    void Submit(AVCodecContext* decoder, AVPacket* input)
+    {
+        codec = decoder;
+        packet = input;
+        rounding = _mm_getcsr() & _MM_ROUND_MASK;
+        SubmitThreadpoolWork(work);
+    }
+
+    void Init()
+    {
+        wchar_t value[2]{};
+        if (GetEnvironmentVariableW(L"YR_X64_BINK_PREDECODE", value, 2) == 1 && value[0] == L'1'
+            && YR::Cpu::MultipleProcessors()) {
+            frame = av_frame_alloc();
+            if (frame) work = CreateThreadpoolWork(Run, this, nullptr);
+        }
+    }
+
+    void Join(bool cancel)
+    {
+        if (!packet) return;
+        WaitForThreadpoolWorkCallbacks(work, cancel);
+        if (cancel) av_packet_unref(packet); // the callback may never have started
+        packet = nullptr;
+        codec = nullptr;
+    }
+
+    ~VideoJob()
+    {
+        if (work) CloseThreadpoolWork(work);
+        av_frame_free(&frame);
+    }
+};
+
 struct Movie : BinkInfo {
     std::unique_ptr<FileClass> file;
     int size{};
@@ -59,6 +123,9 @@ struct Movie : BinkInfo {
     AVFrame* videoFrame{av_frame_alloc()};
     AVFrame* audioFrame{av_frame_alloc()};
     AVFrame* pixels{av_frame_alloc()};
+    VideoJob next;
+    unsigned int queuedFrame{};
+    bool earlyEnd{};
     SwsContext* scaler{};
     AVPixelFormat cachedFormat{AV_PIX_FMT_NONE};
     std::uint64_t serial = 0;
@@ -72,6 +139,7 @@ struct Movie : BinkInfo {
 
     ~Movie()
     {
+        next.Join(true);
         sws_freeContext(scaler);
         av_frame_free(&pixels);
         av_frame_free(&audioFrame);
@@ -176,6 +244,9 @@ struct Movie : BinkInfo {
                 break;
             }
         }
+        // Never demux across an audio submission. Keep the audio clock,
+        // packet order and device calls on the original serial path.
+        if (!audio && Frames > 1) next.Init();
         return nullptr;
     }
 
@@ -211,30 +282,53 @@ struct Movie : BinkInfo {
         if (status != AVERROR(EAGAIN) || !audio->Commit()) audio.reset();
     }
 
-    bool Decode(bool display)
+    bool ReadVideoPacket()
     {
+        // In stream order, visit only the packets preceding this video frame.
+        // FileClass and the demux cursor always belong to the caller.
         while (av_read_frame(input, packet) >= 0) {
             const int stream = packet->stream_index;
             if (audio && stream == audioIndex) DecodeAudio();
-            if (stream != videoIndex) {
-                av_packet_unref(packet);
-                continue;
-            }
-
-            const int sent = avcodec_send_packet(videoCodec.get(), packet);
+            if (stream == videoIndex) return true;
             av_packet_unref(packet);
-            if (sent < 0 || avcodec_receive_frame(videoCodec.get(), videoFrame) < 0) {
-                return Fail("Could not decode the next Bink video frame.");
-            }
-            if (videoFrame->width != Width || videoFrame->height != Height) {
-                return Fail("Unexpected dimensions in a Bink video frame.");
-            }
-            if (!display) av_frame_unref(videoFrame);
-            else ++serial;
-            cachedFormat = AV_PIX_FMT_NONE;
-            return true;
         }
-        return Fail("The Bink movie ended before its declared frame count.");
+        return false;
+    }
+
+    void PrepareNext()
+    {
+        if (!next.work || paused || failed || FrameNum > Frames || Due()) return;
+        if (!ReadVideoPacket()) {
+            earlyEnd = true; // report on DoFrame, not while displaying the preceding frame
+            return;
+        }
+        queuedFrame = FrameNum;
+        next.Submit(videoCodec.get(), packet);
+    }
+
+    bool Decode(bool display)
+    {
+        bool ok;
+        if (queuedFrame) {
+            next.Join(false);
+            ok = queuedFrame == FrameNum && next.decoded;
+            queuedFrame = 0;
+            if (ok) {
+                av_frame_unref(videoFrame);
+                av_frame_move_ref(videoFrame, next.frame);
+            }
+        } else {
+            if (earlyEnd || !ReadVideoPacket()) return Fail("The Bink movie ended before its declared frame count.");
+            ok = DecodeVideo(videoCodec.get(), packet, videoFrame);
+        }
+        if (!ok) return Fail("Could not decode the next Bink video frame.");
+        if (videoFrame->width != Width || videoFrame->height != Height) {
+            return Fail("Unexpected dimensions in a Bink video frame.");
+        }
+        if (!display) av_frame_unref(videoFrame);
+        else ++serial;
+        cachedFormat = AV_PIX_FMT_NONE;
+        return true;
     }
 
     bool Due(double grace = 0) const
@@ -305,6 +399,9 @@ void BinkPause(BinkInfo* info, int pause)
     movie.paused = pause != 0;
     if (movie.paused) {
         movie.pausedAt = now;
+        // Stop work at the packet boundary. The predictor has advanced,
+        // so retain its exact next frame privately until resume or seek.
+        movie.next.Join(false);
     } else if (movie.started) {
         movie.start += now - movie.pausedAt;
     }
@@ -316,6 +413,10 @@ void BinkGoto(BinkInfo* info, unsigned int frame)
     auto& movie = *static_cast<Movie*>(info);
     if (movie.failed) return;
     frame = std::clamp(frame, 1u, movie.Frames);
+    movie.next.Join(true);
+    if (movie.queuedFrame) av_frame_unref(movie.next.frame);
+    movie.queuedFrame = 0;
+    movie.earlyEnd = false;
     if (movie.audio) {
         movie.audio->Pause(true);
         if (!movie.audio->Reset()) movie.audio.reset();
@@ -382,7 +483,10 @@ bool BinkDoFrame(BinkInfo* info)
 
 void BinkNextFrame(BinkInfo* info)
 {
-    if (info->FrameNum <= info->Frames && info->FrameNum == info->LastFrameNum) ++info->FrameNum;
+    if (info->FrameNum <= info->Frames && info->FrameNum == info->LastFrameNum) {
+        ++info->FrameNum;
+        static_cast<Movie*>(info)->PrepareNext();
+    }
 }
 
 const char* BinkGetError()

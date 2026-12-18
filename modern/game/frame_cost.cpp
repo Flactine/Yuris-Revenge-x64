@@ -31,7 +31,7 @@ constexpr const char* names[] = {
     "audio_sort", "audio_service", "audio_cleanup", "audio_start", "audio_samples", "spotlight_replay", "anim_replay",
     "audio_channel_prepare", "audio_cache_miss", "overlay_resource", "overlay_other", "overlay_shadow", "overlay_replay", "gpu_scene_sample",
     "command_bins", "split_bins", "path_search", "threat_scan", "unit_base", "unit_techno", "unit_mission", "unit_move", "unit_fire",
-    "cell_walk", "approach_target", "mouse_wait"
+    "cell_walk", "approach_target", "mouse_wait", "trace_capture", "trace_publish"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -133,8 +133,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,peak_ai_anim_name,peak_draw_anim_name"))
-                    swprintf_s(details, L"%ls.slow-v8.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",trace_capture_us,trace_publish_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v9.csv", path);
                 std::fclose(old);
             }
         }
@@ -155,11 +155,33 @@ struct Report {
         }
         for (unsigned i = 0; i < fileCount; ++i) {
             const auto& s = pending[i];
-            fprintf(out, "%lu,%u,%u,%d,%s,%d,%lld", GetCurrentProcessId(), s.batch, s.frame, s.inFrame,
-                s.load ? "load" : "save", s.success, s.elapsed * 1000000 / frequency);
-            for (auto ticks : s.ticks) fprintf(out, ",%lld", ticks * 1000000 / frequency);
-            fprintf(out, ",%u,%u,%u,%u,%u,%u,%u,%u\n", s.writes, s.fullBlocks, s.multiWrites, s.multiBlocks, s.maxBlocks,
-                s.compressed, s.checked, s.decoded);
+            // 13 unsigned fields, operation, and a signed 64-bit duration
+            // for the total and each stage, including delimiters.
+            char row[11 * 13 + 5 + 21 * (1 + std::size(fileStages))];
+            char* next = row;
+            const auto append = [&](auto value) {
+                next = std::to_chars(next, std::end(row), value).ptr;
+                *next++ = ',';
+            };
+            append(GetCurrentProcessId());
+            append(s.batch);
+            append(s.frame);
+            append(unsigned(s.inFrame));
+            std::memcpy(next, s.load ? "load," : "save,", 5);
+            next += 5;
+            append(unsigned(s.success));
+            append(s.elapsed * 1000000 / frequency);
+            for (auto ticks : s.ticks) append(ticks * 1000000 / frequency);
+            append(s.writes);
+            append(s.fullBlocks);
+            append(s.multiWrites);
+            append(s.multiBlocks);
+            append(s.maxBlocks);
+            append(s.compressed);
+            append(s.checked);
+            append(s.decoded);
+            next[-1] = '\n';
+            std::fwrite(row, 1, size_t(next - row), out);
         }
         std::fclose(out);
         fileCount = 0;

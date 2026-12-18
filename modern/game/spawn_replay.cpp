@@ -216,6 +216,8 @@ struct Writer {
     }
 };
 std::unique_ptr<Writer> writer;
+// A failed recording can be replaced while an old save is still in flight.
+std::uint64_t recordingId = 0;
 
 void StopOnError()
 {
@@ -248,30 +250,30 @@ void Begin(const Config* cfg)
     ready = false;
     writer = std::make_unique<Writer>();
     if (!writer->Open(*cfg)) return StopOnError();
+    ++recordingId;
     selectionDirty = recording = true;
 }
 
-void GameSaved(const wchar_t* path, const NativeSave::NetworkRecord* network) try
+namespace {
+std::unique_ptr<Archive::Point> CapturePoint(const NativeSave::NetworkRecord* network)
 {
     // Never re-inject commands already executed in a partially simulated tick.
-    if (!writer || !path || !Scen || writer->header.mode != Session.Type ||
+    if (!writer || !Scen || writer->header.mode != Session.Type ||
         !writer->events.empty() ||
         Frame <= writer->stagedFrame || writer->last != Frame - 1 ||
         unsigned(Options.GameSpeed) > 6 || !Scen->RandomNumber.Valid_State() ||
-        !NonCriticalRandomNumber.Valid_State()) return;
+        !NonCriticalRandomNumber.Valid_State()) return {};
     if (network) {
         if (Session.Type != GAME_IPX || network->frame != unsigned(Frame) ||
-            network->house != unsigned(writer->recorderHouse)) return;
+            network->house != unsigned(writer->recorderHouse)) return {};
     } else if (writer->recorderHouse >= 0 ||
-        (!NativeSave::IsOffline(Session.Type) && Session.Type != GAME_IPX)) return;
+        (!NativeSave::IsOffline(Session.Type) && Session.Type != GAME_IPX)) return {};
     auto point = std::make_unique<Archive::Point>();
     auto& info = point->info;
     if (network) {
         point->network = *network;
         info.magic = Archive::NetworkMagic;
     }
-    info.rawSize = point->file.CopySave(path, Archive::MaxImage);
-    if (!info.rawSize) return;
     info.frame = Frame;
     info.streamOffset = writer->flushed + writer->used;
     info.randomHash = Scen->RandomNumber.Diagnostic_State_Hash();
@@ -291,8 +293,47 @@ void GameSaved(const wchar_t* path, const NativeSave::NetworkRecord* network) tr
     info.flags = (TacticalMap ? 1u : 0u) | 2u | (ScenarioClass::WasGameSaved ? 4u : 0u);
     info.count = unsigned(writer->selection.size());
     std::copy(writer->selection.begin(), writer->selection.end(), info.selected);
-    writer->archive.Add(std::move(point));
-    writer->stagedFrame = Frame;
+    return point;
+}
+
+struct RecordedSave final : NativeSave::AutoSaveCheckpoint {
+    const std::uint64_t id = recordingId;
+    std::unique_ptr<Archive::Point> point;
+
+    explicit RecordedSave(std::unique_ptr<Archive::Point> captured) : point(std::move(captured)) {}
+
+    void Copy(const wchar_t* path) noexcept override
+    {
+        point->info.rawSize = point->file.CopySave(path, Archive::MaxImage);
+    }
+
+    void Publish() noexcept override
+    {
+        if (!point || !point->info.rawSize || !writer || id != recordingId ||
+            point->info.frame <= writer->stagedFrame) return;
+        writer->stagedFrame = point->info.frame;
+        writer->archive.Add(std::move(point));
+    }
+};
+}
+
+std::unique_ptr<NativeSave::AutoSaveCheckpoint> CaptureAutoSave() noexcept try
+{
+    auto point = CapturePoint(nullptr);
+    if (!point) return {};
+    return std::make_unique<RecordedSave>(std::move(point));
+} catch (const std::bad_alloc&) {
+    return {};
+}
+
+void GameSaved(const wchar_t* path, const NativeSave::NetworkRecord* network) try
+{
+    if (!path) return;
+    auto point = CapturePoint(network);
+    if (!point) return;
+    RecordedSave staged(std::move(point));
+    staged.Copy(path);
+    staged.Publish();
 } catch (const std::bad_alloc&) {
     // Optional acceleration must not turn a successful save into a failure.
 }

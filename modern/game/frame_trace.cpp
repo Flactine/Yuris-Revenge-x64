@@ -3,6 +3,23 @@
 
 namespace GameTrace {
 
+static bool WriteHeader(std::FILE* output, const FrameState& frame)
+{
+    return std::fprintf(output, "F2 %d %08x %016llx %u %u %08x %u\n", frame.frame,
+        frame.scenarioCrc, frame.randomState, frame.objectCount, frame.houseCount,
+        frame.outcomeFlags, frame.seed) >= 0;
+}
+
+static bool WriteHash(std::FILE* output, std::uint64_t hash)
+{
+    return std::fprintf(output, "E %016llx\n", hash) >= 0;
+}
+
+bool FrameSummary::Write(std::FILE* file) const
+{
+    return WriteHeader(file, state) && WriteHash(file, hash);
+}
+
 void FrameWriter::Add(std::uint32_t value)
 {
     for (unsigned byte = 0; byte < 4; ++byte) {
@@ -12,7 +29,7 @@ void FrameWriter::Add(std::uint32_t value)
 
 bool FrameWriter::Begin(const FrameState& frame)
 {
-    if (!output || active) return false;
+    if ((!output && !summary) || active) return false;
     hash = UINT64_C(14695981039346656037);
     expectedObjects = frame.objectCount;
     expectedHouses = frame.houseCount;
@@ -27,9 +44,8 @@ bool FrameWriter::Begin(const FrameState& frame)
     Add(frame.houseCount);
     Add(frame.outcomeFlags);
     Add(frame.seed);
-    active = std::fprintf(output, "F2 %d %08x %016llx %u %u %08x %u\n", frame.frame,
-        frame.scenarioCrc, frame.randomState, frame.objectCount, frame.houseCount,
-        frame.outcomeFlags, frame.seed) >= 0;
+    if (summary) summary->state = frame;
+    active = summary || WriteHeader(output, frame);
     return active;
 }
 
@@ -44,7 +60,7 @@ bool FrameWriter::Object(const ObjectState& object)
     Add(static_cast<std::uint32_t>(object.z));
     Add(static_cast<std::uint32_t>(object.health));
     Add(object.flags);
-    active = std::fprintf(output, "O %u %d %d %d %d %d %d %d %08x\n", writtenObjects,
+    if (!summary) active = std::fprintf(output, "O %u %d %d %d %d %d %d %d %08x\n", writtenObjects,
         object.id, object.type, object.owner, object.x, object.y, object.z,
         object.health, object.flags) >= 0;
     if (active) ++writtenObjects;
@@ -60,7 +76,7 @@ bool FrameWriter::House(const HouseState& house)
     Add(static_cast<std::uint32_t>(house.buildStructure));
     Add(static_cast<std::uint32_t>(house.buildingCount));
     Add(house.flags);
-    active = std::fprintf(output, "H %u %d %d %u %d %d %08x\n",
+    if (!summary) active = std::fprintf(output, "H %u %d %d %u %d %d %08x\n",
         writtenHouses, house.id, house.credits, house.harvestedCredits,
         house.buildStructure, house.buildingCount, house.flags) >= 0;
     if (active) ++writtenHouses;
@@ -71,7 +87,11 @@ bool FrameWriter::End()
 {
     if (!active || writtenObjects != expectedObjects || writtenHouses != expectedHouses) return false;
     active = false;
-    return std::fprintf(output, "E %016llx\n", hash) >= 0 && std::fflush(output) == 0;
+    if (summary) {
+        summary->hash = hash;
+        return true;
+    }
+    return WriteHash(output, hash) && std::fflush(output) == 0;
 }
 
 } // namespace GameTrace

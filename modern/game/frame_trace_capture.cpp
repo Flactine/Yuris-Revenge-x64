@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "frame_trace.h"
+#include "frame_cost.h"
+#include <memory>
+#include <new>
 #include "_logic.h"
 #include "globals.h"
 #include "house.h"
@@ -15,6 +18,68 @@ void Trace_Startup(char const * stage, HRESULT result);
 namespace GameTrace {
 namespace {
 
+// Only immutable F2/E records cross threads. One batch can be in flight
+// while the simulation fills the other. Never reuse a batch before its
+// callback returns, even on a write failure or scenario teardown.
+class SummaryBatches {
+    static constexpr unsigned Capacity = 1024;
+    FrameSummary records[2][Capacity];
+    unsigned buffer = 0, used = 0;
+    std::FILE* file;
+    PTP_WORK work;
+    const FrameSummary* pending = nullptr;
+    bool ok = true;
+
+    bool Write(const FrameSummary* first, unsigned count) const
+    {
+        for (unsigned i = 0; i < count; ++i) {
+            if (!first[i].Write(file)) return false;
+        }
+        return std::fflush(file) == 0;
+    }
+    static void CALLBACK Save(PTP_CALLBACK_INSTANCE, void* data, PTP_WORK)
+    {
+        auto& self = *static_cast<SummaryBatches*>(data);
+        self.ok = self.Write(self.pending, Capacity);
+    }
+    void Join()
+    {
+        if (!pending) return;
+        WaitForThreadpoolWorkCallbacks(work, FALSE);
+        pending = nullptr;
+    }
+public:
+    explicit SummaryBatches(std::FILE* dest) : file(dest), work(CreateThreadpoolWork(Save, this, nullptr)) {}
+    ~SummaryBatches()
+    {
+        Join();
+        if (work) CloseThreadpoolWork(work);
+    }
+    FrameSummary& Next() { return records[buffer][used]; }
+    bool Commit()
+    {
+        if (++used != Capacity) return true;
+        if (!work) return Flush();
+        Join();
+        if (!ok) return false;
+        pending = records[buffer];
+        buffer ^= 1;
+        used = 0;
+        SubmitThreadpoolWork(work);
+        return true;
+    }
+    bool Flush()
+    {
+        Join();
+        if (used && ok) ok = Write(records[buffer], used);
+        used = 0;
+        return ok;
+    }
+};
+
+class TraceOutput;
+TraceOutput* current = nullptr;
+
 class TraceOutput {
 public:
     TraceOutput()
@@ -27,24 +92,48 @@ public:
             }
         }
         ::free(path);
+        wchar_t mode[2]{};
+        if (file && GetEnvironmentVariableW(L"YR_X64_FRAME_TRACE_SUMMARY", mode, 2) == 1 && mode[0] == L'1') {
+            summary.reset(new (std::nothrow) SummaryBatches(file));
+            if (!summary) Fail();
+        }
+        current = this;
     }
-    ~TraceOutput() { if (file) std::fclose(file); }
+    ~TraceOutput()
+    {
+        current = nullptr;
+        Flush();
+        if (file) std::fclose(file);
+    }
+    void Flush()
+    {
+        if (summary && !summary->Flush()) Fail();
+    }
     void Fail()
     {
+        summary.reset();
         std::fclose(file);
         file = nullptr;
         OutputDebugStringA("x64 frame trace: write failed; tracing disabled.\n");
     }
+    std::unique_ptr<SummaryBatches> summary;
     std::FILE* file = nullptr;
 };
 
 } // namespace
 
+void Flush()
+{
+    if (current) current->Flush();
+}
+
 void Capture_Frame()
 {
     static TraceOutput output;
     if (!output.file || !Scen) return;
-    FrameWriter writer(output.file);
+    FrameCost::Timer capture(FrameCost::TraceCapture);
+    auto* batch = output.summary.get();
+    auto writer = batch ? FrameWriter(batch->Next()) : FrameWriter(output.file);
     const int count = Logic.Count();
     const int houseCount = Houses.Count();
     const std::uint32_t outcome = (PlayerWins ? 1U : 0U) | (PlayerLoses ? 2U : 0U)
@@ -85,9 +174,11 @@ void Capture_Frame()
             return;
         }
     }
-    if (!writer.End()) {
+    const bool opening = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
+    capture.Next(FrameCost::TracePublish);
+    if (!writer.End() || (batch && (!batch->Commit() || (opening && !batch->Flush())))) {
         output.Fail();
-    } else if (Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play) {
+    } else if (opening) {
         Trace_Startup("Skirmish frame 0: sample complete", S_OK);
     }
 }

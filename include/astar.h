@@ -73,6 +73,9 @@ class AStarClass
             int Walk_Distance(Cell const & from, Cell const & to, FootClass const * foot, bool from_bridge, bool to_bridge,
                 MZoneType mzone, Cell const & hs_from, Cell const & hs_to);
             bool Find_Path_Hierarchical(Cell const & from, Cell const & to, MZoneType mzone, FootClass const * foot);
+            template<class Graph>
+            bool Search_Subzones(CellSubzoneStruct const& start, CellSubzoneStruct const& end,
+                int const* pass_table, Graph& graph);
             void Ban_Blocked_Subzone_Edges(FootClass const * foot);
             bool Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level);
             void Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, int subzone_level);

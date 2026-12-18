@@ -5,6 +5,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "audio_event_cost.h"
+#include "audio_prefetch.h"
+static bool prefetchSamples;
 #endif
 #include <string.h>
 #include <stdio.h>
@@ -65,18 +67,52 @@ struct Service {
 	}
 };
 
-void Flush()
+static FILE* AppendReport(const wchar_t* name, const char* header)
 {
-	if (!used) return;
-	FILE *out;
-	if (_wfopen_s(&out, path, L"a")) {
-		OutputDebugStringA("YR_X64_AUDIO_COST: cannot append audio timings\n");
-		return;
+	FILE* out;
+	if (_wfopen_s(&out, name, L"a+")) return nullptr;
+	rewind(out);
+	char line[512];
+	if (fgets(line, sizeof(line), out)) {
+		if (strcmp(line, header)) {
+			fclose(out);
+			return nullptr;
+		}
+	} else if (ferror(out) || fputs(header, out) < 0) {
+		fclose(out);
+		return nullptr;
 	}
 	fseek(out, 0, SEEK_END);
-	if (!ftell(out)) {
-		fputs("pid,match,frame,requests,locks,starts,creates,ima_starts,prefill_bytes,total_us,"
-			"select_us,enter_us,stop_us,buffer_us,position_us,prefill_us,buffer_lock_us,adpcm_transfer_us,controls_us,play_us\n", out);
+	return out;
+}
+
+void Flush()
+{
+	wchar_t alternate[MAX_PATH + 24];
+	if (frequency && prefetchSamples) {
+		const auto c = AudioPrefetch::Drain(AudioIDXData::Instance);
+		if (c.submitted) {
+			swprintf_s(alternate, L"%ls.prefetch.csv", path);
+			if (auto* stats = AppendReport(alternate, "pid,submitted,completed,bytes\n")) {
+				fprintf(stats, "%lu,%llu,%llu,%llu\n", GetCurrentProcessId(), c.submitted, c.completed, c.bytes);
+				fclose(stats);
+			}
+		}
+	}
+	if (!used) return;
+	static constexpr char header[] =
+		"pid,match,frame,requests,locks,starts,creates,ima_starts,prefill_bytes,total_us,"
+		"select_us,enter_us,stop_us,buffer_us,position_us,prefill_us,buffer_lock_us,adpcm_transfer_us,controls_us,play_us,"
+		"sample_open_us,sample_cache_us,sample_read_us\n";
+	FILE* out = AppendReport(path, header);
+	if (!out) {
+		// Existing legacy rows have fewer columns. Do not mix the schemas.
+		swprintf_s(alternate, L"%ls.v2.csv", path);
+		out = AppendReport(alternate, header);
+		if (!out) {
+			OutputDebugStringA("YR_X64_AUDIO_COST: cannot append audio timings\n");
+			return;
+		}
 	}
 	// One pass over retained samples only on flush. Prefill includes both
 	// buffer lock/restore and ADPCM transfer (copies and decoding).
@@ -237,6 +273,7 @@ int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AudioEventCost::Configure();
+	prefetchSamples = false;
 #endif
 	ListInit(&audioEvents);
 	ListInit(&audioEventClasses);
@@ -259,6 +296,9 @@ int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 	}
 	if (audioCache && AudioIDXData::Instance && audioDevice && audioEventPool) {
 		eventsOK = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		prefetchSamples = AudioPrefetch::Enabled(idx);
+#endif
 		return 1;
 	}
 	return 0;
@@ -277,7 +317,9 @@ static void eventDestroyAllClasses(void)
 void AudioEventCloseDown(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!initialized) return;
 	AudioEventCost::Flush();
+	prefetchSamples = false;
 #endif
 	AudioKillAllEvents();
 	AudioFlushAllDeadEvents();
@@ -291,6 +333,11 @@ void AudioEventCloseDown(void)
 		MemoryPoolDestroy(audioEventPool);
 		audioEventPool = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Audio_Shutdown destroys the borrowed bank and device immediately after this.
+	AudioIDXData::Instance = nullptr;
+	audioDevice = nullptr;
+#endif
 	eventsOK = 0;
 	initialized = 0;
 }
@@ -934,6 +981,14 @@ AudioEvent * __fastcall AudioEventCreate(VocClass * eclass)
 	LockInit(&event->paused);
 	ListNodeInsert((ListNode *)&audioEvents, &event->nd);
 	event->stamp = audioStamp++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The service runs later. Do not predict random variants, consume draws
+	// or touch the playback LRU when placing an optional read-ahead hint.
+	if (prefetchSamples && eclass->NumSamples == 1 && audioCache) {
+		const int id = eclass->SampleIndex[0];
+		if (!AudioCacheGetItem(audioCache, id)) AudioPrefetch::Request(*audioCache->bag, id);
+	}
+#endif
 	return event;
 }
 

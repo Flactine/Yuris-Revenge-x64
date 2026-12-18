@@ -823,6 +823,12 @@ class TechnoClass : public RadioClass
 		static CDTimerClass<SystemTimerClass> TalkBubbleTimer;
 
 		static int const BodyShape[FACING_COUNT * 4];
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	private:
+		bool TryAutoTargetOccupant(ThreatType method, int mask, Cell const & cell, int range,
+			TechnoClass const ** object, int & value, int zone, ObjectClass const * tentative) const;
+#endif
 };
 
 inline bool TechnoClass::Is_Move_Override(void) const { return(false); }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "parallel_bins.h"
+#include "../display/dx11_scene_effects.h"
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <random>
 #include <string_view>
 
@@ -245,6 +247,9 @@ bool Verify(Pair& pair)
         return true;
     };
     CHECK(test(16, 8, {}, false));
+    // Opposing row deltas can meet at the same bin, including at a row
+    // boundary. The last span touches the last (partial) bin of the grid.
+    CHECK(test(49, 17, {{16,0,33,8}, {0,8,16,8}, {16,8,33,8}, {48,16,1,1}, {0,0,49,17}}, false));
     CHECK(test(33, 17, {{0,0,16,8}, {15,7,2,2}, {16,8,16,8}, {32,16,1,1}, {0,0,33,17}}, false));
     CHECK(test(32, 16, Commands(1001, SpriteRasterCommand{0,0,32,16}), true));
     for (unsigned i = 1; i < 401; ++i) {
@@ -462,13 +467,94 @@ bool Benchmark(Pair& pair)
     }
     return true;
 }
+
+// Optional offline comparison for the CPU-03 tiles-replay.dat capture.
+// The file has commands but no pixel streams. Four copies at identical positions
+// stress long per-bin lists without changing the grid or the order within a copy.
+bool Replay(Pair& pair, const char* path)
+{
+    CHECK(pair.Enabled());
+    std::ifstream file(path, std::ios::binary);
+    static_assert(sizeof(SpriteRasterCommand) == 56);
+    constexpr unsigned width = 1600, height = 900;
+    Grid grid(width, height);
+    std::vector<Commands> scenes(60);
+    for (unsigned k = 0; k < scenes.size(); ++k) {
+        unsigned header[6];
+        CHECK(file.read(reinterpret_cast<char*>(header), sizeof(header)));
+        const auto [index, w, h, n, slots, voxels] = header;
+        CHECK(index == k * 300 + 1 && w == width && h == height && n > 1 && n <= 10000 && slots == voxels);
+        auto& batch = scenes[k];
+        batch.resize(n);
+        CHECK(file.read(reinterpret_cast<char*>(batch.data()), n * sizeof(SpriteRasterCommand)));
+        std::size_t refs = 0;
+        for (const auto& c : batch) {
+            CHECK(unsigned(c.x) < width && unsigned(c.y) < height && c.width > 0 && c.height > 0 &&
+                unsigned(c.width) <= width - c.x && unsigned(c.height) <= height - c.y);
+            CHECK(!c.Ordered_RLE() && !Is_Warp(c.mode) && !Is_Scene_Effect(c.mode) &&
+                c.mode != SceneRasterMode::DepthAntialiasLine && c.mode != SceneRasterMode::Chrono);
+            // Bound each four-copy index buffer to 16 MiB even for a damaged capture.
+            refs += ((c.x + c.width - 1) / BinWidth - c.x / BinWidth + 1) *
+                    ((c.y + c.height - 1) / GroupHeight - c.y / GroupHeight + 1);
+            CHECK(refs <= 1024 * 1024);
+        }
+    }
+    CHECK(file.peek() == EOF && file.eof());
+    std::puts("mode,trial,commands,indices,samples,p50_us,p95_us,p99_us,process_cpu_us_per_run,parallel_batches");
+    Output serial, parallel;
+    Cursors scratch;
+    const auto pivot = [](const Commands& batch) {
+        const auto cut = Schedule::Cut(batch);
+        return cut ? cut : unsigned(batch.size() / 2);
+    };
+    for (bool dense : {false, true}) {
+        std::size_t count = 0, refs = 0;
+        for (auto& batch : scenes) {
+            if (dense) {
+                const auto n = batch.size();
+                batch.resize(4 * n);
+                for (int i = 1; i < 4; ++i) std::copy_n(batch.begin(), n, batch.begin() + i * n);
+            }
+            for (bool init : {false, true}) {
+                CHECK(Baseline(grid, batch, serial, init));
+                CHECK(Partition(pair, grid, batch, init, parallel, scratch, pivot(batch)) == Outcome::Parallel);
+                CHECK(Equal(serial, parallel));
+            }
+            count += batch.size();
+            refs += serial.indices.size();
+        }
+        // Force both joins even for small or cold batches. This is an optimistic
+        // comparison without a publication snapshot, lock or frame pacing.
+        for (unsigned trial = 0; trial < 6; ++trial) {
+            for (unsigned j = 0; j < 2; ++j) {
+                const bool split = (trial + j) % 2 != 0;
+                unsigned pos = 0;
+                const auto run = [&] {
+                    const auto& batch = scenes[pos++ % scenes.size()];
+                    if (!split) return Baseline(grid, batch, serial, true);
+                    return Partition(pair, grid, batch, true, parallel, scratch, pivot(batch)) == Outcome::Parallel;
+                };
+                constexpr unsigned samples = 600;
+                CHECK(Measure(split ? "forced" : "serial", trial, unsigned(count / scenes.size()),
+                    refs / scenes.size(), samples, run, split ? samples : 0));
+            }
+            CHECK(Equal(serial, parallel));
+        }
+    }
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
     Pair pair;
+    if (argc == 3 && std::string_view(argv[1]) == "--replay") return Replay(pair, argv[2]) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--bench") return Benchmark(pair) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--profile") return Profile(pair) ? 0 : 1;
+    if (argc != 1) {
+        std::fputs("usage: yr_parallel_bins_check [--bench | --profile | --replay FILE]\n", stderr);
+        return 2;
+    }
     Pair serial(false);
     std::printf("worker=%d\n", pair.Enabled());
     return pair.Enabled() == Pair::Available() && CursorSeparation() && MoveCheck() && EstimateCheck()

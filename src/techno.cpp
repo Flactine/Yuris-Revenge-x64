@@ -2524,30 +2524,46 @@ bool TechnoClass::CanAutoTargetObject(
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static ObjectClass const * First_Target_Occupant(CellClass const & tile)
+{
+	FrameCost::Add(FrameCost::ThreatCells);
+	// Bridge occupancy takes precedence even if its chain has no valid target.
+	auto * bridge = tile.Cell_Occupier(true);
+	return bridge ? bridge : tile.Cell_Occupier(false);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F8960
 bool TechnoClass::TryAutoTargetObject(ThreatType method, int mask, Cell const & cell, int range, TechnoClass const ** object, int & value, int zone) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return TryAutoTargetOccupant(method, mask, cell, range, object, value, zone, First_Target_Occupant(Map[cell]));
+}
+
+bool TechnoClass::TryAutoTargetOccupant(ThreatType method, int mask, Cell const & cell, int range,
+	TechnoClass const ** object, int & value, int zone, ObjectClass const * tentative) const
+{
+#endif
 	*object = NULL;
 	value = 0;
 
-	CellClass * cellptr = &Map[cell];
-
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Empty cells cannot supply a target. Avoid the bridge/zone search
-	// without skipping the caller's separate wall scoring.
-	FrameCost::Add(FrameCost::ThreatCells);
-	if (!cellptr->Cell_Occupier(true) && !cellptr->Cell_Occupier(false)) return false;
+	if (!tentative) return false;
+#else
+	CellClass * cellptr = &Map[cell];
 #endif
 	if (zone != -1 && Map.Get_Cell_Zone(&cell, TClass->MZone, true) != zone) {
 		return(false);
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	ObjectClass const * tentative = cellptr->Cell_Occupier(true);
-	TechnoClass * tech = NULL;
 	if (tentative == NULL) {
 		tentative = cellptr->Cell_Occupier(false);
 	}
-
+#endif
+	TechnoClass * tech = NULL;
 	bool controlled = false;
 	HouseClass * controller = NULL;
 	if (Transporter != NULL && Transporter->TClass->OpenTopped) {
@@ -2791,123 +2807,56 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 
 		Cell bestcell(0, 0);
 		int bestcellvalue = 0;
-		int value;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const bool score_walls = !House->Is_Human_Player() && Rule->Diff[House->Difficulty].IsWallDestroyer;
 #endif
+		const auto consider = [&](Cell const & newcell) {
+			if (!Map.In_Radar(newcell)) return;
 
-		for (int radius = 0; radius < crange; radius++) {
 			TechnoClass const * object;
-			for (int x = -radius; x <= radius; x++) {
-				Cell newcell = cell + Cell(x, -radius);
-				if (Map.In_Radar(newcell)) {
-					if (TryAutoTargetObject(method, mask, newcell, range, &object, value, zone) && object != NULL &&
-						(!onlyenemy || object->House->HeapID == House->Enemy) &&
-						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-						if (Techno_Type_Class()->DistributedFire) {
-							CurrentTargets.Add((AbstractClass *)object);
-							CurrentTargetThreatValues.Add(value);
-						}
-						if (bestval < value) {
-							bestobject = object;
-							bestval = value;
-						}
-					}
+			int value;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (score_walls && bestobject == NULL) {
+			// Use the live lists, not cached type/visibility flags. Empty cells can
+			// still contain walls. Only skip wall evaluation when there is no overlay.
+			auto const & tile = Map[newcell];
+			auto const * first = First_Target_Occupant(tile);
+			const bool found = first && TryAutoTargetOccupant(method, mask, newcell, range, &object, value, zone, first);
 #else
-					if (bestobject == NULL) {
+			const bool found = TryAutoTargetObject(method, mask, newcell, range, &object, value, zone);
 #endif
-						value = Evaluate_Just_Cell(newcell);
-						if (bestcellvalue < value) {
-							bestcellvalue = value;
-							bestcell = newcell;
-						}
-					}
+			if (found && object != NULL &&
+				(!onlyenemy || object->House->HeapID == House->Enemy) &&
+				(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
+				if (Techno_Type_Class()->DistributedFire) {
+					CurrentTargets.Add((AbstractClass *)object);
+					CurrentTargetThreatValues.Add(value);
 				}
-
-				newcell = cell + Cell(x, radius);
-				if (Map.In_Radar(newcell)) {
-					if (TryAutoTargetObject(method, mask, newcell, range, &object, value, zone) && object != NULL &&
-						(!onlyenemy || object->House->HeapID == House->Enemy) &&
-						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-						if (Techno_Type_Class()->DistributedFire) {
-							CurrentTargets.Add((AbstractClass *)object);
-							CurrentTargetThreatValues.Add(value);
-						}
-						if (bestval < value) {
-							bestobject = object;
-							bestval = value;
-						}
-					}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (score_walls && bestobject == NULL) {
-#else
-					if (bestobject == NULL) {
-#endif
-						value = Evaluate_Just_Cell(newcell);
-						if (bestcellvalue < value) {
-							bestcellvalue = value;
-							bestcell = newcell;
-						}
-					}
+				if (bestval < value) {
+					bestobject = object;
+					bestval = value;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!score_walls || tile.Overlay == OVERLAY_NONE) return;
+#endif
+			if (bestobject == NULL) {
+				value = Evaluate_Just_Cell(newcell);
+				if (bestcellvalue < value) {
+					bestcellvalue = value;
+					bestcell = newcell;
+				}
+			}
+		};
 
+		for (int radius = 0; radius < crange; radius++) {
+			// Keep both center visits and tie order for distributed fire.
+			for (int x = -radius; x <= radius; x++) {
+				consider(cell + Cell(x, -radius));
+				consider(cell + Cell(x, radius));
+			}
 			for (int y = -(radius-1); y < radius; y++) {
-				Cell newcell = cell + Cell(-radius, y);
-				if (Map.In_Radar(newcell)) {
-					if (TryAutoTargetObject(method, mask, newcell, range, &object, value, zone) && object != NULL &&
-						(!onlyenemy || object->House->HeapID == House->Enemy) &&
-						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-						if (Techno_Type_Class()->DistributedFire) {
-							CurrentTargets.Add((AbstractClass *)object);
-							CurrentTargetThreatValues.Add(value);
-						}
-						if (bestval < value) {
-							bestobject = object;
-							bestval = value;
-						}
-					}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (score_walls && bestobject == NULL) {
-#else
-					if (bestobject == NULL) {
-#endif
-						value = Evaluate_Just_Cell(newcell);
-						if (bestcellvalue < value) {
-							bestcellvalue = value;
-							bestcell = newcell;
-						}
-					}
-				}
-
-				newcell = cell + Cell(radius, y);
-				if (Map.In_Radar(newcell)) {
-					if (TryAutoTargetObject(method, mask, newcell, range, &object, value, zone) && object != NULL &&
-						(!onlyenemy || object->House->HeapID == House->Enemy) &&
-						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-						if (Techno_Type_Class()->DistributedFire) {
-							CurrentTargets.Add((AbstractClass *)object);
-							CurrentTargetThreatValues.Add(value);
-						}
-						if (bestval < value) {
-							bestobject = object;
-							bestval = value;
-						}
-					}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (score_walls && bestobject == NULL) {
-#else
-					if (bestobject == NULL) {
-#endif
-						value = Evaluate_Just_Cell(newcell);
-						if (bestcellvalue < value) {
-							bestcellvalue = value;
-							bestcell = newcell;
-						}
-					}
-				}
+				consider(cell + Cell(-radius, y));
+				consider(cell + Cell(radius, y));
 			}
 
 			if (bestobject != NULL) {

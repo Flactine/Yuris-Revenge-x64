@@ -75,6 +75,20 @@ bool CheckFrameRecords()
     const GameTrace::HouseState house{4, 9550, 400, 8, 3, 8};
     const auto record = Record(frame, objects, house);
     if (record.empty()) return false;
+    GameTrace::FrameSummary summary{};
+    GameTrace::FrameWriter compact(summary);
+    if (!compact.Begin(frame) || compact.End() || !compact.Object(objects[0]) ||
+        !compact.Object(objects[1]) || compact.End() || !compact.House(house) ||
+        !compact.End() || compact.End()) return false;
+    std::FILE* file = nullptr;
+    if (tmpfile_s(&file) != 0) return false;
+    const bool written = summary.Write(file);
+    std::rewind(file);
+    char bytes[256];
+    const auto size = std::fread(bytes, 1, sizeof bytes, file);
+    std::fclose(file);
+    if (!written || std::string(bytes, size) != record.substr(0, record.find("O 0")) +
+        record.substr(record.find("E "))) return false;
     auto relocated = objects;
     auto relocatedHouse = house;
     if (record != Record(frame, relocated, relocatedHouse)) return false;

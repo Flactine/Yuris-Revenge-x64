@@ -244,6 +244,19 @@ static void SpawnReplayChecks()
         const auto len = fwrite(bytes.data(), 1, bytes.size(), f);
         return !fclose(f) && len == bytes.size();
     };
+    for (DWORD size : {32769u, 262145u}) {
+        std::string bytes(size, 'x'), restored(size, '\0');
+        bytes.back() = 'y';
+        Replay::KeyframeFile copy;
+        Check(write("slot.SAV", bytes) && !copy.CopySave(L"slot.SAV", size - 1) &&
+            copy.CopySave(L"slot.SAV", size) == size && write("slot.SAV", "replaced") &&
+            !copy.CopySave(L"slot.SAV", 1), "recording copies within quota and releases the save slot");
+        auto image = copy.Read();
+        ULONG read = 0;
+        Check(image && SUCCEEDED(image->ReadAt({}, restored.data(), size, &read)) &&
+            read == size && bytes == restored, "recording keeps the exact final partial block");
+        DeleteFileW(L"slot.SAV");
+    }
     auto read = [&] {
         FILE* f = nullptr;
         std::string bytes;
@@ -436,6 +449,58 @@ static void SpawnReplayChecks()
         }
         const int priorFrame = Frame, priorSpeed = Options.GameSpeed;
         Options.GameSpeed = 4;
+        // A result can outlive a failed recording. A new writer may even be
+        // allocated at the same address and advance to the same frame.
+        Replay::Snapshot(&cfg);
+        Replay::Begin(&cfg);
+        std::unique_ptr<NativeSave::AutoSaveCheckpoint> abandoned;
+        if (Replay::Active()) {
+            Replay::View();
+            Replay::EndFrame(0);
+            Frame = 1;
+            abandoned = Replay::CaptureAutoSave();
+            Check(abandoned && WriteCheckpointFixture(), "capture a checkpoint before recorder failure");
+            if (abandoned) abandoned->Copy(L"slot.sav");
+            DeleteFileW(L"slot.sav");
+            Replay::EndFrame(0);
+        }
+        Check(!Replay::Active(), "failed recording drops its writer");
+        Replay::Snapshot(&cfg);
+        Replay::Begin(&cfg);
+        if (Replay::Active()) {
+            Replay::View();
+            Replay::EndFrame(0);
+            if (abandoned) abandoned->Publish();
+            auto missing = Replay::CaptureAutoSave();
+            Check(bool(missing), "an abandoned checkpoint cannot reserve a new recording's frame");
+            if (missing) {
+                missing->Copy(L"missing-checkpoint.sav");
+                missing->Publish();
+            }
+            Replay::EndFrame(1);
+            Replay::Finish();
+            const auto clean = read();
+            Check(clean.size() > 1084 && !u32(clean, 1068), "no stale or failed checkpoint in new recording");
+        }
+        Replay::Snapshot(&cfg);
+        Replay::Begin(&cfg);
+        if (Replay::Active()) {
+            Replay::View();
+            Replay::EndFrame(0);
+            Frame = 1;
+            Check(WriteCheckpointFixture(), "write a synchronous recording checkpoint");
+            Replay::GameSaved(L"slot.sav");
+            Check(write("slot.sav", "replacement"), "release the synchronous slot after staging");
+            Replay::GameSaved(L"slot.sav");
+            DeleteFileW(L"slot.sav");
+            Replay::EndFrame(1);
+            Replay::Finish();
+            Replay::Archive::Image saved;
+            Check(Replay::Open(file, meta, error) && Replay::ReadEmbedded(1, saved, cursor) &&
+                CheckEmbeddedContents(saved.bytes), "synchronous recording keeps the first save for a frame");
+            Replay::Close();
+        }
+        Frame = priorFrame;
         Replay::Snapshot(&cfg);
         Replay::Begin(&cfg);
         if (Replay::Active()) {
@@ -449,12 +514,17 @@ static void SpawnReplayChecks()
             if (Replay::Active()) {
                 Frame = 1;
                 Check(WriteCheckpointFixture(), "write isolated autosave slot");
-                Replay::GameSaved(L"slot.sav");
-                Check(write("slot.sav", "replacement"), "release the original save slot after staging");
-                Replay::GameSaved(L"slot.sav");
-                DeleteFileW(L"slot.sav");
+                auto checkpoint = Replay::CaptureAutoSave();
+                Check(bool(checkpoint), "capture replay metadata before advancing the simulation");
                 Replay::View();
                 Replay::EndFrame(1);
+                Frame = 2;
+                Options.GameSpeed = 1;
+                if (checkpoint) checkpoint->Copy(L"slot.sav");
+                Check(write("slot.sav", "replacement"), "release the original save slot after staging");
+                if (checkpoint) checkpoint->Publish();
+                DeleteFileW(L"slot.sav");
+                Options.GameSpeed = 4;
                 Replay::Statistics("sample");
                 Replay::Finish();
             }
@@ -472,7 +542,8 @@ static void SpawnReplayChecks()
             cursor.NextFrame() == 1 && Replay::ResumeCursor(cursor, error) &&
             Replay::ReadFrame(1, decoded, error) && decoded.frame == 1 && decoded.events.empty(),
             "resume a reopened replay at the first tick after a multi-block frame");
-        Check(CheckEmbeddedContents(image.bytes), "embedded image survives rotation and duplicate saves");
+        Check(image.info.frame == 1 && image.info.speed == 4 && image.info.randomHash == hash &&
+            CheckEmbeddedContents(image.bytes), "delayed publication preserves frame, speed, RNG, cursor and slot image");
         Replay::Close();
         Check(CheckCheckpointProcess(), "fresh process opens the embedded structured save and resumes the stream");
         if (length > sizeof(Replay::Archive::Index) && start + size_t(length) < packed.size()) {

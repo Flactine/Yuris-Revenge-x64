@@ -7,7 +7,10 @@
 #include <string.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "audio_event_cost.h"
+#include "audio_prefetch.h"
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -15,7 +18,48 @@ namespace {
 // sorted BAG and appended loose WAVs. Keep LRU order independent of lookup.
 struct IndexedAudioCache final : AudioCache {
 	std::vector<AudioCacheItem *> byId;
+	std::unique_ptr<unsigned char[]> staging;
 	int pages;
+};
+
+// One cursor per miss, never reused across samples or after an error.
+// Batches end on a page boundary except for the last page of the sample.
+// Scatter as each page is acquired, preserving LRU order without a second pass.
+struct SampleReader {
+	IndexedAudioCache& cache;
+	AudioEventCost::Timer& timing;
+	const unsigned char* cursor = nullptr;
+	int buffered = 0;
+	int batch = 0;
+
+	SampleReader(IndexedAudioCache& cache, AudioEventCost::Timer& timing, int size) :
+		cache(cache), timing(timing)
+	{
+		constexpr int limit = AudioPrefetch::ReadLimit;
+		const int page = cache.frameSize;
+		if (size <= page || page > limit / 2 || !AudioPrefetch::DiskSample(*cache.bag)) return;
+		if (!cache.staging) cache.staging.reset(new (std::nothrow) unsigned char[limit]);
+		if (cache.staging) batch = limit / page * page;
+	}
+
+	int Read(void* data, int bytes, int remaining)
+	{
+		if (!buffered) {
+			const bool stage = batch && remaining > bytes;
+			const int request = stage ? (std::min)(batch, remaining) : bytes;
+			timing.Next(AudioEventCost::SampleRead);
+			const int read = cache.bag->ReadSample(stage ? cache.staging.get() : data, request);
+			timing.Next(AudioEventCost::SampleCache);
+			if (!stage) return read;
+			if (read != request) return 0;
+			buffered = read;
+			cursor = cache.staging.get();
+		}
+		memcpy(data, cursor, bytes);
+		cursor += bytes;
+		buffered -= bytes;
+		return bytes;
+	}
 };
 struct SampleMiss {
 	int id;
@@ -135,10 +179,12 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SampleMiss miss{id};
+	AudioEventCost::Timer timing(AudioEventCost::SampleOpen);
 	auto &indexed = *static_cast<IndexedAudioCache *>(cache);
 #endif
 	if (cache->bag->OpenSample(id)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		timing.Next(AudioEventCost::SampleCache);
 		// Reject an impossible request before it ejects every unlocked sound.
 		const int size = cache->bag->CurrentSampleSize;
 		if (size <= 0 || (size - 1) / cache->frameSize >= indexed.pages) {
@@ -178,6 +224,9 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 			int bytesTransfered;
 
 			bytesToTransfer = cache->bag->CurrentSampleSize;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SampleReader reader(indexed, timing, bytesToTransfer);
+#endif
 			while (bytesToTransfer) {
 				AudioFrame * frame;
 				void * data;
@@ -203,7 +252,11 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 #endif
 				AudioFrameInit(frame, data, bytes);
 				AudioSampleAddFrame(&item->sample, frame);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				bytesTransfered = reader.Read(data, bytes, bytesToTransfer);
+#else
 				bytesTransfered = cache->bag->ReadSample(data, bytes);
+#endif
 				if (bytesTransfered != bytes) {
 					error = 1;
 					break;

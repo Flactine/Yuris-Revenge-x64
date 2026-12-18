@@ -34,10 +34,12 @@ $linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO'
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Frame capture fixture link failed.' }
 
+$oldSummary = $env:YR_X64_FRAME_TRACE_SUMMARY
 $oldTrace = $env:YR_X64_FRAME_TRACE
 $oldStartupTrace = $env:YR_X64_STARTUP_TRACE
 $marker = 'Skirmish frame 0: sample complete: 0x00000000'
 try {
+    $env:YR_X64_FRAME_TRACE_SUMMARY = $null
     $startup = Join-Path $output 'first.startup.log'
     [IO.File]::WriteAllBytes($startup, [byte[]]@())
     foreach ($variant in 'first', 'relocated', 'credits') {
@@ -71,6 +73,25 @@ try {
         throw 'A successful sample must produce exactly one startup marker.'
     }
 
+    # Compare all batch boundaries, a mid-match double flush and the partial
+    # final batch at process exit with the original synchronous writer.
+    $reference = $null
+    foreach ($mode in '0', '1') {
+        $env:YR_X64_FRAME_TRACE_SUMMARY = $mode
+        $env:YR_X64_FRAME_TRACE = Join-Path $output "batches-$mode.trace"
+        Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @('batches') | Out-Null
+        if ($LASTEXITCODE) { throw "Trace batch fixture failed for mode $mode" }
+        $lines = [IO.File]::ReadAllLines($env:YR_X64_FRAME_TRACE)
+        if ($mode -eq '0') {
+            $reference = @($lines | Where-Object { $_ -cmatch '^(F2|E) ' })
+            if ($reference.Count -ne 6152) { throw 'Unexpected reference count' }
+        } elseif ($lines.Count -ne $reference.Count -or ($lines -join "`n") -cne ($reference -join "`n")) {
+            throw 'Summary records differ from full capture'
+        }
+    }
+    Write-Output 'All 3076 frame summaries match full capture'
+    $env:YR_X64_FRAME_TRACE_SUMMARY = $null
+
     # A regular file as parent forces the frame writer open to fail.
     $blockedParent = Join-Path $output 'invalid-frame-output.parent'
     [IO.File]::WriteAllBytes($blockedParent, [byte[]]@())
@@ -97,6 +118,7 @@ try {
     }
     Write-Output 'inactive skirmish tick produced neither trace'
 } finally {
+    $env:YR_X64_FRAME_TRACE_SUMMARY = $oldSummary
     $env:YR_X64_FRAME_TRACE = $oldTrace
     $env:YR_X64_STARTUP_TRACE = $oldStartupTrace
 }

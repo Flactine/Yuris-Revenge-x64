@@ -79,7 +79,7 @@ int main(int argc, char** argv)
         GameActive = false;
         return Main_Loop() && Frame == 0 ? 0 : 1;
     }
-    if (variant != "first" && variant != "relocated" && variant != "credits") return 2;
+    if (variant != "first" && variant != "relocated" && variant != "credits" && variant != "batches") return 2;
 
     // Force different addresses even if Windows reuses the image's ASLR base.
     const std::uintptr_t base = variant == "relocated" ? UINT64_C(0x200000000) : UINT64_C(0x100000000);
@@ -113,6 +113,16 @@ int main(int argc, char** argv)
         Random2Class control(Seed);
         const auto rng = scenario.RandomNumber.Diagnostic_State_Hash();
         GameTrace::Capture_Frame();
+        if (variant == "batches") {
+            for (Frame = 1; Frame <= 3075; ++Frame) {
+                GameTrace::Capture_Frame();
+                if (Frame == 2049) {
+                    GameTrace::Flush();
+                    GameTrace::Flush();
+                }
+            }
+            Frame = 0;
+        }
         unchanged = Frame == 0 && scenario.RandomNumber.Diagnostic_State_Hash() == rng
             && scenario.RandomNumber() == control();
         std::printf("RNG=%016llx ADDRESS=%016llx\n", rng, static_cast<unsigned long long>(base));

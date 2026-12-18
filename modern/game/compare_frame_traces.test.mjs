@@ -80,6 +80,18 @@ test('reports the first changed house, start seed or digest', () => {
     });
 });
 
+test('only accepts compact F2/E records with the explicit summary flag', () => {
+    const summary = frame2(123).replace(/^[OH] .*\n/gm, '');
+    assert.deepEqual(run(summary, summary, '--summary'), { status: 0, output: 'MATCH: 1 frame record' });
+    assert.equal(run(summary, summary).status, 2);
+    assert.equal(run(frame1, frame1, '--summary').status, 2);
+    assert.equal(run(summary, frame2(123), '--summary').status, 2);
+    assert.equal(run(summary, summary.slice(0, -2), '--summary').status, 2);
+    assert.deepEqual(run(summary, summary.replace('60ac183527b74db1', '10ac183527b74db1'), '--summary'), {
+        status: 1, output: 'DIFFER: frame 123 digest: expected 60ac183527b74db1, actual 10ac183527b74db1',
+    });
+});
+
 test('checks a requested number of complete frames', () => {
     assert.deepEqual(run(frame2(123) + frame2(124), frame2(123) + 'F2 partial', '--frames', '1'), {
         status: 0, output: 'MATCH: first 1 frame record',

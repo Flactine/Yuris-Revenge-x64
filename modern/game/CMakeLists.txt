@@ -197,6 +197,8 @@ if(BUILD_TESTING)
     # Differential tests only. Benchmark modes remain explicit command-line options.
     add_executable(yr_cpu05c_check cpu05c_check.cpp ../../src/fastmath.cpp)
     target_link_libraries(yr_cpu05c_check PRIVATE yr_modern_core)
+    add_executable(yr_ai_placement_check ai_placement_check.cpp ../../src/fastmath.cpp)
+    target_link_libraries(yr_ai_placement_check PRIVATE yr_modern_core)
     # The fixture includes drv_dsnd.cpp so it can exercise the private decoder.
     add_executable(yr_audio_event_check ../audio_event_check.cpp ../../src/random.cpp)
     foreach(unit IN ITEMS auddev audchanl audattr audlevel audlists audsrc audtimer audmpool audcache audevent)
@@ -205,7 +207,7 @@ if(BUILD_TESTING)
     target_include_directories(yr_audio_event_check PRIVATE "${legacy_headers}/vqalib"
         "${PROJECT_SOURCE_DIR}/modern" "${PROJECT_SOURCE_DIR}/src/wpaudio")
     target_link_libraries(yr_audio_event_check PRIVATE dsound winmm)
-    foreach(check IN ITEMS yr_cpu05c_check yr_audio_event_check)
+    foreach(check IN ITEMS yr_cpu05c_check yr_ai_placement_check yr_audio_event_check)
         target_compile_features(${check} PRIVATE cxx_std_20)
         target_include_directories(${check} PRIVATE "${legacy_headers}")
         target_compile_definitions(${check} PRIVATE WIN32 YR_MODERN_BUILD NDEBUG
@@ -214,6 +216,10 @@ if(BUILD_TESTING)
         target_link_options(${check} PRIVATE /OPT:REF /INCREMENTAL:NO)
         add_test(NAME ${check} COMMAND ${check})
     endforeach()
+    # Invalid benchmark requests must never silently run the default regression.
+    add_test(NAME yr_bins_missing_capture COMMAND yr_parallel_bins_check --replay)
+    add_test(NAME yr_audio_bad_option COMMAND yr_audio_event_check --benhc)
+    set_tests_properties(yr_bins_missing_capture yr_audio_bad_option PROPERTIES WILL_FAIL TRUE)
     target_sources(yr_performance_check PRIVATE frame_cost.cpp)
     add_test(NAME yr_performance_local_check COMMAND yr_performance_check --local)
     add_test(NAME yr_performance_disabled_check COMMAND yr_performance_check --disabled)

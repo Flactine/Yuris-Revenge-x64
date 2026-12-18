@@ -9,6 +9,7 @@
 #include "policy_block.h"
 #include "line_snapshot.h"
 #include "game/save_cost.h"
+#include "game/autosave.h"
 #include <atomic>
 #include <bit>
 #include <cstdint>
@@ -174,6 +175,7 @@ struct AutoSaveState {
     PolicyBlock policy;
     LineSnapshot lines;
     ClientSave client;
+    std::unique_ptr<AutoSaveCheckpoint> checkpoint;
 };
 
 // One owner (game thread), at most one writer. No engine objects, COM
@@ -183,6 +185,7 @@ class AutoSaveJob {
     SaveVersionInfo info;
     std::optional<AutoSaveState> state;
     std::optional<PendingFile> pending;
+    std::unique_ptr<AutoSaveCheckpoint> checkpoint;
     std::thread writer;
     std::atomic<bool> done{false};
     bool success{};
@@ -214,6 +217,10 @@ class AutoSaveJob {
         timer.Next(FileStage::Release);
         storage.Release();
         timer.Next(FileStage::Publish);
+        // Copy the sealed private file while we still own it. A failed
+        // replacement discards this optional copy and leaves the old slot intact.
+        checkpoint = std::move(state->checkpoint);
+        if (checkpoint) checkpoint->Copy(pending->Path());
         return SUCCEEDED(pending->Publish());
     }
 
@@ -274,6 +281,8 @@ public:
     bool Finish() {
         if (!Busy()) return false;
         writer.join();
+        if (success && checkpoint) checkpoint->Publish();
+        checkpoint.reset();
         if (started) FrameCost::RecordFile(sample);
         return success;
     }

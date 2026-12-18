@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <windows.h>
+#include <atomic>
+#include <utility>
+
+class AudioIDXData;
+
+namespace AudioPrefetch {
+inline constexpr DWORD ReadLimit = 64 * 1024;
+// ReOpenFile gives each packed bank an independent seek position, including
+// when the BAG is embedded in a MIX. Resident and loose sources are skipped.
+class Source {
+    HANDLE handle;
+public:
+    Source(HANDLE file, bool enable) noexcept :
+        handle(enable && file && file != INVALID_HANDLE_VALUE ?
+            ReOpenFile(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_FLAG_RANDOM_ACCESS) : INVALID_HANDLE_VALUE) {}
+    Source(Source&& other) noexcept : handle(std::exchange(other.handle, INVALID_HANDLE_VALUE)) {}
+    ~Source() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    HANDLE Get() const noexcept { return handle; }
+};
+
+// One opportunistic read per bank set. Nothing is published into the engine
+// cache: the normal reader still validates the actual bytes and handles errors.
+// The owner drains the work item before releasing any source handles.
+struct Counts {
+    unsigned long long submitted{}, completed{}, bytes{};
+};
+
+class Warmer {
+    Counts counts;
+    PTP_WORK work = nullptr;
+    std::atomic<bool> busy{false};
+    HANDLE source{};
+    LARGE_INTEGER start{};
+    DWORD length{};
+
+    static void CALLBACK Read(PTP_CALLBACK_INSTANCE, void* opaque, PTP_WORK) noexcept {
+        auto& self = *static_cast<Warmer*>(opaque);
+        if (SetFilePointerEx(self.source, self.start, nullptr, FILE_BEGIN)) {
+            unsigned char scratch[ReadLimit];
+            DWORD bytes;
+            if (ReadFile(self.source, scratch, self.length, &bytes, nullptr) && bytes == self.length) {
+                ++self.counts.completed;
+                self.counts.bytes += bytes;
+            }
+        }
+        self.busy.store(false, std::memory_order_release);
+    }
+public:
+    Warmer() = default;
+    Warmer(const Warmer&) = delete;
+    // For shutdown and explicit diagnostic flush only.
+    Counts Drain() noexcept {
+        if (work) WaitForThreadpoolWorkCallbacks(work, FALSE);
+        return counts;
+    }
+    ~Warmer() {
+        if (work) {
+            WaitForThreadpoolWorkCallbacks(work, TRUE);
+            CloseThreadpoolWork(work);
+        }
+    }
+    // Called by the audio event owner only. No queue and no waits on a miss.
+    bool Hint(const Source& file, int bias, int offset, int size) noexcept {
+        if (file.Get() == INVALID_HANDLE_VALUE || bias < 0 || offset < 0 || size <= 0 ||
+            busy.load(std::memory_order_acquire)) return false;
+        if (!work) {
+            work = CreateThreadpoolWork(Read, this, nullptr);
+            if (!work) return false;
+        }
+        source = file.Get();
+        start.QuadPart = static_cast<LONGLONG>(bias) + offset;
+        length = DWORD(size) < ReadLimit ? DWORD(size) : ReadLimit;
+        busy.store(true, std::memory_order_relaxed);
+        ++counts.submitted;
+        SubmitThreadpoolWork(work);
+        return true;
+    }
+};
+
+bool Enabled(const AudioIDXData* bank) noexcept;
+bool DiskSample(const AudioIDXData& bank) noexcept;
+Counts Drain(AudioIDXData* bank) noexcept;
+void Request(AudioIDXData& bank, int id) noexcept;
+}

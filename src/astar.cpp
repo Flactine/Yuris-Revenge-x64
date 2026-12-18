@@ -31,6 +31,9 @@
 #include "_map.h"
 #include "tube.hh"
 
+// cpu15_check.cpp instantiates only the hierarchical kernel with its two
+// private graph views. Link the normal game object for the live reference.
+#if !defined(YR_CPU15_GRAPH)
 #define	END			FACING_NONE
 #define	EMPTY		(FacingType)-2
 #define	TUNNEL		FACING_COUNT
@@ -1503,6 +1506,15 @@ void AStarClass::Reset(void)
 }
 #endif
 
+#endif // !YR_CPU15_GRAPH
+
+#if defined(YR_CPU15_GRAPH)
+template<class Graph>
+bool AStarClass::Hierarchy::Search_Subzones(CellSubzoneStruct const& start_cell_subzones,
+	CellSubzoneStruct const& end_cell_subzones, int const* pass_table, Graph& graph)
+{
+	auto *HierQueue = &Queue;
+#else
 // FUNCTION: GAMEMD 0x0042C290
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool AStarClass::Hierarchy::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZoneType mzone, FootClass const * foot)
@@ -1519,14 +1531,19 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 
 	HouseClass * house = foot != NULL ? foot->House : NULL;
 
-	bool avoid_threats = threat_avoidance > 0.00001;
+	// The endpoint cells stay fixed throughout all three levels of this query.
+	const CellSubzoneStruct & start_cell_subzones = Map.CellSubzones[Map.Get_Cell_Zone_Index(from)];
+	const CellSubzoneStruct & end_cell_subzones = Map.CellSubzones[Map.Get_Cell_Zone_Index(to)];
+#endif
 
 	for (int subzone_level = SUBZONE_COARSE; subzone_level >= SUBZONE_FINE; subzone_level--) {
 		HierQueue->Clear();
 
-		CellSubzoneStruct & start_cell_subzones = Map.CellSubzones[Map.Get_Cell_Zone_Index(from)];
+		// Region_Threat always returns zero for the fine level.
+#if !defined(YR_CPU15_GRAPH)
+		const bool avoid_threats = subzone_level != SUBZONE_FINE && threat_avoidance > 0.00001;
+#endif
 		int start_subzone = start_cell_subzones.SubzoneID[subzone_level];
-		CellSubzoneStruct & end_cell_subzones = Map.CellSubzones[Map.Get_Cell_Zone_Index(to)];
 		int end_subzone = end_cell_subzones.SubzoneID[subzone_level];
 
 		bool is_coarse = subzone_level == SUBZONE_COARSE;
@@ -1576,30 +1593,51 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 				if (from_subzone == end_subzone) {
 					break;
 				}
+#if defined(YR_CPU15_GRAPH)
+				auto const& connection = graph.Expand(subzone_level, from_subzone);
+				const int conn_count = connection.Count();
+				// An incomplete snapshot cannot establish unreachability.
+				if (conn_count < 0) return false;
+#else
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				FrameCost::Add(FrameCost::HierNodes);
 #endif
 
-				SubzoneConnectionStruct * connection = &Map.SubzoneTracking[subzone_level][from_subzone].Connections[0];
-
-				int conn_count = Map.SubzoneTracking[subzone_level][from_subzone].Connections.Count();
+				auto & connection = Map.SubzoneTracking[subzone_level][from_subzone].Connections;
+				const int conn_count = connection.Count();
+#endif
 				for (int conn_idx = 0; conn_idx < conn_count; conn_idx++) {
 					int threat = 0;
 					int to_subzone = connection[conn_idx].SubzoneID;
 					bool is_cross_block = connection[conn_idx].IsCrossBlock;
+#if defined(YR_CPU15_GRAPH)
+					auto const& target = graph.Target(subzone_level, connection[conn_idx]);
+					PassabilityType passability = target.Passability;
+					int to_coarser_subzone = target.ParentSubzoneID;
+#else
 					PassabilityType passability = Map.SubzoneTracking[subzone_level][to_subzone].Passability;
 					int to_coarser_subzone = Map.SubzoneTracking[subzone_level][to_subzone].ParentSubzoneID;
+#endif
 
+					// Reject unusable edges before looking up regional threat. Keep the
+					// crush exception and original insertion order for equal scores.
+					if (pass_table[passability] != TRAVERSAL_PASSABLE ||
+						(!is_coarse && passability != PASSABLE_CRUSH && coarser_final_ids[to_coarser_subzone] != UniqueID)) {
+						continue;
+					}
+
+#if !defined(YR_CPU15_GRAPH)
 					if (avoid_threats) {
 						threat = Map.Region_Threat(house, subzone_level, from_subzone, to_subzone) * threat_avoidance;
 					}
+#endif
 
 					double extra_score = is_cross_block ? 0.001 : 0.0;
 
 					static const float _passability_scores[PASSABLE_COUNT] = {1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0};
 					float score = _passability_scores[passability] + best_node->Score + (double)threat + extra_score;
 
-					if ((working_ids[to_subzone] != UniqueID || costs[to_subzone] > score) && (is_coarse || coarser_final_ids[to_coarser_subzone] == UniqueID || passability == PASSABLE_CRUSH) && pass_table[passability] == TRAVERSAL_PASSABLE) {
+					if (working_ids[to_subzone] != UniqueID || costs[to_subzone] > score) {
 						if (no_banned_edges || !Subzone_Edge_Banned(from_subzone, to_subzone, subzone_level)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                             if (node_count >= HierCapacity) return false;
@@ -1632,15 +1670,13 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
             if (best_node->Depth < 0 || best_node->Depth >= HierPathCapacity) return false;
 #endif
             AStarHierarchicalNode * tail_node = best_node;
-			while (best_node->ParentIndex != -1) {
-				final_ids[best_node->SubzoneID] = UniqueID;
-				best_node = &HierNodePool[best_node->ParentIndex];
-			}
-
+			// The start was already marked. Publish each remaining ID while
+			// writing the path, without following the same parent chain twice.
 			int path_count = tail_node->Depth + 1;
 			HierSubzonePathCount[subzone_level] = path_count;
 			path_count--;
 			while (path_count > 0) {
+				final_ids[tail_node->SubzoneID] = UniqueID;
 				HierSubzonePath[subzone_level][path_count] = tail_node->SubzoneID;
 				tail_node = &HierNodePool[tail_node->ParentIndex];
 				path_count--;
@@ -1652,6 +1688,7 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 	return(true);
 }
 
+#if !defined(YR_CPU15_GRAPH)
 // FUNCTION: GAMEMD 0x0042C900
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass * foot, AStarPathResult & result, int max_loops, MZoneType mzone, ObstacleAvoidanceType avoidance)
@@ -2146,3 +2183,4 @@ int AStarClass::Hierarchy::Walk_Distance(Cell const & from, Cell const & to, Foo
 // ??0?$VectorClass@G@@QAE@HPBG@Z
 
 int AStarFacingToOffset[FACING_COUNT];
+#endif // !YR_CPU15_GRAPH

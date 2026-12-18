@@ -9,6 +9,8 @@
 #include <string.h>
 #include <stdlib.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "audio_prefetch.h"
+#include "game/cpu_policy.h"
 #include <algorithm>
 #include <memory>
 #include <map>
@@ -29,8 +31,14 @@ struct LooseAudioTable {
 	using Table = std::map<std::string, Sample, Less>;
 	Table names;
 	std::vector<Table::value_type *> slots;
-	std::vector<std::unique_ptr<CCFileClass>> bags;
+	struct Bank {
+		std::unique_ptr<CCFileClass> file;
+		AudioPrefetch::Source source;
+	};
+	std::vector<Bank> bags;
 	std::vector<unsigned char> sources;
+	bool prefetch = false;
+	AudioPrefetch::Warmer warmer; // destroyed before bags
 
 	int Register(char const *name, int base)
 	{
@@ -49,6 +57,32 @@ struct LooseAudioTable {
 	}
 };
 
+bool AudioPrefetch::Enabled(const AudioIDXData* bank) noexcept
+{
+	return bank && bank->Loose && bank->Loose->prefetch && !bank->PathFound;
+}
+
+bool AudioPrefetch::DiskSample(const AudioIDXData& bank) noexcept
+{
+	// A resident MIX entry already copies directly from memory into the page.
+	return !bank.ExternalFile && bank.CurrentSampleFile &&
+		bank.CurrentSampleFile->Get_File_Handle() != INVALID_HANDLE_VALUE;
+}
+
+AudioPrefetch::Counts AudioPrefetch::Drain(AudioIDXData* bank) noexcept
+{
+	return Enabled(bank) ? bank->Loose->warmer.Drain() : Counts{};
+}
+
+void AudioPrefetch::Request(AudioIDXData& bank, int id) noexcept
+{
+	if (!Enabled(&bank) || id < 0 || id >= bank.SampleCount) return;
+	auto& table = *bank.Loose;
+	const auto& bag = table.bags[table.sources[id]];
+	const auto& entry = bank.Samples[id];
+	table.warmer.Hint(bag.source, bag.file->BiasStart, entry.Offset, entry.Size);
+}
+
 namespace {
 struct PackedSample {
 	AudioIDXEntry entry;
@@ -66,6 +100,9 @@ AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
 	if (dot != std::string::npos && base.find_first_of("/\\", dot) == std::string::npos)
 		base.resize(dot);
 	auto banks = std::make_unique<LooseAudioTable>();
+	wchar_t opt[2]{};
+	banks->prefetch = !path && GetEnvironmentVariableW(L"YR_X64_AUDIO_PREFETCH", opt, 2) == 1 &&
+		opt[0] == L'1' && YR::Cpu::MultipleProcessors();
 	std::vector<PackedSample> records;
 	std::vector<unsigned char> buffer;
 	static_assert(sizeof(AudioIDXEntry) == 36);
@@ -103,7 +140,10 @@ AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
 				entry.Offset < 0 || entry.Size <= 0 || entry.Offset > size - entry.Size) continue;
 			records.push_back({entry, i, source});
 		}
-		if (records.size() != before) banks->bags.push_back(std::move(bag));
+		if (records.size() != before) {
+			AudioPrefetch::Source hint(bag->Get_File_Handle(), banks->prefetch && !bag->Is_Resident());
+			banks->bags.push_back({std::move(bag), std::move(hint)});
+		}
 	}
 
 	std::sort(records.begin(), records.end(), [](PackedSample const &a, PackedSample const &b) {
@@ -409,7 +449,7 @@ int __fastcall AudioIDXData::OpenSample(int index)
 		return 1;
 	}
 	CurrentSampleFile = Loose && size_t(index) < Loose->sources.size()
-		? Loose->bags[Loose->sources[index]].get() : BagFile;
+		? Loose->bags[Loose->sources[index]].file.get() : BagFile;
 	if (!CurrentSampleFile) return 0;
 #else
 	CurrentSampleFile = (RawFileClass *)BagFile;

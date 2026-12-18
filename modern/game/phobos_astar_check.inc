@@ -92,6 +92,61 @@ struct AStarCapacity {
         search.Clear();
         check(search.UniqueID == 1 && !search.RegularVisited[3] && !search.RegularBridgeVisited[3],
             "CPU05B regular and bridge visitation stamps expire together");
+        // Keep both higher levels in zone zero. Append a tiny fine graph
+        // outside the original storage so no live connections are replaced.
+        auto &graph = Map.SubzoneTracking[SUBZONE_FINE];
+        const int base = graph.Length(), active = graph.Count();
+        if (base <= SHRT_MAX - 4 && graph.Resize(base + 5)) {
+            graph.Set_Active(base + 5);
+            Map.SubzoneTrackingEntryCount[SUBZONE_FINE] = base + 5;
+            CellSubzoneStruct endpoints[2]{};
+            endpoints[0].SubzoneID[SUBZONE_FINE] = short(base);
+            endpoints[1].SubzoneID[SUBZONE_FINE] = short(base + 2);
+            Map.CellSubzones = endpoints;
+            Map.CellZoneCount = 2;
+            graph[base].Connections.Add(SubzoneConnectionStruct(base + 3));
+            graph[base].Connections.Add(SubzoneConnectionStruct(base + 4));
+            graph[base].Connections.Add(SubzoneConnectionStruct(base + 1));
+            graph[base + 1].Connections.Add(SubzoneConnectionStruct(base + 2));
+            graph[base + 3].Passability = PASSABLE_OUTSIDE;
+            graph[base + 4].ParentSubzoneID = 1;
+            probe.Reset();
+            auto find = [&] {
+                return probe.Find_Path_Hierarchical(Cell(0, 0), Cell(1, 0), MZONE_NORMAL, nullptr);
+            };
+            const auto *path = probe.HierSubzonePath[SUBZONE_FINE];
+            check(find() && probe.HierSubzonePathCount[0] == 3 &&
+                path[0] == base && path[1] == base + 1 && path[2] == base + 2 &&
+                probe.HierOnPath[0][base + 1] == probe.UniqueID &&
+                probe.HierOpened[0][base + 3] != probe.UniqueID &&
+                probe.HierOpened[0][base + 4] != probe.UniqueID,
+                "CPU09 path and stamps agree after rejecting terrain and off-route parent edges");
+            probe.Advance();
+            probe.Ban_Subzone_Edge(base + 1, base + 2, SUBZONE_FINE);
+            check(!find() && !probe.HierSubzonePathCount[0] &&
+                probe.HierOnPath[0][base + 1] != probe.UniqueID,
+                "CPU09 a banned edge invalidates the previous path without stale intermediate stamps");
+            // Equal scores retain connection order. Reverse the ban on the
+            // winning branch, then release it at the next request boundary.
+            graph[base + 3].Passability = PASSABLE_LAND;
+            graph[base + 3].Connections.Add(SubzoneConnectionStruct(base + 2));
+            probe.ClearBans();
+            probe.Advance();
+            check(find() && probe.HierSubzonePathCount[0] == 3 && path[1] == base + 3,
+                "CPU15 the first equal-cost connection wins even with a larger subzone ID");
+            probe.Advance();
+            probe.Ban_Subzone_Edge(base + 2, base + 3, SUBZONE_FINE);
+            check(find() && path[1] == base + 1,
+                "CPU15 reverse bans select the other equal-cost route on retry");
+            probe.Advance();
+            probe.ClearBans();
+            check(find() && path[1] == base + 3,
+                "CPU15 a new request restores the original winning connection");
+            graph.Set_Active(active);
+            graph.Resize(base);
+        } else {
+            check(false, "CPU09 cannot allocate the test graph");
+        }
         for (int i = 0; i < SUBZONE_COUNT; ++i) Map.SubzoneTrackingEntryCount[i] = saved[i];
         Map.Array[0] = old;
         if (!length) Map.Array.Clear();

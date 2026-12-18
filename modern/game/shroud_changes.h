@@ -6,6 +6,18 @@
 #include <cstring>
 
 namespace ShroudChanges {
+// Match MapClass::operator[]'s linear index, including row crossings.
+// The slow path also updates InvalidCell.CellID for absent/invalid cells.
+template<int Pitch, int Total, class Map, class Cell>
+inline auto& ShadowTile(Map& map, const Cell& cell)
+{
+    const int slot = cell.X + cell.Y * Pitch;
+    if (unsigned(slot) < Total) {
+        if (auto* tile = map.Array[slot]) return *tile;
+    }
+    return map[cell];
+}
+
 // MapClass::Iterate visits increasing (X+Y, X). Keys are coordinates,
 // never pointers. Each phase consumes new marks ahead of the cursor and
 // leaves marks behind it for the next tick, just like the original sweep.

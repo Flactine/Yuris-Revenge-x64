@@ -205,8 +205,15 @@ void LightSourceClass::Recalculate_Affected_Cells(bool defer)
 		Cell center = Position.As_Cell();
 		int radius = Visibility / CELL_LEPTON + 1;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto rows = LocalLighting::AffectedOffsets(center.Y, radius, MAP_CELL_H);
+		const auto cols = LocalLighting::AffectedOffsets(center.X, radius, MAP_CELL_W);
+		for (int y = rows.first; y <= rows.last; ++y) {
+			for (int x = cols.first; x <= cols.last; ++x) {
+#else
 		for (int y = -radius; y <= radius; y++) {
 			for (int x = -radius; x <= radius; x++) {
+#endif
 				Cell test_cell = center + Cell(x, y);
 				if (test_cell.X >= 0 && test_cell.X < MAP_CELL_W && test_cell.Y >= 0 && test_cell.Y < MAP_CELL_H && Map.Is_Valid(test_cell)) {
 					Coord cell_coord = test_cell.As_Coord();

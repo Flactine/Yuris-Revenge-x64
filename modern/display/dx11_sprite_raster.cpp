@@ -1458,6 +1458,26 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             prior = &command;
             continue;
         }
+        // Check flat rows once, using the exact byte extent already implied by
+        // the command. Neither these formats nor glyphs can be ordered RLE.
+        if (isSpotlight || gray || isIndexed || isImage) {
+            const unsigned size = isImage ? imageBytes : unsigned(command.width);
+            if (size > byteCount) return false;
+            const auto last = byteCount - size;
+            for (const auto& row : commandRows) {
+                if (row.rleOffset > last || row.rleSize != size || row.leadSkip != 0 ||
+                    row.depthOffset != SpriteRasterRow::FlatDepth) return false;
+            }
+            continue;
+        }
+        if (isGlyph) {
+            for (const auto& row : commandRows) {
+                if (unsigned(row.leadSkip) > 7 || row.depthOffset != SpriteRasterRow::FlatDepth ||
+                    row.rleSize != (unsigned(command.width) + row.leadSkip + 7u) / 8u ||
+                    row.rleOffset >= byteCount || row.rleSize > byteCount - row.rleOffset) return false;
+            }
+            continue;
+        }
         const SpriteRasterRow* live = nullptr;
         unsigned remaining = SpriteRasterCommand::OrderedByteLimit;
         auto warpRowEnd = static_cast<std::size_t>(command.y) * input.width + command.x + command.width;
@@ -1501,13 +1521,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             }
             const bool rawEffect = !ordered && row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite ||
                 Is_Blend(command.mode));
-            if (rawEffect && (row.pixelCount != row.rleSize || command.depthWrite)) return false;
-            if ((isSpotlight || gray || isIndexed || rawEffect) && (row.rleSize != static_cast<unsigned>(command.width)
-                || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
-            if (isImage && (row.rleSize != imageBytes || row.depthOffset != SpriteRasterRow::FlatDepth ||
+            if (rawEffect && (row.pixelCount != row.rleSize || command.depthWrite ||
+                row.rleSize != unsigned(command.width) || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.leadSkip != 0)) return false;
-            if (isGlyph && (row.leadSkip > 7 || row.depthOffset != SpriteRasterRow::FlatDepth ||
-                row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount
                     || (!ordered && !warp && row.firstColumn > 65535u - unsigned(command.width))

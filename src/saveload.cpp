@@ -344,7 +344,10 @@ bool NativeSave::StartAutoSave(AutoSaveJob& job, const char* name, const wchar_t
 	const ClientSave client{Session.Type == GAME_NORMAL ? cfg->customMissionID : 0, Options.GameSpeed};
 	return job.Start(target.c_str(), client, [label](SaveVersionInfo& info, IStream* stream, AutoSaveState& state) {
 			FillSaveInfo(info, label);
-			return CapturePolicy(state.policy) && GameExtensions::Lines::Capture(state.lines) && Put_All(stream, 0);
+			if (!CapturePolicy(state.policy) || !GameExtensions::Lines::Capture(state.lines) || !Put_All(stream, 0))
+				return false;
+			if (YR::Spawn::Replay::Active()) state.checkpoint = YR::Spawn::Replay::CaptureAutoSave();
+			return true;
 		});
 }
 #endif

@@ -994,7 +994,14 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 // FUNCTION: GAMEMD 0x004AA050
 bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 {
-	CellClass * cellptr = &(*this)[cell];
+	const auto tile = [this](Cell const & pos) -> CellClass * {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return &ShroudChanges::ShadowTile<MAP_CELL_H, MAP_CELL_TOTAL>(*this, pos);
+#else
+		return &(*this)[pos];
+#endif
+	};
+	CellClass * cellptr = tile(cell);
 
 	bool changed = !cellptr->IsMapped;
 	bool newlymapped = changed;
@@ -1021,7 +1028,7 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 		int shadow;
 
 		Cell c = AdjacentCell[dir & 7] + cell;
-		CellClass * cptr = &(*this)[c];
+		CellClass * cptr = tile(c);
 
 		if (c != cell && !cptr->IsVisible) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1039,7 +1046,7 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 					TacticalMap->Flag_Cell(*cptr);
 					for (int dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
 						Cell cc = Adjacent_Cell(c, (FacingType)dir2);
-						CellClass * scptr = &(*this)[cc];
+						CellClass * scptr = tile(cc);
 						signed char sframe = TacticalMap->Cell_Shadow(cc, false);
 						if (sframe != scptr->ShadowFrame) {
 							scptr->ShadowFrame = sframe;

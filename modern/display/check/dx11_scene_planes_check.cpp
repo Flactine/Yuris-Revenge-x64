@@ -40,12 +40,14 @@ bool failReplayAllocation = false;
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <xmmintrin.h>
 #include <array>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <random>
 #include <vector>
 
 namespace YR::Display {
@@ -895,10 +897,193 @@ int CheckSharedTerrainRows(Device& owner)
     return view ? CheckPixels(owner, *view, expected, "retry shared TMP rows") : 1;
 }
 
+int CheckFlatRows(Device& owner)
+{
+    using M = SceneRasterMode;
+    Dx11SpriteRaster raster;
+    Scene scene(19, 5, 0x1234);
+    std::array<unsigned, 8> data{};
+    data.fill(0x01010101);
+    std::array<SpriteRasterRow, 2> descriptors{};
+    auto input = scene.Native({1});
+    input.bytes = data;
+    input.rows = descriptors;
+    const auto valid = [&](bool accept) {
+        RasterFailure failure{};
+        auto* view = raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, failure);
+        return accept ? view && failure == RasterFailure::None : !view && failure == RasterFailure::InvalidInput;
+    };
+    // Tight extent on the last row. Mutate the same backing storage between
+    // submissions so stale validation and a missing tail check are visible.
+    for (auto mode : {M::IndexedSprite, M::GlyphAlpha, M::GlyphMask, M::Spotlight, M::HudImage,
+                      M::ShadowSprite, M::Blend50}) {
+        scene.command = {9, 3, 10, 2, 0, 0, 256, 0, 0, mode, 0};
+        if (mode == M::HudImage) {
+            scene.command.shadeOffset = 5;
+            scene.command.paletteOffset = 10;
+        }
+        const bool raw = mode == M::ShadowSprite || mode == M::Blend50;
+        const bool glyph = mode == M::GlyphMask;
+        const unsigned size = glyph ? 3 : 10;
+        descriptors.fill({0, size, SpriteRasterRow::FlatDepth, 10, glyph ? 7 : 0, 0, raw ? size : 0});
+        auto& row = descriptors.back();
+        row.rleOffset = unsigned(input.bytes.size_bytes()) - size;
+        const auto good = row;
+        if (!valid(true)) return Fail("flat rows", "rejected exact end");
+        const auto reject = [&] {
+            const bool rejected = valid(false);
+            row = good;
+            return rejected;
+        };
+        ++row.rleOffset;
+        if (!reject()) return Fail("flat rows", "past end");
+        row.rleOffset = UINT_MAX;
+        if (!reject()) return Fail("flat rows", "wrapped offset");
+        --row.rleSize;
+        if (!reject()) return Fail("flat rows", "short row");
+        row.depthOffset = 0;
+        if (!reject()) return Fail("flat rows", "unexpected depth");
+        row.leadSkip = -1;
+        if (!reject()) return Fail("flat rows", "negative skip");
+        row.leadSkip = glyph ? 8 : 1;
+        if (!reject()) return Fail("flat rows", "excess skip");
+        if (raw) {
+            --row.pixelCount;
+            if (!reject()) return Fail("flat rows", "short index count");
+            scene.command.depthWrite = 1;
+            if (!reject()) return Fail("flat rows", "raw depth write");
+            scene.command.depthWrite = 0;
+        }
+        input.bytes = input.bytes.first(1);
+        if (!valid(false)) return Fail("flat rows", "short byte stream");
+        input.bytes = data;
+        if (!valid(true)) return Fail("flat rows", "retry");
+    }
+    return 0;
+}
+
+// Manual runs only. Bracket Render on both timelines. Device timestamps
+// include uploads and any queue gaps, but exclude host wakeup and readback.
+int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, const SpriteRasterInput& input, unsigned samples)
+{
+    using Clock = std::chrono::steady_clock;
+    D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT}, stamp{D3D11_QUERY_TIMESTAMP};
+    ComPtr<ID3D11Query> interval, begin, end;
+    if (FAILED(owner.device->CreateQuery(&range, &interval)) || FAILED(owner.device->CreateQuery(&stamp, &begin)) ||
+        FAILED(owner.device->CreateQuery(&stamp, &end))) return Fail("timing", "create timestamp queries");
+    std::vector<double> cpu(samples), gpu(samples);
+    unsigned recorded = 0;
+    for (unsigned i = 0; recorded < samples && i < samples + 32; ++i) {
+        owner.context->Begin(interval.Get());
+        owner.context->End(begin.Get());
+        const auto start = Clock::now();
+        if (!raster.Render(*owner.device.Get(), *owner.context.Get(), input)) return Fail("timing", "render");
+        const auto submitted = Clock::now();
+        owner.context->End(end.Get());
+        owner.context->End(interval.Get());
+        const auto read = [&](ID3D11Query* query, auto& result) {
+            HRESULT status;
+            while ((status = owner.context->GetData(query, &result, sizeof(result), 0)) == S_FALSE) {
+                if (Clock::now() - submitted > std::chrono::seconds(5)) return false;
+                Sleep(0);
+            }
+            return status == S_OK;
+        };
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT timing{};
+        UINT64 first{}, last{};
+        if (!read(interval.Get(), timing) || !read(begin.Get(), first) || !read(end.Get(), last))
+            return Fail("timing", "timestamp read");
+        if (i < 8 || timing.Disjoint || !timing.Frequency || last < first) continue;
+        cpu[recorded] = std::chrono::duration<double, std::micro>(submitted - start).count();
+        gpu[recorded++] = double(last - first) * 1e6 / timing.Frequency;
+    }
+    if (recorded != samples) return Fail("timing", "insufficient valid timestamps");
+    std::sort(cpu.begin(), cpu.end());
+    std::sort(gpu.begin(), gpu.end());
+    std::printf("commands=%zu samples=%u submit_us_p50=%.1f submit_us_p95=%.1f gpu_us_p50=%.1f gpu_us_p95=%.1f\n",
+        input.commands.size(), samples, cpu[samples / 2], cpu[samples * 95 / 100],
+        gpu[samples / 2], gpu[samples * 95 / 100]);
+    return 0;
+}
+
+int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0)
+{
+    using M = SceneRasterMode;
+    const int w = samples ? 1600 : 113, h = samples ? 900 : 61;
+    Scene scene(w, h, 0x4210);
+    std::fill(scene.depth.begin(), scene.depth.end(), 0xffff);
+    auto expected = scene;
+    expected.command.mode = M::Solid; // Compare the prepared planes verbatim.
+    std::vector<SpriteRasterCommand> commands;
+    std::vector<SpriteRasterRow> descriptors;
+    std::array<unsigned, 43> stream{};
+    std::fill_n(stream.begin(), 15, 0x01010101u);
+    // Bytes 60..119 are the terrain depth plane. Keep sprite data separate.
+    std::fill_n(stream.begin() + 30, 12, 0x01000101u); // Indexed, every fourth pixel transparent.
+    stream[42] = 0xffu;
+    // One resident diamond, depth samples zero. Neighboring tiles share rows.
+    for (int y = 0; y < 30; ++y) {
+        const unsigned n = 4 * (std::min)(y + 1, 30 - y);
+        descriptors.push_back({0, n, 60, 0, 0, (60 - n) / 2, n});
+    }
+    for (int y = 0; y <= h - 30; y += 15) {
+        for (int x = (y % 2) * 30; x <= w - 60; x += 60) {
+            commands.push_back({x, y, 60, 30, 0, 0, 256, 400, 0, M::TerrainDepth, 1});
+        }
+    }
+    std::mt19937 rng(382);
+    for (unsigned i = 0; i < sprites; ++i) {
+        const int x = rng() % (w - 47), y = rng() % (h - 31);
+        const auto mode = i % 7 == 0 ? M::ShadowSprite : i % 7 == 1 ? M::LitSprite : M::IndexedSprite;
+        const unsigned tint = mode == M::ShadowSprite ? 0x7befu : i & 0x7ffu;
+        commands.push_back({x, y, 48, 32, unsigned(descriptors.size()), 0, 256, 0, tint, mode, mode == M::LitSprite});
+        for (int row = 0; row < 32; ++row) {
+            descriptors.push_back({mode == M::IndexedSprite ? 120u : 0u, 48, SpriteRasterRow::FlatDepth, 100 + row});
+        }
+    }
+    // A fixed amount of text over both workloads, with independent row descriptors.
+    for (unsigned i = 0; i < (samples ? 512u : 16u); ++i) {
+        const int x = (i * 8) % (w - 7), y = (i * 8 / (w - 7)) * 16;
+        commands.push_back({x, y, 8, 16, unsigned(descriptors.size()), 0, 0, 0, 0x07e0, M::GlyphMask, 0});
+        descriptors.insert(descriptors.end(), 16, SpriteRasterRow{168, 1, SpriteRasterRow::FlatDepth});
+    }
+    // Replay in draw order without using bins. Equal Z wins on terrain,
+    // loses on sprites, and shadows and indexed sprites leave Z untouched.
+    for (const auto& c : commands) {
+        for (int y = 0; y < c.height; ++y) {
+            const auto& row = descriptors[c.firstRow + y];
+            const bool tile = c.mode == M::TerrainDepth;
+            const auto width = tile ? row.pixelCount : unsigned(c.width);
+            for (unsigned dx = 0; dx < width; ++dx) {
+                const unsigned x = c.x + row.firstColumn + dx;
+                auto& z = expected.depth[(c.y + y) * w + x];
+                auto& color = expected.color[(c.y + y) * scene.stride + x];
+                if (c.mode == M::GlyphMask) {
+                    color = static_cast<unsigned short>(c.tint);
+                    continue;
+                }
+                if (c.mode == M::IndexedSprite && dx % 4 == 2) continue;
+                if (tile ? c.baseZ > z : row.baseZ >= z) continue;
+                if (c.depthWrite) z = static_cast<unsigned short>(tile ? c.baseZ : row.baseZ);
+                color = static_cast<unsigned short>(c.mode == M::ShadowSprite ? (color >> 1) & c.tint : Unlit | c.tint);
+            }
+        }
+    }
+    auto input = scene.Native({1});
+    input.planes.terrain = {1, 30, 30, unsigned(tables.size())};
+    input.commands = commands;
+    input.rows = descriptors;
+    input.bytes = stream;
+    Dx11SpriteRaster raster;
+    auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+    if (!view || CheckPixels(owner, *view, expected, "layered sprites")) return Fail("layers", "render or comparison");
+    return samples ? MeasureSubmit(owner, raster, input, samples) : 0;
+}
+
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
-    if (CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner)) return 1;
-    if (CheckWideRle(owner)) return 1;
+    if (CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner) || CheckFlatRows(owner)) return 1;
+    if (CheckWideRle(owner) || CheckLayers(owner, 512)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD
@@ -986,9 +1171,10 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 
 int main(int argc, char** argv)
 {
-    const bool hardware = argc == 2 && std::strcmp(argv[1], "hardware") == 0;
-    if (argc != 2 || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
-        return Fail("dx11_scene_planes_check", "expected warp or hardware");
+    const bool bench = argc == 3 && std::strcmp(argv[2], "--bench") == 0;
+    const bool hardware = argc >= 2 && std::strcmp(argv[1], "hardware") == 0;
+    if ((!bench && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
+        return Fail("dx11_scene_planes_check", "expected warp or hardware, optionally followed by --bench");
     }
     Device owner;
     const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
@@ -996,6 +1182,10 @@ int main(int argc, char** argv)
     if (FAILED(status)) {
         std::fprintf(stderr, "D3D11CreateDevice: 0x%08lX\n", static_cast<unsigned long>(status));
         return hardware ? 77 : 1;
+    }
+    if (bench) {
+        const unsigned samples = hardware ? 201 : 41;
+        return CheckLayers(owner, 192, samples) || CheckLayers(owner, 4096, samples);
     }
     return CheckPlanes(owner, driver);
 }

@@ -5,6 +5,7 @@
 #include <comdef.h>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <utility>
 
 namespace YR::Spawn::Replay {
@@ -61,9 +62,16 @@ public:
             FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
         auto pending = Temporary();
         if (!pending) return 0;
-        unsigned char block[32768];
+        // Copy large recordings in fewer synchronous transfers. Keep the old
+        // bounded stack path for small saves and allocation failure.
+        constexpr DWORD bulk = 256 * 1024;
+        unsigned char local[32768];
+        std::unique_ptr<unsigned char[]> large;
+        if (info.nFileSizeLow >= bulk) large.reset(new (std::nothrow) unsigned char[bulk]);
+        auto* block = large ? large.get() : local;
+        const DWORD capacity = large ? bulk : DWORD(sizeof local);
         for (DWORD left = info.nFileSizeLow; left;) {
-            DWORD count = 0, want = left < sizeof block ? left : DWORD(sizeof block);
+            DWORD count = 0, want = left < capacity ? left : capacity;
             if (!ReadFile(raw, block, want, &count, nullptr) || count != want ||
                 !WriteFile(pending.get(), block, want, &count, nullptr) || count != want) return 0;
             left -= want;

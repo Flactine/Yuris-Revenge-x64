@@ -167,7 +167,7 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,dirty_rects,") != std::string::npos);
+    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,dirty_rects,") != std::string::npos);
     CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,peak_ai_anim_name,peak_draw_anim_name"));
     CHECK(std::count(line.begin(), line.end(), ',') == 3 + Count + MetricCount + 1);
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
@@ -282,6 +282,18 @@ int main(int argc, char** argv) {
     edges.clear();
     CHECK(!PathEdges::Contains(edges, 0u));
 
+    {
+        struct TinyMap {
+            int tile = 7, missing = -1;
+            int* Array[4]{&tile, nullptr, &tile, nullptr};
+            int& operator[](XY pos) { missing = pos.X + 2 * pos.Y; return missing; }
+        } map;
+        auto at = [&](int x, int y) -> int& { return ShroudChanges::ShadowTile<2, 4>(map, XY{x,y}); };
+        CHECK(&at(0, 0) == &map.tile && &at(2, 0) == &map.tile && map.missing == -1);
+        CHECK(&at(1, 0) == &map.missing && map.missing == 1);
+        CHECK(&at(-2, 0) == &map.missing && map.missing == -2);
+        CHECK(&at(0, 2) == &map.missing && map.missing == 4);
+    }
     auto& s = ShroudChanges::state;
     s.BeginMap();
     for (int y = 0; y < 512; ++y)
@@ -370,7 +382,7 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v8.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v9.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
     std::ofstream(legacy) << "pid,match,frame,work_us,redraw_reasons,peak_ai_anim_name,peak_draw_anim_name\n";
     const auto oldSize = std::filesystem::file_size(legacy);

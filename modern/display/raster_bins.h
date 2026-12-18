@@ -49,7 +49,7 @@ struct RasterWork {
 
 // Validated, clipped commands only. Dedicated dispatches have no bin entries.
 template<class F>
-inline void Visit(const SpriteRasterCommand& command, unsigned across, F apply) noexcept
+inline void VisitRows(const SpriteRasterCommand& command, unsigned across, F apply) noexcept
 {
     if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono
         || command.Ordered_RLE()) return;
@@ -58,8 +58,17 @@ inline void Visit(const SpriteRasterCommand& command, unsigned across, F apply) 
     const auto right = static_cast<unsigned>(command.x + command.width - 1) / BinWidth;
     const auto bottom = static_cast<unsigned>(command.y + command.height - 1) / GroupHeight;
     for (auto row = y; row <= bottom; ++row) {
-        for (auto col = x; col <= right; ++col) apply(row * across + col);
+        const unsigned base = row * across;
+        apply(base + x, base + right + 1);
     }
+}
+
+template<class F>
+inline void Visit(const SpriteRasterCommand& command, unsigned across, F apply) noexcept
+{
+    VisitRows(command, across, [&](unsigned first, unsigned end) {
+        for (unsigned at = first; at < end; ++at) apply(at);
+    });
 }
 
 struct Grid {
@@ -80,12 +89,19 @@ bool Serial(Grid grid, std::span<const SpriteRasterCommand> commands,
 {
     bins.assign(grid.size, {});
     for (const auto& command : commands) {
-        Visit(command, grid.across, [&](unsigned at) { ++bins[at].count; });
+        // Count spans with unsigned differences. A row ending at its right
+        // edge cancels at the start of the next row. No sentinel is needed.
+        VisitRows(command, grid.across, [&](unsigned first, unsigned end) {
+            ++bins[first].count;
+            if (end < grid.size) --bins[end].count;
+        });
     }
     std::size_t count = 0;
+    unsigned active = 0;
     for (auto& bin : bins) {
         bin.first = static_cast<unsigned>(count);
-        count += bin.count;
+        active += bin.count;
+        count += active;
         if (count > MaxIndices) return false;
         bin.count = 0;
     }

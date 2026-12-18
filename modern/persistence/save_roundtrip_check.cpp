@@ -1057,9 +1057,36 @@ void CheckFreshProcess(const SaveFixture &file)
 void CheckAutoSave(const SaveFixture& file)
 {
     const char* name = file.name.c_str();
-    Require(autoSave.Start(name, {27, 2}, CaptureGraph) && autoSave.Busy(), "submit autosave");
+    struct CheckpointLog {
+        DWORD copyThread{}, publishThread{};
+        bool readable{};
+        unsigned discarded{};
+    } log;
+    struct TestCheckpoint final : NativeSave::AutoSaveCheckpoint {
+        CheckpointLog& log;
+        explicit TestCheckpoint(CheckpointLog& l) : log(l) {}
+        ~TestCheckpoint() override { ++log.discarded; }
+        void Copy(const wchar_t* path) noexcept override {
+            log.copyThread = GetCurrentThreadId();
+            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f != INVALID_HANDLE_VALUE) {
+                log.readable = GetFileSize(f, nullptr) > 0;
+                CloseHandle(f);
+            }
+        }
+        void Publish() noexcept override { log.publishThread = GetCurrentThreadId(); }
+    };
+    auto capture = [&](SaveVersionInfo& info, IStream* stream, NativeSave::AutoSaveState& state) {
+        state.checkpoint = std::make_unique<TestCheckpoint>(log);
+        return CaptureGraph(info, stream, state);
+    };
+    Require(autoSave.Start(name, {27, 2}, capture) && autoSave.Busy(), "submit autosave");
     Require(!autoSave.Start(name, {0, 2}, CaptureGraph), "reject overlapping capture");
     Require(autoSave.Finish() && autoSave.Ready() && !COMRefCount, "publish without engine COM references");
+    Require(log.readable && log.copyThread && log.copyThread != GetCurrentThreadId() &&
+        log.publishThread == GetCurrentThreadId() && log.discarded == 1,
+        "copy the sealed image on the worker and publish its checkpoint on the owner");
+    log = {};
     CheckFreshProcess(file);
     {
         IStoragePtr storage;
@@ -1081,10 +1108,13 @@ void CheckAutoSave(const SaveFixture& file)
     Require(!autoSave.Start(name, {0, 2}, [](SaveVersionInfo&, IStream*, NativeSave::AutoSaveState&) { return false; }), "reject failed capture");
     HANDLE lock = CreateFileW(file.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     Require(lock != INVALID_HANDLE_VALUE, "lock previous slot");
-    Require(autoSave.Start(name, {0, 2}, [](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState&) {
+    Require(autoSave.Start(name, {0, 2}, [&](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState& state) {
+        state.checkpoint = std::make_unique<TestCheckpoint>(log);
         int value = 5;
         return SUCCEEDED(Write_Exact(stream, &value, sizeof(value)));
     }) && !autoSave.Finish(), "publication failure reported");
+    Require(log.readable && !log.publishThread && log.discarded == 1,
+        "locked autosave slot discards the staged checkpoint without publication");
     CloseHandle(lock);
     CheckFreshProcess(file);
 

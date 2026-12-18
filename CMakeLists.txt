@@ -237,6 +237,15 @@ if(BUILD_TESTING)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_subdirectory(modern/display/voxel-check)
 
+        if(FFmpeg_ROOT)
+            # Run manually with a local BIK or an archive and byte offset.
+            add_executable(yr_bink_decode_check EXCLUDE_FROM_ALL modern/bink/decode_check.cpp src/ramfile.cpp)
+            target_compile_definitions(yr_bink_decode_check PRIVATE WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS)
+            target_include_directories(yr_bink_decode_check PRIVATE "${legacy_headers}" "${legacy_headers}/vqalib")
+            target_include_directories(yr_bink_decode_check SYSTEM PRIVATE "${bink_ffmpeg_include}")
+            target_link_libraries(yr_bink_decode_check PRIVATE yr_modern_core)
+        endif()
+
         add_executable(yr_fpu_control_check modern/fpu_control_check.cpp modern/fpu_control_access.asm)
         target_link_libraries(yr_fpu_control_check PRIVATE yr_modern_core)
         add_test(NAME yr_fpu_control_check COMMAND yr_fpu_control_check)

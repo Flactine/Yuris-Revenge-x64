@@ -123,6 +123,7 @@ extern float DAT_007E2AC8;
 #include "strategy.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ai_build_queue.h"
+#include "game/ai_placement.h"
 #include "game/team_production.h"
 #include "game/ares_toggle_power.h"
 #include "game/common_house.h"
@@ -7362,14 +7363,17 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		return(cell);
 	}
 
-	DynamicVectorClass<Cell> sorted_cells;
-
 	if (Base.PlacementCenter == Cell(0, 0)) {
 		return(Get_Base_Center());
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::AI::PlacementRanking ranking(Base.InnerCells.Count());
+#else
+	DynamicVectorClass<Cell> sorted_cells;
 	IndexClass<int, Cell> ranking;
 	sorted_cells.Clear();
+#endif
 
 	for (i = 0; i < Base.InnerCells.Count(); i++) {
 		Cell cell = Base.InnerCells[i];
@@ -7386,9 +7390,14 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		ranking.Add_Index(score, cell);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ranking.Sort();
+	auto const & sorted_cells = ranking;
+#else
 	for (i = 0; i < ranking.Count(); i++) {
 		sorted_cells.Add(ranking.Fetch_By_Position(i));
 	}
+#endif
 
 	int base_height = Map[Base.PlacementCenter].Height;
 	int house_mask = 1 << HeapID;

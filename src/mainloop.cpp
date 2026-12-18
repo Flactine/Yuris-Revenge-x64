@@ -873,9 +873,8 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 	sprintf_s(file, "AUTOSAVE%u.SAV", slot);
 	const auto *title = Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description;
 	swprintf_s(label, L"[Autosave %u] %.44ls", slot, title);
-	// GameSaved records live frame, random and replay offsets at publication.
-	// A background writer cannot sample those values on a later frame.
-	if (YR::Spawn::Replay::Active() || !YR::Cpu::AllowWorker(L"YR_X64_SERIAL_AUTOSAVE")) {
+	// Recording metadata is captured with the save image, before this tick's commands.
+	if (!YR::Cpu::AllowWorker(L"YR_X64_SERIAL_AUTOSAVE")) {
 		const bool ok = Save_Game(file, label, false);
 		if (ok) rotation.Saved(cfg);
 		AutoSaveMessage(ok);

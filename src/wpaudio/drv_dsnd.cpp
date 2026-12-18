@@ -780,9 +780,60 @@ static int __fastcall ADPCM_transfer(AUD_DRV_CHAN * ci, unsigned char * dst, int
 	return TRUE;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Starting the primary buffer alone leaves the first software voice cold.
+// Run a single silent voice during loading, without borrowing a game channel
+// or holding thread_access. The device owner drains the work before release.
+static PTP_WORK audioWarmup;
+
+static void CALLBACK AUD_warm_output(PTP_CALLBACK_INSTANCE, void * context, PTP_WORK)
+{
+	auto * device = static_cast<IDirectSound *>(context);
+	WAVEFORMATEX pcm = { WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0 };
+	DSBUFFERDESC desc = {};
+	desc.dwSize = sizeof(desc);
+	desc.dwFlags = DSBCAPS_LOCSOFTWARE | DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY;
+	desc.dwBufferBytes = 2048;
+	desc.lpwfxFormat = &pcm;
+	IDirectSoundBuffer * buffer = nullptr;
+	if (FAILED(device->CreateSoundBuffer(&desc, &buffer, nullptr)) || !buffer) return;
+
+	// A whole, non-wrapping 16-bit PCM buffer has zero-valued silence.
+	void * data = nullptr;
+	DWORD bytes = 0;
+	if (SUCCEEDED(buffer->Lock(0, desc.dwBufferBytes, &data, &bytes, nullptr, nullptr, 0))) {
+		const bool complete = data && bytes == desc.dwBufferBytes;
+		if (complete) memset(data, 0, bytes);
+		if (SUCCEEDED(buffer->Unlock(data, bytes, nullptr, 0)) && complete &&
+			SUCCEEDED(buffer->Play(0, 0, 0))) {
+			buffer->Stop();
+		}
+	}
+	buffer->Release();
+}
+
+static void AUD_finish_warmup()
+{
+	if (!audioWarmup) return;
+	WaitForThreadpoolWorkCallbacks(audioWarmup, TRUE);
+	CloseThreadpoolWork(audioWarmup);
+	audioWarmup = nullptr;
+}
+
+static void AUD_start_warmup(IDirectSound * device)
+{
+	if (!device || audioWarmup) return;
+	audioWarmup = CreateThreadpoolWork(AUD_warm_output, device, nullptr);
+	if (audioWarmup) SubmitThreadpoolWork(audioWarmup);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00409FF0
 static void __fastcall audioUnload(AudioSystem *)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AUD_finish_warmup();
+#endif
 	if (AUD_sound_object) {
 		AUD_sound_object->Release();
 		AUD_sound_object = NULL;
@@ -834,6 +885,7 @@ static int __fastcall audioOpen(AudioDevice * dev)
 	}
 	AUD_primary_buffer->Play(0, 0, DSBPLAY_LOOPING);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AUD_start_warmup(AUD_sound_object);
 	dev->Frames = vAUD_DRV_FRAMES;
 	dev->Oversample = vAUD_DRV_OVER_SAMPLE;
 	dev->Lag = vAUD_DRV_LAG_FRAMES;
@@ -848,6 +900,9 @@ static int __fastcall audioOpen(AudioDevice * dev)
 // FUNCTION: GAMEMD 0x0040A210
 static void __fastcall audioClose(AudioDevice *)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AUD_finish_warmup();
+#endif
 	EnterCriticalSection(&thread_access);
 	thread.data = NULL;
 	LeaveCriticalSection(&thread_access);

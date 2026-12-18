@@ -9,6 +9,16 @@ class LightSourceClass;
 
 namespace LocalLighting {
 
+// Clip the original offset range only if adding it to the signed cell
+// coordinate cannot wrap. Preserve the legacy path for oversized INI radii.
+struct Offsets { int first, last; };
+constexpr Offsets AffectedOffsets(int center, int radius, int size) noexcept
+{
+    if (radius < 0 || center - radius < -32768 || center + radius > 32767)
+        return {-radius, radius};
+    return {(std::max)(-radius, -center), (std::min)(radius, size - 1 - center)};
+}
+
 // Palette entries are immutable between rebuilds. Cache only an index and
 // verify it against the live list, including after a load or a theater change.
 // Index zero is the special unclamped normal-light drawer.

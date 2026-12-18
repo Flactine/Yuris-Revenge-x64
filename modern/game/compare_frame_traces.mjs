@@ -34,7 +34,8 @@ async function* readLines(path) {
 }
 
 class TraceReader {
-    constructor(path) {
+    constructor(path, summary) {
+        this.summary = summary;
         this.path = path;
         this.lines = readLines(path);
         this.lineNumber = 0;
@@ -64,6 +65,7 @@ class TraceReader {
         const line = await this.nextLine();
         if (line === undefined) return undefined;
         const version2 = frame2.test(line);
+        if (!version2 && this.summary) throw new Error(`${this.path}:${this.lineNumber}: expected an F2 summary`);
         if (!version2 && !frame1.test(line)) {
             throw new Error(`${this.path}:${this.lineNumber}: expected an F1 or F2 frame header`);
         }
@@ -77,8 +79,8 @@ class TraceReader {
         if (version2 && Number(header[7]) > 0xffffffff) {
             throw new Error(`${this.path}:${this.lineNumber}: ${frame} seed out of range`);
         }
-        const objects = await this.readRows(object, `${frame} object`, objectCount);
-        const houses = await this.readRows(house, `${frame} house`, houseCount);
+        const objects = this.summary ? [] : await this.readRows(object, `${frame} object`, objectCount);
+        const houses = this.summary ? [] : await this.readRows(house, `${frame} house`, houseCount);
         const end = await this.nextLine();
         if (end === undefined || !footer.test(end)) {
             const lineNumber = this.lineNumber + (end === undefined ? 1 : 0);
@@ -113,9 +115,9 @@ function changedFrame(expected, actual) {
     return undefined;
 }
 
-async function compare(expectedPath, actualPath, limit) {
-    const expected = new TraceReader(expectedPath);
-    const actual = new TraceReader(actualPath);
+async function compare(expectedPath, actualPath, limit, summary) {
+    const expected = new TraceReader(expectedPath, summary);
+    const actual = new TraceReader(actualPath, summary);
     let matched = 0;
     try {
         while (limit === undefined || matched < limit) {
@@ -140,15 +142,15 @@ async function compare(expectedPath, actualPath, limit) {
 
 try {
     const { values, positionals } = parseArgs({
-        options: { frames: { type: 'string' } },
+        options: { frames: { type: 'string' }, summary: { type: 'boolean' } },
         allowPositionals: true,
     });
     const limit = values.frames === undefined ? undefined : Number(values.frames);
     const validLimit = limit === undefined || (Number.isSafeInteger(limit) && /^[1-9][0-9]*$/.test(values.frames));
     if (positionals.length !== 2 || !validLimit) {
-        throw new Error('usage: node compare_frame_traces.mjs [--frames N] expected.trace actual.trace');
+        throw new Error('usage: node compare_frame_traces.mjs [--frames N] [--summary] expected.trace actual.trace');
     }
-    const difference = await compare(...positionals, limit);
+    const difference = await compare(...positionals, limit, values.summary);
     if (difference) {
         console.error(`DIFFER: ${difference}`);
         process.exitCode = 1;

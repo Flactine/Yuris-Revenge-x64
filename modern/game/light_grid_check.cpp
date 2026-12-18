@@ -39,6 +39,21 @@ bool Covers(const Light& light, int x, int y)
 
 int main()
 {
+    // Compare clipped offsets with the existing signed-short conversion,
+    // including off-map emitters, empty ranges and an oversized radius.
+    for (int center : {-32768, -1, 0, 1, 255, 510, 511, 512, 32767}) {
+        for (int radius : {-1, 0, 1, 33, 512, 32768}) {
+            const auto range = LocalLighting::AffectedOffsets(center, radius, 512);
+            Require(range.first >= -radius && range.last <= radius, "never expand a light footprint");
+            for (int i = -radius; i <= radius; ++i) {
+                const int cell = static_cast<short>(center + i);
+                Require(cell < 0 || cell >= 512 || (i >= range.first && i <= range.last),
+                    "edge clipping preserves each valid light coordinate");
+            }
+        }
+    }
+    static_assert(LocalLighting::AffectedOffsets(0, 8, 512).first == 0);
+    static_assert(LocalLighting::AffectedOffsets(511, 8, 512).last == 0);
     {
         struct Drawer { int NormalRedTint, NormalGreenTint, NormalBlueTint; };
         struct List {

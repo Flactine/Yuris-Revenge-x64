@@ -6,7 +6,8 @@
 // Only the thread servicing events installs a sample. Mixer polls, streaming
 // starts and other device users must not contribute to its timings.
 namespace AudioEventCost {
-enum Stage { Select, Enter, Stop, Buffer, Position, Prefill, BufferLock, AdpcmTransfer, Controls, Play, Count };
+enum Stage { Select, Enter, Stop, Buffer, Position, Prefill, BufferLock, AdpcmTransfer, Controls, Play,
+	SampleOpen, SampleCache, SampleRead, Count };
 struct Sample {
 	long long ticks[Count];
 	long long elapsed;

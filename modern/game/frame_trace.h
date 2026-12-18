@@ -30,16 +30,24 @@ struct HouseState {
 
 // A diagnostic subset of state, not the network sync checksum or a save format.
 // Object and house records use the order of their respective game lists.
+struct FrameSummary {
+    FrameState state;
+    std::uint64_t hash;
+    bool Write(std::FILE* file) const;
+};
+
 class FrameWriter {
 public:
     explicit FrameWriter(std::FILE* output) : output(output) {}
+    explicit FrameWriter(FrameSummary& result) : summary(&result) {}
     bool Begin(const FrameState& frame);
     bool Object(const ObjectState& object);
     bool House(const HouseState& house);
     bool End();
 private:
     void Add(std::uint32_t value);
-    std::FILE* output;
+    std::FILE* output = nullptr;
+    FrameSummary* summary = nullptr;
     std::uint64_t hash = 0;
     std::uint32_t expectedObjects = 0, writtenObjects = 0;
     std::uint32_t expectedHouses = 0, writtenHouses = 0;
@@ -48,5 +56,6 @@ private:
 
 // Enabled on first use by YR_X64_FRAME_TRACE=<output path>.
 void Capture_Frame();
+void Flush();
 
 } // namespace GameTrace

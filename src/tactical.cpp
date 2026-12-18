@@ -89,6 +89,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
 #include "game/ground_redraw.h"
+#include "game/shroud_changes.h"
 #include "game/frame_cost.h"
 #include "weapon.h"
 #include "shroud_blit.h"
@@ -2806,12 +2807,10 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			// directly north and the bits run clockwise from the upper-right corner.
 			const auto mapped = [](const Cell& neighbor) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				// Avoid a call for each of the eight neighbors. Missing and
-				// out-of-range cells still update InvalidCell via operator[].
-				const int slot = neighbor.X + neighbor.Y * MAP_CELL_H;
-				if (unsigned(slot) < MAP_CELL_TOTAL && Map.Array[slot]) return bool(Map.Array[slot]->IsMapped);
-#endif
+				return bool(ShroudChanges::ShadowTile<MAP_CELL_H, MAP_CELL_TOTAL>(Map, neighbor).IsMapped);
+#else
 				return bool(Map[neighbor].IsMapped);
+#endif
 			};
 			Cell c;
 			c = cell + Cell(-1, -1);

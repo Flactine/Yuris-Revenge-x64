@@ -47,6 +47,16 @@ foreach ($trial in 'opening-a', 'opening-b') {
 
 `YR_X64_STARTUP_TRACE` 也会记录遭遇战第 0 帧的阶段。正常顺序为 `logic entered`、`logic returned`、`sample complete`、`Main_Loop returned`。同时设置 `YR_X64_FRAME_TRACE` 并成功写完和刷新 `E` 尾行时，才会出现 `sample complete`。如果日志只有 `logic entered`，该次逻辑调用尚未返回。未激活或暂停时的提前返回不会写这组阶段。
 
+## 长局摘要
+
+长时间复核模拟一致性时，在启动两局前同时设置 `YR_X64_FRAME_TRACE` 和 `YR_X64_FRAME_TRACE_SUMMARY=1`，每局指定不同的输出文件。对象和阵营仍按原顺序参与计算，文件只包含每帧的 F2 头和 E 摘要。正常结束对局后比较两份摘要。
+
+```powershell
+node modern/game/compare_frame_traces.mjs --summary --frames 51000 (Join-Path $traceDir 'a.trace') (Join-Path $traceDir 'b.trace')
+```
+
+摘要不提供对象级差异。发现分歧时移除 `YR_X64_FRAME_TRACE_SUMMARY`，复现为两份完整记录并省略 `--summary`。未设置摘要选项时，完整输出仍逐帧刷新。摘要模式在开局第 0 帧保留同步刷新，其余记录每 1,024 帧交给后台写出。正常清场和进程正常退出时等待写完剩余记录。强行终止进程可能丢失尚未落盘的尾部，建议用 `--frames` 指定验收长度。
+
 ## 比对开局
 
 ```powershell
