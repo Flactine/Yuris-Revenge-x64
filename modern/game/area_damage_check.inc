@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "game/cell_spread.h"
+#include "terrain_refresh_check.inc"
 #include "combat.h"
 #include "isotype.h"
 
@@ -241,6 +242,7 @@ static void AreaChecks(RulesClass& rules)
     farTile.CellID = Cell(12, 0);
     Map.Array[0] = &center;
     Map.Array[12] = &farTile;
+    TerrainRefreshChecks(rules, owner);
     ObserverShroudChecks(owner);
     NativeSaveStateCheck::Playfield(Check, a, b);
     MissionFixChecks(rules, center, wh, owner);

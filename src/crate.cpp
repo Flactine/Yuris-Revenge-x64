@@ -13,6 +13,9 @@
 #include "_tactica.h"
 #include "ccrand.h"
 #include "cell.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/terrain_refresh.h"
+#endif
 #include "overlay.h"
 #include "rules.h"
 #include "tactical.h"
@@ -123,6 +126,9 @@ bool CrateClass::Get_Crate(Cell const & cell)
 
 				cellptr->Overlay = OVERLAY_NONE;
 				cellptr->OverlayData = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*cellptr, YR::Terrain::Change::Pickup);
+#endif
 				return (true);
 			}
 		}

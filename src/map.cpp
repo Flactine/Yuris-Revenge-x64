@@ -31,6 +31,9 @@ namespace Game { extern int ObserverMode; }
 #include "ccrand.h"
 #include "cell.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/terrain_refresh.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_coverage.h"
 #include "game/common_space.h"
 #endif
@@ -2287,6 +2290,9 @@ bool MapClass::Remove_Crate(Cell const & cell)
 			TacticalMap->Register_Dirty_Area(dirty);
 			cellptr->Overlay = OVERLAY_NONE;
 			cellptr->OverlayData = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Terrain::Refresh(*cellptr, YR::Terrain::Change::Pickup);
+#endif
 			return(true);
 		}
 	}
@@ -3324,6 +3330,9 @@ void MapClass::Internal_Damage_Train_Bridge_EW_BottomRight(Cell const & cell, Fa
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_FULL4) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_TRANSITION2) {
 				adjacentptr->OverlayData = OVERLAYDATA_BRIDGE_EW_DAMAGED;
@@ -3349,6 +3358,9 @@ void MapClass::Internal_Damage_Train_Bridge_EW_TopLeft(Cell const & cell, Facing
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_FULL4) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_TRANSITION1) {
 				adjacentptr->OverlayData = OVERLAYDATA_BRIDGE_EW_DAMAGED;
@@ -3374,6 +3386,9 @@ void MapClass::Internal_Destroy_Train_Bridge_EW_BottomRight(Cell const & cell, F
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_DAMAGED) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_END2) {
 				Internal_Destroy_Train_Bridge_EW_BottomRight(adjacent, dir);
@@ -3416,6 +3431,9 @@ void MapClass::Internal_Destroy_Train_Bridge_EW_TopLeft(Cell const & cell, Facin
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_DAMAGED) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_END1) {
 				Internal_Destroy_Train_Bridge_EW_TopLeft(adjacent, dir);
@@ -3458,6 +3476,9 @@ void MapClass::Internal_Damage_Train_Bridge_NS_BottomLeft(Cell const & cell, Fac
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_FULL4) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_TRANSITION1) {
@@ -3485,6 +3506,9 @@ void MapClass::Internal_Damage_Train_Bridge_NS_TopRight(Cell const & cell, Facin
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_FULL4) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_TRANSITION2) {
@@ -3511,6 +3535,9 @@ void MapClass::Internal_Destroy_Train_Bridge_NS_BottomLeft(Cell const & cell, Fa
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_DAMAGED) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_END1) {
@@ -3555,6 +3582,9 @@ void MapClass::Internal_Destroy_Train_Bridge_NS_TopRight(Cell const & cell, Faci
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_DAMAGED) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_END2) {
@@ -3850,6 +3880,9 @@ bool MapClass::Destroy_Train_Bridge_Span(Cell const &cell, FacingType dir, Rect 
 				}
 				behindptr->OverlayData = 0;
 				behindptr->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*behindptr, YR::Terrain::Change::Removal);
+#endif
 				Map.Radar_Background(behindptr->CellID);
 				Destroy_Train_Bridge_Span(cell, dir, dirty);
 				return (true);
@@ -4206,6 +4239,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 			case OVERLAYDATA_BRIDGE_EW_TRANSITION1:
 			case OVERLAYDATA_BRIDGE_EW_TRANSITION2:
 				bridge_deck_cell->OverlayData = OVERLAYDATA_BRIDGE_EW_DAMAGED;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Damage);
+#endif
 				Internal_Damage_Train_Bridge_EW_BottomRight(
 					bridge_deck_cell->Fetch_CellID(), dir);
 				Internal_Damage_Train_Bridge_EW_TopLeft(
@@ -4220,6 +4256,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Rail_Bridge(FACING_N, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_Train_Bridge_Connections(cell);
 				if (Unregister_Subzone_Connections(bridge_deck_cell->CellID)) {
 					Zone_Reset();
@@ -4232,6 +4271,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Rail_Bridge(FACING_N, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_Train_Bridge_Connections(cell);
 				if (Unregister_Subzone_Connections(bridge_deck_cell->CellID)) {
 					Zone_Reset();
@@ -4244,6 +4286,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Rail_Bridge(FACING_N, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_Train_Bridge_Connections(cell);
 				if (Unregister_Subzone_Connections(bridge_deck_cell->CellID)) {
 					Zone_Reset();
@@ -4257,6 +4302,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 			case OVERLAYDATA_BRIDGE_NS_TRANSITION1:
 			case OVERLAYDATA_BRIDGE_NS_TRANSITION2:
 				bridge_deck_cell->OverlayData = OVERLAYDATA_BRIDGE_NS_DAMAGED;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Damage);
+#endif
 				Internal_Damage_Train_Bridge_NS_BottomLeft(
 					bridge_deck_cell->Fetch_CellID(), dir);
 				Internal_Damage_Train_Bridge_NS_TopRight(
@@ -4271,6 +4319,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Rail_Bridge(FACING_W, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_Train_Bridge_Connections(cell);
 				if (Unregister_Subzone_Connections(bridge_deck_cell->CellID)) {
 					Zone_Reset();
@@ -4283,6 +4334,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Rail_Bridge(FACING_W, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_Train_Bridge_Connections(cell);
 				if (Unregister_Subzone_Connections(bridge_deck_cell->CellID)) {
 					Zone_Reset();
@@ -4295,6 +4349,9 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Rail_Bridge(FACING_W, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_Train_Bridge_Connections(cell);
 				if (Unregister_Subzone_Connections(bridge_deck_cell->CellID)) {
 					Zone_Reset();
@@ -4314,6 +4371,9 @@ void MapClass::Internal_Damage_High_Bridge_EW_BottomRight(Cell const & cell, Fac
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_FULL4) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_TRANSITION2) {
 				adjacentptr->OverlayData = OVERLAYDATA_BRIDGE_EW_DAMAGED;
@@ -4339,6 +4399,9 @@ void MapClass::Internal_Damage_High_Bridge_EW_TopLeft(Cell const & cell, FacingT
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_FULL4) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_TRANSITION1) {
 				adjacentptr->OverlayData = OVERLAYDATA_BRIDGE_EW_DAMAGED;
@@ -4364,6 +4427,9 @@ void MapClass::Internal_Destroy_High_Bridge_EW_BottomRight(Cell const & cell, Fa
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_DAMAGED) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_END2) {
 				Internal_Destroy_High_Bridge_EW_BottomRight(adjacent, dir);
@@ -4406,6 +4472,9 @@ void MapClass::Internal_Destroy_High_Bridge_EW_TopLeft(Cell const & cell, Facing
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_EW_DAMAGED) {
 			if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_EW_END1) {
 				Internal_Destroy_High_Bridge_EW_TopLeft(adjacent, dir);
@@ -4448,6 +4517,9 @@ void MapClass::Internal_Damage_High_Bridge_NS_BottomLeft(Cell const & cell, Faci
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_FULL4) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_TRANSITION1) {
@@ -4475,6 +4547,9 @@ void MapClass::Internal_Damage_High_Bridge_NS_TopRight(Cell const & cell, Facing
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_FULL4) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_TRANSITION2) {
@@ -4502,6 +4577,9 @@ void MapClass::Internal_Destroy_High_Bridge_NS_BottomLeft(Cell const & cell, Fac
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_DAMAGED) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_END1) {
@@ -4546,6 +4624,9 @@ void MapClass::Internal_Destroy_High_Bridge_NS_TopRight(Cell const & cell, Facin
 	Cell adjacent = Adjacent_Cell(cell, dir);
 	CellClass * adjacentptr = &Map[adjacent];
 	if (adjacentptr->IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Terrain::BridgeNeighbor change{*adjacentptr};
+#endif
 		if (adjacentptr->OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1) {
 			if (adjacentptr->OverlayData > OVERLAYDATA_BRIDGE_NS_DAMAGED) {
 				if (adjacentptr->OverlayData == OVERLAYDATA_BRIDGE_NS_END2) {
@@ -5466,6 +5547,9 @@ bool MapClass::Destroy_High_Bridge_Span(Cell const &cell, FacingType dir, Rect *
 
 				behindptr->OverlayData = 0;
 				behindptr->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*behindptr, YR::Terrain::Change::Removal);
+#endif
 				Map.Radar_Background(behindptr->CellID);
 				Destroy_High_Bridge_Span(cell, dir, dirty);
 				return (true);
@@ -5826,6 +5910,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 			case OVERLAYDATA_BRIDGE_EW_TRANSITION1:
 			case OVERLAYDATA_BRIDGE_EW_TRANSITION2:
 				bridge_deck_cell->OverlayData = OVERLAYDATA_BRIDGE_EW_DAMAGED;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Damage);
+#endif
 				Internal_Damage_High_Bridge_EW_BottomRight(
 					bridge_deck_cell->Fetch_CellID(), dir);
 				Internal_Damage_High_Bridge_EW_TopLeft(
@@ -5840,6 +5927,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Bridge(FACING_N, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_High_Bridge_Connections(cell);
 				Update_Bridge_Zones(*this, bridge_deck_cell->CellID);
 				return(true);
@@ -5850,6 +5940,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Bridge(FACING_N, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_High_Bridge_Connections(cell);
 				Update_Bridge_Zones(*this, bridge_deck_cell->CellID);
 				return(true);
@@ -5860,6 +5953,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Bridge(FACING_N, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_High_Bridge_Connections(cell);
 				Update_Bridge_Zones(*this, bridge_deck_cell->CellID);
 				return(true);
@@ -5871,6 +5967,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 			case OVERLAYDATA_BRIDGE_NS_TRANSITION1:
 			case OVERLAYDATA_BRIDGE_NS_TRANSITION2:
 				bridge_deck_cell->OverlayData = OVERLAYDATA_BRIDGE_NS_DAMAGED;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Damage);
+#endif
 				Internal_Damage_High_Bridge_NS_BottomLeft(
 					bridge_deck_cell->Fetch_CellID(), dir);
 				Internal_Damage_High_Bridge_NS_TopRight(
@@ -5885,6 +5984,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Bridge(FACING_W, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_High_Bridge_Connections(cell);
 				Update_Bridge_Zones(*this, bridge_deck_cell->CellID);
 				return(true);
@@ -5895,6 +5997,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Bridge(FACING_W, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_High_Bridge_Connections(cell);
 				Update_Bridge_Zones(*this, bridge_deck_cell->CellID);
 				return(true);
@@ -5905,6 +6010,9 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 				bridge_deck_cell->Set_Under_Bridge(FACING_W, false);
 				bridge_deck_cell->OverlayData = 0;
 				bridge_deck_cell->Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Terrain::Refresh(*bridge_deck_cell, YR::Terrain::Change::Removal);
+#endif
 				Destroy_High_Bridge_Connections(cell);
 				Update_Bridge_Zones(*this, bridge_deck_cell->CellID);
 				return(true);

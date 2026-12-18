@@ -17,6 +17,9 @@
 #include "astar.h"
 #include "ccrand.h"
 #include "cell.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/terrain_refresh.h"
+#endif
 #include "draw.h"
 #include "dsurface.h"
 #include "globals.h"
@@ -165,6 +168,9 @@ VeinholeMonsterClass::VeinholeMonsterClass(Cell const & cell) :
 					}
 					cellptr->SubTile = 0;
 					cellptr->Height--;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					YR::Terrain::Refresh(*cellptr, YR::Terrain::Change::Removal);
+#endif
 				}
 			}
 		}
@@ -252,6 +258,11 @@ VeinholeMonsterClass::~VeinholeMonsterClass(void)
 				TacticalMap->Register_Dirty_Area(Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect()) - point);
 				cellptr->Overlay = OVERLAY_NONE;
 				cellptr->OverlayData = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Shutdown tears down the zone graph before deleting monsters.
+				if (Map.Zones[MZONE_NORMAL])
+					YR::Terrain::Refresh(*cellptr, YR::Terrain::Change::Removal);
+#endif
 			}
 		}
 	}
