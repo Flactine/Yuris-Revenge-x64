@@ -244,6 +244,7 @@ static void AreaChecks(RulesClass& rules)
     Map.Array[12] = &farTile;
     TerrainRefreshChecks(rules, owner);
     ObserverShroudChecks(owner);
+    SpawnCellShadowChecks();
     NativeSaveStateCheck::Playfield(Check, a, b);
     MissionFixChecks(rules, center, wh, owner);
     {

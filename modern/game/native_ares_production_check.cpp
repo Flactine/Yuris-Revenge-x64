@@ -1119,6 +1119,7 @@ static void CountriesChecks()
 #include "parasite_check.inc"
 #include "sensor_check.inc"
 #include "effect_check.inc"
+#include "spawn_cell_shadow_check.inc"
 #include "area_damage_check.inc"
 #include "conversion_check.inc"
 #include "common_lifetime_check.inc"
