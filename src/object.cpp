@@ -1141,6 +1141,8 @@ bool ObjectClass::Mark(MarkType mark)
 			return(false);
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+		// These unused threat lookups require an owner even during removal.
 		if (RTTI != RTTI_BUILDING || !((BuildingClass *)this)->Class->ToTile || mark != MARK_UP) {
 			TechnoClass * tech = Dynamic_Cast<TechnoClass *>(this);
 			if (tech != NULL) {
@@ -1149,6 +1151,7 @@ bool ObjectClass::Mark(MarkType mark)
 				Cell cell = Get_Cell();
 			}
 		}
+#endif
 
 		if ((mark == MARK_DOWN || mark == MARK_DOWN_FORCED) && !IsDown) {
 			IsDown = true;

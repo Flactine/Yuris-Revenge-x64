@@ -512,7 +512,11 @@ void TriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (House != nullptr) crc(House->Fetch_ID());
+#else
 	crc(House->Fetch_ID());
+#endif
 	if (LinkedTo != NULL) crc(LinkedTo->Fetch_ID());
 	if (FirstEvent != NULL) crc(FirstEvent->Fetch_ID());
 	if (FirstAction != NULL) crc(FirstAction->Fetch_ID());

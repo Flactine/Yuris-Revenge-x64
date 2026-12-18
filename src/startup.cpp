@@ -1364,12 +1364,18 @@ void __cdecl Prog_End(void)
 
 	Session.Free_Scenario_Descriptions();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Object teardown can still access remap converters on the house colour schemes.
+	Delete_All_Objects();
+#endif
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
 	}
 	ColorSchemes.Clear();
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Delete_All_Objects();
+#endif
 	SHPFreeAll();
 	SHPUnloadAll();
 	MixFileClass::DestroyCache();

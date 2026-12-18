@@ -148,6 +148,11 @@ HRESULT __fastcall Speech_Load(IStream *);
 #include "spawn_input_check.inc"
 #include "save_state_check.inc"
 #include "game/spawn_progress.h"
+#include "capmgr.h"
+#include "script.h"
+#include "_script.h"
+bool __fastcall Do_Reinforcements(TeamTypeClass const *, WAYPOINT);
+bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const *, WAYPOINT);
 void Init_Random(void);
 void Reset_Radar_Event_Cells(void);
 Cell Recall_Radar_Event_Cell(void);
@@ -1149,6 +1154,7 @@ static void CountriesChecks()
 #include "spawn_config_check.inc"
 #include "spawn_statistics_check.inc"
 #include "spawn_replay_check.inc"
+#include "spawn_lifetime_check.inc"
 #include "spawn_replay_controls_check.inc"
 #include "spawn_replay_bar_check.inc"
 #include "spawn_replay_beacon_check.inc"
@@ -1340,6 +1346,7 @@ int main(int argc, char** argv)
     BountyChecks(rules);
     Check_Armor_Types();
     RelativeChecks(rules);
+    SpawnLifetimeChecks(owner);
     CloakChecks(rules);
     ParasiteChecks(rules);
     SensorChecks();
