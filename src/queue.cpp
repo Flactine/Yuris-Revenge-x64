@@ -4776,6 +4776,15 @@ static inline int Process_Reconnect_Dialog(ConnManClass *net, CDTimerClass<Syste
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace {
+// Cap idle polling at one pass per 3 ms. Never slow a busy receive queue
+// or add a second stall after a slow callback or render.
+constexpr DWORD Peer_Idle_Delay(int received, DWORD elapsed)
+{
+	return !received && elapsed < 3 ? 3 - elapsed : 0;
+}
+static_assert(Peer_Idle_Delay(0, 0) == 3 && Peer_Idle_Delay(0, 2) == 1);
+static_assert(!Peer_Idle_Delay(1, 0) && !Peer_Idle_Delay(64, 0) && !Peer_Idle_Delay(0, 4));
+
 struct PeerStalls {
 	int frame = -1;
 	int commands = -1;
@@ -4922,6 +4931,9 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 	}
 
 	while (true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const DWORD poll_start = timeGetTime();
+#endif
 		Keyboard->Check();
 		if (retry_timer.Value() == 0) {
 			retry_timer = resend_delta;
@@ -5020,7 +5032,12 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 		}
 
 		messages_this_loop = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		while (messages_this_loop < 64 && net->Get_Private_Message(multi_packet_buf, &packetlen, &id)) {
+			++messages_this_loop;
+#else
 		while (messages_this_loop++ < 64 && net->Get_Private_Message(multi_packet_buf, &packetlen, &id)) {
+#endif
 			Keyboard->Check();
 			if (Session.Type == GAME_MODEM || Session.Type == GAME_NULL_MODEM) {
 				rc = Process_Serial_Packet(multi_packet_buf, first_time);
@@ -5141,6 +5158,10 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 			Map.Render();
 		}
 		loop_count++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (const DWORD delay = Peer_Idle_Delay(messages_this_loop, timeGetTime() - poll_start))
+			MsgWaitForMultipleObjects(0, nullptr, FALSE, delay, QS_ALLINPUT);
+#endif
 	}
 	if (reconnect_dlg) {
 		Close_Reconnect_Dialog();

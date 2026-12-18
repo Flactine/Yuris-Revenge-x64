@@ -201,6 +201,25 @@ struct Fixture {
         std::unique_ptr<DSurface> playfield(DSurface::Create_Memory_Surface(14, 10));
         std::unique_ptr<DSurface> sidebar(DSurface::Create_Memory_Surface(7, 10));
         if (!playfield || !sidebar || !mouse.Validate_Copy_Buffer()) return false;
+        // Loading blits can request a cursor even when the DX11 overlay owns it.
+        if (Needs_Cursor_Blit(nullptr, playfield.get()) || Needs_Cursor_Blit(&mouse, nullptr) ||
+            Needs_Cursor_Blit(&mouse, playfield.get())) return false;
+        const auto softwareBlit = [&] {
+            auto* displayed = mouse.Surface;
+            mouse.Surface = sidebar.get();
+            const bool needed = Needs_Cursor_Blit(&mouse, playfield.get());
+            const bool same = Needs_Cursor_Blit(&mouse, sidebar.get());
+            mouse.Surface = displayed;
+            return needed && !same;
+        };
+        if (!softwareBlit()) return false;
+        mouse.Hide_Mouse();
+        if (softwareBlit()) return false;
+        mouse.Show_Mouse();
+        mouse.Release_Mouse();
+        if (softwareBlit()) return false;
+        mouse.Capture_Mouse();
+        if (!softwareBlit()) return false;
         Options.IsSidebarOnRight = true;
         TacticalRect = Rect(0, 0, 7, 10);
         mouse.Rect1 = mouse.Rect2 = mouse.Matching_Rect();

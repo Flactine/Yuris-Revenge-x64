@@ -1017,10 +1017,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Trace_Startup("Language initialized");
 #endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (!GetSystemMetrics(SM_MOUSEPRESENT) || !GetSystemMetrics(SM_CMOUSEBUTTONS)) {
 			Wide_Message_Box(NULL, START_TEXT("TXT_MOUSE_REQUIRED", 0x7cf), START_TEXT("TXT_SHORT_TITLE", 0x7cf), MB_ICONERROR);
 			exit(EXIT_FAILURE);
 		}
+#endif
 		if (GetDllVersion("comctl32.dll") < PACKVERSION(4, 70)) {
 			swprintf(buffer, START_TEXT("TXT_DLL_INVALID", 0x7d9), "comctl32.dll", 4, 70, "comctl32.dll");
 			Wide_Message_Box(NULL, buffer, START_TEXT("TXT_SHORT_TITLE", 0x7da), MB_ICONERROR);

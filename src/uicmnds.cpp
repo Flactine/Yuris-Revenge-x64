@@ -1102,7 +1102,8 @@ void YR::Input::ProcessTypeSelect(int input)
 		typeSelect.Press(vk, timeGetTime());
 	} else if (typeSelect.Release(vk, timeGetTime())) {
 		FUN_00732950();
-		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+		// Selection indicators need a refresh, not a rebuild of the tactical map.
+		Map.Flag_To_Redraw(GS_REDRAW_DIRTY);
 	}
 }
 

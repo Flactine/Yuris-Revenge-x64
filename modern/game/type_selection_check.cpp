@@ -4,6 +4,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "_rules.h"
+#include "_map.h"
 #include "globals.h"
 #include "event.h"
 #include "queue.h"
@@ -118,6 +119,13 @@ int main()
             && tactical.Add_To_Selectables(&other, Point2D(70, 10))
             && tactical.Add_To_Selectables(&hostile, Point2D(100, 10))
             && tactical.Add_To_Selectables(&disabled, Point2D(130, 10)), "register the visible units");
+    EventClass placeholder;
+    placeholder.ID = -1;
+    placeholder.IsExecuted = false;
+    placeholder.Execute();
+    placeholder.Type = EventClass::LAST_EVENT;
+    placeholder.Execute();
+    Require(!placeholder.IsExecuted && !CurrentObject.Count(), "empty and unknown commands ignore invalid senders");
     Require(seed.Select(), "select the seed through the game selection API");
     {
         const std::unique_ptr<NameList> names(FUN_00732D10());
@@ -191,7 +199,12 @@ int main()
     for (int i = 0; i < 5; ++i) hold.Sample(keyboard.Has_Queued_Input(), false);
     Require(IsTypeSelecting() && keyboard.Has_Queued_Input(), "queued release stays available for the tap");
     auto normalRelease = keyboard.Get();
+    struct RedrawProbe : MapClass {
+        static unsigned char Count() { return Map.*(&RedrawProbe::Redraws); }
+    };
+    const auto redraws = RedrawProbe::Count();
     Keyboard_Process(normalRelease);
+    Require(RedrawProbe::Count() == redraws, "type selection does not request full tactical redraws");
     HotkeyCommands.Remove_Index(KN_X);
     Keyboard = savedKeyboard;
     Require(!IsTypeSelecting(), "normal release exits type selection");

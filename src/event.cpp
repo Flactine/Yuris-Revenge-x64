@@ -401,6 +401,8 @@ static inline TechnoClass *OrderActor(xTargetClass const &target)
 void EventClass::Execute(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Empty placeholders have no sender. Do not even read their uninitialized ID.
+	if (Type == EMPTY || Type >= LAST_EVENT) return;
 	FrameCost::CallTimer event_cost(FrameCost::ExecuteEvent, Type);
 #endif
 	TechnoClass * techno = NULL;
