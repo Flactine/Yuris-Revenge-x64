@@ -77,6 +77,21 @@ void Check_Dialog(State& state, UINT message, WPARAM command, INT_PTR expected)
     HWND dialog = DialogData::Create_With_Context(GetModuleHandle(nullptr), &layout.dialog, nullptr,
         Test_Proc, reinterpret_cast<LPARAM>(&state.result), &state);
     Require(dialog != nullptr, "create a hidden modeless dialog");
+#ifdef _WIN64
+    if (message == WM_CLOSE) {
+        HWND leave = CreateWindowExW(0, L"BUTTON", L"Leave", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0, 0, 20, 12, dialog, reinterpret_cast<HMENU>(IDCANCEL), GetModuleHandle(nullptr), nullptr);
+        Require(leave != nullptr, "create the leave button");
+        SetFocus(leave);
+        Require(GetFocus() == leave, "set the initial focus on leave");
+        DialogData::Defocus_Initial_Cancel(dialog);
+        Require(GetFocus() == nullptr, "clear automatic focus on leave");
+        SetFocus(leave);
+        SendMessage(leave, BM_CLICK, 0, 0);
+        Require(state.result == -1, "an explicit leave command remains available");
+        state.result = 0;
+    }
+#endif
     const bool received = state.receivedParameter && DialogData::Context<State>(dialog) == &state;
     const bool storedProcedure = WindowData::Read_Pointer<DLGPROC>(dialog, DWLP_DLGPROC) == Test_Proc;
     SendMessage(dialog, message, command, 0);

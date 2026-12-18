@@ -4651,6 +4651,9 @@ static inline int Process_Reconnect_Dialog(ConnManClass *net, CDTimerClass<Syste
 			UI::RegisterWindow(DAT_00AC6658, 0xEA);
 			ShowWindow(DAT_00AC6658, SW_SHOWNORMAL);
 			SendMessageA(DAT_00AC6658, 0x4A9, 0, 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			DialogData::Defocus_Initial_Cancel(DAT_00AC6658);
+#endif
 			DAT_00B04470 = MouseCursor->Is_Captured();
 			if (DAT_00B04470) {
 				MouseCursor->Release_Mouse();

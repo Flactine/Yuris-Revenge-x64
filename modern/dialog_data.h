@@ -20,6 +20,16 @@ inline bool Handle_Close_Command(HWND window, UINT message, WPARAM wparam, WORD 
     return true;
 }
 
+#ifdef _WIN64
+// A newly shown wait dialog may inherit Space intended for the battlefield.
+// Move focus only once and only if Windows selected Leave automatically.
+inline void Defocus_Initial_Cancel(HWND dialog)
+{
+    HWND cancel = GetDlgItem(dialog, IDCANCEL);
+    if (cancel && GetFocus() == cancel) SetFocus(nullptr);
+}
+#endif
+
 struct Dialog_Start {
     DLGPROC procedure;
     LPARAM parameter;
