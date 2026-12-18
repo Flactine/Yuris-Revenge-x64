@@ -19,6 +19,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
 #include "game/engine_combat.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #include "object.h"
 #include "_logic.h"
@@ -958,6 +959,11 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				warhead->Should_Cull(*this, source)) {
 				damage = oldstrength;
 			}
+		}
+		if (!forced && Is_Techno() && warhead && oldstrength > 0 && damage >= oldstrength &&
+			GameExtensions::WarheadPolicy::SuppressKill(warhead)) {
+			// Keep the victim alive with the minimum positive health.
+			damage = oldstrength - 1;
 		}
 #endif
 		result = RESULT_LIGHT;

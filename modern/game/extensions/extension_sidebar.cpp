@@ -217,7 +217,7 @@ void ConfigureScenarioDisplay(CCINIClass* map)
                 health->configure_type(health->state, &config, type->Name());
         }
     }
-    if (rules) FinalizeRules();
+    if (rules) FinalizeRules(config);
     if (ordering || tips) {
         for (int i = 0; i < SuperWeaponTypes.Count(); ++i)
             if (const auto* type = SuperWeaponTypes[i]) display(*type);

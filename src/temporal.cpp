@@ -33,6 +33,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "warhead.h"
 #include "game/ares_triggers.h"
+#include "game/extensions/techno_policy.h"
 static WarheadTypeClass const * Temporal_Warhead(TechnoClass const * owner)
 {
 	if (!owner) return nullptr;
@@ -187,6 +188,7 @@ void TemporalClass::AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Target) GameExtensions::TechnoPolicy::FreezeTimers(*Target,false);
 	const int step = GetWarpPerStep();
 	if (Target && !step) {
 		LetGo();

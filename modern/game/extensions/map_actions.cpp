@@ -4,6 +4,7 @@
 #include "map_actions.h"
 #include "map_actions_api.h"
 #include "map_rules.h"
+#include "techno_policy.h"
 #include "service_lookup.h"
 #include "globals.h"
 #include "_map.h"
@@ -64,7 +65,8 @@ void __cdecl Undeploy(void* context, const char* name, int32_t house, int32_t wa
         auto* type = site->Class;
         if (!type || !type->UndeploysInto || (name && _stricmp(name, type->Name()))) continue;
         if (!api->can_pack(type->IsConstructionYard, Session.Options.MCVRedeploy,
-                           site->MindControlledBy != nullptr)) continue;
+                           site->MindControlledBy != nullptr &&
+                           !TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV))) continue;
 
         auto* previous = site->ArchiveTarget;
         site->ArchiveTarget = destination;

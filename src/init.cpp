@@ -3461,7 +3461,7 @@ bool Load_Recording_Values(CCFileClass & file)
 	if (file.Read(&header, sizeof(header)) != sizeof(header) || header.magic != RecordingMagic ||
 		header.protocol != NetworkProtocol::Version || header.size != sizeof(header) ||
 		header.gameType != int(Session.Type) || !memchr(header.name, 0, sizeof(header.name)) ||
-		!YR::Recording::PreparePlayback(header.rules, GameExtensions::TechnoPolicy::Available())) {
+		!YR::Recording::PreparePlayback(header.rules, GameExtensions::TechnoPolicy::Capabilities())) {
 		file.Close();
 		return false;
 	}

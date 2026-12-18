@@ -20,6 +20,7 @@
 #include "game/extensions/refund.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/service_lookup.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #include "_bench.h"
 #include "_keyboar.h"
@@ -3564,7 +3565,11 @@ deployed:
 		if (IsFiring && Animation.Fetch_Stage() == firestage) {
 			primary = What_Weapon_Should_I_Use(TarCom);
 			if (Can_Fire(TarCom, primary, true) == FIRE_OK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::TechnoPolicy::FireBurstNoDelay(*this, TarCom, primary);
+#else
 				Fire_At(TarCom, primary);
+#endif
 			} else {
 				IsFiring = false;
 				if (IsProne) {

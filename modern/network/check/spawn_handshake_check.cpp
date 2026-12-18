@@ -160,12 +160,13 @@ void TwoPlayers()
         host.Complete() && !host.Failed(), "duplicate and out-of-order announcements");
 }
 
-void LoadedRules()
+void LoadedRules(std::uint32_t capabilities)
 {
     const auto alice = Room(0, 2, 1), bob = Room(1, 2, 1);
-    Handshake guest(alice, 1, 2, 3, 4, 1), host(bob, 1, 2, 3, 4, 1);
+    Handshake guest(alice, 1, 2, 3, 4, capabilities), host(bob, 1, 2, 3, 4, capabilities);
     Message first(guest);
-    Handshake absent(bob, 1, 2, 3, 4), changed(bob, 1, 2, 3, 4, 2);
+    // Same v1 prefix, different optional timer support. Reject before map load.
+    Handshake absent(bob, 1, 2, 3, 4), changed(bob, 1, 2, 3, 4, capabilities ^ 16u);
     Check(absent.Accept(1, first.bytes, first.size) && absent.Failed() &&
         changed.Accept(1, first.bytes, first.size) && changed.Failed(), "missing or incompatible type policy");
     constexpr auto digest = 0x1122334455667788ull;
@@ -355,7 +356,8 @@ int main()
     DeliveryChecks();
     DynamicTiming();
     TwoPlayers();
-    LoadedRules();
+    LoadedRules(1u);  // base service only
+    LoadedRules(31u); // all current tails, still v1 semantics
     EightPlayers(false);
     EightPlayers(true); // Host and two guests observing five active players.
     NegativeCases();

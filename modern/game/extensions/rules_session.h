@@ -10,7 +10,7 @@ bool QueueBuildings() noexcept;
 bool HaveRulesServices();
 bool BeginRules(const YR_SidebarConfigV2&);
 void ConfigureRuleType(const YR_SidebarConfigV2&, const TechnoTypeClass&);
-void FinalizeRules();
+void FinalizeRules(const YR_SidebarConfigV2&);
 bool RecruitAliases(const HouseClass*);
 bool SameRecruit(const TechnoTypeClass*, const TechnoTypeClass*);
 void EndRules();

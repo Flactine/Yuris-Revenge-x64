@@ -107,8 +107,11 @@ static void CheckMapRules(HouseClass& player)
     Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr,TRUE,&bytes)) &&
         SUCCEEDED(StgCreateDocfileOnILockBytes(bytes,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
         NativeSave::CapturePolicy(saved) && saved.header.mapVersion == NativeSave::VariableVersion() && saved.header.mapVersion >= 22 && saved.Write(file) &&
-        !readback.Read(file,1,0) && !readback.Read(file,1,2) && !readback.Read(file,1,saved.header.mapVersion - 2) && !readback.Read(file,1,saved.header.mapVersion ^ 1u) &&
-        readback.Read(file,1,saved.header.mapVersion) &&
+        !readback.Read(file,NativeSave::PolicyVersion(),0) &&
+        !readback.Read(file,NativeSave::PolicyVersion(),2) &&
+        !readback.Read(file,NativeSave::PolicyVersion(),saved.header.mapVersion - 2) &&
+        !readback.Read(file,NativeSave::PolicyVersion(),saved.header.mapVersion ^ 1u) &&
+        readback.Read(file,NativeSave::PolicyVersion(),saved.header.mapVersion) &&
         NativeSave::MatchesPolicyTypes(readback),"preserve 24-character IDs and require the map service");
     Verify(readback.banners.size()==1 && readback.banners[0].id==33 && readback.banners[0].duration==2 &&
         readback.banners[0].global==1 && readback.banners[0].variable==512,"banner instance in saved policy");

@@ -310,7 +310,7 @@ bool StartNetwork(Config& config)
         return Fail(L"Network session was not initialized correctly.");
     // Capture the launch rules before a scenario applies any map overrides.
     Handshake match(config, RulesClass::Get_Rule_Unique_ID(), RulesClass::Get_AI_Unique_ID(),
-        RulesClass::Get_Art_Unique_ID(), 0, GameExtensions::TechnoPolicy::Available() ? 1u : 0u);
+        RulesClass::Get_Art_Unique_ID(), 0, GameExtensions::TechnoPolicy::Capabilities());
     if (match.Failed()) return Fail(L"Invalid network roster.");
     config.networkKey = match.MatchKey();
     if (config.saveGame[0]) {

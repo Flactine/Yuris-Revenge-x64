@@ -16,8 +16,18 @@
 #include "unittype.h"
 #include "airctype.h"
 #include "builtype.h"
+#include "warhead.h"
+#include "_warhead.h"
+#include "weapon.h"
+#include "_weapon.h"
+#include "techno.h"
+#include "house.h"
+#include "houstype.h"
 #include "game/common_counts.h"
 #include "globals.h"
+#include <cstddef>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace GameExtensions {
@@ -28,10 +38,36 @@ struct Entry {
 };
 struct Catalog {
     std::vector<Entry> types[4];
+    struct WarheadEntry {
+        const WarheadTypeClass* type;
+        unsigned flags;
+    };
+    std::vector<WarheadEntry> warheads;
+    std::unordered_map<const WarheadTypeClass*, unsigned> suppress;
+    struct WeaponEntry {
+        const WeaponTypeClass* type;
+        unsigned flags;
+    };
+    std::vector<WeaponEntry> weapons;
+    std::unordered_set<const WeaponTypeClass*> noDelay;
     TechnoRuleSummary summary{};
     uint64_t revision{};
-    bool building{}, ready{}, network{}, confirmed{}, playback{}, crates{};
+    uint32_t globalFlags{};
+    int32_t crateVehicleCap{}, freeMcvCreditsThreshold{};
+    bool building{}, ready{}, network{}, confirmed{}, playback{}, crates{}, globalPending{};
+    bool warheadsDone{}, warheadsValid{true}, weaponsDone{}, weaponsValid{true};
 };
+constexpr uint32_t policyPrefix = offsetof(PhobosTechnoPolicyV1, configure_global);
+constexpr uint32_t globalPrefix = offsetof(PhobosTechnoPolicyV1, configure_warhead);
+constexpr uint32_t warheadPrefix = offsetof(PhobosTechnoPolicyV1, configure_crates);
+constexpr uint32_t cratesPrefix = offsetof(PhobosTechnoPolicyV1, configure_weapon);
+constexpr uint32_t weaponPrefix = offsetof(PhobosTechnoPolicyV1, configure_timers);
+constexpr uint32_t timerValues = PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
+    PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL;
+constexpr uint32_t timerFlags = timerValues | PH_NO_REARM_UNDER_EMP_SET | PH_NO_REARM_TEMPORAL_SET |
+    PH_NO_RELOAD_UNDER_EMP_SET | PH_NO_RELOAD_TEMPORAL_SET;
+static_assert(policyPrefix == 16 && globalPrefix == 24 && warheadPrefix == 32 &&
+    cratesPrefix == 40 && weaponPrefix == 48 && sizeof(PhobosTechnoPolicyV1) == 56);
 Catalog rules;
 bool Current() noexcept
 {
@@ -47,11 +83,65 @@ bool Enabled() noexcept
     return !Session.Record || YR::Recording::Capturing();
 }
 constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AUTO_FIRE_AI |
-    PH_DEPLOY_SKIP_PASSENGER_UNLOAD | PH_DEPLOY_NO_PASSENGER;
+    PH_DEPLOY_SKIP_PASSENGER_UNLOAD | PH_DEPLOY_NO_PASSENGER |
+    PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET | timerValues;
+constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
+    PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
+    PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK | PH_CRATE_ONLY_ON_LAND |
+    PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV | timerValues;
+
+uint32_t CanonicalGlobal(uint32_t flags) noexcept
+{
+    flags &= globalFeatures;
+    if (!(flags & PH_CRATE_OPTIONS))
+        flags &= ~uint32_t(PH_FREE_MCV);
+    if (!(flags & PH_BERZERK_TARGETING))
+        return flags & ~uint32_t(PH_BERZERK_TARGETING_MASK);
+    if (((flags & PH_BERZERK_TARGETING_MASK) >> PH_BERZERK_TARGETING_SHIFT) == 15u)
+        flags &= ~uint32_t(PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK);
+    return flags;
+}
 
 const PhobosTechnoPolicyV1* Api()
 {
-    return Lookup<PhobosTechnoPolicyV1>(PH_TECHNO_POLICY_SERVICE,1);
+    static uint64_t revision{};
+    static PhobosTechnoPolicyV1 table{};
+    auto& module = GameModule();
+    if (revision != module.ServiceRevision()) {
+        revision = module.ServiceRevision();
+        table = {};
+        const auto* api = static_cast<const PhobosTechnoPolicyV1*>(
+            module.FindService(PH_TECHNO_POLICY_SERVICE,1,policyPrefix));
+        if (api && api->struct_size >= policyPrefix) {
+            table = {policyPrefix,api->semantics,api->configure_type,nullptr,nullptr,nullptr,nullptr,nullptr};
+            if (api->struct_size >= globalPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,globalPrefix) == api) {
+                table.struct_size = globalPrefix;
+                table.configure_global = api->configure_global;
+            }
+            if (api->struct_size >= warheadPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,warheadPrefix) == api) {
+                table.struct_size = warheadPrefix;
+                table.configure_warhead = api->configure_warhead;
+            }
+            if (table.configure_warhead && api->struct_size >= cratesPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,cratesPrefix) == api) {
+                table.struct_size = cratesPrefix;
+                table.configure_crates = api->configure_crates;
+            }
+            if (table.configure_crates && api->struct_size >= weaponPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,weaponPrefix) == api) {
+                table.struct_size = weaponPrefix;
+                table.configure_weapon = api->configure_weapon;
+            }
+            if (table.configure_weapon && api->struct_size >= sizeof(table) &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,sizeof(table)) == api) {
+                table.struct_size = sizeof(table);
+                table.configure_timers = api->configure_timers;
+            }
+        }
+    }
+    return table.configure_type ? &table : nullptr;
 }
 
 // Do not expose local UIMD/RA2MD, translated strings, player side or art to
@@ -83,6 +173,13 @@ bool Available()
     const auto* api = Api();
     return api && api->semantics == 1 && api->configure_type;
 }
+uint32_t Capabilities()
+{
+    const auto* api = Api();
+    if (!api || api->semantics != 1 || !api->configure_type) return 0;
+    return 1u | (api->configure_warhead ? 2u : 0u) | (api->configure_crates ? 4u : 0u) |
+        (api->configure_weapon ? 8u : 0u) | (api->configure_timers ? 16u : 0u);
+}
 bool Authorized() noexcept { return Enabled(); }
 void Clear() { MapRules::Clear(); rules = {}; }
 
@@ -104,8 +201,20 @@ bool Begin()
     rules.types[YR_TECHNO_BUILDING].resize(BuildingTypes.Count());
     rules.summary = {Api()->semantics,0,0,14695981039346656037ull};
     Word(rules.summary.semantics);
+    rules.globalFlags = 0;
+    rules.crateVehicleCap = 50;
+    rules.freeMcvCreditsThreshold = 1500;
     rules.crates = NativeSave::VariableVersion() >= 20;
+    rules.warheads.clear();
+    rules.suppress.clear();
+    rules.warheadsDone = false;
+    rules.warheadsValid = true;
+    rules.weapons.clear();
+    rules.noDelay.clear();
+    rules.weaponsDone = false;
+    rules.weaponsValid = true;
     rules.building = true;
+    rules.globalPending = true;
     return true;
 }
 
@@ -126,8 +235,40 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     auto view = config;
     const YR_SidebarConfigV2 input{"",&view,Read,nullptr};
     const auto* snapshot = NativeSave::restoringPolicy;
+    if (rules.globalPending) {
+        const auto* api = Api();
+        uint32_t feature = snapshot ? snapshot->header.globalFeatures :
+            (api->configure_global ? api->configure_global(&input) : 0);
+        if (!snapshot) {
+            feature &= ~timerValues;
+            if (api->configure_timers) feature |= api->configure_timers(&input,-1,nullptr) & timerValues;
+            feature = CanonicalGlobal(feature);
+        }
+        if (!snapshot) {
+            PhobosCrateOptionsV1 options{};
+            const uint32_t crateFeature = api->configure_crates ? api->configure_crates(&input,&options) : 0;
+            if (crateFeature & PH_CRATE_OPTIONS) {
+                feature |= PH_CRATE_OPTIONS | (crateFeature & PH_FREE_MCV);
+                rules.crateVehicleCap = options.unitCrateVehicleCap;
+                rules.freeMcvCreditsThreshold = options.freeMcvCreditsThreshold;
+            }
+        } else if (feature & PH_CRATE_OPTIONS) {
+            rules.crateVehicleCap = snapshot->header.unitCrateVehicleCap;
+            rules.freeMcvCreditsThreshold = snapshot->header.freeMcvCreditsThreshold;
+        }
+        rules.globalFlags = feature;
+        rules.summary.features |= feature;
+        Word(feature);
+        if (feature & PH_CRATE_OPTIONS) {
+            Word(uint32_t(rules.crateVehicleCap));
+            Word(uint32_t(rules.freeMcvCreditsThreshold));
+        }
+        rules.globalPending = false;
+    }
     auto flags = snapshot ? snapshot->data[snapshot->Offset(kind) + key.id].flags :
-        Api()->configure_type(&input,kind,type.Name()) & supported;
+        Api()->configure_type(&input,kind,type.Name()) & (supported & ~timerFlags);
+    if (!snapshot && Api()->configure_timers)
+        flags |= Api()->configure_timers(&input,kind,type.Name()) & timerFlags;
     if (!snapshot && rules.crates) {
         char value[48]{};
         int drop = -1;
@@ -150,25 +291,176 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     Word(flags);
 }
 
+void ConfigureWarheads(const YR_SidebarConfigV2& config)
+{
+    if (!rules.building || rules.warheadsDone) return;
+    rules.warheadsDone = true;
+    if (!config.read) { rules.warheadsValid = false; return; }
+    const auto* snapshot = NativeSave::restoringPolicy;
+    const auto* api = Api();
+    const int count = Warheads.Count();
+    const uint32_t saved = snapshot ? snapshot->header.warheads : 0;
+    if (snapshot ? !saved : (!api || !api->configure_warhead)) return;
+    if (snapshot && (uint64_t(count) != saved || snapshot->warheads.size() != size_t(count))) {
+        rules.warheadsValid = false;
+        return;
+    }
+    auto view = config;
+    const YR_SidebarConfigV2 input{"",&view,Read,nullptr};
+    try {
+        rules.warheads.reserve(size_t(count));
+        if (count) rules.suppress.reserve(size_t(count));
+        for (int i = 0; i < count; ++i) {
+            const auto* type = Warheads[i];
+            if (!type) { rules.warheadsValid = false; return; }
+            const char* name = type->Name();
+            if (!name || !*name) { rules.warheadsValid = false; return; }
+            if (snapshot && strncmp(name,snapshot->warheads[i].name,sizeof(NativeSave::PolicyEntry::name))) {
+                rules.warheadsValid = false;
+                return;
+            }
+            const unsigned flags = (snapshot ? snapshot->warheads[i].flags :
+                api->configure_warhead(&input,name)) & PH_NO_KILL;
+            rules.warheads.push_back({type,flags});
+            if (flags) {
+                rules.summary.features |= PH_NO_KILL;
+                rules.suppress.emplace(type,flags);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        rules.warheadsValid = false;
+        return;
+    }
+    // Warhead sections are independent, so each type is configured once here.
+    // Runtime suppression only probes the resulting O(1) index.
+    if (!(rules.summary.features & PH_NO_KILL)) {
+        rules.warheads.clear();
+        rules.suppress.clear();
+    }
+}
+
+void ConfigureWeapons(const YR_SidebarConfigV2& config)
+{
+    if (!rules.building || rules.weaponsDone) return;
+    rules.weaponsDone = true;
+    if (!config.read) { rules.weaponsValid = false; return; }
+    const auto* snapshot = NativeSave::restoringPolicy;
+    const auto* api = Api();
+    const int count = Weapons.Count();
+    const uint32_t saved = snapshot ? snapshot->header.weapons : 0;
+    if (snapshot ? !saved : (!api || !api->configure_weapon)) return;
+    if (snapshot && (uint64_t(count) != saved || snapshot->weapons.size() != size_t(count))) {
+        rules.weaponsValid = false;
+        return;
+    }
+    auto view = config;
+    const YR_SidebarConfigV2 input{"",&view,Read,nullptr};
+    try {
+        rules.weapons.reserve(size_t(count));
+        if (count) rules.noDelay.reserve(size_t(count));
+        for (int i = 0; i < count; ++i) {
+            const auto* type = Weapons[i];
+            if (!type) { rules.weaponsValid = false; return; }
+            const char* name = type->Name();
+            if (!name || !*name) { rules.weaponsValid = false; return; }
+            if (snapshot && strncmp(name,snapshot->weapons[i].name,sizeof(NativeSave::PolicyEntry::name))) {
+                rules.weaponsValid = false;
+                return;
+            }
+            const unsigned flags = (snapshot ? snapshot->weapons[i].flags :
+                api->configure_weapon(&input,name)) & PH_BURST_NO_DELAY;
+            rules.weapons.push_back({type,flags});
+            if (flags) {
+                rules.summary.features |= PH_BURST_NO_DELAY;
+                rules.noDelay.emplace(type);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        rules.weaponsValid = false;
+        rules.weapons.clear();
+        rules.noDelay.clear();
+        return;
+    }
+    // Weapon sections are independent, so each type is configured once here.
+    // The firing path only probes the resulting O(1) set.
+    if (!(rules.summary.features & PH_BURST_NO_DELAY)) {
+        rules.weapons.clear();
+        rules.noDelay.clear();
+    }
+}
+
 void Finalize()
 {
     if (!rules.building) return;
+    if (rules.globalPending) {
+        Word(0);
+        rules.globalPending = false;
+    }
     if (const uint64_t groups=BuildLimits::Finalize()) {
         Word(uint32_t(groups));
         Word(uint32_t(groups>>32));
     }
     Word(rules.summary.types);
+    Word(uint32_t(rules.warheads.size()));
+    if (!rules.warheads.empty()) {
+        for (size_t i = 0; i < rules.warheads.size(); ++i) {
+            const auto& entry = rules.warheads[i];
+            Word(uint32_t(i));
+            for (const char* p = entry.type->Name(); *p; ++p)
+                Byte(uint8_t(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p));
+            Byte(0);
+            Word(entry.flags);
+        }
+    }
+    Word(uint32_t(rules.weapons.size()));
+    if (!rules.weapons.empty()) {
+        for (size_t i = 0; i < rules.weapons.size(); ++i) {
+            const auto& entry = rules.weapons[i];
+            Word(uint32_t(i));
+            for (const char* p = entry.type->Name(); *p; ++p)
+                Byte(uint8_t(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p));
+            Byte(0);
+            Word(entry.flags);
+        }
+    }
     const uint64_t digest = MapRules::Digest();
     Word(uint32_t(digest));
     Word(uint32_t(digest >> 32));
     rules.building = false;
-    rules.ready = true;
+    rules.ready = rules.warheadsDone && rules.warheadsValid &&
+        rules.weaponsDone && rules.weaponsValid;
+}
+}
+
+namespace WeaponPolicy {
+bool Available()
+{
+    const auto* api = Api();
+    return api && api->semantics == 1 && api->configure_weapon;
+}
+bool BurstNoDelay(const WeaponTypeClass* type) noexcept
+{
+    if (!type || !rules.ready || !(rules.summary.features & PH_BURST_NO_DELAY) || !Enabled()) return false;
+    return rules.noDelay.find(type) != rules.noDelay.end();
+}
+}
+
+namespace WarheadPolicy {
+bool Available()
+{
+    const auto* api = Api();
+    return api && api->semantics == 1 && api->configure_warhead;
+}
+bool SuppressKill(const WarheadTypeClass* type) noexcept
+{
+    if (!type || !rules.ready || !(rules.summary.features & PH_NO_KILL) || !Enabled()) return false;
+    return rules.suppress.find(type) != rules.suppress.end();
 }
 }
 
 static unsigned TypeFlags(const TechnoTypeClass* type, unsigned any) noexcept
 {
-    if (!type || !rules.ready || !(rules.summary.features & any) || !Enabled()) return 0;
+    if (!type || !rules.ready || !Enabled()) return 0;
     const auto key = YR::Common::TypeKey::From(*type);
     const int slot = key.UnscoredIndex();
     if (slot < 0) return 0;
@@ -181,6 +473,101 @@ static unsigned TypeFlags(const TechnoTypeClass* type, unsigned any) noexcept
 bool TechnoFlag(const TechnoTypeClass* type, unsigned any) noexcept
 {
     return (TypeFlags(type,any) & any) != 0;
+}
+
+bool TechnoPolicy::StopWhenInRange(const TechnoTypeClass* type) noexcept
+{
+    constexpr unsigned flags = PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET;
+    const unsigned configured = TypeFlags(type,flags);
+    if (configured & PH_APPROACH_STOP_IN_RANGE_SET)
+        return (configured & PH_APPROACH_STOP_IN_RANGE) != 0;
+    return (rules.globalFlags & PH_APPROACH_STOP_IN_RANGE) != 0 && Enabled();
+}
+
+unsigned TechnoPolicy::BerzerkTargeting() noexcept
+{
+    if (!rules.ready || !(rules.summary.features & PH_BERZERK_TARGETING) || !Enabled()) return 15u;
+    return (rules.globalFlags & PH_BERZERK_TARGETING_MASK) >> PH_BERZERK_TARGETING_SHIFT;
+}
+
+bool TechnoPolicy::BerzerkTargetAllowed(const HouseClass* owner, const HouseClass* target) noexcept
+{
+    const unsigned allowed = BerzerkTargeting();
+    if (allowed == 15u) return true;
+    if (!owner || !target) return false;
+    if (owner == target) return (allowed & 1u) != 0;
+    if (target->Class && target->Class->IsMultiplayPassive && (allowed & 8u)) return true;
+    if (owner->Is_Ally(target)) return (allowed & 2u) != 0;
+    return (allowed & 4u) != 0;
+}
+
+bool TechnoPolicy::CrateFreeMCVEnabled(bool legacy) noexcept
+{
+    if (!rules.ready || !(rules.summary.features & PH_CRATE_OPTIONS) || !Enabled()) return legacy;
+    return (rules.globalFlags & PH_FREE_MCV) != 0;
+}
+
+int TechnoPolicy::CrateVehicleCap(int legacy) noexcept
+{
+    return rules.ready && (rules.summary.features & PH_CRATE_OPTIONS) && Enabled() ?
+        rules.crateVehicleCap : legacy;
+}
+
+int TechnoPolicy::FreeMCVCreditsThreshold(int legacy) noexcept
+{
+    return rules.ready && (rules.summary.features & PH_CRATE_OPTIONS) && Enabled() ?
+        rules.freeMcvCreditsThreshold : legacy;
+}
+
+void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)
+{
+    const auto* data = (rules.summary.features & PH_BURST_NO_DELAY)
+        ? shooter.Get_Class_Weapon_Data(which) : nullptr;
+    const auto* weapon = data ? data->Weapon : nullptr;
+    if (!WeaponPolicy::BurstNoDelay(weapon)) {
+        shooter.Fire_At(target,which);
+        return;
+    }
+    const int burst = weapon->Burst;
+    const bool tracked = target && shooter.TarCom == target;
+    if (!shooter.Fire_At(target,which)) return;
+    // Instant hits can destroy the target, and FireOnce clears TarCom.
+    // Never pass the old pointer to Can_Fire after native detachment.
+    for (int i = shooter.BurstIndex; i < burst && shooter.BurstIndex > 0; ++i) {
+        if (tracked && shooter.TarCom != target) return;
+        const auto* current = shooter.Get_Class_Weapon_Data(which);
+        if (!current || current->Weapon != weapon) return;
+        const auto delay = shooter.Arm;
+        shooter.Arm = 0;
+        if (shooter.Can_Fire(target,which,true) != FIRE_OK || !shooter.Fire_At(target,which)) {
+            shooter.Arm = delay;
+            return;
+        }
+    }
+}
+
+void TechnoPolicy::FreezeTimers(TechnoClass& techno, bool underEMP) noexcept
+{
+    if (!rules.ready || !Enabled()) return;
+    const auto* type = techno.Techno_Type_Class();
+    if (!type) return;
+    const auto pauses = [&](unsigned set, unsigned value) noexcept {
+        const unsigned configured = TypeFlags(type,set | value);
+        return (configured & set) ? (configured & value) != 0 :
+            (rules.globalFlags & value) != 0;
+    };
+    if (underEMP) {
+        if (pauses(PH_NO_REARM_UNDER_EMP_SET,PH_NO_REARM_UNDER_EMP)) techno.Arm.Freeze();
+        if (pauses(PH_NO_RELOAD_UNDER_EMP_SET,PH_NO_RELOAD_UNDER_EMP)) techno.ReloadTimer.Freeze();
+    } else {
+        if (pauses(PH_NO_REARM_TEMPORAL_SET,PH_NO_REARM_TEMPORAL)) techno.Arm.Freeze();
+        if (pauses(PH_NO_RELOAD_TEMPORAL_SET,PH_NO_RELOAD_TEMPORAL)) techno.ReloadTimer.Freeze();
+    }
+}
+
+bool TechnoFeatures(unsigned any) noexcept
+{
+    return (rules.summary.features & any) != 0 && Enabled();
 }
 
 int DropCrate::Default(const TechnoTypeClass* type) noexcept
@@ -199,7 +586,7 @@ TechnoRuleSummary TechnoRules() noexcept
 namespace NativeSave {
 uint32_t PolicyVersion()
 {
-    return GameExtensions::TechnoPolicy::Available() ? 1u : 0u;
+    return GameExtensions::TechnoPolicy::Capabilities();
 }
 
 namespace {
@@ -217,15 +604,24 @@ bool CapturePolicy(PolicyBlock& block)
     if (!catalog.ready) return true; // No rules were enabled for this scenario.
     if (!GameExtensions::Enabled()) return false;
     block.header.semantics = catalog.summary.semantics;
+    block.header.globalFeatures = catalog.globalFlags;
+    if (catalog.globalFlags & PH_CRATE_OPTIONS) {
+        block.header.unitCrateVehicleCap = catalog.crateVehicleCap;
+        block.header.freeMcvCreditsThreshold = catalog.freeMcvCreditsThreshold;
+    }
+    block.header.warheads = uint32_t(catalog.warheads.size());
+    block.header.weapons = uint32_t(catalog.weapons.size());
     for (unsigned i = 0; i < 4; ++i) block.header.counts[i] = uint32_t(catalog.types[i].size());
     if (!block.ValidHeader(PolicyVersion()) || block.Count() != catalog.summary.types) return false;
     try {
         GameExtensions::MapRules::Capture(block);
         if (!block.ValidHeader(PolicyVersion(),VariableVersion())) return false;
         block.data.resize(size_t(block.Count()));
+        block.warheads.resize(size_t(block.header.warheads));
+        block.weapons.resize(size_t(block.header.weapons));
     }
     catch (const std::bad_alloc&) { return false; }
-    return VisitPolicyTypes([&](unsigned kind, const auto& list) {
+    if (!VisitPolicyTypes([&](unsigned kind, const auto& list) {
         if (unsigned(list.Count()) != block.header.counts[kind]) return false;
         const size_t first = block.Offset(kind);
         for (int i = 0; i < list.Count(); ++i) {
@@ -238,7 +634,32 @@ bool CapturePolicy(PolicyBlock& block)
             saved.flags = entry.flags;
         }
         return true;
-    });
+    })) return false;
+    const bool protectedWarheads = (catalog.summary.features & PH_NO_KILL) != 0;
+    if (!protectedWarheads) {
+        if (!catalog.warheads.empty()) return false;
+    } else {
+        if (Warheads.Count() != int(catalog.warheads.size())) return false;
+        for (int i = 0; i < Warheads.Count(); ++i) {
+            const auto* type = Warheads[i];
+            const auto& entry = catalog.warheads[size_t(i)];
+            if (!type || type != entry.type || !type->Name() || !*type->Name()) return false;
+            auto& saved = block.warheads[size_t(i)];
+            memcpy(saved.name,type->Name(),strnlen(type->Name(),sizeof(saved.name)));
+            saved.flags = entry.flags;
+        }
+    }
+    if (!(catalog.summary.features & PH_BURST_NO_DELAY)) return catalog.weapons.empty();
+    if (Weapons.Count() != int(catalog.weapons.size())) return false;
+    for (int i = 0; i < Weapons.Count(); ++i) {
+        const auto* type = Weapons[i];
+        const auto& entry = catalog.weapons[size_t(i)];
+        if (!type || type != entry.type || !type->Name() || !*type->Name()) return false;
+        auto& saved = block.weapons[size_t(i)];
+        memcpy(saved.name,type->Name(),strnlen(type->Name(),sizeof(saved.name)));
+        saved.flags = entry.flags;
+    }
+    return true;
 }
 
 bool MatchesPolicyTypes(const PolicyBlock& block)
@@ -247,6 +668,22 @@ bool MatchesPolicyTypes(const PolicyBlock& block)
     if (block.header.mapVersion && (!GameExtensions::ScriptLists::Matches(block) ||
         !GameExtensions::AIConditions::Matches(block))) return false;
     if (block.Count() != block.data.size() || block.Count() != uint64_t(TechnoTypes.Count())) return false;
+    if (!block.ValidEntries(PolicyVersion()) || block.warheads.size() != size_t(block.header.warheads) ||
+        block.weapons.size() != size_t(block.header.weapons)) return false;
+    if (block.header.warheads) {
+        if (Warheads.Count() != int(block.warheads.size())) return false;
+        for (int i = 0; i < Warheads.Count(); ++i) {
+            const auto* type = Warheads[i];
+            if (!type || strncmp(type->Name(),block.warheads[size_t(i)].name,sizeof(PolicyEntry::name))) return false;
+        }
+    }
+    if (block.header.weapons) {
+        if (Weapons.Count() != int(block.weapons.size())) return false;
+        for (int i = 0; i < Weapons.Count(); ++i) {
+            const auto* type = Weapons[i];
+            if (!type || strncmp(type->Name(),block.weapons[size_t(i)].name,sizeof(PolicyEntry::name))) return false;
+        }
+    }
     return VisitPolicyTypes([&](unsigned kind, const auto& list) {
         if (unsigned(list.Count()) != block.header.counts[kind]) return false;
         const size_t first = block.Offset(kind);

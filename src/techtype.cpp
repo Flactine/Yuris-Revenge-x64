@@ -24,6 +24,7 @@
 #include "game/extensions/build_speed.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/airport.h"
+#include "game/extensions/techno_policy.h"
 #include "game/extensions/service_lookup.h"
 #include "warhead.h"
 #endif
@@ -588,11 +589,16 @@ bool TechnoTypeClass::CanUseWaypoint(void) const
 // FUNCTION: GAMEMD 0x00711E90
 bool TechnoTypeClass::CanAttackMove(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PreventAttackMove && (Weapons[0].Weapon != NULL ||
+		GameExtensions::TechnoFeatures(PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK))) return true;
+#else
 	if (Weapons[0].Weapon != NULL) {
 		if (!PreventAttackMove) {
 			return(true);
 		}
 	}
+#endif
 	return(false);
 }
 

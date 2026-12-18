@@ -10,6 +10,7 @@ namespace Game { extern int ObserverMode; }
 #include "game/spawn_playback.h"
 #include "game/spysat_cells.h"
 #include "game/map_pack.h"
+#include "game/extensions/techno_policy.h"
 #include <array>
 #include "game/ares_firestorm.h"
 #endif
@@ -2231,6 +2232,9 @@ bool MapClass::Place_Random_Crate(void)
 	for (int index = 0; index < 1000; index++) {
 		Cell cell = Map.Pick_Random_Location();
 		if (Map[cell].Land_Type() == LAND_WATER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::TechnoFeatures(PH_CRATE_ONLY_ON_LAND)) continue;
+#endif
 			cell = Map.Nearby_Location(cell, SPEED_FLOAT);
 		} else {
 			cell = Map.Nearby_Location(cell, SPEED_TRACK);

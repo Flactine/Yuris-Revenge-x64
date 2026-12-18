@@ -73,7 +73,9 @@ static void CheckScriptLists(HouseClass&)
     Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr,TRUE,&bytes)) &&
         SUCCEEDED(StgCreateDocfileOnILockBytes(bytes,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&storage)) &&
         NativeSave::CapturePolicy(saved) && saved.header.scriptGroups == 4 && saved.header.scriptSlots == 7 &&
-        saved.Write(storage) && restored.Read(storage,1,NativeSave::VariableVersion()) && L::Matches(restored),
+        saved.Write(storage) &&
+        restored.Read(storage,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
+        L::Matches(restored),
         "16004 script lists survive the native policy stream");
     const auto* unit = L::TargetAt(0,0);
     Verify(unit && restored.header.targetGroups == 3 && restored.header.targetSlots == 2 &&

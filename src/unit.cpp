@@ -764,7 +764,11 @@ void UnitClass::Firing_AI(void)
 					Animation.Set_Rate(5);
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::TechnoPolicy::FireBurstNoDelay(*this, TarCom, primary);
+#else
 				Fire_At(TarCom, primary);
+#endif
 				break;
 
 			case FIRE_FACING:

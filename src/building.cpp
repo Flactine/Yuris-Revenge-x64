@@ -3070,7 +3070,13 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, Cell
 	if (action == (ActionType)6 || action == ACTION_MOVE) {
 		bool blocked = false;
 		if (Class->IsConstructionYard) {
-			if (!House->Is_Human_Player() || !Session.Type || !Session.Options.MCVRedeploy || MindControlledBy != NULL) {
+			if (!House->Is_Human_Player() || !Session.Type || !Session.Options.MCVRedeploy ||
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				(MindControlledBy != NULL && !GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV))
+#else
+				MindControlledBy != NULL
+#endif
+			) {
 				blocked = true;
 			}
 		}
@@ -3120,7 +3126,13 @@ void BuildingClass::Assign_Rally_Point(Cell const & cell, bool play_eva)
 
 	if (nearbyloc != CELL_NONE) {
 		OutList.Add(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[nearbyloc])));
-	} else if (Class->IsConstructionYard && House->Is_Human_Player() && Session.Type && Session.Options.MCVRedeploy && MindControlledBy == NULL) {
+	} else if (Class->IsConstructionYard && House->Is_Human_Player() && Session.Type && Session.Options.MCVRedeploy &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		(MindControlledBy == NULL || GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV))
+#else
+		MindControlledBy == NULL
+#endif
+	) {
 		OutList.Add(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[Center_Coord()])));
 		return;
 	}
@@ -5353,7 +5365,13 @@ bool BuildingClass::Can_Be_Undeployed(void)
 			return true;
 #endif
 		if (Session.Type && ArchiveTarget && House->Is_Human_Player()) {
-			if (Session.Type && Session.Options.MCVRedeploy && MindControlledBy == NULL) {
+			if (Session.Type && Session.Options.MCVRedeploy &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				(MindControlledBy == NULL || GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV))
+#else
+				MindControlledBy == NULL
+#endif
+			) {
 				return(true);
 			}
 		}
@@ -7437,7 +7455,13 @@ bool BuildingClass::Can_Player_Move(void) const
 		return(true);
 	}
 	if (Class->IsConstructionYard) {
-		if (!House->Is_Human_Player() || !Session.Type || !Session.Options.MCVRedeploy || MindControlledBy != NULL) {
+		if (!House->Is_Human_Player() || !Session.Type || !Session.Options.MCVRedeploy ||
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			(MindControlledBy != NULL && !GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV))
+#else
+			MindControlledBy != NULL
+#endif
+		) {
 			return(false);
 		}
 	}

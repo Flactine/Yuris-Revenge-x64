@@ -11,6 +11,7 @@
 #include "game/spawn.h"
 #include "game/light_grid.h"
 #include "game/extensions/build_range.h"
+#include "game/extensions/techno_policy.h"
 #include "game/extensions/placing.h"
 #include <climits>
 #include <cstdint>
@@ -2544,7 +2545,12 @@ bool CellClass::Goodie_Check(FootClass * object)
 			HouseClass * house = object->House;
 			UnitTypeClass const * base_unit = house->Get_First_Ownable(Rule->BaseUnit);
 			if (house->CurBuildings == 0 &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					base_unit && GameExtensions::TechnoPolicy::CrateFreeMCVEnabled(true) &&
+					house->Available_Money() > GameExtensions::TechnoPolicy::FreeMCVCreditsThreshold(1500) &&
+#else
 					house->Available_Money() > 1500 &&
+#endif
 					house->UQuantity.Value(base_unit->HeapID) == 0 &&
 					Session.Options.Bases) {
 				powerup = CRATE_UNIT;
@@ -2553,7 +2559,14 @@ bool CellClass::Goodie_Check(FootClass * object)
 
 			switch (powerup) {
 				case CRATE_UNIT:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					{
+						const int cap = GameExtensions::TechnoPolicy::CrateVehicleCap(50);
+						if (cap >= 0 && object->House->CurUnits > cap) powerup = CRATE_MONEY;
+					}
+#else
 					if (object->House->CurUnits > 50) powerup = CRATE_MONEY;
+#endif
 					if (Land == LAND_WATER || Land == LAND_BEACH) powerup = CRATE_MONEY;
 					break;
 				case CRATE_SQUAD:
@@ -2801,14 +2814,27 @@ crate_money:
 				if (object->House->Is_Player_Control()) {
 					VocClass::PlayAt(Rule->HealCrateSound, Cell_Coord());
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+				const bool noScatter = GameExtensions::TechnoFeatures(PH_HEAL_BASE_NO_SCATTER);
+#endif
 				for (index = 0; index < Logic.Count(); index++) {
 					ObjectClass * obj = Logic[index];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (obj && obj->Is_Techno() && object->House == obj->Owner_HouseClass()) {
+						int damage = GameExtensions::CrateHealDamage(
+							obj->Strength, obj->Class_Of()->MaxStrength, noScatter);
+#else
 					if (obj && object->Is_Techno() && object->House == obj->Owner_HouseClass()) {
 						int damage = obj->Strength - obj->Class_Of()->MaxStrength;
+#endif
 						obj->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true);
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				}
+#endif
 				break;
 
 			case CRATE_ICBM: {

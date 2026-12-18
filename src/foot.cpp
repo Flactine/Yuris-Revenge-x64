@@ -20,6 +20,7 @@
 #include "tag.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_sensors.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #include "_astar.h"
 #include "_bench.h"
@@ -1008,6 +1009,14 @@ AbstractClass * FootClass::Approach_Target(bool force)
 		}
 
 		if ((NavCom != NULL && !In_Air()) || (inrange && IsInPlayfield && !checkbuild)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* type = Techno_Type_Class();
+			if (inrange && GameExtensions::TechnoPolicy::StopWhenInRange(type) && !IsInLimbo && Locomotion != NULL &&
+				Locomotion->Is_Really_Moving_Now() && !(type->OpenTopped && Cargo.How_Many() > 0)) {
+				Stop_Driver();
+				AbortMotion();
+			}
+#endif
 			return(NULL);
 		}
 		{

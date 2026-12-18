@@ -297,7 +297,8 @@ static void CheckAIConditions(HouseClass& player) {
                SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &bytes)) &&
                SUCCEEDED(StgCreateDocfileOnILockBytes(bytes, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
                                                       0, &storage)) &&
-               saved.Write(storage) && readback.Read(storage, 1, saved.header.mapVersion) &&
+               saved.Write(storage) &&
+               readback.Read(storage, NativeSave::PolicyVersion(), saved.header.mapVersion) &&
                Gate::Matches(readback),
            "condition program stream roundtrip");
     saved.edges[0] = uint32_t(saved.nodes.size() - 1);

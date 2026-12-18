@@ -180,6 +180,10 @@ class CDTimerClass : public BasicTimerClass<T> {
 
 		bool Is_Active(void) const;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Freeze(void);
+#endif
+
 	protected:
 		int DelayTime;
 };
@@ -260,6 +264,16 @@ inline bool CDTimerClass<T>::Is_Active(void) const
 {
 	return(Started != -1);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template<class T>
+inline void CDTimerClass<T>::Freeze(void)
+{
+	if (Is_Active() && Value() > 0) {
+		++Started;
+	}
+}
+#endif
 
 template<class T>
 class ProgressTimerClass : protected CDTimerClass<T>

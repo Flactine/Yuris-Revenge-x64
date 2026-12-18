@@ -270,7 +270,9 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
         if (auto* engineer = Engineer(); engineer && engineer->configure_type)
             engineer->configure_type(engineer->state,&config,type.Name());
 }
-void FinalizeRules() {
+void FinalizeRules(const YR_SidebarConfigV2& config) {
+    TechnoPolicy::ConfigureWarheads(config);
+    TechnoPolicy::ConfigureWeapons(config);
     TechnoPolicy::Finalize();
     if (!revision) return;
     auto* api = Recruitment();

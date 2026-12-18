@@ -259,6 +259,11 @@ int wmain(int argc, wchar_t** argv)
     CheckYardRows();
     CheckYardUI(player);
     CheckManualPolicy(player);
+    CheckCrateOptionsPolicy();
+    CheckBerzerkPolicy();
+    CheckWarheadPolicy();
+    CheckWeaponPolicy();
+    CheckTimerPolicy();
     CheckMapRules(player);
     CheckAdjacency(player);
     CheckPlacingOrders(player);
@@ -281,6 +286,10 @@ int wmain(int argc, wchar_t** argv)
     Verify(!GameExtensions::Lookup<PhobosPlacingV1>(PH_PLACING_SERVICE,1),"evacuation released on unload");
     Verify(!GameExtensions::Lookup<PhobosAdjacencyV1>(PH_ADJACENCY_SERVICE,1),"adjacency released on unload");
     Verify(!module.FindService("Phobos.SelectedDisplay",1,1), "native HUD services released");
+    Verify(!GameExtensions::TechnoPolicy::Available() &&
+        !GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV) &&
+        GameExtensions::TechnoPolicy::BerzerkTargeting() == 15,
+        "techno policy features released on unload");
     player.Credits = 5000;
     credits.AI(false);
     Verify(credits.Current == 143, "stop restores native display");

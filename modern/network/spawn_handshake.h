@@ -164,7 +164,7 @@ public:
     {
         Handshake check = *this;
         auto& packet = check.local;
-        check.failed = !Complete() || local.magic[3] != '1' || semantics != policyVersion ||
+        check.failed = !Complete() || local.magic[3] != '1' || semantics != (policyVersion & 1u) ||
             (!semantics && (types || features || digest)) || (semantics && !types);
         packet.magic[3] = '2';
         packet.settings = digest;

@@ -2963,6 +2963,7 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 void TechnoClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsUnderEMP() || Deactivated) GameExtensions::TechnoPolicy::FreezeTimers(*this,true);
 	const auto *activeType = Techno_Type_Class();
 	if (activeType->RadarJamRadius > 0 && RTTI != RTTI_BUILDING) AresRadarJam::Synchronize(*this);
 	if (Effects.Head || activeType->Effect.Duration) Effects.Tick(*this);
@@ -3800,6 +3801,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		if (Berzerk && techno->Techno_Type_Class()->BerserkFriendly) {
 			return FIRE_ILLEGAL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Berzerk && !GameExtensions::TechnoPolicy::BerzerkTargetAllowed(House, techno->House)) {
+			return FIRE_ILLEGAL;
+		}
+#endif
 		if (Techno_Type_Class()->Natural && techno->Techno_Type_Class()->Unnatural) {
 			return FIRE_ILLEGAL;
 		}
@@ -5605,7 +5611,11 @@ bool TechnoClass::Can_Deploy_Now(void) const
 			if (IsUnderEMP() || unit->CurrentTube >= TUBE_FIRST) return(false);
 			if (unit->Class->DeploysInto == NULL && unit->Class->Max_Passengers() == 0 && !unit->Class->IsSimpleDeployer && BunkerLinkedItem == NULL && !unit->FUN_00746D00()) return(false);
 			if (unit->Class->DeploysInto != NULL && unit->ParasiteEatingMe != NULL) return(false);
-			if (unit->Class->DeploysInto != NULL && unit->Class->DeploysInto->IsConstructionYard && MindControlledBy != NULL) return(false);
+			if (unit->Class->DeploysInto != NULL && unit->Class->DeploysInto->IsConstructionYard && MindControlledBy != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV)
+#endif
+			) return(false);
 			if (unit->Class->Max_Passengers() > 0) {
 				if (IsOnBridge) return(false);
 				Cell here = PositionCell;
