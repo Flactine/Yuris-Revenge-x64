@@ -10,6 +10,9 @@
 #include "wwfile.h"
 #include <climits>
 #include "surface.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/voxel_shadow_mask.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
 #endif
@@ -544,6 +547,11 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 
 inline void Draw_Shadow(VoxelFuncArgumentStruct * state, Surface * surface, int left, int top)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::Draw_Shadow_Mask(*state, surface, left, top,
+		std::span<unsigned char, VOXEL_BITMAP_WIDTH * VOXEL_BITMAP_HEIGHT>(
+			VoxelDrawBuffer, VOXEL_BITMAP_WIDTH * VOXEL_BITMAP_HEIGHT));
+#else
 	unsigned short x = state->TransformMatrix[0].I;
 	unsigned short y = state->TransformMatrix[0].J;
 	unsigned row;
@@ -599,6 +607,7 @@ inline void Draw_Shadow(VoxelFuncArgumentStruct * state, Surface * surface, int 
 			state->StartIndex = state->StrideY + row_index;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00756860
@@ -609,6 +618,9 @@ void VoxelLibrary::Render_Shadow(VoxelShadowRenderStruct & voxel, Vector3 & cent
 	unsigned char x_size = layerinfo.XSize;
 	unsigned char y_size = layerinfo.YSize;
 	unsigned char z_size = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!x_size || !y_size || !layerinfo.EndOffset) return;
+#endif
 	arg.XSize = x_size;
 	arg.YSize = y_size;
 	arg.ZSize = z_size;
