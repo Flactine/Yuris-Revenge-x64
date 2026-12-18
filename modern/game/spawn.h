@@ -166,6 +166,7 @@ void BindRestoredObserver(const Config& config);
 bool Fail(const wchar_t* reason);
 bool Enabled();
 bool StatisticsEnabled();
+bool DumpRulesTypes();
 void BeginStatistics();
 void FinishStatistics(bool sawResult);
 void FlushStatistics();

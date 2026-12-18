@@ -6,7 +6,57 @@
 #include "game/client_assets.h"
 #include "game/client_options.h"
 #include "mapgen.h"
+#include "warhead.h"
+#include "_weapon.h"
+#include "_warhead.h"
+#include <fstream>
+#include <sstream>
 #include <string_view>
+
+// Called only in the isolated client options directory.
+static void SpawnDumpChecks()
+{
+    constexpr char path[] = "DumpRulesTypes.ini";
+    const auto read = [&] {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const int first = UnitTypes.Count() + 1;
+    const int country = HouseTypes.Count() + 1;
+    const int weapon = Weapons.Count() + 1;
+    const int warhead = Warheads.Count() + 1;
+    HouseTypeClass side("DUMPCT");
+    UnitTypeClass vehicle("DUMPZ"), second("DUMPA");
+    WeaponTypeClass gun("DUMPWP");
+    WarheadTypeClass shell("DUMPWH");
+    vehicle.GivenName = "Test 100% Tank\r\n[FakeSection]";
+    Check(YR::Spawn::DumpRulesTypes(), "write spawner rule registries");
+    const auto output = read();
+    std::string headers;
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line); ) {
+        if (line.starts_with("[")) headers += line;
+    }
+    Check(headers == "[Countries][InfantryTypes][VehicleTypes][AircraftTypes][BuildingTypes]"
+        "[TerrainTypes][SmudgeTypes][OverlayTypes][Animations][VoxelAnims][Particles]"
+        "[ParticleSystems][WeaponTypes][SuperWeaponTypes][Warheads][Projectiles]",
+        "spawner dump preserves all 16 section names and order");
+    const auto has = [&](const std::string& text) { return output.find(text) != std::string::npos; };
+    Check(has("\n" + std::to_string(first) + "=DUMPZ ;Test 100% Tank\n" +
+        std::to_string(first + 1) + "=DUMPA\n") &&
+        has("\n" + std::to_string(country) + "=DUMPCT\n") &&
+        has("\n" + std::to_string(weapon) + "=DUMPWP\n") &&
+        has("\n" + std::to_string(warhead) + "=DUMPWH\n"),
+        "spawner dump uses one-based registry order and optional single-line names");
+    vehicle.GivenName = "Changed name";
+    HANDLE lock = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    Check(lock != INVALID_HANDLE_VALUE && !YR::Spawn::DumpRulesTypes() && read() == output,
+        "locked spawner dump retains the previous complete file");
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    Check(YR::Spawn::DumpRulesTypes() && read().find("=DUMPZ ;Changed name\n") != std::string::npos,
+        "spawner dump replaces stale output after a failed attempt");
+    DeleteFileA(path);
+}
 
 static void SpawnPreferenceChecks()
 {
@@ -29,7 +79,7 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", md),
         "prepare MD preferences");
     auto prefs = ClientOptions::Read(true, w, h);
-    Check(!prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
+    Check(!prefs.dumpTypes && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
         "missing client preferences retain single instance, CPU mask and results");
     bool muted[8] = {true, true, true, true, true, true, true, true};
     bool taunts = true;
@@ -39,6 +89,7 @@ static void SpawnPreferenceChecks()
         "MD initializes chat masks and preserves unspecified taunts and window style");
     Check(CreateDirectoryW(L"Resources", nullptr) &&
         WritePrivateProfileStringA("Settings", "SettingsFile", "ra2mo.ini", defs) &&
+        WritePrivateProfileStringA("Debug", "DumpTypes", "yes ; export", mo) &&
         WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yes", mo) &&
         WritePrivateProfileStringA("Options", "SingleProcAffinity", "On", mo) &&
         WritePrivateProfileStringA("Options", "SkipScoreScreen", "1", mo) &&
@@ -55,7 +106,7 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", mo),
         "prepare custom client preferences");
     prefs = ClientOptions::Read(false, w, h);
-    Check(!prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
+    Check(!prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
         !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
         !prefs.forceMultiplayer && !prefs.writeStatistics && w == 800 && h == 600,
         "standalone launch ignores the client profile");
@@ -65,6 +116,8 @@ static void SpawnPreferenceChecks()
     Check(muted[0] && !taunts && prefs.allowChat && prefs.disableEdgeScrolling &&
         prefs.forceMultiplayer && prefs.writeStatistics && !prefs.mpDebug &&
         prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+    Check(prefs.dumpTypes, "spawner enables rule dump from client debug preferences");
+    SpawnDumpChecks();
     Check(prefs.skipCreateAppMutex && prefs.singleProcAffinity && prefs.skipScoreScreen,
         "custom client uses local instance, CPU and results preferences");
     {

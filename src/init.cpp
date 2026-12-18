@@ -281,6 +281,7 @@ static void Init_Mouse(void)
 static bool Init_CDROM_Access(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void Trace_Startup(char const *stage, HRESULT result);
+static bool DumpTypesRequested;
 
 static bool Use_Local_Expansion_Mixfiles()
 {
@@ -2074,6 +2075,13 @@ restart:
 	Hide_Mouse();
 	FUN_0078ABF0(false, L"");
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Both fresh scenarios and restored games have their final registries here.
+	if (spawn && (DumpTypesRequested || YR::Spawn::clientOptions.dumpTypes)) {
+		const bool written = YR::Spawn::DumpRulesTypes();
+		Trace_Startup("Export DumpRulesTypes.ini", written ? S_OK : E_FAIL);
+	}
+#endif
 	return(true);
 }
 
@@ -2492,6 +2500,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 	Debug_Map = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DumpTypesRequested = false;
 	AresDebug::AllowControl = AresDebug::Logging = false;
 	// A normal launch can use the desktop format through window presentation.
 	WindowedMode = true;
@@ -2503,6 +2512,10 @@ bool Parse_Command_Line(int argc, char * argv[])
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (stricmp(string, "-SPAWN") == 0) {
 			YR::Spawn::Enable();
+			continue;
+		}
+		if (stricmp(string, "-DUMPTYPES") == 0) {
+			DumpTypesRequested = true;
 			continue;
 		}
 		if (AresDebug::Parse(string)) continue;
