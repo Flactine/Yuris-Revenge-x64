@@ -81,6 +81,7 @@
 #include "game/frame_cost.h"
 #include "game/autosave.h"
 #include "game/spawn.h"
+#include "game/spawn_progress.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
@@ -871,6 +872,10 @@ void IPX_Call_Back(void)
 
 					case NET_PROGRESS_REPORT:
 					{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						YR::Spawn::LoadProgress::Receive(Progress, Session.GPacket, Session.GPacketlen,
+							Session.GAddress, Session.Players, YR::Spawn::NetworkConfig() != nullptr);
+#else
 						DebugString("Processing NET_PROGRESS_REPORT\n");
 						for (int i = 0; i < Session.Players.Count(); i++) {
 							if (Session.Players[i]->Address.Is_Same_Node(Session.GAddress) && stricmp(FUN_007350C0(Session.Players[i]->Name), Session.GPacket.Name) == 0) {
@@ -878,6 +883,7 @@ void IPX_Call_Back(void)
 								break;
 							}
 						}
+#endif
 						break;
 					}
 

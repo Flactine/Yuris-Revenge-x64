@@ -146,6 +146,7 @@ HRESULT __fastcall Speech_Load(IStream *);
 #include "ares_debug_keys_check.inc"
 #include "performance_hud_check.inc"
 #include "save_state_check.inc"
+#include "game/spawn_progress.h"
 void Init_Random(void);
 void Reset_Radar_Event_Cells(void);
 Cell Recall_Radar_Event_Cell(void);

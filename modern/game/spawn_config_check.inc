@@ -702,6 +702,41 @@ static void SpawnConfigChecks()
     NodeNameType local{}, remote{};
     ConfigureNetworkNode(local, cfg, 0);
     ConfigureNetworkNode(remote, cfg, 1);
+    {
+        namespace P = YR::Spawn::LoadProgress;
+        DynamicVectorClass<NodeNameType*> peers;
+        peers.Add(&local);
+        peers.Add(&remote);
+        ProgressScreenClass screen;
+        screen.MainProgress = 200.0;
+        screen.PlayerCount = 2;
+        screen.IsActive = true;
+        GlobalPacketType packet{};
+        packet.Command = NET_PROGRESS_REPORT;
+        packet.Serial[0] = 'S';
+        P::EncodeName(packet.Name, L"long-player-name-19");
+        Check(packet.Serial[0] == 'S' && !packet.Name[sizeof(packet.Name)-1],
+            "load report bounds the name without overwriting the serial");
+        auto report = [&](int percent, bool spawn = true, int bytes = P::ReportSize) {
+            packet.Progress.Percent = percent;
+            return P::Receive(screen, packet, bytes, remote.Address, peers, spawn);
+        };
+        Check(!report(20, false) && !report(20, true, P::RequiredSize - 1) &&
+            !report(-1) && !report(101) && screen.PlayerProgress[1] == 0,
+            "load report rejects wrong LAN names, short packets and invalid percentages");
+        Check(report(52) && !report(52) && !report(41) && screen.PlayerProgress[1] == 104.0 &&
+            !P::Receive(screen, packet, P::ReportSize, local.Address, peers, true) &&
+            screen.PlayerProgress[0] == 0, "load report matches the remote node in local roster order");
+        Check(report(100) && !report(99) && screen.Get_Current_Progress(1) == 1.0,
+            "load report cannot undo reliable completion");
+        screen.PlayerProgress[1] = 0;
+        P::EncodeName(packet.Name, remote.Name);
+        Check(report(5, false) && screen.PlayerProgress[1] == 10.0,
+            "load report accepts a new map and a matching LAN participant");
+        screen.IsActive = false;
+        Check(!report(100) && screen.PlayerProgress[1] == 10.0,
+            "load report ignores late packets after the loading screen closes");
+    }
     Check(local.Slot.HouseIndex == 1 && local.Slot.SpectatorFlag == -1 && local.Get_Start() == -2 &&
         local.Get_Color() == 9 && remote.Slot.HouseIndex == 0 && remote.Slot.SpectatorFlag == 0 &&
         remote.Get_Start() == 0, "local observer retains its network identity and the player keeps its start");
