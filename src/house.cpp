@@ -9649,20 +9649,29 @@ float HouseClass::FUN_0050BDF0(TechnoTypeClass const * type) const
 // FUNCTION: GAMEMD 0x0050BEB0
 float HouseClass::FUN_0050BEB0(TechnoTypeClass const * type) const
 {
+	float multiplier;
 	switch (type->Fetch_RTTI()) {
 	case RTTI_INFANTRYTYPE:
-		return CostInfantryMult;
+		multiplier = CostInfantryMult;
+		break;
 	case RTTI_UNITTYPE:
-		return CostUnitsMult;
+		multiplier = CostUnitsMult;
+		break;
 	case RTTI_AIRCRAFTTYPE:
-		return CostAircraftMult;
+		multiplier = CostAircraftMult;
+		break;
 	case RTTI_BUILDINGTYPE:
 		if (((BuildingTypeClass const *)type)->BuildCat == 5) {
-			return CostDefensesMult;
+			multiplier = CostDefensesMult;
+		} else {
+			multiplier = CostBuildingsMult;
 		}
-		return CostBuildingsMult;
+		break;
+	default:
+		multiplier = DAT_007E2AC8;
+		break;
 	}
-	return DAT_007E2AC8;
+	return GameExtensions::TechnoPolicy::FactoryPlantCostMultiplier(*this, *type, multiplier);
 }
 
 // FUNCTION: GAMEMD 0x0050BF60

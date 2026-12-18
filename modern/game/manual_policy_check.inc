@@ -687,6 +687,190 @@ static void CheckCombatTargetingPolicy()
     Session.Type = mode;
 }
 
+static void CheckFacilityPowerPolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules","HealBaseNoScatter","no");
+    BuildingTypeClass plant("P9_FACTORY_PLANT"), plain("P9_PLAIN_PLANT"), refinery("P9_ORE_PURIFIER");
+    plant.FactoryPlant = plain.FactoryPlant = refinery.OrePurifier = true;
+    plant.InfantryCostBonus = 0.5f;
+    plant.UnitsCostBonus = 0.25f;
+    plant.AircraftCostBonus = 0.75f;
+    plant.BuildingsCostBonus = 0.5f;
+    plant.DefensesCostBonus = 0.5f;
+    plain.InfantryCostBonus = 0.25f;
+    plain.UnitsCostBonus = 0.5f;
+    plain.AircraftCostBonus = 0.25f;
+    plain.BuildingsCostBonus = 0.5f;
+    plain.DefensesCostBonus = 0.25f;
+    InfantryTypeClass infantry("P9_POWER_INF");
+    UnitTypeClass unit("P9_POWER_UNIT");
+    AircraftTypeClass aircraft("P9_POWER_AIR");
+    BuildingTypeClass structure("P9_POWER_BUILDING"), defense("P9_POWER_DEFENSE");
+    defense.BuildCat = 5;
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    const auto baseline = TechnoRules();
+    Verify(!TechnoFlag(&plant,PH_FACTORY_PLANT_POWERED) &&
+        !TechnoFlag(&refinery,PH_ORE_PURIFIER_POWERED),
+        "facility power policies retain native behavior before configuration");
+    rules.Put_String(plant.Name(),"FactoryPlant.Powered","yes");
+    rules.Put_String(refinery.Name(),"OrePurifier.Powered","yes");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    Verify(TechnoFlag(&plant,PH_FACTORY_PLANT_POWERED) &&
+        TechnoFlag(&refinery,PH_ORE_PURIFIER_POWERED) &&
+        !TechnoFlag(&plain,PH_FACTORY_PLANT_POWERED) &&
+        !(active.features & (PH_CRATE_ONLY_ON_LAND | PH_HEAL_BASE_NO_SCATTER)) &&
+        active.digest != baseline.digest,
+        "powered facility policies enter the policy digest");
+    const auto capabilities = TechnoPolicy::Capabilities();
+    Verify(capabilities & PH_TECHNO_CAP_FACILITY_POWER,
+        "facility power capability is advertised");
+    const auto stamp = YR::Recording::Encode(active);
+    Verify(YR::Recording::PreparePlayback(stamp,capabilities) &&
+        YR::Recording::FinishPlayback(active) && YR::Recording::Accept(active),
+        "native playback carries powered facility policies");
+    YR::Recording::Reset();
+
+    struct Site final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        ~Site() override {
+            if (!GameActive && CountedAsOwned && House) House->Tracking_Remove(this);
+        }
+    };
+    HouseTypeClass country("P9_POWER_HOUSE");
+    HouseClass owner(&country);
+    Site factory(&plant,&owner), ordinary(&plain,&owner);
+    Site purifier(&refinery,&owner), second(&refinery,&owner);
+    owner.FactoryPlants.Add(&factory);
+    owner.FactoryPlants.Add(&ordinary);
+    owner.Buildings.Add(&factory);
+    owner.Buildings.Add(&ordinary);
+    owner.Buildings.Add(&purifier);
+    owner.Buildings.Add(&second);
+    for (Site* site : {&factory, &ordinary, &purifier, &second}) {
+        site->BatteryOnline = true;
+        site->Strength = 100;
+        site->HasEngineer = true;
+    }
+    owner.Power = 100;
+    owner.Drain = 100;
+    owner.PowerBlackoutTimer = 0;
+    owner.CalculateCostMultipliers();
+    Verify(owner.FUN_0050BEB0(&infantry) == 0.125f &&
+        owner.FUN_0050BEB0(&unit) == 0.125f &&
+        owner.FUN_0050BEB0(&aircraft) == 0.1875f &&
+        owner.FUN_0050BEB0(&structure) == 0.25f &&
+        owner.FUN_0050BEB0(&defense) == 0.125f &&
+        owner.CostInfantryMult == 0.125f && owner.CostUnitsMult == 0.125f &&
+        owner.CostAircraftMult == 0.1875f && owner.CostBuildingsMult == 0.25f &&
+        owner.CostDefensesMult == 0.125f,
+        "powered factory plants retain all native production bonuses");
+    Verify(TechnoPolicy::OrePurifierCount(owner,3) == 3,
+        "powered ore purifiers keep their full income bonus");
+
+    owner.Power = 50;
+    Verify(owner.FUN_0050BEB0(&infantry) == 0.25f &&
+        owner.FUN_0050BEB0(&unit) == 0.5f &&
+        owner.FUN_0050BEB0(&aircraft) == 0.25f &&
+        owner.FUN_0050BEB0(&structure) == 0.5f &&
+        owner.FUN_0050BEB0(&defense) == 0.25f,
+        "unpowered factory plant is excluded while native plants still apply");
+    Verify(TechnoPolicy::OrePurifierCount(owner,3) == 1 &&
+        TechnoPolicy::OrePurifierCount(owner,1) == 0 &&
+        TechnoPolicy::OrePurifierCount(owner,0) == 0,
+        "unpowered ore purifiers are deducted without counting below zero");
+
+    owner.Power = 100;
+    factory.IsPoweredOn = false;
+    Verify(owner.FUN_0050BEB0(&unit) == 0.5f &&
+        owner.FUN_0050BEB0(&defense) == 0.25f,
+        "a switched-off powered factory plant no longer grants a bonus");
+    factory.IsPoweredOn = true;
+    owner.PowerBlackoutTimer = 1;
+    Verify(owner.FUN_0050BEB0(&unit) == 0.5f &&
+        TechnoPolicy::OrePurifierCount(owner,3) == 1,
+        "a power blackout disables both facility bonuses");
+    owner.PowerBlackoutTimer = 0;
+    second.IsPoweredOn = false;
+    Verify(TechnoPolicy::OrePurifierCount(owner,3) == 2,
+        "each offline powered ore purifier removes one income bonus");
+    second.IsPoweredOn = true;
+    Verify(TechnoPolicy::OrePurifierCount(owner,3) == 3,
+        "restoring an ore purifier restores its income bonus immediately");
+
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved),"capture powered facility policy");
+    const auto plantOffset = saved.Offset(YR_TECHNO_BUILDING) + plant.Fetch_Heap_ID();
+    const auto refineryOffset = saved.Offset(YR_TECHNO_BUILDING) + refinery.Fetch_Heap_ID();
+    const auto unitOffset = saved.Offset(YR_TECHNO_UNIT) + unit.Fetch_Heap_ID();
+    Verify(saved.ValidEntries() &&
+        (saved.data.at(plantOffset).flags & PH_FACTORY_PLANT_POWERED) &&
+        (saved.data.at(refineryOffset).flags & PH_ORE_PURIFIER_POWERED),
+        "powered facility type flags are saved");
+    Verify(!saved.ValidEntries(capabilities & ~PH_TECHNO_CAP_FACILITY_POWER),
+        "saved facility power flags require their policy capability");
+    auto wrongKind = saved;
+    wrongKind.data.at(unitOffset).flags |= PH_FACTORY_PLANT_POWERED;
+    Verify(!wrongKind.ValidEntries(),"factory power flags are restricted to buildings");
+    auto previous = saved;
+    --previous.header.schema;
+    Verify(!previous.ValidHeader(NativeSave::PolicyVersion(),saved.header.mapVersion),
+        "earlier policy schema rejects powered facility flags");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr,TRUE,&memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
+        saved.Write(file) &&
+        loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
+        loaded.header.schema == saved.header.schema &&
+        loaded.data.at(plantOffset).flags == saved.data.at(plantOffset).flags &&
+        loaded.data.at(refineryOffset).flags == saved.data.at(refineryOffset).flags,
+        "powered facility policies round trip through structured storage");
+
+    map.Put_String(plant.Name(),"FactoryPlant.Powered","no");
+    ConfigureScenarioDisplay(&map);
+    owner.Power = 50;
+    Verify(!TechnoFlag(&plant,PH_FACTORY_PLANT_POWERED) &&
+        TechnoFlag(&refinery,PH_ORE_PURIFIER_POWERED) &&
+        owner.FUN_0050BEB0(&unit) == owner.CostUnitsMult &&
+        TechnoPolicy::OrePurifierCount(owner,3) == 1,
+        "map false disables one facility power policy independently");
+    map.Put_String(refinery.Name(),"OrePurifier.Powered","no");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoFlag(&refinery,PH_ORE_PURIFIER_POWERED) &&
+        TechnoPolicy::OrePurifierCount(owner,3) == 3,
+        "disabling ore purifier power restores native income bonuses");
+
+    ClearScenarioDisplay();
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    owner.Power = 100;
+    Verify(TechnoRules() == active && TechnoFlag(&plant,PH_FACTORY_PLANT_POWERED) &&
+        TechnoFlag(&refinery,PH_ORE_PURIFIER_POWERED) &&
+        owner.FUN_0050BEB0(&unit) == 0.125f &&
+        TechnoPolicy::OrePurifierCount(owner,3) == 3,
+        "restoring powered facility policies keeps flags and native bonuses");
+    owner.Power = 50;
+    Verify(owner.FUN_0050BEB0(&unit) == 0.5f &&
+        TechnoPolicy::OrePurifierCount(owner,3) == 1,
+        "restored powered facility policies apply to the current power state");
+    owner.Buildings.Clear();
+    owner.FactoryPlants.Clear();
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
 static void CheckRoundOnePolicy()
 {
     using namespace GameExtensions;
@@ -695,7 +879,7 @@ static void CheckRoundOnePolicy()
     constexpr uint32_t roundOneCapabilities = PH_TECHNO_CAP_ENGINEER_REPAIR |
         PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS | PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF |
         PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER | PH_TECHNO_CAP_TARGETING_OPTIONS |
-        PH_TECHNO_CAP_COMBAT_TARGETING;
+        PH_TECHNO_CAP_COMBAT_TARGETING | PH_TECHNO_CAP_FACILITY_POWER;
     Verify(sizeof(PhobosTechnoPolicyV1) == 88 &&
         !TechnoPolicy::CapabilityMask(80,~0u) &&
         TechnoPolicy::CapabilityMask(sizeof(PhobosTechnoPolicyV1),~0u) == roundOneCapabilities &&

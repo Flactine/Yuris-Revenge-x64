@@ -71,6 +71,9 @@ int AircraftIsALoaner(const AircraftTypeClass* type) noexcept;
 bool AutoTargetOwnPosition(const TechnoTypeClass* type) noexcept;
 bool AutoTargetOwnPositionSelf(const TechnoTypeClass* type) noexcept;
 void ResetGattlingOnRetarget(TechnoClass& techno) noexcept;
+float FactoryPlantCostMultiplier(const HouseClass& house, const TechnoTypeClass& type,
+    float nativeMultiplier) noexcept;
+int OrePurifierCount(const HouseClass& house, int nativeCount) noexcept;
 void FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which);
 void FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept;
 bool EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept;

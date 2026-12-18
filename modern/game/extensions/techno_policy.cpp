@@ -66,6 +66,7 @@ struct Catalog {
     bool building{}, ready{}, network{}, confirmed{}, playback{}, crates{}, globalPending{};
     bool warheadsDone{}, warheadsValid{true}, weaponsDone{}, weaponsValid{true}, typesValid{true};
     bool engineerSimulation{}, engineerRepair{};
+    bool factoryPlantPower{}, orePurifierPower{};
 };
 constexpr uint32_t policyPrefix = offsetof(PhobosTechnoPolicyV1, configure_global);
 constexpr uint32_t globalPrefix = offsetof(PhobosTechnoPolicyV1, configure_warhead);
@@ -104,8 +105,9 @@ constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AU
     PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET | timerValues;
 constexpr uint32_t aircraftLoaner = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
 constexpr uint32_t autoTargetOwnPosition = PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF;
+constexpr uint32_t facilityPowerFlags = PH_FACTORY_PLANT_POWERED | PH_ORE_PURIFIER_POWERED;
 constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER | aircraftLoaner |
-    autoTargetOwnPosition | PH_RATE_DOWN_RESET;
+    autoTargetOwnPosition | PH_RATE_DOWN_RESET | facilityPowerFlags;
 constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
     PH_DISABLE_OVEROPTIMIZATION |
     PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
@@ -228,7 +230,8 @@ uint32_t CapabilityMask(uint32_t tableSize, uint32_t advertised) noexcept
     if (tableSize < capabilitiesPrefix) return 0;
     return advertised & (PH_TECHNO_CAP_ENGINEER_REPAIR | PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS |
         PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF | PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER |
-        PH_TECHNO_CAP_TARGETING_OPTIONS | PH_TECHNO_CAP_COMBAT_TARGETING);
+        PH_TECHNO_CAP_TARGETING_OPTIONS | PH_TECHNO_CAP_COMBAT_TARGETING |
+        PH_TECHNO_CAP_FACILITY_POWER);
 }
 uint32_t Capabilities()
 {
@@ -266,6 +269,8 @@ bool Begin()
     rules.adjacentWallDamage = 200;
     rules.engineerSimulation = false;
     rules.engineerRepair = false;
+    rules.factoryPlantPower = false;
+    rules.orePurifierPower = false;
     rules.crates = NativeSave::VariableVersion() >= 20;
     rules.warheads.clear();
     rules.warheadFlags.clear();
@@ -343,6 +348,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     auto flags = snapshot ? snapshot->data[snapshot->Offset(kind) + key.id].flags :
         Api()->configure_type(&input,kind,type.Name()) & (acceptedTypeFlags & ~timerFlags);
     if (kind != YR_TECHNO_AIRCRAFT) flags &= ~aircraftLoaner;
+    if (kind != YR_TECHNO_BUILDING) flags &= ~facilityPowerFlags;
     if (!(flags & PH_AUTO_TARGET_OWN_POSITION)) flags &= ~PH_AUTO_TARGET_OWN_POSITION_SELF;
     if (!snapshot && Api()->configure_timers)
         flags |= Api()->configure_timers(&input,kind,type.Name()) & timerFlags;
@@ -391,6 +397,10 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
             rules.summary.features |= PH_ENGINEER_REPAIR;
         }
         if (repairedSound != -2) rules.engineerRepair = true;
+    }
+    if (kind == YR_TECHNO_BUILDING) {
+        if (flags & PH_FACTORY_PLANT_POWERED) rules.factoryPlantPower = true;
+        if (flags & PH_ORE_PURIFIER_POWERED) rules.orePurifierPower = true;
     }
     BuildLimits::Register(type,slot);
     list[key.id] = {type.Fetch_ID(),flags,crateRerollBits,engineerRepairAmount,repairedSound};
@@ -727,6 +737,70 @@ void TechnoPolicy::ResetGattlingOnRetarget(TechnoClass& techno) noexcept
     techno.GattlingValue = 0;
     techno.CurrentGattlingStage = 0;
     if (oldStage != 0) techno.GattlingRateDown(0);
+}
+
+namespace {
+bool FacilityPowered(const BuildingClass& building) noexcept
+{
+    const auto* owner = building.House;
+    return owner && owner->Power_Fraction() >= 1.0 && int(owner->PowerBlackoutTimer) == 0 &&
+        building.IsPoweredOn && building.IsPowerOnline();
+}
+
+float FactoryPlantBonus(const BuildingTypeClass& plant, const TechnoTypeClass& product) noexcept
+{
+    switch (product.Fetch_RTTI()) {
+    case RTTI_INFANTRYTYPE:
+        return plant.InfantryCostBonus;
+    case RTTI_UNITTYPE:
+        return plant.UnitsCostBonus;
+    case RTTI_AIRCRAFTTYPE:
+        return plant.AircraftCostBonus;
+    case RTTI_BUILDINGTYPE:
+        return static_cast<const BuildingTypeClass&>(product).BuildCat == 5 ?
+            plant.DefensesCostBonus : plant.BuildingsCostBonus;
+    default:
+        return 1.0f;
+    }
+}
+}
+
+float TechnoPolicy::FactoryPlantCostMultiplier(const HouseClass& house, const TechnoTypeClass& type,
+    float nativeMultiplier) noexcept
+{
+    if (!rules.ready || !rules.factoryPlantPower || !Enabled()) return nativeMultiplier;
+    bool offline = false;
+    for (int i = 0; i < house.FactoryPlants.Count(); ++i) {
+        const auto* plant = house.FactoryPlants[i];
+        if (plant && (TypeFlags(plant->Class,PH_FACTORY_PLANT_POWERED) & PH_FACTORY_PLANT_POWERED) &&
+            !FacilityPowered(*plant)) {
+            offline = true;
+            break;
+        }
+    }
+    if (!offline) return nativeMultiplier;
+    float multiplier = 1.0f;
+    for (int i = 0; i < house.FactoryPlants.Count(); ++i) {
+        const auto* plant = house.FactoryPlants[i];
+        if (!plant) continue;
+        if ((TypeFlags(plant->Class,PH_FACTORY_PLANT_POWERED) & PH_FACTORY_PLANT_POWERED) &&
+            !FacilityPowered(*plant)) continue;
+        multiplier *= FactoryPlantBonus(*plant->Class,type);
+    }
+    return multiplier;
+}
+
+int TechnoPolicy::OrePurifierCount(const HouseClass& house, int nativeCount) noexcept
+{
+    if (!rules.ready || !rules.orePurifierPower || !Enabled() || nativeCount <= 0) return nativeCount;
+    int count = nativeCount;
+    for (int i = 0; i < house.Buildings.Count() && count > 0; ++i) {
+        const auto* building = house.Buildings[i];
+        if (building && building->Class->OrePurifier &&
+            (TypeFlags(building->Class,PH_ORE_PURIFIER_POWERED) & PH_ORE_PURIFIER_POWERED) &&
+            !FacilityPowered(*building)) --count;
+    }
+    return count;
 }
 
 void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)

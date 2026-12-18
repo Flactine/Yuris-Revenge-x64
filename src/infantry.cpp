@@ -4489,9 +4489,10 @@ void InfantryClass::FUN_00522D50(TechnoClass * building)
 {
 	bool unloaded = false;
 	int slot = Storage.First_Used_Slot();
+	HouseClass * house = building->House;
+	const int poweredPurifiers = GameExtensions::TechnoPolicy::OrePurifierCount(*house, house->NumOrePurifiers);
 	while (slot != -1) {
-		HouseClass * house = building->House;
-		int purifiers = house->NumOrePurifiers;
+		int purifiers = poweredPurifiers;
 		if (!house->IsHuman && Session.Type != GAME_NORMAL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			purifiers += house->AI_Rule_Value(Rule->AIVirtualPurifiers);

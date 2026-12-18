@@ -270,6 +270,7 @@ int wmain(int argc, wchar_t** argv)
     CheckEngineerPolicy(player);
     CheckTargetingOptionsPolicy();
     CheckCombatTargetingPolicy();
+    CheckFacilityPowerPolicy();
     CheckRoundOnePolicy();
     CheckMapRules(player);
     CheckAdjacency(player);

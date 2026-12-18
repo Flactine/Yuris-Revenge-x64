@@ -7,7 +7,7 @@ using Summary = GameExtensions::TechnoRuleSummary;
 
 // Header words contain no padding, object references or plugin addresses.
 // Version the rule description separately from the native event layout.
-inline constexpr uint32_t Version = 18;
+inline constexpr uint32_t Version = 19;
 struct Stamp {
     uint32_t version, semantics, types, features, digestLow, digestHigh;
 };

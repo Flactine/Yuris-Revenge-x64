@@ -3448,7 +3448,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					if (!building->Anim_Active(BANIM_SPECIAL_ONE)) building->PlayNthAnim(BANIM_SPECIAL_ONE, building->HealthRatio <= Rule->ConditionYellow, false, 0);
 					int slot = Storage.First_Used_Slot();
 					HouseClass * owner = building->Owner_HouseClass();
-					int purifiers = owner->NumOrePurifiers;
+					int purifiers = GameExtensions::TechnoPolicy::OrePurifierCount(*owner, owner->NumOrePurifiers);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += owner->AI_Rule_Value(Rule->AIVirtualPurifiers);
 #else

@@ -13,7 +13,7 @@ namespace YR::Common::HouseSync {
 // values or stable IDs, never UI selections, local viewer or addresses.
 // Revisit the handshake revision for changed deterministic rules or wire
 // layouts. Existing events use the same exact build gate as spawn and LAN.
-static_assert(NetworkProtocol::Version == 0x64050028);
+static_assert(NetworkProtocol::Version == 0x64050029);
 namespace Detail {
 // One word per existing techno. Keep the original pose contribution,
 // including vehicle turret facing. Use unsigned arithmetic for wrapping.
