@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+namespace Game { extern int ObserverMode; }
 #include "game/spawn_playback.h"
 #include "game/spysat_cells.h"
 #include "game/map_pack.h"
@@ -6139,6 +6140,10 @@ void MapClass::FUN_00578100(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512);
+	// Defeat reveals the map without retracting queued gap marks. Keep the
+	// marks pending while spectating, but always refresh shadow frames.
+	const bool preserveReveal = PlayerPtr && PlayerPtr->IsDefeated &&
+		(Session.MultiplayerObserver || Game::ObserverMode);
 	auto& updates = ShroudChanges::state;
 	if (!updates.ready) {
 		// The valid diamond comes from the actual map iterator, not radar
@@ -6158,7 +6163,7 @@ void MapClass::FUN_00578100(void)
 		}
 	}
 	if (updates.ready) {
-		updates.ForEach(updates.pending, [&](int x, int y) {
+		if (!preserveReveal) updates.ForEach(updates.pending, [&](int x, int y) {
 			CellClass* cellptr = Array[x + y * MAP_CELL_W];
 			if (cellptr->IsToShroud) {
 				updates.Changed(cellptr->CellID);
@@ -6191,7 +6196,11 @@ void MapClass::FUN_00578100(void)
 	}
 #endif
 	Reset_Iterator();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CellClass * cellptr = preserveReveal ? nullptr : Iterate();
+#else
 	CellClass * cellptr = Iterate();
+#endif
 	while (cellptr != NULL) {
 		if (cellptr->IsToShroud) {
 			cellptr->IsMapped = false;

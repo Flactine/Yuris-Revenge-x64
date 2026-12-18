@@ -83,6 +83,9 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "_logic.h"
 #include "logic.h"
 #include "_tactica.h"
+#include "tactical.h"
+#include "game/shroud_changes.h"
+namespace Game { extern int ObserverMode; }
 #include "cell.h"
 #include "taction.h"
 #include "suprtype.h"

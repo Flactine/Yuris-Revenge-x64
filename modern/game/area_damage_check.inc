@@ -72,6 +72,85 @@ static void MissionFixChecks(RulesClass& rules, CellClass& center, WarheadTypeCl
     rules.FixCratesOnLoad = true;
 }
 
+// Use the existing sparse map fixture. Only the first two cells of the
+// diamond exist so the production iterator stops before the second row.
+static void ObserverShroudChecks(HouseClass& local)
+{
+    const auto oldRect = Map.PlayRect;
+    const auto oldX = Map.IterX, oldY = Map.IterY, oldColumn = Map.IterColumn;
+    auto* oldIter = Map.IterCell;
+    const auto oldObserver = Session.MultiplayerObserver;
+    const int oldMode = Game::ObserverMode;
+    const bool oldDefeat = local.IsDefeated;
+    auto* oldPlayer = PlayerPtr;
+    auto* oldTactical = TacticalMap;
+    constexpr int first = 1 + 2 * MAP_CELL_W, second = 2 + MAP_CELL_W;
+    auto* oldFirst = Map.Array[first];
+    auto* oldSecond = Map.Array[second];
+    Map.PlayRect = Rect(0, 0, 2, 2);
+    PlayerPtr = &local;
+    {
+        Tactical view;
+        CellClass tile, neighbor;
+        tile.CellID = Cell(1, 2);
+        neighbor.CellID = Cell(2, 1);
+        Map.Array[first] = &tile;
+        Map.Array[second] = &neighbor;
+        neighbor.IsMapped = neighbor.IsVisible = true;
+        auto mark = [&] {
+            tile.IsMapped = tile.IsVisible = tile.IsFogMapped = tile.IsFogVisible = true;
+            tile.IsToShroud = true;
+            tile.ShadowFrame = 99;
+            tile.VisibilityChanged = false;
+            ShroudChanges::state.Invalidate();
+        };
+        auto revealed = [&] {
+            return tile.IsMapped && tile.IsVisible && tile.IsFogMapped && tile.IsFogVisible;
+        };
+        local.IsDefeated = true;
+        Session.MultiplayerObserver = true;
+        Game::ObserverMode = 0;
+        mark();
+        Map.FUN_00578100();
+        Check(revealed() && tile.IsToShroud && tile.VisibilityChanged &&
+            tile.ShadowFrame == view.Cell_Shadow(tile.CellID, false),
+            "defeat observer ignores gap marks but still recomputes shadow frames");
+        Session.MultiplayerObserver = false;
+        Game::ObserverMode = 1;
+        Map.FUN_00578100();
+        Check(revealed(), "restored observer mode preserves revealed cells on the next tick");
+        Game::ObserverMode = 0;
+        Map.FUN_00578100();
+        Check(!tile.IsToShroud && !tile.IsMapped && !tile.IsVisible && !tile.IsFogMapped && !tile.IsFogVisible,
+            "leaving observation consumes pending shroud normally");
+        mark();
+        local.IsDefeated = false;
+        Session.MultiplayerObserver = true;
+        Map.FUN_00578100();
+        Check(!tile.IsMapped && !tile.IsToShroud, "a live player still processes gap marks");
+        // A mismatched entry makes the incremental index fall back to the original iterator.
+        mark();
+        local.IsDefeated = true;
+        neighbor.CellID = Cell(2, 3);
+        Map.FUN_00578100();
+        Check(!ShroudChanges::state.ready && revealed() && tile.VisibilityChanged,
+            "observer shroud protection also covers the fallback sweep");
+        Map.Array[first] = oldFirst;
+        Map.Array[second] = oldSecond;
+    }
+    ShroudChanges::state.Invalidate();
+    TacticalMap = oldTactical;
+    Map.PlayRect = oldRect;
+    Map.IterX = oldX;
+    Map.IterY = oldY;
+    Map.IterColumn = oldColumn;
+    Map.IterCell = oldIter;
+    PlayerPtr = oldPlayer;
+    local.IsDefeated = oldDefeat;
+    Session.MultiplayerObserver = oldObserver;
+    Game::ObserverMode = oldMode;
+}
+
 static void AreaChecks(RulesClass& rules)
 {
     using namespace AreaDamage;
@@ -162,6 +241,7 @@ static void AreaChecks(RulesClass& rules)
     farTile.CellID = Cell(12, 0);
     Map.Array[0] = &center;
     Map.Array[12] = &farTile;
+    ObserverShroudChecks(owner);
     MissionFixChecks(rules, center, wh, owner);
     {
         AnimTypeClass aura("AE_AURA");
