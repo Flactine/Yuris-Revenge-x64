@@ -1612,9 +1612,11 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		}
 		GameExtensions::FactoryOverlay::Bars bars;
 		if (GameExtensions::FactoryOverlay::Plan(building, bars)) {
-			const auto* shape = bars.shape ? bars.shape : static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
 			const auto cell = Get_Cell();
-			if (shape && bars.frame < shape->Get_Count() && (IsSelected || IsMouseHovering ||
+			const auto* background = static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
+			const bool base = background && background->Get_Count() > 0;
+			const bool top = bars.shape && bars.frame >= 0 && bars.frame < bars.shape->Get_Count();
+			if ((base || top) && (IsSelected || IsMouseHovering ||
 				(Map.Is_Valid(cell) && !Map[cell].Is_Shrouded() && !Map[cell].Is_Fogged()))) {
 				const auto dim = TClass->Lepton_Dimensions();
 				const auto delta = TacticalMap->Coord_To_Pixel_Absolute(Coord(-dim.X/2, dim.Y/2, dim.Z));
@@ -1624,8 +1626,10 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 					const auto x = int64_t(start.X) + bars.x + 6*row;
 					const auto y = int64_t(start.Y) + bars.y + 3*row;
 					if (x < -32768 || x > 32767 || y < -32768 || y > 32767) continue;
-					for (int i=0; i<bars.filled[row]; ++i)
-						Draw_Unit_Marker(*NormalDrawer, shape, bars.frame, Point2D(int(x)-4*i, int(y)+2*i), cliprect);
+					if (top) for (int i=0; i<bars.filled[row]; ++i)
+						Draw_Unit_Marker(*NormalDrawer, bars.shape, bars.frame, Point2D(int(x)-4*i, int(y)+2*i), cliprect);
+					if (base) for (int i=bars.filled[row]; i<bars.length; ++i)
+						Draw_Unit_Marker(*NormalDrawer, background, 0, Point2D(int(x)-4*i, int(y)+2*i), cliprect);
 				}
 			}
 		}

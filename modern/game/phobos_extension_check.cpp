@@ -2,6 +2,9 @@
 // Links the real host, INI parser and credit display without loading a scenario.
 #include "always.h"
 #include "geometry.h"
+#include "_map.h"
+#include "map.h"
+#include "cell.h"
 #include "ccini.h"
 #include "credits.h"
 #include "globals.h"
@@ -15,6 +18,7 @@
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/sw_sidebar_api.h"
 #include "game/extensions/selected_display_api.h"
+#include "game/extensions/factory_overlay.h"
 #include "game/extensions/cameo_order.h"
 #include "game/extensions/tooltip_api.h"
 #include "game/extensions/tooltip_ui.h"
@@ -70,6 +74,7 @@ void Verify(bool ok, const char* message)
 #include "placing_check.inc"
 #include "techno_ref_check.inc"
 #include "simulation_bridge_check.inc"
+#include "factory_overlay_check.inc"
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -257,6 +262,7 @@ int wmain(int argc, wchar_t** argv)
     CheckMapRules(player);
     CheckAdjacency(player);
     CheckPlacingOrders(player);
+    CheckFactoryOverlay();
     if (argc == 3) {
         const auto directory=std::filesystem::path(argv[2]).parent_path();
         CheckWoDPolicy(directory);

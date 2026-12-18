@@ -70,9 +70,13 @@ void Configure(const YR_SidebarConfigV2* cfg) {
     if (!cfg || !Available()) return;
     Service()->configure(cfg,&style);
     style.shape[sizeof(style.shape)-1]=0;
-    if (!style.enabled || style.frame<0) return;
-    if (*style.shape && _stricmp(style.shape,"pips.shp"))
+    if (!style.enabled) return;
+    if (!*style.shape || !_stricmp(style.shape,"pips.shp"))
+        art=static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
+    else {
         art=static_cast<const ShapeSet*>(AresUI::Shape(style.shape));
+        if (!art) art=static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
+    }
     revision=GameModule().ServiceRevision();
 }
 
@@ -100,6 +104,6 @@ bool Plan(const BuildingClass& b,Bars& out) {
         out.filled[out.count++]=int(double((std::min)(value,int(FactoryClass::STEP_COUNT))) /
             double(FactoryClass::STEP_COUNT) * length);
     }
-    return out.count!=0;
+    return true;
 }
 }

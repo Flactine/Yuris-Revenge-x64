@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/factory_overlay.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -1353,6 +1354,7 @@ void __cdecl Prog_End(void)
 		FileSystem::GRFXTXT_SHP = NULL;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::FactoryOverlay::Configure(nullptr);
 	AresUI::ResetAssets();
 #endif
 	if (FileSystem::GRFXTXT_Convert != NULL) {

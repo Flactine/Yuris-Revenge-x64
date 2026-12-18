@@ -14,6 +14,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/ares_ui_colors.h"
+#include "game/extensions/factory_overlay.h"
 #include "game/extensions/extension_host.h"
 #include "game/ares_slot_colors.h"
 #include "game/ares_csf.h"
@@ -5612,6 +5613,7 @@ void Delete_All_Objects(void)
 	ObjectsToDelete.Reset_Active();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::ResetUI();
+	GameExtensions::FactoryOverlay::Configure(nullptr);
 	AresUI::ResetAssets();
 #endif
 	ObjectsToDelete.Clear();
@@ -6018,6 +6020,7 @@ bool __fastcall Prep_For_Side(int side)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::ResetUI();
+	GameExtensions::FactoryOverlay::Configure(nullptr);
 	GameExtensions::GameModule().InvalidateSidebar();
 #endif
 	CCFileClass uimd("UIMD.INI");
