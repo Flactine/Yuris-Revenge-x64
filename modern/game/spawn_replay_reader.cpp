@@ -2,6 +2,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "game/spawn_archive.h"
+#include "game/spawn_replay_format.h"
 #include "geometry.h"
 #include "session.h"
 #include "game/spawn_replay_reader.h"
@@ -102,7 +103,7 @@ struct Reader {
     std::uint64_t remaining{};
     unsigned char block[32768];
     size_t index{}, length{};
-    bool final{}, network{};
+    bool final{}, network{}, incompatible{};
     int next{}, last{};
     std::uint64_t session{};
     DecodedFrame staged;
@@ -145,7 +146,7 @@ struct Reader {
             if (!SetFilePointerEx(file, at, nullptr, FILE_BEGIN)) return false;
         }
         // At least one 12-byte header per frame, X64 marker, terminator and one stored block.
-        if (remaining < 12ull * (h.lastFrame + 1) + 8 + 12 + 5) return false;
+        if (remaining < 12ull * (h.lastFrame + 1) + sizeof(NativeMarker) + 12 + 5) return false;
         if (h.statsBytes) {
             LARGE_INTEGER pos{};
             pos.QuadPart = h.statsOffset;
@@ -251,8 +252,12 @@ struct Reader {
         if (staged.checksum && !Take(&staged.crc, 4)) return false;
         if ((h.flags & Speed) && (!Take(&staged.speed, 4) || unsigned(staged.speed) > 6)) return false;
         if (next == 0) {
-            unsigned marker[2];
-            if (!Take(marker, sizeof marker) || marker[0] != 4 || marker[1] != 0x01343658) return false;
+            NativeMarker marker;
+            if (!Take(&marker, sizeof marker)) return false;
+            if (!marker.Compatible()) {
+                incompatible = true;
+                return false;
+            }
         }
         staged.events.resize(h.count);
         if (!Take(staged.events.data(), staged.events.size() * sizeof(EventClass))) return false;
@@ -286,7 +291,9 @@ static bool StartReader(HANDLE file, Metadata& out, std::wstring& error)
     }
     Metadata meta;
     if (!reader->HeaderAndInputs(meta) || !reader->Decode()) {
-        error = L"Invalid or incomplete x64 YRRP recording. Only native x64 recordings are supported.";
+        error = reader->incompatible
+            ? L"Incompatible x64 replay protocol. Use the engine build that recorded this match."
+            : L"Invalid or incomplete x64 YRRP recording. Only native x64 recordings are supported.";
         return false;
     }
     out = std::move(meta);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn_save.h"
+#include "simulation_fp.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
 #include "game/client_options.h"
@@ -187,6 +188,7 @@ void RestoreClientSettings(int mission, int speed)
 
 bool Prepare()
 {
+    YR::RestoreSimulationFP();
     std::wstring error;
     // A replay restart must not pick up a different launch file or connect
     // to a new lobby if the client has rewritten spawn.ini in the meantime.

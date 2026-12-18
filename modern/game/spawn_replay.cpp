@@ -4,6 +4,7 @@
 #include "_rand.h"
 #include "persistence/load_scenario.h"
 #include "game/spawn_archive.h"
+#include "game/spawn_replay_format.h"
 #include "game/spawn_replay_controls.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_save.h"
@@ -157,14 +158,14 @@ struct Writer {
         const int camera[]{x, y}, count = int(selection.size());
         const int sideCount = int(side.size());
         // A standard length-prefixed extension identifies x64 event semantics.
-        const unsigned marker[]{4, 0x01343658}; // "X64" + revision 1
+        constexpr NativeMarker marker{};
         if (!Append(&record, sizeof record) ||
             ((flags & Camera) && !Append(camera, sizeof camera)) ||
             ((flags & Selection) && (!Append(&count, 4) || !Append(selection.data(), count * 4))) ||
             ((flags & Side) && (!Append(&sideCount, 4) || !Append(side.data(), side.size() * sizeof(SideRecord)))) ||
             ((flags & CRC) && !Append(&crc, 4)) ||
             ((flags & Speed) && !Append(&speed, 4)) ||
-            ((flags & Extension) && !Append(marker, sizeof marker)) ||
+            ((flags & Extension) && !Append(&marker, sizeof marker)) ||
             !Append(events.data(), events.size() * sizeof(EventClass))) return false;
         last = frame;
         flags = 0;

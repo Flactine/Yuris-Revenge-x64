@@ -11577,6 +11577,11 @@ void TechnoClass::Set_Talker(TechnoClass * techno, TalkType bubble)
 // FUNCTION: GAMEMD 0x0070F1D0
 void TechnoClass::FUN_0070F1D0(Point2D const &center, Rect const &rect)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Invisible types look normal to their owner only. BehindAnim belongs
+	// to the simulation, so every peer must skip its allocation.
+	if (Techno_Type_Class()->IsInvisible) return;
+#endif
 	if (Visual_Character(false, NULL) == VISUAL_NORMAL && !BehindAnim) {
 		if (Rule->Behind) {
 			BehindAnim = new AnimClass(Rule->Behind, Center_Coord(), 0, 1, ShapeFlags_Type(0x600), 0);

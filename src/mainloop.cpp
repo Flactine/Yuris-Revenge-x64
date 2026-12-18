@@ -1226,17 +1226,17 @@ bool Main_Loop(void)
 	Planning_Free_Nodes();
 	Session.Messages.Manage();
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET || YR::Spawn::Replay::PlayingNetwork())
-#else
+	// Shroud state is local to the viewer. It must never advance the
+	// synchronized scenario RNG in a live x64 match or network replay.
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET)
-#endif
 		&& Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04()) {
 		CellClass *const &cell = Map.Array[(Map.PlayRect.Width + 5) * MAP_CELL_W + 7];
 		if (cell && (cell->ShroudCounter != 1 || cell->IsMapped || cell->IsVisible)) {
 			Scen->RandomNumber(0, 2);
 		}
 	}
+#endif
 
 	Session.ProcessTicks += min<int>(1000, timeGetTime() - Session.ProcessTimer);
 	Session.ProcessFrames++;

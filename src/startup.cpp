@@ -11,6 +11,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
+#include "simulation_fp.h"
 #include "game/client_assets.h"
 #include "game/client_options.h"
 #include "game/spawn_process.h"
@@ -875,6 +876,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	}
 #endif
 	_controlfp(_RC_CHOP, MCW_RC);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RestoreSimulationFP();
+#endif
 	set_control_word();
 	GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
 	argc = 1;
@@ -1126,6 +1130,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 #if defined(YR_X64_DX11)
 		const HRESULT display_result = YR::Display::Start_Game_Display(MainWindow,
 			VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
+		YR::RestoreSimulationFP();
 		Trace_Startup("DX11 game display attached", display_result);
 		if (FAILED(display_result)) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7),
