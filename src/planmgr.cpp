@@ -1252,6 +1252,9 @@ void PlanningTokenClass::Share_From(TechnoClass * techno, int start)
 // FUNCTION: GAMEMD 0x00636B50
 void PlanningTokenClass::Remove_Node_At(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index < 0 || index >= PlanningNodes.Count()) return;
+#endif
 	if (PlanningNodes.Count() == 1) {
 		F8C = -1;
 	} else if (F8C > 0 && index < F8C) {
@@ -1271,6 +1274,11 @@ void PlanningTokenClass::Remove_Node_At(int index)
 	PlanningNodeClass * node = PlanningNodes[index];
 	node->Remove_Member(OwnerUnit);
 	PlanningNodes.Delete_Index(index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Both waypoint deletion and target invalidation can empty a live token.
+	// Keep it reusable, but retire its route just as Pop_Front does.
+	if (!PlanningNodes.Count() && OwnerUnit) Planning_Unlist_Techno(OwnerUnit);
+#endif
 }
 
 
@@ -1616,9 +1624,14 @@ void __fastcall Planning_Unlist_Token(PlanningTokenClass * token)
 // FUNCTION: GAMEMD 0x006377B0
 void __fastcall Planning_Unlist_Techno(TechnoClass * techno)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Delete already looks up the owner. Only debit a registered route.
+	if (PlanningTokenClass::Technos.Delete(techno)) Planning_Uncount(Planning_House(techno));
+#else
 	int slot = Planning_House(techno);
 	Planning_Uncount(slot);
 	PlanningTokenClass::Technos.Delete(techno);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00637840

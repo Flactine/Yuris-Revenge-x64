@@ -35,6 +35,11 @@ extern bool DAT_00B0FE64;
 extern bool AllowVoice;
 extern QueueClass<EventClass, MAX_EVENTS * 2> MirrorList;
 bool __fastcall Planning_Can_Add();
+void __fastcall Planning_Remove_Node(PlanningNodeClass*);
+int __fastcall Planning_Count(int);
+void __fastcall Planning_Update();
+extern bool DAT_00AC4CB0;
+extern int DAT_00AC4C90;
 int __fastcall Add_Compressed_Events(void*, int, int, int, int, int*);
 int __fastcall Extract_Compressed_Events(void*, int);
 bool __fastcall Planning_Add_Order(TechnoClass*, EventClass*);
@@ -239,6 +244,48 @@ int main()
     move.Data.MegaMission.Mission = MISSION_MOVE;
     TargetTracker.Add_Index(visible.Fetch_ID(), &visible);
     move.Data.MegaMission.Target = TargetClass(&visible);
+    auto& active = PlanningTokenClass::Technos;
+    auto checkRoutes = [&](int count) {
+        Require(active.Count() == count && Planning_Count(enemy.HeapID) == count,
+            "active route owners and house count agree after editing");
+    };
+    checkRoutes(0);
+    move.Frame = 80;
+    Require(Planning_Add_Order(&hostile, &move), "start a one-waypoint route");
+    checkRoutes(1);
+    hostile.PlanningToken->Remove_Node_At(-1);
+    hostile.PlanningToken->Remove_Node_At(1);
+    Require(hostile.PlanningToken->Node_Count() == 1, "ignore stale waypoint indices");
+    Planning_Remove_Node(hostile.PlanningToken->Node_At(0));
+    checkRoutes(0);
+    Require(Planning_Add_Order(&hostile, &move), "reuse emptied route");
+    move.Frame++;
+    Require(Planning_Add_Order(&hostile, &move), "append waypoint");
+    hostile.PlanningToken->Remove_Node_At(1);
+    checkRoutes(1);
+    TargetTracker.Remove_Index(visible.Fetch_ID());
+    DAT_00AC4CB0 = true; // Suppress cursor hover in this headless run.
+    DAT_00AC4C90 = -1;
+    Planning_Update();
+    DAT_00AC4CB0 = false;
+    Require(!hostile.PlanningToken->Node_Count(), "remove order for vanished target");
+    checkRoutes(0);
+    delete hostile.PlanningToken;
+    checkRoutes(0);
+    TargetTracker.Add_Index(visible.Fetch_ID(), &visible);
+    SelectionUnit partner(same, enemy);
+    move.Frame++;
+    Require(Planning_Add_Order(&hostile, &move) && Planning_Add_Order(&partner, &move),
+        "share a waypoint across two routes");
+    auto* shared = hostile.PlanningToken->Node_At(0);
+    Require(shared == partner.PlanningToken->Node_At(0), "waypoint is shared");
+    checkRoutes(2);
+    Planning_Remove_Node(shared);
+    checkRoutes(0);
+    delete hostile.PlanningToken;
+    delete partner.PlanningToken;
+    std::puts("PASS: manual, shared and invalidated final waypoints retire route owners");
+
     for (unsigned i = 0; i < 64; ++i) {
         move.Frame = 100 + i;
         if (i == 15) Require(Planning_Event_Result(seed.PlanningToken, move) == -1, "no early node warning");
