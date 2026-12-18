@@ -12,6 +12,7 @@
 #include "game/ares_ui.h"
 #include "game/spawn.h"
 #include "game/client_assets.h"
+#include "game/client_options.h"
 #include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
@@ -912,7 +913,8 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
 		Read_Setup_Options(cfile);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::Spawn::ReadClientResolution(Options.ScreenWidth, Options.ScreenHeight);
+		YR::Spawn::clientOptions = YR::Spawn::ClientOptions::Read(YR::Spawn::Enabled(),
+			Options.ScreenWidth, Options.ScreenHeight);
 #endif
 		Keyboard = new KeyboardClass();
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {

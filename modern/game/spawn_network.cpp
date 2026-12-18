@@ -2,6 +2,7 @@
 #include "always.h"
 #include "network/spawn_handshake.h"
 #include "game/spawn_save.h"
+#include "game/client_options.h"
 #include "persistence/network_save.h"
 #include "goptions.h"
 #include "game/extensions/techno_policy.h"
@@ -59,10 +60,8 @@ public:
 void ConfigureSession(const Config& config)
 {
     FUN_0053F1F0(1);
-    if (config.quickMatch) {
-        Session.EnableMultiplayerDebug = Session.DrawMPDebugStats = false;
-        Game::EnableMPSyncDebug = false;
-    }
+    clientOptions.ApplyDebug(config.quickMatch, Session.EnableMultiplayerDebug,
+        Session.DrawMPDebugStats, Game::EnableMPSyncDebug);
     Session.NetOpen = false;
     Session.ViaPacketRouter = false;
     Session.UsePacketRouter = false;

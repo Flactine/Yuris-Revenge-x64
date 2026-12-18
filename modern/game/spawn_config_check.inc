@@ -4,11 +4,83 @@
 #include "game/spawn.h"
 #include "game/player_name.h"
 #include "game/client_assets.h"
+#include "game/client_options.h"
 #include "mapgen.h"
 #include <string_view>
 
+static void SpawnPreferenceChecks()
+{
+    using namespace YR::Spawn;
+    wchar_t cwd[32768];
+    const auto size = GetCurrentDirectoryW(_countof(cwd), cwd);
+    const auto dir = L"yr-client-options-" + std::to_wstring(GetCurrentProcessId());
+    if (!size || size >= _countof(cwd) || !CreateDirectoryW(dir.c_str(), nullptr) ||
+        !SetCurrentDirectoryW(dir.c_str())) {
+        Check(false, "prepare isolated client preferences");
+        return;
+    }
+    int w = 800, h = 600;
+    const auto md = ".\\RA2MD.INI";
+    const auto mo = ".\\RA2MO.INI";
+    const auto defs = ".\\Resources\\ClientDefinitions.ini";
+    Check(WritePrivateProfileStringA("Options", "MPDEBUG", "1", md) &&
+        WritePrivateProfileStringA("Options", "AllowChat", "off", md) &&
+        WritePrivateProfileStringA("Options", "AllowTaunts", "maybe", md) &&
+        WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", md),
+        "prepare MD preferences");
+    auto prefs = ClientOptions::Read(true, w, h);
+    bool muted[8] = {true, true, true, true, true, true, true, true};
+    bool taunts = true;
+    prefs.ApplyCommunication(muted, taunts);
+    Check(!muted[0] && !muted[7] && taunts && !prefs.allowTaunts && prefs.mpDebug &&
+        prefs.showDebug && !prefs.frameless && !prefs.disableEdgeScrolling,
+        "MD initializes chat masks and preserves unspecified taunts and window style");
+    Check(CreateDirectoryW(L"Resources", nullptr) &&
+        WritePrivateProfileStringA("Settings", "SettingsFile", "ra2mo.ini", defs) &&
+        WritePrivateProfileStringA("Options", "AllowTaunts", "False", mo) &&
+        WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "On ; local", mo) &&
+        WritePrivateProfileStringA("Options", "MPDEBUG", "true", mo) &&
+        WritePrivateProfileStringA("Debug", "MPDebug", "no", mo) &&
+        WritePrivateProfileStringA("Debug", "MPDebug.Show", "0", mo) &&
+        WritePrivateProfileStringA("Debug", "ForceMultiplayer", "yes", mo) &&
+        WritePrivateProfileStringA("Debug", "WriteStatistics", "1", mo) &&
+        WritePrivateProfileStringA("Video", "ScreenWidth", "1920", mo) &&
+        WritePrivateProfileStringA("Video", "ScreenHeight", "1080", mo) &&
+        WritePrivateProfileStringA("Video", "Video.Windowed", "yes", mo) &&
+        WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", mo),
+        "prepare custom client preferences");
+    prefs = ClientOptions::Read(false, w, h);
+    Check(!prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
+        !prefs.forceMultiplayer && !prefs.writeStatistics && w == 800 && h == 600,
+        "standalone launch ignores the client profile");
+    prefs = ClientOptions::Read(true, w, h);
+    muted[0] = true;
+    prefs.ApplyCommunication(muted, taunts);
+    Check(muted[0] && !taunts && prefs.allowChat && prefs.disableEdgeScrolling &&
+        prefs.forceMultiplayer && prefs.writeStatistics && !prefs.mpDebug &&
+        prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+    Check(WritePrivateProfileStringA("Debug", "MPDebug", "yes", mo) &&
+        WritePrivateProfileStringA("Video", "Video.Windowed", "0", mo) &&
+        WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "on ward", mo),
+        "update client preferences");
+    prefs = ClientOptions::Read(true, w, h);
+    bool debug = false, show = true;
+    unsigned char sync = 0;
+    prefs.ApplyDebug(false, debug, show, sync);
+    Check(debug && !show && sync && !prefs.frameless && !prefs.disableEdgeScrolling,
+        "hidden multiplayer diagnostics and invalid edge flag fallback");
+    prefs.ApplyDebug(true, debug, show, sync);
+    Check(!debug && !show && !sync, "quick match disables client diagnostics");
+    DeleteFileA(defs);
+    DeleteFileA(md);
+    DeleteFileA(mo);
+    RemoveDirectoryW(L"Resources");
+    Check(SetCurrentDirectoryW(cwd) && RemoveDirectoryW(dir.c_str()), "clean isolated client preferences");
+}
+
 static void SpawnConfigChecks()
 {
+    SpawnPreferenceChecks();
     using namespace YR::Spawn;
     {
         CCINIClass map;
@@ -27,7 +99,7 @@ static void SpawnConfigChecks()
     }
     char suffix[3]{};
     int width = 1280, height = 720;
-    ReadClientResolution(width, height);
+    ClientOptions::Read(false, width, height);
     const auto& media = Assets();
     Check(width == 1280 && height == 720 && !strcmp(media.maps, "MAPSMD03.MIX") &&
         !strcmp(media.mapsPattern, "MAPSMD*.MIX") && !strcmp(media.multi, "MULTIMD.MIX") &&
@@ -231,6 +303,11 @@ static void SpawnConfigChecks()
         "disabled chat also blocks broadcast and allied chat");
     cfg.disableChat = false;
     Check(cfg.ChatSender(1, allowed) == -1, "respect individual chat mutes");
+    Check(!cfg.TauntRecipient(0, allowed) && !cfg.TauntRecipient(1, allowed) &&
+        !cfg.TauntRecipient(-1, allowed) && !cfg.TauntRecipient(2, allowed) &&
+        !cfg.TauntRecipient(8, allowed), "taunts skip muted, local and non-human slots");
+    allowed[0] = true;
+    Check(cfg.TauntRecipient(0, allowed), "taunts resume for an unmuted connection by its MultiN slot");
     const auto direct = room + "Host=True\n" + first + peer + second + houses;
     Check(parse(direct + "[HandicapDifficulty]\nMulti1=2\nMulti2=1\nMulti3=0\n") &&
         cfg.slots[cfg.players[0].house].handicapDifficulty == 1 &&

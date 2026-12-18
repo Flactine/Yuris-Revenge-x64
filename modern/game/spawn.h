@@ -96,6 +96,10 @@ struct Config {
             return Delivery::Send;
         return observer ? Delivery::Reject : Delivery::Skip;
     }
+    bool TauntRecipient(int slot, const bool (&enabled)[8]) const
+    {
+        return slot >= 0 && slot < playerCount && slot < 8 && slot != players[0].house && enabled[slot];
+    }
     // The transport maps the verified sender to a one-based virtual node.
     int ChatSender(unsigned node, const bool (&enabled)[8]) const
     {

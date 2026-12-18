@@ -30,6 +30,7 @@
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
+#include "game/client_options.h"
 #include "game/sidebar_scale.h"
 #include <algorithm>
 #include <bit>
@@ -2032,6 +2033,8 @@ restart:
 			(!connected || Ipx.Num_Connections() != spawn->playerCount - 1)) {
 			return YR::Spawn::Fail(L"Could not connect every player specified in spawn.ini.");
 		}
+		if (spawn && Session.Type == GAME_IPX)
+			YR::Spawn::clientOptions.ApplyCommunication(Session.PlayerChatEnabled, Session.LANTaunts);
 #else
 		Session.Create_Connections();
 #endif
@@ -4037,9 +4040,16 @@ class TauntCommandClass : public CommandClass
 						if ((Session.LANTaunts && Session.Type == GAME_IPX) || (Session.WOLTaunts && Session.Type == GAME_INTERNET)) {
 							DAT_00825C88 = now;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							GlobalPacketType packet{};
+							const auto* lobby = YR::Spawn::NetworkConfig();
+							if (!lobby) strncpy_s(packet.Name, FUN_007350C0(Session.Players[0]->Name), _TRUNCATE);
+							packet.Command = NetCommandType(0x1D);
+#else
 							GlobalPacketType packet;
 							packet.Command = NetCommandType(0x1D);
 							strcpy(packet.Name, FUN_007350C0(Session.Players[0]->Name));
+#endif
 							packet.Taunt.Color = Session.PrefColor;
 							packet.Taunt.NameCRC = Compute_Name_CRC_W(Session.GameName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4053,6 +4063,19 @@ class TauntCommandClass : public CommandClass
 							Play_Taunt(packet.Taunt.ID);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (PlayerPtr) YR::Spawn::Replay::RecordTaunt(PlayerPtr->HeapID, packet.Taunt.ID);
+							if (lobby) {
+								// Network IDs already are MultiN slots. Duplicate names and
+								// quick-match aliases cannot identify the intended peer.
+								const int count = Ipx.Num_Connections();
+								bool sent = false;
+								for (int i = 0; i < count; ++i) {
+									if (!lobby->TauntRecipient(Ipx.Connection_ID(i), Session.PlayerChatEnabled)) continue;
+									Ipx.Send_Global_Message(&packet, sizeof(packet), 1, Ipx.Connection_Address_At(i), 0, 0);
+									sent = true;
+								}
+								if (sent) Ipx.Service();
+								return;
+							}
 #endif
 
 							packet.Taunt.Recipients = 0;
@@ -5036,6 +5059,9 @@ class MultiplayerSyncCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Spawn::Enabled() && !Session.EnableMultiplayerDebug) return;
+#endif
 			Game::EnableMPSyncDebug = !Game::EnableMPSyncDebug;
 			if (Game::EnableMPSyncDebug) {
 				Session.Messages.Add_Message(NULL, 0, Narrow_To_Wide("Extra sync info ON"), 3, TextPrintType(0x4046), 0x96, false);
@@ -5201,7 +5227,12 @@ class DeleteCommandClass : public CommandClass
 // FUNCTION: GAMEMD 0x00532150
 void Init_Commands(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Command registration precedes the lobby. QuickMatch still gates both actions at execution.
+	if (Session.EnableMultiplayerDebug || YR::Spawn::clientOptions.mpDebug) {
+#else
 	if (Session.EnableMultiplayerDebug) {
+#endif
 		AllCommands.Add(new MultiplayerDebugCommandClass);
 		AllCommands.Add(new MultiplayerSyncCommandClass);
 	}

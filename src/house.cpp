@@ -22,6 +22,7 @@
 #include <algorithm>
 #include "game/ares_triggers.h"
 #include "game/spawn.h"
+#include "game/client_options.h"
 #include "game/spawn_playback.h"
 #include "game/ares_sw.h"
 #endif
@@ -3269,7 +3270,13 @@ void HouseClass::MPlayer_Defeated(void)
 		Map.Toggle_Radar(true);
 		HiddenSurface->Fill(0);
 		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Observer chat is all-or-none. Use the same preference as an initial observer.
+		const bool listen = !YR::Spawn::NetworkConfig() || YR::Spawn::clientOptions.allowChat;
+		memset(Session.PlayerChatEnabled, listen, sizeof(Session.PlayerChatEnabled));
+#else
 		memset(Session.PlayerChatEnabled, true, sizeof(Session.PlayerChatEnabled));
+#endif
 		if (WS_Top_Window_ID() == 0x73) {
 			Map.Update_Diplomacy_Rows(WS_Top_Window());
 		}

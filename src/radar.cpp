@@ -2497,7 +2497,12 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 					if (!Session.MultiplayerObserver) {
 						SendMessage(chatControl, BM_SETCHECK, Session.PlayerChatEnabled[houseIndex], 0);
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						SendMessage(chatControl, BM_SETCHECK, !YR::Spawn::NetworkConfig() ||
+							Session.PlayerChatEnabled[houseIndex], 0);
+#else
 						SendMessage(chatControl, BM_SETCHECK, 1, 0);
+#endif
 						EnableWindow(chatControl, 0);
 					}
 					hasChatControls = true;
@@ -2684,7 +2689,13 @@ void RadarClass::FUN_00658330(HWND dialog, int index, HouseClass * house)
 		} else if (Session.MultiplayerObserver) {
 			int chat_id = DiplomacyChatIDs[index];
 			HWND chat = GetDlgItem(dialog, chat_id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool listen = !YR::Spawn::ChatDisabled() && (!YR::Spawn::NetworkConfig() ||
+				(unsigned(house->HeapID) < 8 && Session.PlayerChatEnabled[house->HeapID]));
+			SendMessage(chat, BM_SETCHECK, listen, 0);
+#else
 			SendMessage(chat, BM_SETCHECK, 1, 0);
+#endif
 			EnableWindow(chat, FALSE);
 		}
 

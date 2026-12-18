@@ -24,7 +24,6 @@ struct ClientAssets {
 const ClientAssets& Assets();
 bool ParseAssetSuffix(const char* settings, char (&suffix)[3]);
 bool ReadAssetSuffix(char (&suffix)[3]);
-void ReadClientResolution(int& width, int& height);
 void ResolveClientAssets(const char (&suffix)[3]);
 void ResolveTheaterIni(char (&name)[16], const char* root);
 }
