@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 
 #include "spawn.h"
+#include "client_options.h"
 #include "../unicode_text.h"
 #include "ares_slot_colors.h"
 #include <bit>
@@ -303,7 +304,7 @@ void ReadSlots(const Reader& read, Config& cfg)
 }
 }
 
-bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
+bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bool skipScoreDefault)
 {
     error.clear();
     auto reject = [&](const wchar_t* message) { error = message; return false; };
@@ -402,7 +403,8 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error)
         }
     }
     read.Text("UIMapName", cfg.mapName);
-    read.Flag("SkipScoreScreen", cfg.skipScoreScreen);
+    if (!read.Flag("SkipScoreScreen", cfg.skipScoreScreen) && cfg.mode != Mode::Mission)
+        cfg.skipScoreScreen = skipScoreDefault;
     if (cfg.mode != Mode::Mission) {
         read.Flag("WriteStatistics", cfg.writeStatistics);
         if (const auto* hash = read.Get("MapHash")) {
@@ -514,6 +516,6 @@ bool ReadConfig(Config& cfg, std::wstring& error)
         error = L"Could not read spawn.ini.";
         return false;
     }
-    return ParseConfig(data, cfg, error);
+    return ParseConfig(data, cfg, error, clientOptions.skipScoreScreen);
 }
 }

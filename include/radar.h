@@ -180,6 +180,9 @@ class RadarClass: public DisplayClass
 
 	private:
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Rebuild_Radar_Bounds();
+#endif
 		int RadarCellWidth;
 		int RadarCellHeight;
 		Rect CellRedrawRect;

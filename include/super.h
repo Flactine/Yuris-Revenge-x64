@@ -23,7 +23,11 @@ class SuperClass : public AbstractClass
 	public:
 		SuperClass(void);
 		SuperClass(SuperWeaponTypeClass * type, HouseClass * owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SuperClass(NoInitClass const & x) : BASECLASS(x), Control(x) {}
+#else
 		SuperClass(NoInitClass const & x) : Control(x) {};
+#endif
 		virtual ~SuperClass(void) override;
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;

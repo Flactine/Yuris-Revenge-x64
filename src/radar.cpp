@@ -61,6 +61,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/battlefield_bounds.h"
 #include "game/gpu_hud_shape.h"
 #include "game/gpu_radar.h"
 #include "game/gpu_radar_overlays.h"
@@ -1051,6 +1052,13 @@ void RadarClass::Reposition_Sidebar(void)
 void RadarClass::Set_Local_Dimensions(Rect const & size)
 {
 	BASECLASS::Set_Local_Dimensions(size);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Rebuild_Radar_Bounds();
+}
+
+void RadarClass::Rebuild_Radar_Bounds()
+{
+#endif
 
 	RadarRect.Y = 10000;
 	RadarRect.X = 10000;
@@ -1582,7 +1590,12 @@ void RadarClass::Post_Load_Radar_Fixup(void)
 
 	Init_Radar();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Apply_Local_Dimensions(LocalRect, true);
+	Rebuild_Radar_Bounds();
+#else
 	Map.Set_Local_Dimensions(Map.LocalRect);
+#endif
 	Compute_Radar_Image();
 
 	for (int i = 0; i < Technos.Count(); i++) {
@@ -2128,13 +2141,9 @@ void RadarClass::Render_Radar(void)
 	RadarViewRect -= Point2D(view.Width / (60 / ZoomFactor), (2 * view.Height) / (30 / ZoomFactor) * 0.5f);
 
 #if defined(YR_X64_DX11)
-	// Both the outline and the next frame's edge repair must stay in bounds
-	// even if only one axis fits completely inside the battlefield view.
-	if (RadarViewRect.Width >= RadarRect.Width) {
-		RadarViewRect.Width = RadarRect.Width;
-		RadarViewRect.X = RadarRect.X;
-	} else
-#endif
+	// The frame already draws its last pixel at origin + extent - 1.
+	YR::Display::Clamp_Radar_View(RadarViewRect, RadarRect);
+#else
 	if (RadarViewRect.X < RadarRect.X) {
 		RadarViewRect.X = RadarRect.X;
 	} else {
@@ -2143,12 +2152,6 @@ void RadarClass::Render_Radar(void)
 		}
 	}
 
-#if defined(YR_X64_DX11)
-	if (RadarViewRect.Height >= RadarRect.Height) {
-		RadarViewRect.Height = RadarRect.Height;
-		RadarViewRect.Y = RadarRect.Y;
-	} else
-#endif
 	if (RadarViewRect.Y < RadarRect.Y) {
 		RadarViewRect.Y = RadarRect.Y;
 	} else {
@@ -2157,6 +2160,7 @@ void RadarClass::Render_Radar(void)
 		}
 	}
 
+#endif
 	if (FullRedraw) {
 		OldRadarViewRect = RadarViewRect;
 	}
@@ -2497,7 +2501,12 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 					if (!Session.MultiplayerObserver) {
 						SendMessage(chatControl, BM_SETCHECK, Session.PlayerChatEnabled[houseIndex], 0);
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						SendMessage(chatControl, BM_SETCHECK, !YR::Spawn::NetworkConfig() ||
+							Session.PlayerChatEnabled[houseIndex], 0);
+#else
 						SendMessage(chatControl, BM_SETCHECK, 1, 0);
+#endif
 						EnableWindow(chatControl, 0);
 					}
 					hasChatControls = true;
@@ -2684,7 +2693,13 @@ void RadarClass::FUN_00658330(HWND dialog, int index, HouseClass * house)
 		} else if (Session.MultiplayerObserver) {
 			int chat_id = DiplomacyChatIDs[index];
 			HWND chat = GetDlgItem(dialog, chat_id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool listen = !YR::Spawn::ChatDisabled() && (!YR::Spawn::NetworkConfig() ||
+				(unsigned(house->HeapID) < 8 && Session.PlayerChatEnabled[house->HeapID]));
+			SendMessage(chat, BM_SETCHECK, listen, 0);
+#else
 			SendMessage(chat, BM_SETCHECK, 1, 0);
+#endif
 			EnableWindow(chat, FALSE);
 		}
 

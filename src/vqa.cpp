@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
 #include "vqa.h"
 #include "_keyboar.h"
 #include "ccfile.h"
@@ -565,6 +568,12 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 		}
 
 		VQA_Message_Handler();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) {
+			brokeout = true;
+			break;
+		}
+#endif
 
 		if (sleeping == true) {
 			if (!GameInFocus) {

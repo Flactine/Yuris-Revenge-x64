@@ -51,6 +51,10 @@
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
+#include "game/client_options.h"
+#include "game/client_icons.h"
+#include "game/type_select.h"
+#include "game/spawn.h"
 #include "game/sidebar_scale.h"
 #include "game/gpu_sprite_batch.h"
 #endif
@@ -190,6 +194,8 @@ extern Mouse * MouseCursor;
 namespace OwnerDraw { int __fastcall ServiceIMEMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static YR::Spawn::ClientIcons clientIcons;
+
 static HWND Active_Main_Menu()
 {
 	return WS_Top_Window_ID() == IDD_MAIN_MENU ? WS_Top_Window() : nullptr;
@@ -341,7 +347,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit,
-		Active_Main_Menu, GameActive && ScenarioActive)) return 0;
+		Active_Main_Menu, GameActive && ScenarioActive, YR::Spawn::clientOptions.quickExit)) return 0;
 	if (ReadyToQuit && message != WM_DESTROY) return DefWindowProc(hwnd, message, wParam, lParam);
 	// Handle replay Escape before gameplay input filters (including chrono effects).
 	if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wParam == VK_ESCAPE &&
@@ -434,6 +440,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_KILLFOCUS:
+			YR::Input::typeSelect.Cancel();
 			YR::Display::quickBar.drag = -1;
 			MiddleClick.pending = false;
 			break;
@@ -537,6 +544,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		case WM_DESTROY:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (MainWindow && hwnd != MainWindow) return DefWindowProc(hwnd, message, wParam, lParam);
+			clientIcons.Reset(hwnd);
 			WindowPresentation::GameWindow.Detach(hwnd);
 			UnregisterHotKey(hwnd, 1);
 			Game::hIMC = nullptr;
@@ -785,7 +793,9 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 
 	if (WindowedMode) {
 #if defined(YR_X64_DX11)
-		const DWORD style = WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
+		const DWORD style = YR::Spawn::clientOptions.frameless
+			? WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_SYSMENU | WS_MINIMIZEBOX
+			: WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
 		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", style, 0, 0, 0, 0, NULL, NULL, instance, NULL);
 #else
 		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, instance, NULL);
@@ -812,6 +822,7 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!MainWindow) return;
+	clientIcons.Apply(MainWindow, YR::Spawn::Enabled());
 	Game::hIMC = ImmAssociateContext(MainWindow, nullptr);
 #else
 	Game::hIMC = ImmGetContext(MainWindow);

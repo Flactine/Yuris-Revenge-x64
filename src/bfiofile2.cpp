@@ -12,6 +12,9 @@
 #endif
 #endif
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
 #include "rect.h"
 #include <windows.h>
 #include <string.h>
@@ -456,6 +459,9 @@ void BinkHandle::FUN_00432C70(void)
 	BinkPause(Bink, 0);
 #endif
 	for (;;) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) break;
+#endif
 		if (FUN_00432C50()) {
 			break;
 		}

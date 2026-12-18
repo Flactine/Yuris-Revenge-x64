@@ -96,6 +96,7 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
@@ -1369,6 +1370,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		}
 
 		Draw_Sparkles(TacticalRect, TacticalRect);
+#if defined(YR_X64_DX11)
+		// Cover terrain and effects before drawing the mission HUD.
+		YR::Display::Mask_Native_Map_Edges(*surface);
+#endif
 
 		LogicalSurface = savedlogical;
 		surface->Unlock();
@@ -1595,8 +1600,7 @@ void Tactical::Draw_Placement(bool drawtrans)
 	if (Map.PendingObject != NULL) {
 		Point2D mouse = MouseCursor->Get_Mouse_Point();
 #if defined(YR_X64_DX11)
-		if (YR::Display::Battlefield_Active() ? !YR::Display::Battlefield_Contains(mouse.X, mouse.Y)
-				: !TacticalRect.Is_Point_Within(mouse)) {
+		if (!YR::Display::Battlefield_Contains(mouse.X, mouse.Y)) {
 #else
 		if (!TacticalRect.Is_Point_Within(mouse)) {
 #endif

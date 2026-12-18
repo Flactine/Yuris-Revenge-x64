@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
 #include "display/game_menu.h"
@@ -3634,6 +3637,9 @@ BOOL CALLBACK InitCompactDialogControlsProc(HWND window, LPARAM lparam);
 // FUNCTION: GAMEMD 0x00608070
 bool FUN_00608070(HWND dialog)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExit::Quick_Exit_Requested()) return false;
+#endif
 	if (Session.FUN_0069BBE0()) {
 		return false;
 	}
@@ -3664,6 +3670,9 @@ bool FUN_00608070(HWND dialog)
 		} else if (!Main_Loop_Flag() && Main_Loop()) {
 			break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) break;
+#endif
 		int done = data->HasFadeAnimation == 0;
 		if ((int)(GetTickCount() - start) > 5000 || done) {
 			break;
@@ -5517,6 +5526,13 @@ int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus)
 		}
 		while (result == 0) {
 			Windows_Message_Handler();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExit::Quick_Exit_Requested()) {
+				// Finish both score dialogs through EndDialog, not a forced window destroy.
+				if (resource == 0x103 || resource == 0x108) result = IDOK;
+				break;
+			}
+#endif
 			if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Session.NetOpen || Session.Suspended) {
 				Call_Back();
 			} else if (!Main_Loop_Flag() && Main_Loop()) {
@@ -11957,6 +11973,9 @@ namespace UI { bool Updated(void); }
 bool UI::Updated(void)
 {
 	Windows_Message_Handler();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExit::Quick_Exit_Requested()) return true;
+#endif
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Session.NetOpen || Session.Suspended) {
 		Call_Back();
 		return false;

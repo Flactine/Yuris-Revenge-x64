@@ -180,6 +180,17 @@ bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 }
 #endif
 
+// Match Draw_Mouse and Erase_Mouse before scheduling the software restore delay.
+bool Needs_Cursor_Blit(const Mouse *mouse, const Surface *source)
+{
+	if (!mouse || !source || !mouse->Is_Captured() || mouse->Is_Hidden()) return false;
+	if (mouse != _Mouse) return true;
+#if defined(YR_X64_DX11)
+	if (Has_Cursor_Overlay(_Mouse)) return false;
+#endif
+	return source != _Mouse->Surface;
+}
+
 static void Poll_Mouse_Once(void *)
 {
 	Block_Mouse();

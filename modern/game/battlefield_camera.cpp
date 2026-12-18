@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/battlefield_camera.h"
+#include "game/battlefield_bounds.h"
 #include "game/extensions/cinema.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/tactical_zoom.h"
@@ -133,9 +134,8 @@ Preparation preparing;
 void UpdateMargins()
 {
     // Match Tactical::Clamp_To_Tactical_Rect even after a mission expands LocalRect.
-    battlePresentation.outside = {
-        (std::max)(0, camera.width - 60 * Map.LocalRect.Width),
-        (std::max)(0, camera.height - 15 * (2 * Map.LocalRect.Height + 9))};
+    const auto gap = Map_Margins(Map.LocalRect, camera.width, camera.height);
+    battlePresentation.outside = {gap.X, gap.Y};
 }
 
 BattleCamera Current()
@@ -401,12 +401,35 @@ int Battlefield_Screen_Width() noexcept { return Battlefield_Active() ? camera.s
 int Battlefield_Screen_Height() noexcept { return Battlefield_Active() ? camera.screenHeight : TacticalRect.Height; }
 int Battlefield_Screen_Left() noexcept { return TacticalRect.X; }
 int Battlefield_Bar_Offset() noexcept { return Battlefield_Active() ? camera.height - camera.screenHeight : 0; }
+static Rect NativeMapArea() noexcept
+{
+    const auto& view = TacticalRect;
+    if (Debug_Map) return view;
+    const auto gap = Map_Margins(Map.LocalRect, view.Width, view.Height);
+    return {view.X + gap.X / 2, view.Y + gap.Y / 2, view.Width - gap.X, view.Height - gap.Y};
+}
+
+void Mask_Native_Map_Edges(Surface& surface)
+{
+    // Zoom and floating radar already clip in the DX11 presentation shader.
+    if (Battlefield_Active()) return;
+    const auto& view = TacticalRect;
+    const auto area = NativeMapArea();
+    if (area == view) return;
+    const int left = area.X - view.X, top = area.Y - view.Y;
+    const int right = view.Width - area.Width - left, bottom = view.Height - area.Height - top;
+    if (top) surface.Fill_Rect(Rect(view.X, view.Y, view.Width, top), 0);
+    if (bottom) surface.Fill_Rect(Rect(view.X, area.Y + area.Height, view.Width, bottom), 0);
+    if (left) surface.Fill_Rect(Rect(view.X, area.Y, left, area.Height), 0);
+    if (right) surface.Fill_Rect(Rect(area.X + area.Width, area.Y, right, area.Height), 0);
+}
+
 bool Battlefield_Contains(int x, int y) noexcept
 {
     if (floatingRadar.Contains(x, y) || buildGrid.Contains(x, y)) return false;
     if (drawer.Active() && battlePresentation.drawerWidth && x >= camera.screenWidth - int(battlePresentation.drawerWidth))
         return false;
-    if (!Battlefield_Active()) return TacticalRect.Is_Point_Within(Point2D(x, y));
+    if (!Battlefield_Active()) return NativeMapArea().Is_Point_Within(Point2D(x, y));
     if (!camera.Contains(x, y)) return false;
     x += int(battlePresentation.shift);
     if (x >= camera.left + camera.screenWidth) return false;

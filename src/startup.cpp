@@ -11,7 +11,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
+#include "simulation_fp.h"
 #include "game/client_assets.h"
+#include "game/client_options.h"
+#include "game/spawn_process.h"
 #include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
@@ -833,7 +836,6 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		FUN_004068E0("Launcher not running....Bail!\n");
 		return(EXIT_SUCCESS);
 	}
-#endif
 	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, "29e3bb2a-2f36-11d3-a72c-0090272fa661");
 	if (::GetLastError() == ERROR_ALREADY_EXISTS) {
 		HWND main_wnd = ::FindWindow("29e3bb2a-2f36-11d3-a72c-0090272fa661", NULL);
@@ -872,7 +874,11 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		} while (DAT_00B0BCE8 == NULL);
 		FUN_004068E0("Got AutoPlayMutex okay.\n");
 	}
+#endif
 	_controlfp(_RC_CHOP, MCW_RC);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RestoreSimulationFP();
+#endif
 	set_control_word();
 	GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
 	argc = 1;
@@ -912,7 +918,28 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
 		Read_Setup_Options(cfile);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::Spawn::ReadClientResolution(Options.ScreenWidth, Options.ScreenHeight);
+		// Resolve the actual game directory and -SPAWN before consulting
+		// the client's profile. Claim the instance before creating the window.
+		auto& preferences = YR::Spawn::clientOptions;
+		preferences = YR::Spawn::ClientOptions::Read(YR::Spawn::Enabled(),
+			Options.ScreenWidth, Options.ScreenHeight);
+		const auto claim = YR::Spawn::ClaimInstance(preferences.skipCreateAppMutex,
+			Unsorted::AppMutex, DAT_00B0BCE8, L"29e3bb2a-2f36-11d3-a72c-0090272fa661",
+			L"01AF9993-3492-11d3-8F6F-0060089C05B1");
+		if (claim != YR::Spawn::InstanceResult::Ready) {
+			delete cfile;
+			if (claim == YR::Spawn::InstanceResult::AlreadyRunning) {
+				if (HWND window = FindWindowW(L"Yuri's Revenge", nullptr)) {
+					if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+					SetForegroundWindow(window);
+				}
+				return EXIT_SUCCESS;
+			}
+			Trace_Startup("Cannot create application mutex", E_FAIL);
+			return EXIT_FAILURE;
+		}
+		if (!YR::Spawn::ApplyAffinity(preferences.singleProcAffinity))
+			Trace_Startup("SingleProcAffinity unavailable; keeping the current CPU mask", E_FAIL);
 #endif
 		Keyboard = new KeyboardClass();
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {
@@ -990,10 +1017,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Trace_Startup("Language initialized");
 #endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (!GetSystemMetrics(SM_MOUSEPRESENT) || !GetSystemMetrics(SM_CMOUSEBUTTONS)) {
 			Wide_Message_Box(NULL, START_TEXT("TXT_MOUSE_REQUIRED", 0x7cf), START_TEXT("TXT_SHORT_TITLE", 0x7cf), MB_ICONERROR);
 			exit(EXIT_FAILURE);
 		}
+#endif
 		if (GetDllVersion("comctl32.dll") < PACKVERSION(4, 70)) {
 			swprintf(buffer, START_TEXT("TXT_DLL_INVALID", 0x7d9), "comctl32.dll", 4, 70, "comctl32.dll");
 			Wide_Message_Box(NULL, buffer, START_TEXT("TXT_SHORT_TITLE", 0x7da), MB_ICONERROR);
@@ -1103,6 +1132,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 #if defined(YR_X64_DX11)
 		const HRESULT display_result = YR::Display::Start_Game_Display(MainWindow,
 			VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
+		YR::RestoreSimulationFP();
 		Trace_Startup("DX11 game display attached", display_result);
 		if (FAILED(display_result)) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7),
@@ -1336,12 +1366,18 @@ void __cdecl Prog_End(void)
 
 	Session.Free_Scenario_Descriptions();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Object teardown can still access remap converters on the house colour schemes.
+	Delete_All_Objects();
+#endif
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
 	}
 	ColorSchemes.Clear();
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Delete_All_Objects();
+#endif
 	SHPFreeAll();
 	SHPUnloadAll();
 	MixFileClass::DestroyCache();

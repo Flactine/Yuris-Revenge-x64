@@ -97,8 +97,33 @@ static void CloakChecks(RulesClass &rules)
         type.IsInvisible = true;
         Check(!YR::View::VisibleToPointer(unit) && unit.Visual_Character(false) == VISUAL_HIDDEN,
             "intrinsically invisible objects stay hidden");
-        type.IsInvisible = false;
-        unit.Cloak = UNCLOAKED;
+        {
+            AnimTypeClass marker("CLBEHIND");
+            marker.End = marker.LoopEnd = 16;
+            const auto oldMarker = rules.Behind;
+            rules.Behind = &marker;
+            const int count = Anims.Count();
+            unit.FUN_0070F1D0(Point2D(0, 0), Rect());
+            Check(!unit.BehindAnim && Anims.Count() == count, "invisible type skips behind marker for spectator");
+            PlayerPtr = &owner;
+            Session.MultiplayerObserver = false;
+            unit.IsOwnedByPlayer = true;
+            unit.FUN_0070F1D0(Point2D(0, 0), Rect());
+            Check(unit.Visual_Character(false) == VISUAL_NORMAL && !unit.BehindAnim && Anims.Count() == count,
+                "invisible type skips behind marker even when normal to owner");
+            type.IsInvisible = false;
+            unit.Cloak = UNCLOAKED;
+            unit.FUN_0070F1D0(Point2D(0, 0), Rect());
+            Check(unit.BehindAnim && Anims.Count() == count + 1, "visible type still creates the behind marker");
+            if (unit.BehindAnim) {
+                unit.BehindAnim->Delete_Me();
+                unit.BehindAnim = nullptr;
+            }
+            rules.Behind = oldMarker;
+            unit.IsOwnedByPlayer = false;
+            PlayerPtr = &spectator;
+            Session.MultiplayerObserver = true;
+        }
         unit.IsSelected = true;
         unit.Do_Cloak(true);
         Check(unit.IsSelected, "observer retains selection as cloaking starts");

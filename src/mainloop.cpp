@@ -70,6 +70,7 @@
 #include "game/frame_cost.h"
 #include "game/autosave.h"
 #include "game/cpu_policy.h"
+#include "game/type_select.h"
 #include "persistence/autosave_job.h"
 #include "animtype.h"
 #include "game/spawn_save.h"
@@ -358,7 +359,10 @@ bool __fastcall Main_Loop_End(void)
 			PlayerLoses = false;
 			PlayerRestarts = false;
 			PlayerAborts = false;
-			Reload_Art_Set();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!GameExit::Quick_Exit_Requested())
+#endif
+				Reload_Art_Set();
 			Session.Pause();
 			Do_Abort();
 			Session.Resume();
@@ -369,7 +373,7 @@ bool __fastcall Main_Loop_End(void)
 		--Session.Suspended;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A campaign can continue after a result took precedence over the confirmed exit.
-		if (GameActive && GameExit::Is_Application_Exit_Queued() && !Queue_Exit()) {
+		if (GameActive && !GameExit::Quick_Exit_Requested() && GameExit::Is_Application_Exit_Queued() && !Queue_Exit()) {
 			GameExit::Set_Match_Close_Enabled(true);
 		}
 #endif
@@ -1082,6 +1086,11 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Timer input_part(FrameCost::InputMap);
 			if (!replay) {
+				auto& hold = YR::Input::typeSelect;
+				if (hold.key && Keyboard) {
+					const bool queued = Keyboard->Has_Queued_Input();
+					hold.Sample(queued, !queued && Keyboard->Down(KeyNumType(hold.key)));
+				}
 #endif
 			Map.Input(input, x, y);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1216,17 +1225,17 @@ bool Main_Loop(void)
 	Planning_Free_Nodes();
 	Session.Messages.Manage();
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET || YR::Spawn::Replay::PlayingNetwork())
-#else
+	// Shroud state is local to the viewer. It must never advance the
+	// synchronized scenario RNG in a live x64 match or network replay.
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET)
-#endif
 		&& Session.MPGameMode != NULL && !Session.MPGameMode->vt_entry_04()) {
 		CellClass *const &cell = Map.Array[(Map.PlayRect.Width + 5) * MAP_CELL_W + 7];
 		if (cell && (cell->ShroudCounter != 1 || cell->IsMapped || cell->IsVisible)) {
 			Scen->RandomNumber(0, 2);
 		}
 	}
+#endif
 
 	Session.ProcessTicks += min<int>(1000, timeGetTime() - Session.ProcessTimer);
 	Session.ProcessFrames++;
@@ -1305,6 +1314,20 @@ void Keyboard_Process(KeyNumType & input)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     YR::Common::Engine::InputScope localInput;
+	// Chat, an input lock or a changed modifier may consume the release
+	// before it reaches the bound command. Let normal dispatch run first.
+	struct ReleaseGuard {
+		int original;
+		~ReleaseGuard() {
+			auto& hold = YR::Input::typeSelect;
+			if (hold.key && (original & (WWKEY_RLS_BIT | WWKEY_BTN_BIT)) == WWKEY_RLS_BIT &&
+				static_cast<unsigned char>(original) == hold.key) hold.Cancel();
+		}
+	} release{input};
+	// Movies consume Escape-up directly from the keyboard queue. Only
+	// suppress it here, before it can request another options dialog.
+	if (UserInputLocked && (input & (WWKEY_BTN_BIT | KN_RLSE_BIT | 0xff)) == (KN_ESC | KN_RLSE_BIT))
+		return;
 #endif
 	Message_Input(input);
 	if (input == KN_NONE) {
@@ -1342,6 +1365,13 @@ void Keyboard_Process(KeyNumType & input)
 	if (plain == KN_ESC) {
 		Queue_Options();
 	} else if (plain == KN_TAB) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (input & (KN_RLSE_BIT | WWKEY_ALT_BIT)) return;
+		if (Session.Type == GAME_NORMAL) {
+			SpecialDialog = SpecialDialogType(9); // Restate_Mission, as on the radar button.
+			return;
+		}
+#endif
 		Map.Zoom_Mode_Control();
 	} else if (plain == KN_LEFT) {
 		DAT_00ABCE14 = (input & KN_RLSE_BIT) ? (DAT_00ABCE14 & ~0x100) : (DAT_00ABCE14 | 0x100);

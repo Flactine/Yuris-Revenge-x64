@@ -8,6 +8,9 @@
 #include "rect.h"
 #include "geometry.h"
 #include "cast.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/type_select.h"
+#endif
 
 extern bool AllowVoice;
 
@@ -971,8 +974,10 @@ bool __fastcall Is_Player_Alive_Unit_Of(TechnoClass * techno, char const * name)
 #endif
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 namespace Unsorted { bool TypeSelecting; }
 unsigned TypeSelectKeyTime;
+#endif
 void __fastcall FUN_00732950(void);
 
 typedef DynamicVectorClass<char const *> NameList;
@@ -1089,6 +1094,24 @@ bool __fastcall Is_Named_Selectable(TechnoClass * techno, DynamicVectorClass<cha
 	return false;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void YR::Input::ProcessTypeSelect(int input)
+{
+	const auto vk = static_cast<unsigned char>(input);
+	if (!(input & WWKEY_RLS_BIT)) {
+		typeSelect.Press(vk, timeGetTime());
+	} else if (typeSelect.Release(vk, timeGetTime())) {
+		FUN_00732950();
+		// Selection indicators need a refresh, not a rebuild of the tactical map.
+		Map.Flag_To_Redraw(GS_REDRAW_DIRTY);
+	}
+}
+
+bool IsTypeSelecting(void)
+{
+	return YR::Input::typeSelect.key != 0;
+}
+#else
 // FUNCTION: GAMEMD 0x00732CA0
 void Type_Select_Key_Down(void)
 {
@@ -1115,6 +1138,7 @@ bool IsTypeSelecting(void)
 {
 	return Unsorted::TypeSelecting;
 }
+#endif
 
 typedef DynamicVectorClass<char const *> NameList;
 

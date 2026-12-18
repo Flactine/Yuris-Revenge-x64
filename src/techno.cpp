@@ -1101,6 +1101,9 @@ int TechnoClass::Time_To_Build(void) const
 // FUNCTION: GAMEMD 0x006F4960
 bool TechnoClass::Revealed(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!house || !House) return false;
+#endif
 	if (house == PlayerPtr) {
 		if (IsDiscoveredByPlayer) {
 			return(false);
@@ -1141,6 +1144,9 @@ bool TechnoClass::Revealed(HouseClass * house)
 // FUNCTION: GAMEMD 0x006F4A40
 void TechnoClass::Hidden(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!House) return;
+#endif
 	if (IsDiscoveredByPlayer) {
 		if (!House->Is_Human_Player()) {
 			IsDiscoveredByPlayer = false;
@@ -9478,8 +9484,15 @@ void TechnoClass::Look(bool incremental, bool dontmap)
 // FUNCTION: GAMEMD 0x0070AF50
 void TechnoClass::UpdateSight(bool incremental, bool flag, bool use_house, HouseClass * house, int override_range)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsInPlayfield && House && House->Class && !House->Class->IsMultiplayPassive) {
+		const auto *type = Techno_Type_Class();
+		if (!type) return;
+		if (type->SightRange != 0 || override_range != 0) {
+#else
 	if (IsInPlayfield && !House->Class->IsMultiplayPassive) {
 		if (Techno_Type_Class()->SightRange != 0 || override_range != 0) {
+#endif
 			Coord position = PositionCoord;
 			int sight_increase = 10 * (position.Z / Rule->LeptonsPerSightIncrease);
 			if (sight_increase > SightIncrease) {
@@ -9487,7 +9500,11 @@ void TechnoClass::UpdateSight(bool incremental, bool flag, bool use_house, House
 			}
 			SightIncrease = sight_increase;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int sight_range = type->SightRange * (SightIncrease * 0.01 + 1.0);
+#else
 			int sight_range = Techno_Type_Class()->SightRange * (SightIncrease * 0.01 + 1.0);
+#endif
 			if (Has_Ability(ABILITY_SIGHT) && Rule->VeteranSight != 0.0) {
 				sight_range *= Rule->VeteranSight;
 			}
@@ -9519,7 +9536,11 @@ void TechnoClass::UpdateSight(bool incremental, bool flag, bool use_house, House
 // FUNCTION: GAMEMD 0x0070B1D0
 void TechnoClass::vt_entry_48C(bool incremental, bool flag, bool use_house, HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsInPlayfield && House && House->Class && !House->Class->IsMultiplayPassive) {
+#else
 	if (IsInPlayfield && !House->Class->IsMultiplayPassive) {
+#endif
 		if (unknown_bool_250) {
 			int range = LastSightRange;
 			unknown_bool_250 = false;
@@ -11526,6 +11547,11 @@ void TechnoClass::Set_Talker(TechnoClass * techno, TalkType bubble)
 // FUNCTION: GAMEMD 0x0070F1D0
 void TechnoClass::FUN_0070F1D0(Point2D const &center, Rect const &rect)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Invisible types look normal to their owner only. BehindAnim belongs
+	// to the simulation, so every peer must skip its allocation.
+	if (Techno_Type_Class()->IsInvisible) return;
+#endif
 	if (Visual_Character(false, NULL) == VISUAL_NORMAL && !BehindAnim) {
 		if (Rule->Behind) {
 			BehindAnim = new AnimClass(Rule->Behind, Center_Coord(), 0, 1, ShapeFlags_Type(0x600), 0);
@@ -11617,7 +11643,11 @@ bool TechnoClass::TargetingTimerFinished(void)
 // FUNCTION: GAMEMD 0x0070F820
 HouseClass * TechnoClass::GetOriginalOwner(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MindControlledBy && MindControlledBy->CaptureManager) {
+#else
 	if (MindControlledBy != NULL) {
+#endif
 		return(MindControlledBy->CaptureManager->GetOriginalOwner((TechnoClass *)this));
 	}
 	if (MindControlledByHouse != NULL) {

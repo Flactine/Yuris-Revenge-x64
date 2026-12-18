@@ -4,11 +4,387 @@
 #include "game/spawn.h"
 #include "game/player_name.h"
 #include "game/client_assets.h"
+#include "game/client_icons.h"
+#include "mixfile.h"
+#include "bitfont.h"
+#include "crc.h"
+#include "cd.h"
+#include <filesystem>
+#include <memory>
+#include "game/client_options.h"
 #include "mapgen.h"
+#include "queue.h"
+#include "warhead.h"
+#include "_weapon.h"
+#include "_warhead.h"
+#include <fstream>
+#include <sstream>
 #include <string_view>
+
+// Called only in the isolated client options directory.
+static void SpawnDumpChecks()
+{
+    constexpr char path[] = "DumpRulesTypes.ini";
+    const auto read = [&] {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const int first = UnitTypes.Count() + 1;
+    const int country = HouseTypes.Count() + 1;
+    const int weapon = Weapons.Count() + 1;
+    const int warhead = Warheads.Count() + 1;
+    HouseTypeClass side("DUMPCT");
+    UnitTypeClass vehicle("DUMPZ"), second("DUMPA");
+    WeaponTypeClass gun("DUMPWP");
+    WarheadTypeClass shell("DUMPWH");
+    vehicle.GivenName = "Test 100% Tank\r\n[FakeSection]";
+    Check(YR::Spawn::DumpRulesTypes(), "write spawner rule registries");
+    const auto output = read();
+    std::string headers;
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line); ) {
+        if (line.starts_with("[")) headers += line;
+    }
+    Check(headers == "[Countries][InfantryTypes][VehicleTypes][AircraftTypes][BuildingTypes]"
+        "[TerrainTypes][SmudgeTypes][OverlayTypes][Animations][VoxelAnims][Particles]"
+        "[ParticleSystems][WeaponTypes][SuperWeaponTypes][Warheads][Projectiles]",
+        "spawner dump preserves all 16 section names and order");
+    const auto has = [&](const std::string& text) { return output.find(text) != std::string::npos; };
+    Check(has("\n" + std::to_string(first) + "=DUMPZ ;Test 100% Tank\n" +
+        std::to_string(first + 1) + "=DUMPA\n") &&
+        has("\n" + std::to_string(country) + "=DUMPCT\n") &&
+        has("\n" + std::to_string(weapon) + "=DUMPWP\n") &&
+        has("\n" + std::to_string(warhead) + "=DUMPWH\n"),
+        "spawner dump uses one-based registry order and optional single-line names");
+    vehicle.GivenName = "Changed name";
+    HANDLE lock = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    Check(lock != INVALID_HANDLE_VALUE && !YR::Spawn::DumpRulesTypes() && read() == output,
+        "locked spawner dump retains the previous complete file");
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    Check(YR::Spawn::DumpRulesTypes() && read().find("=DUMPZ ;Changed name\n") != std::string::npos,
+        "spawner dump replaces stale output after a failed attempt");
+    DeleteFileA(path);
+}
+
+// The caller has created a private working directory and Resources subdirectory.
+static void SpawnAssetChecks()
+{
+    using namespace YR::Spawn;
+    const auto disk = CD::Get_Required_Disk();
+    CD::Set_Required_Disk(DISK_LOCAL);
+    const auto write = [](const char* name, const std::string& data) {
+        std::ofstream out(name, std::ios::binary);
+        out.write(data.data(), data.size());
+        out.close();
+        return out.good();
+    };
+    const auto font = [](char width) {
+        const int header[] = {0x546E6F66, 8, 1, 8, 10, 2, 9};
+        std::string bytes(reinterpret_cast<const char*>(header), sizeof(header));
+        constexpr auto pixels = sizeof(header) + 0x20000;
+        bytes.resize(pixels + 18);
+        bytes[sizeof(header) + 2 * ' '] = 1;
+        bytes[sizeof(header) + 2 * 'X'] = 2;
+        bytes[pixels] = 4;
+        bytes[pixels + 9] = width;
+        return bytes;
+    };
+    const auto width = [](bool spawned) {
+        std::unique_ptr<BitFont> face(OpenBitmapFont(spawned));
+        auto* glyph = face->GetCharacterBitmap(L'X');
+        return glyph ? int(*glyph) : -1;
+    };
+    using Archive = std::unique_ptr<MixFileClass>;
+    Check(write("GAME.FNT", font(5)) && !Archive(OpenClientMix(true)) && width(true) == 5,
+        "missing client archive and font retain the game font");
+
+    const auto payload = font(7);
+    CRCEngine crc;
+    const int length = int(payload.size());
+    constexpr char name[] = "CNCNET.FNT";
+    const MixFileClass::SubBlock entry{crc(name, sizeof(name) - 1), 0, length};
+    std::string mix("\x01\0", 2);
+    mix.append(reinterpret_cast<const char*>(&length), sizeof(length));
+    mix.append(reinterpret_cast<const char*>(&entry), sizeof(entry));
+    Check(write("CNCNET.MIX", mix) && !Archive(OpenClientMix(true)),
+        "truncated client archive cannot shadow game files");
+    Check(write("CNCNET.MIX", mix + payload) && !Archive(OpenClientMix(false)),
+        "standalone launch ignores the client archive");
+    {
+        Archive client(OpenClientMix(true));
+        Check(client && width(true) == 7 && width(false) == 5, "client font loads directly from CNCNET.MIX");
+        Check(write("EXPANDMD99.MIX", mix + font(6)), "prepare competing expansion");
+        MixFileClass patch("EXPANDMD99.MIX", nullptr);
+        Check(width(true) == 7, "client archive precedes later expansions");
+        Check(write(name, font(8)) && width(true) == 8 && width(false) == 5,
+            "loose client font overrides archive only in spawn mode");
+        const int ranged[] = {0x744E6F46, 8, 1, 8, 10, 2, 9, 36, 60,
+            0, ' ', ' ', 1, 'X', 'X'};
+        std::string ranges(reinterpret_cast<const char*>(ranged), sizeof(ranged));
+        ranges += payload.substr(payload.size() - 18);
+        Check(write(name, ranges) && width(true) == 7, "range-based client font loads both required glyphs");
+        ranges[43] = char(0xff); // negative first character
+        Check(write(name, ranges) && width(true) == 5, "invalid client font range falls back to GAME.FNT");
+        auto corrupt = font(4);
+        corrupt[28 + 2 * 'X'] = 0;
+        Check(write(name, corrupt) && width(true) == 5, "client font without a fallback glyph uses GAME.FNT");
+        corrupt[28 + 2 * 'X'] = 3;
+        Check(write(name, corrupt) && width(true) == 5, "invalid client font index falls back to GAME.FNT");
+        Check(write(name, payload.substr(0, payload.size() - 1)) && width(true) == 5,
+            "truncated client font falls back to GAME.FNT");
+        DeleteFileA(name);
+    }
+    Check(width(true) == 5, "unmounting client archive restores base lookup");
+    {
+        // Same single-entry index, this time behind a YR flags header.
+        const std::string flagged = std::string(4, '\0') + mix + payload;
+        {
+            Check(write("CNCNET.MIX", flagged), "prepare YR flags header");
+            Archive client(OpenClientMix(true));
+            Check(client && width(true) == 7, "client archive accepts the YR flags header");
+        }
+        {
+            auto understated = flagged;
+            understated[8] = 0; // high byte of the 131118-byte payload length
+            Check(write("CNCNET.MIX", understated), "prepare understated MIX length");
+            Archive client(OpenClientMix(true));
+            Check(client && width(true) == 7, "client archive accepts in-file entries beyond declared length");
+        }
+        auto badIndex = flagged;
+        badIndex[14] = 1; // offset 1 plus full file size is beyond the data section
+        Check(write("CNCNET.MIX", badIndex), "prepare invalid client archive offset");
+        Archive client(OpenClientMix(true));
+        MixFileClass patch("EXPANDMD99.MIX", nullptr);
+        Check(client && width(true) == 6, "invalid client archive offset falls through to expansion");
+    }
+    DeleteFileA("EXPANDMD99.MIX");
+    DeleteFileA("CNCNET.MIX");
+    DeleteFileA("GAME.FNT");
+    CD::Set_Required_Disk(disk);
+
+    HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 32, 32, nullptr, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    if (!window) {
+        Check(false, "create hidden client icon window");
+        return;
+    }
+    const auto icon = [&](WPARAM slot) { return SendMessageW(window, WM_GETICON, slot, 0); };
+    const auto originalBig = icon(ICON_BIG), originalSmall = icon(ICON_SMALL);
+    ClientIcons icons;
+    icons.Apply(window, true);
+    Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
+        "missing client icon preserves defaults");
+    const auto source = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "yuri.ico";
+    constexpr wchar_t path[] = L"Resources\\clienticon.ico";
+    Check(CopyFileW(source.c_str(), path, TRUE) != FALSE, "prepare client icon from project resource");
+    icons.Apply(window, false);
+    Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
+        "standalone launch ignores client icon");
+    icons.Apply(window, true);
+    Check(icon(ICON_BIG) && icon(ICON_SMALL) && icon(ICON_BIG) != originalBig && icon(ICON_SMALL) != originalSmall,
+        "client icon installed for both window sizes");
+    icons.Reset(window);
+    icons.Reset(window);
+    Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
+        "client icon teardown restores borrowed handles");
+    DestroyWindow(window);
+    DeleteFileW(path);
+}
+
+static void SpawnPreferenceChecks()
+{
+    using namespace YR::Spawn;
+    wchar_t cwd[32768];
+    const auto size = GetCurrentDirectoryW(_countof(cwd), cwd);
+    const auto dir = L"yr-client-options-" + std::to_wstring(GetCurrentProcessId());
+    if (!size || size >= _countof(cwd) || !CreateDirectoryW(dir.c_str(), nullptr) ||
+        !SetCurrentDirectoryW(dir.c_str())) {
+        Check(false, "prepare isolated client preferences");
+        return;
+    }
+    int w = 800, h = 600;
+    const auto md = ".\\RA2MD.INI";
+    const auto mo = ".\\RA2MO.INI";
+    const auto defs = ".\\Resources\\ClientDefinitions.ini";
+    Check(WritePrivateProfileStringA("Options", "MPDEBUG", "1", md) &&
+        WritePrivateProfileStringA("Options", "AllowChat", "off", md) &&
+        WritePrivateProfileStringA("Options", "AllowTaunts", "maybe", md) &&
+        WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", md),
+        "prepare MD preferences");
+    auto prefs = ClientOptions::Read(true, w, h);
+    Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
+        "missing client preferences retain single instance, CPU mask and results");
+    bool muted[8] = {true, true, true, true, true, true, true, true};
+    bool taunts = true;
+    prefs.ApplyCommunication(muted, taunts);
+    Check(!muted[0] && !muted[7] && taunts && !prefs.allowTaunts && prefs.mpDebug &&
+        prefs.showDebug && !prefs.frameless && !prefs.disableEdgeScrolling,
+        "MD initializes chat masks and preserves unspecified taunts and window style");
+    Check(CreateDirectoryW(L"Resources", nullptr) &&
+        WritePrivateProfileStringA("Settings", "SettingsFile", "ra2mo.ini", defs) &&
+        WritePrivateProfileStringA("Options", "QuickExit", "yes", mo) &&
+        WritePrivateProfileStringA("Debug", "DumpTypes", "yes ; export", mo) &&
+        WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yes", mo) &&
+        WritePrivateProfileStringA("Options", "SingleProcAffinity", "On", mo) &&
+        WritePrivateProfileStringA("Options", "SkipScoreScreen", "1", mo) &&
+        WritePrivateProfileStringA("Options", "AllowTaunts", "False", mo) &&
+        WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "On ; local", mo) &&
+        WritePrivateProfileStringA("Options", "MPDEBUG", "true", mo) &&
+        WritePrivateProfileStringA("Debug", "MPDebug", "no", mo) &&
+        WritePrivateProfileStringA("Debug", "MPDebug.Show", "0", mo) &&
+        WritePrivateProfileStringA("Debug", "ForceMultiplayer", "yes", mo) &&
+        WritePrivateProfileStringA("Debug", "WriteStatistics", "1", mo) &&
+        WritePrivateProfileStringA("Video", "ScreenWidth", "1920", mo) &&
+        WritePrivateProfileStringA("Video", "ScreenHeight", "1080", mo) &&
+        WritePrivateProfileStringA("Video", "Video.Windowed", "yes", mo) &&
+        WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", mo),
+        "prepare custom client preferences");
+    SpawnAssetChecks();
+    prefs = ClientOptions::Read(false, w, h);
+    Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
+        !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
+        !prefs.forceMultiplayer && !prefs.writeStatistics && w == 800 && h == 600,
+        "standalone launch ignores the client profile");
+    prefs = ClientOptions::Read(true, w, h);
+    muted[0] = true;
+    prefs.ApplyCommunication(muted, taunts);
+    Check(muted[0] && !taunts && prefs.allowChat && prefs.disableEdgeScrolling &&
+        prefs.forceMultiplayer && prefs.writeStatistics && !prefs.mpDebug &&
+        prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+    Check(prefs.quickExit, "spawner enables QuickExit from the selected client profile");
+    Check(prefs.dumpTypes, "spawner enables rule dump from client debug preferences");
+    SpawnDumpChecks();
+    Check(prefs.skipCreateAppMutex && prefs.singleProcAffinity && prefs.skipScoreScreen,
+        "custom client uses local instance, CPU and results preferences");
+    {
+        Config config;
+        std::wstring error;
+        const auto saved = clientOptions;
+        clientOptions = prefs;
+        const auto spawn = ".\\spawn.ini";
+        Check(WritePrivateProfileStringA("Settings", "Scenario", "spawnmap.ini", spawn) &&
+            ReadConfig(config, error) && config.skipScoreScreen,
+            "omitted room setting inherits client score screen preference");
+        Check(WritePrivateProfileStringA("Settings", "SkipScoreScreen", "no", spawn) &&
+            ReadConfig(config, error) && !config.skipScoreScreen,
+            "explicit room setting can restore score screen");
+        Check(WritePrivateProfileStringA("Settings", "SkipScoreScreen", "bad", spawn) &&
+            !ReadConfig(config, error), "malformed room override still rejected");
+        Check(WritePrivateProfileStringA("Settings", "SkipScoreScreen", nullptr, spawn) &&
+            WritePrivateProfileStringA("Settings", "IsSinglePlayer", "yes", spawn) &&
+            ReadConfig(config, error) && !config.skipScoreScreen,
+            "mission ignores local multiplayer score screen preference");
+        clientOptions = saved;
+        DeleteFileA(spawn);
+    }
+    Check(WritePrivateProfileStringA("Debug", "MPDebug", "yes", mo) &&
+        WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yesplease", mo) &&
+        WritePrivateProfileStringA("Options", "QuickExit", "yesplease", mo) &&
+        WritePrivateProfileStringA("Options", "SingleProcAffinity", "invalid", mo) &&
+        WritePrivateProfileStringA("Video", "Video.Windowed", "0", mo) &&
+        WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "on ward", mo),
+        "update client preferences");
+    prefs = ClientOptions::Read(true, w, h);
+    Check(!prefs.quickExit && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity, "invalid process preferences fail closed");
+    bool debug = false, show = true;
+    unsigned char sync = 0;
+    prefs.ApplyDebug(false, debug, show, sync);
+    Check(debug && !show && sync && !prefs.frameless && !prefs.disableEdgeScrolling,
+        "hidden multiplayer diagnostics and invalid edge flag fallback");
+    prefs.ApplyDebug(true, debug, show, sync);
+    Check(!debug && !show && !sync, "quick match disables client diagnostics");
+    DeleteFileA(defs);
+    DeleteFileA(md);
+    DeleteFileA(mo);
+    RemoveDirectoryW(L"Resources");
+    Check(SetCurrentDirectoryW(cwd) && RemoveDirectoryW(dir.c_str()), "clean isolated client preferences");
+}
+
+static void SpawnQuickExitChecks()
+{
+    using YR::Spawn::QuickExit;
+    const auto mode = Session.Type;
+    const auto observer = Session.MultiplayerObserver;
+    const auto replay = Session.Play;
+    const auto init = ScenarioInit;
+    const bool active = GameActive, aborting = PlayerAborts;
+    auto* saved = PlayerPtr;
+    HouseTypeClass side("QUITCHECK");
+    HouseClass player(&side);
+    Session.Type = GAME_IPX;
+    Session.MultiplayerObserver = 0;
+    Session.Play = false;
+    PlayerPtr = nullptr;
+    GameActive = true;
+    PlayerAborts = false;
+    ScenarioInit = 1;
+    QuickExit request;
+    request.Advance();
+    Check(!PlayerAborts && !OutList.Count, "quick exit waits for scenario setup");
+    ScenarioInit = 0;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "quick exit without a local house avoids invalid network events");
+    PlayerAborts = false;
+    PlayerPtr = &player;
+    // Reproduce a nearly full outgoing queue without submitting filler to the network.
+    for (int i = 0; i < MAX_EVENTS - 1; ++i)
+        OutList.Add(EventClass(player.HeapID, (unsigned char)EventClass::ALL_CHEER));
+    request.Advance();
+    Check(!request.queued && !PlayerAborts && OutList.Count == MAX_EVENTS - 1,
+        "quick exit defers both events when only one slot remains");
+    OutList.Init();
+    request.Advance();
+    request.Advance();
+    Check(request.queued && !PlayerAborts && !player.IsToDie && OutList.Count == 2 &&
+        OutList[0].ID == player.HeapID && OutList[0].Type == EventClass::DESTRUCT &&
+        OutList[1].ID == player.HeapID && OutList[1].Type == EventClass::EXIT,
+        "network quick exit queues exactly one surrender and exit without local mutation");
+    if (OutList.Count == 2) {
+        OutList[0].Execute();
+        Check(player.IsToDie && !PlayerAborts, "surrender alone leaves the network loop running");
+        OutList[1].Execute();
+        player.IsToDie = false;
+    }
+    Check(PlayerAborts, "network quick exit waits for the engine EXIT event");
+    PlayerAborts = false;
+    OutList.Init();
+    Session.MultiplayerObserver = 1;
+    QuickExit{}.Advance();
+    Check(OutList.Count == 1 && OutList.First().Type == EventClass::EXIT,
+        "spectator quick exit sends no surrender");
+    OutList.Init();
+    Session.MultiplayerObserver = 0;
+    player.IsDefeated = true;
+    QuickExit{}.Advance();
+    Check(OutList.Count == 1 && OutList.First().Type == EventClass::EXIT,
+        "defeated player quick exit sends no surrender");
+    OutList.Init();
+    player.IsDefeated = false;
+    Session.Play = true;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "recording quick exit sends no events");
+    Session.Play = false;
+    PlayerAborts = false;
+    Session.Type = GAME_SKIRMISH;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "skirmish quick exit uses local abort");
+    PlayerAborts = false;
+    Session.Type = GAME_NORMAL;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "campaign quick exit uses local abort");
+    PlayerPtr = saved;
+    PlayerAborts = aborting;
+    GameActive = active;
+    ScenarioInit = init;
+    Session.Type = mode;
+    Session.MultiplayerObserver = observer;
+    Session.Play = replay;
+}
 
 static void SpawnConfigChecks()
 {
+    SpawnPreferenceChecks();
+    SpawnQuickExitChecks();
     using namespace YR::Spawn;
     {
         CCINIClass map;
@@ -27,7 +403,7 @@ static void SpawnConfigChecks()
     }
     char suffix[3]{};
     int width = 1280, height = 720;
-    ReadClientResolution(width, height);
+    ClientOptions::Read(false, width, height);
     const auto& media = Assets();
     Check(width == 1280 && height == 720 && !strcmp(media.maps, "MAPSMD03.MIX") &&
         !strcmp(media.mapsPattern, "MAPSMD*.MIX") && !strcmp(media.multi, "MULTIMD.MIX") &&
@@ -231,6 +607,32 @@ static void SpawnConfigChecks()
         "disabled chat also blocks broadcast and allied chat");
     cfg.disableChat = false;
     Check(cfg.ChatSender(1, allowed) == -1, "respect individual chat mutes");
+    Check(!cfg.TauntRecipient(0, allowed) && !cfg.TauntRecipient(1, allowed) &&
+        !cfg.TauntRecipient(-1, allowed) && !cfg.TauntRecipient(2, allowed) &&
+        !cfg.TauntRecipient(8, allowed), "taunts skip muted, local and non-human slots");
+    allowed[0] = true;
+    Check(cfg.TauntRecipient(0, allowed), "taunts resume for an unmuted connection by its MultiN slot");
+    {
+        const auto mode = Session.Type;
+        const bool lan = Session.LANTaunts, wol = Session.WOLTaunts;
+        Session.Type = GAME_IPX;
+        Session.LANTaunts = false;
+        Session.WOLTaunts = true;
+        Check(!Session.Cheer_Sound_Enabled(), "muted LAN taunts silence the house cheer");
+        Session.LANTaunts = true;
+        Session.WOLTaunts = false;
+        Check(Session.Cheer_Sound_Enabled(), "unmuting LAN taunts restores the cheer immediately");
+        Session.Type = GAME_INTERNET;
+        Check(!Session.Cheer_Sound_Enabled(), "Internet cheers follow the separate WOL taunt switch");
+        Session.LANTaunts = false;
+        Session.Type = GAME_NORMAL;
+        Check(Session.Cheer_Sound_Enabled(), "campaign cheers ignore multiplayer mute flags");
+        Session.Type = GAME_SKIRMISH;
+        Check(Session.Cheer_Sound_Enabled(), "skirmish cheers ignore multiplayer mute flags");
+        Session.Type = mode;
+        Session.LANTaunts = lan;
+        Session.WOLTaunts = wol;
+    }
     const auto direct = room + "Host=True\n" + first + peer + second + houses;
     Check(parse(direct + "[HandicapDifficulty]\nMulti1=2\nMulti2=1\nMulti3=0\n") &&
         cfg.slots[cfg.players[0].house].handicapDifficulty == 1 &&
@@ -300,6 +702,41 @@ static void SpawnConfigChecks()
     NodeNameType local{}, remote{};
     ConfigureNetworkNode(local, cfg, 0);
     ConfigureNetworkNode(remote, cfg, 1);
+    {
+        namespace P = YR::Spawn::LoadProgress;
+        DynamicVectorClass<NodeNameType*> peers;
+        peers.Add(&local);
+        peers.Add(&remote);
+        ProgressScreenClass screen;
+        screen.MainProgress = 200.0;
+        screen.PlayerCount = 2;
+        screen.IsActive = true;
+        GlobalPacketType packet{};
+        packet.Command = NET_PROGRESS_REPORT;
+        packet.Serial[0] = 'S';
+        P::EncodeName(packet.Name, L"long-player-name-19");
+        Check(packet.Serial[0] == 'S' && !packet.Name[sizeof(packet.Name)-1],
+            "load report bounds the name without overwriting the serial");
+        auto report = [&](int percent, bool spawn = true, int bytes = P::ReportSize) {
+            packet.Progress.Percent = percent;
+            return P::Receive(screen, packet, bytes, remote.Address, peers, spawn);
+        };
+        Check(!report(20, false) && !report(20, true, P::RequiredSize - 1) &&
+            !report(-1) && !report(101) && screen.PlayerProgress[1] == 0,
+            "load report rejects wrong LAN names, short packets and invalid percentages");
+        Check(report(52) && !report(52) && !report(41) && screen.PlayerProgress[1] == 104.0 &&
+            !P::Receive(screen, packet, P::ReportSize, local.Address, peers, true) &&
+            screen.PlayerProgress[0] == 0, "load report matches the remote node in local roster order");
+        Check(report(100) && !report(99) && screen.Get_Current_Progress(1) == 1.0,
+            "load report cannot undo reliable completion");
+        screen.PlayerProgress[1] = 0;
+        P::EncodeName(packet.Name, remote.Name);
+        Check(report(5, false) && screen.PlayerProgress[1] == 10.0,
+            "load report accepts a new map and a matching LAN participant");
+        screen.IsActive = false;
+        Check(!report(100) && screen.PlayerProgress[1] == 10.0,
+            "load report ignores late packets after the loading screen closes");
+    }
     Check(local.Slot.HouseIndex == 1 && local.Slot.SpectatorFlag == -1 && local.Get_Start() == -2 &&
         local.Get_Color() == 9 && remote.Slot.HouseIndex == 0 && remote.Slot.SpectatorFlag == 0 &&
         remote.Get_Start() == 0, "local observer retains its network identity and the player keeps its start");

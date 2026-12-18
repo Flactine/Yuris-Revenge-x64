@@ -13,7 +13,9 @@ int Run(GameEntry entry, int argc, char** argv, ExceptionReporter report);
 [[noreturn]] void Abort(EXCEPTION_POINTERS* exception, ExceptionReporter report);
 [[noreturn]] void Terminate(UINT code);
 bool Handle_Close_Request(HWND window, HWND mainWindow, UINT message, WPARAM command,
-                          int readyToQuit, HWND (*activeMenu)(), bool matchActive = false);
+                          int readyToQuit, HWND (*activeMenu)(), bool matchActive = false,
+                          bool quickExit = false);
+bool Quick_Exit_Requested();
 void Set_Match_Close_Enabled(bool enabled);
 bool Has_Match_Close_Request();
 bool Is_Application_Exit_Queued();

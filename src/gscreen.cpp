@@ -51,6 +51,9 @@ extern bool Debug_Map;
 #include "_tactica.h"
 #include "_tooltip.h"
 #include "_xmouse.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "wwmous.h"
+#endif
 #include "bench.h"
 #include "cctooltip.h"
 #include "gadget.h"
@@ -938,7 +941,13 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep flip_mouse intact for DX11 menu and game-start presentation decisions.
+	auto *const blit_cursor = flip_mouse && Needs_Cursor_Blit(MouseCursor, surface) ? MouseCursor : nullptr;
+	if (blit_cursor) {
+#else
 	if (flip_mouse && MouseCursor != NULL) {
+#endif
 		MouseCursor->Draw_Mouse(surface, false);
 	}
 
@@ -993,7 +1002,11 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (blit_cursor && blit_cursor == MouseCursor) {
+#else
 	if (flip_mouse && MouseCursor != NULL) {
+#endif
 		Sleep(50);
 		MouseCursor->Erase_Mouse(surface, false);
 	}

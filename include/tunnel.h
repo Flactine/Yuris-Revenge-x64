@@ -10,12 +10,19 @@
 
 class TunnelLocomotionClass : public LocomotionClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	friend struct NativeSaveStateCheck;
+#endif
 		typedef LocomotionClass BASECLASS;
 
 	public:
 
 		TunnelLocomotionClass(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TunnelLocomotionClass(NoInitClass const & x) : BASECLASS(x), DigTimer(x) {}
+#else
 		TunnelLocomotionClass(NoInitClass const & x) : BASECLASS(x) {}
+#endif
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include "game/ares_triggers.h"
 #include "game/spawn.h"
+#include "game/client_options.h"
 #include "game/spawn_playback.h"
 #include "game/ares_sw.h"
 #endif
@@ -60,6 +61,9 @@ extern float DAT_007E2AC8;
 #include "capmgr.h"
 #include "ccrand.h"
 #include "cell.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/terrain_refresh.h"
+#endif
 #include "conquer.h"
 #include "cpoint.h"
 #include "data.h"
@@ -3169,6 +3173,10 @@ bool HouseClass::Flag_Remove(AbstractClass * target, bool set_home)
 		if (set_home) {
 			if (FlagHome != CELL_NONE) {
 				Map[FlagHome].Overlay = OVERLAY_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Map[FlagHome].OverlayData = 0;
+				YR::Terrain::Refresh(Map[FlagHome], YR::Terrain::Change::Pickup);
+#endif
 				FlagHome = CELL_NONE;
 			}
 		}
@@ -3270,7 +3278,13 @@ void HouseClass::MPlayer_Defeated(void)
 		Map.Toggle_Radar(true);
 		HiddenSurface->Fill(0);
 		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Observer chat is all-or-none. Use the same preference as an initial observer.
+		const bool listen = !YR::Spawn::NetworkConfig() || YR::Spawn::clientOptions.allowChat;
+		memset(Session.PlayerChatEnabled, listen, sizeof(Session.PlayerChatEnabled));
+#else
 		memset(Session.PlayerChatEnabled, true, sizeof(Session.PlayerChatEnabled));
+#endif
 		if (WS_Top_Window_ID() == 0x73) {
 			Map.Update_Diplomacy_Rows(WS_Top_Window());
 		}
@@ -9798,6 +9812,10 @@ void HouseClass::Cheer(void)
 			techno->Cheer(false);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Local preference only. All peers still process the same unit animations.
+	if (!Session.Cheer_Sound_Enabled()) return;
+#endif
 	VocClass::PlayGlobal(Rule->CheerSound, 1.0f, 0x2000);
 }
 

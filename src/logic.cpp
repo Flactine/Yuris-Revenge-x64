@@ -50,6 +50,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "simulation_fp.h"
 #include "animtype.h"
 #include "unittype.h"
 #endif
@@ -191,6 +192,7 @@ void LogicClass::AI(void)
 	int index;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RestoreSimulationFP();
 	FrameCost::Timer logic_cost(FrameCost::Logic);
 	FrameCost::Timer trigger_cost(FrameCost::LogicTriggers);
 #endif

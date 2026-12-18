@@ -81,6 +81,7 @@
 #include "game/frame_cost.h"
 #include "game/autosave.h"
 #include "game/spawn.h"
+#include "game/spawn_progress.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
@@ -180,6 +181,12 @@ void Ingame_Menu_Dialog(void)
 		}
 
 		while (SpecialDialog != SDLG_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExit::Quick_Exit_Requested()) {
+				SpecialDialog = SDLG_NONE;
+				break;
+			}
+#endif
 			switch (SpecialDialog) {
 				case 9:
 					Restate_Mission(Scen);
@@ -283,6 +290,33 @@ void Ingame_Menu_Dialog(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void YR::Spawn::QuickExit::Advance()
+{
+	if (queued || ScenarioInit || !GameActive || PlayerAborts || PlayerWins || PlayerLoses) return;
+	if (Replay::Playing()) {
+		Replay::Abort(nullptr, "window close");
+		return;
+	}
+	if (Session.Play || Session.Type != GAME_IPX || !PlayerPtr ||
+		unsigned(PlayerPtr->HeapID) >= unsigned(Houses.Count()) || Houses[PlayerPtr->HeapID] != PlayerPtr) {
+		PlayerRestarts = false;
+		PlayerAborts = true;
+		return;
+	}
+
+	// Only a live participant surrenders. Leave the world untouched for
+	// initial spectators and defeated players who stayed to watch.
+	const bool surrender = !Session.MultiplayerObserver && !Game::ObserverMode &&
+		!IsInitialObserver(PlayerPtr) && !PlayerPtr->IsDefeated && !PlayerPtr->IsToDie;
+	// Keep the pair together even during a burst of commands. Queue_AI
+	// drains the backlog while the normal lockstep loop continues to run.
+	if (OutList.Count > MAX_EVENTS - (surrender ? 2 : 1)) return;
+	if (surrender) OutList.Add(EventClass(PlayerPtr->HeapID, (unsigned char)EventClass::DESTRUCT));
+	queued = Queue_Exit();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0048CCC0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 int Main_Game(int argc, char * argv[])
@@ -364,9 +398,16 @@ ret_addr:
 		YR::PerfHud::Reset();
 		YR::Spawn::Replay::Begin();
 		YR::Spawn::BeginStatistics();
+		YR::Spawn::QuickExit quickExit;
 		GameExit::Set_Match_Close_Enabled(!Session.Play && !YR::Spawn::Replay::Playing() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
 #endif
 		for (;;) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExit::Quick_Exit_Requested()) {
+				quickExit.Advance();
+				if (Main_Loop_End()) break;
+			}
+#endif
 			if (Main_Loop()) {
 				if (Main_Loop_End()) {
 					break;
@@ -404,7 +445,10 @@ ret_addr:
 #if defined(YR_X64_DX11)
 		YR::Display::Reset_Battlefield_Zoom();
 #endif
-		Reload_Art_Set();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!GameExit::Quick_Exit_Requested())
+#endif
+			Reload_Art_Set();
 		Session.Pause();
 		ScenarioActive = false;
 		TacticalActive = false;
@@ -413,10 +457,15 @@ ret_addr:
 
 		Print_MP_Stats();
 
-		if (!HicolorFlag) {
-			Set_Palette(BlackPalette, 30, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!GameExit::Quick_Exit_Requested())
+#endif
+		{
+			if (!HicolorFlag) {
+				Set_Palette(BlackPalette, 30, NULL);
+			}
+			Title_Screen_Restore(true);
 		}
-		Title_Screen_Restore(true);
 
 		if (Session.Record || Session.Play) {
 			Session.RecordFile.Close();
@@ -823,6 +872,10 @@ void IPX_Call_Back(void)
 
 					case NET_PROGRESS_REPORT:
 					{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						YR::Spawn::LoadProgress::Receive(Progress, Session.GPacket, Session.GPacketlen,
+							Session.GAddress, Session.Players, YR::Spawn::NetworkConfig() != nullptr);
+#else
 						DebugString("Processing NET_PROGRESS_REPORT\n");
 						for (int i = 0; i < Session.Players.Count(); i++) {
 							if (Session.Players[i]->Address.Is_Same_Node(Session.GAddress) && stricmp(FUN_007350C0(Session.Players[i]->Name), Session.GPacket.Name) == 0) {
@@ -830,6 +883,7 @@ void IPX_Call_Back(void)
 								break;
 							}
 						}
+#endif
 						break;
 					}
 

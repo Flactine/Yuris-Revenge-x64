@@ -583,6 +583,14 @@ class SessionClass
 		int Color_Index_To_Scheme(int id);
 		bool Is_Random_Map(void) const;
 		bool Is_Color_Used(int color) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Cheer_Sound_Enabled() const
+		{
+			if (Type == GAME_IPX) return LANTaunts;
+			if (Type == GAME_INTERNET) return WOLTaunts;
+			return true;
+		}
+#endif
 		int FUN_0069B670(void);
 		int Random_Color(void);
 		int FUN_0069B700(void) const;

@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/sw_sidebar.h"
 #endif
@@ -30,6 +33,8 @@
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
+#include "game/type_select.h"
+#include "game/client_options.h"
 #include "game/sidebar_scale.h"
 #include <algorithm>
 #include <bit>
@@ -280,6 +285,7 @@ static void Init_Mouse(void)
 static bool Init_CDROM_Access(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void Trace_Startup(char const *stage, HRESULT result);
+static bool DumpTypesRequested;
 
 static bool Use_Local_Expansion_Mixfiles()
 {
@@ -1975,8 +1981,10 @@ restart:
 			const auto id = spawn->campaignID;
 			const auto campaign = mission && id >= 0 && id < Campaigns.Count()
 				? static_cast<CampaignType>(id) : CAMPAIGN_NONE;
-			if (!Start_Scenario(spawn->scenario, mission, campaign))
+			if (!Start_Scenario(spawn->scenario, mission, campaign)) {
+				if (mission && GameExit::Quick_Exit_Requested()) return false;
 				return YR::Spawn::Fail(L"Unable to start the scenario specified in spawn.ini.");
+			}
 			if (mission && spawn->customMissionID) Scen->IsEndOfGame = true;
 		} else
 #endif
@@ -2032,6 +2040,8 @@ restart:
 			(!connected || Ipx.Num_Connections() != spawn->playerCount - 1)) {
 			return YR::Spawn::Fail(L"Could not connect every player specified in spawn.ini.");
 		}
+		if (spawn && Session.Type == GAME_IPX)
+			YR::Spawn::clientOptions.ApplyCommunication(Session.PlayerChatEnabled, Session.LANTaunts);
 #else
 		Session.Create_Connections();
 #endif
@@ -2071,6 +2081,13 @@ restart:
 	Hide_Mouse();
 	FUN_0078ABF0(false, L"");
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Both fresh scenarios and restored games have their final registries here.
+	if (spawn && (DumpTypesRequested || YR::Spawn::clientOptions.dumpTypes)) {
+		const bool written = YR::Spawn::DumpRulesTypes();
+		Trace_Startup("Export DumpRulesTypes.ini", written ? S_OK : E_FAIL);
+	}
+#endif
 	return(true);
 }
 
@@ -2489,6 +2506,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 	Debug_Map = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DumpTypesRequested = false;
 	AresDebug::AllowControl = AresDebug::Logging = false;
 	// A normal launch can use the desktop format through window presentation.
 	WindowedMode = true;
@@ -2500,6 +2518,10 @@ bool Parse_Command_Line(int argc, char * argv[])
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (stricmp(string, "-SPAWN") == 0) {
 			YR::Spawn::Enable();
+			continue;
+		}
+		if (stricmp(string, "-DUMPTYPES") == 0) {
+			DumpTypesRequested = true;
 			continue;
 		}
 		if (AresDebug::Parse(string)) continue;
@@ -2809,6 +2831,15 @@ MFCD * DAT_00884E50;
 MFCD * DAT_00884E54;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+MixFileClass* YR::Spawn::OpenClientMix(bool spawned)
+{
+	if (!spawned || !RawFileClass("CNCNET.MIX").Is_Available()) return nullptr;
+	auto* mix = new MFCD("CNCNET.MIX", &FastKey);
+	if (mix->Is_Valid()) return mix;
+	delete mix;
+	return nullptr;
+}
+
 void Load_Modern_Expansion_Mixfiles()
 {
 	auto mount = [](const char* name) {
@@ -2847,6 +2878,11 @@ void Load_Modern_Expansion_Mixfiles()
 			if (!useMDProbes || RawFileClass(name).Is_Available()) mount(name);
 		}
 	};
+	// First archive wins. Use the normal expansion lifetime for client files.
+	if (auto* client = YR::Spawn::OpenClientMix(YR::Spawn::Enabled())) {
+		if (ExpandMix.Add(client)) DebugStringNoPrefix(" CNCNET.MIX");
+		else delete client;
+	}
 	char suffix[3];
 	if (YR::Spawn::ReadAssetSuffix(suffix)) {
 		loadSet(suffix, false);
@@ -4037,9 +4073,16 @@ class TauntCommandClass : public CommandClass
 						if ((Session.LANTaunts && Session.Type == GAME_IPX) || (Session.WOLTaunts && Session.Type == GAME_INTERNET)) {
 							DAT_00825C88 = now;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							GlobalPacketType packet{};
+							const auto* lobby = YR::Spawn::NetworkConfig();
+							if (!lobby) strncpy_s(packet.Name, FUN_007350C0(Session.Players[0]->Name), _TRUNCATE);
+							packet.Command = NetCommandType(0x1D);
+#else
 							GlobalPacketType packet;
 							packet.Command = NetCommandType(0x1D);
 							strcpy(packet.Name, FUN_007350C0(Session.Players[0]->Name));
+#endif
 							packet.Taunt.Color = Session.PrefColor;
 							packet.Taunt.NameCRC = Compute_Name_CRC_W(Session.GameName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4053,6 +4096,19 @@ class TauntCommandClass : public CommandClass
 							Play_Taunt(packet.Taunt.ID);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (PlayerPtr) YR::Spawn::Replay::RecordTaunt(PlayerPtr->HeapID, packet.Taunt.ID);
+							if (lobby) {
+								// Network IDs already are MultiN slots. Duplicate names and
+								// quick-match aliases cannot identify the intended peer.
+								const int count = Ipx.Num_Connections();
+								bool sent = false;
+								for (int i = 0; i < count; ++i) {
+									if (!lobby->TauntRecipient(Ipx.Connection_ID(i), Session.PlayerChatEnabled)) continue;
+									Ipx.Send_Global_Message(&packet, sizeof(packet), 1, Ipx.Connection_Address_At(i), 0, 0);
+									sent = true;
+								}
+								if (sent) Ipx.Service();
+								return;
+							}
 #endif
 
 							packet.Taunt.Recipients = 0;
@@ -4228,11 +4284,15 @@ class TypeSelectCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Input::ProcessTypeSelect(key);
+#else
 			if (key & WWKEY_RLS_BIT) {
 				Type_Select_Key_Up();
 			} else {
 				Type_Select_Key_Down();
 			}
+#endif
 		}
 };
 
@@ -5036,6 +5096,9 @@ class MultiplayerSyncCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Spawn::Enabled() && !Session.EnableMultiplayerDebug) return;
+#endif
 			Game::EnableMPSyncDebug = !Game::EnableMPSyncDebug;
 			if (Game::EnableMPSyncDebug) {
 				Session.Messages.Add_Message(NULL, 0, Narrow_To_Wide("Extra sync info ON"), 3, TextPrintType(0x4046), 0x96, false);
@@ -5201,7 +5264,12 @@ class DeleteCommandClass : public CommandClass
 // FUNCTION: GAMEMD 0x00532150
 void Init_Commands(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Command registration precedes the lobby. QuickMatch still gates both actions at execution.
+	if (Session.EnableMultiplayerDebug || YR::Spawn::clientOptions.mpDebug) {
+#else
 	if (Session.EnableMultiplayerDebug) {
+#endif
 		AllCommands.Add(new MultiplayerDebugCommandClass);
 		AllCommands.Add(new MultiplayerSyncCommandClass);
 	}

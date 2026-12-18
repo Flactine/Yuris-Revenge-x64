@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/spawn_replay.h"
+#include "game/spawn_replay_format.h"
 #include "game/spawn_archive.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
@@ -329,11 +330,12 @@ static void SpawnReplayChecks()
     const unsigned flags = u32(stream, 8);
     const size_t selected = 12 + ((flags & 1) ? 8 : 0);
     const size_t first = selected + 4 + u32(stream, selected) * 4ull;
-    const size_t events = first + 16;
+    const size_t events = first + 20;
     const size_t next = events + 300 * 111;
     Check(final && pos == stats && u32(stream, 0) == 0 && u32(stream, 4) == 300 &&
         (flags & ~1u) == (2 | 8 | 16 | 64) && u32(stream, first) == 0x12345678 && u32(stream, first + 4) == 4 &&
-        u32(stream, first + 8) == 4 && u32(stream, first + 12) == 0x01343658 &&
+        u32(stream, first + 8) == 8 && u32(stream, first + 12) == 0x02343658 &&
+        NetworkProtocol::Matches_Build(u32(stream, first + 16)) &&
         stream.size() == next + 24 && stream[events] == EventClass::MEGAMISSION && stream[events + 1] == 0 &&
         stream[events + 2] == 2 && stream[events + 7] == char(0xcd) && stream[events + 30] == 0 &&
         u32(stream, next) == 1 && !u32(stream, next + 8) && u32(stream, next + 12) == 0xffffffffu,
@@ -400,6 +402,17 @@ static void SpawnReplayChecks()
         return rejected;
     };
     const size_t base = 1084 + launch.size() + map.size() + 5;
+    Check(damage(base + first + 8) && damage(base + first + 16),
+        "native replay rejects a wrong extension size or simulation protocol");
+    {
+        auto legacy = bytes;
+        const unsigned oldMarker[]{4, 0x01343658};
+        if (base + first + 8 + sizeof oldMarker <= legacy.size())
+            memcpy(legacy.data() + base + first + 8, oldMarker, sizeof oldMarker);
+        Check(write(cfg.replayFileOut, legacy) && !Replay::Open(cfg.replayFileOut, meta, error) &&
+            error.find(L"Incompatible") != std::wstring::npos, "native replay rejects unversioned x64 orders before playback");
+        Replay::Close();
+    }
     // Both random cursors are in [0, 249]. Flipping the low byte can leave
     // another legal cursor, so corrupt their high bytes independently.
     Check(damage(4) && damage(27) && damage(31) && damage(base - 1) && damage(base + first + 12) &&
@@ -961,7 +974,7 @@ static void SpawnReplayChecks()
     Check(write(cfg.replayFileOut, shortSide) && !Replay::Open(cfg.replayFileOut, meta, error),
         "side reader rejects a structurally truncated packed record");
     auto lateSide = sideBytes;
-    const size_t secondSide = sideBase + 12 + 4 + 5 * sizeof(Replay::SideRecord) + 4 + 8 + sizeof(EventClass);
+    const size_t secondSide = sideBase + 12 + 4 + 5 * sizeof(Replay::SideRecord) + 4 + sizeof(Replay::NativeMarker) + sizeof(EventClass);
     const int overflow = 65;
     if (secondSide + 16 <= lateSide.size()) memcpy(lateSide.data() + secondSide + 12, &overflow, 4);
     Check(write(cfg.replayFileOut, lateSide) && Replay::Open(cfg.replayFileOut, meta, error) &&

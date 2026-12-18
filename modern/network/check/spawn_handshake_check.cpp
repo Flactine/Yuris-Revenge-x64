@@ -261,6 +261,10 @@ void NegativeCases()
     };
     Handshake future(guest, 1, 2, 3);
     Handshake prior(guest, 1, 2, 3);
+    Handshake oldGroups(guest, 1, 2, 3);
+    Check(rejectVersion(oldGroups, 0x64030017u), "reject engine without reinforcement preflight");
+    Handshake oldTerrain(guest, 1, 2, 3);
+    Check(rejectVersion(oldTerrain, 0x64020017u), "reject engine without synchronized terrain refresh");
     Check(rejectVersion(prior, 0x6401000fu), "reject engine without nested team scripts");
     Check(rejectVersion(local, 0x6401000cu), "reject engine without loaded rules handshake");
     Check(rejectVersion(future, NetworkProtocol::Version + 1u), "reject unknown future engine");

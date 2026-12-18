@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/mouse_control.h"
+#include "game/client_options.h"
 #endif
 #include "scroll.h"
 #include "_keyboar.h"
@@ -503,6 +504,9 @@ void ScrollClass::Scroll_AI(void)
 			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 				Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Spawn::clientOptions.disableEdgeScrolling) return;
+#endif
 			if (IsEdgeScrollAllowed && !Debug_Map) {
 				Scroll_Edge(point);
 			}

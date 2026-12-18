@@ -71,7 +71,11 @@ bool FUN_0065D8D0(void)
 	return false;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static FootClass * _Create_Group(TeamTypeClass const * teamtype, bool drop_pod);
+#else
 FootClass * _Create_Group(TeamTypeClass const * teamtype);
+#endif
 bool Create_Reinforcement(TeamTypeClass const * teamtype, FootClass * object, Cell const & cell, bool atwaypoint);
 void __fastcall Remember_Radar_Event_Cell(Cell const & cell);
 
@@ -186,10 +190,11 @@ static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object,
 bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!teamtype || !teamtype->TaskForce || !teamtype->TaskForce->ClassCount) return false;
+	const bool drop_pod = teamtype && teamtype->IsDroppod;
+	FootClass *object = _Create_Group(teamtype, drop_pod);
+	if (!object || !object->Team) return false;
 #else
 	if (!teamtype || !teamtype->TaskForce->ClassCount) return false;
-#endif
 	if (teamtype->Script == NULL || teamtype->Script->MissionCount == 0) {
 		TeamMissionClass mission(TMISSION_GUARD, 0);
 		if (teamtype->Script == NULL) {
@@ -205,14 +210,8 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 	bool drop_pod = false;
 	if (teamtype->IsDroppod) {
 		drop_pod = true;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		auto *owner = teamtype->Get_House();
-		if (!owner || !AresDrop::Plane(*owner)) return false;
-#endif
 	}
 	FootClass * object = _Create_Group(teamtype);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!object || !object->Team) return false;
 #endif
 	object->Team->IsDeleteTypeWhenDone = false;
 	if (!object) return false;
@@ -243,13 +242,41 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 }
 
 // FUNCTION: GAMEMD 0x0065DD30
-FootClass * _Create_Group(TeamTypeClass const * teamtype)
-{
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static FootClass * _Create_Group(TeamTypeClass const * teamtype, bool drop_pod)
+{
+	if (!teamtype || !teamtype->TaskForce) return nullptr;
+	const auto &force = *teamtype->TaskForce;
+	if (force.ClassCount <= 0 || force.ClassCount > MAX_TEAM_CLASSCOUNT) return nullptr;
 	HouseClass *owner = teamtype->Get_House();
-	if (!owner || owner->IsDefeated) return nullptr;
+	if (!owner || owner->IsDefeated || (drop_pod && !AresDrop::Plane(*owner))) return nullptr;
+
+	// Validate before allocating a fallback script or team. Fold both transport
+	// queries into the same bounded pass over this task force.
+	bool has_air_transport = false;
+	bool anynaval = false;
+	for (int i = 0; i < force.ClassCount; ++i) {
+		const auto *type = force.Members[i].Class;
+		if (!type || (type->RTTI != RTTI_UNITTYPE && type->RTTI != RTTI_INFANTRYTYPE &&
+			type->RTTI != RTTI_AIRCRAFTTYPE)) return nullptr;
+		if (type->RTTI == RTTI_AIRCRAFTTYPE && type->MaxPassengers > 0) has_air_transport = true;
+		if (type->Naval) anynaval = true;
+	}
+
+	auto *orders = teamtype->Script;
+	if (!orders) {
+		orders = new ScriptTypeClass(NULL);
+		const_cast<TeamTypeClass *>(teamtype)->Script = orders;
+	}
+	if (orders->MissionCount < 0 || orders->MissionCount > MAX_TEAM_MISSIONS) return nullptr;
+	if (orders->MissionCount == 0) {
+		orders->MissionList[0] = TeamMissionClass(TMISSION_GUARD, 0);
+		orders->MissionCount = 1;
+	}
 	TeamClass *team = new TeamClass(teamtype, owner);
 #else
+FootClass * _Create_Group(TeamTypeClass const * teamtype)
+{
 	TeamClass * team = new TeamClass(teamtype, teamtype->Get_House());
 #endif
 	if (team != NULL) {
@@ -267,6 +294,7 @@ FootClass * _Create_Group(TeamTypeClass const * teamtype)
 		}
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	bool has_air_transport = team->Has_Air_Transport();
 
 	bool anynaval = false;
@@ -276,6 +304,7 @@ FootClass * _Create_Group(TeamTypeClass const * teamtype)
 			break;
 		}
 	}
+#endif
 
 	FootClass * transport = NULL;
 	FootClass * object = NULL;
@@ -344,6 +373,13 @@ transporter:
 	}
 
 	if (transport == NULL && object == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The team destructor unregisters the team, but not its new script instance.
+		if (team) {
+			delete team->Script;
+			team->Script = nullptr;
+		}
+#endif
 		if (team != NULL) delete team;
 		return NULL;
 	}
@@ -694,10 +730,10 @@ void __fastcall Remember_Radar_Event_Cell(Cell const & cell);
 bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!teamtype || !teamtype->TaskForce || !teamtype->TaskForce->ClassCount) return false;
+	FootClass *object = _Create_Group(teamtype, false);
+	if (!object || !object->Team) return false;
 #else
 	if (!teamtype || !teamtype->TaskForce->ClassCount) return(false);
-#endif
 
 	ScriptTypeClass * script = teamtype->Script;
 	if (!script || script->MissionCount == 0) {
@@ -714,8 +750,6 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 	}
 
 	FootClass * object = _Create_Group(teamtype);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!object || !object->Team) return false;
 #endif
 	object->Team->IsDeleteTypeWhenDone = false;
 	if (!object) {

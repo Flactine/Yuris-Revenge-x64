@@ -96,6 +96,10 @@ struct Config {
             return Delivery::Send;
         return observer ? Delivery::Reject : Delivery::Skip;
     }
+    bool TauntRecipient(int slot, const bool (&enabled)[8]) const
+    {
+        return slot >= 0 && slot < playerCount && slot < 8 && slot != players[0].house && enabled[slot];
+    }
     // The transport maps the verified sender to a one-based virtual node.
     int ChatSender(unsigned node, const bool (&enabled)[8]) const
     {
@@ -146,7 +150,7 @@ struct ObservedTeams {
     }
     bool Finished() const { return (alive & ~common) == 0; }
 };
-bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
+bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error, bool skipScoreDefault = false);
 bool ReadConfig(Config& cfg, std::wstring& error);
 const wchar_t* StartError(const Config& config, int count);
 bool PrepareSkirmish(Config& config);
@@ -162,6 +166,13 @@ void BindRestoredObserver(const Config& config);
 bool Fail(const wchar_t* reason);
 bool Enabled();
 bool StatisticsEnabled();
+bool DumpRulesTypes();
+
+// A fresh instance belongs to one match, never to a save or replay.
+struct QuickExit {
+    bool queued = false;
+    void Advance();
+};
 void BeginStatistics();
 void FinishStatistics(bool sawResult);
 void FlushStatistics();

@@ -27,6 +27,10 @@ class WWKeyboardClass
 		WWKeyboardClass(void);
 
 		unsigned short Check(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Unlike Check(), inspecting the queue must not pump Windows messages.
+		bool Has_Queued_Input() const { return !Is_Buffer_Empty(); }
+#endif
 		unsigned short Get(void);
 		bool Put(unsigned short key);
 		void Clear(void);

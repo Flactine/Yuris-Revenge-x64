@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/spawn_save.h"
+#include "simulation_fp.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
+#include "game/client_options.h"
 #include "ccfile.h"
 #include "geometry.h"
 #include "globals.h"
@@ -57,27 +59,66 @@ bool ParseAssetSuffix(const char* settings, char (&suffix)[3])
     return true;
 }
 
-bool ReadAssetSuffix(char (&suffix)[3])
+static bool ClientSuffix(char (&suffix)[3])
 {
-    if (!Enabled()) return false;
     char settings[64]{};
     GetPrivateProfileStringA("Settings", "SettingsFile", "", settings, sizeof settings,
         ".\\Resources\\ClientDefinitions.ini");
     return ParseAssetSuffix(settings, suffix);
 }
 
-void ReadClientResolution(int& width, int& height)
+bool ReadAssetSuffix(char (&suffix)[3])
 {
-    char suffix[3];
-    if (!ReadAssetSuffix(suffix)) return;
-    char path[16];
+    return Enabled() && ClientSuffix(suffix);
+}
+
+ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
+{
+    ClientOptions options;
+    if (!spawned) return options;
+    char suffix[3] = "MD", path[16];
+    const bool custom = ClientSuffix(suffix);
     sprintf_s(path, ".\\RA2%s.INI", suffix);
-    const UINT w = GetPrivateProfileIntA("Video", "ScreenWidth", 0, path);
-    const UINT h = GetPrivateProfileIntA("Video", "ScreenHeight", 0, path);
-    if (w >= 640 && h >= 480 && w <= 8192 && h <= 8192) {
-        width = static_cast<int>(w);
-        height = static_cast<int>(h);
+    if (custom) {
+        // The MD resolution already went through Read_Setup_Options.
+        const UINT w = GetPrivateProfileIntA("Video", "ScreenWidth", 0, path);
+        const UINT h = GetPrivateProfileIntA("Video", "ScreenHeight", 0, path);
+        if (w >= 640 && h >= 480 && w <= 8192 && h <= 8192) {
+            width = static_cast<int>(w);
+            height = static_cast<int>(h);
+        }
     }
+    const auto flag = [&](const char* section, const char* key) -> std::optional<bool> {
+        char value[512]{};
+        const auto n = GetPrivateProfileStringA(section, key, "", value, sizeof value, path);
+        if (!n || n >= sizeof value - 1) return {};
+        // Windows profile functions retain inline INI comments.
+        value[strcspn(value, ";")] = 0;
+        const auto length = strcspn(value, " \t");
+        if (value[length + strspn(value + length, " \t")]) return {};
+        value[length] = 0;
+        if (!_stricmp(value, "yes") || !_stricmp(value, "true") ||
+            !_stricmp(value, "on") || !strcmp(value, "1")) return true;
+        if (!_stricmp(value, "no") || !_stricmp(value, "false") ||
+            !_stricmp(value, "off") || !strcmp(value, "0")) return false;
+        return {};
+    };
+    options.quickExit = flag("Options", "QuickExit").value_or(false);
+    options.dumpTypes = flag("Debug", "DumpTypes").value_or(false);
+    options.skipCreateAppMutex = flag("Debug", "SkipCreateAppMutex").value_or(false);
+    options.singleProcAffinity = flag("Options", "SingleProcAffinity").value_or(false);
+    options.skipScoreScreen = flag("Options", "SkipScoreScreen").value_or(false);
+    options.allowChat = flag("Options", "AllowChat").value_or(true);
+    options.allowTaunts = flag("Options", "AllowTaunts");
+    options.disableEdgeScrolling = flag("Options", "DisableEdgeScrolling").value_or(false);
+    options.frameless = flag("Video", "Video.Windowed").value_or(false) &&
+        flag("Video", "NoWindowFrame").value_or(false);
+    const auto debug = flag("Debug", "MPDebug");
+    options.mpDebug = debug ? *debug : flag("Options", "MPDEBUG").value_or(false);
+    options.showDebug = flag("Debug", "MPDebug.Show").value_or(true);
+    options.forceMultiplayer = flag("Debug", "ForceMultiplayer").value_or(false);
+    options.writeStatistics = flag("Debug", "WriteStatistics").value_or(false);
+    return options;
 }
 
 void ResolveClientAssets(const char (&suffix)[3])
@@ -147,6 +188,7 @@ void RestoreClientSettings(int mission, int speed)
 
 bool Prepare()
 {
+    YR::RestoreSimulationFP();
     std::wstring error;
     // A replay restart must not pick up a different launch file or connect
     // to a new lobby if the client has rewritten spawn.ini in the meantime.
@@ -157,16 +199,8 @@ bool Prepare()
         && !CheckSaveDirectory(request, false))
         return Fail(L"Cannot access [Settings] SavedGameDir. Use a local folder without links or junctions.");
     if (request.mode != Mode::Mission && !Replay::Playing()) {
-        char suffix[3] = "MD", path[16], value[16]{};
-        ReadAssetSuffix(suffix);
-        sprintf_s(path, ".\\RA2%s.INI", suffix);
-        const auto flag = [&](const char* key) {
-            GetPrivateProfileStringA("Debug", key, "", value, sizeof value, path);
-            return !_stricmp(value, "yes") || !_stricmp(value, "true") ||
-                !_stricmp(value, "on") || !strcmp(value, "1");
-        };
-        request.writeStatistics |= flag("WriteStatistics");
-        request.forceMultiplayer |= !request.LiveNetwork() && flag("ForceMultiplayer");
+        request.writeStatistics |= clientOptions.writeStatistics;
+        request.forceMultiplayer |= !request.LiveNetwork() && clientOptions.forceMultiplayer;
     }
     Session.LoadGame = false;
     Session.Type = request.mode == Mode::Skirmish ? GAME_SKIRMISH : GAME_NORMAL;

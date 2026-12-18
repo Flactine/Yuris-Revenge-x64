@@ -91,6 +91,9 @@ ParasiteClass::ParasiteClass(FootClass * owner)
 // FUNCTION: GAMEMD 0x00629390
 ParasiteClass::ParasiteClass(NoInitClass const & x) :
 	AbstractClass(x)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, SuppressionTimer(x), DamageDeliveryTimer(x)
+#endif
 {
 }
 

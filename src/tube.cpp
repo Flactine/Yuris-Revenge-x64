@@ -85,6 +85,9 @@ TubeClass::~TubeClass(void)
 }
 
 inline TubeClass::TubeClass(NoInitClass const & x)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	: BASECLASS(x)
+#endif
 {
 }
 

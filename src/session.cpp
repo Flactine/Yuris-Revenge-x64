@@ -37,6 +37,7 @@
 #include "houstype.h"
 #include "game/ares_slot_colors.h"
 #include "game/spawn.h"
+#include "game/spawn_progress.h"
 #include "scheme.h"
 #include <bit>
 #endif
@@ -1563,14 +1564,20 @@ void SessionClass::Update_Progress(int percent)
 				prog_packet.Command = NET_PROGRESS_REPORT;
 				prog_packet.Progress.Percent = int(100.0 * Progress.Get_Current_Progress(0));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Spawn::LoadProgress::EncodeName(prog_packet.Name, Session.Players[0]->Name);
+				constexpr int reportSize = YR::Spawn::LoadProgress::ReportSize;
+#else
 				strcpy(prog_packet.Name, FUN_007350C0(Session.Players[0]->Name));
+				const int reportSize = 0x33;
+#endif
 
 				if (prog_packet.Progress.Percent < 99.95) {
-					Ipx.Send_Global_Message(&prog_packet, 0x33, 0, NULL);
+					Ipx.Send_Global_Message(&prog_packet, reportSize, 0, NULL);
 				} else {
 					for (int p = 1; p < Session.Players.Count(); p++) {
 						DebugString("Sending guarenteed progress message to all players\n");
-						Ipx.Send_Global_Message_To_Name(&prog_packet, 0x33, 1, Session.Players[p]->Name);
+						Ipx.Send_Global_Message_To_Name(&prog_packet, reportSize, 1, Session.Players[p]->Name);
 					}
 				}
 

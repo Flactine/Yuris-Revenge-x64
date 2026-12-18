@@ -143,6 +143,15 @@ BitFont::InternalData * BitFont::LoadInternalData(char const * filename)
 							data->Stride = fileheader.Stride;
 							data->FontWidth = fileheader.FontWidth;
 							data->SymbolDataSize = fileheader.SymbolDataSize;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							const int length = file->Size();
+							if (fileheader.RangeCount <= 0 || fileheader.RangeCount > 65536 ||
+								fileheader.RangeOffset < int(sizeof(fileheader)) ||
+								fileheader.BitmapOffset < int(sizeof(fileheader)) ||
+								fileheader.BitmapOffset > length ||
+								fileheader.RangeOffset + 1LL * fileheader.RangeCount * int(sizeof(FontRangeType)) > length)
+								goto failed;
+#endif
 							FontRangeType * ranges = (FontRangeType *)malloc(
 								fileheader.RangeCount * sizeof(FontRangeType));
 							if (ranges == 0) {
@@ -152,6 +161,9 @@ BitFont::InternalData * BitFont::LoadInternalData(char const * filename)
 							if (file->Read(ranges,
 										   fileheader.RangeCount * sizeof(FontRangeType))
 								!= fileheader.RangeCount * sizeof(FontRangeType)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								free(ranges);
+#endif
 								goto failed;
 							}
 							data->Count = 0;
@@ -159,6 +171,15 @@ BitFont::InternalData * BitFont::LoadInternalData(char const * filename)
 								 index < (unsigned)fileheader.RangeCount;
 								 index++) {
 								unsigned short symbol = ranges[index].Symbol;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								const auto& range = ranges[index];
+								if (range.First < 0 || range.Last < range.First || range.Last > 65535 ||
+									range.Symbol + range.Last - range.First >= 65535 ||
+									data->Count + range.Last - range.First >= 65535) {
+									free(ranges);
+									goto failed;
+								}
+#endif
 								for (int character = ranges[index].First;
 									 character <= ranges[index].Last;
 									 character++, symbol++) {
@@ -171,10 +192,21 @@ BitFont::InternalData * BitFont::LoadInternalData(char const * filename)
 						} else {
 							goto failed;
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Validate before allocating or expanding the missing-character glyph.
+						if (data->Count <= 0 || data->Count > 65535 || data->Stride <= 0 ||
+							data->FontHeight <= 0 || data->Lines <= 0 ||
+							1LL * data->Stride * data->FontHeight >= data->SymbolDataSize ||
+							1LL * data->Count * data->SymbolDataSize > file->Size() - file->Seek(0, SEEK_CUR))
+							goto failed;
+#endif
 						int size = data->Count * data->SymbolDataSize;
 						data->ValidSymbolCount = 0;
 						for (int character = 0; character < 0x10000; character++) {
 							if (data->SymbolTable[character]) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (data->SymbolTable[character] > data->Count) goto failed;
+#endif
 								data->ValidSymbolCount++;
 							}
 						}

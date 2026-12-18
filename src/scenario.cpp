@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/service_lookup.h"
 #include "game/recording_rules.h"
@@ -461,6 +464,14 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Only cancel before the map transition. Once a network session is
+	// loading, its peers need the ordinary synchronized departure.
+	if (briefing && Session.Type == GAME_NORMAL && GameExit::Quick_Exit_Requested()) {
+		Show_Mouse();
+		return false;
+	}
+#endif
 
 	DebugString("Reading scenario: %s\n", name);
 
@@ -1311,6 +1322,9 @@ void Do_Win(void)
 	int timeout = TickCount + 300;
 
 	while (Is_Speaking() && timeout > TickCount) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) break;
+#endif
 		Call_Back();
 	}
 
@@ -1380,7 +1394,7 @@ void Do_Win(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// No second header is available for the next mission. Return to the
 	// main loop, which closes the playback file and restores the cursor.
-	if (Session.Play) {
+	if (Session.Play || GameExit::Quick_Exit_Requested()) {
 		GameActive = false;
 		return;
 	}
@@ -1391,6 +1405,12 @@ void Do_Win(void)
 		if (!Scen->IsSkipScore) {
 			STLScoreScreen().Present();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) {
+			GameActive = false;
+			return;
+		}
+#endif
 
 		if (Scen->PostScoreMovie != VQ_NONE) {
 			Play_Movie(Scen->PostScoreMovie, THEME_NONE, true, true, true);
@@ -1512,6 +1532,12 @@ void Do_Win(void)
 	Stop_Scenario_Recording();
 #endif
 	while (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) {
+			GameActive = false;
+			return;
+		}
+#endif
 	}
 
 	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
@@ -1563,6 +1589,9 @@ void Do_Lose(void)
 	int timeout = TickCount + 300;
 
 	while (Is_Speaking() && timeout > TickCount) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExit::Quick_Exit_Requested()) break;
+#endif
 		Call_Back();
 	}
 
@@ -1627,6 +1656,12 @@ void Do_Lose(void)
 	}
 
 	Play_Movie(Scen->LoseMovie, THEME_NONE, true, true, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExit::Quick_Exit_Requested()) {
+		GameActive = false;
+		return;
+	}
+#endif
 	Darken_Surface(NULL, true);
 
 	if ((Session.Type == GAME_NORMAL && !Session.Play && WWMessageBox().Process(StringTable::LoadString("TXT_TO_REPLAY", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x9ff), StringTable::LoadString("TXT_YES", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x9ff), StringTable::LoadString("TXT_NO", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x9ff), NULL, false) == 0) || finished) {
@@ -1780,14 +1815,21 @@ void Do_Abort(void)
 	Map.Set_Default_Mouse(MOUSE_NORMAL, false);
 	Theme.Stop(true);
 
-	Audio_Level_Fade_To_Zero(&AudioGroupAttribs1->VolumeLevel);
-	VoxClass::Play("EVA_BattleControlTerminated", 2, -1);
-	AudioLevelWaitFade(&AudioGroupAttribs1->VolumeLevel);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExit::Quick_Exit_Requested())
+#endif
+	{
+		Audio_Level_Fade_To_Zero(&AudioGroupAttribs1->VolumeLevel);
+		VoxClass::Play("EVA_BattleControlTerminated", 2, -1);
+		AudioLevelWaitFade(&AudioGroupAttribs1->VolumeLevel);
 
-	int timeout = TickCount + 300;
-
-	while (Is_Speaking() && timeout > TickCount) {
-		Call_Back();
+		int timeout = TickCount + 300;
+		while (Is_Speaking() && timeout > TickCount) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExit::Quick_Exit_Requested()) break;
+#endif
+			Call_Back();
+		}
 	}
 
 	Speech_Stop(true);
@@ -1795,7 +1837,10 @@ void Do_Abort(void)
 	Audio_Stop_Events();
 	Sound_Clear_Static();
 	AudioLevelSet(&AudioGroupAttribs1->VolumeLevel, 0x4000);
-	Toggle_Display_Mode(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExit::Quick_Exit_Requested())
+#endif
+		Toggle_Display_Mode(false);
 	GameActive = false;
 }
 
