@@ -102,6 +102,7 @@ ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
             !_stricmp(value, "off") || !strcmp(value, "0")) return false;
         return {};
     };
+    options.quickExit = flag("Options", "QuickExit").value_or(false);
     options.dumpTypes = flag("Debug", "DumpTypes").value_or(false);
     options.skipCreateAppMutex = flag("Debug", "SkipCreateAppMutex").value_or(false);
     options.singleProcAffinity = flag("Options", "SingleProcAffinity").value_or(false);

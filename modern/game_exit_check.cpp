@@ -16,6 +16,7 @@ int destroyCalls = 0;
 HWND mainWindow = nullptr;
 HWND activeMenu = nullptr;
 bool exitSelected = false;
+bool quickExit = false;
 constexpr WORD exitCommand = 1006;
 
 void Emit(const char* message)
@@ -134,7 +135,7 @@ bool Check_Fault_Child(const wchar_t* mode)
 LRESULT CALLBACK Exit_Window_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
     if (GameExit::Handle_Close_Request(window, mainWindow, message, wparam, exitState,
-        [] { return activeMenu; })) return 0;
+        [] { return activeMenu; }, false, quickExit)) return 0;
     if (message == WM_DESTROY && exitState == 1) ++destroyCalls;
     return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -237,8 +238,22 @@ bool Check_Titlebar_Close()
             activeMenu = nullptr;
         }
 
+        // Quick exit is also valid before the match starts. Neither the
+        // menu callback nor the window procedure itself should close a window.
+        exitState = 0;
+        quickExit = true;
+        ok &= !GameExit::Handle_Close_Request(mainWindow, mainWindow, WM_SYSCOMMAND,
+            SC_MINIMIZE, 0, [] { return activeMenu; }, false, quickExit);
+        ok &= !GameExit::Quick_Exit_Requested();
+        SendMessageW(mainWindow, WM_SYSCOMMAND, SC_CLOSE | 2, 0);
+        ok &= GameExit::Quick_Exit_Requested() && GameExit::Is_Application_Exit_Queued();
+        GameExit::Set_Match_Close_Enabled(true);
+        SendMessageW(mainWindow, WM_CLOSE, 0, 0);
+        ok &= GameExit::Quick_Exit_Requested() && !GameExit::Begin_Window_Close_Confirmation()
+            && IsWindow(mainWindow) && !destroyCalls;
+        GameExit::Set_Match_Close_Enabled(false);
         const bool closed = GameExit::Close_Window(mainWindow, exitState);
-        passed = ok && closed && exitState == 2 && destroyCalls == 1 && !IsWindow(mainWindow);
+        passed = ok && !GameExit::Quick_Exit_Requested() && closed && exitState == 2 && destroyCalls == 1 && !IsWindow(mainWindow);
         mainWindow = nullptr;
     }
 

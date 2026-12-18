@@ -358,7 +358,10 @@ bool __fastcall Main_Loop_End(void)
 			PlayerLoses = false;
 			PlayerRestarts = false;
 			PlayerAborts = false;
-			Reload_Art_Set();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!GameExit::Quick_Exit_Requested())
+#endif
+				Reload_Art_Set();
 			Session.Pause();
 			Do_Abort();
 			Session.Resume();
@@ -369,7 +372,7 @@ bool __fastcall Main_Loop_End(void)
 		--Session.Suspended;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A campaign can continue after a result took precedence over the confirmed exit.
-		if (GameActive && GameExit::Is_Application_Exit_Queued() && !Queue_Exit()) {
+		if (GameActive && !GameExit::Quick_Exit_Requested() && GameExit::Is_Application_Exit_Queued() && !Queue_Exit()) {
 			GameExit::Set_Match_Close_Enabled(true);
 		}
 #endif

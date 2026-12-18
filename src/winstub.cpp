@@ -342,7 +342,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit,
-		Active_Main_Menu, GameActive && ScenarioActive)) return 0;
+		Active_Main_Menu, GameActive && ScenarioActive, YR::Spawn::clientOptions.quickExit)) return 0;
 	if (ReadyToQuit && message != WM_DESTROY) return DefWindowProc(hwnd, message, wParam, lParam);
 	// Handle replay Escape before gameplay input filters (including chrono effects).
 	if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wParam == VK_ESCAPE &&

@@ -6,6 +6,7 @@
 #include "game/client_assets.h"
 #include "game/client_options.h"
 #include "mapgen.h"
+#include "queue.h"
 #include "warhead.h"
 #include "_weapon.h"
 #include "_warhead.h"
@@ -79,7 +80,7 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", md),
         "prepare MD preferences");
     auto prefs = ClientOptions::Read(true, w, h);
-    Check(!prefs.dumpTypes && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
+    Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
         "missing client preferences retain single instance, CPU mask and results");
     bool muted[8] = {true, true, true, true, true, true, true, true};
     bool taunts = true;
@@ -89,6 +90,7 @@ static void SpawnPreferenceChecks()
         "MD initializes chat masks and preserves unspecified taunts and window style");
     Check(CreateDirectoryW(L"Resources", nullptr) &&
         WritePrivateProfileStringA("Settings", "SettingsFile", "ra2mo.ini", defs) &&
+        WritePrivateProfileStringA("Options", "QuickExit", "yes", mo) &&
         WritePrivateProfileStringA("Debug", "DumpTypes", "yes ; export", mo) &&
         WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yes", mo) &&
         WritePrivateProfileStringA("Options", "SingleProcAffinity", "On", mo) &&
@@ -106,7 +108,7 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", mo),
         "prepare custom client preferences");
     prefs = ClientOptions::Read(false, w, h);
-    Check(!prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
+    Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
         !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
         !prefs.forceMultiplayer && !prefs.writeStatistics && w == 800 && h == 600,
         "standalone launch ignores the client profile");
@@ -116,6 +118,7 @@ static void SpawnPreferenceChecks()
     Check(muted[0] && !taunts && prefs.allowChat && prefs.disableEdgeScrolling &&
         prefs.forceMultiplayer && prefs.writeStatistics && !prefs.mpDebug &&
         prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+    Check(prefs.quickExit, "spawner enables QuickExit from the selected client profile");
     Check(prefs.dumpTypes, "spawner enables rule dump from client debug preferences");
     SpawnDumpChecks();
     Check(prefs.skipCreateAppMutex && prefs.singleProcAffinity && prefs.skipScoreScreen,
@@ -143,12 +146,13 @@ static void SpawnPreferenceChecks()
     }
     Check(WritePrivateProfileStringA("Debug", "MPDebug", "yes", mo) &&
         WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yesplease", mo) &&
+        WritePrivateProfileStringA("Options", "QuickExit", "yesplease", mo) &&
         WritePrivateProfileStringA("Options", "SingleProcAffinity", "invalid", mo) &&
         WritePrivateProfileStringA("Video", "Video.Windowed", "0", mo) &&
         WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "on ward", mo),
         "update client preferences");
     prefs = ClientOptions::Read(true, w, h);
-    Check(!prefs.skipCreateAppMutex && !prefs.singleProcAffinity, "invalid process preferences fail closed");
+    Check(!prefs.quickExit && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity, "invalid process preferences fail closed");
     bool debug = false, show = true;
     unsigned char sync = 0;
     prefs.ApplyDebug(false, debug, show, sync);
@@ -163,9 +167,91 @@ static void SpawnPreferenceChecks()
     Check(SetCurrentDirectoryW(cwd) && RemoveDirectoryW(dir.c_str()), "clean isolated client preferences");
 }
 
+static void SpawnQuickExitChecks()
+{
+    using YR::Spawn::QuickExit;
+    const auto mode = Session.Type;
+    const auto observer = Session.MultiplayerObserver;
+    const auto replay = Session.Play;
+    const auto init = ScenarioInit;
+    const bool active = GameActive, aborting = PlayerAborts;
+    auto* saved = PlayerPtr;
+    HouseTypeClass side("QUITCHECK");
+    HouseClass player(&side);
+    Session.Type = GAME_IPX;
+    Session.MultiplayerObserver = 0;
+    Session.Play = false;
+    PlayerPtr = nullptr;
+    GameActive = true;
+    PlayerAborts = false;
+    ScenarioInit = 1;
+    QuickExit request;
+    request.Advance();
+    Check(!PlayerAborts && !OutList.Count, "quick exit waits for scenario setup");
+    ScenarioInit = 0;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "quick exit without a local house avoids invalid network events");
+    PlayerAborts = false;
+    PlayerPtr = &player;
+    // Reproduce a nearly full outgoing queue without submitting filler to the network.
+    for (int i = 0; i < MAX_EVENTS - 1; ++i)
+        OutList.Add(EventClass(player.HeapID, (unsigned char)EventClass::ALL_CHEER));
+    request.Advance();
+    Check(!request.queued && !PlayerAborts && OutList.Count == MAX_EVENTS - 1,
+        "quick exit defers both events when only one slot remains");
+    OutList.Init();
+    request.Advance();
+    request.Advance();
+    Check(request.queued && !PlayerAborts && !player.IsToDie && OutList.Count == 2 &&
+        OutList[0].ID == player.HeapID && OutList[0].Type == EventClass::DESTRUCT &&
+        OutList[1].ID == player.HeapID && OutList[1].Type == EventClass::EXIT,
+        "network quick exit queues exactly one surrender and exit without local mutation");
+    if (OutList.Count == 2) {
+        OutList[0].Execute();
+        Check(player.IsToDie && !PlayerAborts, "surrender alone leaves the network loop running");
+        OutList[1].Execute();
+        player.IsToDie = false;
+    }
+    Check(PlayerAborts, "network quick exit waits for the engine EXIT event");
+    PlayerAborts = false;
+    OutList.Init();
+    Session.MultiplayerObserver = 1;
+    QuickExit{}.Advance();
+    Check(OutList.Count == 1 && OutList.First().Type == EventClass::EXIT,
+        "spectator quick exit sends no surrender");
+    OutList.Init();
+    Session.MultiplayerObserver = 0;
+    player.IsDefeated = true;
+    QuickExit{}.Advance();
+    Check(OutList.Count == 1 && OutList.First().Type == EventClass::EXIT,
+        "defeated player quick exit sends no surrender");
+    OutList.Init();
+    player.IsDefeated = false;
+    Session.Play = true;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "recording quick exit sends no events");
+    Session.Play = false;
+    PlayerAborts = false;
+    Session.Type = GAME_SKIRMISH;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "skirmish quick exit uses local abort");
+    PlayerAborts = false;
+    Session.Type = GAME_NORMAL;
+    QuickExit{}.Advance();
+    Check(PlayerAborts && !OutList.Count, "campaign quick exit uses local abort");
+    PlayerPtr = saved;
+    PlayerAborts = aborting;
+    GameActive = active;
+    ScenarioInit = init;
+    Session.Type = mode;
+    Session.MultiplayerObserver = observer;
+    Session.Play = replay;
+}
+
 static void SpawnConfigChecks()
 {
     SpawnPreferenceChecks();
+    SpawnQuickExitChecks();
     using namespace YR::Spawn;
     {
         CCINIClass map;

@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/sw_sidebar.h"
 #endif
@@ -1977,8 +1980,10 @@ restart:
 			const auto id = spawn->campaignID;
 			const auto campaign = mission && id >= 0 && id < Campaigns.Count()
 				? static_cast<CampaignType>(id) : CAMPAIGN_NONE;
-			if (!Start_Scenario(spawn->scenario, mission, campaign))
+			if (!Start_Scenario(spawn->scenario, mission, campaign)) {
+				if (mission && GameExit::Quick_Exit_Requested()) return false;
 				return YR::Spawn::Fail(L"Unable to start the scenario specified in spawn.ini.");
+			}
 			if (mission && spawn->customMissionID) Scen->IsEndOfGame = true;
 		} else
 #endif

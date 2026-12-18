@@ -167,6 +167,12 @@ bool Fail(const wchar_t* reason);
 bool Enabled();
 bool StatisticsEnabled();
 bool DumpRulesTypes();
+
+// A fresh instance belongs to one match, never to a save or replay.
+struct QuickExit {
+    bool queued = false;
+    void Advance();
+};
 void BeginStatistics();
 void FinishStatistics(bool sawResult);
 void FlushStatistics();

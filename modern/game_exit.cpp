@@ -8,6 +8,9 @@ namespace {
 // The main window procedure and the match loop both run on the game thread.
 enum class MatchCloseState { Disabled, Listening, Pending, ConfirmingMenu, ConfirmingWindow, ExitQueued };
 MatchCloseState matchClose = MatchCloseState::Disabled;
+// Independent of matchClose: a spawner launch can receive WM_CLOSE during
+// loading, in a nested dialog, or while playing a movie before the match.
+bool quickRequested = false;
 
 } // namespace
 
@@ -52,7 +55,7 @@ int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter repo
 }
 
 bool GameExit::Handle_Close_Request(HWND window, HWND mainWindow, UINT message, WPARAM command,
-                                   int readyToQuit, HWND (*activeMenu)(), bool matchActive)
+                                   int readyToQuit, HWND (*activeMenu)(), bool matchActive, bool quickExit)
 {
     if (!mainWindow || window != mainWindow) return false;
     if (message != WM_CLOSE && (message != WM_SYSCOMMAND || (command & 0xFFF0) != SC_CLOSE))
@@ -60,7 +63,10 @@ bool GameExit::Handle_Close_Request(HWND window, HWND mainWindow, UINT message, 
 
     // The menu handles WM_CLOSE as its Exit command. Its loop owns confirmation.
     if (!readyToQuit) {
-        if (const auto menu = activeMenu()) {
+        if (quickExit) {
+            // A window message may re-enter game code. Only latch the request.
+            quickRequested = true;
+        } else if (const auto menu = activeMenu()) {
             PostMessageW(menu, WM_CLOSE, 0, 0);
         } else if (matchActive && matchClose == MatchCloseState::Listening) {
             matchClose = MatchCloseState::Pending;
@@ -81,7 +87,12 @@ bool GameExit::Has_Match_Close_Request()
 
 bool GameExit::Is_Application_Exit_Queued()
 {
-    return matchClose == MatchCloseState::ExitQueued;
+    return quickRequested || matchClose == MatchCloseState::ExitQueued;
+}
+
+bool GameExit::Quick_Exit_Requested()
+{
+    return quickRequested;
 }
 
 bool GameExit::Begin_Window_Close_Confirmation()
@@ -114,6 +125,7 @@ bool GameExit::Close_Window(HWND window, int& readyToQuit)
 {
     readyToQuit = 1;
     const bool closed = !window || DestroyWindow(window);
+    quickRequested = false;
     readyToQuit = 2;
     return closed;
 }

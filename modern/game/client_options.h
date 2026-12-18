@@ -13,6 +13,7 @@ struct ClientOptions {
     bool frameless = false;
     bool mpDebug = false, showDebug = true;
     bool dumpTypes = false;
+    bool quickExit = false;
     bool forceMultiplayer = false, writeStatistics = false;
     bool skipCreateAppMutex = false, singleProcAffinity = false, skipScoreScreen = false;
 
