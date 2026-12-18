@@ -17,12 +17,19 @@
 
 class HoverLocomotionClass : public LocomotionClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	friend struct NativeSaveStateCheck;
+#endif
 		typedef LocomotionClass BASECLASS;
 
 	public:
 
 		HoverLocomotionClass(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HoverLocomotionClass(NoInitClass const & x) : BASECLASS(x), Facing(x) {}
+#else
 		HoverLocomotionClass(NoInitClass const & x) : BASECLASS(x) {}
+#endif
 		virtual ~HoverLocomotionClass(void) override;
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;

@@ -107,6 +107,9 @@ SlaveManagerClass::SlaveManagerClass(void) :
 // FUNCTION: GAMEMD 0x006AF440
 SlaveManagerClass::SlaveManagerClass(NoInitClass const & x) :
 	AbstractClass(x)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, RespawnTimer(x)
+#endif
 {
 }
 

@@ -129,8 +129,13 @@ SpawnManagerClass::SpawnManagerClass(void) :
 SpawnManagerClass::SpawnManagerClass(NoInitClass const & x) :
 	AbstractClass(x),
 	SpawnedNodes(),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UpdateTimer(x),
+	SpawnTimer(x)
+#else
 	UpdateTimer(),
 	SpawnTimer()
+#endif
 {
 }
 

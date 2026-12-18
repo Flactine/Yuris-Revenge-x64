@@ -11,11 +11,18 @@
 
 class TeleportLocomotionClass : public LocomotionClass, public IPiggyback
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	friend struct NativeSaveStateCheck;
+#endif
 		typedef LocomotionClass BASECLASS;
 
 	public:
 		TeleportLocomotionClass(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TeleportLocomotionClass(const NoInitClass & x) : BASECLASS(x), Timer(x), Piggybacker(NULL) {}
+#else
 		TeleportLocomotionClass(const NoInitClass & x) : BASECLASS(x), Timer(), Piggybacker(NULL) {}
+#endif
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;

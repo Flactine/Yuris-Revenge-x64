@@ -24,6 +24,7 @@ namespace YR::Tests { struct TemporaryReferences; }
 class BulletClass : public ObjectClass
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        friend struct NativeSaveStateCheck;
         friend struct YR::Tests::TemporaryReferences;
 #endif
 		typedef ObjectClass BASECLASS;

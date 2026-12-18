@@ -20,7 +20,11 @@ enum FuseResultType {
 class FuseClass {
 	public:
 		FuseClass(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FuseClass(NoInitClass const & x) : Timer(x), Arming(x) {}
+#else
 		FuseClass(NoInitClass const &) {};
+#endif
 		~FuseClass(void) {};
 
 		void Arm_Fuse(Coord const & location, Coord const & target, int arming=0, int time=INT_MAX);

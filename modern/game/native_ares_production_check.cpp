@@ -145,6 +145,7 @@ HRESULT __fastcall Speech_Load(IStream *);
 #include "ares_tunnels_check.inc"
 #include "ares_debug_keys_check.inc"
 #include "performance_hud_check.inc"
+#include "save_state_check.inc"
 void Init_Random(void);
 void Reset_Radar_Event_Cells(void);
 Cell Recall_Radar_Event_Cell(void);
@@ -1365,6 +1366,7 @@ int main(int argc, char** argv)
     PowersChecks(rules);
     SWChecks(rules);
     PhobosBridgeChecks();
+    NativeSaveStateCheck::Run(Check);
     SmallMapChecks();
     RefineryFunds();
     PhobosDockChecks(owner);
