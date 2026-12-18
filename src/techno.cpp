@@ -2963,7 +2963,8 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 void TechnoClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (IsUnderEMP() || Deactivated) GameExtensions::TechnoPolicy::FreezeTimers(*this,true);
+	if ((IsUnderEMP() || Deactivated) && TemporalTargetingMe == nullptr)
+		GameExtensions::TechnoPolicy::FreezeTimers(*this,true,false);
 	const auto *activeType = Techno_Type_Class();
 	if (activeType->RadarJamRadius > 0 && RTTI != RTTI_BUILDING) AresRadarJam::Synchronize(*this);
 	if (Effects.Head || activeType->Effect.Duration) Effects.Tick(*this);

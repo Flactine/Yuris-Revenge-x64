@@ -2189,7 +2189,7 @@ int CellClass::Reduce_Wall(int damage)
 					for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 						CellClass * adjacent = (CellClass *)&((CellClass const *)this)->Adjacent_Cell(dir);
 						if (adjacent->Overlay != OVERLAY_NONE && OverlayTypes[adjacent->Overlay]->IsWall && adjacent->Overlay == Overlay && adjacent->OverlayData < OVERLAYDATA_WALL_DAMAGE_STAGE) {
-							adjacent->Reduce_Wall(200);
+							adjacent->Reduce_Wall(GameExtensions::TechnoPolicy::AdjacentWallDamage(200));
 						}
 					}
 				}
@@ -2704,7 +2704,19 @@ crate_money:
 					utp = UnitTypes[Random_Pick(UNIT_FIRST, (UnitType)(UnitTypes.Count() - 1))];
 					bool is_base = Rule->BaseUnit.Is_In_List(utp);
 					bool human = object->House->Is_Human_Player();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					bool crateGoodie = utp->CrateGoodie != 0;
+					if (crateGoodie) {
+						const float chance = GameExtensions::TechnoPolicy::CrateGoodieRerollChance(utp);
+						if (chance > 0.0f) {
+							crateGoodie = GameExtensions::CrateRerollKeeps(
+								chance, Scen->RandomNumber(1, INT_MAX));
+						}
+					}
+					if (crateGoodie && (Session.Options.Bases || !is_base) &&
+#else
 					if (utp->CrateGoodie && (Session.Options.Bases || !is_base) &&
+#endif
 							(!Session.Options.Bases || !is_base || human || force_mcv)) {
 						break;
 					}

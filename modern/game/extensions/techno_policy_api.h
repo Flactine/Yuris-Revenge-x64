@@ -32,12 +32,28 @@ enum {
     PH_NO_REARM_UNDER_EMP_SET = 1u << 5, // Type policy: an explicit value overrides General.
     PH_NO_REARM_TEMPORAL_SET = 1u << 6,
     PH_NO_RELOAD_UNDER_EMP_SET = 1u << 7,
-    PH_NO_RELOAD_TEMPORAL_SET = 1u << 15
+    PH_NO_RELOAD_TEMPORAL_SET = 1u << 15,
+    PH_BUILDING_WAYPOINTS = 1u << 30, // Global; buildings can be selected for waypoint planning.
+    PH_CRATE_REROLL = 1u << 31, // Unit policy: CrateGoodie can reroll random unit crates.
+    PH_ADJACENT_WALL_DAMAGE = 1u << 15, // Global summary only; type values use PH_NO_RELOAD_TEMPORAL_SET.
+    PH_ENGINEER_REPAIR = 1u << 9, // Global summary only: configure_engineer_repair supplies a limit.
+    PH_REPAIRED_SOUND_SET = 1u // PhobosEngineerRepairV1.repairedSound overrides the global sound.
 };
 typedef struct PhobosCrateOptionsV1 {
     int32_t unitCrateVehicleCap;
     int32_t freeMcvCreditsThreshold;
 } PhobosCrateOptionsV1;
+typedef struct PhobosCrateRerollV1 {
+    uint32_t chanceBits; // IEEE-754 binary32, in (0, 1], or zero when unused.
+} PhobosCrateRerollV1;
+typedef struct PhobosWallDamageV1 {
+    int32_t adjacentWallDamage;
+} PhobosWallDamageV1;
+typedef struct PhobosEngineerRepairV1 {
+    int32_t amount;
+    int32_t repairedSound; // -1 is silent; otherwise a vocabulary index when PH_REPAIRED_SOUND_SET is set.
+    uint32_t flags;
+} PhobosEngineerRepairV1;
 typedef struct PhobosTechnoPolicyV1 {
     uint32_t struct_size;
     uint32_t semantics; // Bump when interpreting an existing configuration differently.
@@ -53,6 +69,14 @@ typedef struct PhobosTechnoPolicyV1 {
     uint32_t (__cdecl *configure_weapon)(const YR_SidebarConfigV2*, const char* section);
     // Optional tail. Called once per rules pass (kind -1) and per techno type.
     uint32_t (__cdecl *configure_timers)(const YR_SidebarConfigV2*, int32_t kind, const char* section);
+    // Optional tail. Called once per unit type; returns PH_CRATE_REROLL when a chance is set.
+    uint32_t (__cdecl *configure_crate_reroll)(const YR_SidebarConfigV2*, const char* section,
+        PhobosCrateRerollV1* chance);
+    // Optional tail. Called once per rules pass; returns PH_ADJACENT_WALL_DAMAGE with the recursive wall damage.
+    uint32_t (__cdecl *configure_wall_damage)(const YR_SidebarConfigV2*, PhobosWallDamageV1* value);
+    // Optional tail. Called once per infantry and building type; find_sound resolves a borrowed name.
+    uint32_t (__cdecl *configure_engineer_repair)(const YR_SidebarConfigV2*, int32_t kind, const char* section,
+        int32_t (__cdecl *find_sound)(const char*), PhobosEngineerRepairV1* value);
 } PhobosTechnoPolicyV1;
 #pragma pack(pop)
 #ifdef __cplusplus

@@ -7,7 +7,7 @@ using Summary = GameExtensions::TechnoRuleSummary;
 
 // Header words contain no padding, object references or plugin addresses.
 // Version the rule description separately from the native event layout.
-inline constexpr uint32_t Version = 11;
+inline constexpr uint32_t Version = 15;
 struct Stamp {
     uint32_t version, semantics, types, features, digestLow, digestHigh;
 };
@@ -50,7 +50,8 @@ inline bool PreparePlayback(Stamp stamp, uint32_t capabilities) noexcept
         PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK | PH_CRATE_ONLY_ON_LAND |
         PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV | PH_BURST_NO_DELAY |
         PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL | PH_NO_RELOAD_UNDER_EMP |
-        PH_NO_RELOAD_TEMPORAL;
+        PH_NO_RELOAD_TEMPORAL | PH_BUILDING_WAYPOINTS | PH_CRATE_REROLL |
+        PH_ADJACENT_WALL_DAMAGE | PH_ENGINEER_REPAIR;
     const uint32_t semantics = capabilities & 1u;
     const bool berzerk = (stamp.features & PH_BERZERK_TARGETING) != 0;
     const bool crateOptions = (stamp.features & PH_CRATE_OPTIONS) != 0;
@@ -62,6 +63,9 @@ inline bool PreparePlayback(Stamp stamp, uint32_t capabilities) noexcept
             (stamp.features & PH_BERZERK_TARGETING_MASK) != 0) ||
         ((stamp.features & PH_NO_KILL) && !(capabilities & 2u)) ||
         ((stamp.features & PH_BURST_NO_DELAY) && !(capabilities & 8u)) ||
+        ((stamp.features & PH_CRATE_REROLL) && !(capabilities & 32u)) ||
+        ((stamp.features & PH_ADJACENT_WALL_DAMAGE) && !(capabilities & 64u)) ||
+        ((stamp.features & PH_ENGINEER_REPAIR) && !(capabilities & 128u)) ||
         ((stamp.features & (PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
             PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL)) && !(capabilities & 16u)) ||
         (!stamp.types && stamp.features)) return false;

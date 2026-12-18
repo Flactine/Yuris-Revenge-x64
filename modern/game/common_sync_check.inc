@@ -195,7 +195,7 @@ static void CheckRecordingProtocol() {
     constexpr Replay::Summary rules{1, 3, PH_NO_MANUAL_MOVE, 0xabcdef0123456789ull};
     constexpr auto stamp = Replay::Encode(rules);
     auto unknown = stamp;
-    unknown.features |= 0x80000000u;
+    unknown.features |= 1u << 6;
     Check(!Replay::PreparePlayback(stamp, false) && !Replay::PreparePlayback(Replay::Encode({}), true) &&
         !Replay::PreparePlayback(unknown, true), "reject missing, unexpected or incompatible policy");
     auto different = rules;
@@ -205,6 +205,10 @@ static void CheckRecordingProtocol() {
         "map override changes the high digest word and cancels pending playback");
     Check(Replay::PreparePlayback(stamp, true) && Replay::FinishPlayback(rules) &&
         Replay::Accept(rules) && !Replay::Accept(different), "verified playback accepts only matching rules");
+    constexpr Replay::Summary waypoints{1, 3, PH_BUILDING_WAYPOINTS, 0x123456789abcdef0ull};
+    Check(Replay::PreparePlayback(Replay::Encode(waypoints), 1) &&
+        Replay::FinishPlayback(waypoints) && Replay::Accept(waypoints),
+        "building waypoint policy needs no optional extension capability");
     Replay::Reset();
     Seed = seed;
     file.closed = false;

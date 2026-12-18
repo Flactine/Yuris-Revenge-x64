@@ -16,6 +16,12 @@
 #include "unittype.h"
 #include "airctype.h"
 #include "builtype.h"
+#include "building.h"
+#include "partsys.h"
+#include "rules.h"
+#include "_rules.h"
+#include "voc.h"
+#include "game/engine_combat.h"
 #include "warhead.h"
 #include "_warhead.h"
 #include "weapon.h"
@@ -35,6 +41,9 @@ namespace {
 struct Entry {
     int id;
     unsigned flags;
+    uint32_t crateRerollBits;
+    int32_t engineerRepairAmount;
+    int32_t repairedSound;
 };
 struct Catalog {
     std::vector<Entry> types[4];
@@ -54,20 +63,27 @@ struct Catalog {
     uint64_t revision{};
     uint32_t globalFlags{};
     int32_t crateVehicleCap{}, freeMcvCreditsThreshold{};
+    int32_t adjacentWallDamage{};
     bool building{}, ready{}, network{}, confirmed{}, playback{}, crates{}, globalPending{};
-    bool warheadsDone{}, warheadsValid{true}, weaponsDone{}, weaponsValid{true};
+    bool warheadsDone{}, warheadsValid{true}, weaponsDone{}, weaponsValid{true}, typesValid{true};
+    bool engineerSimulation{}, engineerRepair{};
 };
 constexpr uint32_t policyPrefix = offsetof(PhobosTechnoPolicyV1, configure_global);
 constexpr uint32_t globalPrefix = offsetof(PhobosTechnoPolicyV1, configure_warhead);
 constexpr uint32_t warheadPrefix = offsetof(PhobosTechnoPolicyV1, configure_crates);
 constexpr uint32_t cratesPrefix = offsetof(PhobosTechnoPolicyV1, configure_weapon);
 constexpr uint32_t weaponPrefix = offsetof(PhobosTechnoPolicyV1, configure_timers);
+constexpr uint32_t timerPrefix = offsetof(PhobosTechnoPolicyV1, configure_crate_reroll);
+constexpr uint32_t rerollPrefix = offsetof(PhobosTechnoPolicyV1, configure_wall_damage);
+constexpr uint32_t wallDamagePrefix = offsetof(PhobosTechnoPolicyV1, configure_engineer_repair);
+constexpr uint32_t engineerRepairPrefix = sizeof(PhobosTechnoPolicyV1);
 constexpr uint32_t timerValues = PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
     PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL;
 constexpr uint32_t timerFlags = timerValues | PH_NO_REARM_UNDER_EMP_SET | PH_NO_REARM_TEMPORAL_SET |
     PH_NO_RELOAD_UNDER_EMP_SET | PH_NO_RELOAD_TEMPORAL_SET;
 static_assert(policyPrefix == 16 && globalPrefix == 24 && warheadPrefix == 32 &&
-    cratesPrefix == 40 && weaponPrefix == 48 && sizeof(PhobosTechnoPolicyV1) == 56);
+    cratesPrefix == 40 && weaponPrefix == 48 && timerPrefix == 56 &&
+    rerollPrefix == 64 && wallDamagePrefix == 72 && engineerRepairPrefix == 80);
 Catalog rules;
 bool Current() noexcept
 {
@@ -88,7 +104,8 @@ constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AU
 constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
     PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
     PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK | PH_CRATE_ONLY_ON_LAND |
-    PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV | timerValues;
+    PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV | timerValues |
+    PH_BUILDING_WAYPOINTS | PH_ADJACENT_WALL_DAMAGE;
 
 uint32_t CanonicalGlobal(uint32_t flags) noexcept
 {
@@ -113,7 +130,10 @@ const PhobosTechnoPolicyV1* Api()
         const auto* api = static_cast<const PhobosTechnoPolicyV1*>(
             module.FindService(PH_TECHNO_POLICY_SERVICE,1,policyPrefix));
         if (api && api->struct_size >= policyPrefix) {
-            table = {policyPrefix,api->semantics,api->configure_type,nullptr,nullptr,nullptr,nullptr,nullptr};
+            table = {};
+            table.struct_size = policyPrefix;
+            table.semantics = api->semantics;
+            table.configure_type = api->configure_type;
             if (api->struct_size >= globalPrefix &&
                 module.FindService(PH_TECHNO_POLICY_SERVICE,1,globalPrefix) == api) {
                 table.struct_size = globalPrefix;
@@ -134,10 +154,25 @@ const PhobosTechnoPolicyV1* Api()
                 table.struct_size = weaponPrefix;
                 table.configure_weapon = api->configure_weapon;
             }
-            if (table.configure_weapon && api->struct_size >= sizeof(table) &&
-                module.FindService(PH_TECHNO_POLICY_SERVICE,1,sizeof(table)) == api) {
-                table.struct_size = sizeof(table);
+            if (table.configure_weapon && api->struct_size >= timerPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,timerPrefix) == api) {
+                table.struct_size = timerPrefix;
                 table.configure_timers = api->configure_timers;
+            }
+            if (table.configure_timers && api->struct_size >= rerollPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,rerollPrefix) == api) {
+                table.struct_size = rerollPrefix;
+                table.configure_crate_reroll = api->configure_crate_reroll;
+            }
+            if (table.configure_crate_reroll && api->struct_size >= wallDamagePrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,wallDamagePrefix) == api) {
+                table.struct_size = wallDamagePrefix;
+                table.configure_wall_damage = api->configure_wall_damage;
+            }
+            if (table.configure_wall_damage && api->struct_size >= engineerRepairPrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,engineerRepairPrefix) == api) {
+                table.struct_size = engineerRepairPrefix;
+                table.configure_engineer_repair = api->configure_engineer_repair;
             }
         }
     }
@@ -153,6 +188,10 @@ int32_t __cdecl Read(void* context, uint32_t source, const char* section, const 
     if (source != YR_INI_RULES && source != YR_INI_MAP) return 0;
     const auto& cfg = *static_cast<const YR_SidebarConfigV2*>(context);
     return cfg.read(cfg.context,source,section,key,buffer,length);
+}
+int32_t __cdecl ResolveSound(const char* name)
+{
+    return name ? VocClass::FindIndex(name) : -1;
 }
 
 // Canonical little-endian bytes, not struct padding, transient object IDs or
@@ -178,7 +217,9 @@ uint32_t Capabilities()
     const auto* api = Api();
     if (!api || api->semantics != 1 || !api->configure_type) return 0;
     return 1u | (api->configure_warhead ? 2u : 0u) | (api->configure_crates ? 4u : 0u) |
-        (api->configure_weapon ? 8u : 0u) | (api->configure_timers ? 16u : 0u);
+        (api->configure_weapon ? 8u : 0u) | (api->configure_timers ? 16u : 0u) |
+        (api->configure_crate_reroll ? 32u : 0u) | (api->configure_wall_damage ? 64u : 0u) |
+        (api->configure_engineer_repair ? 128u : 0u);
 }
 bool Authorized() noexcept { return Enabled(); }
 void Clear() { MapRules::Clear(); rules = {}; }
@@ -204,6 +245,9 @@ bool Begin()
     rules.globalFlags = 0;
     rules.crateVehicleCap = 50;
     rules.freeMcvCreditsThreshold = 1500;
+    rules.adjacentWallDamage = 200;
+    rules.engineerSimulation = false;
+    rules.engineerRepair = false;
     rules.crates = NativeSave::VariableVersion() >= 20;
     rules.warheads.clear();
     rules.suppress.clear();
@@ -213,6 +257,7 @@ bool Begin()
     rules.noDelay.clear();
     rules.weaponsDone = false;
     rules.weaponsValid = true;
+    rules.typesValid = true;
     rules.building = true;
     rules.globalPending = true;
     return true;
@@ -252,9 +297,20 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
                 rules.crateVehicleCap = options.unitCrateVehicleCap;
                 rules.freeMcvCreditsThreshold = options.freeMcvCreditsThreshold;
             }
-        } else if (feature & PH_CRATE_OPTIONS) {
-            rules.crateVehicleCap = snapshot->header.unitCrateVehicleCap;
-            rules.freeMcvCreditsThreshold = snapshot->header.freeMcvCreditsThreshold;
+            if (api->configure_wall_damage) {
+                PhobosWallDamageV1 wall{};
+                if (api->configure_wall_damage(&input,&wall) & PH_ADJACENT_WALL_DAMAGE) {
+                    feature |= PH_ADJACENT_WALL_DAMAGE;
+                    rules.adjacentWallDamage = wall.adjacentWallDamage;
+                }
+            }
+        } else {
+            if (feature & PH_CRATE_OPTIONS) {
+                rules.crateVehicleCap = snapshot->header.unitCrateVehicleCap;
+                rules.freeMcvCreditsThreshold = snapshot->header.freeMcvCreditsThreshold;
+            }
+            if (feature & PH_ADJACENT_WALL_DAMAGE)
+                rules.adjacentWallDamage = snapshot->header.adjacentWallDamage;
         }
         rules.globalFlags = feature;
         rules.summary.features |= feature;
@@ -263,6 +319,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
             Word(uint32_t(rules.crateVehicleCap));
             Word(uint32_t(rules.freeMcvCreditsThreshold));
         }
+        if (feature & PH_ADJACENT_WALL_DAMAGE) Word(uint32_t(rules.adjacentWallDamage));
         rules.globalPending = false;
     }
     auto flags = snapshot ? snapshot->data[snapshot->Offset(kind) + key.id].flags :
@@ -278,10 +335,48 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
             drop = DropCrate::Parse(value);
         if (drop >= 0) flags |= unsigned(drop + 1) << NativeSave::DropShift;
     }
+    uint32_t crateRerollBits = 0;
+    if (kind == YR_TECHNO_UNIT) {
+        if (snapshot) {
+            if (snapshot->header.unitCrateRerolls) {
+                if (snapshot->unitCrateRerollValues.size() != list.size()) return;
+                crateRerollBits = snapshot->unitCrateRerollValues[key.id];
+                if (crateRerollBits > 0x3f800000u) { rules.typesValid = false; return; }
+            }
+        } else if (const auto* rerollApi = Api(); rerollApi->configure_crate_reroll) {
+            PhobosCrateRerollV1 chance{};
+            if ((rerollApi->configure_crate_reroll(&input,type.Name(),&chance) & PH_CRATE_REROLL) &&
+                chance.chanceBits <= 0x3f800000u)
+                crateRerollBits = chance.chanceBits;
+        }
+    }
+    int32_t engineerRepairAmount = 0;
+    int32_t repairedSound = -2;
+    if (kind == YR_TECHNO_INFANTRY || kind == YR_TECHNO_BUILDING) {
+        if (snapshot) engineerRepairAmount = snapshot->data[snapshot->Offset(kind) + key.id].engineerRepairAmount;
+        if (const auto* repairApi = Api(); repairApi->configure_engineer_repair) {
+            PhobosEngineerRepairV1 repair{};
+            const uint32_t repairFlags = repairApi->configure_engineer_repair(
+                &input,kind,type.Name(),ResolveSound,&repair);
+            if (!snapshot && (repairFlags & PH_ENGINEER_REPAIR) && repair.amount != 0)
+                engineerRepairAmount = repair.amount;
+            if (kind == YR_TECHNO_BUILDING && (repairFlags & PH_REPAIRED_SOUND_SET)) {
+                if (repair.repairedSound == -1) repairedSound = -1;
+                else if (repair.repairedSound >= 0 && repair.repairedSound < VocArray.Count())
+                    repairedSound = repair.repairedSound;
+            }
+        }
+        if (engineerRepairAmount != 0) {
+            rules.engineerSimulation = rules.engineerRepair = true;
+            rules.summary.features |= PH_ENGINEER_REPAIR;
+        }
+        if (repairedSound != -2) rules.engineerRepair = true;
+    }
     BuildLimits::Register(type,slot);
-    list[key.id] = {type.Fetch_ID(),flags};
+    list[key.id] = {type.Fetch_ID(),flags,crateRerollBits,engineerRepairAmount,repairedSound};
     ++rules.summary.types;
     rules.summary.features |= flags & supported;
+    if (crateRerollBits) rules.summary.features |= PH_CRATE_REROLL;
     if (flags & NativeSave::DropMask) rules.summary.features |= PH_HAS_DROP_CRATE;
     Word(uint32_t(slot));
     // One pass over each type ID during configuration only.
@@ -423,11 +518,21 @@ void Finalize()
             Word(entry.flags);
         }
     }
+    if (rules.summary.features & PH_CRATE_REROLL) {
+        Word(uint32_t(rules.types[YR_TECHNO_UNIT].size()));
+        for (const auto& entry : rules.types[YR_TECHNO_UNIT]) Word(entry.crateRerollBits);
+    }
+    if (rules.engineerSimulation) {
+        for (const auto kind : {YR_TECHNO_INFANTRY,YR_TECHNO_BUILDING}) {
+            Word(uint32_t(rules.types[kind].size()));
+            for (const auto& entry : rules.types[kind]) Word(uint32_t(entry.engineerRepairAmount));
+        }
+    }
     const uint64_t digest = MapRules::Digest();
     Word(uint32_t(digest));
     Word(uint32_t(digest >> 32));
     rules.building = false;
-    rules.ready = rules.warheadsDone && rules.warheadsValid &&
+    rules.ready = rules.typesValid && rules.warheadsDone && rules.warheadsValid &&
         rules.weaponsDone && rules.weaponsValid;
 }
 }
@@ -458,16 +563,23 @@ bool SuppressKill(const WarheadTypeClass* type) noexcept
 }
 }
 
-static unsigned TypeFlags(const TechnoTypeClass* type, unsigned any) noexcept
+static const Entry* FindEntry(const TechnoTypeClass* type, int expectedKind) noexcept
 {
-    if (!type || !rules.ready || !Enabled()) return 0;
+    if (!type) return nullptr;
     const auto key = YR::Common::TypeKey::From(*type);
     const int slot = key.UnscoredIndex();
-    if (slot < 0) return 0;
+    if (slot < 0 || (expectedKind >= 0 && slot % 4 != expectedKind)) return nullptr;
     const auto& list = rules.types[slot % 4];
-    if (unsigned(key.id) >= list.size()) return 0;
+    if (unsigned(key.id) >= list.size()) return nullptr;
     const auto& entry = list[key.id];
-    return entry.id == type->Fetch_ID() ? entry.flags : 0;
+    return entry.id == type->Fetch_ID() ? &entry : nullptr;
+}
+
+static unsigned TypeFlags(const TechnoTypeClass* type, unsigned any) noexcept
+{
+    if (!rules.ready || !Enabled()) return 0;
+    const auto* entry = FindEntry(type,-1);
+    return entry ? entry->flags : 0;
 }
 
 bool TechnoFlag(const TechnoTypeClass* type, unsigned any) noexcept
@@ -519,6 +631,27 @@ int TechnoPolicy::FreeMCVCreditsThreshold(int legacy) noexcept
         rules.freeMcvCreditsThreshold : legacy;
 }
 
+int TechnoPolicy::AdjacentWallDamage(int legacy) noexcept
+{
+    return rules.ready && (rules.summary.features & PH_ADJACENT_WALL_DAMAGE) && Enabled() ?
+        rules.adjacentWallDamage : legacy;
+}
+
+float TechnoPolicy::CrateGoodieRerollChance(const TechnoTypeClass* type) noexcept
+{
+    if (!type || !rules.ready || !(rules.summary.features & PH_CRATE_REROLL) || !Enabled()) return 0.f;
+    const auto key = YR::Common::TypeKey::From(*type);
+    const int slot = key.UnscoredIndex();
+    if (slot < 0 || slot % 4 != YR_TECHNO_UNIT) return 0.f;
+    const auto& list = rules.types[YR_TECHNO_UNIT];
+    if (unsigned(key.id) >= list.size()) return 0.f;
+    const auto& entry = list[key.id];
+    if (entry.id != type->Fetch_ID()) return 0.f;
+    float chance{};
+    memcpy(&chance,&entry.crateRerollBits,sizeof(chance));
+    return chance;
+}
+
 void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)
 {
     const auto* data = (rules.summary.features & PH_BURST_NO_DELAY)
@@ -546,7 +679,7 @@ void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target,
     }
 }
 
-void TechnoPolicy::FreezeTimers(TechnoClass& techno, bool underEMP) noexcept
+void TechnoPolicy::FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept
 {
     if (!rules.ready || !Enabled()) return;
     const auto* type = techno.Techno_Type_Class();
@@ -556,13 +689,44 @@ void TechnoPolicy::FreezeTimers(TechnoClass& techno, bool underEMP) noexcept
         return (configured & set) ? (configured & value) != 0 :
             (rules.globalFlags & value) != 0;
     };
-    if (underEMP) {
-        if (pauses(PH_NO_REARM_UNDER_EMP_SET,PH_NO_REARM_UNDER_EMP)) techno.Arm.Freeze();
-        if (pauses(PH_NO_RELOAD_UNDER_EMP_SET,PH_NO_RELOAD_UNDER_EMP)) techno.ReloadTimer.Freeze();
-    } else {
-        if (pauses(PH_NO_REARM_TEMPORAL_SET,PH_NO_REARM_TEMPORAL)) techno.Arm.Freeze();
-        if (pauses(PH_NO_RELOAD_TEMPORAL_SET,PH_NO_RELOAD_TEMPORAL)) techno.ReloadTimer.Freeze();
+    if ((underEMP && pauses(PH_NO_REARM_UNDER_EMP_SET,PH_NO_REARM_UNDER_EMP)) ||
+        (underTemporal && pauses(PH_NO_REARM_TEMPORAL_SET,PH_NO_REARM_TEMPORAL))) {
+        techno.Arm.Freeze();
     }
+    if ((underEMP && pauses(PH_NO_RELOAD_UNDER_EMP_SET,PH_NO_RELOAD_UNDER_EMP)) ||
+        (underTemporal && pauses(PH_NO_RELOAD_TEMPORAL_SET,PH_NO_RELOAD_TEMPORAL))) {
+        techno.ReloadTimer.Freeze();
+    }
+}
+
+bool TechnoPolicy::EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept
+{
+    if (!rules.ready || !rules.engineerRepair || !Enabled()) return false;
+    const auto* buildingType = building.Techno_Type_Class();
+    const auto* buildingEntry = FindEntry(buildingType,YR_TECHNO_BUILDING);
+    const auto* engineerEntry = FindEntry(engineer,YR_TECHNO_INFANTRY);
+    if (!buildingEntry || !engineerEntry) return false;
+    if (!engineerEntry->engineerRepairAmount && !buildingEntry->engineerRepairAmount &&
+        buildingEntry->repairedSound == -2) return false;
+    const bool wasDamaged = building.HealthRatio <= Rule->ConditionYellow;
+    building.Mark(MARK_CHANGE);
+    const int maximum = buildingType->MaxStrength;
+    const int health = std::min(
+        EngineerRepairHealth(building.Strength,maximum,engineerEntry->engineerRepairAmount),
+        EngineerRepairHealth(building.Strength,maximum,buildingEntry->engineerRepairAmount));
+    YR::Common::Combat::Engine::SetHealth(building,health,YR::Common::Combat::Change::Repair);
+    building.EstimatedHealth = health;
+    building.Repair(0);
+    const bool damaged = building.HealthRatio <= Rule->ConditionYellow;
+    if (damaged != wasDamaged) {
+        building.Set_Anim_Damage_State(damaged);
+        if (wasDamaged && building.ParticleSystems[ATTACHED_PARTICLE_DAMAGE])
+            building.ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
+    }
+    const int sound = buildingEntry->repairedSound == -2 ? Rule->BuildingRepairedSound :
+        buildingEntry->repairedSound;
+    VocClass::PlayAt(sound,building.Center_Coord(),nullptr);
+    return true;
 }
 
 bool TechnoFeatures(unsigned any) noexcept
@@ -609,9 +773,13 @@ bool CapturePolicy(PolicyBlock& block)
         block.header.unitCrateVehicleCap = catalog.crateVehicleCap;
         block.header.freeMcvCreditsThreshold = catalog.freeMcvCreditsThreshold;
     }
+    if (catalog.globalFlags & PH_ADJACENT_WALL_DAMAGE)
+        block.header.adjacentWallDamage = catalog.adjacentWallDamage;
     block.header.warheads = uint32_t(catalog.warheads.size());
     block.header.weapons = uint32_t(catalog.weapons.size());
     for (unsigned i = 0; i < 4; ++i) block.header.counts[i] = uint32_t(catalog.types[i].size());
+    if (catalog.summary.features & PH_CRATE_REROLL)
+        block.header.unitCrateRerolls = block.header.counts[YR_TECHNO_UNIT];
     if (!block.ValidHeader(PolicyVersion()) || block.Count() != catalog.summary.types) return false;
     try {
         GameExtensions::MapRules::Capture(block);
@@ -619,6 +787,7 @@ bool CapturePolicy(PolicyBlock& block)
         block.data.resize(size_t(block.Count()));
         block.warheads.resize(size_t(block.header.warheads));
         block.weapons.resize(size_t(block.header.weapons));
+        block.unitCrateRerollValues.resize(size_t(block.header.unitCrateRerolls));
     }
     catch (const std::bad_alloc&) { return false; }
     if (!VisitPolicyTypes([&](unsigned kind, const auto& list) {
@@ -632,6 +801,9 @@ bool CapturePolicy(PolicyBlock& block)
             // TStringID<24> has room for 24 characters plus its own NUL.
             memcpy(saved.name,type->Name(),strnlen(type->Name(),sizeof(saved.name)));
             saved.flags = entry.flags;
+            saved.engineerRepairAmount = entry.engineerRepairAmount;
+            if (kind == YR_TECHNO_UNIT && block.header.unitCrateRerolls)
+                block.unitCrateRerollValues[size_t(i)] = entry.crateRerollBits;
         }
         return true;
     })) return false;

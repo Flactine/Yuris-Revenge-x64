@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "techno_policy_api.h"
+#include <algorithm>
+#include <cmath>
 
 class TechnoTypeClass;
 class WarheadTypeClass;
@@ -8,6 +10,7 @@ class WeaponTypeClass;
 class HouseClass;
 class TechnoClass;
 class AbstractClass;
+class BuildingClass;
 namespace GameExtensions {
 bool TechnoFlag(const TechnoTypeClass* type, unsigned any) noexcept;
 struct TechnoRuleSummary {
@@ -20,6 +23,21 @@ bool TechnoFeatures(unsigned any) noexcept;
 inline int CrateHealDamage(int strength, int maximum, bool noScatter) noexcept
 {
     return noScatter && strength >= maximum ? -1 : strength - maximum;
+}
+inline bool CrateRerollKeeps(float chance, int roll) noexcept
+{
+    return double(chance) < double(roll) / 2147483648.0;
+}
+inline int EngineerRepairHealth(int health, int maximum, int amount) noexcept
+{
+    if (maximum <= 0) return 0;
+    if (amount == 0) return maximum;
+    if (amount > 0) {
+        const long long repaired = static_cast<long long>(health) + amount;
+        return repaired >= maximum ? maximum : repaired <= 0 ? 0 : static_cast<int>(repaired);
+    }
+    const double fraction = std::clamp(double(health) / maximum - double(amount) / 100.0,0.0,1.0);
+    return static_cast<int>(std::round(double(maximum) * fraction));
 }
 
 namespace TechnoPolicy {
@@ -39,8 +57,11 @@ bool BerzerkTargetAllowed(const HouseClass* owner, const HouseClass* target) noe
 bool CrateFreeMCVEnabled(bool legacy) noexcept;
 int CrateVehicleCap(int legacy) noexcept;
 int FreeMCVCreditsThreshold(int legacy) noexcept;
+int AdjacentWallDamage(int legacy) noexcept;
+float CrateGoodieRerollChance(const TechnoTypeClass* type) noexcept;
 void FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which);
-void FreezeTimers(TechnoClass& techno, bool underEMP) noexcept;
+void FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept;
+bool EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept;
 }
 
 namespace WarheadPolicy {

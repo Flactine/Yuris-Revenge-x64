@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/techno_policy.h"
 #include "building.h"
+#include "infatype.h"
+#include "planning.h"
 #include "session.h"
 #include "game/extensions/rules_session.h"
 #include "game/recording_rules.h"
@@ -8,8 +10,10 @@
 #include "warhead.h"
 #include "weapon.h"
 #include "_weapon.h"
+#include "event.h"
+#include "queue.h"
 
-static constexpr uint32_t crateDefaults = PH_CRATE_OPTIONS | PH_FREE_MCV;
+static constexpr uint32_t policyDefaults = PH_CRATE_OPTIONS | PH_FREE_MCV | PH_ADJACENT_WALL_DAMAGE;
 
 static void CheckWoDPolicy(const std::filesystem::path& directory)
 {
@@ -99,7 +103,7 @@ static void CheckManualPolicy(HouseClass& player)
             "create isolated save container");
         Verify(snapshot.Write(file) && !loaded.Read(file,0) && loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
             loaded.ValidEntries() && NativeSave::MatchesPolicyTypes(loaded) &&
-            loaded.header.globalFeatures == (crateDefaults | PH_ALLOW_DEPLOY_CONTROLLED_MCV |
+            loaded.header.globalFeatures == (policyDefaults | PH_ALLOW_DEPLOY_CONTROLLED_MCV |
                 PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK),
             "configured Phobos policy round trips through structured storage");
         snapshot = std::move(loaded);
@@ -221,7 +225,7 @@ static void CheckManualPolicy(HouseClass& player)
         const bool captured = NativeSave::CapturePolicy(perType);
         const auto offset = perType.Offset(YR_TECHNO_UNIT) + type.Fetch_Heap_ID();
         Verify(TechnoPolicy::StopWhenInRange(&type) && !TechnoPolicy::StopWhenInRange(&factory) &&
-            captured && perType.header.globalFeatures == crateDefaults &&
+            captured && perType.header.globalFeatures == policyDefaults &&
             perType.data.size() > size_t(offset) &&
             perType.data[offset].flags == (PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET) &&
             perType.ValidEntries(), "a type-only approach stop stays type-local when saved");
@@ -242,7 +246,7 @@ static void CheckManualPolicy(HouseClass& player)
 
         NativeSave::PolicyBlock snapshot;
         Verify(NativeSave::CapturePolicy(snapshot) &&
-            snapshot.header.globalFeatures == (crateDefaults | PH_APPROACH_STOP_IN_RANGE) &&
+            snapshot.header.globalFeatures == (policyDefaults | PH_APPROACH_STOP_IN_RANGE) &&
             snapshot.data[offset].flags == PH_APPROACH_STOP_IN_RANGE_SET &&
             snapshot.ValidEntries(), "save global and explicit false approach rules");
         ILockBytesPtr memory;
@@ -252,7 +256,7 @@ static void CheckManualPolicy(HouseClass& player)
             SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
             snapshot.Write(file) &&
             loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
-            loaded.header.globalFeatures == (crateDefaults | PH_APPROACH_STOP_IN_RANGE) &&
+            loaded.header.globalFeatures == (policyDefaults | PH_APPROACH_STOP_IN_RANGE) &&
             loaded.data[offset].flags == PH_APPROACH_STOP_IN_RANGE_SET &&
             loaded.ValidEntries(), "approach target policy round trips through structured storage");
         NativeSave::PolicyBlock stale = loaded;
@@ -310,12 +314,12 @@ static void CheckManualPolicy(HouseClass& player)
         "native recording enables only negotiated rules");
     Session.Record = 0;
     Session.Play = 1;
-    Verify(YR::Recording::PreparePlayback(stamp,5),"prepare native playback");
+    Verify(YR::Recording::PreparePlayback(stamp,69),"prepare native playback");
     ConfigureScenarioDisplay(&map);
     Verify(!TechnoFlag(&type,PH_NO_AUTO_FIRE_AI) && !RulesActive() &&
         YR::Recording::FinishPlayback(TechnoRules()) && TechnoFlag(&type,PH_NO_AUTO_FIRE_AI),
         "playback activates policy only after map verification");
-    Verify(YR::Recording::PreparePlayback(stamp,5),"prepare replay of changed map");
+    Verify(YR::Recording::PreparePlayback(stamp,69),"prepare replay of changed map");
     ConfigureScenarioDisplay(nullptr);
     Verify(!YR::Recording::FinishPlayback(TechnoRules()) && !TechnoFlag(&type,PH_NO_AUTO_FIRE_AI),
         "different effective rules reject playback");
@@ -376,7 +380,7 @@ static void CheckCrateOptionsPolicy()
     NativeSave::PolicyBlock saved;
     const bool captured = NativeSave::CapturePolicy(saved);
     Verify(captured, "capture configured crate option policy");
-    Verify(saved.header.globalFeatures == (PH_CRATE_OPTIONS | PH_FREE_MCV),
+    Verify(saved.header.globalFeatures == policyDefaults,
         "saved crate options keep only their feature bits");
     Verify(saved.header.unitCrateVehicleCap == 128 && saved.header.freeMcvCreditsThreshold == 2500,
         "save configured crate option values");
@@ -388,17 +392,18 @@ static void CheckCrateOptionsPolicy()
     Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
         "crate option values require their enabling feature bit");
     invalid = saved;
-    invalid.header.globalFeatures = PH_FREE_MCV;
-    invalid.header.unitCrateVehicleCap = 0;
-    invalid.header.freeMcvCreditsThreshold = 0;
+        invalid.header.globalFeatures = PH_FREE_MCV;
+        invalid.header.unitCrateVehicleCap = 0;
+        invalid.header.freeMcvCreditsThreshold = 0;
+        invalid.header.adjacentWallDamage = 0;
     Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
         "free MCVs require crate option parsing in saved policy");
     invalid = saved;
     --invalid.header.schema;
     Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
         "older policy schema rejects saved crate option values");
-    Verify(saved.ValidHeader(5, NativeSave::VariableVersion()) &&
-        !saved.ValidHeader(1, NativeSave::VariableVersion()),
+    Verify(saved.ValidHeader(69, NativeSave::VariableVersion()) &&
+        !saved.ValidHeader(65, NativeSave::VariableVersion()),
         "saved crate options require the crate capability");
 
     ILockBytesPtr memory;
@@ -447,19 +452,19 @@ static void CheckCrateOptionsPolicy()
 
     const auto stamp = YR::Recording::Encode(active);
     Verify((stamp.features & (PH_CRATE_OPTIONS | PH_FREE_MCV)) == (PH_CRATE_OPTIONS | PH_FREE_MCV) &&
-        !YR::Recording::PreparePlayback(stamp, 1) && !YR::Recording::Preparing(),
+        !YR::Recording::PreparePlayback(stamp, 65) && !YR::Recording::Preparing(),
         "playback requires the crate option policy capability");
-    Verify(YR::Recording::PreparePlayback(stamp, 5) &&
+    Verify(YR::Recording::PreparePlayback(stamp, 69) &&
         YR::Recording::FinishPlayback(TechnoRules()) && YR::Recording::Accept(TechnoRules()),
         "native playback carries configured crate option values");
     YR::Recording::Reset();
     auto malformed = stamp;
     malformed.features &= ~PH_CRATE_OPTIONS;
-    Verify(!YR::Recording::PreparePlayback(malformed, 5) && !YR::Recording::Preparing(),
+    Verify(!YR::Recording::PreparePlayback(malformed, 69) && !YR::Recording::Preparing(),
         "playback rejects free MCVs without crate option support");
     auto unknown = stamp;
-    unknown.features |= 1u << 31;
-    Verify(!YR::Recording::PreparePlayback(unknown, 5) && !YR::Recording::Preparing(),
+    unknown.features |= 1u << 7;
+    Verify(!YR::Recording::PreparePlayback(unknown, 69) && !YR::Recording::Preparing(),
         "playback rejects unknown crate option policy bits");
     YR::Recording::Reset();
     ClearScenarioDisplay();
@@ -494,9 +499,9 @@ static void CheckWarheadPolicy()
     Verify(TechnoFeatures(PH_NO_KILL) && WarheadPolicy::SuppressKill(&lethal) &&
         !WarheadPolicy::SuppressKill(&ordinary), "configured warheads index CanKill=false");
     const auto stamp = YR::Recording::Encode(TechnoRules());
-    Verify(!YR::Recording::PreparePlayback(stamp,5) && !YR::Recording::Preparing(),
+    Verify(!YR::Recording::PreparePlayback(stamp,69) && !YR::Recording::Preparing(),
         "playback requires the warhead policy capability");
-    Verify(YR::Recording::PreparePlayback(stamp,7),"prepare playback with the warhead policy capability");
+    Verify(YR::Recording::PreparePlayback(stamp,71),"prepare playback with the warhead policy capability");
     YR::Recording::Reset();
     int damage = 30;
     unit.ObjectClass::Take_Damage(damage, 0, &lethal);
@@ -674,9 +679,9 @@ static void CheckWeaponPolicy()
 
     const auto stamp = YR::Recording::Encode(TechnoRules());
     Verify((stamp.features & PH_BURST_NO_DELAY) &&
-        !YR::Recording::PreparePlayback(stamp, 7) && !YR::Recording::Preparing(),
+        !YR::Recording::PreparePlayback(stamp, 71) && !YR::Recording::Preparing(),
         "playback requires the no-delay burst capability");
-    Verify(YR::Recording::PreparePlayback(stamp, 15),
+    Verify(YR::Recording::PreparePlayback(stamp, 79),
         "prepare playback with the no-delay burst capability");
     Verify(YR::Recording::FinishPlayback(TechnoRules()) &&
         YR::Recording::Accept(TechnoRules()),
@@ -727,11 +732,16 @@ static void CheckTimerPolicy()
     rules.Put_String("General", "NoRearm.Temporal", "no");
     rules.Put_String("General", "NoReload.UnderEMP", "no");
     rules.Put_String("General", "NoReload.Temporal", "yes");
-    UnitTypeClass inherited("P4_TIMER_INHERITED"), overridden("P4_TIMER_OVERRIDDEN");
+    UnitTypeClass inherited("P4_TIMER_INHERITED"), overridden("P4_TIMER_OVERRIDDEN"),
+        both("P4_TIMER_BOTH");
     rules.Put_String(overridden.Name(), "NoRearm.UnderEMP", "no");
     rules.Put_String(overridden.Name(), "NoRearm.Temporal", "yes");
     rules.Put_String(overridden.Name(), "NoReload.UnderEMP", "yes");
     rules.Put_String(overridden.Name(), "NoReload.Temporal", "no");
+    rules.Put_String(both.Name(), "NoRearm.UnderEMP", "yes");
+    rules.Put_String(both.Name(), "NoRearm.Temporal", "yes");
+    rules.Put_String(both.Name(), "NoReload.UnderEMP", "yes");
+    rules.Put_String(both.Name(), "NoReload.Temporal", "yes");
     ConfigureScenarioDisplay(nullptr);
     Verify((TechnoPolicy::Capabilities() & 16u) &&
         (TechnoRules().features & pauses) == pauses,
@@ -746,32 +756,38 @@ static void CheckTimerPolicy()
     vehicle.Class = &inherited;
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, true);
+    TechnoPolicy::FreezeTimers(vehicle, true, false);
     Verify(vehicle.Arm.Value() == 21 && vehicle.ReloadTimer.Value() == 30,
         "EMP pauses only the inherited rearm countdown");
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, false);
+    TechnoPolicy::FreezeTimers(vehicle, false, true);
     Verify(vehicle.Arm.Value() == 20 && vehicle.ReloadTimer.Value() == 31,
         "temporal pause affects only the inherited reload countdown");
     vehicle.Class = &overridden;
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, true);
+    TechnoPolicy::FreezeTimers(vehicle, true, false);
     Verify(vehicle.Arm.Value() == 20 && vehicle.ReloadTimer.Value() == 31,
         "explicit type timer overrides invert both EMP settings");
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, false);
+    TechnoPolicy::FreezeTimers(vehicle, false, true);
     Verify(vehicle.Arm.Value() == 21 && vehicle.ReloadTimer.Value() == 30,
         "explicit type timer overrides invert both temporal settings");
+    vehicle.Class = &both;
+    vehicle.Arm = 20;
+    vehicle.ReloadTimer = 30;
+    TechnoPolicy::FreezeTimers(vehicle, true, true);
+    Verify(vehicle.Arm.Value() == 21 && vehicle.ReloadTimer.Value() == 31,
+        "simultaneous EMP and temporal pause advances each timer once");
     vehicle.Arm.Stop();
     const int stopped = vehicle.Arm.Value();
-    TechnoPolicy::FreezeTimers(vehicle, false);
+    TechnoPolicy::FreezeTimers(vehicle, false, true);
     Verify(!vehicle.Arm.Is_Active() && vehicle.Arm.Value() == stopped,
         "an inactive timer remains stopped while its policy is paused");
     vehicle.Arm = 0;
-    TechnoPolicy::FreezeTimers(vehicle, false);
+    TechnoPolicy::FreezeTimers(vehicle, false, true);
     Verify(vehicle.Arm.Is_Active() && vehicle.Arm.Value() == 0,
         "a completed timer remains completed while its policy is paused");
     vehicle.Class = nullptr;
@@ -812,7 +828,7 @@ static void CheckTimerPolicy()
     vehicle.Class = &overridden;
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, false);
+    TechnoPolicy::FreezeTimers(vehicle, false, true);
     Verify(vehicle.Arm.Value() == 20 && vehicle.ReloadTimer.Value() == 30,
         "clearing rules releases the timer pause lookup");
     {
@@ -822,7 +838,7 @@ static void CheckTimerPolicy()
     Verify(TechnoRules() == active, "restored timer policy retains its digest");
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, false);
+    TechnoPolicy::FreezeTimers(vehicle, false, true);
     Verify(vehicle.Arm.Value() == 21 && vehicle.ReloadTimer.Value() == 30,
         "restored timer policy retains its type override");
     ClearScenarioDisplay();
@@ -834,12 +850,496 @@ static void CheckTimerPolicy()
     vehicle.Class = &inherited;
     vehicle.Arm = 20;
     vehicle.ReloadTimer = 30;
-    TechnoPolicy::FreezeTimers(vehicle, true);
+    TechnoPolicy::FreezeTimers(vehicle, true, false);
     Verify(vehicle.Arm.Value() == 20 && vehicle.ReloadTimer.Value() == 30 &&
         !(plain.features & pauses), "ordinary rules leave both timers running");
     vehicle.Class = nullptr;
     ClearScenarioDisplay();
     RuleINI = original;
+}
+
+static void CheckBuildingWaypointsPolicy(HouseClass& player)
+{
+    using namespace GameExtensions;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules", "HealBaseNoScatter", "no");
+    BuildingTypeClass buildingType("P4BW_BUILDING");
+    Verify(!TechnoFeatures(PH_BUILDING_WAYPOINTS) && !buildingType.CanUseWaypoint(),
+        "building waypoints default off");
+
+    rules.Put_String("General", "BuildingWaypoints", "yes");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(TechnoFeatures(PH_BUILDING_WAYPOINTS) && buildingType.CanUseWaypoint(),
+        "building waypoints policy reaches building types");
+
+    struct Site final : BuildingClass {
+        Site(BuildingTypeClass& type, HouseClass& house) : BuildingClass(&type, &house) {
+            IsDown = IsDiscoveredByPlayer = IsActive = true;
+            Strength = 100;
+            IsInLimbo = false;
+            CurrentMission = MISSION_GUARD;
+            MissionQueue = MISSION_NONE;
+        }
+        ~Site() override {
+            IsDown = false;
+            IsInLimbo = true;
+            if (!GameActive && CountedAsOwned && House) House->Tracking_Remove(this);
+        }
+    } site(buildingType, player);
+    CellClass tile;
+    tile.CellID = Cell(0, 0);
+    const int length = Map.Array.Length();
+    if (!length) Map.Array.Resize(1);
+    auto* savedTile = length ? Map.Array[0] : nullptr;
+    Map.Array[0] = &tile;
+    const bool planning = PlanningNodeClass::PlanningModeActive;
+    PlanningNodeClass::PlanningModeActive = true;
+    const int before = OutList.Count;
+    site.Active_Click_With(ACTION_MOVE, Cell(0, 0), Cell(0, 0), false);
+    Verify(OutList.Count == before,
+        "building waypoints suppress non-attack cell commands while planning");
+    PlanningNodeClass::PlanningModeActive = false;
+    Verify(site.Active_Click_With(ACTION_MOVE, Cell(0, 0), Cell(0, 0), false),
+        "ordinary building cell commands remain active outside planning");
+    const auto toBuild = buildingType.ToBuild;
+    buildingType.ToBuild = RTTI_UNITTYPE;
+    PlanningNodeClass::PlanningModeActive = true;
+    const int beforeObject = OutList.Count;
+    Verify(site.Active_Click_With(ACTION_SELF, &site, false) &&
+        OutList.Count == beforeObject,
+        "building waypoints suppress non-attack object commands while planning");
+    PlanningNodeClass::PlanningModeActive = false;
+    Verify(site.Active_Click_With(ACTION_SELF, &site, false) &&
+        OutList.Count > beforeObject,
+        "ordinary building object commands remain active outside planning");
+    buildingType.ToBuild = toBuild;
+    if (!before) OutList.Init();
+    PlanningNodeClass::PlanningModeActive = planning;
+    Map.Array[0] = savedTile;
+    if (!length) Map.Array.Resize(0);
+
+    NativeSave::PolicyBlock snapshot;
+    const auto active = TechnoRules();
+    Verify(NativeSave::CapturePolicy(snapshot) &&
+        (snapshot.header.globalFeatures & PH_BUILDING_WAYPOINTS) &&
+        snapshot.ValidEntries(), "save building waypoint policy");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory, STGM_CREATE | STGM_READWRITE |
+            STGM_SHARE_EXCLUSIVE, 0, &file)) &&
+        snapshot.Write(file) &&
+        loaded.Read(file, NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        (loaded.header.globalFeatures & PH_BUILDING_WAYPOINTS) && loaded.ValidEntries(),
+        "building waypoint policy round trips through structured storage");
+    auto invalid = snapshot;
+    invalid.header.schema = 19;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion()),
+        "building waypoint policy rejects the previous policy schema");
+    invalid = snapshot;
+    invalid.header.globalFeatures |= 1u << 31;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion()),
+        "building waypoint policy rejects unknown global feature bits");
+
+    const auto stamp = YR::Recording::Encode(active);
+    auto waypointStamp = stamp;
+    waypointStamp.features &= ~uint32_t(PH_ADJACENT_WALL_DAMAGE);
+    auto waypointRules = active;
+    waypointRules.features &= ~uint32_t(PH_ADJACENT_WALL_DAMAGE);
+    Verify((waypointStamp.features & PH_BUILDING_WAYPOINTS) &&
+        YR::Recording::PreparePlayback(waypointStamp, 5u) &&
+        YR::Recording::FinishPlayback(waypointRules) && YR::Recording::Accept(waypointRules),
+        "building waypoint playback needs only existing policy capabilities");
+    YR::Recording::Reset();
+
+    rules.Put_String("General", "BuildingWaypoints", "no");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(!TechnoFeatures(PH_BUILDING_WAYPOINTS),
+        "explicit rules false disables building waypoints");
+    map.Put_String("General", "BuildingWaypoints", "yes");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoFeatures(PH_BUILDING_WAYPOINTS) && buildingType.CanUseWaypoint(),
+        "map building waypoint rules override the rules layer");
+    {
+        NativeSave::PolicyRestore restoring(snapshot);
+        ConfigureScenarioDisplay(nullptr);
+    }
+    Verify(TechnoFeatures(PH_BUILDING_WAYPOINTS) && TechnoRules() == active,
+        "restoring saved building waypoint policy retains its digest");
+    ClearScenarioDisplay();
+    Verify(!TechnoFeatures(PH_BUILDING_WAYPOINTS) && !buildingType.CanUseWaypoint(),
+        "clearing rules releases building waypoint policy");
+    RuleINI = original;
+}
+
+static void CheckAdjacentWallPolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    UnitTypeClass type("P4ADJWALL");
+    ClearScenarioDisplay();
+    Verify(TechnoPolicy::AdjacentWallDamage(77) == 77,
+        "adjacent wall damage falls back to the supplied native value before configuration");
+    Verify((TechnoPolicy::Capabilities() & 64u) != 0,
+        "configured adjacent wall damage publishes its capability");
+
+    rules.Put_String("CombatDamage", "AdjacentWallDamage", "300");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    Verify((active.features & PH_ADJACENT_WALL_DAMAGE) != 0,
+        "configured adjacent wall damage publishes its policy flag");
+    Verify(TechnoPolicy::AdjacentWallDamage(200) == 300,
+        "configured adjacent wall damage replaces the native recursion value");
+
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved) &&
+        (saved.header.globalFeatures & PH_ADJACENT_WALL_DAMAGE) &&
+        saved.header.adjacentWallDamage == 300 &&
+        saved.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        saved.ValidEntries(), "capture configured adjacent wall damage policy");
+    auto invalid = saved;
+    invalid.header.globalFeatures &= ~unsigned(PH_ADJACENT_WALL_DAMAGE);
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
+        "adjacent wall damage requires its global policy flag");
+    invalid = saved;
+    --invalid.header.schema;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
+        "older policy schema rejects saved adjacent wall damage");
+    invalid = saved;
+    invalid.header.globalFeatures |= PH_CRATE_REROLL;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
+        "unknown global feature rejects saved adjacent wall damage");
+    Verify(saved.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        !saved.ValidHeader(NativeSave::PolicyVersion() & ~64u, NativeSave::VariableVersion()),
+        "saved adjacent wall damage requires the wall damage capability");
+
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            0, &file)) && saved.Write(file) &&
+        loaded.Read(file, NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        loaded.header.adjacentWallDamage == 300 && loaded.header.globalFeatures == saved.header.globalFeatures &&
+        loaded.ValidEntries(), "adjacent wall damage round trips through structured storage");
+    {
+        NativeSave::PolicyBlock incompatible;
+        Verify(!incompatible.Read(file, NativeSave::PolicyVersion() & ~64u, NativeSave::VariableVersion()),
+            "older policy capability rejects saved adjacent wall damage");
+    }
+
+    map.Put_String("CombatDamage", "AdjacentWallDamage", "0");
+    ConfigureScenarioDisplay(&map);
+    NativeSave::PolicyBlock zero;
+    Verify(TechnoPolicy::AdjacentWallDamage(200) == 0 && TechnoRules().digest != active.digest &&
+        NativeSave::CapturePolicy(zero) && zero.header.adjacentWallDamage == 0 &&
+        zero.ValidHeader(NativeSave::PolicyVersion(), NativeSave::VariableVersion()),
+        "zero adjacent wall damage is stored rather than treated as the native default");
+    map.Put_String("CombatDamage", "AdjacentWallDamage", "-1");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoPolicy::AdjacentWallDamage(200) == -1 && TechnoRules().digest != active.digest,
+        "negative adjacent wall damage is preserved without clamping");
+    map.Put_String("CombatDamage", "AdjacentWallDamage", "invalid");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoPolicy::AdjacentWallDamage(200) == 300 && TechnoRules() == active,
+        "invalid map adjacent wall damage falls back to the rules value");
+
+    ClearScenarioDisplay();
+    Verify(TechnoPolicy::AdjacentWallDamage(77) == 77 && !TechnoFeatures(PH_ADJACENT_WALL_DAMAGE),
+        "clearing adjacent wall damage restores the supplied native value");
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == active && TechnoPolicy::AdjacentWallDamage(200) == 300,
+        "restoring adjacent wall damage keeps the value and policy digest");
+
+    const auto stamp = YR::Recording::Encode(active);
+    Verify((stamp.features & PH_ADJACENT_WALL_DAMAGE) &&
+        !YR::Recording::PreparePlayback(stamp, NativeSave::PolicyVersion() & ~64u) &&
+        !YR::Recording::Preparing(), "playback requires the wall damage policy capability");
+    Verify(YR::Recording::PreparePlayback(stamp, NativeSave::PolicyVersion()) &&
+        YR::Recording::FinishPlayback(TechnoRules()) && YR::Recording::Accept(TechnoRules()),
+        "native playback carries configured adjacent wall damage");
+    YR::Recording::Reset();
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
+static void CheckEngineerPolicy(HouseClass& player)
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules", "HealBaseNoScatter", "no");
+    InfantryTypeClass engineerType("P4ENGINEER");
+    BuildingTypeClass buildingType("P4REPAIRBASE");
+    buildingType.MaxStrength = 1000;
+    BuildingClass site;
+    site.Class = &buildingType;
+    site.House = &player;
+
+    Verify(EngineerRepairHealth(400,1000,0) == 1000 &&
+        EngineerRepairHealth(400,1000,250) == 650 &&
+        EngineerRepairHealth(950,1000,250) == 1000 &&
+        EngineerRepairHealth(400,1000,-20) == 600 &&
+        EngineerRepairHealth(900,1000,-100) == 1000 &&
+        EngineerRepairHealth(0,0,50) == 0,
+        "engineer repair amounts respect full, bounded and percentage modes");
+    ClearScenarioDisplay();
+    Verify((TechnoPolicy::Capabilities() & 128u) != 0 &&
+        !TechnoPolicy::EngineerRenovate(site,&engineerType),
+        "unconfigured engineer repair retains the native renovation path");
+
+    const auto originalSound = Rule->BuildingRepairedSound;
+    Rule->BuildingRepairedSound = -1;
+    rules.Put_String(engineerType.Name(),"EngineerRepairAmount","250");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    Verify((active.features & PH_ENGINEER_REPAIR) != 0,
+        "configured engineer repair publishes its summary feature");
+    site.Strength = 400;
+    site.EstimatedHealth = 400;
+    site.IsDamagedAnims = true;
+    Verify(TechnoPolicy::EngineerRenovate(site,&engineerType) &&
+        site.Strength == 650 && site.EstimatedHealth == 650 && !site.IsDamagedAnims,
+        "engineer repair applies its positive amount and updates the damaged animation state");
+
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved), "capture the configured engineer repair policy");
+    const auto offset = saved.Offset(YR_TECHNO_INFANTRY) + engineerType.Fetch_Heap_ID();
+    Verify(saved.ValidEntries(), "saved engineer repair policy entries validate");
+    Verify(saved.data.at(offset).engineerRepairAmount == 250,
+        "save the configured engineer repair amount");
+    Verify(saved.header.globalFeatures == policyDefaults,
+        "engineer repair adds no global feature to the saved header");
+    Verify((saved.header.globalFeatures & PH_ENGINEER_REPAIR) == 0,
+        "engineer repair summary bit is excluded from global policy features");
+    Verify((saved.data.at(offset).flags & PH_ENGINEER_REPAIR) == 0,
+        "engineer repair summary bit is not stored in type policy flags");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr,TRUE,&memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
+        saved.Write(file) &&
+        loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
+        loaded.ValidEntries() && loaded.data.at(offset).engineerRepairAmount == 250,
+        "engineer repair amount round trips through structured storage");
+    {
+        NativeSave::PolicyBlock incompatible;
+        Verify(!incompatible.Read(file,NativeSave::PolicyVersion() & ~128u,NativeSave::VariableVersion()),
+            "older policy capability rejects saved engineer repair amounts");
+    }
+    auto invalid = saved;
+    --invalid.header.schema;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(),NativeSave::VariableVersion()),
+        "previous policy schema rejects saved engineer repair amounts");
+    invalid = saved;
+    invalid.header.globalFeatures |= PH_ENGINEER_REPAIR;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(),NativeSave::VariableVersion()),
+        "engineer repair summary bit is not a global feature");
+
+    map.Put_String(buildingType.Name(),"EngineerRepairAmount","-20");
+    ConfigureScenarioDisplay(&map);
+    site.Strength = 400;
+    site.EstimatedHealth = 400;
+    site.IsDamagedAnims = true;
+    Verify(TechnoPolicy::EngineerRenovate(site,&engineerType) &&
+        site.Strength == 600 && site.EstimatedHealth == 600 && !site.IsDamagedAnims,
+        "map engineer repair amount overrides the engineer and uses the smaller result");
+    map.Put_String(buildingType.Name(),"EngineerRepairAmount","invalid");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoRules() == active,
+        "invalid map engineer repair amount retains the rules value");
+
+    ClearScenarioDisplay();
+    rules.Clear();
+    map.Clear();
+    rules.Put_String(buildingType.Name(),"BuildingRepairedSound","none");
+    ConfigureScenarioDisplay(nullptr);
+    const auto soundOnly = TechnoRules();
+    Verify(!(soundOnly.features & PH_ENGINEER_REPAIR),
+        "repair sound override does not enable repair-amount simulation");
+    site.Strength = 400;
+    site.EstimatedHealth = 400;
+    site.IsDamagedAnims = true;
+    Verify(TechnoPolicy::EngineerRenovate(site,&engineerType) &&
+        site.Strength == 1000 && site.EstimatedHealth == 1000 && !site.IsDamagedAnims,
+        "repair sound override selects the custom renovation path with a full repair");
+    ClearScenarioDisplay();
+    rules.Clear();
+    rules.Put_String(buildingType.Name(),"EngineerRepairAmount","0");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(!TechnoPolicy::EngineerRenovate(site,&engineerType) &&
+        !(TechnoRules().features & PH_ENGINEER_REPAIR),
+        "zero engineer repair amount retains the native renovation path");
+
+    ClearScenarioDisplay();
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == active, "restoring engineer repair policy retains its digest");
+    site.Strength = 400;
+    site.EstimatedHealth = 400;
+    site.IsDamagedAnims = true;
+    Verify(TechnoPolicy::EngineerRenovate(site,&engineerType) && site.Strength == 650,
+        "restoring engineer repair policy retains its amount");
+    const auto stamp = YR::Recording::Encode(active);
+    const auto capabilities = TechnoPolicy::Capabilities();
+    Verify((stamp.features & PH_ENGINEER_REPAIR) &&
+        !YR::Recording::PreparePlayback(stamp,capabilities & ~128u) && !YR::Recording::Preparing(),
+        "playback requires the engineer repair policy capability");
+    Verify(YR::Recording::PreparePlayback(stamp,capabilities) &&
+        YR::Recording::FinishPlayback(active) && YR::Recording::Accept(active),
+        "native playback carries configured engineer repair amounts");
+    YR::Recording::Reset();
+    ClearScenarioDisplay();
+    Rule->BuildingRepairedSound = originalSound;
+    site.Class = nullptr;
+    site.House = nullptr;
+    RuleINI = original;
+    Session.Type = mode;
+}
+
+static void CheckCrateRerollPolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules", "HealBaseNoScatter", "no");
+    UnitTypeClass active("P4CRATEREROLL"), ordinary("P4CRATEREROLLOFF");
+    ClearScenarioDisplay();
+    Verify(!TechnoPolicy::CrateGoodieRerollChance(&active) &&
+        !TechnoPolicy::CrateGoodieRerollChance(&ordinary) &&
+        !TechnoFeatures(PH_CRATE_REROLL),
+        "random crate reroll defaults to off");
+
+    rules.Put_String(active.Name(), "CrateGoodie.RerollChance", "0.25");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(TechnoPolicy::CrateGoodieRerollChance(&active) == 0.25f &&
+        !TechnoPolicy::CrateGoodieRerollChance(&ordinary) &&
+        (TechnoPolicy::Capabilities() & 32u) &&
+        (TechnoRules().features & PH_CRATE_REROLL),
+        "rules configure CrateGoodie.RerollChance and publish its capability");
+    Verify(!CrateRerollKeeps(0.25f, 536870912) && CrateRerollKeeps(0.25f, 536870913) &&
+        !CrateRerollKeeps(1.0f, 2147483647),
+        "a random roll above the chance keeps the candidate");
+
+    map.Put_String(active.Name(), "CrateGoodie.RerollChance", "0");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoPolicy::CrateGoodieRerollChance(&active) &&
+        !TechnoFeatures(PH_CRATE_REROLL),
+        "a zero map reroll chance overrides rules and removes the feature");
+    map.Put_String(active.Name(), "CrateGoodie.RerollChance", "bad");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoPolicy::CrateGoodieRerollChance(&active) == 0.25f,
+        "an invalid map reroll chance retains the rules value");
+    map.Put_String(active.Name(), "CrateGoodie.RerollChance", "2");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoPolicy::CrateGoodieRerollChance(&active) == 1.0f,
+        "a map reroll chance above one is clamped to one");
+    const auto activeRules = TechnoRules();
+
+    NativeSave::PolicyBlock snapshot;
+    Verify(NativeSave::CapturePolicy(snapshot) &&
+        snapshot.header.unitCrateRerolls == snapshot.header.counts[YR_TECHNO_UNIT] &&
+        snapshot.unitCrateRerollValues.size() == snapshot.header.unitCrateRerolls &&
+        snapshot.ValidEntries(), "save every unit's random crate reroll chance");
+    bool savedOne = false;
+    for (const auto bits : snapshot.unitCrateRerollValues) savedOne |= bits == 0x3f800000u;
+    Verify(savedOne, "a one-valued reroll chance stores its binary32 representation");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory, STGM_CREATE | STGM_READWRITE |
+            STGM_SHARE_EXCLUSIVE, 0, &file)) &&
+        snapshot.Write(file) &&
+        loaded.Read(file, NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        loaded.header.unitCrateRerolls == snapshot.header.unitCrateRerolls &&
+        loaded.unitCrateRerollValues == snapshot.unitCrateRerollValues &&
+        loaded.ValidEntries(), "random crate reroll chances round trip through structured storage");
+    {
+        NativeSave::PolicyBlock incompatible;
+        Verify(!incompatible.Read(file, NativeSave::PolicyVersion() & ~32u,
+            NativeSave::VariableVersion()), "older policy capability rejects saved reroll chances");
+    }
+    NativeSave::PolicyBlock invalid = snapshot;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion() & ~32u),
+        "saved reroll chances require their policy capability");
+    invalid = snapshot;
+    invalid.header.unitCrateRerolls = 0;
+    Verify(!invalid.ValidEntries(), "reroll chance values require their saved count");
+    invalid = snapshot;
+    invalid.header.unitCrateRerolls = snapshot.header.counts[YR_TECHNO_UNIT] + 1;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion()),
+        "reroll chance counts must match the saved units");
+    invalid = snapshot;
+    invalid.unitCrateRerollValues[0] = 0x3f800001u;
+    Verify(!invalid.ValidEntries(), "saved reroll chances must be binary32 values in zero to one");
+    invalid = snapshot;
+    for (auto& bits : invalid.unitCrateRerollValues) bits = 0;
+    Verify(!invalid.ValidEntries(), "saved reroll chances must include an enabled value");
+
+    const auto stamp = YR::Recording::Encode(activeRules);
+    const auto capabilities = TechnoPolicy::Capabilities();
+    Verify((stamp.features & PH_CRATE_REROLL) &&
+        !YR::Recording::PreparePlayback(stamp, capabilities & ~32u) &&
+        !YR::Recording::Preparing(), "playback requires the crate reroll capability");
+    Verify(YR::Recording::PreparePlayback(stamp, capabilities) &&
+        YR::Recording::FinishPlayback(activeRules) &&
+        YR::Recording::Accept(activeRules), "native playback carries random crate reroll chances");
+    YR::Recording::Reset();
+
+    ClearScenarioDisplay();
+    Verify(!TechnoPolicy::CrateGoodieRerollChance(&active) &&
+        !TechnoFeatures(PH_CRATE_REROLL), "clearing rules releases random crate reroll policy");
+    {
+        NativeSave::PolicyRestore restoring(snapshot);
+        ConfigureScenarioDisplay(nullptr);
+    }
+    Verify(TechnoRules() == activeRules && TechnoPolicy::CrateGoodieRerollChance(&active) == 1.0f &&
+        !TechnoPolicy::CrateGoodieRerollChance(&ordinary),
+        "restoring random crate reroll chances keeps their lookup and digest");
+    ClearScenarioDisplay();
+
+    rules.Clear();
+    map.Clear();
+    ConfigureScenarioDisplay(nullptr);
+    const auto plain = TechnoRules();
+    Verify(!(plain.features & PH_CRATE_REROLL) &&
+        !TechnoPolicy::CrateGoodieRerollChance(&active),
+        "unconfigured units leave random crate reroll policy clear");
+    NativeSave::PolicyBlock savedPlain;
+    Verify(NativeSave::CapturePolicy(savedPlain) && !savedPlain.header.unitCrateRerolls &&
+        savedPlain.unitCrateRerollValues.empty(),
+        "save omits unused reroll chance entries");
+    ClearScenarioDisplay();
+    {
+        NativeSave::PolicyRestore restoring(savedPlain);
+        ConfigureScenarioDisplay(nullptr);
+    }
+    Verify(TechnoRules() == plain && !TechnoFeatures(PH_CRATE_REROLL),
+        "restoring unused reroll chance entries preserves the rule digest");
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
 }
 
 static void CheckBerzerkPolicy()
@@ -941,7 +1441,7 @@ static void CheckBerzerkPolicy()
     NativeSave::PolicyBlock savedPolicy;
     Verify((TechnoRules().features & (PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK)) ==
         PH_BERZERK_TARGETING && NativeSave::CapturePolicy(savedPolicy) &&
-        savedPolicy.header.globalFeatures == (crateDefaults | PH_BERZERK_TARGETING) && savedPolicy.ValidEntries(),
+        savedPolicy.header.globalFeatures == (policyDefaults | PH_BERZERK_TARGETING) && savedPolicy.ValidEntries(),
         "save an active empty Berzerk target mask");
     ILockBytesPtr memory;
     IStoragePtr file;
@@ -950,7 +1450,7 @@ static void CheckBerzerkPolicy()
         SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
         savedPolicy.Write(file) &&
         loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
-        loaded.header.globalFeatures == (crateDefaults | PH_BERZERK_TARGETING) && loaded.ValidEntries(),
+        loaded.header.globalFeatures == (policyDefaults | PH_BERZERK_TARGETING) && loaded.ValidEntries(),
         "Berzerk targeting policy round trips through structured storage");
     NativeSave::PolicyBlock stale = loaded;
     --stale.header.schema;
@@ -986,16 +1486,16 @@ static void CheckBerzerkPolicy()
     const auto stamp = YR::Recording::Encode(active);
     Verify((stamp.features & (PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK)) ==
         (PH_BERZERK_TARGETING | (4u << PH_BERZERK_TARGETING_SHIFT)) &&
-        YR::Recording::PreparePlayback(stamp,5) && YR::Recording::FinishPlayback(active) &&
+        YR::Recording::PreparePlayback(stamp,69) && YR::Recording::FinishPlayback(active) &&
         YR::Recording::Accept(active), "native playback carries canonical Berzerk targeting");
     auto noncanonical = stamp;
     noncanonical.features = (noncanonical.features & ~uint32_t(PH_BERZERK_TARGETING_MASK)) |
         PH_BERZERK_TARGETING_MASK;
-    Verify(!YR::Recording::PreparePlayback(noncanonical,5) && !YR::Recording::Preparing(),
+    Verify(!YR::Recording::PreparePlayback(noncanonical,69) && !YR::Recording::Preparing(),
         "playback rejects explicit all Berzerk target houses");
     noncanonical = stamp;
     noncanonical.features &= ~uint32_t(PH_BERZERK_TARGETING);
-    Verify(!YR::Recording::PreparePlayback(noncanonical,5) && !YR::Recording::Preparing(),
+    Verify(!YR::Recording::PreparePlayback(noncanonical,69) && !YR::Recording::Preparing(),
         "playback rejects Berzerk target bits without the active feature");
     YR::Recording::Reset();
 
@@ -1030,13 +1530,13 @@ static void CheckBerzerkPolicy()
     const auto crateActive = TechnoRules();
     savedPolicy = {};
     Verify(NativeSave::CapturePolicy(savedPolicy) &&
-        savedPolicy.header.globalFeatures == (crateDefaults | PH_CRATE_ONLY_ON_LAND) &&
+        savedPolicy.header.globalFeatures == (policyDefaults | PH_CRATE_ONLY_ON_LAND) &&
         savedPolicy.ValidEntries(), "save land-only random crate placement policy");
     loaded = {};
     Verify(SUCCEEDED(StgCreateDocfileOnILockBytes(memory,STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE,0,&file)) &&
         savedPolicy.Write(file) &&
         loaded.Read(file,NativeSave::PolicyVersion(),NativeSave::VariableVersion()) &&
-        loaded.header.globalFeatures == (crateDefaults | PH_CRATE_ONLY_ON_LAND) && loaded.ValidEntries(),
+        loaded.header.globalFeatures == (policyDefaults | PH_CRATE_ONLY_ON_LAND) && loaded.ValidEntries(),
         "land-only crate placement policy round trips through structured storage");
     invalid = savedPolicy;
     invalid.header.globalFeatures = PH_CRATE_ONLY_ON_LAND | (1u << 31);
@@ -1055,12 +1555,12 @@ static void CheckBerzerkPolicy()
         "restoring saved crate placement keeps its policy summary");
     const auto crateStamp = YR::Recording::Encode(TechnoRules());
     Verify((crateStamp.features & PH_CRATE_ONLY_ON_LAND) &&
-        YR::Recording::PreparePlayback(crateStamp,5) &&
+        YR::Recording::PreparePlayback(crateStamp,69) &&
         YR::Recording::FinishPlayback(TechnoRules()) && YR::Recording::Accept(TechnoRules()),
         "native playback carries land-only random crate placement");
     auto unknownCrateStamp = crateStamp;
-    unknownCrateStamp.features |= 1u << 31;
-    Verify(!YR::Recording::PreparePlayback(unknownCrateStamp,5) && !YR::Recording::Preparing(),
+    unknownCrateStamp.features |= 1u << 7;
+    Verify(!YR::Recording::PreparePlayback(unknownCrateStamp,69) && !YR::Recording::Preparing(),
         "playback rejects unknown crate policy feature bits");
     YR::Recording::Reset();
     ClearScenarioDisplay();
@@ -1113,12 +1613,12 @@ static void CheckBerzerkPolicy()
         "restoring saved base healing keeps its policy summary");
     const auto healStamp = YR::Recording::Encode(TechnoRules());
     Verify((healStamp.features & PH_HEAL_BASE_NO_SCATTER) &&
-        YR::Recording::PreparePlayback(healStamp,5) &&
+        YR::Recording::PreparePlayback(healStamp,69) &&
         YR::Recording::FinishPlayback(TechnoRules()) && YR::Recording::Accept(TechnoRules()),
         "native playback carries scatter-free base healing");
     auto unknownHealStamp = healStamp;
-    unknownHealStamp.features |= 1u << 31;
-    Verify(!YR::Recording::PreparePlayback(unknownHealStamp,5) && !YR::Recording::Preparing(),
+    unknownHealStamp.features |= 1u << 7;
+    Verify(!YR::Recording::PreparePlayback(unknownHealStamp,69) && !YR::Recording::Preparing(),
         "playback rejects unknown base healing policy feature bits");
     YR::Recording::Reset();
     ClearScenarioDisplay();

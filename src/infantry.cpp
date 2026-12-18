@@ -982,7 +982,9 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							return;
 						}
 #endif
-						tech->Renovate();
+						if (!GameExtensions::TechnoPolicy::EngineerRenovate(*tech,Class)) {
+							tech->Renovate();
+						}
 					} else {
 						bool iscapturable = false;
 						if (tech->Fetch_RTTI() == RTTI_BUILDING) {

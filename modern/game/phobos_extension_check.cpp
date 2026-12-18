@@ -260,10 +260,14 @@ int wmain(int argc, wchar_t** argv)
     CheckYardUI(player);
     CheckManualPolicy(player);
     CheckCrateOptionsPolicy();
+    CheckCrateRerollPolicy();
     CheckBerzerkPolicy();
     CheckWarheadPolicy();
     CheckWeaponPolicy();
     CheckTimerPolicy();
+    CheckBuildingWaypointsPolicy(player);
+    CheckAdjacentWallPolicy();
+    CheckEngineerPolicy(player);
     CheckMapRules(player);
     CheckAdjacency(player);
     CheckPlacingOrders(player);
@@ -288,6 +292,7 @@ int wmain(int argc, wchar_t** argv)
     Verify(!module.FindService("Phobos.SelectedDisplay",1,1), "native HUD services released");
     Verify(!GameExtensions::TechnoPolicy::Available() &&
         !GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV) &&
+        !GameExtensions::TechnoFeatures(PH_BUILDING_WAYPOINTS) &&
         GameExtensions::TechnoPolicy::BerzerkTargeting() == 15,
         "techno policy features released on unload");
     player.Credits = 5000;

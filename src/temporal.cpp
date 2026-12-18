@@ -182,17 +182,34 @@ void TemporalClass::AI(void)
 
 	if (Owner != NULL && Owner->InOpenToppedTransport && Target != NULL) {
 		if (Owner->Center_Coord().Distance_To(Target->Center_Coord()) > (Rule->OpenToppedWarpDistance << 8)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			TechnoClass* target = Target;
+#endif
 			LetGo();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (target->TemporalTargetingMe) {
+				GameExtensions::TechnoPolicy::FreezeTimers(
+					*target, target->IsUnderEMP() || target->Deactivated, false);
+			}
+#endif
 			return;
 		}
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Target) GameExtensions::TechnoPolicy::FreezeTimers(*Target,false);
 	const int step = GetWarpPerStep();
 	if (Target && !step) {
+		// A successor takes over the temporal pause after this attacker detaches.
+		if (PrevTemporal) {
+			GameExtensions::TechnoPolicy::FreezeTimers(
+				*Target, Target->IsUnderEMP() || Target->Deactivated, true);
+		}
 		LetGo();
 		return;
+	}
+	if (Target) {
+		GameExtensions::TechnoPolicy::FreezeTimers(
+			*Target, Target->IsUnderEMP() || Target->Deactivated, true);
 	}
 	WarpRemaining = WarpRemaining > step ? WarpRemaining - step : 0;
 #else

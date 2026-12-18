@@ -9,6 +9,7 @@
 #include "builtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
+#include "game/extensions/techno_policy.h"
 #endif
 #include "_map.h"
 #include "_mixfile.h"
@@ -1917,7 +1918,11 @@ Rect BuildingTypeClass::Get_Draw_Rect(void)
 // FUNCTION: GAMEMD 0x00465910
 bool BuildingTypeClass::CanUseWaypoint(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::TechnoFeatures(PH_BUILDING_WAYPOINTS);
+#else
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00465920

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../spawn_handshake.h"
 #include "../spawn_latency.h"
+#include "../../game/extensions/techno_policy_api.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -170,7 +171,8 @@ void LoadedRules(std::uint32_t capabilities)
     Check(absent.Accept(1, first.bytes, first.size) && absent.Failed() &&
         changed.Accept(1, first.bytes, first.size) && changed.Failed(), "missing or incompatible type policy");
     constexpr auto digest = 0x1122334455667788ull;
-    Check(host.LoadedRules(1, 100, 31, digest).Failed(), "cannot skip the lobby check");
+    constexpr std::uint32_t features = 31u | PH_BUILDING_WAYPOINTS;
+    Check(host.LoadedRules(1, 100, features, digest).Failed(), "cannot skip the lobby check");
     host.Accept(1, first.bytes, first.size);
     Message reply(host);
     guest.Accept(1, reply.bytes, reply.size);
@@ -178,8 +180,8 @@ void LoadedRules(std::uint32_t capabilities)
     host.Accept(1, final.bytes, final.size);
     Check(guest.Complete() && host.Complete() && guest.LoadedRules(0, 0, 0, 0).Failed() &&
         guest.LoadedRules(1, 0, 0, 0).Failed(), "required policy disappeared or failed to prepare");
-    auto left = guest.LoadedRules(1, 100, 31, digest);
-    auto right = host.LoadedRules(1, 100, 31, digest);
+    auto left = guest.LoadedRules(1, 100, features, digest);
+    auto right = host.LoadedRules(1, 100, features, digest);
     Message packet(left, "YRH2");
     Check(!right.Complete() && !left.Complete() && !right.Accept(1, final.bytes, final.size) &&
         Handshake::IsLoadedRules(packet.bytes, packet.size) && !host.Accept(1, packet.bytes, packet.size),
@@ -191,9 +193,10 @@ void LoadedRules(std::uint32_t capabilities)
             receiver.MakeDecline(wrong.bytes, sizeof wrong.bytes) == wrong.size &&
             other.Accept(1, wrong.bytes, wrong.size) && other.Failed();
     };
-    Check(rejects(guest.LoadedRules(1, 101, 31, digest)) &&
+    Check(rejects(guest.LoadedRules(1, 101, features, digest)) &&
         rejects(guest.LoadedRules(1, 100, 15, digest)) &&
-        rejects(guest.LoadedRules(1, 100, 31, digest ^ (1ull << 63))), "type count, flags and full digest");
+        rejects(guest.LoadedRules(1, 100, features ^ PH_BUILDING_WAYPOINTS, digest)) &&
+        rejects(guest.LoadedRules(1, 100, features, digest ^ (1ull << 63))), "type count, flags and full digest");
     right.Accept(1, packet.bytes, packet.size);
     Message response(right, "YRH2");
     left.Accept(1, response.bytes, response.size);
@@ -201,7 +204,7 @@ void LoadedRules(std::uint32_t capabilities)
     Message done(left, "YRH2");
     right.Accept(1, done.bytes, done.size);
     Check(right.Complete() && left.HostIndex() == 1 && right.HostIndex() == 0, "map rules confirmed");
-    auto altered = guest.LoadedRules(1, 100, 31, digest);
+    auto altered = guest.LoadedRules(1, 100, features, digest);
     response.bytes[37] = 0;
     Check(altered.Accept(1, response.bytes, response.size) && altered.Failed(), "host cannot change after load");
 }

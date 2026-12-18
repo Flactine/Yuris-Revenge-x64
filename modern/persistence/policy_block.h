@@ -20,6 +20,7 @@ inline constexpr unsigned DropShift = 8, DropMask = 31u << DropShift;
 struct PolicyEntry {
     char name[24]; // Fixed-width INI ID, no terminator when all 24 bytes are used.
     uint32_t flags;
+    int32_t engineerRepairAmount;
 };
 // 0 local, 1 global, 2 global checkpoint inherited by campaign retries.
 struct VariableEntry { int32_t index, value; };
@@ -48,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 19, semantics{}, counts[4]{};
+    uint32_t schema = 23, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -59,16 +60,19 @@ struct PolicyHeader {
     uint32_t limitGroups{}, limitTerms{};
     uint32_t globalFeatures{};
     int32_t unitCrateVehicleCap{}, freeMcvCreditsThreshold{};
+    int32_t adjacentWallDamage{};
     uint32_t warheads{};
     uint32_t weapons{};
+    uint32_t unitCrateRerolls{};
     uint32_t checksum{};
 };
-static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 140 && sizeof(PolicyEntry) == 28);
+static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 148 && sizeof(PolicyEntry) == 32);
 struct PolicyBlock {
     PolicyHeader header{};
     std::vector<PolicyEntry> data;
     std::vector<PolicyEntry> warheads;
     std::vector<PolicyEntry> weapons;
+    std::vector<uint32_t> unitCrateRerollValues;
     VariableState variables;
     ScriptListState scripts, targets;
     std::vector<PH_AIConditionNodeV1> nodes;
@@ -80,7 +84,8 @@ struct PolicyBlock {
 
     uint64_t Bytes() const {
         const auto* sizes = header.variables;
-        return (Count()+uint64_t(header.warheads)+header.weapons)*sizeof(PolicyEntry) + (uint64_t(sizes[0])+sizes[1]+sizes[2])*sizeof(VariableEntry) +
+        return (Count()+uint64_t(header.warheads)+header.weapons)*sizeof(PolicyEntry) +
+            uint64_t(header.unitCrateRerolls)*sizeof(uint32_t) + (uint64_t(sizes[0])+sizes[1]+sizes[2])*sizeof(VariableEntry) +
             (uint64_t(header.scriptGroups)+header.targetGroups)*sizeof(uint32_t) +
             (uint64_t(header.scriptSlots)+header.targetSlots)*sizeof(int32_t) +
             uint64_t(header.conditionNodes)*sizeof(PH_AIConditionNodeV1) +
@@ -105,7 +110,7 @@ struct PolicyBlock {
             PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK | PH_CRATE_ONLY_ON_LAND |
             PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV |
             PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL | PH_NO_RELOAD_UNDER_EMP |
-            PH_NO_RELOAD_TEMPORAL;
+            PH_NO_RELOAD_TEMPORAL | PH_BUILDING_WAYPOINTS | PH_ADJACENT_WALL_DAMAGE;
         if (header.globalFeatures & ~globalKnown) return false;
         if ((header.globalFeatures & (PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
             PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL)) && !(available & 16u)) return false;
@@ -113,6 +118,9 @@ struct PolicyBlock {
         if (!crateOptions && ((header.globalFeatures & PH_FREE_MCV) ||
             header.unitCrateVehicleCap || header.freeMcvCreditsThreshold)) return false;
         if (crateOptions && !(available & 4u)) return false;
+        const bool adjacentWall = (header.globalFeatures & PH_ADJACENT_WALL_DAMAGE) != 0;
+        if (adjacentWall && !(available & 64u)) return false;
+        if (!adjacentWall && header.adjacentWallDamage) return false;
         const bool berzerk = (header.globalFeatures & PH_BERZERK_TARGETING) != 0;
         if (berzerk ? (header.globalFeatures & PH_BERZERK_TARGETING_MASK) == PH_BERZERK_TARGETING_MASK :
             (header.globalFeatures & PH_BERZERK_TARGETING_MASK) != 0) return false;
@@ -125,6 +133,7 @@ struct PolicyBlock {
             (!header.limitGroups && header.limitTerms) || header.limitTerms<header.limitGroups) return false;
         if (header.warheads && !(available & 2u)) return false;
         if (header.weapons && !(available & 8u)) return false;
+        if (header.unitCrateRerolls && (!(available & 32u) || header.unitCrateRerolls != header.counts[1])) return false;
         if (header.mapVersion) {
             if ((header.mapVersion < 10 || header.mapVersion > 25) || !header.semantics || mapAvailable != header.mapVersion ||
                 (!header.conditionNodes && header.conditionEdges) || header.raidFlags > 3 || header.chronoSphere < -1 || header.chronoWarp < -1 || (!header.scriptGroups && header.scriptSlots) ||
@@ -134,7 +143,7 @@ struct PolicyBlock {
             header.chronoSphere != -1 || header.chronoWarp != -1) return false;
         return header.magic == PolicyHeader{}.magic && header.schema == PolicyHeader{}.schema && Bytes() <= (64u << 20) &&
             (header.semantics ? header.semantics == 1 && (available & 1u) :
-                Count() == 0 && !header.warheads && !header.weapons && !header.globalFeatures);
+                Count() == 0 && !header.warheads && !header.weapons && !header.unitCrateRerolls && !header.globalFeatures);
     }
     uint32_t Checksum() const {
         // Guard the category boundaries too. Both structs are padding-free.
@@ -147,6 +156,7 @@ struct PolicyBlock {
         add(data.data(),data.size()*sizeof(PolicyEntry));
         add(warheads.data(),warheads.size()*sizeof(PolicyEntry));
         add(weapons.data(),weapons.size()*sizeof(PolicyEntry));
+        add(unitCrateRerollValues.data(),unitCrateRerollValues.size()*sizeof(uint32_t));
         for (const auto& list : variables.scope) add(list.data(),list.size()*sizeof(VariableEntry));
         auto groups = [&](const ScriptListState& list) {
             add(list.ends.data(),list.ends.size()*sizeof(uint32_t));
@@ -179,6 +189,13 @@ struct PolicyBlock {
             noDelay |= (w.flags & PH_BURST_NO_DELAY) != 0;
         }
         if (!weapons.empty() && !noDelay) return false;
+        if (unitCrateRerollValues.size()!=header.unitCrateRerolls) return false;
+        bool reroll=false;
+        for (const auto bits : unitCrateRerollValues) {
+            if (bits > 0x3f800000u) return false;
+            reroll |= bits != 0;
+        }
+        if (!unitCrateRerollValues.empty() && !reroll) return false;
         const auto known = [&](int key){ return key>=0 && uint32_t(key/4)<header.counts[key%4]; };
         size_t nextTerm=0;
         int previousProduct=-1;
@@ -230,7 +247,7 @@ struct PolicyBlock {
             for (size_t i = 1; i < list.size(); ++i)
                 if (list[i-1].index >= list[i].index) return false;
         }
-        const size_t units = Offset(1), end = Offset(2);
+        const size_t units = Offset(1), end = Offset(2), buildings = Offset(3);
         constexpr unsigned timerValues = PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
             PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL;
         constexpr unsigned timerFlags = timerValues | PH_NO_REARM_UNDER_EMP_SET |
@@ -248,13 +265,14 @@ struct PolicyBlock {
                 ((e.flags & PH_NO_RELOAD_UNDER_EMP) && !(e.flags & PH_NO_RELOAD_UNDER_EMP_SET)) ||
                 ((e.flags & PH_NO_RELOAD_TEMPORAL) && !(e.flags & PH_NO_RELOAD_TEMPORAL_SET)) ||
                 ((e.flags & timerFlags) && !(available & 16u)) ||
+                (e.engineerRepairAmount && (!(available & 128u) || (i >= units && i < buildings))) ||
                 drop > 19 || (drop && header.mapVersion < 20)) return false;
         }
         return true;
     }
     bool Write(IStorage* storage) {
         if (!storage || !ValidHeader(1u | (header.warheads ? 2u : 0u) |
-            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u,header.mapVersion) ||
+            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u,header.mapVersion) ||
             Count() != data.size() || !ValidEntries()) return false;
         IStreamPtr stream;
         header.checksum = Checksum();
@@ -262,7 +280,9 @@ struct PolicyBlock {
             FAILED(Write_Exact(stream,&header,sizeof(header))) ||
             (!data.empty() && FAILED(Write_Exact(stream,data.data(),ULONG(data.size()*sizeof(PolicyEntry))))) ||
             (!warheads.empty() && FAILED(Write_Exact(stream,warheads.data(),ULONG(warheads.size()*sizeof(PolicyEntry))))) ||
-            (!weapons.empty() && FAILED(Write_Exact(stream,weapons.data(),ULONG(weapons.size()*sizeof(PolicyEntry)))))) return false;
+            (!weapons.empty() && FAILED(Write_Exact(stream,weapons.data(),ULONG(weapons.size()*sizeof(PolicyEntry))))) ||
+            (!unitCrateRerollValues.empty() && FAILED(Write_Exact(stream,unitCrateRerollValues.data(),
+                ULONG(unitCrateRerollValues.size()*sizeof(uint32_t)))))) return false;
         for (const auto& list : variables.scope)
             if (!list.empty() && FAILED(Write_Exact(stream,list.data(),ULONG(list.size()*sizeof(VariableEntry))))) return false;
         const auto write = [&](const ScriptListState& list) {
@@ -285,6 +305,7 @@ struct PolicyBlock {
             data.resize(size_t(Count()));
             warheads.resize(header.warheads);
             weapons.resize(header.weapons);
+            unitCrateRerollValues.resize(header.unitCrateRerolls);
             for (unsigned n = 0; n != 3; ++n) variables.scope[n].resize(header.variables[n]);
             scripts.ends.resize(header.scriptGroups);
             scripts.slots.resize(header.scriptSlots);
@@ -303,6 +324,8 @@ struct PolicyBlock {
             FAILED(Read_Exact(stream,warheads.data(),ULONG(warheads.size()*sizeof(PolicyEntry))))) return false;
         if (!weapons.empty() &&
             FAILED(Read_Exact(stream,weapons.data(),ULONG(weapons.size()*sizeof(PolicyEntry))))) return false;
+        if (!unitCrateRerollValues.empty() &&
+            FAILED(Read_Exact(stream,unitCrateRerollValues.data(),ULONG(unitCrateRerollValues.size()*sizeof(uint32_t))))) return false;
         for (auto& list : variables.scope)
             if (!list.empty() && FAILED(Read_Exact(stream,list.data(),ULONG(list.size()*sizeof(VariableEntry))))) return false;
         const auto read = [&](ScriptListState& list) {

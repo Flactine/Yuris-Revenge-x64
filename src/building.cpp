@@ -106,6 +106,7 @@
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "planning.h"
 #include "psystype.h"
 #include "queue.h"
 #include "revent.h"
@@ -3010,6 +3011,8 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (action != ACTION_DETONATE && !YR::Common::Orders::CanOrder(*this)) return false;
+	if (PlanningNodeClass::PlanningModeActive && action != ACTION_ATTACK &&
+		GameExtensions::TechnoFeatures(PH_BUILDING_WAYPOINTS)) return true;
 	if (action == ACTION_ENTER && Class->Fort.Trench[0] && object && object->Fetch_RTTI() == RTTI_BUILDING) {
 		Player_Assign_Mission(MISSION_ENTER, object, NULL, NULL);
 		return true;
@@ -3061,6 +3064,8 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, Cell
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!YR::Common::Orders::CanOrder(*this)) return false;
+	if (PlanningNodeClass::PlanningModeActive && action != ACTION_ATTACK &&
+		GameExtensions::TechnoFeatures(PH_BUILDING_WAYPOINTS)) return true;
 #endif
 	if (action == ACTION_ATTACK) {
 		Player_Assign_Mission(MISSION_ATTACK, &Map[cell], NULL, NULL);

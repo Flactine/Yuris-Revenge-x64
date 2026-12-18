@@ -7,7 +7,7 @@ namespace SaveFormat {
 // Radar saves the recall ring and growth queues store only live indices.
 // Mandatory versioned simulation rules stream alongside CONTENTS.
 // Version 22 persists the live path graph and mixed-type target selection order.
-inline constexpr int Version = 32;
+inline constexpr int Version = 36;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -35,7 +35,11 @@ inline constexpr int Version = 32;
 // The policy stream records burst weapons firing without inter-shot delays.
 // The policy stream records EMP and temporal timer pauses.
 // Saved warheads include acquisition and retaliation flags derived from Verses.
-inline constexpr unsigned int Layout = 0x6400003F;
+// The global policy word records building waypoint planning.
+// Unit policy values record the random crate reroll chance.
+// The global policy word records recursive adjacent wall damage.
+// Unit and building policy values record engineer repair limits.
+inline constexpr unsigned int Layout = 0x64000043;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;
