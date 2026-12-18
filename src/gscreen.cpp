@@ -232,7 +232,13 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	const auto panel = rect(g.panel);
 	hud.Fill_Rect(panel, DSurface::Build_Hicolor_Pixel(8, 12, 16));
 	hud.Draw_Rect(panel, border);
+	const bool canBack = bar.target < 0 && bar.frame > 0;
+	const bool canForward = bar.target < 0 && bar.frame < bar.last;
+	hud.Draw_Rect(rect(g.start), border);
+	hud.Draw_Rect(rect(g.back), canBack ? border : track);
 	hud.Draw_Rect(rect(g.pause), border);
+	hud.Draw_Rect(rect(g.forward), canForward ? border : track);
+	hud.Draw_Rect(rect(g.end), border);
 	hud.Draw_Rect(rect(g.slower), border);
 	hud.Draw_Rect(rect(g.faster), border);
 	hud.Fill_Rect(rect(g.timeline), track);
@@ -252,7 +258,8 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	const auto color = font->Color;
 	const auto shadow = font->DefaultColor2;
 	const int origin = font->field_20;
-	font->SetColor(static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(240, 232, 184)));
+	const auto bright = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(240, 232, 184));
+	font->SetColor(bright);
 	font->SetShadowColor(0);
 	const auto text = [&](const wchar_t* value, BarRect r) {
 		LTRBStruct area{r.x + 2, r.y + 2, r.x + r.width - 2, r.y + r.height - 2};
@@ -260,11 +267,21 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 		BitText::Instance->DrawShadow(font, &hud, value, area.Left, area.Top,
 			r.width - 4, r.height - 4, 1, 0, 0);
 	};
-	text(bar.paused ? L"Resume" : L"Pause", g.pause);
+	text(L"|<", g.start);
+	text(L">|", g.end);
+	if (g.pause.width >= 72) text(bar.paused ? L"Resume" : L"Pause", g.pause);
+	else text(bar.paused ? L">" : L"||", g.pause);
+	if (!canBack) font->SetColor(static_cast<unsigned short>(border));
+	text(L"-1", g.back);
+	font->SetColor(canForward ? bright : static_cast<unsigned short>(border));
+	text(L"+1", g.forward);
+	font->SetColor(bright);
 	text(L"-", g.slower);
 	text(L"+", g.faster);
 	wchar_t label[96];
-	if (bar.target >= 0) swprintf_s(label, L"%d fps  Seeking", bar.fps);
+	if (g.status.width < 100) swprintf_s(label, L"%d", bar.fps);
+	else if (g.status.width < 200) swprintf_s(label, L"%d fps", bar.fps);
+	else if (bar.target >= 0) swprintf_s(label, L"%d fps  Seeking", bar.fps);
 	else if (bar.checkpointFailed) swprintf_s(label, L"%d fps  Save failed", bar.fps);
 	else if (bar.checkpoint > 0) swprintf_s(label, L"%d fps  Bookmark %d", bar.fps, bar.checkpoint);
 	else swprintf_s(label, L"%d fps  [B] Bookmark", bar.fps);

@@ -15,6 +15,7 @@ struct Navigation {
     int overrideFPS = 0;
     bool paused = false;
     bool exitRequested = false;
+    bool singleStep = false;
 
     // A press may have been released by the next tick. Keep it until the
     // playback loop handles it or ClosePlayback resets the navigation state.
@@ -32,15 +33,41 @@ struct Navigation {
 
     void Seek(int now, std::int64_t frame)
     {
+        singleStep = false;
         target = int((std::clamp<std::int64_t>)(frame, 0, last));
         restarting = target < now;
         if (target == now) target = -1;
+    }
+
+    // A forward step runs an ordinary tick, including its messages and orders.
+    // Seeking would skip presentation or load a later checkpoint. A backward
+    // step needs the normal rewind path, including world and cursor restore.
+    bool RequestStep(int now, bool forward)
+    {
+        if (Seeking() || restarting || now < 0 || now > last) return false;
+        if (forward) {
+            if (now == last || singleStep) return false;
+            singleStep = true;
+        } else {
+            if (!now) return false;
+            Seek(now, now - 1);
+        }
+        return true;
+    }
+
+    // Called only after scenario holds, immediately before reading a frame.
+    bool TakeTick(bool stopped)
+    {
+        if (!singleStep) return !stopped || Seeking();
+        singleStep = false;
+        return true;
     }
 
     bool Switch(int now, int requested, const Config& cfg)
     {
         if (requested == seat || requested < -1 || requested >= 8 ||
             (requested > 0 && (cfg.mode != Mode::Network || requested >= cfg.playerCount))) return false;
+        singleStep = false;
         seat = requested;
         target = now;
         restarting = true;

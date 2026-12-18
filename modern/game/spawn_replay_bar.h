@@ -10,7 +10,7 @@ struct BarState {
     bool checkpointFailed = false;
 };
 inline BarState bar{};
-enum class BarAction { None, Pause, Faster, Slower, Seek };
+enum class BarAction { None, Pause, Faster, Slower, Seek, StepBack, StepForward };
 struct BarHit { BarAction action = BarAction::None; int frame = -1; };
 struct BarRect {
     int x{}, y{}, width{}, height{};
@@ -21,7 +21,7 @@ struct BarRect {
     }
 };
 struct BarLayout {
-    BarRect panel{}, pause{}, slower{}, faster{}, timeline{}, status{};
+    BarRect panel{}, start{}, back{}, slower{}, pause{}, faster{}, forward{}, end{}, timeline{}, status{};
 };
 inline BarLayout barLayout{};
 inline void ClearBarLayout() noexcept { barLayout = {}; }
@@ -39,10 +39,15 @@ inline BarLayout MakeBarLayout(int x, int y, int width, int height, int lineHeig
     const int left = x + (width - span) / 2, top = y + height - panelHeight - 8;
     BarLayout result;
     result.panel = {left, top, span, panelHeight};
-    result.pause = {left + 6, top + 5, 72, row};
-    result.slower = {left + 82, top + 5, 28, row};
-    result.faster = {left + 114, top + 5, 28, row};
-    result.status = {left + 148, top + 5, span - 154, row};
+    const int pauseWidth = span >= 400 ? 72 : 28;
+    result.start = {left + 6, top + 5, 28, row};
+    result.back = {left + 38, top + 5, 28, row};
+    result.slower = {left + 70, top + 5, 28, row};
+    result.pause = {left + 102, top + 5, pauseWidth, row};
+    result.faster = {left + 106 + pauseWidth, top + 5, 28, row};
+    result.forward = {left + 138 + pauseWidth, top + 5, 28, row};
+    result.end = {left + 170 + pauseWidth, top + 5, 28, row};
+    result.status = {left + 204 + pauseWidth, top + 5, span - 210 - pauseWidth, row};
     result.timeline = {left + 8, top + row + 10, span - 16, row};
     return result;
 }
@@ -58,6 +63,14 @@ inline BarHit HitBar(int x, int y) noexcept
     if (!bar.visible) { ClearBarLayout(); return {}; }
     const auto& g = barLayout;
     if (!g.panel.Contains(x, y)) return {};
+    if (bar.last > 0) {
+        if (g.start.Contains(x, y)) return {BarAction::Seek, 0};
+        if (g.end.Contains(x, y)) return {BarAction::Seek, bar.last};
+        if (bar.target < 0) {
+            if (bar.frame > 0 && g.back.Contains(x, y)) return {BarAction::StepBack, -1};
+            if (bar.frame < bar.last && g.forward.Contains(x, y)) return {BarAction::StepForward, -1};
+        }
+    }
     if (g.pause.Contains(x, y)) return {BarAction::Pause, -1};
     if (g.slower.Contains(x, y)) return {BarAction::Slower, -1};
     if (g.faster.Contains(x, y)) return {BarAction::Faster, -1};

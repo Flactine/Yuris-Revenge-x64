@@ -701,7 +701,18 @@ static void SpawnReplayChecks()
         strcpy_s(playback.replayFile, "unrelated.yrrp");
         nav.overrideFPS = 90;
         nav.paused = true;
-        Check(ready && Replay::PrepareFrame(0) && nav.Switch(1, 1, playback) && nav.restarting &&
+        Check(ready && nav.RequestStep(0, true) && nav.TakeTick(true) && Replay::PrepareFrame(0) &&
+            Replay::FrameData().crc == 0x1234 && Replay::Events().size() == 1 && !nav.TakeTick(true),
+            "stepping through a network replay reads the current orders once without jumping to a saved world");
+        Check(nav.RequestStep(1, false) && nav.restarting && nav.target == 0 &&
+            Replay::PreparePlayback(playback, error) && nav.paused && nav.overrideFPS == 90,
+            "step back reopens the same stream with pause and speed intact");
+        nav.restarting = false;
+        Check(nav.Arrived(0) && !nav.TakeTick(true) && nav.RequestStep(0, true) &&
+            nav.TakeTick(true) && Replay::PrepareFrame(0) && Replay::FrameData().crc == 0x1234 &&
+            Replay::Events().size() == 1 && !nav.TakeTick(true),
+            "step after rewind reproduces the original tick and command count");
+        Check(ready && nav.Switch(1, 1, playback) && nav.restarting &&
             !nav.Arrived(1) && Replay::PreparePlayback(playback, error) && playback.ViewIndex() == 1 &&
             playback.replayFreeCamera && !playback.replayShowSelections && playback.replayPlaybackSpeed == 90 &&
             playback.replayKeyframeInterval == 750 && playback.replayKeyframeStorageLimitMB == 96 &&

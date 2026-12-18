@@ -14,6 +14,27 @@ static void SpawnReplayControlsChecks()
     Check(navigation.exitRequested, "a focused Escape press survives until the next replay tick");
     YR::Spawn::Replay::ClosePlayback();
     Check(!navigation.exitRequested, "closing a replay clears pending exit input");
+    navigation.last = 40;
+    Check(!navigation.RequestStep(0, false) && !navigation.RequestStep(40, true) &&
+        !navigation.TakeTick(true) && navigation.TakeTick(false),
+        "out-of-range steps do not affect the playback gate");
+    Check(navigation.RequestStep(15, true) && !navigation.RequestStep(15, true) &&
+        !navigation.Seeking() && navigation.TakeTick(true) && !navigation.TakeTick(true),
+        "one paused step consumes exactly one tick even after repeated requests");
+    Check(navigation.RequestStep(15, false) && navigation.target == 14 && navigation.restarting &&
+        !navigation.RequestStep(15, true) && !navigation.Arrived(14),
+        "back step requires a world restore before arrival");
+    navigation.restarting = false;
+    Check(navigation.TakeTick(true) && !navigation.RequestStep(10, false) &&
+        navigation.Arrived(14) && !navigation.TakeTick(true),
+        "rewinding advances to the requested tick and stays paused");
+    navigation.RequestStep(14, true);
+    navigation.Seek(14, 31);
+    Check(!navigation.singleStep && navigation.Arrived(31) && !navigation.TakeTick(true),
+        "a seek replaces an unconsumed step");
+    navigation.RequestStep(31, true);
+    YR::Spawn::Replay::ClosePlayback();
+    Check(!navigation.singleStep && !navigation.TakeTick(true), "closing a replay clears a pending step");
     Controls controls;
     controls.Reset(1, 0);
     Check(controls.fps == 45 && !controls.paused && !controls.overridden,

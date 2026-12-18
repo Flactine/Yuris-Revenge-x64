@@ -578,6 +578,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	{
 		auto& nav = YR::Spawn::Replay::navigation;
 		if (!Key(bit, down, action)) return;
+		if (action == Action::Pause) nav.singleStep = false;
 		if (action == Action::Pause && nav.Seeking()) {
 			nav.target = -1;
 			paused = true;
@@ -586,12 +587,22 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		ResetPacing();
 	}
 
+	void StepFrame(bool forward)
+	{
+		if (!YR::Spawn::Replay::navigation.RequestStep(Frame, forward)) return;
+		paused = true;
+		ResetPacing();
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+
 	void Click()
 	{
 		using namespace YR::Spawn::Replay;
 		const auto hit = HitBar(Keyboard->MouseQX, Keyboard->MouseQY);
 		if (hit.action == BarAction::Seek) {
 			SeekTo(Frame, hit.frame);
+		} else if (hit.action == BarAction::StepBack || hit.action == BarAction::StepForward) {
+			StepFrame(hit.action == BarAction::StepForward);
 		} else if (hit.action != BarAction::None) {
 			const auto action = hit.action == BarAction::Pause ? Action::Pause :
 				hit.action == BarAction::Faster ? Action::Faster : Action::Slower;
@@ -636,6 +647,8 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			const unsigned nav_bit = plain == KN_H ? 4u : plain == KN_COMMA ? 8u :
 				plain == KN_PERIOD ? 16u : plain == KN_HOME ? 32u :
 				plain == KN_B ? 0x8000u : plain == KN_BACKSPACE ? 0x10000u :
+				plain == KN_LBRACKET ? 0x20000u : plain == KN_RBRACKET ? 0x40000u :
+				plain == KN_END ? 0x80000u :
 				plain >= KN_F1 && plain <= KN_F9 ? 64u << (plain - KN_F1) : 0u;
 			if (nav_bit) {
 				if (key & KN_RLSE_BIT) view_pressed &= ~nav_bit;
@@ -655,7 +668,10 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 						nav.visible = !nav.visible;
 						YR::Spawn::Replay::ClearBarLayout();
 						Map.Flag_To_Redraw();
-					} else if (plain == KN_HOME) YR::Spawn::Replay::SeekTo(Frame, 0);
+					} else if (plain == KN_HOME || plain == KN_END)
+						YR::Spawn::Replay::SeekTo(Frame, plain == KN_HOME ? 0 : nav.last);
+					else if (plain == KN_LBRACKET || plain == KN_RBRACKET)
+						StepFrame(plain == KN_RBRACKET);
 					else if (plain == KN_COMMA || plain == KN_PERIOD) {
 						const auto delta = 10LL * RecordedFPS(cfg ? cfg->gameSpeed : 0);
 						const auto base = nav.Seeking() ? nav.target : Frame;
@@ -765,7 +781,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	void Wait()
 	{
 		// The final rung is deliberately uncapped, matching the spawner.
-		if (fps >= 2000 || YR::Spawn::Replay::navigation.Seeking()) { ResetPacing(); return; }
+		if (paused || fps >= 2000 || YR::Spawn::Replay::navigation.Seeking()) { ResetPacing(); return; }
 		// Keep sub-millisecond remainders, without modifying the game speed
 		// option or feeding playback pacing back into simulation events.
 		fraction += 1000;
@@ -1039,7 +1055,7 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Paused/held passes above do not advance the simulation or the stream.
 	if (replay) {
-		if (replay_view.paused && !YR::Spawn::Replay::navigation.Seeking()) {
+		if (!YR::Spawn::Replay::navigation.TakeTick(replay_view.paused)) {
 			FrameCost::Finish();
 			YR::PerfHud::Pause();
 			replay_view.DrawPaused();
