@@ -345,8 +345,8 @@ void NegativeCases()
     bad.players[0].house = bad.players[1].house;
     Check(Handshake(bad, 1, 2, 3).Failed(), "duplicate house in local configuration");
     Handshake wrongPeer(Room(0, 8, 5), 1, 2, 3);
-    const Message other(Handshake(Room(2, 8, 5), 1, 2, 3));
-    Check(wrongPeer.Accept(1, other.bytes, other.size) && wrongPeer.Failed(), "house must match sender");
+    const Message wrongHouse(Handshake(Room(2, 8, 5), 1, 2, 3));
+    Check(wrongPeer.Accept(1, wrongHouse.bytes, wrongHouse.size) && wrongPeer.Failed(), "house must match sender");
 }
 }
 
