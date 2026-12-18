@@ -2424,6 +2424,9 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 		}
 	}
 	else if (type == 0xbba) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (id == IDC_SAVE_GAME) return "STT:IGSingleOptButtonSave";
+#endif
 		if (id == 0x521) {
 			return "STT:IGMultiOptButtonControls";
 		}
@@ -4134,6 +4137,9 @@ bool __fastcall FUN_00608CD0(HWND parent, HWND child)
 			id == 0x520;
 	}
 	if (type == 0xbba) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (id == IDC_SAVE_GAME) return true;
+#endif
 		return id == 0x522 ||
 			id == 0x521;
 	}

@@ -72,7 +72,7 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 
 `[Settings] DefeatedBecomesObserver=yes` 在对局继续时把本机战败者切到完整观察者界面，保留原参战身份和计分。`ContinueWithoutHumans=yes` 允许仅剩 AI 时继续，直到只剩一家或存活方互为盟友。两项默认关闭。开局已有观察者时保留 AI 续战，纯观战仍按开局队伍结算。出局时复用既有存活统计。自动结盟前若允许 AI 续战，最多检查原有 8 个人类席位并在找到参战真人后立即停止。断线可改变控制权，使用原始人数或本机观察状态无法确定还有没有真人，额外维护跨局计数还需跟踪接管与退出。该检查仅在触发自动结盟时执行。
 
-单机由客户端启动时，在逻辑更新前的原生存档位置处理定时轮换。`AutoSaveInterval` 按模拟帧计时，`AutoSaveCount` 和 `NextAutoSaveNumber` 决定槽位。间隔和槽位数任一为零即停用定时轮换。使用场景代号识别读档和重开，新场景从当前帧重新计时，进程内继续原槽位次序。每帧只做常量次比较，不枚举文件、不写入存档结构。到期时主线程采集快照，多核环境下由后台写入临时文件并替换槽位。录制录像时也使用此路径。一次仅允许一个写入任务，失败时原槽位不前进，下一间隔重试。单核或设置 `YR_X64_SERIAL_AUTOSAVE=1` 时同步保存。性能报告中的 `auto_save` 记录主线程耗时，完整保存耗时见 `.save.csv`。`DisableSaveLoad=yes` 同时跳过战役初始存档并禁用单机菜单的存、读、删档操作，显式 `LoadSaveGame=yes` 仍可启动并继续保存。
+单机由客户端启动时，在逻辑更新前的原生存档位置处理定时轮换。`AutoSaveInterval` 按模拟帧计时，`AutoSaveCount` 和 `NextAutoSaveNumber` 决定槽位。间隔和槽位数任一为零即停用定时轮换。使用场景代号识别读档和重开，新场景从当前帧重新计时，进程内继续原槽位次序。每帧只做常量次比较，不枚举文件、不写入存档结构。到期时主线程采集快照，多核环境下由后台写入临时文件并替换槽位。录制录像时也使用此路径。一次仅允许一个写入任务，失败时原槽位不前进，下一间隔重试。单核或设置 `YR_X64_SERIAL_AUTOSAVE=1` 时同步保存。性能报告中的 `auto_save` 记录主线程耗时，完整保存耗时见 `.save.csv`。`DisableSaveLoad=yes` 同时跳过战役初始存档并禁用单机菜单的存、读、删档操作。禁用按钮支持 `GUI:CantSave`、`GUI:CantLoad`、`GUI:CantDel` 文本。显式 `LoadSaveGame=yes` 仍可启动并继续保存。
 
 客户端的 `[HandicapDifficulty] Multi1` 至 `Multi8` 可单独指定真人和 AI 的难度修正。省略或填 `-1` 沿用原结果。覆盖值按 CnCNet 编号，`0` 困难、`1` 中等、`2` 简单。AI 的大厅难度仍取自 `HouseHandicaps`，缺省时取 `AIDifficulty`。显示名称在覆盖之前确定，修正在多人 AI 加成之后生效。复用分配玩家的循环，不额外查找玩家。
 
@@ -198,7 +198,7 @@ ReplayKeyframeStorageLimitMB=512
 
 ### 联机存档与恢复
 
-同版 x64 客户端使用 `SavedGameDir` 下的 `SAVEGAME.NET`。XNA 客户端会把它改名为 `SVGM_000.NET` 等编号文件。手动保存通过 ESC 菜单发送同步命令。`ShowMPSaveGameButton=no` 只隐藏本地按钮。`AutoSaveInterval` 默认 7200 个模拟帧，设为 0 只允许手动保存，联机不使用单机轮换槽位。`DisableSaveLoad=yes` 禁止联机存取。各端需保持计时和禁用设置一致。
+同版 x64 客户端使用 `SavedGameDir` 下的 `SAVEGAME.NET`。XNA 客户端会把它改名为 `SVGM_000.NET` 等编号文件。手动保存通过 ESC 菜单发送同步命令。多人保存按钮复用游戏自绘样式和单人保存说明。`ShowMPSaveGameButton=no` 只隐藏本地按钮。`AutoSaveInterval` 默认 7200 个模拟帧，设为 0 只允许手动保存，联机不使用单机轮换槽位。`DisableSaveLoad=yes` 禁止联机存取。各端需保持计时和禁用设置一致。
 
 每端用原对局的配置和各自同一进度的存档，设置 `LoadSaveGame=yes` 和 `SaveGameName=SVGM_000.NET`。允许更换地址和端口。存档名只接受单个文件名。无需再次读取生成的临时地图。恢复局不重新录制录像。只支持原真人席位都在的对局，不支持掉线后换人、接管席位或复制别人的存档。
 

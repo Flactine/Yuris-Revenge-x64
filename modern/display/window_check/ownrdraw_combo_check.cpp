@@ -380,6 +380,15 @@ void Check()
         }
     }
     Check_Reading_Controls(parent);
+    const int previous = FUN_0060D320(parent);
+    FUN_0060D2C0(parent, IDD_OPT_CTRL_MP);
+    HWND save = CreateWindowExA(0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW, 0, 0, 108, 23,
+        parent, reinterpret_cast<HMENU>(IDC_SAVE_GAME), ProgramInstance, nullptr);
+    Require(save && FUN_00608CD0(parent, save), "multiplayer save uses pause button drawing");
+    const auto* help = OwnerDraw::GetTooltipStringLabel(parent, save);
+    Require(help && !std::strcmp(help, "STT:IGSingleOptButtonSave"), "multiplayer save help label");
+    DestroyWindow(save);
+    FUN_0060D2C0(parent, previous);
     BitFont::Instance = &font;
     Check_First_Frame(parent);
     DestroyWindow(parent);
@@ -397,7 +406,7 @@ int main()
         std::fprintf(stderr, "FAIL %s\n", error.what());
         return 1;
     }
-    std::puts("PASS briefing and hotkey scrolling, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
+    std::puts("PASS multiplayer save button drawing and help, briefing and hotkey scrolling, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
         "disabled controls, screen-switch capture loss, replacement capture, scrollbar handoff, cancellation, "
         "creation failure/retry and popup/owner destruction through the real modal dispatcher (20 hidden Win32 controls), "
         "and first-frame publication before the nested map-selection wait");

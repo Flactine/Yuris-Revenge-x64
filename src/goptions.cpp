@@ -8,6 +8,7 @@
 #include "../modern/dialog_data.h"
 #include "dialog_paint_budget.h"
 #include "game/spawn.h"
+#include "game/ares_csf.h"
 #endif
 #include "goptions.h"
 #include "_keyboar.h"
@@ -348,9 +349,16 @@ void Game_Options_On_INITDIALOG(HWND window)
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (YR::Spawn::SaveLoadDisabled()) {
-			if (auto button = GetDlgItem(window, IDC_SAVE_GAME)) EnableWindow(button, FALSE);
-			if (auto button = GetDlgItem(window, IDC_LOAD_GAME)) EnableWindow(button, FALSE);
-			if (auto button = GetDlgItem(window, IDC_DELETE_GAME)) EnableWindow(button, FALSE);
+			auto disable = [window](int id, const char* label, const wchar_t* english, const wchar_t* chinese) {
+				if (auto button = GetDlgItem(window, id)) {
+					const auto* text = AresCSF::CommandText(label, english, chinese);
+					SendMessage(button, 0x4b2, 0, reinterpret_cast<LPARAM>(text));
+					EnableWindow(button, FALSE);
+				}
+			};
+			disable(IDC_SAVE_GAME, "GUI:CantSave", L"Cannot Save", L"\u65e0\u6cd5\u5b58\u6863");
+			disable(IDC_LOAD_GAME, "GUI:CantLoad", L"Cannot Load", L"\u65e0\u6cd5\u8bfb\u6863");
+			disable(IDC_DELETE_GAME, "GUI:CantDel", L"Cannot Delete", L"\u65e0\u6cd5\u5220\u9664");
 			return;
 		}
 #endif
