@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/techno_policy.h"
 #include "building.h"
+#include "building_index.h"
 #include "airctype.h"
 #include "infatype.h"
 #include "planning.h"
@@ -871,6 +872,165 @@ static void CheckFacilityPowerPolicy()
     Session.Type = mode;
 }
 
+class CloningPolicyProduct final : public TechnoClass {
+public:
+    CloningPolicyProduct(TechnoTypeClass const& type, HouseClass& owner)
+        : TechnoClass(&owner), type_(&type)
+    {
+        owner.Tracking_Add(this);
+    }
+    ~CloningPolicyProduct() override { if (CountedAsOwned && House) House->Tracking_Remove(this); }
+    HRESULT STDMETHODCALLTYPE GetClassID(CLSID*) override { return E_NOTIMPL; }
+    RTTIType Fetch_RTTI() const override { return RTTI_UNIT; }
+    int Fetch_Object_Size() const override { return sizeof(*this); }
+    ObjectTypeClass const* Class_Of() const override { return type_; }
+    void Death_Announcement(TechnoClass const*) const override {}
+    bool ForceCreate(Coord&, unsigned) override { return false; }
+private:
+    TechnoTypeClass const* type_;
+};
+
+class CloningPolicyOrder final : public UnitTypeClass {
+public:
+    explicit CloningPolicyOrder(char const* name) : UnitTypeClass(name) { Cost = 100; }
+    ObjectClass* Create_One_Of(HouseClass* owner) const override
+    {
+        return new CloningPolicyProduct(*this, *owner);
+    }
+};
+
+static void CheckCloningPowerPolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    auto* original = RuleINI;
+    CCINIClass rules, map;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules", "HealBaseNoScatter", "no");
+    struct Site final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        int Calls = 0;
+        ~Site() override {
+            if (!GameActive && CountedAsOwned && House) House->Tracking_Remove(this);
+        }
+        int Exit_Object(TechnoClass*, Cell) override {
+            ++Calls;
+            return 0;
+        }
+    };
+    HouseTypeClass country("P10_CLONE_HOUSE");
+    HouseClass owner(&country);
+    CloningPolicyOrder car("P10_CLONE_CAR"), copy("P10_CLONE_COPY");
+    BuildingTypeClass vat("P10_CLONE_VAT");
+    vat.FactoryRules.VehicleCloning = true;
+    rules.Put_String(car.Name(), "ClonedAt", vat.Name());
+    rules.Put_String(car.Name(), "ClonedAs", copy.Name());
+    car.ProductionRules.Read(rules, car);
+    Site source(&vat, &owner);
+    source.IsActive = true;
+    source.IsOn = true;
+    source.IsInLimbo = false;
+    source.Strength = 100;
+    source.CurrentMission = MISSION_GUARD;
+    source.MissionQueue = MISSION_NONE;
+    BuildingIndex::Synchronize(&source);
+    owner.Power = 100;
+    owner.Drain = 0;
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    const auto baseline = TechnoRules();
+    Verify(!TechnoFlag(&vat, PH_CLONING_POWERED_OFF) &&
+        TechnoPolicy::CloningPowerRequired(&vat),
+        "cloning facilities require power before policy configuration");
+    source.IsOn = false;
+    AresFactories::Clone(owner, car);
+    Verify(source.Calls == 0, "an unpowered cloning facility creates no native clone");
+    source.IsOn = true;
+    AresFactories::Clone(owner, car);
+    Verify(source.Calls == 1, "a powered cloning facility creates a native clone");
+
+    rules.Put_String(vat.Name(), "Cloning.Powered", "no");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    const auto capabilities = TechnoPolicy::Capabilities();
+    Verify(TechnoFlag(&vat, PH_CLONING_POWERED_OFF) &&
+        !TechnoPolicy::CloningPowerRequired(&vat) && active.digest != baseline.digest &&
+        (capabilities & PH_TECHNO_CAP_CLONING_POWER),
+        "Cloning.Powered=false removes the power gate and enters the policy digest");
+    const auto stamp = YR::Recording::Encode(active);
+    Verify(YR::Recording::PreparePlayback(stamp, capabilities) &&
+        YR::Recording::FinishPlayback(active) && YR::Recording::Accept(active),
+        "native playback carries the cloning power policy");
+    YR::Recording::Reset();
+    source.IsOn = false;
+    AresFactories::Clone(owner, car);
+    Verify(source.Calls == 2, "Cloning.Powered=false allows cloning without power");
+
+    map.Put_String(vat.Name(), "Cloning.Powered", "yes");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoFlag(&vat, PH_CLONING_POWERED_OFF) &&
+        TechnoPolicy::CloningPowerRequired(&vat),
+        "map Cloning.Powered=yes overrides rules false");
+    AresFactories::Clone(owner, car);
+    Verify(source.Calls == 2, "map power override restores the cloning power gate");
+    source.IsOn = true;
+    AresFactories::Clone(owner, car);
+    Verify(source.Calls == 3, "a powered facility still clones with the map power override");
+
+    map.Put_String(vat.Name(), "Cloning.Powered", "bad");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoFlag(&vat, PH_CLONING_POWERED_OFF) &&
+        TechnoRules() == active,
+        "an invalid map cloning power value retains the rules policy");
+
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved), "capture the cloning power policy");
+    const auto vatOffset = saved.Offset(YR_TECHNO_BUILDING) + vat.Fetch_Heap_ID();
+    const auto unitOffset = saved.Offset(YR_TECHNO_UNIT) + car.Fetch_Heap_ID();
+    Verify(saved.ValidEntries() &&
+        (saved.data.at(vatOffset).flags & PH_CLONING_POWERED_OFF),
+        "cloning power policy is saved on building types");
+    Verify(!saved.ValidEntries(capabilities & ~PH_TECHNO_CAP_CLONING_POWER),
+        "saved cloning power flags require their policy capability");
+    auto wrongKind = saved;
+    wrongKind.data.at(unitOffset).flags |= PH_CLONING_POWERED_OFF;
+    Verify(!wrongKind.ValidEntries(), "cloning power overrides are restricted to buildings");
+    auto previous = saved;
+    --previous.header.schema;
+    Verify(!previous.ValidHeader(NativeSave::PolicyVersion(), saved.header.mapVersion),
+        "the previous policy schema rejects cloning power overrides");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            0, &file)) &&
+        saved.Write(file) &&
+        loaded.Read(file, NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        loaded.header.schema == saved.header.schema &&
+        loaded.data.at(vatOffset).flags == saved.data.at(vatOffset).flags,
+        "cloning power policy round trips through structured storage");
+
+    map.Put_String(vat.Name(), "Cloning.Powered", "yes");
+    ConfigureScenarioDisplay(&map);
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == active && TechnoFlag(&vat, PH_CLONING_POWERED_OFF) &&
+        !TechnoPolicy::CloningPowerRequired(&vat),
+        "restoring the saved policy retains the cloning power override");
+    source.IsInLimbo = true;
+    BuildingIndex::Synchronize(&source);
+    car.ProductionRules.ClonedAt.Detach(vat.HeapID);
+    owner.Buildings.Clear();
+    owner.FactoryPlants.Clear();
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
 static void CheckRoundOnePolicy()
 {
     using namespace GameExtensions;
@@ -879,7 +1039,8 @@ static void CheckRoundOnePolicy()
     constexpr uint32_t roundOneCapabilities = PH_TECHNO_CAP_ENGINEER_REPAIR |
         PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS | PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF |
         PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER | PH_TECHNO_CAP_TARGETING_OPTIONS |
-        PH_TECHNO_CAP_COMBAT_TARGETING | PH_TECHNO_CAP_FACILITY_POWER;
+        PH_TECHNO_CAP_COMBAT_TARGETING | PH_TECHNO_CAP_FACILITY_POWER |
+        PH_TECHNO_CAP_CLONING_POWER;
     Verify(sizeof(PhobosTechnoPolicyV1) == 88 &&
         !TechnoPolicy::CapabilityMask(80,~0u) &&
         TechnoPolicy::CapabilityMask(sizeof(PhobosTechnoPolicyV1),~0u) == roundOneCapabilities &&

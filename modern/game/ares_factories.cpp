@@ -14,6 +14,7 @@
 #include "unittype.h"
 #include "swizzle.h"
 #include "crc.h"
+#include "extensions/techno_policy.h"
 #include <cmath>
 #include <new>
 
@@ -269,7 +270,8 @@ void Clone(HouseClass &owner, TechnoTypeClass const &type)
         cursor = next.Token;
         if (cursor > last) break;
         auto &source = *next.Building;
-        if (!Available(source, owner) || !CanClone(*source.Class, type) || !source.IsPowerOnline() ||
+        if (!Available(source, owner) || !CanClone(*source.Class, type) ||
+            (GameExtensions::TechnoPolicy::CloningPowerRequired(source.Class) && !source.IsPowerOnline()) ||
             source.Get_Mission() == MISSION_UNLOAD || source.MissionQueue == MISSION_UNLOAD) continue;
         auto *copy = type.ProductionRules.ClonedAs;
         if (!copy || copy->Fetch_RTTI() != type.Fetch_RTTI()) copy = &type;

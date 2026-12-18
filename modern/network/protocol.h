@@ -4,7 +4,7 @@
 
 namespace NetworkProtocol {
 // Bump the revision when the x64 event format or deterministic rules change.
-inline constexpr std::int32_t Version = 0x64050029;
+inline constexpr std::int32_t Version = 0x6405002A;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

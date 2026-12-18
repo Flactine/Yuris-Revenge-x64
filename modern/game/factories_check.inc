@@ -183,6 +183,10 @@ static void FactoriesChecks(RulesClass &rules)
     Check(product.Veterancy.Experience == 0, "nontrainable units ignore all academies");
     const int credits = owner.Credits;
     const int before = owner.UQuantity.Peek(replacement.HeapID);
+    source.IsOn = false;
+    AresFactories::Clone(owner, car);
+    Check(source.Calls == 0, "unpowered cloning facility rejects clones by default");
+    source.IsOn = true;
     AresFactories::Clone(owner, car);
     Check(source.Calls == 1 && source.Last == &replacement && owner.Credits == credits &&
         owner.UQuantity.Peek(replacement.HeapID) == before, "blocked substitution clone is discarded without a refund");

@@ -106,8 +106,9 @@ constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AU
 constexpr uint32_t aircraftLoaner = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
 constexpr uint32_t autoTargetOwnPosition = PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF;
 constexpr uint32_t facilityPowerFlags = PH_FACTORY_PLANT_POWERED | PH_ORE_PURIFIER_POWERED;
+constexpr uint32_t buildingPolicyFlags = facilityPowerFlags | PH_CLONING_POWERED_OFF;
 constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER | aircraftLoaner |
-    autoTargetOwnPosition | PH_RATE_DOWN_RESET | facilityPowerFlags;
+    autoTargetOwnPosition | PH_RATE_DOWN_RESET | buildingPolicyFlags;
 constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
     PH_DISABLE_OVEROPTIMIZATION |
     PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
@@ -231,7 +232,7 @@ uint32_t CapabilityMask(uint32_t tableSize, uint32_t advertised) noexcept
     return advertised & (PH_TECHNO_CAP_ENGINEER_REPAIR | PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS |
         PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF | PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER |
         PH_TECHNO_CAP_TARGETING_OPTIONS | PH_TECHNO_CAP_COMBAT_TARGETING |
-        PH_TECHNO_CAP_FACILITY_POWER);
+        PH_TECHNO_CAP_FACILITY_POWER | PH_TECHNO_CAP_CLONING_POWER);
 }
 uint32_t Capabilities()
 {
@@ -348,7 +349,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     auto flags = snapshot ? snapshot->data[snapshot->Offset(kind) + key.id].flags :
         Api()->configure_type(&input,kind,type.Name()) & (acceptedTypeFlags & ~timerFlags);
     if (kind != YR_TECHNO_AIRCRAFT) flags &= ~aircraftLoaner;
-    if (kind != YR_TECHNO_BUILDING) flags &= ~facilityPowerFlags;
+    if (kind != YR_TECHNO_BUILDING) flags &= ~buildingPolicyFlags;
     if (!(flags & PH_AUTO_TARGET_OWN_POSITION)) flags &= ~PH_AUTO_TARGET_OWN_POSITION_SELF;
     if (!snapshot && Api()->configure_timers)
         flags |= Api()->configure_timers(&input,kind,type.Name()) & timerFlags;
@@ -801,6 +802,11 @@ int TechnoPolicy::OrePurifierCount(const HouseClass& house, int nativeCount) noe
             !FacilityPowered(*building)) --count;
     }
     return count;
+}
+
+bool TechnoPolicy::CloningPowerRequired(const TechnoTypeClass* type) noexcept
+{
+    return !(TypeFlags(type,PH_CLONING_POWERED_OFF) & PH_CLONING_POWERED_OFF);
 }
 
 void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)

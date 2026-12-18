@@ -49,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 27, semantics{}, counts[4]{};
+    uint32_t schema = 28, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -271,13 +271,14 @@ struct PolicyBlock {
             const bool building = i >= buildings;
             if (e.flags & ~(mask | DropMask | timerFlags | uint32_t(PH_IGNORE_FOR_BASE_CENTER) |
                     combatTargeting | (aircraft ? aircraftLoaner : 0u) |
-                    (building ? facilityPower : 0u)) || !e.name[0] ||
+                    (building ? (facilityPower | PH_CLONING_POWERED_OFF) : 0u)) || !e.name[0] ||
                 ((e.flags & aircraftLoaner) && !aircraft) ||
                 ((e.flags & PH_AIRCRAFT_IS_A_LOANER) && !(e.flags & PH_AIRCRAFT_IS_A_LOANER_SET)) ||
                 ((e.flags & aircraftLoaner) && !(available & 2048u)) ||
                 ((e.flags & PH_AUTO_TARGET_OWN_POSITION_SELF) && !(e.flags & PH_AUTO_TARGET_OWN_POSITION)) ||
                 ((e.flags & combatTargeting) && !(available & 4096u)) ||
                 ((e.flags & facilityPower) && !(available & 8192u)) ||
+                ((e.flags & PH_CLONING_POWERED_OFF) && !(available & 16384u)) ||
                 ((e.flags & PH_APPROACH_STOP_IN_RANGE) && !(e.flags & PH_APPROACH_STOP_IN_RANGE_SET)) ||
                 ((e.flags & PH_NO_REARM_UNDER_EMP) && !(e.flags & PH_NO_REARM_UNDER_EMP_SET)) ||
                 ((e.flags & PH_NO_REARM_TEMPORAL) && !(e.flags & PH_NO_REARM_TEMPORAL_SET)) ||
