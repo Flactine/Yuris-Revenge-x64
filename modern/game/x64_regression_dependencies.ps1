@@ -83,7 +83,7 @@ function Get-X64RegressionDependencies(
         # Retain support for older builds saved as an object and header snapshot.
         $libraries = 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'winmm.lib', 'ole32.lib',
             'oleaut32.lib', 'uuid.lib', 'comsuppw.lib', 'comctl32.lib', 'shell32.lib',
-            'advapi32.lib', 'version.lib', 'ws2_32.lib', 'wsock32.lib', 'dxguid.lib',
+            'advapi32.lib', 'version.lib', 'ws2_32.lib', 'wsock32.lib', 'iphlpapi.lib', 'dxguid.lib',
             'dsound.lib', 'imm32.lib'
         if (Get-X64GameObjects $BuildDirectory $Configuration |
             Where-Object Name -in 'game_display.obj', 'game_display.cpp.obj' | Select-Object -First 1) {

@@ -35,7 +35,7 @@ if(address_start EQUAL -1)
 endif()
 string(SUBSTRING "${address_source}" ${address_start} -1 address_methods)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/addresses.cpp" "#include \"always.h\"\n#include \"ipxaddr.h\"\n#include <cstdio>\n#include <cstring>\nint IPXProtocol = 1;\n${address_methods}")
-add_executable(yr_lan_check lan_check.cpp
+add_executable(yr_lan_check lan_check.cpp ../udp_interfaces.cpp
     "${repo}/src/wsproto.cpp" "${repo}/src/wspudp.cpp"
     "${repo}/src/connect.cpp" "${repo}/src/combuf.cpp"
     "${repo}/src/ipxconn.cpp" "${repo}/src/ipxgconn.cpp"
@@ -46,7 +46,7 @@ target_compile_definitions(yr_lan_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG _CR
 target_compile_options(yr_lan_check PRIVATE /Gy /Zc:inline /Zc:strictStrings-)
 target_link_options(yr_lan_check PRIVATE /OPT:REF)
 target_include_directories(yr_lan_check PRIVATE shell "${headers}" "${headers}/vqalib" "${repo}/modern")
-target_link_libraries(yr_lan_check PRIVATE ws2_32 wsock32 user32 winmm)
+target_link_libraries(yr_lan_check PRIVATE ws2_32 wsock32 iphlpapi user32 winmm)
 add_library(lan_packets OBJECT packets.cpp)
 target_compile_features(lan_packets PRIVATE cxx_std_20)
 target_compile_definitions(lan_packets PRIVATE WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS)
@@ -54,7 +54,7 @@ target_compile_options(lan_packets PRIVATE /Zc:inline)
 target_include_directories(lan_packets PRIVATE "${headers}" "${repo}/modern")
 target_link_libraries(yr_lan_check PRIVATE lan_packets)
 enable_testing()
-foreach(case IN ITEMS unicast broadcast maximum malformed pool session events lifecycle router global async openfailure native)
+foreach(case IN ITEMS unicast broadcast maximum malformed pool session events lifecycle router global async openfailure native interfaces)
     add_test(NAME lan_${case} COMMAND yr_lan_check ${case})
     set_tests_properties(lan_${case} PROPERTIES TIMEOUT 15)
 endforeach()

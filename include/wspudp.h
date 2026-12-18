@@ -5,6 +5,9 @@
 #pragma once
 
 #include "wsproto.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/udp_interfaces.h"
+#endif
 
 #include <nspapi.h>
 
@@ -54,9 +57,13 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		int PortCount;
 		SOCKET SelectedSocket;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Network::UdpInterfaces Interfaces;
+#else
 		DynamicVectorClass <unsigned char *> BroadcastAddresses;
 		unsigned short BroadcastPorts[256];
 		DynamicVectorClass <unsigned char *> LocalAddresses;
+#endif
 
 		int PeerCount;
 		unsigned int PeerAddresses[16];

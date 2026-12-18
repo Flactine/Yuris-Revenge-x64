@@ -73,14 +73,12 @@ UDPInterfaceClass::~UDPInterfaceClass (void)
 {
 	Clear_Broadcast_Addresses();
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	while ( LocalAddresses.Count() ) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		delete [] LocalAddresses[0];
-#else
 		delete LocalAddresses[0];
-#endif
 		LocalAddresses.Delete_Index(0);
 	}
+#endif
 
 	Close();
 }
@@ -88,31 +86,26 @@ UDPInterfaceClass::~UDPInterfaceClass (void)
 // FUNCTION: GAMEMD 0x007B2F90
 void UDPInterfaceClass::Clear_Broadcast_Addresses(void)
 {
-	while ( BroadcastAddresses.Count() ) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		delete [] BroadcastAddresses[0];
+	Interfaces.ClearDestinations();
 #else
+	while ( BroadcastAddresses.Count() ) {
 		delete BroadcastAddresses[0];
-#endif
 		BroadcastAddresses.Delete_Index(0);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007B2FF0
 void UDPInterfaceClass::Set_Broadcast_Address (char const *address, unsigned short port)
 {
-	int addr[4];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!address || sscanf(address, "%d.%d.%d.%d", &addr[0], &addr[1], &addr[2], &addr[3]) != 4) return;
-	for (int octet : addr) {
-		if (octet < 0 || octet > 255) return;
-	}
-	unsigned char *baddr = new unsigned char[4];
+	Interfaces.AddDestination(address, port ? port : static_cast<unsigned short>(UDPListenPort));
 #else
+	int addr[4];
 	unsigned char *baddr = new unsigned char[4];
 
 	sscanf ( address, "%d.%d.%d.%d", (unsigned char *)&addr[0], (unsigned char *)&addr[1], (unsigned char *)&addr[2], (unsigned char *)&addr[3] );
-#endif
 	baddr[0] = addr[0];
 	baddr[1] = addr[1];
 	baddr[2] = addr[2];
@@ -120,6 +113,7 @@ void UDPInterfaceClass::Set_Broadcast_Address (char const *address, unsigned sho
 	if (port == 0) port = UDPListenPort;
 	BroadcastPorts[BroadcastAddresses.Count()] = port;
 	BroadcastAddresses.Add (baddr);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007B30B0
@@ -287,20 +281,14 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 	OpenSocket((unsigned short) UDPListenPort);
 #endif
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	DebugString("About to query the host name\n");
 
 	char hostname[128];
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!Get_Host_Name(hostname, sizeof(hostname))) {
-		Close_Socket();
-		return false;
-	}
-#else
 	if (gethostname(hostname, 128) != 0) {
 		DebugString("Host name is '%s'\n", hostname);
 	}
-#endif
 
 	DebugString("About to call gethostbyname\n");
 
@@ -308,18 +296,10 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 
 	if (host_info == NULL) {
 		DebugString("gethostbyname failed! Error code %d\n", LAST_ERROR);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Close_Socket();
-		return false;
-#endif
 	}
 
 	while ( LocalAddresses.Count() ) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		delete [] LocalAddresses[0];
-#else
 		delete LocalAddresses[0];
-#endif
 		LocalAddresses.Delete_Index(0);
 	}
 
@@ -337,7 +317,11 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 		LocalAddresses.Add (a);
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#else
+	const auto status = Interfaces.Refresh(lan ? listen_port : 0);
+	if (status != NO_ERROR) {
+		DebugString("IPv4 interface discovery unavailable (%lu)\n", status);
+	}
 	if (lan) {
 		const BOOL enabled = TRUE;
 		if (setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char *>(&enabled),
@@ -345,8 +329,6 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 			Close_Socket();
 			return false;
 		}
-		Clear_Broadcast_Addresses();
-		Set_Broadcast_Address("255.255.255.255", listen_port);
 		return true; // LAN has no Internet packet router or alternate socket.
 	}
 #endif
@@ -399,8 +381,13 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len, bool alternate)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!NetworkPacket::Buffer(buffer, buffer_len, WS_INTERNET_BUFFER_LEN)) return;
-#endif
+	// The message pump below can clear or rebuild the destination list.
+	const auto& destinations = Interfaces.Destinations();
+	for (size_t i = 0; i < destinations.size(); ++i) {
+		const auto target = destinations[i];
+#else
 	for ( int i=0 ; i<BroadcastAddresses.Count() ; i++ ) {
+#endif
 		WinsockBufferType *packet = (WinsockBufferType *)Get_New_Out_Buffer(alternate);
 
 		memcpy ( packet->Buffer, buffer, buffer_len );
@@ -408,8 +395,13 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len, bool alternate)
 		packet->IsBroadcast = true;
 
 		memset (packet->Address, 0, sizeof (packet->Address));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		memcpy(packet->Address + 4, &target.address, sizeof(target.address));
+		packet->SrcPort = target.port;
+#else
 		memcpy (packet->Address+4, BroadcastAddresses[i], 4);
 		packet->SrcPort = BroadcastPorts[i];
+#endif
 
 		Build_Packet_CRC(packet);
 
@@ -548,9 +540,13 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT wParam, LONG lPa
 #endif
 			if (rc) {
 				if (!alternate && !Session.ViaPacketRouter) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Interfaces.IsLocal(addr.sin_addr.s_addr)) return 0;
+#else
 					for (int i = 0; i < LocalAddresses.Count(); i++) {
 						if (!memcmp(LocalAddresses[i], &addr.sin_addr.s_addr, 4)) return(0);
 					}
+#endif
 				}
 
 				int loss = FUN_007B2730();
@@ -677,7 +673,12 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT wParam, LONG lPa
 						if (LAST_ERROR != WSAEWOULDBLOCK) {
 							DebugString("sendto returned error %d\n", LAST_ERROR);
 							Clear_Socket_Error(socket);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							// A vanished adapter must not block the remaining LAN destinations.
+							if (!packet->IsBroadcast || alternate || Session.Type != GAME_IPX) return 0;
+#else
 							return(0);
+#endif
 						}
 					}
 				} else {
@@ -726,13 +727,21 @@ int UDPInterfaceClass::Protocol_Event_Message (SOCKET socketnum)
 // FUNCTION: GAMEMD 0x007B4140
 int UDPInterfaceClass::Get_Num_Local_Addresses (void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Interfaces.Count();
+#else
 	return(LocalAddresses.Count());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007B4150
 unsigned char *UDPInterfaceClass::Get_Local_Address (int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Interfaces.Address(index);
+#else
 	return(LocalAddresses[index]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007B4160

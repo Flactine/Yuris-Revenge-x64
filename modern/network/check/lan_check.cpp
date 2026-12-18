@@ -66,9 +66,17 @@ public:
     {
         // Keep the real discovery packet queued, never broadcast it on the host LAN.
         const unsigned char broadcast[]{255, 255, 255, 255};
-        return OutBuffers.Count() == 1 && OutBuffers[0]->IsBroadcast &&
-            !std::memcmp(OutBuffers[0]->Address + 4, broadcast, sizeof(broadcast)) &&
-            OutBuffers[0]->SrcPort == port && AlternateSocket == INVALID_SOCKET;
+        if (OutBuffers.Count() < 1 || OutBuffers.Count() > int(YR::Network::UdpInterfaces::MaxTargets) ||
+            AlternateSocket != INVALID_SOCKET || std::memcmp(OutBuffers[0]->Address + 4, broadcast, sizeof(broadcast)))
+            return false;
+        std::unordered_set<std::uint32_t> seen;
+        for (int i = 0; i < OutBuffers.Count(); ++i) {
+            const auto* packet = OutBuffers[i];
+            std::uint32_t address;
+            std::memcpy(&address, packet->Address + 4, sizeof(address));
+            if (!packet->IsBroadcast || packet->SrcPort != port || !seen.insert(address).second) return false;
+        }
+        return true;
     }
     int AlternatePosition() const { return AltOutBufferArrayPos; }
     void SeedBroadcastCRC() { for (auto &buffer : StaticOutBuffers) buffer.CRC = 0xdeadbeef; }
@@ -151,7 +159,48 @@ int main(int argc, char **argv)
     Check(first->Open() && second->Open(), "open isolated UDP endpoints");
     PacketBytes payload{1, 3, 5, 7, 9};
     auto mode = std::string(argv[1]);
-    if (mode == "unicast" || mode == "broadcast" || mode == "maximum") {
+    if (mode == "interfaces") {
+        YR::Network::UdpInterfaces ips;
+        ips.Reset(34835);
+        const auto& targets = ips.Destinations();
+        Check(targets.size() == 1 && targets[0].address == INADDR_BROADCAST && targets[0].port == 34835,
+              "limited broadcast even without usable adapters");
+        ips.AddLocal(0, 24);
+        ips.AddLocal(htonl(0x7f000002u), 8);
+        ips.AddLocal(htonl(0xe0000001u), 24);
+        Check(!ips.Count() && targets.size() == 1, "ignore unspecified, loopback and multicast");
+        ips.AddLocal(htonl(0xc0a80512u), 24);
+        ips.AddLocal(htonl(0xc0a80512u), 24);
+        ips.AddLocal(htonl(0xc0a80513u), 24);
+        ips.AddLocal(htonl(0x0a001a09u), 20);
+        Check(ips.Count() == 3 && ips.IsLocal(htonl(0xc0a80513u)) && !ips.IsLocal(htonl(0xc0a80514u)),
+              "alias membership and duplicate local addresses");
+        Check(targets.size() == 3 && targets[1].address == htonl(0xc0a805ffu) &&
+              targets[2].address == htonl(0x0a001fffu) && targets[1].port == 34835 && targets[2].port == 34835,
+              "one directed target per subnet including non-octet prefixes");
+        for (unsigned prefix : {0u, 31u, 32u, 255u}) ips.AddLocal(htonl(0xac100001u + prefix), prefix);
+        Check(ips.Count() == 7 && targets.size() == 3, "retain local addresses without a broadcast prefix");
+        ips.Reset(33333);
+        Check(!ips.Count() && !ips.IsLocal(htonl(0xc0a80513u)) && targets.size() == 1 &&
+              targets[0].port == 33333, "reopen refreshes addresses and port");
+        ips.Reset(0);
+        ips.AddLocal(htonl(0x0a001a09u), 20);
+        Check(ips.Count() == 1 && targets.empty(), "no automatic Internet broadcasts");
+        ips.AddDestination("invalid", 1234);
+        ips.AddDestination(nullptr, 1234);
+        ips.AddDestination("127.0.0.1", 1234);
+        ips.AddDestination("127.0.0.1", 1234);
+        ips.AddDestination("127.0.0.1", 1235);
+        ips.Reset(0);
+        Check(targets.size() == 2 && targets[0].address == htonl(INADDR_LOOPBACK) &&
+              targets[0].port == 1234 && targets[1].port == 1235, "preserve explicit Internet endpoints");
+        ips.ClearDestinations();
+        for (unsigned short port = 1; port <= 300; ++port) ips.AddDestination("127.0.0.1", port);
+        Check(targets.size() == ips.MaxTargets && targets.back().port == ips.MaxTargets, "bounded target list");
+        ips.ClearDestinations();
+        ips.AddDestination("127.0.0.1", 1);
+        Check(targets.size() == 1, "target reuse after clear");
+    } else if (mode == "unicast" || mode == "broadcast" || mode == "maximum") {
         if (mode == "maximum") payload.assign(640, 0xa5);
         Send(*first, *second, payload, mode == "broadcast");
         Check(Read(*second, first->port) == payload, "payload roundtrip");
@@ -222,7 +271,9 @@ int main(int argc, char **argv)
         first->Close_Socket();
         Check(first->Open_Socket(channel), "LAN reopens after returning to menu");
         first->Broadcast(payload.data(), payload.size(), false);
-        Check(first->HasLanDiscovery(), "one limited broadcast on the selected channel after reentry");
+        Check(first->HasLanDiscovery(), "unique LAN broadcasts on the selected channel after reentry");
+        Check(!first->Get_Local_Address(-1) && !first->Get_Local_Address(first->Get_Num_Local_Addresses()),
+              "local address bounds");
         first->Discard_Out_Buffers();
 
         // Substitute a local peer for the broadcast destination. A matching

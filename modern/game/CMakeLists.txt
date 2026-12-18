@@ -30,6 +30,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     battlefield_camera.cpp
     spawn.cpp
     spawn_config.cpp
+    ../network/udp_interfaces.cpp
     spawn_dump.cpp
     spawn_statistics.cpp
     spawn_replay.cpp
@@ -165,7 +166,7 @@ target_include_directories(yr_game_x64 PRIVATE
     "${legacy_headers}" "${legacy_headers}/vqalib" "${PROJECT_SOURCE_DIR}/src/resources")
 target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     kernel32 user32 gdi32 winmm ole32 oleaut32 uuid comsuppw comctl32
-    shell32 advapi32 version ws2_32 wsock32 dxguid dsound imm32
+    shell32 advapi32 version ws2_32 wsock32 iphlpapi dxguid dsound imm32
     d3d11 dxgi d3dcompiler dwrite)
 
 set(YR_PHOBOS_DIR "" CACHE PATH "Opt in to a joint build with this Phobos checkout")
