@@ -49,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 24, semantics{}, counts[4]{};
+    uint32_t schema = 25, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -105,13 +105,14 @@ struct PolicyBlock {
         return (kind >= 1 ? n[0] : 0u) + (kind >= 2 ? n[1] : 0u) + (kind >= 3 ? n[2] : 0u);
     }
     bool ValidHeader(uint32_t available, uint32_t mapAvailable = 0) const {
-        constexpr uint32_t globalKnown = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
+        constexpr uint32_t globalKnown = PH_ALLOW_DEPLOY_CONTROLLED_MCV | PH_DISABLE_OVEROPTIMIZATION |
             PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
             PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK | PH_CRATE_ONLY_ON_LAND |
             PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV |
             PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL | PH_NO_RELOAD_UNDER_EMP |
             PH_NO_RELOAD_TEMPORAL | PH_BUILDING_WAYPOINTS | PH_ADJACENT_WALL_DAMAGE;
         if (header.globalFeatures & ~globalKnown) return false;
+        if ((header.globalFeatures & PH_DISABLE_OVEROPTIMIZATION) && !(available & 2048u)) return false;
         if ((header.globalFeatures & (PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
             PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL)) && !(available & 16u)) return false;
         const bool crateOptions = (header.globalFeatures & PH_CRATE_OPTIONS) != 0;
@@ -252,6 +253,7 @@ struct PolicyBlock {
                 if (list[i-1].index >= list[i].index) return false;
         }
         const size_t units = Offset(1), end = Offset(2), buildings = Offset(3);
+        constexpr unsigned aircraftLoaner = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
         constexpr unsigned timerValues = PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
             PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL;
         constexpr unsigned timerFlags = timerValues | PH_NO_REARM_UNDER_EMP_SET |
@@ -262,7 +264,12 @@ struct PolicyBlock {
             constexpr unsigned approach = PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET;
             const unsigned mask = (i >= units && i < end ? 31u : 5u) | approach;
             const unsigned drop = (e.flags & DropMask) >> DropShift;
-            if (e.flags & ~(mask | DropMask | timerFlags | uint32_t(PH_IGNORE_FOR_BASE_CENTER)) || !e.name[0] ||
+            const bool aircraft = i >= end && i < buildings;
+            if (e.flags & ~(mask | DropMask | timerFlags | uint32_t(PH_IGNORE_FOR_BASE_CENTER) |
+                    (aircraft ? aircraftLoaner : 0u)) || !e.name[0] ||
+                ((e.flags & aircraftLoaner) && !aircraft) ||
+                ((e.flags & PH_AIRCRAFT_IS_A_LOANER) && !(e.flags & PH_AIRCRAFT_IS_A_LOANER_SET)) ||
+                ((e.flags & aircraftLoaner) && !(available & 2048u)) ||
                 ((e.flags & PH_APPROACH_STOP_IN_RANGE) && !(e.flags & PH_APPROACH_STOP_IN_RANGE_SET)) ||
                 ((e.flags & PH_NO_REARM_UNDER_EMP) && !(e.flags & PH_NO_REARM_UNDER_EMP_SET)) ||
                 ((e.flags & PH_NO_REARM_TEMPORAL) && !(e.flags & PH_NO_REARM_TEMPORAL_SET)) ||
@@ -277,7 +284,7 @@ struct PolicyBlock {
     }
     bool Write(IStorage* storage) {
         if (!storage || !ValidHeader(1u | (header.warheads ? 2u : 0u) |
-            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u | 256u | 512u | 1024u,header.mapVersion) ||
+            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u | 256u | 512u | 1024u | 2048u,header.mapVersion) ||
             Count() != data.size() || !ValidEntries()) return false;
         IStreamPtr stream;
         header.checksum = Checksum();

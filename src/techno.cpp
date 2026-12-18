@@ -2858,6 +2858,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			}
 		};
 
+		const bool fullTargetSearch = GameExtensions::TechnoPolicy::DisableOveroptimizationInTargeting();
 		for (int radius = 0; radius < crange; radius++) {
 			// Keep both center visits and tie order for distributed fire.
 			for (int x = -radius; x <= radius; x++) {
@@ -2869,7 +2870,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 				consider(cell + Cell(radius, y));
 			}
 
-			if (bestobject != NULL) {
+			if (bestobject != NULL && !fullTargetSearch) {
 				if (radius == crange / 4) {
 					return((ObjectClass *)bestobject);
 				}

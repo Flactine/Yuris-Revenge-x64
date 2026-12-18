@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/techno_policy.h"
 #include "building.h"
+#include "airctype.h"
 #include "infatype.h"
 #include "planning.h"
 #include "session.h"
@@ -472,6 +473,108 @@ static void CheckCrateOptionsPolicy()
     Session.Type = mode;
 }
 
+static void CheckTargetingOptionsPolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    CCINIClass rules, map;
+    auto* original = RuleINI;
+    RuleINI = &rules;
+    AircraftTypeClass plane("P4TARGETJET");
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    const auto baseline = TechnoRules();
+    Verify(!TechnoPolicy::DisableOveroptimizationInTargeting() &&
+        TechnoPolicy::AircraftIsALoaner(&plane) < 0,
+        "targeting options retain native behavior before configuration");
+    rules.Put_String("General", "DisableOveroptimizationInTargeting", "yes");
+    ConfigureScenarioDisplay(&map);
+    const auto disableOnly = TechnoRules();
+    Verify(TechnoPolicy::DisableOveroptimizationInTargeting() &&
+        disableOnly.digest != baseline.digest &&
+        !(disableOnly.features & PH_DISABLE_OVEROPTIMIZATION),
+        "full-range targeting is a separate global policy bit");
+
+    map.Put_String("General", "DisableOveroptimizationInTargeting", "no");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoPolicy::DisableOveroptimizationInTargeting() && TechnoRules() == baseline,
+        "map false clears the global targeting option");
+    Verify(rules.Put_String(plane.Name(), "IsALoaner", "no") > 0, "write aircraft loaner override");
+    map.Clear();
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    Verify(TechnoPolicy::DisableOveroptimizationInTargeting() &&
+        TechnoPolicy::AircraftIsALoaner(&plane) == 0 &&
+        TechnoFlag(&plane, PH_AIRCRAFT_IS_A_LOANER_SET) &&
+        !TechnoFlag(&plane, PH_AIRCRAFT_IS_A_LOANER) &&
+        active.digest != disableOnly.digest,
+        "aircraft loaner override is explicit and participates in the policy digest");
+    Verify(map.Put_String(plane.Name(), "IsALoaner", "yes") > 0, "write map aircraft loaner override");
+    ConfigureScenarioDisplay(&map);
+    const auto loaner = TechnoRules();
+    Verify(TechnoPolicy::AircraftIsALoaner(&plane) == 1 &&
+        TechnoFlag(&plane, PH_AIRCRAFT_IS_A_LOANER_SET) &&
+        TechnoFlag(&plane, PH_AIRCRAFT_IS_A_LOANER) &&
+        loaner.digest != active.digest,
+        "map true enables the explicit aircraft loaner value");
+
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved), "capture targeting and aircraft loaner policy");
+    const auto offset = saved.Offset(YR_TECHNO_AIRCRAFT) + plane.Fetch_Heap_ID();
+    constexpr uint32_t loanerFlags = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
+    Verify((saved.header.globalFeatures & PH_DISABLE_OVEROPTIMIZATION) &&
+        !(saved.header.globalFeatures & PH_AIRCRAFT_IS_A_LOANER_SET) &&
+        (saved.data.at(offset).flags & loanerFlags) == loanerFlags &&
+        saved.ValidHeader(NativeSave::PolicyVersion(), saved.header.mapVersion) &&
+        saved.ValidEntries(),
+        "targeting options and explicit loaner values are saved");
+    const auto capabilities = TechnoPolicy::Capabilities();
+    Verify(!saved.ValidHeader(capabilities & ~2048u, saved.header.mapVersion) &&
+        !saved.ValidEntries(capabilities & ~2048u),
+        "saved targeting options require their policy capability");
+    auto invalid = saved;
+    --invalid.header.schema;
+    Verify(!invalid.ValidHeader(NativeSave::PolicyVersion(), saved.header.mapVersion),
+        "earlier policy schema rejects targeting and loaner policies");
+    invalid = saved;
+    invalid.data.at(offset).flags = PH_AIRCRAFT_IS_A_LOANER;
+    Verify(!invalid.ValidEntries(), "aircraft loaner value requires an explicit override");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &file)) &&
+        saved.Write(file) &&
+        loaded.Read(file, NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        loaded.header.globalFeatures == saved.header.globalFeatures &&
+        loaded.data.at(offset).flags == loanerFlags && loaded.ValidEntries(),
+        "targeting and aircraft loaner policy round trips through structured storage");
+
+    ClearScenarioDisplay();
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == loaner && TechnoPolicy::DisableOveroptimizationInTargeting() &&
+        TechnoPolicy::AircraftIsALoaner(&plane) == 1,
+        "restoring targeting options retains the global and aircraft values");
+    const auto stamp = YR::Recording::Encode(loaner);
+    Verify(YR::Recording::PreparePlayback(stamp, capabilities) &&
+        YR::Recording::FinishPlayback(loaner) && YR::Recording::Accept(loaner),
+        "native playback carries targeting options and explicit aircraft loaner values");
+    YR::Recording::Reset();
+    map.Put_String("General", "DisableOveroptimizationInTargeting", "no");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoPolicy::DisableOveroptimizationInTargeting() &&
+        TechnoPolicy::AircraftIsALoaner(&plane) == 1 &&
+        TechnoRules().digest != loaner.digest,
+        "map false disables targeting optimization independently of aircraft loaner values");
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
 static void CheckRoundOnePolicy()
 {
     using namespace GameExtensions;
@@ -479,7 +582,7 @@ static void CheckRoundOnePolicy()
     Session.Type = GAME_NORMAL;
     constexpr uint32_t roundOneCapabilities = PH_TECHNO_CAP_ENGINEER_REPAIR |
         PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS | PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF |
-        PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER;
+        PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER | PH_TECHNO_CAP_TARGETING_OPTIONS;
     Verify(sizeof(PhobosTechnoPolicyV1) == 88 &&
         !TechnoPolicy::CapabilityMask(80,~0u) &&
         TechnoPolicy::CapabilityMask(sizeof(PhobosTechnoPolicyV1),~0u) == roundOneCapabilities &&

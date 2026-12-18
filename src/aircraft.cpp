@@ -299,7 +299,9 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 #endif
 	if (BASECLASS::Unlimbo(ucoord, dir)) {
 
-		if (!Class->IsSelectable || !Class->IsLandable ||
+		const int loaner = GameExtensions::TechnoPolicy::AircraftIsALoaner(Class);
+		if (loaner >= 0) IsALoaner = loaner != 0;
+		else if (!Class->IsSelectable || !Class->IsLandable ||
 			(Get_Class_Weapon_Data(0)->Weapon != NULL && Get_Class_Weapon_Data(0)->Weapon->IsCamera)) {
 			IsALoaner = true;
 		}

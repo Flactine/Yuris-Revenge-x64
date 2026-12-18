@@ -11,6 +11,7 @@ class HouseClass;
 class TechnoClass;
 class AbstractClass;
 class BuildingClass;
+class AircraftTypeClass;
 namespace GameExtensions {
 bool TechnoFlag(const TechnoTypeClass* type, unsigned any) noexcept;
 struct TechnoRuleSummary {
@@ -65,6 +66,8 @@ int FreeMCVCreditsThreshold(int legacy) noexcept;
 int AdjacentWallDamage(int legacy) noexcept;
 float CrateGoodieRerollChance(const TechnoTypeClass* type) noexcept;
 bool IgnoreForBaseCenter(const TechnoTypeClass* type) noexcept;
+bool DisableOveroptimizationInTargeting() noexcept;
+int AircraftIsALoaner(const AircraftTypeClass* type) noexcept;
 void FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which);
 void FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept;
 bool EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept;

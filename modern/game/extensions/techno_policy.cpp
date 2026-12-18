@@ -102,8 +102,10 @@ bool Enabled() noexcept
 constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AUTO_FIRE_AI |
     PH_DEPLOY_SKIP_PASSENGER_UNLOAD | PH_DEPLOY_NO_PASSENGER |
     PH_APPROACH_STOP_IN_RANGE | PH_APPROACH_STOP_IN_RANGE_SET | timerValues;
-constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER;
+constexpr uint32_t aircraftLoaner = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
+constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER | aircraftLoaner;
 constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
+    PH_DISABLE_OVEROPTIMIZATION |
     PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK | PH_APPROACH_STOP_IN_RANGE |
     PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK | PH_CRATE_ONLY_ON_LAND |
     PH_HEAL_BASE_NO_SCATTER | PH_CRATE_OPTIONS | PH_FREE_MCV | timerValues |
@@ -223,7 +225,8 @@ uint32_t CapabilityMask(uint32_t tableSize, uint32_t advertised) noexcept
 {
     if (tableSize < capabilitiesPrefix) return 0;
     return advertised & (PH_TECHNO_CAP_ENGINEER_REPAIR | PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS |
-        PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF | PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER);
+        PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF | PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER |
+        PH_TECHNO_CAP_TARGETING_OPTIONS);
 }
 uint32_t Capabilities()
 {
@@ -326,7 +329,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
                 rules.adjacentWallDamage = snapshot->header.adjacentWallDamage;
         }
         rules.globalFlags = feature;
-        rules.summary.features |= feature;
+        rules.summary.features |= feature & ~uint32_t(PH_DISABLE_OVEROPTIMIZATION);
         Word(feature);
         if (feature & PH_CRATE_OPTIONS) {
             Word(uint32_t(rules.crateVehicleCap));
@@ -337,6 +340,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     }
     auto flags = snapshot ? snapshot->data[snapshot->Offset(kind) + key.id].flags :
         Api()->configure_type(&input,kind,type.Name()) & (acceptedTypeFlags & ~timerFlags);
+    if (kind != YR_TECHNO_AIRCRAFT) flags &= ~aircraftLoaner;
     if (!snapshot && Api()->configure_timers)
         flags |= Api()->configure_timers(&input,kind,type.Name()) & timerFlags;
     if (!snapshot && rules.crates) {
@@ -685,6 +689,19 @@ float TechnoPolicy::CrateGoodieRerollChance(const TechnoTypeClass* type) noexcep
 bool TechnoPolicy::IgnoreForBaseCenter(const TechnoTypeClass* type) noexcept
 {
     return (TypeFlags(type,PH_IGNORE_FOR_BASE_CENTER) & PH_IGNORE_FOR_BASE_CENTER) != 0;
+}
+
+bool TechnoPolicy::DisableOveroptimizationInTargeting() noexcept
+{
+    return rules.ready && (rules.globalFlags & PH_DISABLE_OVEROPTIMIZATION) && Enabled();
+}
+
+int TechnoPolicy::AircraftIsALoaner(const AircraftTypeClass* type) noexcept
+{
+    if (!rules.ready || !Enabled()) return -1;
+    const auto* entry = FindEntry(type,YR_TECHNO_AIRCRAFT);
+    if (!entry || !(entry->flags & PH_AIRCRAFT_IS_A_LOANER_SET)) return -1;
+    return (entry->flags & PH_AIRCRAFT_IS_A_LOANER) != 0;
 }
 
 void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)

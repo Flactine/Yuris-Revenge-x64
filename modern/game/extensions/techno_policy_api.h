@@ -13,6 +13,7 @@ enum {
     PH_DEPLOY_SKIP_PASSENGER_UNLOAD = 8u, PH_DEPLOY_NO_PASSENGER = 16u,
     PH_HAS_DROP_CRATE = 32u, // Summary only. Type values use Phobos.DropCrate.
     PH_ALLOW_DEPLOY_CONTROLLED_MCV = 64u, // Global; returns the enabled summary bits.
+    PH_DISABLE_OVEROPTIMIZATION = 1u << 5, // Global policy word, separate from summary feature bits.
     PH_NO_KILL = 128u, // Warhead policy: CanKill=false.
     PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK = 256u, // Global; unarmed types may attack-move.
     PH_APPROACH_STOP_IN_RANGE = 1u << 13, // Type: explicit value; global: enabled.
@@ -42,10 +43,13 @@ enum {
     PH_ALLOW_DAMAGE_ON_SELF = 1u << 11, // Warhead policy: explosions damage their owner.
     PH_HAS_IGNORE_FOR_BASE_CENTER = 1u << 12, // Global summary only; type values use PH_FREE_MCV's bit.
     PH_IGNORE_FOR_BASE_CENTER = 1u << 24, // Type policy: omit this type from base-center calculations.
+    PH_AIRCRAFT_IS_A_LOANER_SET = 1u << 16, // Aircraft type: explicit IsALoaner value follows.
+    PH_AIRCRAFT_IS_A_LOANER = 1u << 17,
     PH_TECHNO_CAP_ENGINEER_REPAIR = 1u << 7,
     PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS = 1u << 8,
     PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF = 1u << 9,
-    PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER = 1u << 10
+    PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER = 1u << 10,
+    PH_TECHNO_CAP_TARGETING_OPTIONS = 1u << 11
 };
 typedef struct PhobosCrateOptionsV1 {
     int32_t unitCrateVehicleCap;

@@ -268,6 +268,7 @@ int wmain(int argc, wchar_t** argv)
     CheckBuildingWaypointsPolicy(player);
     CheckAdjacentWallPolicy();
     CheckEngineerPolicy(player);
+    CheckTargetingOptionsPolicy();
     CheckRoundOnePolicy();
     CheckMapRules(player);
     CheckAdjacency(player);
