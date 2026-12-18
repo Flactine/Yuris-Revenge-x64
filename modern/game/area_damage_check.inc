@@ -92,6 +92,7 @@ static void ObserverShroudChecks(HouseClass& local)
     PlayerPtr = &local;
     {
         Tactical view;
+        SpawnCellShadowChecks(view);
         CellClass tile, neighbor;
         tile.CellID = Cell(1, 2);
         neighbor.CellID = Cell(2, 1);

@@ -2770,6 +2770,30 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 		13,13,-2,-2,13,13,-2,-2
 	};
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A complete neighbourhood needs just one bounds check and no Cell temporaries.
+	// On an edge or hole keep the ordered lookups below: a miss writes InvalidCell.CellID,
+	// which may itself be the argument of this call.
+	if (unsigned(cell.X - 1) < MAP_CELL_W - 2 && unsigned(cell.Y - 1) < MAP_CELL_H - 2) {
+		const auto *p = &Map.Array[cell.X + cell.Y * MAP_CELL_H];
+		if (const auto *center = p[0]) {
+			if (fog ? !center->IsFogMapped : !center->IsMapped)
+				return (fog ? center->IsFogVisible : center->IsVisible) ? -1 : -2;
+			constexpr int row = MAP_CELL_H;
+			if (p[-row-1] && p[-row] && p[-row+1] && p[-1] && p[1] && p[row-1] && p[row] && p[row+1]) {
+				const auto frame = [p](auto hidden) {
+					const int bits = int(hidden(p[-row+1])) | hidden(p[1]) << 1 | hidden(p[row+1]) << 2 |
+						hidden(p[row]) << 3 | hidden(p[row-1]) << 4 | hidden(p[-1]) << 5 |
+						hidden(p[-row-1]) << 6 | hidden(p[-row]) << 7;
+					return int(static_cast<signed char>(_shadow[bits]));
+				};
+				if (fog) return frame([](const CellClass *tile) { return !tile->IsFogMapped; });
+				return frame([](const CellClass *tile) { return !tile->IsMapped; });
+			}
+		}
+	}
+#endif
+
 	int index = 0, value = -1;
 
 	CellClass const * cellptr = &Map[cell];

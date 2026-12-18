@@ -88,6 +88,7 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "game/battlefield_bounds.h"
 #include "game/battlefield_camera.h"
 #include "bsurface.h"
+#include "game/voxel_shadow_mask.h"
 #include "_rect.h"
 namespace Game { extern int ObserverMode; }
 #include "cell.h"
@@ -1119,6 +1120,8 @@ static void CountriesChecks()
 #include "parasite_check.inc"
 #include "sensor_check.inc"
 #include "effect_check.inc"
+#include "spawn_voxel_shadow_check.inc"
+#include "spawn_cell_shadow_check.inc"
 #include "area_damage_check.inc"
 #include "conversion_check.inc"
 #include "common_lifetime_check.inc"
@@ -1347,6 +1350,7 @@ int main(int argc, char** argv)
     Check_Armor_Types();
     RelativeChecks(rules);
     SpawnLifetimeChecks(owner);
+    SpawnVoxelShadowChecks();
     CloakChecks(rules);
     ParasiteChecks(rules);
     SensorChecks();
