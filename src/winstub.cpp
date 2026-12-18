@@ -53,6 +53,7 @@
 #include "game/battlefield_camera.h"
 #include "game/client_options.h"
 #include "game/client_icons.h"
+#include "game/type_select.h"
 #include "game/spawn.h"
 #include "game/sidebar_scale.h"
 #include "game/gpu_sprite_batch.h"
@@ -439,6 +440,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_KILLFOCUS:
+			YR::Input::typeSelect.Cancel();
 			YR::Display::quickBar.drag = -1;
 			MiddleClick.pending = false;
 			break;

@@ -8,6 +8,12 @@
 #include "event.h"
 #include "queue.h"
 #include "planning.h"
+#include "keyboard.h"
+#include "command.h"
+#include "index.h"
+#include "_command.h"
+#include "mainloop.h"
+#include "game/type_select.h"
 #include <vector>
 #include "house.h"
 #include "houstype.h"
@@ -28,8 +34,9 @@ using NameList = DynamicVectorClass<char const *>;
 NameList * FUN_00732D10();
 void __fastcall FUN_00732950();
 void __fastcall FUN_00732280(bool clear);
-void Type_Select_Key_Down();
-void Type_Select_Key_Up();
+bool IsTypeSelecting();
+extern KeyboardClass* Keyboard;
+extern bool UserInputLocked;
 void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into);
 extern bool DAT_00B0FE64;
 extern bool AllowVoice;
@@ -126,8 +133,69 @@ int main()
               && CurrentObject.Count() == 2, "first selection resets the scope and adds only a visible match");
     Require(!other.IsSelected && !hostile.IsSelected && !disabled.IsSelected, "reject unrelated or unavailable objects");
 
-    Type_Select_Key_Down();
-    Type_Select_Key_Up();
+    using YR::Input::ProcessTypeSelect;
+    auto& hold = YR::Input::typeSelect;
+    KeyboardClass keyboard;
+    auto* savedKeyboard = Keyboard;
+    Keyboard = &keyboard;
+    struct TestBinding final : CommandClass {
+        char const* Get_Unique_Name() const override { return "TypeSelect"; }
+        wchar_t const* Get_Category() const override { return L"Selection"; }
+        wchar_t const* Get_Description() const override { return L""; }
+        bool ExtraTriggerCondition(int) const override { return true; }
+        void Execute(int key) const override { YR::Input::ProcessTypeSelect(key); }
+    } binding;
+    HotkeyCommands.Add_Index(KN_X, &binding);
+    KeyNumType press = KN_X;
+    Keyboard_Process(press);
+    Require(IsTypeSelecting(), "custom binding starts type selection");
+    KeyNumType otherRelease = KeyNumType(KN_T | KN_RLSE_BIT);
+    Keyboard_Process(otherRelease);
+    Require(IsTypeSelecting(), "unrelated release leaves custom binding held");
+    KeyNumType modified = KeyNumType(KN_X | KN_CTRL_BIT | KN_RLSE_BIT);
+    Keyboard_Process(modified);
+    Require(!IsTypeSelecting() && !offscreen.IsSelected, "unmatched Ctrl release cancels without a tap");
+    ProcessTypeSelect(KN_X);
+    modified = KeyNumType(KN_X | KN_ALT_BIT | KN_RLSE_BIT);
+    Keyboard_Process(modified);
+    Require(!IsTypeSelecting() && !offscreen.IsSelected, "unmatched Alt release cancels without a tap");
+    ProcessTypeSelect(KN_X);
+    const bool savedLock = UserInputLocked;
+    UserInputLocked = true;
+    KeyNumType lockedRelease = KeyNumType(KN_X | KN_RLSE_BIT);
+    Keyboard_Process(lockedRelease);
+    UserInputLocked = savedLock;
+    Require(!IsTypeSelecting() && !offscreen.IsSelected, "locked release cancels without a tap");
+    ProcessTypeSelect(KN_T);
+    hold.Sample(false, false);
+    hold.Sample(false, false);
+    Require(IsTypeSelecting(), "allow two idle samples for a delayed release");
+    hold.Sample(false, true);
+    hold.Sample(false, false);
+    hold.Sample(false, false);
+    Require(IsTypeSelecting(), "held key restarts the recovery interval");
+    hold.Sample(false, false);
+    ProcessTypeSelect(KN_T | KN_RLSE_BIT);
+    Require(!IsTypeSelecting() && !offscreen.IsSelected, "late release after recovery cannot trigger a selection");
+    hold.Press(KN_T, 100);
+    hold.Press(KN_T, 599);
+    Require(!hold.Release(KN_T, 601) && !IsTypeSelecting(), "key repeat cannot turn a hold into a tap");
+    hold.Press(KN_X, UINT32_MAX - 249);
+    Require(hold.Release(KN_X, 250), "inclusive 500 ms tap survives timer rollover");
+    ProcessTypeSelect(KN_X);
+    keyboard.Clear();
+    Require(!IsTypeSelecting(), "clearing the active keyboard disarms type selection");
+    press = KN_X;
+    Keyboard_Process(press);
+    Require(keyboard.Put(KN_X | KN_RLSE_BIT), "queue normal release");
+    for (int i = 0; i < 5; ++i) hold.Sample(keyboard.Has_Queued_Input(), false);
+    Require(IsTypeSelecting() && keyboard.Has_Queued_Input(), "queued release stays available for the tap");
+    auto normalRelease = keyboard.Get();
+    Keyboard_Process(normalRelease);
+    HotkeyCommands.Remove_Index(KN_X);
+    Keyboard = savedKeyboard;
+    Require(!IsTypeSelecting(), "normal release exits type selection");
+    std::puts("PASS: type-select tap, repeat, remapping, modifiers, queue and lost key-up recovery");
     Require(offscreen.IsSelected && DAT_00B0FE64 && CurrentObject.Count() == 3,
             "the same-type hotkey expands to the map after exhausting visible matches");
     Require(!other.IsSelected && !hostile.IsSelected && !disabled.IsSelected, "map expansion still filters candidates");

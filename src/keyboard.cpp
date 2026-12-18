@@ -7,6 +7,7 @@
 #include "keyboard.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_input.h"
+#include "game/type_select.h"
 #endif
 #include "_xmouse.h"
 #include "msgloop.h"
@@ -333,6 +334,9 @@ void WWKeyboardClass::Fill_Buffer_From_System(void)
 // FUNCTION: GAMEMD 0x0054F720
 void WWKeyboardClass::Clear(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (this == Keyboard) YR::Input::typeSelect.Cancel();
+#endif
 	Fill_Buffer_From_System();
 	Head = Tail;
 	Fill_Buffer_From_System();

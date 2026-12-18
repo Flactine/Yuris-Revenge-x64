@@ -70,6 +70,7 @@
 #include "game/frame_cost.h"
 #include "game/autosave.h"
 #include "game/cpu_policy.h"
+#include "game/type_select.h"
 #include "persistence/autosave_job.h"
 #include "animtype.h"
 #include "game/spawn_save.h"
@@ -1086,6 +1087,11 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Timer input_part(FrameCost::InputMap);
 			if (!replay) {
+				auto& hold = YR::Input::typeSelect;
+				if (hold.key && Keyboard) {
+					const bool queued = Keyboard->Has_Queued_Input();
+					hold.Sample(queued, !queued && Keyboard->Down(KeyNumType(hold.key)));
+				}
 #endif
 			Map.Input(input, x, y);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1309,6 +1315,16 @@ void Keyboard_Process(KeyNumType & input)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     YR::Common::Engine::InputScope localInput;
+	// Chat, an input lock or a changed modifier may consume the release
+	// before it reaches the bound command. Let normal dispatch run first.
+	struct ReleaseGuard {
+		int original;
+		~ReleaseGuard() {
+			auto& hold = YR::Input::typeSelect;
+			if (hold.key && (original & (WWKEY_RLS_BIT | WWKEY_BTN_BIT)) == WWKEY_RLS_BIT &&
+				static_cast<unsigned char>(original) == hold.key) hold.Cancel();
+		}
+	} release{input};
 #endif
 	Message_Input(input);
 	if (input == KN_NONE) {

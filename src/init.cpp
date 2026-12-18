@@ -33,6 +33,7 @@
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
+#include "game/type_select.h"
 #include "game/client_options.h"
 #include "game/sidebar_scale.h"
 #include <algorithm>
@@ -4283,11 +4284,15 @@ class TypeSelectCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Input::ProcessTypeSelect(key);
+#else
 			if (key & WWKEY_RLS_BIT) {
 				Type_Select_Key_Up();
 			} else {
 				Type_Select_Key_Down();
 			}
+#endif
 		}
 };
 
