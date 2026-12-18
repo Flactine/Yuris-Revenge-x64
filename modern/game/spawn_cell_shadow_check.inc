@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Called with the sparse test map allocated by the area damage fixture.
-void SpawnCellShadowChecks()
+void SpawnCellShadowChecks(Tactical& view)
 {
     // Original frame numbers, indexed clockwise from the north-east neighbour.
     constexpr signed char frames[256] = {
@@ -21,8 +21,6 @@ void SpawnCellShadowChecks()
          9,  9, 11, 11, 22, 22, 11, 11, 13, 13, -2, -2, 13, 13, -2, -2,
          9,  9, 11, 11, 22, 22, 11, 11, 13, 13, -2, -2, 13, 13, -2, -2,
     };
-    const auto previous = TacticalMap;
-    Tactical view;
     const Cell origin(20, 20);
     constexpr int slots[] = {2, 5, 8, 7, 6, 3, 0, 1};
     constexpr int base = 19 * MAP_CELL_H + 19;
@@ -73,5 +71,4 @@ void SpawnCellShadowChecks()
     InvalidCell.IsMapped = mapped;
     InvalidCell.IsFogMapped = fogged;
     for (int i = 0; i < 9; ++i) Map.Array[slot(i)] = saved[i];
-    TacticalMap = previous;
 }

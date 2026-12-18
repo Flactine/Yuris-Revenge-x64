@@ -2770,39 +2770,29 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 	};
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Keep operator[]'s linear slot semantics, including the InvalidCell write on a
-	// miss. The caller may pass InvalidCell.CellID itself, so read it at each step.
-	const auto lookup = [](const Cell &at) -> const CellClass & {
-		const int slot = at.X + at.Y * MAP_CELL_H;
-		if (unsigned(slot) < MAP_CELL_TOTAL) {
-			if (const auto *tile = Map.Array[slot]) return *tile;
+	// A complete neighbourhood needs just one bounds check and no Cell temporaries.
+	// On an edge or hole keep the ordered lookups below: a miss writes InvalidCell.CellID,
+	// which may itself be the argument of this call.
+	if (unsigned(cell.X - 1) < MAP_CELL_W - 2 && unsigned(cell.Y - 1) < MAP_CELL_H - 2) {
+		const auto *p = &Map.Array[cell.X + cell.Y * MAP_CELL_H];
+		if (const auto *center = p[0]) {
+			if (fog ? !center->IsFogMapped : !center->IsMapped)
+				return (fog ? center->IsFogVisible : center->IsVisible) ? -1 : -2;
+			constexpr int row = MAP_CELL_H;
+			if (p[-row-1] && p[-row] && p[-row+1] && p[-1] && p[1] && p[row-1] && p[row] && p[row+1]) {
+				const auto frame = [p](auto hidden) {
+					const int bits = int(hidden(p[-row+1])) | hidden(p[1]) << 1 | hidden(p[row+1]) << 2 |
+						hidden(p[row]) << 3 | hidden(p[row-1]) << 4 | hidden(p[-1]) << 5 |
+						hidden(p[-row-1]) << 6 | hidden(p[-row]) << 7;
+					return int(static_cast<signed char>(_shadow[bits]));
+				};
+				if (fog) return frame([](const CellClass *tile) { return !tile->IsFogMapped; });
+				return frame([](const CellClass *tile) { return !tile->IsMapped; });
+			}
 		}
-		return Map[at];
-	};
-	const auto &center = lookup(cell);
-	const auto frame = [&]<bool Fog>() {
-		const auto mapped = [](const CellClass &tile) {
-			return Fog ? bool(tile.IsFogMapped) : bool(tile.IsMapped);
-		};
-		if (!mapped(center)) return (Fog ? center.IsFogVisible : center.IsVisible) ? -1 : -2;
+	}
+#endif
 
-		// The eight independent flags select a single frame. Preserve lookup order.
-		unsigned index = 0;
-		const auto edge = [&](int x, int y, unsigned bit) {
-			if (!mapped(lookup(cell + Cell(x, y)))) index |= bit;
-		};
-		edge(-1, -1, 0x40);
-		edge( 0, -1, 0x80);
-		edge( 1, -1, 0x01);
-		edge(-1,  0, 0x20);
-		edge( 1,  0, 0x02);
-		edge(-1,  1, 0x10);
-		edge( 0,  1, 0x08);
-		edge( 1,  1, 0x04);
-		return int(static_cast<signed char>(_shadow[index]));
-	};
-	return fog ? frame.operator()<true>() : frame.operator()<false>();
-#else
 	int index = 0, value = -1;
 
 	CellClass const * cellptr = &Map[cell];
@@ -2843,6 +2833,12 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			// Index the lookup table by which of the 8 surrounding cells are black; bit 0x80 is
 			// directly north and the bits run clockwise from the upper-right corner.
 			const auto mapped = [](const Cell& neighbor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Avoid a call for each of the eight neighbors. Missing and
+				// out-of-range cells still update InvalidCell via operator[].
+				const int slot = neighbor.X + neighbor.Y * MAP_CELL_H;
+				if (unsigned(slot) < MAP_CELL_TOTAL && Map.Array[slot]) return bool(Map.Array[slot]->IsMapped);
+#endif
 				return bool(Map[neighbor].IsMapped);
 			};
 			Cell c;
@@ -2867,7 +2863,6 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 		}
 	}
 	return(value);
-#endif
 }
 
 // FUNCTION: GAMEMD 0x006D8AE0
