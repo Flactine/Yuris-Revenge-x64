@@ -460,7 +460,26 @@ static auto Replay(HouseClass& owner, BuildingTypeClass& type, bool observe) {
 
 #include "common_presentation_check.inc"
 
+extern void Reset_Frame_CRC_History(CDTimerClass<FrameTimerClass>&, unsigned (&)[256]);
+
 static void CheckCommonSync(HouseClass& owner) {
+    {
+        const int saved = Frame;
+        unsigned ring[256]{};
+        CDTimerClass<FrameTimerClass> delay;
+        Frame = 0;
+        Reset_Frame_CRC_History(delay, ring);
+        Check(delay == 256, "new match skips one CRC history window");
+        Frame = 90000;
+        ring[0] = ring[255] = 1;
+        Reset_Frame_CRC_History(delay, ring);
+        Check(delay == 256 && !ring[0] && !ring[255], "late load clears CRC history and restarts the same window");
+        Frame += 255;
+        Check(delay == 1, "CRC stays gated until the history fills");
+        ++Frame;
+        Check(delay == 0, "CRC resumes exactly 256 frames after loading");
+        Frame = saved;
+    }
     using namespace YR::Common;
     using namespace CommonSyncChecks;
     if (OutList.Count || DoList.Count) {

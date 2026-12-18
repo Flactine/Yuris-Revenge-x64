@@ -897,6 +897,15 @@ static int Process_Send_Period(ConnManClass *net)
 	return(1);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Reset_Frame_CRC_History(CDTimerClass<FrameTimerClass>& delay, unsigned (&history)[256])
+{
+	// CDTimer starts at Frame. Only skip the time needed to refill the ring.
+	delay = ARRAY_SIZE(history);
+	memset(history, 0, sizeof(history));
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006475F0
 static void __fastcall Queue_AI_Multiplayer(void)
 {
@@ -960,9 +969,13 @@ static void __fastcall Queue_AI_Multiplayer(void)
 			TheirFrameSync[i].unknown2 = 20;
 		}
 		SentCommandCount = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Reset_Frame_CRC_History(skip_crc, DAT_00B04474);
+#else
 		skip_crc = Frame + 256;
 		for (i = 0; i < 256; i++)
 			DAT_00B04474[i] = 0;
+#endif
 		Reset_Ping_Counters();
 		for (i = 0; i < 8; i++) {
 			DAT_00AFA338[i] = 0;
