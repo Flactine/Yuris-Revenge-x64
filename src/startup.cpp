@@ -13,6 +13,7 @@
 #include "game/spawn.h"
 #include "game/client_assets.h"
 #include "game/client_options.h"
+#include "game/spawn_process.h"
 #include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
@@ -834,7 +835,6 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		FUN_004068E0("Launcher not running....Bail!\n");
 		return(EXIT_SUCCESS);
 	}
-#endif
 	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, "29e3bb2a-2f36-11d3-a72c-0090272fa661");
 	if (::GetLastError() == ERROR_ALREADY_EXISTS) {
 		HWND main_wnd = ::FindWindow("29e3bb2a-2f36-11d3-a72c-0090272fa661", NULL);
@@ -873,6 +873,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		} while (DAT_00B0BCE8 == NULL);
 		FUN_004068E0("Got AutoPlayMutex okay.\n");
 	}
+#endif
 	_controlfp(_RC_CHOP, MCW_RC);
 	set_control_word();
 	GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
@@ -913,8 +914,28 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
 		Read_Setup_Options(cfile);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::Spawn::clientOptions = YR::Spawn::ClientOptions::Read(YR::Spawn::Enabled(),
+		// Resolve the actual game directory and -SPAWN before consulting
+		// the client's profile. Claim the instance before creating the window.
+		auto& preferences = YR::Spawn::clientOptions;
+		preferences = YR::Spawn::ClientOptions::Read(YR::Spawn::Enabled(),
 			Options.ScreenWidth, Options.ScreenHeight);
+		const auto claim = YR::Spawn::ClaimInstance(preferences.skipCreateAppMutex,
+			Unsorted::AppMutex, DAT_00B0BCE8, L"29e3bb2a-2f36-11d3-a72c-0090272fa661",
+			L"01AF9993-3492-11d3-8F6F-0060089C05B1");
+		if (claim != YR::Spawn::InstanceResult::Ready) {
+			delete cfile;
+			if (claim == YR::Spawn::InstanceResult::AlreadyRunning) {
+				if (HWND window = FindWindowW(L"Yuri's Revenge", nullptr)) {
+					if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+					SetForegroundWindow(window);
+				}
+				return EXIT_SUCCESS;
+			}
+			Trace_Startup("Cannot create application mutex", E_FAIL);
+			return EXIT_FAILURE;
+		}
+		if (!YR::Spawn::ApplyAffinity(preferences.singleProcAffinity))
+			Trace_Startup("SingleProcAffinity unavailable; keeping the current CPU mask", E_FAIL);
 #endif
 		Keyboard = new KeyboardClass();
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {

@@ -150,7 +150,7 @@ struct ObservedTeams {
     }
     bool Finished() const { return (alive & ~common) == 0; }
 };
-bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error);
+bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error, bool skipScoreDefault = false);
 bool ReadConfig(Config& cfg, std::wstring& error);
 const wchar_t* StartError(const Config& config, int count);
 bool PrepareSkirmish(Config& config);

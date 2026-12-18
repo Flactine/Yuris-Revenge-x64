@@ -29,6 +29,8 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", md),
         "prepare MD preferences");
     auto prefs = ClientOptions::Read(true, w, h);
+    Check(!prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
+        "missing client preferences retain single instance, CPU mask and results");
     bool muted[8] = {true, true, true, true, true, true, true, true};
     bool taunts = true;
     prefs.ApplyCommunication(muted, taunts);
@@ -37,6 +39,9 @@ static void SpawnPreferenceChecks()
         "MD initializes chat masks and preserves unspecified taunts and window style");
     Check(CreateDirectoryW(L"Resources", nullptr) &&
         WritePrivateProfileStringA("Settings", "SettingsFile", "ra2mo.ini", defs) &&
+        WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yes", mo) &&
+        WritePrivateProfileStringA("Options", "SingleProcAffinity", "On", mo) &&
+        WritePrivateProfileStringA("Options", "SkipScoreScreen", "1", mo) &&
         WritePrivateProfileStringA("Options", "AllowTaunts", "False", mo) &&
         WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "On ; local", mo) &&
         WritePrivateProfileStringA("Options", "MPDEBUG", "true", mo) &&
@@ -51,6 +56,7 @@ static void SpawnPreferenceChecks()
         "prepare custom client preferences");
     prefs = ClientOptions::Read(false, w, h);
     Check(!prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
+        !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
         !prefs.forceMultiplayer && !prefs.writeStatistics && w == 800 && h == 600,
         "standalone launch ignores the client profile");
     prefs = ClientOptions::Read(true, w, h);
@@ -59,11 +65,37 @@ static void SpawnPreferenceChecks()
     Check(muted[0] && !taunts && prefs.allowChat && prefs.disableEdgeScrolling &&
         prefs.forceMultiplayer && prefs.writeStatistics && !prefs.mpDebug &&
         prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+    Check(prefs.skipCreateAppMutex && prefs.singleProcAffinity && prefs.skipScoreScreen,
+        "custom client uses local instance, CPU and results preferences");
+    {
+        Config config;
+        std::wstring error;
+        const auto saved = clientOptions;
+        clientOptions = prefs;
+        const auto spawn = ".\\spawn.ini";
+        Check(WritePrivateProfileStringA("Settings", "Scenario", "spawnmap.ini", spawn) &&
+            ReadConfig(config, error) && config.skipScoreScreen,
+            "omitted room setting inherits client score screen preference");
+        Check(WritePrivateProfileStringA("Settings", "SkipScoreScreen", "no", spawn) &&
+            ReadConfig(config, error) && !config.skipScoreScreen,
+            "explicit room setting can restore score screen");
+        Check(WritePrivateProfileStringA("Settings", "SkipScoreScreen", "bad", spawn) &&
+            !ReadConfig(config, error), "malformed room override still rejected");
+        Check(WritePrivateProfileStringA("Settings", "SkipScoreScreen", nullptr, spawn) &&
+            WritePrivateProfileStringA("Settings", "IsSinglePlayer", "yes", spawn) &&
+            ReadConfig(config, error) && !config.skipScoreScreen,
+            "mission ignores local multiplayer score screen preference");
+        clientOptions = saved;
+        DeleteFileA(spawn);
+    }
     Check(WritePrivateProfileStringA("Debug", "MPDebug", "yes", mo) &&
+        WritePrivateProfileStringA("Debug", "SkipCreateAppMutex", "yesplease", mo) &&
+        WritePrivateProfileStringA("Options", "SingleProcAffinity", "invalid", mo) &&
         WritePrivateProfileStringA("Video", "Video.Windowed", "0", mo) &&
         WritePrivateProfileStringA("Options", "DisableEdgeScrolling", "on ward", mo),
         "update client preferences");
     prefs = ClientOptions::Read(true, w, h);
+    Check(!prefs.skipCreateAppMutex && !prefs.singleProcAffinity, "invalid process preferences fail closed");
     bool debug = false, show = true;
     unsigned char sync = 0;
     prefs.ApplyDebug(false, debug, show, sync);

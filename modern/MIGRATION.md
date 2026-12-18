@@ -103,6 +103,9 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 
 | 节 | 标签 | 行为 |
 | --- | --- | --- |
+| `[Debug]` | `SkipCreateAppMutex=yes` | 允许同机多开，默认关闭。测试时每个实例请使用独立游戏目录和联机端口，避免覆盖彼此的 `spawn.ini`、存档、统计和录像。 |
+| `[Options]` | `SingleProcAffinity=yes` | 将游戏进程绑定到当前允许使用的第一个逻辑处理器，便于单核对照测试。与旧 spawner 默认绑核的行为有别，x64 默认保留系统分配的处理器范围。无法绑核时保留现状并记录启动诊断。 |
+| `[Options]` | `SkipScoreScreen=yes` | 默认跳过多人结算（含遭遇战）。`spawn.ini` 的 `[Settings] SkipScoreScreen` 优先，明确写 `no` 可恢复结算。战役结算不受影响。 |
 | `[Options]` | `DisableEdgeScrolling=yes` | 关闭鼠标触边滚屏。保留键盘、右键拖动和雷达定位，不改变地图自身的滚屏许可。 |
 | `[Options]` | `AllowChat=no` | 联机开局静音所有席位，参战者可在外交面板逐个恢复。转入观战时重新应用本机偏好。房间的 `DisableChat=yes` 仍禁止收发聊天。 |
 | `[Options]` | `AllowTaunts=no` | 联机开局关闭语音嘲讽的发送和播放。省略时沿用现有 LAN 偏好。 |

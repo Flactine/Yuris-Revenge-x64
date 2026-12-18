@@ -13,6 +13,7 @@ struct ClientOptions {
     bool frameless = false;
     bool mpDebug = false, showDebug = true;
     bool forceMultiplayer = false, writeStatistics = false;
+    bool skipCreateAppMutex = false, singleProcAffinity = false, skipScoreScreen = false;
 
     static ClientOptions Read(bool spawned, int& width, int& height);
 

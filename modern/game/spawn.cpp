@@ -102,6 +102,9 @@ ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
             !_stricmp(value, "off") || !strcmp(value, "0")) return false;
         return {};
     };
+    options.skipCreateAppMutex = flag("Debug", "SkipCreateAppMutex").value_or(false);
+    options.singleProcAffinity = flag("Options", "SingleProcAffinity").value_or(false);
+    options.skipScoreScreen = flag("Options", "SkipScoreScreen").value_or(false);
     options.allowChat = flag("Options", "AllowChat").value_or(true);
     options.allowTaunts = flag("Options", "AllowTaunts");
     options.disableEdgeScrolling = flag("Options", "DisableEdgeScrolling").value_or(false);

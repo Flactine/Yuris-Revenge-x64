@@ -259,6 +259,10 @@ if(BUILD_TESTING)
         target_link_libraries(yr_game_exit_check PRIVATE yr_modern_core)
         add_test(NAME yr_game_exit_check COMMAND yr_game_exit_check)
 
+        add_executable(yr_spawn_process_check modern/game/spawn_process_check.cpp)
+        target_link_libraries(yr_spawn_process_check PRIVATE yr_modern_core)
+        add_test(NAME yr_spawn_process_check COMMAND yr_spawn_process_check)
+
         add_executable(yr_palette_tint_check modern/palette_tint_check.cpp)
         target_link_libraries(yr_palette_tint_check PRIVATE yr_modern_core)
         target_include_directories(yr_palette_tint_check PRIVATE "${legacy_headers}")
