@@ -463,7 +463,7 @@ static void CheckCrateOptionsPolicy()
     Verify(!YR::Recording::PreparePlayback(malformed, 69) && !YR::Recording::Preparing(),
         "playback rejects free MCVs without crate option support");
     auto unknown = stamp;
-    unknown.features |= 1u << 7;
+    unknown.features |= 1u << 10;
     Verify(!YR::Recording::PreparePlayback(unknown, 69) && !YR::Recording::Preparing(),
         "playback rejects unknown crate option policy bits");
     YR::Recording::Reset();
@@ -1559,7 +1559,7 @@ static void CheckBerzerkPolicy()
         YR::Recording::FinishPlayback(TechnoRules()) && YR::Recording::Accept(TechnoRules()),
         "native playback carries land-only random crate placement");
     auto unknownCrateStamp = crateStamp;
-    unknownCrateStamp.features |= 1u << 7;
+    unknownCrateStamp.features |= 1u << 10;
     Verify(!YR::Recording::PreparePlayback(unknownCrateStamp,69) && !YR::Recording::Preparing(),
         "playback rejects unknown crate policy feature bits");
     YR::Recording::Reset();
@@ -1617,7 +1617,7 @@ static void CheckBerzerkPolicy()
         YR::Recording::FinishPlayback(TechnoRules()) && YR::Recording::Accept(TechnoRules()),
         "native playback carries scatter-free base healing");
     auto unknownHealStamp = healStamp;
-    unknownHealStamp.features |= 1u << 7;
+    unknownHealStamp.features |= 1u << 10;
     Verify(!YR::Recording::PreparePlayback(unknownHealStamp,69) && !YR::Recording::Preparing(),
         "playback rejects unknown base healing policy feature bits");
     YR::Recording::Reset();

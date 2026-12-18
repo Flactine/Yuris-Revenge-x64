@@ -195,7 +195,7 @@ static void CheckRecordingProtocol() {
     constexpr Replay::Summary rules{1, 3, PH_NO_MANUAL_MOVE, 0xabcdef0123456789ull};
     constexpr auto stamp = Replay::Encode(rules);
     auto unknown = stamp;
-    unknown.features |= 1u << 6;
+    unknown.features |= 1u << 10;
     Check(!Replay::PreparePlayback(stamp, false) && !Replay::PreparePlayback(Replay::Encode({}), true) &&
         !Replay::PreparePlayback(unknown, true), "reject missing, unexpected or incompatible policy");
     auto different = rules;
