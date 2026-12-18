@@ -710,6 +710,13 @@ void MapClass::Fresh_Map(void)
 // FUNCTION: GAMEMD 0x00567230
 void MapClass::Set_Local_Dimensions(Rect const & size)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Apply_Local_Dimensions(size, false);
+}
+
+void MapClass::Apply_Local_Dimensions(Rect const & size, bool restoring)
+{
+#endif
 	LocalRect = Intersect(size, PlayRect);
 	LocalRect.X = MAX(LocalRect.X, 2);
 	LocalRect.Y = MAX(LocalRect.Y, 2);
@@ -720,6 +727,11 @@ void MapClass::Set_Local_Dimensions(Rect const & size)
 	for (int i = 0; i < Technos.Count(); i++) {
 		TechnoClass * t = Technos[i];
 		bool was = t->IsInPlayfield;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A unit can leave the visible area after entering play. Rebuilding
+		// radar on load must not turn that unit into a pending reinforcement.
+		if (restoring && was) continue;
+#endif
 		t->IsInPlayfield = In_Local_Radar(t->PositionCell);
 		if (!was && t->IsInPlayfield && t->House->Is_Player_Control() && t->RTTI != RTTI_BUILDING && t->IsActive && !t->IsInLimbo) {
 			t->Look();

@@ -31,6 +31,42 @@ struct NativeSaveStateCheck {
         Scen->UniqueID = oldID;
     }
 
+    // Reuse the sparse map from AreaChecks.
+    static void Playfield(void (*check)(bool, const char*), TechnoClass& seen, TechnoClass& pending)
+    {
+        const Rect oldPlay = Map.PlayRect, oldLocal = Map.LocalRect;
+        const Coord oldSeen = seen.Position, oldPending = pending.Position;
+        const bool previousSeen = seen.IsInPlayfield, previousPending = pending.IsInPlayfield;
+        Map.PlayRect = Rect(0, 0, 32, 32);
+        const Rect area(2, 2, 24, 20);
+        seen.Position = pending.Position = Coord(Cell(0, 0));
+        seen.IsInPlayfield = true;
+        pending.IsInPlayfield = false;
+        Map.Apply_Local_Dimensions(area, true);
+        check(seen.IsInPlayfield && !pending.IsInPlayfield,
+            "load preserves a departed unit without admitting off-map reinforcements");
+        Map.MapClass::Set_Local_Dimensions(area);
+        check(!seen.IsInPlayfield && !pending.IsInPlayfield,
+            "ordinary mission boundary changes still clear out-of-area flags");
+
+        CellClass inside;
+        inside.CellID = Cell(20, 20);
+        const int index = 20 * MAP_CELL_H + 20;
+        auto* previous = Map.Array[index];
+        Map.Array[index] = &inside;
+        pending.Position = Coord(inside.CellID);
+        Map.Apply_Local_Dimensions(area, true);
+        check(!seen.IsInPlayfield && pending.IsInPlayfield,
+            "load admits a unit already inside the restored boundary");
+        Map.Array[index] = previous;
+        seen.Position = oldSeen;
+        pending.Position = oldPending;
+        seen.IsInPlayfield = previousSeen;
+        pending.IsInPlayfield = previousPending;
+        Map.PlayRect = oldPlay;
+        Map.LocalRect = oldLocal;
+    }
+
     static void CheckObjects(void (*check)(bool, const char*))
     {
         BulletClass bullet;

@@ -242,6 +242,7 @@ static void AreaChecks(RulesClass& rules)
     Map.Array[0] = &center;
     Map.Array[12] = &farTile;
     ObserverShroudChecks(owner);
+    NativeSaveStateCheck::Playfield(Check, a, b);
     MissionFixChecks(rules, center, wh, owner);
     {
         AnimTypeClass aura("AE_AURA");

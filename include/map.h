@@ -358,6 +358,10 @@ class MapClass: public GScreenClass
 		static int const RadiusCount[12];
 
 	protected:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		friend struct NativeSaveStateCheck;
+		void Apply_Local_Dimensions(Rect const & size, bool restoring);
+#endif
 		static Cell const RadiusOffset[];
 		static Cell const OcclusionOffset[];
 

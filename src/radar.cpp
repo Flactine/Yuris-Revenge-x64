@@ -1052,6 +1052,13 @@ void RadarClass::Reposition_Sidebar(void)
 void RadarClass::Set_Local_Dimensions(Rect const & size)
 {
 	BASECLASS::Set_Local_Dimensions(size);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Rebuild_Radar_Bounds();
+}
+
+void RadarClass::Rebuild_Radar_Bounds()
+{
+#endif
 
 	RadarRect.Y = 10000;
 	RadarRect.X = 10000;
@@ -1583,7 +1590,12 @@ void RadarClass::Post_Load_Radar_Fixup(void)
 
 	Init_Radar();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Apply_Local_Dimensions(LocalRect, true);
+	Rebuild_Radar_Bounds();
+#else
 	Map.Set_Local_Dimensions(Map.LocalRect);
+#endif
 	Compute_Radar_Image();
 
 	for (int i = 0; i < Technos.Count(); i++) {
