@@ -67,11 +67,17 @@ bool Number(char const *text, double &value)
     return true;
 }
 
+// Both literals round up to binary64. Game startup sets _RC_CHOP, so
+// strtod("0.01") and 1 / 100.0 can instead yield the adjacent lower value.
+// Match only the two encodings of each sentinel, leaving damage untouched.
+const double OnePercentChopped = std::nextafter(0.01, 0.0);
+const double TwoPercentChopped = std::nextafter(0.02, 0.0);
+
 unsigned char Defaults(double value)
 {
     if (value == 0) return 0;
-    if (value == 0.01) return Force;
-    if (value == 0.02) return Force | Retaliate;
+    if (value == 0.01 || value == OnePercentChopped) return Force;
+    if (value == 0.02 || value == TwoPercentChopped) return Force | Retaliate;
     return All;
 }
 

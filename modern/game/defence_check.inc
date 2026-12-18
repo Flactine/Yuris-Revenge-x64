@@ -262,6 +262,43 @@ static void DefenceChecks(RulesClass &rules)
         guard.IsEngineer = false;
         pad.NeedsEngineer = false;
         b.House = &enemy;
+        {
+            // YR's Boris against an armed enemy building. Use the startup rounding mode.
+            WarheadTypeClass rifle("TEST_AKMWH"), marker("TEST_FLAREWH");
+            WeaponTypeClass akm("TEST_AKM"), flare("TEST_FLARE");
+            ini.Put_String(rifle.Name(), "Verses", "200%,200%,100%,50%,50%,50%,1%,1%,1%,100%,100%");
+            ini.Put_String(marker.Name(), "Verses", "0%,0%,0%,0%,0%,0%,1%,1%,1%,0%,0%");
+            ini.Put_String(marker.Name(), "Airstrike", "yes");
+            unsigned saved, current;
+            _controlfp_s(&saved, 0, 0);
+            _controlfp_s(&current, _RC_CHOP, _MCW_RC);
+            const bool loaded = rifle.Read_INI(ini) && marker.Read_INI(ini);
+            _controlfp_s(&current, saved, _MCW_RC);
+            akm.WarheadPtr = &rifle;
+            flare.WarheadPtr = &marker;
+            akm.Bullet = flare.Bullet = &round;
+            guard.Weapons[0].Weapon = pad.Weapons[0].Weapon = &akm;
+            guard.Weapons[1].Weapon = &flare;
+            const auto armor = pad.Armor;
+            const auto risk = pad.Risk;
+            const bool c4 = pad.CanC4, human = owner.IsHuman;
+            pad.Armor = ARMOR_STEEL;
+            pad.Risk = 100;
+            pad.CanC4 = owner.IsHuman = true;
+            Check(loaded && marker.Airstrike && man.What_Weapon_Should_I_Use(&b) == 1 &&
+                marker.Can_Force_Fire(pad.Armor), "Boris keeps the flare for explicit building attacks");
+            Check(!scan(THREAT_RANGE) && !scan(THREAT_AREA), "Boris cannot auto-select an enemy defence on guard or area guard");
+            Check(!marker.Can_Retaliate(pad.Armor) &&
+                !rifle.Can_Passive_Acquire(ARMOR_WOOD) && !marker.Can_Passive_Acquire(ARMOR_CONCRETE) &&
+                rifle.Can_Passive_Acquire(ARMOR_FLAK), "Boris cannot retaliate with his marker but retains rifle targets");
+            ini.Put_String(marker.Name(), "Versus.steel.PassiveAcquire", "yes");
+            Check(marker.Read_INI(ini) && scan(THREAT_RANGE), "explicit passive acquisition enables the same flare target");
+            pad.Armor = armor;
+            pad.Risk = risk;
+            pad.CanC4 = c4;
+            owner.IsHuman = human;
+            guard.Weapons[0].Weapon = guard.Weapons[1].Weapon = pad.Weapons[0].Weapon = nullptr;
+        }
         Session.Type = mode;
     }
     man.Class = &wrong;

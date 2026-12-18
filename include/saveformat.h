@@ -34,7 +34,8 @@ inline constexpr int Version = 32;
 // The policy stream records crate vehicle caps and free MCV thresholds.
 // The policy stream records burst weapons firing without inter-shot delays.
 // The policy stream records EMP and temporal timer pauses.
-inline constexpr unsigned int Layout = 0x6400003E;
+// Saved warheads include acquisition and retaliation flags derived from Verses.
+inline constexpr unsigned int Layout = 0x6400003F;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

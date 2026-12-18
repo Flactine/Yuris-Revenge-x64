@@ -28,6 +28,25 @@ static void Check_Armor_Types()
         unit.Armor == paper && ini.Put_ArmorType("COPY", "Armor", unit.Armor) &&
         ini.Get_ArmorType("COPY", "Armor", ARMOR_NONE) == paper,
         "ArmorTypes preserves builtin IDs, resolves mixed case on objects and writes custom names");
+    {
+        WarheadTypeClass wh("ARMORRC");
+        ini.Put_String(wh.Name(), "Verses", "1%,2%,0.01,0.02,1.01%,1.99%,0.99%,2.01%");
+        ini.Put_String(wh.Name(), "Versus.ice", "2%");
+        unsigned saved, current;
+        _controlfp_s(&saved, 0, 0);
+        _controlfp_s(&current, _RC_CHOP, _MCW_RC);
+        const bool loaded = wh.Read_INI(ini);
+        _controlfp_s(&current, saved, _MCW_RC);
+        constexpr auto retaliate = AresArmor::Force | AresArmor::Retaliate;
+        Check(loaded && wh.Versus_Flags(ARMOR_NONE) == AresArmor::Force &&
+            wh.Versus_Flags(ARMOR_FLAK) == retaliate && wh.Versus_Flags(ice) == retaliate,
+            "game rounding preserves 1% and 2% targeting flags on builtin and custom armor");
+        Check(wh.Versus_Flags(ARMOR_PLATE) == AresArmor::Force && wh.Versus_Flags(ARMOR_LIGHT) == retaliate,
+            "game rounding preserves targeting flags for decimal ratios");
+        Check(wh.Can_Passive_Acquire(ARMOR_MEDIUM) && wh.Can_Passive_Acquire(ARMOR_HEAVY) &&
+            wh.Can_Passive_Acquire(ARMOR_WOOD) && wh.Can_Passive_Acquire(ARMOR_STEEL),
+            "nearby non-sentinel damage ratios retain normal targeting");
+    }
     WarheadTypeClass wh("ARMORWH");
     ini.Put_String(wh.Name(), "Verses", "0%,1%,2%,,bad,125%,33%,50%");
     ini.Put_String(wh.Name(), "Versus.steel.Retaliate", "no");
