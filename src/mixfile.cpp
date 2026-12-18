@@ -82,7 +82,11 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 		short Second;
 	} alternate;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (straw->Get(&alternate, sizeof(alternate)) != sizeof(alternate)) return;
+#else
 	straw->Get(&alternate, sizeof(alternate));
+#endif
 
 	if (alternate.First == 0) {
 		IsDigest = ((alternate.Second & 0x01) != 0);
@@ -93,20 +97,45 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 			pstraw.Get_From(&fstraw);
 			straw = &pstraw;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (straw->Get(&fileheader, sizeof(fileheader)) != sizeof(fileheader)) return;
+#else
 		straw->Get(&fileheader, sizeof(fileheader));
+#endif
 
 	} else {
 		memmove(&fileheader, &alternate, sizeof(alternate));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		constexpr int remaining = sizeof(fileheader) - sizeof(alternate);
+		if (straw->Get(reinterpret_cast<char*>(&fileheader) + sizeof(alternate), remaining) != remaining) return;
+#else
 		straw->Get(((char*)&fileheader)+sizeof(alternate), sizeof(fileheader)-sizeof(alternate));
+#endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (fileheader.count <= 0) return;
+#endif
 	Count = fileheader.count;
 	DataSize = fileheader.size;
 	HeaderBuffer = new SubBlock [Count];
 	if (HeaderBuffer == NULL) return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int indexSize = Count * sizeof(SubBlock);
+	if (straw->Get(HeaderBuffer, indexSize) != indexSize) return;
+	const int start = file.Seek(0, SEEK_CUR);
+	// Some mod archives (including Mental Omega expansions) may
+	// underreport the payload. Use the physical extent of this file or
+	// nested MIX, without reading or scanning its contents.
+	const int length = file.Size();
+	if (start < 0 || start >= length) return;
+	DataSize = length - start;
+	DataStart = start + file.BiasStart;
+#else
 	straw->Get(HeaderBuffer, Count * sizeof(SubBlock));
 
 	DataStart = file.Seek(0, SEEK_CUR) + file.BiasStart;
+#endif
 
 	List.Add_Tail(this);
 }
@@ -310,6 +339,12 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 		SubBlock * block;
 
 		block = Binary_Search<SubBlock>(ptr->HeaderBuffer, ptr->Count, key);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Validate only a matched entry. An unusable override must not hide
+		// a valid file in a lower-priority archive.
+		if (block && (block->Offset < 0 || block->Size < 0 || block->Offset > ptr->DataSize - block->Size))
+			block = nullptr;
+#endif
 		if (block != NULL) {
 			if (mixfile != NULL) *mixfile = ptr;
 			if (size != NULL) *size = block->Size;

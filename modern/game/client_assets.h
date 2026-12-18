@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+class BitFont;
+class MixFileClass;
+
 namespace YR::Spawn {
+// Caller owns the returned objects. Destroying a MIX unregisters it.
+MixFileClass* OpenClientMix(bool spawned);
+BitFont* OpenBitmapFont(bool spawned);
+
 // Expansion INIs and local media that follow the client's RA2xx.ini suffix.
 // UI, game modes, base archives and arbitrary CCFileClass requests stay untouched.
 struct ClientAssets {

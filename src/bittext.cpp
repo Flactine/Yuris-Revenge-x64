@@ -7,6 +7,10 @@
 #include "rect.h"
 #include "dsurface.h"
 #include "bitfont.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#include "game/spawn.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/vector_font.h"
 #endif
@@ -345,10 +349,27 @@ bool BitText::DrawBold(BitFont * font, Surface * surface, wchar_t const * text, 
 	return result;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+BitFont* YR::Spawn::OpenBitmapFont(bool spawned)
+{
+	if (spawned) {
+		auto* font = new BitFont("CNCNET.FNT");
+		// Widen_Space and the missing-character bitmap need these glyphs.
+		if (font->GetCharacterBitmap(L' ') && font->GetCharacterBitmap(L'X')) return font;
+		delete font;
+	}
+	return new BitFont("GAME.FNT");
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004354D0
 void Create_Font(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BitFont::Instance = YR::Spawn::OpenBitmapFont(YR::Spawn::Enabled());
+#else
 	BitFont::Instance = new BitFont("GAME.FNT");
+#endif
 #if defined(YR_X64_DX11)
 	YR::Text::Configure();
 #endif

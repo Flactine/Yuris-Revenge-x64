@@ -52,6 +52,8 @@
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
 #include "game/client_options.h"
+#include "game/client_icons.h"
+#include "game/spawn.h"
 #include "game/sidebar_scale.h"
 #include "game/gpu_sprite_batch.h"
 #endif
@@ -191,6 +193,8 @@ extern Mouse * MouseCursor;
 namespace OwnerDraw { int __fastcall ServiceIMEMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static YR::Spawn::ClientIcons clientIcons;
+
 static HWND Active_Main_Menu()
 {
 	return WS_Top_Window_ID() == IDD_MAIN_MENU ? WS_Top_Window() : nullptr;
@@ -538,6 +542,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		case WM_DESTROY:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (MainWindow && hwnd != MainWindow) return DefWindowProc(hwnd, message, wParam, lParam);
+			clientIcons.Reset(hwnd);
 			WindowPresentation::GameWindow.Detach(hwnd);
 			UnregisterHotKey(hwnd, 1);
 			Game::hIMC = nullptr;
@@ -815,6 +820,7 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!MainWindow) return;
+	clientIcons.Apply(MainWindow, YR::Spawn::Enabled());
 	Game::hIMC = ImmAssociateContext(MainWindow, nullptr);
 #else
 	Game::hIMC = ImmGetContext(MainWindow);

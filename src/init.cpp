@@ -2830,6 +2830,15 @@ MFCD * DAT_00884E50;
 MFCD * DAT_00884E54;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+MixFileClass* YR::Spawn::OpenClientMix(bool spawned)
+{
+	if (!spawned || !RawFileClass("CNCNET.MIX").Is_Available()) return nullptr;
+	auto* mix = new MFCD("CNCNET.MIX", &FastKey);
+	if (mix->Is_Valid()) return mix;
+	delete mix;
+	return nullptr;
+}
+
 void Load_Modern_Expansion_Mixfiles()
 {
 	auto mount = [](const char* name) {
@@ -2868,6 +2877,11 @@ void Load_Modern_Expansion_Mixfiles()
 			if (!useMDProbes || RawFileClass(name).Is_Available()) mount(name);
 		}
 	};
+	// First archive wins. Use the normal expansion lifetime for client files.
+	if (auto* client = YR::Spawn::OpenClientMix(YR::Spawn::Enabled())) {
+		if (ExpandMix.Add(client)) DebugStringNoPrefix(" CNCNET.MIX");
+		else delete client;
+	}
 	char suffix[3];
 	if (YR::Spawn::ReadAssetSuffix(suffix)) {
 		loadSet(suffix, false);

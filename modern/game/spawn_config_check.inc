@@ -4,6 +4,13 @@
 #include "game/spawn.h"
 #include "game/player_name.h"
 #include "game/client_assets.h"
+#include "game/client_icons.h"
+#include "mixfile.h"
+#include "bitfont.h"
+#include "crc.h"
+#include "cd.h"
+#include <filesystem>
+#include <memory>
 #include "game/client_options.h"
 #include "mapgen.h"
 #include "queue.h"
@@ -59,6 +66,131 @@ static void SpawnDumpChecks()
     DeleteFileA(path);
 }
 
+// The caller has created a private working directory and Resources subdirectory.
+static void SpawnAssetChecks()
+{
+    using namespace YR::Spawn;
+    const auto disk = CD::Get_Required_Disk();
+    CD::Set_Required_Disk(DISK_LOCAL);
+    const auto write = [](const char* name, const std::string& data) {
+        std::ofstream out(name, std::ios::binary);
+        out.write(data.data(), data.size());
+        out.close();
+        return out.good();
+    };
+    const auto font = [](char width) {
+        const int header[] = {0x546E6F66, 8, 1, 8, 10, 2, 9};
+        std::string bytes(reinterpret_cast<const char*>(header), sizeof(header));
+        constexpr auto pixels = sizeof(header) + 0x20000;
+        bytes.resize(pixels + 18);
+        bytes[sizeof(header) + 2 * ' '] = 1;
+        bytes[sizeof(header) + 2 * 'X'] = 2;
+        bytes[pixels] = 4;
+        bytes[pixels + 9] = width;
+        return bytes;
+    };
+    const auto width = [](bool spawned) {
+        std::unique_ptr<BitFont> face(OpenBitmapFont(spawned));
+        auto* glyph = face->GetCharacterBitmap(L'X');
+        return glyph ? int(*glyph) : -1;
+    };
+    using Archive = std::unique_ptr<MixFileClass>;
+    Check(write("GAME.FNT", font(5)) && !Archive(OpenClientMix(true)) && width(true) == 5,
+        "missing client archive and font retain the game font");
+
+    const auto payload = font(7);
+    CRCEngine crc;
+    const int length = int(payload.size());
+    constexpr char name[] = "CNCNET.FNT";
+    const MixFileClass::SubBlock entry{crc(name, sizeof(name) - 1), 0, length};
+    std::string mix("\x01\0", 2);
+    mix.append(reinterpret_cast<const char*>(&length), sizeof(length));
+    mix.append(reinterpret_cast<const char*>(&entry), sizeof(entry));
+    Check(write("CNCNET.MIX", mix) && !Archive(OpenClientMix(true)),
+        "truncated client archive cannot shadow game files");
+    Check(write("CNCNET.MIX", mix + payload) && !Archive(OpenClientMix(false)),
+        "standalone launch ignores the client archive");
+    {
+        Archive client(OpenClientMix(true));
+        Check(client && width(true) == 7 && width(false) == 5, "client font loads directly from CNCNET.MIX");
+        Check(write("EXPANDMD99.MIX", mix + font(6)), "prepare competing expansion");
+        MixFileClass patch("EXPANDMD99.MIX", nullptr);
+        Check(width(true) == 7, "client archive precedes later expansions");
+        Check(write(name, font(8)) && width(true) == 8 && width(false) == 5,
+            "loose client font overrides archive only in spawn mode");
+        const int ranged[] = {0x744E6F46, 8, 1, 8, 10, 2, 9, 36, 60,
+            0, ' ', ' ', 1, 'X', 'X'};
+        std::string ranges(reinterpret_cast<const char*>(ranged), sizeof(ranged));
+        ranges += payload.substr(payload.size() - 18);
+        Check(write(name, ranges) && width(true) == 7, "range-based client font loads both required glyphs");
+        ranges[43] = char(0xff); // negative first character
+        Check(write(name, ranges) && width(true) == 5, "invalid client font range falls back to GAME.FNT");
+        auto corrupt = font(4);
+        corrupt[28 + 2 * 'X'] = 0;
+        Check(write(name, corrupt) && width(true) == 5, "client font without a fallback glyph uses GAME.FNT");
+        corrupt[28 + 2 * 'X'] = 3;
+        Check(write(name, corrupt) && width(true) == 5, "invalid client font index falls back to GAME.FNT");
+        Check(write(name, payload.substr(0, payload.size() - 1)) && width(true) == 5,
+            "truncated client font falls back to GAME.FNT");
+        DeleteFileA(name);
+    }
+    Check(width(true) == 5, "unmounting client archive restores base lookup");
+    {
+        // Same single-entry index, this time behind a YR flags header.
+        const std::string flagged = std::string(4, '\0') + mix + payload;
+        {
+            Check(write("CNCNET.MIX", flagged), "prepare YR flags header");
+            Archive client(OpenClientMix(true));
+            Check(client && width(true) == 7, "client archive accepts the YR flags header");
+        }
+        {
+            auto understated = flagged;
+            understated[8] = 0; // high byte of the 131118-byte payload length
+            Check(write("CNCNET.MIX", understated), "prepare understated MIX length");
+            Archive client(OpenClientMix(true));
+            Check(client && width(true) == 7, "client archive accepts in-file entries beyond declared length");
+        }
+        auto badIndex = flagged;
+        badIndex[14] = 1; // offset 1 plus full file size is beyond the data section
+        Check(write("CNCNET.MIX", badIndex), "prepare invalid client archive offset");
+        Archive client(OpenClientMix(true));
+        MixFileClass patch("EXPANDMD99.MIX", nullptr);
+        Check(client && width(true) == 6, "invalid client archive offset falls through to expansion");
+    }
+    DeleteFileA("EXPANDMD99.MIX");
+    DeleteFileA("CNCNET.MIX");
+    DeleteFileA("GAME.FNT");
+    CD::Set_Required_Disk(disk);
+
+    HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 32, 32, nullptr, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    if (!window) {
+        Check(false, "create hidden client icon window");
+        return;
+    }
+    const auto icon = [&](WPARAM slot) { return SendMessageW(window, WM_GETICON, slot, 0); };
+    const auto originalBig = icon(ICON_BIG), originalSmall = icon(ICON_SMALL);
+    ClientIcons icons;
+    icons.Apply(window, true);
+    Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
+        "missing client icon preserves defaults");
+    const auto source = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "yuri.ico";
+    constexpr wchar_t path[] = L"Resources\\clienticon.ico";
+    Check(CopyFileW(source.c_str(), path, TRUE) != FALSE, "prepare client icon from project resource");
+    icons.Apply(window, false);
+    Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
+        "standalone launch ignores client icon");
+    icons.Apply(window, true);
+    Check(icon(ICON_BIG) && icon(ICON_SMALL) && icon(ICON_BIG) != originalBig && icon(ICON_SMALL) != originalSmall,
+        "client icon installed for both window sizes");
+    icons.Reset(window);
+    icons.Reset(window);
+    Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
+        "client icon teardown restores borrowed handles");
+    DestroyWindow(window);
+    DeleteFileW(path);
+}
+
 static void SpawnPreferenceChecks()
 {
     using namespace YR::Spawn;
@@ -107,6 +239,7 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "Video.Windowed", "yes", mo) &&
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", mo),
         "prepare custom client preferences");
+    SpawnAssetChecks();
     prefs = ClientOptions::Read(false, w, h);
     Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
         !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
