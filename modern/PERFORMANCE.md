@@ -56,6 +56,10 @@ FrameCost=1
 - DX11 的 `raster_prepare` 包含分箱，`raster_projection` 计体素投影，`raster_planes` 计 Alpha 和场景缓冲恢复，`raster_upload` 计命令、行、查找表和分箱数据上传，`raster_dispatch` 计绑定与调度。均为 CPU 侧耗时。避免将 `command_bins`、`split_bins` 与准备阶段重复相加。
 - 异步自动存档的主线程 `save_capture` 包含元数据与策略快照 `save_policy`、对象序列化 `save_objects` 和可选回放检查点 `save_checkpoint`。它是 `auto_save` 的子项。后台压缩和文件操作另看存档报告。
 
+### 已发布绘制命令的 CPU 回放
+
+当 CPU 需要取回已提交的场景时，`Replay_Published` 在原有命令循环内识别不透明地形、精灵与体素。每条命令只解析一次色表和深度规则，直接在原有行解码中写像素。平地无需深度比较，带深度地形允许等深，普通精灵仍用严格比较。有序 RLE、扭曲、混合等继续走原路径。没有新增场景遍历或跨帧缓存。实测时观察 `replay_published_us` 及其出现频率。
+
 ### 长帧明细
 
 本地配置启用时，`frame_us`、`hud_interval_us`、`present_interval_us` 中任一超过 20,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v10.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行，满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。

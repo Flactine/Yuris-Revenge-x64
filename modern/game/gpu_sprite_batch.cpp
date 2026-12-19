@@ -1343,6 +1343,16 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
         }
         const bool warp = Is_Warp(command.mode);
         const bool checkAlpha = warp && !Is_Unlit_Warp(command.mode);
+        // Like Replay_Locked, specialize opaque rows once per command. The
+        // published planes are contiguous, so no ring-wrap check is needed.
+        const bool terrain = Is_Terrain(command.mode);
+        const bool equal = Has_Terrain_Depth(command.mode);
+        const bool flat = terrain && !equal;
+        const bool opaque = !command.Ordered_RLE() && !command.Unlit() && !Is_Hud_Art(command) &&
+            (terrain || command.mode == SceneRasterMode::LitSprite ||
+             command.mode == SceneRasterMode::IndexedSprite || command.mode == SceneRasterMode::Voxel);
+        const auto* palette = opaque ? published.tables.data() + command.paletteOffset : nullptr;
+        const auto* shades = opaque ? published.tables.data() + command.shadeOffset : nullptr;
         VoxelPixels voxelPixels;
         const auto* voxel = command.voxelSlot == SpriteRasterCommand::NoVoxel ? nullptr
             : Replay_Voxel(published.voxels[command.voxelSlot].get(), voxelPixels);
@@ -1357,6 +1367,22 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                 continue;
             }
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
+            if (opaque) {
+                const auto* alpha = published.alpha.data() + offset;
+                auto* depth = published.depth.data() + offset;
+                if (flat && !command.depthWrite) {
+                    Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int) {
+                        dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
+                    });
+                } else {
+                    Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
+                        if (!flat && (equal ? z > depth[x] : z >= depth[x])) return;
+                        dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
+                        if (command.depthWrite) depth[x] = static_cast<unsigned short>(z);
+                    });
+                }
+                continue;
+            }
             const unsigned distance = warp ? data.firstColumn : 0;
             Decode_Scene_Row(command, data, bytes, voxelRow, y, dest, pitch, cursor,
                 [&](int x, unsigned index, int z, const unsigned char* sample = nullptr) {
