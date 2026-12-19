@@ -189,7 +189,8 @@ void DiskLaserClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (auto const *warhead = Weapon->WarheadPtr) {
 			if (Rule->DiskLaserAnimEnabled) {
-				if (auto *anim = Combat_Anim(Damage, warhead, LAND_CLEAR, end)) new AnimClass(anim, end);
+				if (auto *anim = Combat_Anim(Damage, warhead, LAND_CLEAR, end))
+					Mark_Bright_Anim(new AnimClass(anim, end), warhead, Weapon->IsBright);
 			}
 			if (Weapon->IsBright) {
 				const unsigned flags = (warhead->CLDisableRed ? 2u : 0u) |

@@ -15,6 +15,7 @@
 #include "bsurface.h"
 #include "shapebtn.h"
 #include "shapeset.h"
+#include "lightcon.h"
 #include "_rect.h"
 #include "bitfont.h"
 #include "cctooltip.h"
@@ -1225,6 +1226,97 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         if (data.empty()) std::fprintf(stderr, "Unable to load %s.\n", name);
         return data;
     };
+    const auto animationPalette = load("ANIM.PAL");
+    if (animationPalette.size() != 768) return false;
+    const auto checkAnimations = [&]() {
+        constexpr unsigned w = 320, h = 240;
+        const Rect bounds(0, 0, w, h);
+        DSurface target(w, h), visible(w, h), mask(w, h);
+        ZBuffer depth(bounds); ABuffer alpha(bounds);
+        PaletteClass source(RGBClass(0, 0, 0)), silhouette(RGBClass(252, 252, 252));
+        for (unsigned i = 0; i < 256; ++i)
+            source[i] = RGBClass(animationPalette[i*3] << 2, animationPalette[i*3+1] << 2, animationPalette[i*3+2] << 2);
+        source[0] = RGBClass(252, 0, 252);
+        silhouette[0] = RGBClass(0, 0, 0);
+        ConvertClass colors(source, source, target, 53, false), outline(silhouette, silhouette, mask, 1, false);
+        LightConvertClass tinted(source, source, target, 400, 600, 800, false, nullptr, 53);
+        CompositeSurface = &target; VisibleSurface = &visible;
+        DepthBuffer = &depth; AlphaBuffer = &alpha;
+        Set_Bloom_Settings({true});
+        const auto run = [&]() {
+            std::vector<unsigned> base(w*h, 0xffff0000u), lighting(w*h, 127), contour(w*h);
+            for (const char* name : {"FIRE01.SHP", "FIRE02.SHP", "FIRE03.SHP", "S_BANG24.SHP", "S_CLSN30.SHP", "S_TUMU30.SHP"}) {
+                const auto data = load(name);
+                if (data.empty()) return false;
+                const auto* shape = reinterpret_cast<const ShapeSet*>(data.data());
+                const int frames = (std::min)(8, shape->Get_Count());
+                if (frames <= 0) return false;
+                unsigned luminous = 0;
+                for (int frame = 0; frame < frames; ++frame) {
+                    if (!mask.Fill(0)) return false;
+                    Draw_Shape(mask, outline, shape, frame, {160, 120}, bounds, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER));
+                    if (!Read(mask, contour)) return false;
+                    double prior = -1;
+                    for (int brightness : {500, 1000}) {
+                        Clear_Batch(); batch.frameActive = false;
+                        if (!target.Fill(0)) return false;
+                        depth.Fill(65535); alpha.Fill(127);
+                        batch.frameActive = true;
+                        {
+                            SpriteLockScope lock(&target);
+                            SpriteBatchScope capture(&target);
+                            PrimitiveBatchScope primitives(&target);
+                            BloomEmissionScope emission(Animation_Bloom_Emission(-1, false));
+                            Draw_Shape(target, brightness == 500 ? tinted : colors, shape, frame, {160, 120}, bounds,
+                                ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD),
+                                nullptr, -20, ZGRAD_90DEG, brightness);
+                        }
+                        if (batch.pending.empty()) { std::fprintf(stderr, "FAIL: animation not captured %s frame %d\n", name, frame); return false; }
+                        std::vector<SpriteRasterCommand> commands;
+                        for (const auto& pending : batch.pending) {
+                            if (pending.command.emission <= 0 || pending.command.emissionPaletteOffset == SpriteRasterCommand::NoShade) return false;
+                            commands.push_back(pending.command);
+                        }
+                        SpriteRasterInput input{w, h, base, lighting, commands, batch.rows, batch.bytes, batch.tables};
+                        if (!raster.Render(device, context, input) || !raster.Emission_View()) return false;
+                        ComPtr<ID3D11Resource> resource; raster.Emission_View()->GetResource(&resource);
+                        ComPtr<ID3D11Buffer> buffer, staging;
+                        if (FAILED(resource.As(&buffer))) return false;
+                        D3D11_BUFFER_DESC desc{}; buffer->GetDesc(&desc);
+                        desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+                        if (FAILED(device.CreateBuffer(&desc, nullptr, &staging))) return false;
+                        context.CopyResource(staging.Get(), buffer.Get());
+                        D3D11_MAPPED_SUBRESOURCE mapped{};
+                        if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+                        const auto* values = static_cast<const float*>(mapped.pData);
+                        double energy = 0; bool transparent = true;
+                        for (unsigned i = 0; i < w*h; ++i) {
+                            const float peak = (std::max)({values[i*4], values[i*4+1], values[i*4+2]});
+                            if (!(contour[i] & 65535u) && peak != 0) transparent = false;
+                            energy += (std::max)(0.0f, peak - 0.8f);
+                        }
+                        context.Unmap(staging.Get(), 0);
+                        if (!transparent || (prior >= 0 && std::abs(energy - prior) > 0.001 * (std::max)(1.0, prior))) {
+                            std::fprintf(stderr, "FAIL: animation contour/ambient dependence %s frame %d %.3f/%.3f\n", name, frame, prior, energy); return false;
+                        }
+                        prior = energy;
+                    }
+                    if (prior > 0) ++luminous;
+                }
+                if (!luminous) { std::fprintf(stderr, "FAIL: no above-threshold energy from %s\n", name); return false; }
+                std::printf("PASS original animation %s: %u/%d luminous frames, nominal palette, ambient invariance, transparent zero.\n", name, luminous, frames);
+            }
+            return true;
+        };
+        const bool ok = run();
+        Set_Bloom_Settings({false}); batch.frameActive = false; Clear_Batch();
+        Forget_Sprite_Surface(&target); Forget_Sprite_Surface(&visible);
+        CompositeSurface = nullptr; VisibleSurface = nullptr;
+        DepthBuffer = nullptr; AlphaBuffer = nullptr;
+        return ok;
+    };
+    if (!checkAnimations()) return false;
     const auto pal = load("SIDEBAR.PAL"), repair = load("REPAIR.SHP"), sell = load("SELL.SHP");
     const auto power = load("POWERP.SHP");
     if (power.empty()) return false;

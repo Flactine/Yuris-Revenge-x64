@@ -46,6 +46,8 @@
 #include "vanim.h"
 #include "vanimtype.h"
 #include "swizzle.h"
+#include "combat.h"
+#include "display/bloom_settings.h"
 #include "hover.h"
 
 #include <cstdio>
@@ -243,6 +245,30 @@ void CheckAircraftPartitioner() {
  Map.MapRect=Rect(0,0,200,200);
 }
 class MapEditClass {public: static void SetAllies(HouseClass& h,int bits){h.Allies=bits;}};
+void CheckBrightBloom() {
+ auto& anim=Make<AnimClass>();auto& other=Make<AnimClass>();auto& wh=Make<WarheadTypeClass>();
+ Check(Mark_Bright_Anim(nullptr,&wh,true)==nullptr,"Bright marker accepts absent animation");
+ Mark_Bright_Anim(&anim,&wh,false);
+ Check(!anim.BloomFromBright&&YR::Display::Animation_Bloom_Emission(-1,false)==1,
+  "non-Bright impact inherits ordinary animation emission");
+ wh.IsBright=true;Mark_Bright_Anim(&anim,&wh,false);
+ Check(anim.BloomFromBright&&!other.BloomFromBright,"warhead Bright marks only its animation instance");
+ wh.IsBright=false;Mark_Bright_Anim(&other,&wh,true);
+ Check(other.BloomFromBright,"weapon Bright marks its animation even with non-Bright warhead");
+ for(bool bright:{false,true}) {
+  anim.BloomFromBright=bright;anim.LightConvert=nullptr;anim.LightConvertIndex=-1;
+  IStream* stream=nullptr;HRESULT result=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
+  if(SUCCEEDED(result)) result=anim.Save(stream,FALSE);
+  if(SUCCEEDED(result)) {LARGE_INTEGER zero{};result=stream->Seek(zero,STREAM_SEEK_SET,nullptr);}
+  anim.BloomFromBright=!bright;
+  if(SUCCEEDED(result)) result=anim.Load(stream);
+  if(SUCCEEDED(result)) result=Swizzler.Reset();
+  Check(SUCCEEDED(result)&&anim.BloomFromBright==bright,"animation Bright source survives actual native Save/Load");
+  Swizzler.Discard();if(stream) stream->Release();
+ }
+ Check(YR::Display::Animation_Bloom_Emission(0,true)==0&&
+  YR::Display::Animation_Bloom_Emission(5,true)==5,"authored zero and positive animation emission override Bright");
+}
 LONG WINAPI Crash(EXCEPTION_POINTERS* e) {
  SymInitialize(GetCurrentProcess(),nullptr,TRUE);
  unsigned char data[sizeof(SYMBOL_INFO)+512]{};auto* symbol=reinterpret_cast<SYMBOL_INFO*>(data);symbol->SizeOfStruct=sizeof(SYMBOL_INFO);symbol->MaxNameLen=511;
@@ -259,6 +285,7 @@ int main() {
  house.Class=&ht; PlayerPtr=&house;Session.Type=GAME_SKIRMISH;
  auto** cells=new CellClass*[512*512]{}; Map.Array.Resize(512*512,cells);
  CheckAircraftPartitioner();
+ CheckBrightBloom();
  CheckHoverCliffs();
  CCINIClass ini;
  ini.Put_String("Unit","Other","present");

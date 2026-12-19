@@ -103,7 +103,8 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 
 				static int const _damage = 100;
 
-				new AnimClass(Combat_Anim(_damage, Rule->C4Warhead, Map[Get_Coord()].Land_Type(), Get_Coord()), Get_Coord(), 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(Get_Coord()));
+				Mark_Bright_Anim(new AnimClass(Combat_Anim(_damage, Rule->C4Warhead, Map[Get_Coord()].Land_Type(), Get_Coord()), Get_Coord(), 0, 1,
+					ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(Get_Coord())), Rule->C4Warhead);
 				Explosion_Damage(Get_Coord(), _damage, NULL, Rule->C4Warhead, true, NULL);
 				Chain_Reaction_Damage(Get_Cell());
 			} else if (IsOnFire) {

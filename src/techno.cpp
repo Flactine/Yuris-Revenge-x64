@@ -4939,6 +4939,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 				if (a != NULL) {
 					AnimClass * anim = new AnimClass(a, fire_coord);
+					Mark_Bright_Anim(anim, weapon->WarheadPtr, weapon->IsBright);
 					if (Fetch_RTTI() == RTTI_BUILDING) {
 						int zadjust = (fire_coord - Render_Coord()).Y / -4;
 						anim->ZAdjust = min(zadjust, 0);

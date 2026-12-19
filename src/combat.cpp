@@ -126,7 +126,7 @@ void Chain_Reaction_Damage(Cell const & cell)
 	if (warhead && power > 0) {
 		const int damage = power > INT_MAX ? INT_MAX : int(power);
 		if (const auto *anim = Combat_Anim(damage > INT_MAX / 4 ? INT_MAX : damage * 4, warhead, tile.Land_Type(), pos))
-			new AnimClass(anim, pos, 0, 1, ShapeFlags_Type(0x600), 0);
+			Mark_Bright_Anim(new AnimClass(anim, pos, 0, 1, ShapeFlags_Type(0x600), 0), warhead);
 		Explosion_Damage(pos, damage, nullptr, warhead, false);
 	}
 	if (!Rule->ChainReactionAnim) return;
@@ -661,10 +661,10 @@ int __fastcall Explosion_Damage(
 		Map.Update_Cell_Subzones(cptr->CellID);
 		cptr->BecomeUntargetable();
 
-		new AnimClass(
+		Mark_Bright_Anim(new AnimClass(
 			Rule->BarrelExplode, coord, 0, 1,
 			ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER),
-			0, false);
+			0, false), Rule->C4Warhead);
 
 		Explosion_Damage(
 			coord, Rule->AmmoCrateDamage, (TechnoClass *)0,
@@ -729,6 +729,14 @@ AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, 
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
 namespace Detail { unsigned GetMinFrameRate(void); }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+AnimClass * Mark_Bright_Anim(AnimClass * anim, WarheadTypeClass const * warhead, bool weapon_bright)
+{
+	if (anim) anim->BloomFromBright = weapon_bright || (warhead && warhead->IsBright);
+	return anim;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0048A620
 void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, bool forced, unsigned int disable_flags)

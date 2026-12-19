@@ -19,7 +19,10 @@ public:
         const BattlePresentation& layout = {}) const;
     bool Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
-        UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout = {}) const;
+        UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout = {},
+        ID3D11ShaderResourceView* bloom = nullptr, RECT bloomWorld = {}, float bloomIntensity = 0,
+        ID3D11ShaderResourceView* emissionMask = nullptr, float exposure = 1, unsigned debug = 0,
+        ID3D11ShaderResourceView* visibility = nullptr) const;
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight);
 
@@ -50,6 +53,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> spriteDimensions;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> bloomDimensions;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTexture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> frameClear;

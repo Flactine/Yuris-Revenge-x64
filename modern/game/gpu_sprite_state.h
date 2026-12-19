@@ -13,6 +13,7 @@
 #include "game/gpu_shroud.h"
 
 #include "display/dx11_sprite_raster.h"
+#include "display/bloom_settings.h"
 #include "game/gpu_depth_ring.h"
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_midpoint_ellipse.h"
@@ -528,6 +529,11 @@ struct Batch {
 
     void Queue(PendingDraw&& draw)
     {
+        const auto mode = draw.command.mode;
+        if (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite || Is_Blend(mode) ||
+            mode == SceneRasterMode::Spark || mode == SceneRasterMode::DepthShadedLine ||
+            mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::RgbMultiplyingLine)
+            draw.command.emission = bloomEmission;
         pending.push_back(std::move(draw));
         FrameCost::Add(FrameCost::QueuedCommands);
         if (pending.size() == 1) targets = {};

@@ -3599,6 +3599,7 @@ struct TerrainPacking {
                 unsigned(c.height) > b.rows.size() - c.firstRow) return false;
             if (tables && c.mode != SceneRasterMode::ShadowSprite &&
                 (!Mark_Table(b, c.paletteOffset) ||
+                 (c.emissionPaletteOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.emissionPaletteOffset)) ||
                  (c.shadeOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.shadeOffset)))) return false;
             if (!spans) continue;
             for (unsigned i = c.firstRow; i < c.firstRow + unsigned(c.height); ++i) {
@@ -3659,6 +3660,8 @@ struct TerrainPacking {
             auto& c = draw.command;
             if (spans) c.firstRow = rows[c.firstRow];
             if (tables && c.mode != SceneRasterMode::ShadowSprite) {
+                if (c.emissionPaletteOffset != SpriteRasterCommand::NoShade)
+                    c.emissionPaletteOffset = palettes[Index(b, c.emissionPaletteOffset)] - 1;
                 c.paletteOffset = palettes[Index(b, c.paletteOffset)] - 1;
                 if (c.shadeOffset != SpriteRasterCommand::NoShade)
                     c.shadeOffset = palettes[Index(b, c.shadeOffset)] - 1;
@@ -4623,6 +4626,10 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
+        if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
+            draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
+            command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :
+                draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256);
         if constexpr (shared) {
             if (ordered) {
                 command.Bind_Ordered_RLE(unsigned(draw.pitch), depthOrigin);

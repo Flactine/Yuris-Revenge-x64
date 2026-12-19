@@ -386,6 +386,14 @@ VS 2026 v145 x64 RelWithDebInfo 构建通过，合并 DX11 至 6024f412 后通�
 
 3.8 清单中已接入 `TogglePowerAllowed`、`TogglePowerDelay` 和 `PoweredBy`。其余八项待核查，分别为 TunnelTypes 下的 MaxSize、WeaponTurretIndexX、WeaponUINameX、RadarJamRadius、SlotX.DisplayColor、SlotX.ColorScheme、SlotX.Tooltip、DebugKeysEnabled。该清单只统计键名。
 
+#### Repair 与 EngineerRepair 核对
+
+本地 3.0p1 `new/mousecursors` 与随附的 `MouseCursors.txt` 将 `Repair` 写为 150、`EngineerRepair` 写为 170。用户随后明确是在侧栏维修模式、未选择工程师，并提供工程师瞄准框的截图。此前断言仅证明程序符合这张默认表，不能证明实际图像语义正确；不再据此宣称未复现。
+
+原生表改为槽 33 `Repair` 起始帧 170、槽 34 `EngineerRepair` 起始帧 150；仅交换原生默认帧，不改变命名 ID、动作选择或 x86 表。`UnitRepair`、`RepairTrench` 默认别名也使用普通维修帧。联编专项以真实建筑目标调用 `Mouse_Left_Up`，验证侧栏／工程师分别取得 170／150，单独覆盖为 201／211 后仍互不串用。
+
+规则对象会保存这些默认光标记录，其图像含义改变，因此格式升至 43、布局 `0x6400004d`。旧版 42／`0x6400004c` 及未知组合在加载对局前拒绝，不转换或回填。自动检查不能代替用户对真实鼠标图集的最终验收。
+
 ### 3.10 剩余八个标签与运行路径核查
 
 对照本地 Ares 3.0p1 的 tunnels、gunner、radarjammers、customizabledropdowncolors、keyboardcommandshotkeys 和 commandlinearguments，参考 Antares 792ead30 核查调用位置。

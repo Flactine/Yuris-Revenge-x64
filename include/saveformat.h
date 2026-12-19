@@ -7,7 +7,7 @@ namespace SaveFormat {
 // Radar saves the recall ring and growth queues store only live indices.
 // Mandatory versioned simulation rules stream alongside CONTENTS.
 // Version 22 persists the live path graph and mixed-type target selection order.
-inline constexpr int Version = 42;
+inline constexpr int Version = 43;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -45,7 +45,10 @@ inline constexpr int Version = 42;
 // Building policy flags record powered-only factory plant and ore purifier bonuses.
 // Building policy flags record an explicit Cloning.Powered=false override.
 // Building policy values record a power plant output factor.
-inline constexpr unsigned int Layout = 0x64000049;
+// Animation type images include the selective Bloom emission strength.
+// Animation images retain per-instance Bright inheritance and authored emission overrides.
+// Named repair cursor defaults distinguish the sidebar wrench from the engineer reticle.
+inline constexpr unsigned int Layout = 0x6400004d;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

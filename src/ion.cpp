@@ -644,7 +644,7 @@ void __fastcall FUN_0053A300(Coord coord)
 	if (!warhead) return;
 	auto anim = AresPowers::Animation(p.Explosion, Rule->WeatherConBoltExplosion);
 	if (p.Explosion == -2 && !anim) anim = Combat_Anim(damage, warhead, land, where);
-	if (anim) new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(where), false);
+	if (anim) Mark_Bright_Anim(new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(where), false), warhead);
 #else
 	int damage = Rule->LightningDamage;
 	AnimTypeClass const *anim = Combat_Anim(damage, Rule->LightningWarhead, land, where);

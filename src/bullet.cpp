@@ -1289,6 +1289,7 @@ void BulletClass::Detonate(Coord const & coord)
 
 	if (anim != NULL) {
 		AnimClass * aptr = new AnimClass(anim, blast, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(blast));
+		Mark_Bright_Anim(aptr, Warhead, IsBright);
 		if (aptr == NULL && Warhead == Rule->NukeWarhead) {
 			HousesType house = HOUSE_NONE;
 			if (Payback != NULL) {

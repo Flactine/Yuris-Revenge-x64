@@ -34,6 +34,11 @@ class ConvertClass
 		int Bytes_Per_Pixel(void) const {return(BBP);}
 
 		void const * Get_Translate_Table(void) const {return(Translator);}
+#if defined(YR_X64_DX11)
+		unsigned short const * Get_Bloom_Table() const {
+			return BBP == 2 ? static_cast<unsigned short const *>(IntensityTranslator) + 256 * IntensityLevels : nullptr;
+		}
+#endif
 
 		void Set_Remap(unsigned char const * remap) {RemapTable = remap;}
 
