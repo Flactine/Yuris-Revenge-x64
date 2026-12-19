@@ -78,7 +78,7 @@ DX11 对局中的屏幕震动在最终绘制时移动战场采样坐标，越界
 
 ### 长帧明细
 
-本地配置启用时，`frame_us`、`hud_interval_us`、`present_interval_us` 中任一超过 20,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v12.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行，满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
+本地配置启用时，`frame_us`、`hud_interval_us`、`present_interval_us` 中任一超过 20,000 微秒的帧另存为同目录的 long-frames-时间戳-进程号.csv。环境变量模式在指定文件名后追加 .slow.csv。若旧版同名明细已经存在且表头缺少新列，则改用 .slow-v13.csv，保留旧文件。没有长帧就不创建明细文件。缓存 128 行，满时或输出汇总时才依次写出已用行，避免逐帧文件操作。打开失败时最多保留这一缓冲区的内容，等下次汇总时重试。用 pid、match 对应汇总批次，frame 是游戏帧号。耗时单位为微秒，未触发的阶段填零。
 
 ### CPU-00 帧内与存读档诊断
 
@@ -132,9 +132,19 @@ DX11 对局中的屏幕震动在最终绘制时移动战场采样坐标，越界
 
 - frame_us 从输入前到下次同一位置，含同步等待、消息处理和帧末清理。失焦等待、场景挂起、外层菜单及结算前结束当前帧。采样器在两帧之间批量写盘。面板在输入后计时，帧边界略有差别。
 - input_us 包含输入、迷雾对象更新和性能面板更新。sync_us 记录 Sync_Delay，联机时可能含额外重绘。render_us 含缩放更新和常规 Map.Render。pan、background、sidebar、foreground、overlay、blit 分别定位平移、背景、Draw_It、前景、界面叠加和画面复制。
-- draw_shroud、tiles、buildings 细分背景更新。dirty_rects、dirty_cells、full_redraws 记录脏区、脏格和完整重绘次数。draw_objects 和 effects 分别计前景物体和后续光效。draw_units、draw_anims、draw_particles、draw_buildings、draw_other 与对应次数只覆盖 ObjectClass::Render 进入 Draw_It 的调用。
+- draw_shroud、tiles、buildings 细分背景更新。dirty_rects、dirty_cells、full_redraws 记录脏区、脏格和完整重绘次数。draw_objects 和 effects 分别计前景物体和后续光效。draw_units、draw_anims、draw_particles、draw_other 与对应次数覆盖 ObjectClass::Render 进入 Draw_It 的调用。
+- draw_buildings 和 building_draws 也覆盖 BuildingClass::Render 的建筑本体与非战争迷雾下的前景附加绘制，两次调用分别计数。前者计入背景阶段，后者计入前景阶段，不能将这些嵌套计时与父阶段相加。peak_other_rtti 和 peak_other_us 指明这一帧 draw_other 中最慢单次调用的 RTTI 编号和耗时。
+- building_replay 和 other_replay 是上述调用内部的 replay_selected 耗时，含依赖筛选与绘制，不含初次区域筛选 replay_select。indexed_depth_queued 统计成功入队的未压缩带深度写入的索引图命令数，后续可能因 CPU 读取而回放。
 - cpu_voxel 和 cpu_voxels 记录软件体素绘制耗时与次数，含阴影。voxel_queued 记录成功排队的体素。cpu_rle、rle_fallbacks 和 terrain_cpu 排查 RLE 与地形的 CPU 路径。queued_commands 是追加的命令数，scene_commands 是提交成功的场景命令数，两者受裁剪、复用和回放影响。
 - replay_selected、replay_published、replay_flush 计局部、已发布场景和显式清空时的 CPU 回放耗时。对应 replays 记录次数，replay_commands 含侧栏局部回放。submit_us 是 DX11 绘制回调的主线程耗时，present_us 是交换链 Present 调用耗时，含可能的等待。这两个计时只覆盖游戏线程上的调用。阶段可以嵌套或在消息泵中触发，不可直接相加。
+
+#### 建筑和物体的有序批量绘制
+
+DX11 按原顺序提交未压缩的带深度写入 SHP、工厂门等建筑前景、飞机缓存图和体素碎片。只有非透明且严格通过深度测试的像素才更新深度。原始索引和非别名深度图按裁剪后的宽高各预留一整块空间，连续时整块复制，有行距时在原有行描述生成过程中只复制有效列。每次入队必须在暂存图被下一物体重用前保存这些字节。共享目标的 RLE 仍按行捕获，保留读写先后关系。
+
+每次 CPU 局部访问在原有的待处理命令筛选中先检查矩形，依赖回溯沿用已选命令和副本的总包围盒。两个步骤均未增加队列遍历或跨帧索引。地形仍比较不透明行段，扭曲仍检查扩展采样范围。包围盒只在当前查询中有效，避免滚屏、部分回放和画面复制后维护空间索引的开销。
+
+运行 modern/display/check/check_pending_replay_cost.ps1 可对照依赖闭包和回放耗时。每种情况计时 101 次，不含队列构造。对比区域筛选变更前后的本机 Release 构建，4096 条命令、三轮中位数，完全未命中为 28.3 → 4.4 微秒，只命中末条为 32.9 → 8.6 微秒，全部命中为 139.6 → 113.1 微秒。该测试不衡量 GPU 执行时间或实战帧率。
 
 ### x64 战场绘制和音效
 

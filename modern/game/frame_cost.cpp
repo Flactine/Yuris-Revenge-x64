@@ -35,7 +35,8 @@ constexpr const char* names[] = {
     "hud_interval", "present_interval", "capture_close", "raster_prepare", "raster_projection", "raster_planes",
     "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint",
     "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
-    "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact"
+    "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact",
+    "building_replay", "other_replay"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -56,7 +57,8 @@ constexpr const char* counters[] = {
     "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts",
     "borrow_busy", "borrow_recovered", "borrow_timeout", "primary_busy", "source_failed", "draw_skipped", "shake_frames",
     "terrain_pressure", "terrain_compactions", "terrain_commands", "terrain_growth", "terrain_rows", "terrain_words",
-    "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words"
+    "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words",
+    "peak_other_rtti", "peak_other_us", "indexed_depth_queued"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -78,7 +80,7 @@ struct Report {
     long long cpuStart{};
     ULONG64 cycleStart{};
     bool cyclesAvailable{};
-    long long peakAi{}, peakEvent{}, peakDraw{};
+    long long peakAi{}, peakEvent{}, peakDraw{}, peakOther{};
     AnimLookup lookup{};
 
     void Accumulate(Stage stage, long long elapsed) {
@@ -217,8 +219,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[8192];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",terrain_compact_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v12.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",other_replay_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v13.csv", path);
                 std::fclose(old);
             }
             if (_wfopen_s(&old, cadence, L"r") == 0) {
@@ -417,6 +419,13 @@ void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexP
     const auto elapsed = Now() - start;
     auto& r = *report;
     r.Accumulate(stage, elapsed);
+    if (stage == DrawOther) {
+        if (elapsed > r.peakOther) {
+            r.peakOther = elapsed;
+            metrics[PeakOtherRtti] = kind;
+        }
+        return;
+    }
     if (stage == DrawAnims) {
         if (elapsed > r.peakDraw) {
             r.peakDraw = elapsed;
@@ -501,6 +510,7 @@ void Finish() {
         detail->counts[PeakAiUs] = static_cast<unsigned>(r.peakAi * 1000000 / r.frequency);
         detail->counts[PeakEventUs] = static_cast<unsigned>(r.peakEvent * 1000000 / r.frequency);
         detail->counts[PeakDrawAnimUs] = static_cast<unsigned>(r.peakDraw * 1000000 / r.frequency);
+        detail->counts[PeakOtherUs] = static_cast<unsigned>(r.peakOther * 1000000 / r.frequency);
         // Resolve only on slow frames, while the scenario still owns the types.
         const auto name = [&](unsigned id, auto& dest) {
             const char* value = id && r.lookup ? r.lookup(id - 1) : nullptr;
@@ -510,7 +520,7 @@ void Finish() {
         name(metrics[PeakDrawAnimIndexPlusOne], detail->drawName);
     }
     // Each visited stage contributes one sample, even for many draws per frame.
-    r.peakAi = r.peakEvent = r.peakDraw = 0;
+    r.peakAi = r.peakEvent = r.peakDraw = r.peakOther = 0;
     for (unsigned word = 0; word < std::size(r.measured); ++word) {
         auto& bits = r.measured[word];
         while (bits) {

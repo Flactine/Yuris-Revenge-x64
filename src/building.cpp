@@ -940,6 +940,10 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog.h"
+#include "game/frame_cost.h"
+#endif
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
 #endif
 // FUNCTION: GAMEMD 0x0043CEA0
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
@@ -966,8 +970,16 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 				point.Y += TacticalRect.Y - rect.Y;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::ReplayScope scope(FrameCost::BuildingReplay);
+			FrameCost::Timer draw_cost(FrameCost::DrawBuildings, !extras_only || !IsFogged);
+			if (!extras_only || !IsFogged) FrameCost::Add(FrameCost::BuildingDraws);
+#endif
 			if (extras_only) {
 				if (!IsFogged) {
+#if defined(YR_X64_DX11)
+					YR::Display::SpriteBatchScope extras(LogicalSurface);
+#endif
 					((BuildingClass *)this)->Draw_Extras(point, rect);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (Cash.Shown && (House == PlayerPtr || Session.MultiplayerObserver)) {

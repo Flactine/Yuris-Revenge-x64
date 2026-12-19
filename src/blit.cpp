@@ -394,11 +394,14 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 		return true;
 	};
 	if (!match.operator()<BlitTransXlatAlphaZRead>(projection ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite)
-		&& (projection || (!match.operator()<BlitTransDarkenZRead>(SceneRasterMode::ShadowSprite)
+		&& (projection || (!match.operator()<BlitTransXlatAlphaZReadWrite>(SceneRasterMode::IndexedSprite, true)
+			&& !match.operator()<BlitTransDarkenZRead>(SceneRasterMode::ShadowSprite)
 			&& !match.operator()<BlitTransDarkenZReadWrite>(SceneRasterMode::ShadowSprite, true)
 			&& !match.operator()<BlitTransLucent25AlphaZRead>(SceneRasterMode::Blend25)
 			&& !match.operator()<BlitTransLucent50AlphaZRead>(SceneRasterMode::Blend50)
 			&& !match.operator()<BlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75)))) return false;
+	// The depth-writing blitter delegates tinted calls to its untinted BlitForward.
+	if (draw.mode == SceneRasterMode::IndexedSprite && draw.depthWrite) draw.tint = 0;
 
 	const Point2D origin = clip.Top_Left() + point;
 	const Rect area(origin, source.Width, source.Height);

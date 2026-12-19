@@ -469,7 +469,8 @@ bool Can_Queue(const SpriteDraw& draw)
     const bool unlit = Is_Unlit_Warp(draw.mode) || draw.unlitBlend;
     if (draw.mode == SceneRasterMode::IndexedSprite || draw.indexStride) {
         if (draw.mode != SceneRasterMode::IndexedSprite && !shadow && !Is_Blend(draw.mode)) return false;
-        if (draw.indexStride < draw.width || draw.zShape || (draw.depthWrite && !shadow) || draw.leadSkip) return false;
+        if (draw.indexStride < draw.width || draw.zShape || draw.leadSkip ||
+            (draw.depthWrite && !shadow && draw.mode != SceneRasterMode::IndexedSprite)) return false;
     } else if (!shadow && !warp && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
         !draw.alpha || !draw.depth ||
@@ -1065,6 +1066,25 @@ bool Replay(const PendingDraw& pending)
     return true;
 }
 
+// Conservative bounds, local to one access. No persistent spatial index
+// to maintain across scrolls, aliases or ordered queue compaction.
+struct ReplayBox {
+    int left = INT_MAX, top = INT_MAX, right = INT_MIN, bottom = INT_MIN;
+
+    void Include(TerrainRect r)
+    {
+        left = (std::min)(left, r.x);
+        top = (std::min)(top, r.y);
+        right = (std::max)(right, r.x + r.width);
+        bottom = (std::max)(bottom, r.y + r.height);
+    }
+
+    bool Hits(int x, int y, int width, int height) const
+    {
+        return y < bottom && top < y + height && x < right && left < x + width;
+    }
+};
+
 // Two projections of 32-pixel cells. Bits identify later draws, not surfaces.
 // Folding a coordinate or reusing a bit can only add candidates: the exact
 // depth, destination, copy and opaque row tests below remain authoritative.
@@ -1100,12 +1120,13 @@ struct ReplayPage {
         return std::rotl((Mask{1} << r.width) - 1, r.x);
     }
 
-    Mask Add(unsigned index, PendingDraw& draw, unsigned bucket)
+    Mask Add(unsigned index, PendingDraw& draw, unsigned bucket, ReplayBox& box)
     {
         draw.nextReplay = head[bucket];
         head[bucket] = index;
         const Mask bit = Mask{1} << bucket;
         const auto insert = [&](TerrainRect r) {
+            box.Include(r);
             Mark(columns, r.x, r.width, bit);
             Mark(rows, r.y, r.height, bit);
             return Columns(r);
@@ -1132,6 +1153,7 @@ struct ReplayIndex {
     Batch::Targets targets;
     bool depth = false;
     std::uint64_t columns = 0;
+    ReplayBox box;
 
     bool MayTouch(const PendingDraw& draw, TerrainRect dest, TerrainRect copy) const
     {
@@ -1147,7 +1169,7 @@ struct ReplayIndex {
         targets.Add(draw.dest);
         if (draw.copy) targets.Add(draw.copy);
         depth |= draw.depth != nullptr;
-        columns |= pages[page].Add(index, draw, slot++ & 63);
+        columns |= pages[page].Add(index, draw, slot++ & 63, box);
     }
 };
 
@@ -1202,6 +1224,11 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
         auto& draw = batch.pending[i];
         if (!draw.replay) {
             --remaining;
+            // Only selected predecessors expand this envelope. Distant
+            // commands need no page probes, even when folded bins collide.
+            const auto& c = draw.command;
+            if (!Is_Warp(c.mode) && !index.box.Hits(c.x, c.y, c.width, c.height) &&
+                (!draw.copy || !index.box.Hits(draw.copyX, draw.copyY, c.width, c.height))) continue;
             const auto dest = Coverage_On(draw, draw.dest).bounds;
             const auto copy = draw.copy ? Coverage_On(draw, draw.copy).bounds : TerrainRect{};
             if (!index.MayTouch(draw, dest, copy)) continue;
@@ -1734,8 +1761,22 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
     }
     FrameCost::Timer selection(FrameCost::ReplaySelect);
     ReplayRange selected;
+    ReplayBox box;
+    if (region) box.Include(region->bounds);
     for (auto& pending : batch.pending) {
         if (pending.dest != surface && pending.copy != surface) continue;
+        const auto& c = pending.command;
+        if (region && !Is_Warp(c.mode)) {
+            const bool dest = pending.dest == surface;
+            if (!box.Hits(dest ? c.x : pending.copyX, dest ? c.y : pending.copyY, c.width, c.height)) continue;
+            // Two solid rectangles need no span test. Keep the exact opaque
+            // rows for diamond-shaped terrain and the expanded warp reads.
+            if (!region->rows && !Is_Terrain(c.mode)) {
+                if (c.width > 0 && c.height > 0 && region->bounds.width > 0 && region->bounds.height > 0)
+                    selected.Include(pending);
+                continue;
+            }
+        }
         const auto area = Coverage_On(pending, surface);
         if (area.bounds.width > 0 && (!region || Overlaps(*region, area))) selected.Include(pending);
     }
@@ -4500,13 +4541,31 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         const bool warp = Is_Warp(draw.mode);
+        // Snapshot the clipped index or depth plane once. Rows have byte offsets,
+        // so only the end of the block needs padding. Aliased RLE must still
+        // capture its depth in order with each source row.
+        const bool packDepth = !shared && draw.zShape;
+        unsigned planeOffset = 0;
+        if (draw.indexStride || packDepth) {
+            const auto size = std::size_t(draw.width) * draw.height;
+            const auto start = batch.bytes.size() * sizeof(unsigned);
+            if (start + size > UINT_MAX) return false;
+            planeOffset = unsigned(start);
+            batch.bytes.resize((start + size + 3) / 4);
+            if (draw.indexStride == draw.width || (packDepth && draw.zStride == draw.width)) {
+                const void* pixels = packDepth ? static_cast<const void*>(draw.zShape) : source;
+                std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + start, pixels, size);
+            }
+        }
         for (int row = 0; row < draw.height; ++row) {
             if (draw.indexStride) {
-                // The next object reuses the source. Preserve only the clipped indices.
-                const auto offset = Store_Bytes(source + static_cast<std::size_t>(row) * draw.indexStride, draw.width);
                 const auto width = static_cast<unsigned>(draw.width);
-                batch.rows.push_back({offset, width, SpriteRasterRow::FlatDepth, baseZ, 0, 0,
+                if (draw.indexStride != draw.width)
+                    std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + planeOffset,
+                        source + std::size_t(row) * draw.indexStride, width);
+                batch.rows.push_back({planeOffset, width, SpriteRasterRow::FlatDepth, baseZ, 0, 0,
                     draw.mode == SceneRasterMode::IndexedSprite ? 0u : width});
+                planeOffset += width;
                 Advance_Row_Depth(draw, baseZ, zFraction);
                 continue;
             }
@@ -4539,8 +4598,17 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                     }
                 }
             }
-            data.depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
-                                          : SpriteRasterRow::FlatDepth;
+            if (packDepth) {
+                // Storing the RLE row can reallocate the stream. Reacquire its base.
+                if (draw.zStride != draw.width)
+                    std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + planeOffset,
+                        draw.zShape + std::size_t(row) * draw.zStride, draw.width);
+                data.depthOffset = planeOffset;
+                planeOffset += draw.width;
+            } else {
+                data.depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
+                                              : SpriteRasterRow::FlatDepth;
+            }
             data.baseZ = baseZ;
             data.leadSkip = draw.leadSkip;
             batch.rows.push_back(data);
@@ -4563,6 +4631,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
+        if (draw.mode == SceneRasterMode::IndexedSprite && draw.depthWrite)
+            FrameCost::Add(FrameCost::IndexedDepthQueued);
         return true;
     } catch (const std::bad_alloc&) {
         return false;

@@ -1408,7 +1408,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const unsigned imageBytes = isImage ? Hud_Image_Row_Bytes(command) : 0;
         if (isImage && (!imageBytes || command.depthWrite || command.tint > 1)) return false;
         const bool warp = Is_Warp(command.mode);
-        if ((isSpotlight || isGlyph || gray || isIndexed || warp) && command.depthWrite != 0) return false;
+        if ((isSpotlight || isGlyph || gray || warp) && command.depthWrite != 0) return false;
         if ((isGlyph || gray) && command.tint > 0xffffu) return false;
         if (command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode)
             || Is_Terrain(command.mode) || warp || command.mode == SceneRasterMode::Voxel) {
