@@ -354,11 +354,11 @@ HRESULT Dx11Presenter::Redraw()
     if (state->scene) {
         if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
                 state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight,
-                battlePresentation)) {
+                Frame_Layout())) {
             return E_FAIL;
         }
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
-                   state->bufferWidth, state->bufferHeight, battlePresentation)) {
+                   state->bufferWidth, state->bufferHeight, Frame_Layout())) {
         return S_FALSE;
     }
     if (deferredPresent) {

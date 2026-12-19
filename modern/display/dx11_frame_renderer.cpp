@@ -42,6 +42,7 @@ cbuffer FrameViewport : register(b0) {
 #endif
     uint2 imageOrigin;
     uint2 imageSize;
+    int2 shake;
 };
 // A sliding steel insert. Texture coordinates follow the leading rail, so
 // revealing another column never stretches the visible part of the plate.
@@ -122,7 +123,11 @@ float4 PS(Vertex input) : SV_TARGET {
                 p.x += shift;
                 [branch] if (p.x >= worldSize.x) return Steel(p.x - worldSize.x, p.y);
                 p -= imageOrigin;
-                if (any(p >= imageSize)) return float4(0, 0, 0, 1);
+                // Preserve fixed letterboxing. Unsigned underflow clips the
+                // opposite edge as well, before any texture/buffer address.
+                uint2 original = p;
+                p -= uint2(shake);
+                if (any(max(original, p) >= imageSize)) return float4(0, 0, 0, 1);
                 uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (imageSize * 2u);
                 if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
                 [branch] if (smoothDownscale) {
@@ -173,9 +178,11 @@ struct SceneViewportConstants {
     UINT cropX, cropY, cropWidth, cropHeight;
     UINT shift, panelWidth, panelHeight, passOption; // HUD backdrop opacity or world downsampling
     UINT imageX, imageY, imageWidth, imageHeight;
+    POINT shake;
+    UINT padding[2];
 };
 
-static_assert(sizeof(SceneViewportConstants) == 112);
+static_assert(sizeof(SceneViewportConstants) == 128);
 
 // A fixed separable approximation keeps cost independent of BlurSize. Clamp
 // to the copied rectangle, not the larger texture retained between tooltips.
@@ -235,6 +242,7 @@ void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     if (battle) {
         const auto& d = layout.logicalWorld;
         const auto& s = layout.sourceWorld;
+        constants.shake = layout.shake;
         constants.worldX = d.left;
         constants.worldY = d.top;
         constants.worldWidth = d.right - d.left;

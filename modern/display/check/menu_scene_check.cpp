@@ -11,6 +11,8 @@
 #include "cctooltip.h"
 #include "goptions.h"
 #include "gscreen.h"
+#include "tactical.h"
+#include "_rect.h"
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
 
@@ -131,7 +133,25 @@ bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
     };
     CHECK(paint(true, false, 0xf800));
     CHECK(paint(false, false, 0x07e0) && published.bar);
+    {
+        const auto saved = TacticalRect;
+        const bool active = GameActive, scenario = ScenarioActive;
+        auto tactical = std::make_unique<Tactical>();
+        TacticalRect = map;
+        GameActive = ScenarioActive = true;
+        visible.Set_As_Window_Surface();
+        Map.ScreenX = -3;
+        Map.ScreenY = 2;
+        CHECK(paint(false, false, 0xf81f) && published.bar && !published.commands.empty());
+        CHECK(Frame_Layout().shake.x == -3 && Frame_Layout().shake.y == 2);
+        CHECK(!battlePresentation.source.cx && Frame_Layout().logicalWorld.bottom == top);
+        Map.ScreenX = Map.ScreenY = 0;
+        GameActive = active;
+        ScenarioActive = scenario;
+        TacticalRect = saved;
+    }
     CHECK(paint(false, true, 0x001f) && published.bar);
+    CHECK(!Frame_Layout().shake.x && !Frame_Layout().shake.y);
     Pixels expected;
     expected.fill(Ground);
     expected[3 * Width + 2] = 0x001f;

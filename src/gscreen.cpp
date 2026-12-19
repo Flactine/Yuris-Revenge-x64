@@ -65,6 +65,7 @@ extern bool Debug_Map;
 #include "dsurface.h"
 #if defined(YR_X64_DX11)
 #include "display/battle_presentation.h"
+#include "display/game_display.h"
 #include "game/battlefield_camera.h"
 #include "scenario.h"
 #endif
@@ -870,19 +871,43 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 
 	Rect dest_rect(screen_pt.x, screen_pt.y, surface->Get_Width(), surface->Get_Height());
 
-	if (Map.ScreenX == 0 && Map.ScreenY == 0) {
+	int shake_x = Map.ScreenX;
+	int shake_y = Map.ScreenY;
+#if defined(YR_X64_DX11)
+	// Translating the primary or filling its exposed strips here forces
+	// pending sprite commands back onto the CPU. Publish an aligned base
+	// and move only the tactical region at the final screen draw.
+	const bool was_shaking = YR::Display::Frame_Layout().shake.x || YR::Display::Frame_Layout().shake.y;
+	YR::Display::Clear_Battle_Shake();
+	if ((shake_x || shake_y) && surface == CompositeSurface && rect == &default_rect
+		&& GameActive && ScenarioActive && TacticalActive && !_dialog_count && !Debug_MotionCapture
+		&& TacticalMap && TacticalMap->ZoomFactor == 1.0 && VisibleSurface
+		&& typeid(*VisibleSurface) == typeid(DSurface)
+		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		&& YR::Display::Set_Battle_Shake({VisibleSurface->Get_Width(), VisibleSurface->Get_Height()},
+			{TacticalRect.X, TacticalRect.Y, TacticalRect.X + TacticalRect.Width, TacticalRect.Y + TacticalRect.Height},
+			{shake_x, shake_y})) {
+		shake_x = shake_y = 0;
+		FrameCost::Add(FrameCost::ShakeFrames);
+		YR::Display::Request_Cursor_Present();
+	} else if (was_shaking) {
+		YR::Display::Request_Cursor_Present(); // Also redraw an unchanged base at rest.
+	}
+#endif
+
+	if (shake_x == 0 && shake_y == 0) {
 	} else {
-		if (Map.ScreenX > 0) {
-			dest_rect.X += Map.ScreenX;
-			dest_rect.Width -= Map.ScreenX;
-		} else if (Map.ScreenX < 0) {
-			dest_rect.Width += Map.ScreenX;
+		if (shake_x > 0) {
+			dest_rect.X += shake_x;
+			dest_rect.Width -= shake_x;
+		} else if (shake_x < 0) {
+			dest_rect.Width += shake_x;
 		}
-		if (Map.ScreenY > 0) {
-			dest_rect.Y += Map.ScreenY;
-			dest_rect.Height -= Map.ScreenY;
-		} else if (Map.ScreenY < 0) {
-			dest_rect.Height += Map.ScreenY;
+		if (shake_y > 0) {
+			dest_rect.Y += shake_y;
+			dest_rect.Height -= shake_y;
+		} else if (shake_y < 0) {
+			dest_rect.Height += shake_y;
 		}
 	}
 
@@ -921,12 +946,12 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		}
 	}
 
-	if (Map.ScreenY < 0) {
-		src_rect.Y -= Map.ScreenY;
+	if (shake_y < 0) {
+		src_rect.Y -= shake_y;
 	}
 
-	if (Map.ScreenX < 0) {
-		src_rect.X -= Map.ScreenX;
+	if (shake_x < 0) {
+		src_rect.X -= shake_x;
 	}
 
 	if (TacticalActive) {
@@ -938,22 +963,22 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 #else
 		bool showing = ToolTips != NULL && ToolTips->IsToolTipShowing();
 #endif
-		if (!Map.unknown_byte_5546 && Map.ScreenY == 0 && !showing) {
+		if (!Map.unknown_byte_5546 && shake_y == 0 && !showing) {
 			dest_rect.Height -= DAT_00B0FC58->Height;
 			src_rect.Height -= DAT_00B0FC58->Height;
 		}
 	}
 
-	if (Map.ScreenX != 0) {
-		Rect fill_rect(screen_pt.x, screen_pt.y, abs(Map.ScreenX), surface->Get_Height() - DAT_00B0FC58->Height);
-		fill_rect.X = Map.ScreenX < 0 ? dest_rect.X + dest_rect.Width : dest_rect.X - Map.ScreenX;
+	if (shake_x != 0) {
+		Rect fill_rect(screen_pt.x, screen_pt.y, abs(shake_x), surface->Get_Height() - DAT_00B0FC58->Height);
+		fill_rect.X = shake_x < 0 ? dest_rect.X + dest_rect.Width : dest_rect.X - shake_x;
 
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);
 	}
 
-	if (Map.ScreenY != 0) {
-		Rect fill_rect(screen_pt.x, 0, surface->Get_Width(), abs(Map.ScreenY));
-		fill_rect.Y = Map.ScreenY < 0 ? dest_rect.Y + dest_rect.Height : dest_rect.Y - Map.ScreenY;
+	if (shake_y != 0) {
+		Rect fill_rect(screen_pt.x, 0, surface->Get_Width(), abs(shake_y));
+		fill_rect.Y = shake_y < 0 ? dest_rect.Y + dest_rect.Height : dest_rect.Y - shake_y;
 
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);
 	}

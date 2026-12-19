@@ -50,6 +50,8 @@ FrameCost=1
 
 本地采样新增 `cadence-时间戳-进程号.csv`，环境变量模式追加 `.cadence.csv`。每次 HUD 计时都记录一行，包括隐藏时和未达到长帧阈值时。沿用 HUD 已读取的时间戳，不重复采时。固定缓冲区为 475,200 字节，正常随汇总整块写出，写满时提前写出。每行只格式化 24 个整数，不在帧内回扫历史。指定路径已有旧表头时改用 .cadence-v2.csv。
 
+DX11 对局中的屏幕震动在最终绘制时移动战场采样坐标，越界部分填黑。侧边栏、底栏、独立 HUD 和光标保持原位。无需额外复制纹理或提前在主画面填边。非窗口呈现、旧式缩放、调试动态捕捉等仍使用原有复制路径。模拟中的随机数、震动衰减和游戏速度不变。
+
 末尾七列记录每帧的次数。借用画面首次拿不到鼠标锁记入 `borrow_busy`，限时重试成功或失败分别记入 `borrow_recovered` 和 `borrow_timeout`。`primary_busy` 表示主画面已锁定，`source_failed` 包括所有未能读取或释放画面的情况（含上述未恢复的失败），`draw_skipped` 表示已读取但绘制未返回 S_OK。`shake_frames` 记录交给最终合成的震动。计数有包含关系，不可相加作为漏帧数。
 
 `logic_effects` 下的 `effect_disks`、`effect_spotlights`、`effect_lasers`、`effect_nuke`、`effect_dominator`、`effect_chrono`、`effect_storm`、`effect_radiation` 分别对应飞碟激光、探照灯、激光、核闪、心灵支配、超时空、闪电风暴和辐射。全局改色再分为光源、地形绘制器、配色方案、调色板缓存和地图格更新（依次为 `tint_sources`、`tint_tiles`、`tint_schemes`、`tint_hash`、`tint_cells`）。这些耗时已计入调用它们的阶段，地图格更新也可由环境光等独立触发。计时覆盖现有的整批处理，不给每个对象单独计时。

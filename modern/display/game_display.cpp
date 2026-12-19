@@ -167,6 +167,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         logical = {};
         menuDrawn = 0;
         auto& screen = game.fullscreen;
+        if ((Frame_Layout().shake.x || Frame_Layout().shake.y) &&
+            (gamePage.visible || game.modal || screen.owner || screen.vqa || game.Show_Menu()))
+            Clear_Battle_Shake();
         if (screen.restore) {
             // Before borrowing the base, re-submit the paused decoder image.
             // If the new device rejects the planes the player writes this
