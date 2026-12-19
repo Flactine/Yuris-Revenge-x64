@@ -1521,7 +1521,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             }
             const bool rawEffect = !ordered && row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite ||
                 Is_Blend(command.mode));
-            if (rawEffect && (row.pixelCount != row.rleSize || command.depthWrite ||
+            if (rawEffect && (row.pixelCount != row.rleSize ||
+                (command.depthWrite && command.mode != SceneRasterMode::ShadowSprite) ||
                 row.rleSize != unsigned(command.width) || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.leadSkip != 0)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth

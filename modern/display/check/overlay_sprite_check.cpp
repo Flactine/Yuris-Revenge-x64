@@ -63,6 +63,8 @@ struct OverlayShape {
     SHPFrame shadow{};
     std::array<std::array<unsigned char, 8>, 3> rows;
 
+    unsigned char raw[3][6]{{1,0,0,1,1,1},{1,0,0,1,1,1},{1,0,0,1,1,1}};
+
     OverlayShape()
     {
         file.Width = 9;
@@ -269,7 +271,16 @@ int main(int argc, char** argv)
             && Run(*device.Get(), *context.Get(), tactical, Pass::Dirty, layer)
             && Run(*device.Get(), *context.Get(), tactical, Pass::Pan, layer);
     };
-    const bool overlays = check(LayerToCheck::Overlay);
+    const bool compressed = check(LayerToCheck::Overlay);
+    // A raw shadow must remain queued with the RLE body, including when
+    // clipped. Test without clearing Z between equal-depth redraws.
+    const auto original = shape.shadow;
+    shape.shadow.Flags = 0;
+    shape.shadow.Offset = static_cast<int>(reinterpret_cast<const char*>(shape.raw) -
+        reinterpret_cast<const char*>(&shape.file));
+    tactical.TacPixelX = rect.X - 12;
+    const bool overlays = compressed && check(LayerToCheck::Overlay);
+    shape.shadow = original;
 
     // Register only the clear tile and the cliff under test. Art index 20 casts frame 1 at (30, 30).
     IsometricTileTypeClass clear(ISOTILE_CLEAR, 0, 0, "CLEAR");

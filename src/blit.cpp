@@ -378,11 +378,12 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 
 	YR::Display::SpriteDraw draw{};
 	const auto& type = typeid(*blitter);
-	auto match = [&]<template<class> class Blit>(SceneRasterMode mode) {
+	auto match = [&]<template<class> class Blit>(SceneRasterMode mode, bool writeDepth = false) {
 		using Format = Blit<unsigned short>;
 		if (type != typeid(Format)) return false;
 		const auto& format = static_cast<const Format&>(*blitter);
 		draw.mode = mode;
+		draw.depthWrite = writeDepth;
 		if constexpr (requires { format.Gpu_Palette(); }) {
 			draw.shadeTable = format.Gpu_Alpha_Table(alpha);
 			draw.palette = format.Gpu_Palette();
@@ -394,6 +395,7 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	};
 	if (!match.operator()<BlitTransXlatAlphaZRead>(projection ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite)
 		&& (projection || (!match.operator()<BlitTransDarkenZRead>(SceneRasterMode::ShadowSprite)
+			&& !match.operator()<BlitTransDarkenZReadWrite>(SceneRasterMode::ShadowSprite, true)
 			&& !match.operator()<BlitTransLucent25AlphaZRead>(SceneRasterMode::Blend25)
 			&& !match.operator()<BlitTransLucent50AlphaZRead>(SceneRasterMode::Blend50)
 			&& !match.operator()<BlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75)))) return false;

@@ -801,6 +801,10 @@ class BlitTransDarkenZReadWrite : public Blitter {
 		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, unsigned short tint) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
 		virtual void Blit_Move_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, unsigned short tint) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
 
+#if defined(YR_X64_DX11)
+		T Gpu_Mask() const { return Mask; }
+#endif
+
 	private:
 		T Mask;
 };

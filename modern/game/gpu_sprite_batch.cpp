@@ -469,7 +469,7 @@ bool Can_Queue(const SpriteDraw& draw)
     const bool unlit = Is_Unlit_Warp(draw.mode) || draw.unlitBlend;
     if (draw.mode == SceneRasterMode::IndexedSprite || draw.indexStride) {
         if (draw.mode != SceneRasterMode::IndexedSprite && !shadow && !Is_Blend(draw.mode)) return false;
-        if (draw.indexStride < draw.width || draw.zShape || draw.depthWrite || draw.leadSkip) return false;
+        if (draw.indexStride < draw.width || draw.zShape || (draw.depthWrite && !shadow) || draw.leadSkip) return false;
     } else if (!shadow && !warp && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
         !draw.alpha || !draw.depth ||
