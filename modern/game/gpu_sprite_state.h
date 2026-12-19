@@ -487,6 +487,7 @@ struct Batch {
     VisibleBase sidebar;
     TerrainHistory terrain;
     bool reusingTerrain = false;
+    bool bloomBackgroundLost = false;
     Point2D pan{0, 0};
     std::shared_ptr<FrozenScene> chrono;
     const Surface* surface = nullptr;

@@ -334,6 +334,9 @@ void OptionsClass::Load_Settings(void)
 	bloom.electric = float(RA2MDINI.Get_Float("Video", "Bloom.Electric", bloom.electric));
 	bloom.bright = float(RA2MDINI.Get_Float("Video", "Bloom.Bright", bloom.bright));
 	bloom.animation = float(RA2MDINI.Get_Float("Video", "Bloom.Animation", bloom.animation));
+	bloom.building = float(RA2MDINI.Get_Float("Video", "Bloom.Building", bloom.building));
+	bloom.combat = float(RA2MDINI.Get_Float("Video", "Bloom.Combat", bloom.combat));
+	bloom.buildingAnimation = float(RA2MDINI.Get_Float("Video", "Bloom.BuildingAnimation", bloom.buildingAnimation));
 	bloom.maxBrightness = float(RA2MDINI.Get_Float("Video", "Bloom.MaxBrightness", bloom.maxBrightness));
 	bloom.exposure = float(RA2MDINI.Get_Float("Video", "Bloom.Exposure", bloom.exposure));
 	bloom.debug = unsigned(std::clamp(RA2MDINI.Get_Int("Video", "Bloom.Debug", 0), 0, 2));

@@ -72,6 +72,11 @@ target_link_libraries(yr_dx11_hdr_bloom_check PRIVATE d3d11 dxgi d3dcompiler)
 add_test(NAME dx11_hdr_bloom_warp COMMAND yr_dx11_hdr_bloom_check warp)
 add_test(NAME dx11_hdr_bloom_hardware COMMAND yr_dx11_hdr_bloom_check hardware)
 set_tests_properties(dx11_hdr_bloom_hardware PROPERTIES SKIP_RETURN_CODE 77)
+foreach(kind IN ITEMS building combat bright)
+    add_test(NAME dx11_hdr_${kind}_warp COMMAND yr_dx11_hdr_bloom_check warp ${kind})
+    add_test(NAME dx11_hdr_${kind}_hardware COMMAND yr_dx11_hdr_bloom_check hardware ${kind})
+    set_tests_properties(dx11_hdr_${kind}_hardware PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
 
 # Supply the pinned TibSun code directory to compare against the engine blitter.
 if(TIBSUN_CODE_DIR)

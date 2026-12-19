@@ -733,7 +733,10 @@ namespace Detail { unsigned GetMinFrameRate(void); }
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 AnimClass * Mark_Bright_Anim(AnimClass * anim, WarheadTypeClass const * warhead, bool weapon_bright)
 {
-	if (anim) anim->BloomFromBright = weapon_bright || (warhead && warhead->IsBright);
+	if (anim) {
+		anim->BloomFromCombat = true;
+		anim->BloomFromBright = weapon_bright || (warhead && warhead->IsBright);
+	}
 	return anim;
 }
 #endif

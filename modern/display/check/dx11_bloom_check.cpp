@@ -129,7 +129,7 @@ int main(int argc, char** argv)
         if (!read(bloom.Build(*device.Get(), *context.Get(), *view.Get(), width, height, world, settings), true)) return 1;
         settings.threshold = 16;
         if (!read(bloom.Build(*device.Get(), *context.Get(), *view.Get(), width, height, world, settings), false)) return 1;
-        settings.threshold = 0.8f;
+        settings.threshold = BloomSettings{}.threshold;
         const RECT empty{};
         if (!read(bloom.Build(*device.Get(), *context.Get(), *view.Get(), width, height, empty, settings), false)) return 1;
         pixels[cy * width + cx] = {1e8f, 0, 0, 0};
@@ -142,25 +142,50 @@ int main(int argc, char** argv)
         if (!require(!bloom.Build(*device.Get(), *context.Get(), *view.Get(), width, height, world, settings), "Disabled has no output")) return 1;
     }
     Set_Bloom_Settings({true, NAN, INFINITY, -1, 99});
-    if (!require(bloomSettings.intensity == 0.35f && bloomSettings.threshold == 0.8f &&
+    if (!require(bloomSettings.intensity == 0.35f && bloomSettings.threshold == 0.25f &&
         bloomSettings.knee == 0 && bloomSettings.levels == 6, "Settings bounded")) return 1;
     {
-        BloomEmissionScope outer(3);
-        if (!require(bloomEmission == 3, "Emission scope")) return 1;
+        BloomEmissionScope outer(3, true);
+        if (!require(bloomEmission == 3 && bloomBuilding, "Emission scope")) return 1;
         {
             BloomEmissionScope inner(NAN);
-            if (!require(bloomEmission == 0, "Invalid nested emission")) return 1;
+            if (!require(bloomEmission == 0 && !bloomBuilding, "Invalid nested emission")) return 1;
         }
-        if (!require(bloomEmission == 3, "Nested scope restores source")) return 1;
+        if (!require(bloomEmission == 3 && bloomBuilding, "Nested scope restores source")) return 1;
     }
-    if (!require(bloomEmission == 0, "Scope leaves no light on later HUD")) return 1;
+    if (!require(bloomEmission == 0 && !bloomBuilding, "Scope leaves no light on later HUD")) return 1;
     if (!require(Bloom_Level_Limit(5) == 3 && Bloom_Level_Limit(6) == 4 && Bloom_Level_Limit(1) == 1,
         "Quarter maximum diffusion scale keeps at least one level")) return 1;
     if (!require(Animation_Bloom_Emission(-1, false, false) == 0 &&
         Animation_Bloom_Emission(-1, true, false) == 0 && Animation_Bloom_Emission(16, true, false) == 0,
         "Shroud rejects ordinary, Bright and authored animation input")) return 1;
-    if (!require(Animation_Bloom_Emission(-1, true) == 3 && Animation_Bloom_Emission(-1, false) == 1,
+    if (!require(Animation_Bloom_Emission(-1, true) == 6 && Animation_Bloom_Emission(-1, false) == 1 &&
+        Animation_Bloom_Emission(-1, false, true, true) == 4 && Animation_Bloom_Emission(-1, true, true, true) == 6,
         "All animation instances inherit emission, Bright uses its multiplier")) return 1;
+    if (!require(Animation_Bloom_Emission(0, false, true, true) == 0 &&
+        Animation_Bloom_Emission(5, true, true, true) == 5 && Animation_Bloom_Emission(16, false, false, true) == 0,
+         "Authored combat strengths and shroud take precedence")) return 1;
+    if (!require(Animation_Bloom_Emission(-1, false, true, false, true) == 0.35f &&
+        Animation_Bloom_Emission(-1, false) > Animation_Bloom_Emission(-1, false, true, false, true) &&
+        Animation_Bloom_Emission(-1, false, true, true, true) == 4 &&
+        Animation_Bloom_Emission(-1, true, true, false, true) == 6 &&
+        Animation_Bloom_Emission(2, false, true, false, true) == 2 &&
+        Animation_Bloom_Emission(2, true, false, true, true) == 0,
+        "Building animation is weaker without overriding authored, combat, Bright or shroud")) return 1;
+    if (!require(Building_Bloom_Emission(true, true) == 1 && Building_Bloom_Emission(false, true) == 0 &&
+        Building_Bloom_Emission(true, false) == 0, "Building source excludes units, bibs and shroud")) return 1;
+    {
+        BloomEmissionScope parent(Animation_Bloom_Emission(-1, true, true, true));
+        {
+            BloomEmissionScope body(Building_Bloom_Emission(true, true));
+            if (!require(bloomEmission == 1, "Building body does not inherit animation gain")) return 1;
+        }
+        if (!require(bloomEmission == 6, "Body scope restores animation gain")) return 1;
+        {
+            BloomEmissionScope unit(Building_Bloom_Emission(false, true));
+            if (!require(bloomEmission == 0, "Unit body excludes inherited combat gain")) return 1;
+        }
+    }
     if (!require(Animation_Bloom_Emission(0, true) == 0 && Animation_Bloom_Emission(5, true) == 5 &&
         Animation_Bloom_Emission(5, false) == 5, "Authored animation emission overrides Bright")) return 1;
     BloomSettings brightSettings{true};
@@ -175,13 +200,17 @@ int main(int argc, char** argv)
         "Automatic animation exclusion preserves explicit source")) return 1;
     brightSettings.bright = INFINITY;
     Set_Bloom_Settings(brightSettings);
-    if (!require(Animation_Bloom_Emission(-1, true) == 3, "Nonfinite Bright strength fallback")) return 1;
+    if (!require(Animation_Bloom_Emission(-1, true) == 6, "Nonfinite Bright strength fallback")) return 1;
     brightSettings.maxBrightness = INFINITY;
     brightSettings.exposure = NAN;
     brightSettings.debug = 100;
+    brightSettings.building = INFINITY;
+    brightSettings.combat = NAN;
+    brightSettings.buildingAnimation = INFINITY;
     Set_Bloom_Settings(brightSettings);
     const auto bounded = Get_Bloom_Settings();
-    if (!require(bounded.maxBrightness == 100 && bounded.exposure == 1 && bounded.debug == 2,
+    if (!require(bounded.maxBrightness == 100 && bounded.exposure == 1 && bounded.debug == 2 &&
+        bounded.building == 1 && bounded.combat == 4 && bounded.buildingAnimation == 0.35f,
         "Reconstruction, exposure and debug settings are bounded")) return 1;
     Set_Bloom_Settings({false});
     {

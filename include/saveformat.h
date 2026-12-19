@@ -7,7 +7,7 @@ namespace SaveFormat {
 // Radar saves the recall ring and growth queues store only live indices.
 // Mandatory versioned simulation rules stream alongside CONTENTS.
 // Version 22 persists the live path graph and mixed-type target selection order.
-inline constexpr int Version = 43;
+inline constexpr int Version = 44;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -48,7 +48,8 @@ inline constexpr int Version = 43;
 // Animation type images include the selective Bloom emission strength.
 // Animation images retain per-instance Bright inheritance and authored emission overrides.
 // Named repair cursor defaults distinguish the sidebar wrench from the engineer reticle.
-inline constexpr unsigned int Layout = 0x6400004d;
+// Animation images distinguish combat effects from ordinary animation sources.
+inline constexpr unsigned int Layout = 0x6400004e;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

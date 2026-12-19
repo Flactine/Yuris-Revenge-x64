@@ -23,6 +23,12 @@
 #include "goptions.h"
 #include "scheme.h"
 #include "tactical.h"
+#include "building.h"
+#include "builtype.h"
+#include "house.h"
+#include "scheme.h"
+#include "map.h"
+#include "cell.h"
 #include "game/gpu_hud_shape.h"
 
 #include <d3d11.h>
@@ -1215,6 +1221,9 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     MixFileClass cameomd("CAMEOMD.MIX", &key), cameo("CAMEO.MIX", &key);
     MixFileClass conqmd("CONQMD.MIX", &key), conquer("CONQUER.MIX", &key);
     MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
+    MixFileClass isogenmd("ISOGENMD.MIX", &key), isogen("ISOGEN.MIX", &key);
+    MixFileClass temperate("TEMPERAT.MIX", &key), tem("TEM.MIX", &key);
+    MixFileClass isotemmd("ISOTEMMD.MIX", &key), isotemp("ISOTEMP.MIX", &key);
     const auto load = [](const char* name) {
         CCFileClass file(name);
         std::vector<unsigned char> data;
@@ -1227,30 +1236,59 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         return data;
     };
     const auto animationPalette = load("ANIM.PAL");
-    if (animationPalette.size() != 768) return false;
+    const auto buildingPalette = load("UNITTEM.PAL");
+    if (animationPalette.size() != 768 || buildingPalette.size() != 768) return false;
     const auto checkAnimations = [&]() {
         constexpr unsigned w = 320, h = 240;
         const Rect bounds(0, 0, w, h);
         DSurface target(w, h), visible(w, h), mask(w, h);
         ZBuffer depth(bounds); ABuffer alpha(bounds);
         PaletteClass source(RGBClass(0, 0, 0)), silhouette(RGBClass(252, 252, 252));
-        for (unsigned i = 0; i < 256; ++i)
+        PaletteClass buildingSource(RGBClass(0, 0, 0));
+        for (unsigned i = 0; i < 256; ++i) {
             source[i] = RGBClass(animationPalette[i*3] << 2, animationPalette[i*3+1] << 2, animationPalette[i*3+2] << 2);
+            buildingSource[i] = RGBClass(buildingPalette[i*3] << 2, buildingPalette[i*3+1] << 2, buildingPalette[i*3+2] << 2);
+        }
         source[0] = RGBClass(252, 0, 252);
+        buildingSource[0] = RGBClass(252, 0, 252);
         silhouette[0] = RGBClass(0, 0, 0);
         ConvertClass colors(source, source, target, 53, false), outline(silhouette, silhouette, mask, 1, false);
         LightConvertClass tinted(source, source, target, 400, 600, 800, false, nullptr, 53);
+        LightConvertClass bodyColors(buildingSource, buildingSource, target, 1000, 1000, 1000, false, nullptr, 53);
+        LightConvertClass bodyTinted(buildingSource, buildingSource, target, 400, 600, 800, false, nullptr, 53);
+        // Zeroed NoInit fixtures do not register with a running scenario.
+        // Their normal destructors require that scenario and are not called.
+        auto* building = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
+        auto* buildingType = new (new unsigned char[sizeof(BuildingTypeClass)]{}) BuildingTypeClass(NoInitClass());
+        auto* house = new (new unsigned char[sizeof(HouseClass)]{}) HouseClass(NoInitClass());
+        auto* scheme = new ColorScheme;
+        scheme->Converter = &bodyTinted;
+        DynamicVectorClass<ColorScheme*> palettes;
+        palettes.Add(scheme);
+        buildingType->Palette = &palettes;
+        building->Class = buildingType;
+        building->House = house;
+        const auto oldPlayer = PlayerPtr;
+        const auto oldLogical = LogicalSurface;
+        const bool oldMapped = InvalidCell.IsMapped, oldShadows = DrawShapeShadows;
+        PlayerPtr = house; LogicalSurface = &target; InvalidCell.IsMapped = true; DrawShapeShadows = false;
         CompositeSurface = &target; VisibleSurface = &visible;
         DepthBuffer = &depth; AlphaBuffer = &alpha;
         Set_Bloom_Settings({true});
         const auto run = [&]() {
             std::vector<unsigned> base(w*h, 0xffff0000u), lighting(w*h, 127), contour(w*h);
-            for (const char* name : {"FIRE01.SHP", "FIRE02.SHP", "FIRE03.SHP", "S_BANG24.SHP", "S_CLSN30.SHP", "S_TUMU30.SHP"}) {
+            const char* construction = CCFileClass("GTCNST.SHP").Is_Available() ? "GTCNST.SHP" : "GGCNST.SHP";
+            const char* power = CCFileClass("NTPOWR.SHP").Is_Available() ? "NTPOWR.SHP" : "NGPOWR.SHP";
+            for (const char* name : {"FIRE01.SHP", "FIRE02.SHP", "FIRE03.SHP", "S_BANG24.SHP", "S_CLSN30.SHP", "S_TUMU30.SHP", construction, power}) {
                 const auto data = load(name);
                 if (data.empty()) return false;
                 const auto* shape = reinterpret_cast<const ShapeSet*>(data.data());
-                const int frames = (std::min)(8, shape->Get_Count());
+                const bool body = name[0] == 'G' || name[0] == 'N';
+                const int frames = (std::min)(8, body ? shape->Get_Count() / 2 : shape->Get_Count());
                 if (frames <= 0) return false;
+                for (unsigned kind = 0; kind < (name[0] == 'S' ? 3u : 1u); ++kind) {
+                const float strength = body ? Building_Bloom_Emission(true, true) :
+                    Animation_Bloom_Emission(-1, kind == 2, true, kind != 0);
                 unsigned luminous = 0;
                 for (int frame = 0; frame < frames; ++frame) {
                     if (!mask.Fill(0)) return false;
@@ -1262,19 +1300,53 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                         if (!target.Fill(0)) return false;
                         depth.Fill(65535); alpha.Fill(127);
                         batch.frameActive = true;
-                        {
+                        const auto drawFrame = [&]() {
                             SpriteLockScope lock(&target);
                             SpriteBatchScope capture(&target);
                             PrimitiveBatchScope primitives(&target);
-                            BloomEmissionScope emission(Animation_Bloom_Emission(-1, false));
-                            Draw_Shape(target, brightness == 500 ? tinted : colors, shape, frame, {160, 120}, bounds,
-                                ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD),
-                                nullptr, -20, ZGRAD_90DEG, brightness);
+                            BloomEmissionScope emission(body ? Animation_Bloom_Emission(-1, true) : strength);
+                            ConvertClass& converter = body ? (brightness == 500 ? bodyTinted : bodyColors) :
+                                (brightness == 500 ? tinted : colors);
+                            if (body) {
+                                scheme->Converter = brightness == 500 ? &bodyTinted : &bodyColors;
+                                building->Techno_Draw_Object(shape, frame, {160, 120}, bounds, DIR_N, 256,
+                                    -20, ZGRAD_90DEG, false, brightness);
+                            } else {
+                                Draw_Shape(target, converter, shape, frame, {160, 120}, bounds,
+                                    ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD),
+                                    nullptr, -20, ZGRAD_90DEG, brightness);
+                            }
+                        };
+                        drawFrame();
+                        if (body && frame == 0 && brightness == 1000) {
+                            auto* oldTile = TileSurface;
+                            auto* oldComposite = CompositeSurface;
+                            TileSurface = &target;
+                            CompositeSurface = &visible;
+                            const bool materialized = Flush_Before_Surface_Access(&target);
+                            const bool invalidated = batch.bloomBackgroundLost && batch.pending.empty();
+                            const bool reread = Flush_Before_Surface_Access(&target);
+                            const bool full = Begin_Terrain_Frame(bounds, false);
+                            const bool consumed = !batch.bloomBackgroundLost;
+                            depth.Fill(65535); alpha.Fill(127);
+                            drawFrame();
+                            batch.terrain.Save(batch, &target, &visible, bounds);
+                            const bool retained = !Begin_Terrain_Frame(bounds, false);
+                            TileSurface = oldTile;
+                            CompositeSurface = oldComposite;
+                            if (!materialized || !invalidated || !reread || !full || !consumed || !retained || batch.pending.empty()) {
+                                std::fprintf(stderr, "FAIL: building materialization recovery: %s (%d %d %d %d %d %d)\n",
+                                    name, materialized, invalidated, reread, full, consumed, retained);
+                                return false;
+                            }
                         }
                         if (batch.pending.empty()) { std::fprintf(stderr, "FAIL: animation not captured %s frame %d\n", name, frame); return false; }
                         std::vector<SpriteRasterCommand> commands;
                         for (const auto& pending : batch.pending) {
-                            if (pending.command.emission <= 0 || pending.command.emissionPaletteOffset == SpriteRasterCommand::NoShade) return false;
+                            if (pending.command.emission != strength || pending.command.emissionPaletteOffset == SpriteRasterCommand::NoShade) {
+                                std::fprintf(stderr, "FAIL: source selection %s frame %d: %.1f expected %.1f\n",
+                                    name, frame, pending.command.emission, strength); return false;
+                            }
                             commands.push_back(pending.command);
                         }
                         SpriteRasterInput input{w, h, base, lighting, commands, batch.rows, batch.bytes, batch.tables};
@@ -1291,25 +1363,55 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                         if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
                         const auto* values = static_cast<const float*>(mapped.pData);
                         double energy = 0; bool transparent = true;
+                        const auto bloom = Get_Bloom_Settings();
                         for (unsigned i = 0; i < w*h; ++i) {
                             const float peak = (std::max)({values[i*4], values[i*4+1], values[i*4+2]});
                             if (!(contour[i] & 65535u) && peak != 0) transparent = false;
-                            energy += (std::max)(0.0f, peak - 0.8f);
+                            const float soft = std::clamp(peak - bloom.threshold + bloom.knee, 0.0f, 2 * bloom.knee);
+                            energy += (std::max)(soft * soft / (std::max)(4 * bloom.knee, 0.00001f), peak - bloom.threshold);
                         }
                         context.Unmap(staging.Get(), 0);
                         if (!transparent || (prior >= 0 && std::abs(energy - prior) > 0.001 * (std::max)(1.0, prior))) {
                             std::fprintf(stderr, "FAIL: animation contour/ambient dependence %s frame %d %.3f/%.3f\n", name, frame, prior, energy); return false;
                         }
                         prior = energy;
+                        if (body && frame == 0 && brightness == 1000) {
+                            const auto excluded = [&]() {
+                                Clear_Batch(); batch.frameActive = true;
+                                SpriteLockScope lock(&target);
+                                SpriteBatchScope capture(&target);
+                                PrimitiveBatchScope primitives(&target);
+                                BloomEmissionScope parent(Animation_Bloom_Emission(-1, true));
+                                building->Techno_Draw_Object(shape, frame, {160, 120}, bounds, DIR_N, 256,
+                                    -20, ZGRAD_90DEG, false, brightness);
+                                return batch.pending.size() == 1 && batch.pending[0].command.emission == 0;
+                            };
+                            InvalidCell.IsMapped = false;
+                            const bool shroud = excluded();
+                            InvalidCell.IsMapped = true;
+                            buildingType->BibShape = const_cast<ShapeSet*>(shape);
+                            const bool bib = excluded();
+                            buildingType->BibShape = nullptr;
+                            auto settings = Get_Bloom_Settings(); settings.building = 0; Set_Bloom_Settings(settings);
+                            const bool disabled = excluded();
+                            settings.building = 1; Set_Bloom_Settings(settings);
+                            if (!shroud || !bib || !disabled) {
+                                std::fprintf(stderr, "FAIL: building exclusions %s: shroud %d, bib %d, disabled %d\n",
+                                    name, shroud, bib, disabled); return false;
+                            }
+                        }
                     }
                     if (prior > 0) ++luminous;
                 }
                 if (!luminous) { std::fprintf(stderr, "FAIL: no above-threshold energy from %s\n", name); return false; }
-                std::printf("PASS original animation %s: %u/%d luminous frames, nominal palette, ambient invariance, transparent zero.\n", name, luminous, frames);
+                std::printf("PASS original %s %s, source %.1f: %u/%d luminous frames, nominal palette, ambient invariance, transparent zero.\n",
+                    body ? "building" : "animation", name, strength, luminous, frames);
+                }
             }
             return true;
         };
         const bool ok = run();
+        PlayerPtr = oldPlayer; LogicalSurface = oldLogical; InvalidCell.IsMapped = oldMapped; DrawShapeShadows = oldShadows;
         Set_Bloom_Settings({false}); batch.frameActive = false; Clear_Batch();
         Forget_Sprite_Surface(&target); Forget_Sprite_Surface(&visible);
         CompositeSurface = nullptr; VisibleSurface = nullptr;
@@ -1900,7 +2002,10 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 
 int main(int argc, char** argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    auto** cells = new CellClass*[512 * 512]{};
+    Map.Array.Resize(512 * 512, cells);
     const bool warp = std::strcmp(argv[1], "warp") == 0;
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     ComPtr<ID3D11Device> device;
