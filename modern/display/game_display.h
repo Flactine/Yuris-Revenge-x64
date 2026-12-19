@@ -19,6 +19,17 @@ void Request_Cursor_Present() noexcept;
 CursorView Get_Game_Cursor() noexcept;
 void Present_Game_Window(HWND window);
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer);
+
+// The main window thread owns both the input message pump and presentation.
+class BattlePresentScope {
+    HWND window{};
+public:
+    explicit BattlePresentScope(bool enabled) noexcept;
+    BattlePresentScope(const BattlePresentScope&) = delete;
+    BattlePresentScope& operator=(const BattlePresentScope&) = delete;
+    ~BattlePresentScope();
+    void Present() const;
+};
 void Prepare_Game_Dialog_Window();
 bool Route_Game_Dialog_Mouse(MSG& msg);
 bool Get_Dialog_Cursor(HWND control, POINT& point);

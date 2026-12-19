@@ -95,6 +95,13 @@ struct GameDisplay {
 constexpr UINT_PTR presentTimer = 0xD311;
 GameDisplay display;
 std::atomic<bool> framePending = false;
+bool battleFrameOpen = false;
+
+bool BattleOwnsPresent() noexcept
+{
+    return battleFrameOpen && !gamePage.visible && !display.modal && !display.fullscreen.owner
+        && !display.fullscreen.vqa && !display.Show_Menu();
+}
 // A paint request can be consumed before a frame can be borrowed (e.g.
 // while minimized). Retain invalidation until the source is actually read.
 WindowFrameDamage baseDirty;
@@ -990,6 +997,25 @@ void Present_Game_Window(HWND window)
     }
 }
 
+BattlePresentScope::BattlePresentScope(bool enabled) noexcept
+{
+    if (enabled && display.window && !battleFrameOpen) {
+        window = display.window;
+        battleFrameOpen = true;
+    }
+}
+
+BattlePresentScope::~BattlePresentScope()
+{
+    if (window) battleFrameOpen = false;
+}
+
+void BattlePresentScope::Present() const
+{
+    if (window && window == display.window && BattleOwnsPresent())
+        Present_Game_Window(window);
+}
+
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer)
 {
     if (window != display.window || timer != presentTimer) return false;
@@ -1008,7 +1034,10 @@ bool Handle_Game_Present_Timer(HWND window, WPARAM timer)
             display.hardware.Schedule(GetTickCount64(), true);
         }
     }
-    Present_Game_Window(window);
+    // WM_TIMER often arrives in Map.Input, before the new scene exists.
+    // Leave its pending bit for the completed scene. Device maintenance
+    // above, nested dialogs and playback outside the battle still run.
+    if (!BattleOwnsPresent()) Present_Game_Window(window);
     return true;
 }
 
