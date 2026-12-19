@@ -36,6 +36,7 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/frame_cost.h"
 #endif
 #include "msglist.h"
 #include "rules.h"
@@ -644,7 +645,7 @@ void __fastcall FUN_0053A300(Coord coord)
 	if (!warhead) return;
 	auto anim = AresPowers::Animation(p.Explosion, Rule->WeatherConBoltExplosion);
 	if (p.Explosion == -2 && !anim) anim = Combat_Anim(damage, warhead, land, where);
-	if (anim) new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(where), false);
+	if (anim) Mark_Bright_Anim(new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(where), false), warhead);
 #else
 	int damage = Rule->LightningDamage;
 	AnimTypeClass const *anim = Combat_Anim(damage, Rule->LightningWarhead, land, where);
@@ -697,6 +698,9 @@ void __fastcall FUN_0053A300(Coord coord)
 // FUNCTION: GAMEMD 0x0053A6C0
 void IonStormClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer part_cost(FrameCost::EffectNuke);
+#endif
 	int i;
 	if (NukeFlash::Status == 1) {
 		if (NukeFlash::Duration != -1 && NukeFlash::StartTime + NukeFlash::Duration < ::Frame) {
@@ -708,8 +712,17 @@ void IonStormClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part_cost.Next(FrameCost::EffectDominator);
+#endif
 	FUN_0053AF40();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part_cost.Next(FrameCost::EffectChrono);
+#endif
 	FUN_0053B560();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part_cost.Next(FrameCost::EffectStorm);
+#endif
 
 	if (LightningStorm::BoltsPresent.Count() > 0) {
 		for (i = LightningStorm::BoltsPresent.Count() - 1; i >= 0; i--) {
@@ -911,7 +924,9 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 	// A permanent change needs the local tint of each cell. Do not overwrite
 	// the normal RGB keys of shared terrain converters with a single value.
 	const bool retint = !tint && r != -1;
+	FrameCost::Timer tint_cost(FrameCost::TintSources);
 	if (retint) LightSourceClass::Process_Lighting(0, true);
+	tint_cost.Next(FrameCost::TintTiles);
 #endif
 	for (i = 0; i < TileDrawers.Count(); i++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -923,14 +938,21 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 #endif
 		TileDrawers[i]->Apply_Tint(r, g, b, tint);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tint_cost.Next(FrameCost::TintSchemes);
+#endif
 	for (i = 0; i < ColorSchemes.Count(); i++) {
 		ColorScheme * scheme = ColorSchemes[i];
 		if (scheme->IntensityLevels > 1) {
 			scheme->Converter->Apply_Tint(r, g, b, tint);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tint_cost.Next(FrameCost::TintHash);
+#endif
 	UpdateHashPalLighting(r, g, b, tint);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tint_cost.Stop();
 	Map.Update_Cell_Colors(retint);
 #else
 	Map.Update_Cell_Colors();

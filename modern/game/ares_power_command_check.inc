@@ -6,6 +6,9 @@
 #include "command.h"
 #include "index.h"
 #include "shapeset.h"
+#include "convert.h"
+#include "_convert.h"
+#include "palette.h"
 #include <cstring>
 #include <cwchar>
 
@@ -40,10 +43,10 @@ struct MouseAccess : MouseClass {
         auto release = &MouseAccess::Mouse_Left_Release;
         (Map.*release)(COORD_NONE, CELL_NONE, site, action, false);
     }
-    static void Hover(ActionType action, bool shadow = false)
+    static void Hover(ActionType action, bool shadow = false, ObjectClass* object = nullptr)
     {
         auto hover = &MouseAccess::Mouse_Left_Up;
-        (Map.*hover)(CELL_NONE, shadow, nullptr, action, false);
+        (Map.*hover)(CELL_NONE, shadow, object, action, false);
     }
 };
 
@@ -143,6 +146,42 @@ void Run(void (*check)(bool, const char *), HouseClass &owner)
         no = savedNo;
         command->Execute(0);
         check(!Map.IsPowerMode && mouse.frame == 0, "repeated hotkey cancels power mode and resets the cursor");
+        const int repair = AresNamedCursor::Find(*Rule, "Repair");
+        const int engineer = AresNamedCursor::Find(*Rule, "EngineerRepair");
+        DSurface cursorSurface(1, 1);
+        PaletteClass cursorPalette(RGBClass(0, 0, 0));
+        ConvertClass cursorColors(cursorPalette, cursorPalette, cursorSurface, 1, false);
+        auto* savedDrawer = MouseDrawer;
+        MouseDrawer = &cursorColors;
+        const auto savedWaypointColor = Map.WaypointColor;
+        Map.WaypointColor = RGBClass(1, 1, 1);
+        check(repair == 33 && engineer == 34 && AresNamedCursor::At(repair).Frame == 170 &&
+            AresNamedCursor::At(engineer).Frame == 150, "repair cursor defaults distinguish plain wrench from engineer reticle");
+        Map.IsRepairMode = true;
+        MouseAccess::Hover(ACTION_REPAIR, false, &site);
+        check(mouse.frame == 170, "sidebar repair mode uses the plain wrench rather than engineer reticle");
+        Map.IsRepairMode = false;
+        MouseAccess::Hover(ACTION_GREPAIR, false, &site);
+        check(mouse.frame == 150, "engineer building repair uses the engineer reticle rather than plain wrench");
+        check(AresNamedCursor::At(AresNamedCursor::UnitRepair).Frame == 170 &&
+            AresNamedCursor::At(AresNamedCursor::RepairTrench).Frame == 170,
+            "unit and trench repair aliases retain the plain repair wrench");
+        const auto savedRepairCursor = Rule->MouseCursors[repair], savedEngineerCursor = Rule->MouseCursors[engineer];
+        CCINIClass repairs;
+        repairs.Put_String("MouseCursors", "Repair", "201,2,4,-1,-1,Center,Middle");
+        repairs.Put_String("MouseCursors", "EngineerRepair", "211,2,4,-1,-1,Center,Middle");
+        AresNamedCursor::ReadAll(*Rule, repairs);
+        Map.IsRepairMode = true;
+        MouseAccess::Hover(ACTION_REPAIR, false, &site);
+        check(mouse.frame == 201, "Repair override applies only to sidebar repair mode");
+        Map.IsRepairMode = false;
+        MouseAccess::Hover(ACTION_GREPAIR, false, &site);
+        check(mouse.frame == 211, "EngineerRepair override applies only to engineer building repair");
+        Rule->MouseCursors[repair] = savedRepairCursor;
+        Rule->MouseCursors[engineer] = savedEngineerCursor;
+        Map.Set_Default_Mouse(MOUSE_NORMAL, false);
+        Map.WaypointColor = savedWaypointColor;
+        MouseDrawer = savedDrawer;
     }
     HotkeyCommands.Clear();
     for (int i = 0; i < AllCommands.Count(); ++i) delete AllCommands[i];

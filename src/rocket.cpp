@@ -418,7 +418,8 @@ void RocketLocomotionClass::Detonate(void)
 	}
 #endif
 	int damage = IsElite ? data->EliteDamage : data->Damage;
-	new AnimClass(Combat_Anim(damage, warhead, Map[cell].Land_Type(), coord), coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord), false);
+	Mark_Bright_Anim(new AnimClass(Combat_Anim(damage, warhead, Map[cell].Land_Type(), coord), coord, 0, 1,
+		ShapeFlags_Type(0x2600), Get_Explosion_Z(coord), false), warhead);
 	Combat_Lighting(coord, damage, warhead);
 	Explosion_Damage(coord, damage, LinkedTo, warhead, true, NULL);
 	LinkedTo->Delete_Me();

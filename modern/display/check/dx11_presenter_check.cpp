@@ -947,7 +947,7 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
         Set_Battle_Hud(radar.data(), 4, {15, 0, 17, 2}, BattleHud::RadarSlot);
         Set_Battle_Hud(radar.data(), 4, {15, 3, 17, 5}, BattleHud::DrawerSlot);
         std::array<unsigned, client.cx * client.cy> expected{};
-        for (unsigned phase = 0; phase < 9; ++phase) {
+        for (unsigned phase = 0; phase < 12; ++phase) {
             battlePresentation.drawerWidth = phase < 2 ? 2 - phase : 0;
             battlePresentation.radarLift = phase == 1 ? 1 : 0;
             if (phase == 1) {
@@ -967,6 +967,9 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
             }
             if (phase == 7) battlePresentation.image = {2,0,10,9};
             if (phase == 8) battlePresentation.image = {0,1,13,7};
+            if (phase == 9 && !Set_Battle_Shake(source, dest, {2, -1})) return Fail("Positive shake");
+            if (phase == 10 && !Set_Battle_Shake(source, dest, {-1, 2})) return Fail("Negative shake");
+            if (phase == 11) Clear_Battle_Shake();
             for (LONG y = 0; y < client.cy; ++y) for (LONG x = 0; x < client.cx; ++x) {
                 auto& pixel = expected[y * client.cx + x];
                 const auto hit = Map_Viewport_Point(viewport, logical, {x, y});
@@ -976,7 +979,7 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
                 if (PtInRect(&dest, p)) {
                     src = Map_Viewport_Point(dest, world, p).logical;
                     if (phase >= 3) {
-                        const POINT moved{p.x + LONG(battlePresentation.shift), p.y};
+                        POINT moved{p.x + LONG(battlePresentation.shift), p.y};
                         if (moved.x >= dest.right) {
                             if (p.x >= 15 && p.y < 2)
                                 pixel = p.y ? (p.x == 15 ? 0xff0000ff : 0xffffffff)
@@ -988,7 +991,10 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
                         if (phase >= 7) {
                             target = battlePresentation.image;
                             OffsetRect(&target, left, 0);
-                            if (!PtInRect(&target, moved)) {
+                            const bool within = PtInRect(&target, moved);
+                            if (phase == 9) { moved.x -= 2; moved.y++; }
+                            if (phase == 10) { moved.x++; moved.y -= 2; }
+                            if (!within || !PtInRect(&target, moved)) {
                                 pixel = p.x >= 15 && p.y < 2 ?
                                     (p.y ? (p.x == 15 ? 0xff0000ff : 0xffffffff)
                                          : (p.x == 15 ? 0xffff0000 : 0xff00ff00)) : 0xff000000;
@@ -1032,6 +1038,22 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
         Set_Battle_Presentation();
         if (battleHud.mask || battlePresentation.Matches(source.cx, source.cy)) return Fail("Clear battle layout");
     }
+    // An unzoomed game has no published camera layout. Only the 2x2 world
+    // moves, including on a retained redraw. A menu reset cancels the shift.
+    constexpr unsigned short native[]{0xf800,0x07e0,0xffff, 0x001f,0xffff,0xf800, 0x07e0,0x001f,0xffff};
+    constexpr unsigned k = 0xff000000, r = 0xffff0000, g = 0xff00ff00, b = 0xff0000ff, w = 0xffffffff;
+    constexpr unsigned shifted[]{k,b,w, k,k,r, g,b,w};
+    constexpr unsigned rest[]{r,g,w, b,w,r, g,b,w};
+    if (FAILED(renderer.Upload(device, context, {native, 3, 3, 6})) ||
+        Set_Battle_Shake({3,3}, {0,0,4,2}, {1,-1}) ||
+        !Set_Battle_Shake({3,3}, {0,0,2,2}, {1,-1}) || battlePresentation.source.cx ||
+        CompareDraw(renderer, device, context, 3, 3, shifted, nullptr, Frame_Layout()) ||
+        CompareDraw(renderer, device, context, 3, 3, shifted, nullptr, Frame_Layout()))
+        return Fail("Native shake or retained redraw");
+    Set_Battle_Presentation();
+    if (CompareDraw(renderer, device, context, 3, 3, rest, nullptr, Frame_Layout()))
+        return Fail("Shake persisted across menu reset");
+
     // At 50%, four world texels contribute equally. Neither the sidebar
     // nor the command bar may be filtered or sampled by the battlefield.
     const unsigned short samples[]{0x1000, 0x0080, 0xf800, 0x0002, 0, 0x001f, 0xffff, 0, 0};

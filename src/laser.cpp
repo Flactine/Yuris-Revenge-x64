@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/bloom_settings.h"
 #include "game/extensions/weapon_visual.h"
 #include "game/extensions/weapon_policy.h"
 #include <cmath>
@@ -215,6 +216,7 @@ void LaserDrawClass::Draw_All(void)
 void LaserDrawClass::Draw_It(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.laser);
 	if (const auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
 #endif
 	if (Duration > 0) {

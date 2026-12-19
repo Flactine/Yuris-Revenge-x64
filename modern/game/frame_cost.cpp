@@ -39,7 +39,12 @@ constexpr const char* names[] = {
     "audio_sort", "audio_service", "audio_cleanup", "audio_start", "audio_samples", "spotlight_replay", "anim_replay",
     "audio_channel_prepare", "audio_cache_miss", "overlay_resource", "overlay_other", "overlay_shadow", "overlay_replay", "gpu_scene_sample",
     "command_bins", "split_bins", "path_search", "threat_scan", "unit_base", "unit_techno", "unit_mission", "unit_move", "unit_fire",
-    "cell_walk", "approach_target", "mouse_wait", "trace_capture", "trace_publish"
+    "cell_walk", "approach_target", "mouse_wait", "trace_capture", "trace_publish",
+    "hud_interval", "present_interval", "capture_close", "raster_prepare", "raster_projection", "raster_planes",
+    "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint",
+    "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
+    "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact",
+    "building_replay", "other_replay"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -57,7 +62,11 @@ constexpr const char* counters[] = {
     "threat_calls", "threat_cells", "threat_candidates", "peak_threat_us", "peak_unit_type_plus_one", "peak_unit_mission_plus_one",
     "walk_calls", "walk_failures", "peak_walk_us", "approach_calls", "approach_target_checks", "approach_dest_checks",
     "approach_target_repeats", "approach_dest_repeats", "approach_walk_mismatches", "approach_walk_untracked",
-    "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts"
+    "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts",
+    "borrow_busy", "borrow_recovered", "borrow_timeout", "primary_busy", "source_failed", "draw_skipped", "shake_frames",
+    "terrain_pressure", "terrain_compactions", "terrain_commands", "terrain_growth", "terrain_rows", "terrain_words",
+    "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words",
+    "peak_other_rtti", "peak_other_us", "indexed_depth_queued"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 // The optional extension log shares timestamps with the independent CSV capture.
@@ -177,7 +186,7 @@ struct Report {
     long long cpuStart{};
     ULONG64 cycleStart{};
     bool cyclesAvailable{};
-    long long peakAi{}, peakEvent{}, peakDraw{};
+    long long peakAi{}, peakEvent{}, peakDraw{}, peakOther{};
     AnimLookup lookup{};
 
     void Accumulate(Stage stage, long long elapsed) {
@@ -189,6 +198,81 @@ struct Report {
     unsigned used{};
     wchar_t details[MAX_PATH + 16]{};
     wchar_t files[MAX_PATH + 16]{};
+    wchar_t cadence[MAX_PATH + 16]{};
+    // Keep individual HUD intervals, including those below the slow-frame cutoff.
+    // Encode a fixed number of fields at frame close, then issue one block write.
+    static constexpr unsigned RowBytes = 38 * 11;
+    char intervals[1800 * RowBytes];
+    size_t intervalBytes{};
+    long long lastPresent{};
+    bool hudTick{};
+
+    unsigned Micros(Stage s) const {
+        // Preserve the HUD's integer microseconds without a round trip through QPC.
+        const auto us = s == HudInterval ? ticks[s] : ticks[s] * 1000000 / frequency;
+        return static_cast<unsigned>((std::min)(us, static_cast<long long>(UINT_MAX)));
+    }
+    void WriteCadence() {
+        if (!intervalBytes) return;
+        FILE* out = nullptr;
+        if (_wfopen_s(&out, cadence, L"ab") == 0) {
+            std::fseek(out, 0, SEEK_END);
+            if (std::ftell(out) == 0)
+                std::fputs("pid,match,frame,hud_interval_us,frame_us,capture_close_us,input_us,render_us,logic_us,"
+                    "work_us,sync_us,presents,present_interval_us,present_us,submit_us,scene_raster_us,auto_save_us,"
+                    "borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,"
+                    "full_redraws,redraw_reasons,terrain_budget_drops,terrain_compact_us,terrain_pressure,terrain_compactions,"
+                    "terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,"
+                    "terrain_reclaimed_rows,terrain_reclaimed_words\n", out);
+            const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
+            if (std::fclose(out) == 0 && wrote) {
+                intervalBytes = 0;
+                return;
+            }
+        }
+        intervalBytes = 0;
+        OutputDebugStringA("YR_X64_FRAME_COST: cannot append cadence report\n");
+    }
+    void AppendCadence() {
+        if (intervalBytes + RowBytes > sizeof(intervals)) WriteCadence();
+        char* next = intervals + intervalBytes;
+        const auto append = [&](unsigned value) {
+            next = std::to_chars(next, std::end(intervals), value).ptr;
+            *next++ = ',';
+        };
+        append(GetCurrentProcessId());
+        append(match + 1);
+        append(frame);
+        append(Micros(HudInterval));
+        append(Micros(FrameSpan));
+        append(Micros(CaptureClose));
+        append(Micros(Input));
+        append(Micros(Render));
+        append(Micros(Logic));
+        append(Micros(Work));
+        append(Micros(Sync));
+        append(metrics[Presents]);
+        append(Micros(PresentInterval));
+        append(Micros(Present));
+        append(Micros(Submit));
+        append(Micros(SceneRaster));
+        append(Micros(AutoSave));
+        append(metrics[BorrowBusy]);
+        append(metrics[BorrowRecovered]);
+        append(metrics[BorrowTimeout]);
+        append(metrics[PrimaryBusy]);
+        append(metrics[SourceFailed]);
+        append(metrics[DrawSkipped]);
+        append(metrics[ShakeFrames]);
+        append(metrics[FullRedraws]);
+        append(metrics[RedrawReasons]);
+        append(metrics[TerrainBudgetDrops]);
+        append(Micros(TerrainCompact));
+        for (unsigned i = TerrainPressure; i <= TerrainReclaimedWords; ++i) append(metrics[i]);
+        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 == RowBytes / 11);
+        next[-1] = '\n';
+        intervalBytes = size_t(next - intervals);
+    }
     FileSample pending[8]{};
     unsigned fileCount{};
     Distribution data[3][Count]{};
@@ -229,18 +313,26 @@ struct Report {
             // Keep the summary wildcard frame-cost-*.csv unambiguous.
             const auto prefix = int(wcsrchr(path, L'\\') + 1 - path);
             swprintf_s(details, L"%.*lslong-frames-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
+            swprintf_s(cadence, L"%.*lscadence-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
             swprintf_s(files, L"%.*lssave-cost-%ls", prefix, path, path + prefix + std::size(L"frame-cost-") - 1);
         }
         if (!details[0]) {
             swprintf_s(details, L"%ls.slow.csv", path);
             swprintf_s(files, L"%ls.save.csv", path);
+            swprintf_s(cadence, L"%ls.cadence.csv", path);
             // Explicit paths can span upgrades. Do not append a wider row under
             // a previous build's header. Local captures already have unique names.
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
-                char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",trace_capture_us,trace_publish_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v9.csv", path);
+                char header[8192];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",other_replay_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v13.csv", path);
+                std::fclose(old);
+            }
+            if (_wfopen_s(&old, cadence, L"r") == 0) {
+                char header[1024];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",terrain_reclaimed_words"))
+                    swprintf_s(cadence, L"%ls.cadence-v3.csv", path);
                 std::fclose(old);
             }
         }
@@ -468,7 +560,10 @@ void Begin(unsigned frame, AnimLookup lookup) {
     auto& stats = Stats();
     // Keep the sample open through the message pump and frame pacing. Close it
     // before taking the next timestamp, so checkpoint I/O isn't a render spike.
+    const auto closeStart = active ? Now() : 0;
     if (active) Finish();
+    else stats.lastPresent = 0; // Pause, menu or a new match.
+    stats.hudTick = false;
     if (diagnostics.output) diagnostics.Begin(frame);
     if (!stats.frequency) return;
     report = &stats;
@@ -490,6 +585,12 @@ void Begin(unsigned frame, AnimLookup lookup) {
     stats.cyclesAvailable = QueryThreadCycleTime(GetCurrentThread(), &stats.cycleStart) != FALSE;
     stats.cpuStart = ThreadTime();
     stats.start = Now();
+    if (closeStart) stats.Accumulate(CaptureClose, stats.start - closeStart);
+}
+void RecordHud(long long intervalUs) {
+    if (!active || report->hudTick) return;
+    report->hudTick = true;
+    if (intervalUs > 0) report->Accumulate(HudInterval, intervalUs);
 }
 long long Record(Stage stage, long long start,long long before) {
     if (!active && !Local::level) return 0;
@@ -497,6 +598,16 @@ long long Record(Stage stage, long long start,long long before) {
     if (Local::Wants(stage)) diagnostics.Add(stage,end-start,before);
     if (!active) return end;
     report->Accumulate(stage, end - start);
+    if (stage == Present) {
+        // Reuse the timestamp at entry to Present. A frame can submit multiple
+        // times or skip submission entirely. Keep the longest gap, never their sum.
+        auto& r = *report;
+        if (r.lastPresent && start > r.lastPresent) {
+            const auto gap = start - r.lastPresent;
+            if (gap > r.ticks[PresentInterval]) r.Accumulate(PresentInterval, gap - r.ticks[PresentInterval]);
+        }
+        r.lastPresent = start;
+    }
     if (stage == ReplaySelected && replayParent != Count)
         report->Accumulate(replayParent, end - start);
     return end;
@@ -508,6 +619,13 @@ void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexP
     if (!active) return;
     auto& r = *report;
     r.Accumulate(stage, elapsed);
+    if (stage == DrawOther) {
+        if (elapsed > r.peakOther) {
+            r.peakOther = elapsed;
+            metrics[PeakOtherRtti] = kind;
+        }
+        return;
+    }
     if (stage == DrawAnims) {
         if (elapsed > r.peakDraw) {
             r.peakDraw = elapsed;
@@ -584,9 +702,10 @@ void Finish() {
     EndWork();
     Record(FrameSpan, r.start);
     active = false;
-    const auto micros = [&](Stage s) { return static_cast<unsigned>(r.ticks[s] * 1000000 / r.frequency); };
+    if (r.hudTick) r.AppendCadence();
     SlowFrame* detail = nullptr;
-    if (micros(FrameSpan) > SlowUs && r.used < std::size(r.slow)) {
+    if ((r.Micros(FrameSpan) > SlowUs || r.Micros(HudInterval) > SlowUs ||
+        r.Micros(PresentInterval) > SlowUs) && r.used < std::size(r.slow)) {
         detail = &r.slow[r.used++];
         *detail = {};
         detail->batch = r.match + 1;
@@ -595,6 +714,7 @@ void Finish() {
         detail->counts[PeakAiUs] = static_cast<unsigned>(r.peakAi * 1000000 / r.frequency);
         detail->counts[PeakEventUs] = static_cast<unsigned>(r.peakEvent * 1000000 / r.frequency);
         detail->counts[PeakDrawAnimUs] = static_cast<unsigned>(r.peakDraw * 1000000 / r.frequency);
+        detail->counts[PeakOtherUs] = static_cast<unsigned>(r.peakOther * 1000000 / r.frequency);
         // Resolve only on slow frames, while the scenario still owns the types.
         const auto name = [&](unsigned id, auto& dest) {
             const char* value = id && r.lookup ? r.lookup(id - 1) : nullptr;
@@ -604,12 +724,12 @@ void Finish() {
         name(metrics[PeakDrawAnimIndexPlusOne], detail->drawName);
     }
     // Each visited stage contributes one sample, even for many draws per frame.
-    r.peakAi = r.peakEvent = r.peakDraw = 0;
+    r.peakAi = r.peakEvent = r.peakDraw = r.peakOther = 0;
     for (unsigned word = 0; word < std::size(r.measured); ++word) {
         auto& bits = r.measured[word];
         while (bits) {
             const auto s = static_cast<Stage>(word * 64 + std::countr_zero(bits));
-            const unsigned us = micros(s);
+            const unsigned us = r.Micros(s);
             r.data[r.group][s].Record(us);
             if (detail) detail->us[s] = us;
             r.ticks[s] = 0;
@@ -630,6 +750,7 @@ void Flush() {
     if (active) Finish();
     report->WriteDetails();
     report->WriteFiles();
+    report->WriteCadence();
     FILE* file = nullptr;
     for (unsigned g = 0; g < 3; ++g) {
         for (int i = 0; i < Count; ++i) {

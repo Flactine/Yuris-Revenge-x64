@@ -435,7 +435,8 @@ void FlyLocomotionClass::Movement_AI(void)
 #endif
 				anim_cell = newcoord.As_Cell();
 
-				new AnimClass(Combat_Anim(damage, Rule->C4Warhead, Map[anim_cell].Land_Type(), coord), newcoord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(newcoord));
+				Mark_Bright_Anim(new AnimClass(Combat_Anim(damage, Rule->C4Warhead, Map[anim_cell].Land_Type(), coord), newcoord, 0, 1,
+					ShapeFlags_Type(0x2600), Get_Explosion_Z(newcoord)), Rule->C4Warhead);
 				Combat_Lighting(newcoord, damage, Rule->C4Warhead, false);
 				Explosion_Damage(newcoord, damage, NULL, Rule->C4Warhead, true);
 			}

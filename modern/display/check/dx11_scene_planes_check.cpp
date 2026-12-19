@@ -951,7 +951,17 @@ int CheckFlatRows(Device& owner)
             --row.pixelCount;
             if (!reject()) return Fail("flat rows", "short index count");
             scene.command.depthWrite = 1;
-            if (!reject()) return Fail("flat rows", "raw depth write");
+            if (!valid(mode == M::ShadowSprite)) return Fail("flat rows", "raw depth write policy");
+            --row.pixelCount;
+            if (!reject()) return Fail("flat rows", "short depth-writing row");
+            scene.command.depthWrite = 2;
+            if (!reject()) return Fail("flat rows", "invalid depth flag");
+            scene.command.depthWrite = 0;
+        } else if (mode == M::IndexedSprite) {
+            scene.command.depthWrite = 1;
+            if (!valid(true)) return Fail("flat rows", "indexed depth write");
+            scene.command.depthWrite = 2;
+            if (!reject()) return Fail("flat rows", "invalid indexed depth flag");
             scene.command.depthWrite = 0;
         }
         input.bytes = input.bytes.first(1);

@@ -66,6 +66,9 @@ class AnimClass : public ObjectClass
 		bool Invisible;
 		bool PowerOff;
 		unsigned char unused_19F;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool BloomFromBright;
+#endif
 
 		AudioController StartSoundAudioController;
 		AudioController StopSoundAudioController;

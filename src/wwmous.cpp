@@ -166,8 +166,22 @@ YR::Display::CursorView YR::Display::Get_Game_Cursor() noexcept
 
 bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 {
-	const WindowPresentation::FrameMutex mouse(DAT_00B78168);
-	if (!mouse) return false;
+	// The mouse worker can acquire the mutex just as SpriteFrameScope releases
+	// it. Give it one short turn only on the main loop's post-render paint.
+	const bool retry = YR::Display::allowBattleBorrowRetry;
+	YR::Display::allowBattleBorrowRetry = false;
+	WindowPresentation::FrameMutex mouse(DAT_00B78168);
+	if (!mouse) {
+		if (!mouse.Busy()) return false;
+		FrameCost::Add(FrameCost::BorrowBusy);
+		if (!retry) return false;
+		FrameCost::Timer wait(FrameCost::MouseWait);
+		if (!mouse.Retry(1)) {
+			FrameCost::Add(FrameCost::BorrowTimeout);
+			return false;
+		}
+		FrameCost::Add(FrameCost::BorrowRecovered);
+	}
 
 	const auto* surface = static_cast<const DSurface*>(VisibleSurface);
 	if (!surface || !surface->Uses_Window_Presentation() || surface->Is_Direct_Draw()) return false;
@@ -176,7 +190,9 @@ bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 	// may materialize the scene while this same mouse mutex is held.
 	const YR::Display::SpriteLockScope base_layer(surface);
 	const Rect unchanged(0, 0, 0, 0);
-	return WindowPresentation::Read_Surface_Frame(*surface, unchanged, consume);
+	const bool read = WindowPresentation::Read_Surface_Frame(*surface, unchanged, consume);
+	if (!read && surface->Is_Locked()) FrameCost::Add(FrameCost::PrimaryBusy);
+	return read;
 }
 #endif
 

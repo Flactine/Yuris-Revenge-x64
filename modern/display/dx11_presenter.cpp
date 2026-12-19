@@ -7,6 +7,7 @@
 #include "dx11_frame_renderer.h"
 #include "dx11_cursor.h"
 #include "dx11_sprite_raster.h"
+#include "dx11_bloom.h"
 
 #include <dxgi1_6.h>
 
@@ -50,6 +51,9 @@ struct Dx11Presenter::State {
     Dx11FrameRenderer renderer;
     Dx11Cursor cursor;
     Dx11SpriteRaster spriteRaster;
+    Dx11Bloom bloomProcessor;
+    ID3D11ShaderResourceView* bloom = nullptr;
+    RECT bloomWorld{};
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     // Profile one scene in 17 (coprime with the 8/120 tick groups). One
     // outstanding triplet per device. Never flush or wait for the GPU.
@@ -242,11 +246,11 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
 #endif
     RasterFailure failure;
     state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure);
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-    raster_cost.Stop();
-    if (timing) state->EndTiming();
-#endif
     if (!state->scene) {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        raster_cost.Stop();
+        if (timing) state->EndTiming();
+#endif
         const HRESULT reason = state->device->GetDeviceRemovedReason();
         if (FAILED(reason)) return reason;
         if (failure == RasterFailure::MissingOutput) return MissingSpriteOutput;
@@ -255,6 +259,15 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     }
     state->sceneWidth = scene.width;
     state->sceneHeight = scene.height;
+    const auto world = scene.planes.world;
+    state->bloomWorld = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
+    auto* emission = state->spriteRaster.Emission_View();
+    state->bloom = emission ? state->bloomProcessor.Build(*state->device.Get(), *state->context.Get(),
+        *emission, scene.width, scene.height, state->bloomWorld, Get_Bloom_Settings()) : nullptr;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    raster_cost.Stop();
+    if (timing) state->EndTiming();
+#endif
     return Redraw();
 }
 
@@ -352,13 +365,16 @@ HRESULT Dx11Presenter::Redraw()
         if (FAILED(reason)) return reason;
     }
     if (state->scene) {
+        const auto bloomSettings = Get_Bloom_Settings();
         if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
                 state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight,
-                battlePresentation)) {
+                Frame_Layout(), bloomSettings.enabled ? state->bloom : nullptr, state->bloomWorld, bloomSettings.intensity,
+                state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
+                state->spriteRaster.Bloom_Visibility_View())) {
             return E_FAIL;
         }
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
-                   state->bufferWidth, state->bufferHeight, battlePresentation)) {
+                   state->bufferWidth, state->bufferHeight, Frame_Layout())) {
         return S_FALSE;
     }
     if (deferredPresent) {

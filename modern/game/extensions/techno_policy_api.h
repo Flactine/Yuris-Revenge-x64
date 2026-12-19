@@ -51,6 +51,7 @@ enum {
     PH_FACTORY_PLANT_POWERED = 1u << 21, // Building type: only powered factory plants provide cost bonuses.
     PH_ORE_PURIFIER_POWERED = 1u << 22, // Building type: only powered ore purifiers provide income bonuses.
     PH_CLONING_POWERED_OFF = 1u << 23, // Building type: Cloning.Powered=false allows clones without power.
+    PH_POWER_PLANT_DAMAGE_FACTOR = 1u << 25, // Building type: a binary32 output factor follows in the policy data.
     PH_TECHNO_CAP_ENGINEER_REPAIR = 1u << 7,
     PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS = 1u << 8,
     PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF = 1u << 9,
@@ -58,7 +59,8 @@ enum {
     PH_TECHNO_CAP_TARGETING_OPTIONS = 1u << 11,
     PH_TECHNO_CAP_COMBAT_TARGETING = 1u << 12,
     PH_TECHNO_CAP_FACILITY_POWER = 1u << 13,
-    PH_TECHNO_CAP_CLONING_POWER = 1u << 14
+    PH_TECHNO_CAP_CLONING_POWER = 1u << 14,
+    PH_TECHNO_CAP_POWER_PLANT_DAMAGE = 1u << 15
 };
 typedef struct PhobosCrateOptionsV1 {
     int32_t unitCrateVehicleCap;
@@ -75,6 +77,9 @@ typedef struct PhobosEngineerRepairV1 {
     int32_t repairedSound; // -1 is silent; otherwise a vocabulary index when PH_REPAIRED_SOUND_SET is set.
     uint32_t flags;
 } PhobosEngineerRepairV1;
+typedef struct PhobosPowerPlantDamageV1 {
+    uint32_t factorBits; // Non-default finite IEEE-754 binary32 output scale.
+} PhobosPowerPlantDamageV1;
 typedef struct PhobosTechnoPolicyV1 {
     uint32_t struct_size;
     uint32_t semantics; // Bump when interpreting an existing configuration differently.
@@ -100,6 +105,9 @@ typedef struct PhobosTechnoPolicyV1 {
         int32_t (__cdecl *find_sound)(const char*), PhobosEngineerRepairV1* value);
     // Optional tail. Capabilities not implied by the original callback layout.
     uint32_t capabilities;
+    // Optional tail. Called once per building type; returns PH_POWER_PLANT_DAMAGE_FACTOR with a canonical scale.
+    uint32_t (__cdecl *configure_power_plant_damage)(const YR_SidebarConfigV2*, const char* section,
+        PhobosPowerPlantDamageV1* value);
 } PhobosTechnoPolicyV1;
 #pragma pack(pop)
 #ifdef __cplusplus

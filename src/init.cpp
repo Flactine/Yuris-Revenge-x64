@@ -291,28 +291,57 @@ static bool Init_CDROM_Access(void);
 void Trace_Startup(char const *stage, HRESULT result);
 static bool DumpTypesRequested;
 
-static bool Use_Local_Expansion_Mixfiles()
-{
-	if (CCFileClass::Is_There_Search_Drives()) return false;
+enum class LocalMixfileState {
+	NotLocal,
+	Ready,
+	Incomplete,
+};
 
-	// MIX readers can request media during bootstrap. Recognize a local
-	// installation before the first reader asks for the expansion disc.
+static bool Local_Archive_Exists(char const *name)
+{
+	RawFileClass archive(name);
+	return archive.Open();
+}
+
+static bool Local_Archive_Is_Usable(char const *name)
+{
+	RawFileClass archive(name);
+	return archive.Open() && archive.Size() > 0;
+}
+
+static void Report_Incomplete_Local_Installation(char const *name)
+{
+	wchar_t message[256];
+	swprintf_s(message, L"Missing or empty local game archive: %hs. Restore the archive before starting the game.", name);
+	if (YR::Spawn::Enabled()) {
+		YR::Spawn::Fail(message);
+	} else {
+		MessageBoxW(nullptr, message, L"Yuri's Revenge x64", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+	}
+}
+
+static LocalMixfileState Use_Local_Expansion_Mixfiles()
+{
+	if (CCFileClass::Is_There_Search_Drives()) return LocalMixfileState::NotLocal;
+
+	// Recognize a local installation before a reader asks for the expansion disc.
+	// Missing media must not make it look like a CD installation.
 	const auto& assets = YR::Spawn::Assets();
-	for (const char *name : {"RA2.MIX", "RA2MD.MIX", assets.maps, assets.multi, assets.movies}) {
-		RawFileClass archive(name);
-		if (!archive.Open() || archive.Size() <= 0) {
-			if (YR::Spawn::Enabled()) {
-				wchar_t message[256];
-				swprintf_s(message, L"Missing or empty local game archive: %hs. Check the client MIX files and SettingsFile.", name);
-				YR::Spawn::Fail(message);
-			}
-			return false;
+	if (!Local_Archive_Exists("RA2.MIX") && !Local_Archive_Exists("RA2MD.MIX") &&
+		!Local_Archive_Exists(assets.multi) && !Local_Archive_Exists(assets.maps) &&
+		!Local_Archive_Exists(assets.movies)) {
+		return LocalMixfileState::NotLocal;
+	}
+	for (const char *name : {"RA2.MIX", "RA2MD.MIX", assets.multi}) {
+		if (!Local_Archive_Is_Usable(name)) {
+			Report_Incomplete_Local_Installation(name);
+			return LocalMixfileState::Incomplete;
 		}
 	}
 
 	CD::Override_Swap(true);
 	CD::Set_Required_Disk(DISK_LOCAL);
-	return true;
+	return LocalMixfileState::Ready;
 }
 #endif
 
@@ -334,8 +363,9 @@ int Init_Game(int, char *[])
 {
 	FUN_004068E0("Init Game\n");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool local_mixfiles = Use_Local_Expansion_Mixfiles();
-	if (YR::Spawn::Failed()) return 1;
+	const LocalMixfileState local_state = Use_Local_Expansion_Mixfiles();
+	if (YR::Spawn::Failed() || local_state == LocalMixfileState::Incomplete) return 1;
+	const bool local_mixfiles = local_state == LocalMixfileState::Ready;
 	Trace_Startup(local_mixfiles ? "Using local expansion MIX files" : "Using existing expansion media search", S_OK);
 #endif
 	Scen = new ScenarioClass;
@@ -3087,7 +3117,11 @@ bool Init_Secondary_Mixfiles(void)
 		}
 		DebugStringNoPrefix(" %s", name);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DAT_00884E60 == NULL && !CD::Is_Override_Swap()) return false;
+#else
 	if (DAT_00884E60 == NULL) return false;
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto& assets = YR::Spawn::Assets();
@@ -3155,16 +3189,18 @@ bool Init_Secondary_Mixfiles(void)
 			CDFileClass::Find_Close();
 		} else {
 			strcpy(name, "MOVIES*.MIX");
-			DebugStringNoPrefix(" %s", name);
-			DAT_00884E2C = new MFCD(name, &FastKey);
-			while (CDFileClass::Find_Next_File(name) == true) {
+			if (CDFileClass::Find_First_File(name) == true) {
 				DebugStringNoPrefix(" %s", name);
-				MFCD * mix = new MFCD(name, &FastKey);
-				if (mix != NULL) {
-					MoviesMixLocal.Add(mix);
+				DAT_00884E2C = new MFCD(name, &FastKey);
+				while (CDFileClass::Find_Next_File(name) == true) {
+					DebugStringNoPrefix(" %s", name);
+					MFCD * mix = new MFCD(name, &FastKey);
+					if (mix != NULL) {
+						MoviesMixLocal.Add(mix);
+					}
 				}
+				CDFileClass::Find_Close();
 			}
-			CDFileClass::Find_Close();
 		}
 	} else {
 		sprintf(name, "MOVMD%02d.MIX", cd);
@@ -3178,6 +3214,9 @@ bool Init_Secondary_Mixfiles(void)
 		}
 		DebugStringNoPrefix(" %s", name);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CD::Is_Override_Swap()) return true;
+#endif
 	return DAT_00884E2C ? true : false;
 }
 

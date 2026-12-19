@@ -9,6 +9,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/frame_cost.h"
 #include "game/extensions/mouse_control.h"
 #include "game/extensions/heading.h"
 #include "game/extensions/control_session.h"
@@ -3391,6 +3392,9 @@ void DisplayClass::Update_Cell_Colors(bool retint)
 void DisplayClass::Update_Cell_Colors(void)
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer cell_cost(FrameCost::TintCells);
+#endif
 	Map.Reset_Iterator();
 	CellClass * cptr = Map.Iterate();
 	while (cptr != NULL) {

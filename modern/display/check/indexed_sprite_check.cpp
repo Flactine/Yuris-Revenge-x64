@@ -92,7 +92,8 @@ bool Read(Surface& surface, Pixels& out)
     return true;
 }
 
-bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradient, unsigned short tint)
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradient, unsigned short tint,
+    bool write = false)
 {
     std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
@@ -103,14 +104,17 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
     depth.Pan(-5, 0, 0xffff);
     alpha.Pan(-7, 0, 127);
     depth.Set_Scroll(100);
-    depth.Fill(0xffff);
     alpha.Fill(127);
     alpha.Set(alpha.Get_Buffer_Offset({3, 0}), 1, 0);
     const unsigned short firstZ = gradient == ZGRAD_GROUND ? 50 : 44;
-    depth.Set(depth.Get_Buffer_Offset({6, 0}), 1, firstZ);
-    depth.Set(depth.Get_Buffer_Offset({7, 0}), 1, firstZ - 1);
-    depth.Set(depth.Get_Buffer_Offset({8, 0}), 1, firstZ + 1);
-    depth.Set(depth.Get_Buffer_Offset({3, 1}), 1, gradient == ZGRAD_GROUND ? 50 : 45);
+    const auto resetDepth = [&] {
+        depth.Fill(0xffff);
+        depth.Set(depth.Get_Buffer_Offset({6, 0}), 1, firstZ);
+        depth.Set(depth.Get_Buffer_Offset({7, 0}), 1, firstZ - 1);
+        depth.Set(depth.Get_Buffer_Offset({8, 0}), 1, firstZ + 1);
+        depth.Set(depth.Get_Buffer_Offset({3, 1}), 1, gradient == ZGRAD_GROUND ? 50 : 45);
+    };
+    resetDepth();
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
     LogicalSurface = CompositeSurface = target.get();
@@ -119,6 +123,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
     std::array<unsigned short, 512> palette;
     for (unsigned i = 0; i < palette.size(); ++i) palette[i] = static_cast<unsigned short>(0x0400 + i);
     BlitTransXlatAlphaZRead<unsigned short> lit(palette.data(), 2);
+    BlitTransXlatAlphaZReadWrite<unsigned short> writer(palette.data(), 2);
+    const Blitter& body = write ? static_cast<const Blitter&>(writer) : lit;
     std::array<unsigned char, 13 * 6> indices;
     constexpr unsigned char rows[4][9]{
         {1, 1, 0, 2, 2, 3, 1, 255, 3},
@@ -126,18 +132,21 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         {255, 9, 8, 7, 6, 5, 4, 3, 2},
         {0, 10, 20, 30, 40, 50, 60, 70, 80}
     };
-    BSurface source(13, 6, 1, indices.data());
+    const bool packed = write && gradient == ZGRAD_90DEG;
+    const int pitch = packed ? 9 : 13;
+    BSurface source(pitch, 6, 1, indices.data());
     const auto draw = [&] {
         // Left clipped by destination, top by source. The surviving rectangle
-        // copies from absolute (2,1) into (3,3), width 9 rather than stride 13.
+        // copies nine pixels from (2,1) or packed (0,1) into (3,3).
         indices.fill(0xfd);
-        for (int y = 0; y < 4; ++y) std::memcpy(indices.data() + 13 * (y + 1) + 2, rows[y], 9);
+        for (int y = 0; y < 4; ++y) std::memcpy(indices.data() + pitch * (y + 1) + (packed ? 0 : 2), rows[y], 9);
         if (!Bit_Blit(*target, Rect(3, 2, 9, 5), Rect(-2, -1, 12, 6),
-            source, Rect(1, 1, 10, 5), Rect(-1, -2, 12, 6), lit, -50, gradient, 2000, tint)) return false;
+            source, packed ? Rect(0, 1, 9, 5) : Rect(1, 1, 10, 5),
+            Rect(packed ? -2 : -1, -2, 12, 6), body, -50, gradient, 2000, tint)) return false;
         // Reuse the same source immediately. The middle index overwrites the
         // preceding draw while its transparent neighbors preserve that draw.
         indices.fill(0);
-        indices[13 * 4 + 4] = 240;
+        indices[pitch * 4 + 4] = 240;
         return Bit_Blit(*target, Rect(4, 6, 3, 1), source, Rect(3, 4, 3, 1), lit, -50, gradient, 2000);
     };
 
@@ -145,7 +154,12 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
     target->Fill_Rect(Area, Background);
     if (!Read(*target, blank) || !draw() || !Read(*target, expected)) return false;
     const auto color = [&](int x, int y) { return expected[Width * y + x] & 0xffffu; };
-    if (!Check(color(3, 3) == (0x0401u | tint) && color(4, 3) == (0x0501u | tint)
+    if (write) {
+        if (!Check(color(3, 3) == 0x0401u && (expected[3 * Width + 3] >> 16) == firstZ
+            && expected[3 * Width + 5] == blank[3 * Width + 5] && color(6, 3) == Background
+            && color(7, 3) == Background && (expected[3 * Width + 8] >> 16) == firstZ,
+            "CPU reference did not exercise untinted depth writes")) return false;
+    } else if (!Check(color(3, 3) == (0x0401u | tint) && color(4, 3) == (0x0501u | tint)
         && color(5, 3) == Background && color(6, 3) == Background && color(7, 3) == Background
         && color(8, 3) == (0x0503u | tint) && color(10, 3) == (0x05ffu | tint)
         && color(3, 4) == (gradient == ZGRAD_GROUND ? (0x0503u | tint) : Background)
@@ -153,6 +167,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         && color(6, 6) == (0x051eu | tint) && color(11, 6) == (0x0550u | tint) && color(12, 6) == Background,
         "CPU reference did not exercise clipping, light, transparency and strict Z")) return false;
 
+    resetDepth();
     target->Fill_Rect(Area, Background);
     {
         OffscreenSpriteFrame frame;
@@ -164,8 +179,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         palette.fill(0xdead);
         if (!Check(frame.Pending_Count() == 2, "overlapping indexed images were not deferred")) return false;
         const auto& command = frame.Pending_Command(0);
-        if (!Check(command.mode == SceneRasterMode::IndexedSprite && !command.depthWrite
-            && command.tint == tint && command.x == 3 && command.y == 3 && command.width == 9 && command.height == 4,
+        if (!Check(command.mode == SceneRasterMode::IndexedSprite && command.depthWrite == unsigned(write)
+            && command.tint == (write ? 0 : tint) && command.x == 3 && command.y == 3 && command.width == 9 && command.height == 4,
             "wrong indexed command geometry or material")) return false;
         {
             SpriteLockScope inspect(target.get());
@@ -175,13 +190,18 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
             copy.Commit();
         }
         if (!Check(Render(device, context, *visible, expected, frame), "GPU mismatch")
-            || !Read(*visible, actual) || !Check(expected == actual, "published replay mismatch")) return false;
+            || !Read(*visible, actual)) return false;
+        // Published depth belongs to the scene. The live Z ring is still deferred.
+        for (unsigned i = 0; i < expected.size(); ++i)
+            if (!Check(((expected[i] & 0xffff) | (blank[i] & 0xffff0000u)) == actual[i],
+                "published color mismatch or early depth write")) return false;
         Flush_Sprite_Batch();
         if (!Read(*target, actual) || !Check(expected == actual, "pending replay mismatch")) return false;
     }
 
     // Select the later overlapping draw in between two independent draws.
     // Its predecessor must be replayed as well, leaving both ends in order.
+    resetDepth();
     target->Fill_Rect(Area, Background);
     for (unsigned i = 0; i < palette.size(); ++i) palette[i] = static_cast<unsigned short>(0x0400 + i);
     const auto edge = [&](int x) {
@@ -222,7 +242,9 @@ int main(int argc, char** argv)
             nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get(), ZGRAD_GROUND, 0x8000)
-        || !Run(*device.Get(), *context.Get(), ZGRAD_90DEG, 0)) return 1;
+        || !Run(*device.Get(), *context.Get(), ZGRAD_90DEG, 0)
+        || !Run(*device.Get(), *context.Get(), ZGRAD_GROUND, 0x8000, true)
+        || !Run(*device.Get(), *context.Get(), ZGRAD_90DEG, 0x8000, true)) return 1;
     std::printf("PASS %s: indexed Bit_Blit, clipping, Z/alpha wrap, source reuse and replay.\n", argv[1]);
     return 0;
 }

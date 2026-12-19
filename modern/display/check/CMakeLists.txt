@@ -39,6 +39,40 @@ add_test(NAME dx11_cursor_warp COMMAND yr_dx11_cursor_check warp)
 add_test(NAME dx11_cursor_hardware COMMAND yr_dx11_cursor_check hardware)
 set_tests_properties(dx11_cursor_hardware PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(yr_dx11_bloom_check dx11_bloom_check.cpp)
+target_compile_features(yr_dx11_bloom_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_dx11_bloom_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_dx11_bloom_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME dx11_bloom_warp COMMAND yr_dx11_bloom_check warp)
+add_test(NAME dx11_bloom_hardware COMMAND yr_dx11_bloom_check hardware)
+set_tests_properties(dx11_bloom_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(yr_dx11_emission_check dx11_emission_check.cpp
+    ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp ../../spotlight_brighten.cpp)
+target_compile_features(yr_dx11_emission_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_dx11_emission_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_dx11_emission_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME dx11_emission_warp COMMAND yr_dx11_emission_check warp)
+add_test(NAME dx11_emission_hardware COMMAND yr_dx11_emission_check hardware)
+set_tests_properties(dx11_emission_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(yr_dx11_bloom_composite_check dx11_bloom_composite_check.cpp ../dx11_frame_renderer.cpp)
+target_compile_features(yr_dx11_bloom_composite_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_dx11_bloom_composite_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_dx11_bloom_composite_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME dx11_bloom_composite_warp COMMAND yr_dx11_bloom_composite_check warp)
+add_test(NAME dx11_bloom_composite_hardware COMMAND yr_dx11_bloom_composite_check hardware)
+set_tests_properties(dx11_bloom_composite_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(yr_dx11_hdr_bloom_check dx11_hdr_bloom_check.cpp
+    ../dx11_frame_renderer.cpp ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp ../../spotlight_brighten.cpp)
+target_compile_features(yr_dx11_hdr_bloom_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_dx11_hdr_bloom_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_dx11_hdr_bloom_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME dx11_hdr_bloom_warp COMMAND yr_dx11_hdr_bloom_check warp)
+add_test(NAME dx11_hdr_bloom_hardware COMMAND yr_dx11_hdr_bloom_check hardware)
+set_tests_properties(dx11_hdr_bloom_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
 # Supply the pinned TibSun code directory to compare against the engine blitter.
 if(TIBSUN_CODE_DIR)
     get_filename_component(repo "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)

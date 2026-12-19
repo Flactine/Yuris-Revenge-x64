@@ -118,6 +118,8 @@ struct SpriteRasterCommand {
     static constexpr unsigned OrderedByteLimit = 65536; // Bound the dependent walk in one dispatch.
     unsigned voxelX = 0;
     unsigned voxelY = 0;
+    float emission = 0; // Linear-light energy multiplier; zero never emits.
+    unsigned emissionPaletteOffset = NoShade;
 
     static constexpr SpriteRasterCommand Base_Update(int x, int y, unsigned row)
     {
@@ -327,6 +329,8 @@ public:
         const SpriteRasterInput& input);
     ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input, RasterFailure& failure);
+    ID3D11ShaderResourceView* Emission_View() const noexcept;
+    ID3D11ShaderResourceView* Bloom_Visibility_View() const noexcept;
 
 private:
     struct State;

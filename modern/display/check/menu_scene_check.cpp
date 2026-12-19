@@ -11,6 +11,8 @@
 #include "cctooltip.h"
 #include "goptions.h"
 #include "gscreen.h"
+#include "tactical.h"
+#include "_rect.h"
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
 
@@ -131,7 +133,25 @@ bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
     };
     CHECK(paint(true, false, 0xf800));
     CHECK(paint(false, false, 0x07e0) && published.bar);
+    {
+        const auto saved = TacticalRect;
+        const bool active = GameActive, scenario = ScenarioActive;
+        auto tactical = std::make_unique<Tactical>();
+        TacticalRect = map;
+        GameActive = ScenarioActive = true;
+        visible.Set_As_Window_Surface();
+        Map.ScreenX = -3;
+        Map.ScreenY = 2;
+        CHECK(paint(false, false, 0xf81f) && published.bar && !published.commands.empty());
+        CHECK(Frame_Layout().shake.x == -3 && Frame_Layout().shake.y == 2);
+        CHECK(!battlePresentation.source.cx && Frame_Layout().logicalWorld.bottom == top);
+        Map.ScreenX = Map.ScreenY = 0;
+        GameActive = active;
+        ScenarioActive = scenario;
+        TacticalRect = saved;
+    }
     CHECK(paint(false, true, 0x001f) && published.bar);
+    CHECK(!Frame_Layout().shake.x && !Frame_Layout().shake.y);
     Pixels expected;
     expected.fill(Ground);
     expected[3 * Width + 2] = 0x001f;
@@ -421,8 +441,52 @@ bool Check_Pause_Refresh(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
+bool Check_Battle_Presentation()
+{
+    CHECK(!display.window && !battleFrameOpen);
+    display.window = MainWindow;
+    for (int i = 0; i < 4; ++i) {
+        BattlePresentScope frame(true);
+        // Both a timer firing during input and no timer at all must leave
+        // exactly one pending frame for the post-render call.
+        if (i % 2) {
+            Request_Cursor_Present();
+            CHECK(Handle_Game_Present_Timer(MainWindow, presentTimer) && framePending.load());
+        }
+        Request_Game_Present({1, 2, 3, 4});
+        CHECK(framePending.load());
+        {
+            BattlePresentScope nested(true);
+            nested.Present();
+            CHECK(framePending.load());
+        }
+        frame.Present();
+        CHECK(!allowBattleBorrowRetry && !framePending.load());
+        CHECK(Handle_Game_Present_Timer(MainWindow, presentTimer) && !framePending.load());
+    }
+    {
+        BattlePresentScope frame(true);
+        display.modal = MainWindow;
+        Request_Cursor_Present();
+        CHECK(Handle_Game_Present_Timer(MainWindow, presentTimer) && !framePending.load());
+        display.modal = nullptr;
+        Request_Cursor_Present(); // Interrupted before Render.
+    }
+    CHECK(!battleFrameOpen && framePending.load());
+    {
+        BattlePresentScope disabled(false);
+        disabled.Present();
+        CHECK(framePending.load());
+        CHECK(Handle_Game_Present_Timer(MainWindow, presentTimer) && !framePending.load());
+    }
+    display.window = nullptr;
+    baseDirty.Reset();
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    CHECK(Check_Battle_Presentation());
     CHECK(Check_Command_Strip(device, context));
     DSurface world(Width, Height), visible(Width, Height);
     ZBuffer depth(Area);
@@ -464,6 +528,6 @@ int main(int argc, char** argv)
     DestroyWindow(MainWindow);
     MainWindow = nullptr;
     if (!ok) return 1;
-    std::printf("PASS %s: command bar under tooltips, exit and pause, full and partial copies, cancel, resume and CPU replay, RGB565/Z.\n", argv[1]);
+    std::printf("PASS %s: battle presentation, command bar under tooltips, exit and pause, full and partial copies, cancel, resume and CPU replay, RGB565/Z.\n", argv[1]);
     return 0;
 }

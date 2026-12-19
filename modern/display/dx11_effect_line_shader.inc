@@ -65,6 +65,13 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
             }
         }
         colorDepth[offset] = (c.depthWrite ? z << 16 : packed & 0xffff0000u) | color;
+        if (c.mode == RgbMultiplyingLineMode) {
+            [branch] if ((nativePlanes & 8u) && c.emission > 0) {
+                float3 ink = float3(c.tint >> 16, c.tint & 65535u, slope.depthOffset) / 255.0;
+                float alpha = saturate(SceneAlpha(offset) / 127.0);
+                emissionPlane[offset] += float4(BloomLimit(BloomDecode(ink) * alpha * c.emission, bloomMaximum), 0);
+            }
+        } else Emission(offset, color, c.emission * saturate(SceneAlpha(offset) / 127.0), 0);
     }
 }
 int AntialiasGradient(int k) {
@@ -118,6 +125,8 @@ void RasterAntialias(uint3 thread : SV_DispatchThreadID) {
         const bool write = c.depthWrite != 0u;
         colorDepth[primary] = ((write && primary == offset) ? z << 16 : a & 0xffff0000u) | ca;
         colorDepth[neighbor] = (b & 0xffff0000u) | cb;
+        Emission(primary, AntialiasColor(0, c, cov, 256u-w), c.emission, w / 256.0);
+        Emission(neighbor, AntialiasColor(0, c, cov, w), c.emission, (256u-w) / 256.0);
         if (write && primary != offset) colorDepth[offset] = (z << 16) | (colorDepth[offset] & 65535u);
     }
 }

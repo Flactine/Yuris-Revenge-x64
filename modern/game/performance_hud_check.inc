@@ -34,7 +34,8 @@ void Run(void (*check)(bool, const char *), HouseClass& owner)
     UserInputLocked = locked;
     Session.Type = savedType;
     PlayerPtr = savedPlayer;
-    Tick(60);
+    Pause();
+    check(Tick(60) == 0, "HUD resumes without charging a paused interval");
     check(Current() == Mode::Basic && Read().rows == 2, "first press shows current and average FPS");
     command.Execute(KN_GRAVE);
     Tick(60);

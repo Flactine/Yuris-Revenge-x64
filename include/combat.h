@@ -12,6 +12,7 @@
 
 class WarheadTypeClass;
 class AnimTypeClass;
+class AnimClass;
 class TechnoClass;
 class Coord;
 class DirType;
@@ -22,6 +23,11 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 void Chain_Reaction_Damage(Cell const & cell);
 int Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, WarheadTypeClass const * warhead, bool dochainreaction=true, HouseClass * house=0);
 AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, LandType land, Coord const & coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+AnimClass * Mark_Bright_Anim(AnimClass * anim, WarheadTypeClass const * warhead, bool weapon_bright=false);
+#else
+inline AnimClass * Mark_Bright_Anim(AnimClass * anim, WarheadTypeClass const *, bool=false) { return anim; }
+#endif
 void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, bool forced=false, unsigned int disable_flags=0);
 void Wide_Area_Damage(Coord const & coord, LEPTON radius, int rawdamage, TechnoClass * source, WarheadTypeClass const * warhead);
 

@@ -27,24 +27,28 @@ public:
     explicit FrameMutex(HANDLE mutex, DWORD timeout = 0) : mutex_(mutex)
     {
         // The mutex is absent until mouse polling starts.
-        if (mutex_) {
-            const DWORD result = WaitForSingleObject(mutex_, timeout);
-            acquired_ = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
-        }
+        if (mutex_) result_ = WaitForSingleObject(mutex_, timeout);
+    }
+
+    bool Busy() const { return result_ == WAIT_TIMEOUT; }
+    bool Retry(DWORD timeout)
+    {
+        if (Busy()) result_ = WaitForSingleObject(mutex_, timeout);
+        return bool(*this);
     }
 
     ~FrameMutex()
     {
-        if (mutex_ && acquired_) ReleaseMutex(mutex_);
+        if (mutex_ && *this) ReleaseMutex(mutex_);
     }
 
     FrameMutex(const FrameMutex&) = delete;
     FrameMutex& operator=(const FrameMutex&) = delete;
-    explicit operator bool() const { return acquired_; }
+    explicit operator bool() const { return result_ == WAIT_OBJECT_0 || result_ == WAIT_ABANDONED; }
 
 private:
     const HANDLE mutex_;
-    bool acquired_{true};
+    DWORD result_{WAIT_OBJECT_0};
 };
 
 template<class Surface, class Region>

@@ -129,7 +129,8 @@ void BombClass::Detonate(void)
 			if (wh) {
 				Explosion_Damage(coord, damage, Owner, wh, true, OwnerHouse);
 				if (auto *anim = Combat_Anim(damage, wh, Map[Cell(coord)].Land_Type(), coord))
-					new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
+					Mark_Bright_Anim(new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord)), wh,
+						SourceWeapon && SourceWeapon->IsBright);
 			}
 			if ((!settings || settings->Bridges) && Target && Target->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)Target)->Class->IsBridgeRepairHut) {
 #else

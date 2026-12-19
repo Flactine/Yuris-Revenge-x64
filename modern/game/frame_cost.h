@@ -20,7 +20,12 @@ enum Stage {
     AudioSort, AudioService, AudioCleanup, AudioStart, AudioSamples, SpotlightReplay, AnimReplay,
     AudioChannelPrepare, AudioCacheMiss, OverlayResource, OverlayOther, OverlayShadow, OverlayReplay, GpuScene,
     CommandBins, SplitBins, PathSearch, ThreatScan, UnitBase, UnitTechno, UnitMission, UnitMove, UnitFire,
-    CellWalk, ApproachTarget, MouseWait, TraceCapture, TracePublish, Count
+    CellWalk, ApproachTarget, MouseWait, TraceCapture, TracePublish,
+    HudInterval, PresentInterval, CaptureClose, RasterPrepare, RasterProjection, RasterPlanes, RasterUpload, RasterDispatch,
+    SaveCapture, SavePolicy, SaveObjects, SaveCheckpoint,
+    EffectDisks, EffectSpotlights, EffectLasers, EffectNuke, EffectDominator, EffectChrono, EffectStorm,
+    EffectRadiation, TintSources, TintTiles, TintSchemes, TintHash, TintCells, TerrainCompact,
+    BuildingReplay, OtherReplay, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -37,7 +42,11 @@ enum Metric {
     ThreatCalls, ThreatCells, ThreatCandidates, PeakThreatUs, PeakUnitTypePlusOne, PeakUnitMissionPlusOne,
     WalkCalls, WalkFailures, PeakWalkUs, ApproachCalls, ApproachTargetChecks, ApproachDestChecks,
     ApproachTargetRepeats, ApproachDestRepeats, ApproachWalkMismatches, ApproachWalkUntracked,
-    WorkThreadKCycles, CycleTimeValid, MouseTimeouts, MetricCount
+    WorkThreadKCycles, CycleTimeValid, MouseTimeouts,
+    BorrowBusy, BorrowRecovered, BorrowTimeout, PrimaryBusy, SourceFailed, DrawSkipped, ShakeFrames,
+    TerrainPressure, TerrainCompactions, TerrainCommands, TerrainGrowth, TerrainRows, TerrainWords,
+    TerrainTables, TerrainLookups, TerrainReclaimedRows, TerrainReclaimedWords,
+    PeakOtherRtti, PeakOtherUs, IndexedDepthQueued, MetricCount
 };
 constexpr unsigned SlowUs = 20000;
 enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };
@@ -131,6 +140,7 @@ struct SceneSample { unsigned batch, frame, slot; };
 SceneSample CaptureScene();
 void RecordScene(SceneSample sample, unsigned us);
 void RecordAudioMiss(int id, long long start);
+void RecordHud(long long intervalUs);
 void EndWork();
 void Finish();
 void Flush();

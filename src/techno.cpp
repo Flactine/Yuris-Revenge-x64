@@ -5454,6 +5454,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 				if (a != NULL) {
 					AnimClass * anim = new AnimClass(a, fire_coord);
+					Mark_Bright_Anim(anim, weapon->WarheadPtr, weapon->IsBright);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					using namespace GameExtensions;
 					if (anim && Fetch_RTTI()==RTTI_BUILDING && !anim->Owner && Phase3Rules::HasBeam()) {

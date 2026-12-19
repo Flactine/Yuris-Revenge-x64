@@ -23,6 +23,8 @@ struct BattlePresentation {
     bool smoothDownscale{};
     RECT image{}; // Local letterbox destination. Empty uses the entire logical world.
 
+    POINT shake{}; // Logical displacement of the world, never part of input mapping.
+
     bool Matches(UINT width, UINT height) const noexcept
     {
         return source.cx > 0 && source.cy > 0 && UINT(source.cx) == width && UINT(source.cy) == height;
@@ -37,6 +39,37 @@ struct BattlePresentation {
 // Published and consumed on the window thread. Retained redraws use the
 // same transform, but stale dimensions cannot remap another surface.
 inline thread_local BattlePresentation battlePresentation{};
+
+// Native 100% views normally have no camera layout. Keep their temporary
+// draw transform separate so shake cannot enable the zoom HUD or remap input.
+inline thread_local BattlePresentation nativeShake{};
+
+inline const BattlePresentation& Frame_Layout() noexcept
+{
+    return nativeShake.source.cx ? nativeShake : battlePresentation;
+}
+
+inline void Clear_Battle_Shake() noexcept
+{
+    nativeShake.source.cx = 0;
+    battlePresentation.shake = {};
+}
+
+inline bool Set_Battle_Shake(SIZE source, RECT world, POINT offset) noexcept
+{
+    Clear_Battle_Shake();
+    if ((!offset.x && !offset.y) || source.cx <= 0 || source.cy <= 0) return false;
+    if (battlePresentation.source.cx) {
+        if (!battlePresentation.Matches(source.cx, source.cy)) return false;
+        battlePresentation.shake = offset;
+    } else {
+        if (world.left < 0 || world.top < 0 || world.right <= world.left || world.bottom <= world.top ||
+            world.right > source.cx || world.bottom > source.cy) return false;
+        nativeShake = {source, source, world, world};
+        nativeShake.shake = offset;
+    }
+    return true;
+}
 
 struct BattleHud {
     struct Layer {
@@ -94,6 +127,7 @@ inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT boun
 
 inline void Set_Battle_Presentation(const BattlePresentation& layout = {}) noexcept
 {
+    Clear_Battle_Shake();
     Clear_Battle_Hud();
     const auto& s = layout.sourceWorld;
     const auto& d = layout.logicalWorld;

@@ -369,10 +369,50 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(pixels && capture);
         for (int i = 0; i < 15215; ++i) CHECK(captureTile(pixels, 40, i));
         CHECK(tile.Unlock());
-        batch.terrain.Save(batch, &tile, &composite, view);
-        CHECK(batch.pending.size() == 15215 && batch.terrain.tile == &tile && batch.rows.size() == TerrainDiamondRows);
     }
+    CHECK(draw(0, 0) && batch.pending.size() == 15215 && batch.rows.size() == TerrainDiamondRows);
+    // Model a wide retained view with partial sharing and a retired prefix.
+    // Time background copy + retention only, never assert a machine-specific limit.
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto wideId = batch.terrain.id;
+    const auto tileRows = batch.rows;
+    const auto tileWords = batch.bytes;
+    CHECK(tileWords.size() == 2 * TerrainDiamondBytes / sizeof(unsigned));
+    constexpr unsigned variants = 3500, spans = 7200;
+    batch.rows.resize(60000);
+    batch.bytes.resize(600000);
+    for (unsigned i = 0; i < variants; ++i)
+        batch.bytes.insert(batch.bytes.end(), tileWords.begin(), tileWords.end());
+    for (unsigned i = 0; i < spans; ++i) {
+        const auto delta = unsigned((600000 + (i % variants) * tileWords.size()) * sizeof(unsigned));
+        for (auto row : tileRows) {
+            row.rleOffset += delta;
+            row.depthOffset += delta;
+            batch.rows.push_back(row);
+        }
+    }
+    for (unsigned i = 0; i < batch.pending.size(); ++i)
+        batch.pending[i].command.firstRow = 60000 + (i % spans) * TerrainDiamondRows;
+    CHECK(batch.terrain.Pressure(batch) == (TerrainHistory::Rows | TerrainHistory::Words));
+    LARGE_INTEGER before, after, frequency;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&before);
+    CHECK(draw(0, 0));
+    QueryPerformanceCounter(&after);
+    CHECK(batch.terrain.id != wideId && batch.rows.size() == spans * TerrainDiamondRows);
+    CHECK(batch.bytes.size() == variants * tileWords.size() && batch.pending.back().command.firstRow ==
+        (15214 % spans) * TerrainDiamondRows);
+    std::printf("Repacked 15215 draws, %zu rows, %zu words with forwarding in %.3f ms.\n",
+        batch.rows.size(), batch.bytes.size(), 1000.0 * (after.QuadPart - before.QuadPart) / frequency.QuadPart);
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto seed = batch.pending.front();
+    batch.pending.resize(batch.terrain.initialCommands + TerrainHistory::MaxExtraCommands + 1, seed);
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth);
+    batch.terrain.Save(batch, &tile, &composite, view);
+    CHECK(!batch.terrain.tile);
     CHECK(start() && visible.Fill(0x4321));
+    unsigned short edited[256]{};
+    Store_Table(edited, 256);
     {
         TerrainBatchScope terrain(&tile);
         TerrainCaptureGuard capture(tile, true);
@@ -384,13 +424,17 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
             reinterpret_cast<unsigned short*>(Shroud_Offset(alpha, {0, 0}, 3, 2, true)),
             view.Width, 0, shades, palette, 256};
         CHECK(Try_Queue_Terrain_Extra(cmd, {0, view.Y, 3, 2}, 3));
+        // Simulate retired draws between live commands. Subsequent diamonds
+        // share descriptors and have separate byte and depth ranges.
+        batch.rows.resize(batch.rows.size() + 80);
+        batch.bytes.resize(batch.bytes.size() + 512);
         CHECK(captureTile(pixels, 40, 100) && captureTile(pixels, 105, 200));
         CHECK(batch.pending[1].command.firstRow == batch.pending[2].command.firstRow);
         z.back() = 9;
         CHECK(captureTile(pixels, 170, 300));
         art.front() = 2;
         CHECK(captureTile(pixels, 235, 400) && captureTile(pixels, 300, 500, true));
-        CHECK(batch.rows.size() == 2 + 4 * TerrainDiamondRows && tile.Unlock());
+        CHECK(batch.rows.size() == 82 + 4 * TerrainDiamondRows && tile.Unlock());
     }
     CHECK(draw(0, 0));
     const Rect world(0, 0, 632, 600);
@@ -417,6 +461,34 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     Dx11SpriteRaster raster;
     CHECK(published.terrain == 6 && Compare_GPU(raster, device, context, expected, true));
+    const auto oldPrefix = published.prefix;
+    CHECK(oldPrefix.id && !Begin_Terrain_Frame(view, false));
+    batch.rows.resize(TerrainHistory::MaxRows + 1);
+    batch.bytes.resize(TerrainHistory::MaxWords + 1);
+    const auto palettes = batch.lookups.size() - 1;
+    for (unsigned i = 1; i <= TerrainHistory::MaxLookups; ++i) {
+        edited[1] = static_cast<unsigned short>(i);
+        Store_Table(edited, 256);
+    }
+    CHECK(batch.terrain.Pressure(batch) == (TerrainHistory::Rows | TerrainHistory::Words | TerrainHistory::Lookups));
+    CHECK(draw(0, 0) && batch.terrain.id != oldPrefix.id && !batch.terrain.publishedPrefix);
+    CHECK(batch.lookups.size() == palettes && batch.tables.size() == palettes * 256);
+    CHECK(batch.rows.size() == 2 + 4 * TerrainDiamondRows && batch.bytes.size() < oldPrefix.words);
+    CHECK(batch.pending[1].command.firstRow == 2 && batch.pending[2].command.firstRow == 2);
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto packedId = batch.terrain.id;
+    for (unsigned i = 1; i <= TerrainHistory::MaxLookups; ++i) {
+        edited[1] = static_cast<unsigned short>(i);
+        Store_Table(edited, 256);
+    }
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Lookups);
+    CHECK(draw(0, 0) && batch.terrain.id != packedId && batch.lookups.size() == palettes);
+    {
+        SpriteCopyScope copy(&visible, world, &composite, world);
+        CHECK(copy.Copy_Visible_Base());
+        copy.Commit();
+    }
+    CHECK(published.prefix.id == batch.terrain.id && Compare_GPU(raster, device, context, expected, true));
     Release_Sprite_Device();
     Dx11SpriteRaster rebuilt;
     CHECK(Compare_GPU(rebuilt, device, context, expected, true));
@@ -1594,6 +1666,10 @@ struct Fixture {
         // The right edge now cuts through the diamond but misses the mark.
         CHECK(pan(20, 0, clipped, true));
         CHECK(batch.pending.front().command.firstRow == rows && published.prefix.rows > rows);
+        CHECK(!Begin_Terrain_Frame(View, false));
+        batch.bytes.resize(TerrainHistory::MaxWords + 1);
+        CHECK(blit() && publish(clipped));
+        CHECK(batch.pending.front().command.firstRow < rows);
         CHECK(Read_Composite(replay) && replay == clipped);
         CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false) && batch.pending.empty());
         const auto restart = [&]() {

@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "display/game_display.h"
 #endif
 #include "mainloop.h"
 #include "_bench.h"
@@ -1122,6 +1123,13 @@ bool Main_Loop(void)
 		if (SpecialDialog == 0 && GameInFocus) {
 #if defined(YR_X64_DX11)
 			YR::Display::SidebarInputScope sidebar_input(GameActive && ScenarioActive && TacticalActive);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Present(1) can block. Keep uncapped speed, playback and network
+			// pacing independent of the local display refresh rate.
+			YR::Display::BattlePresentScope battlePresent(GameActive && ScenarioActive && TacticalActive
+				&& !replay && !Scen->IsGamePaused && Options.GameSpeed > 0
+				&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
+#endif
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Timer input_part(FrameCost::InputMap);
@@ -1154,7 +1162,8 @@ bool Main_Loop(void)
 			const bool netRate = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2;
 			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
 				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
-			YR::PerfHud::Tick(replay ? replay_view.fps : targetFps);
+			const auto hudInterval = YR::PerfHud::Tick(replay ? replay_view.fps : targetFps);
+			if (FrameCost::active) FrameCost::RecordHud(hudInterval);
 			input_part.Stop();
 			input_cost.Stop();
 			FrameCost::Timer render_cost(FrameCost::Render);
@@ -1166,6 +1175,12 @@ bool Main_Loop(void)
 			if (!replay || replay_view.DrawThisTick())
 #endif
 				Map.Render();
+#if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Render has published the scene and released the sprite/mouse locks.
+			render_cost.Stop();
+			if (GameInFocus && SpecialDialog == SDLG_NONE && GameActive && ScenarioActive && TacticalActive)
+				battlePresent.Present();
+#endif
 		}
 	}
 

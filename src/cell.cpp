@@ -2778,8 +2778,8 @@ crate_money:
 					Coord frag_coord = Coord_Scatter(Cell_Coord(), Random_Pick(0, 2 * CELL_LEPTON));
 					Explosion_Damage(frag_coord, damage, NULL, Rule->C4Warhead);
 					AnimTypeClass const * anim = Combat_Anim(damage, Rule->C4Warhead, LAND_CLEAR, frag_coord);
-					new AnimClass(anim, frag_coord, 0, 1,
-						ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(frag_coord));
+					Mark_Bright_Anim(new AnimClass(anim, frag_coord, 0, 1,
+						ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(frag_coord)), Rule->C4Warhead);
 					Combat_Lighting(frag_coord, damage, Rule->C4Warhead, false);
 				}
 				break;

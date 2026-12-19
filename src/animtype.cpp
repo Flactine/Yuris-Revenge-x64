@@ -29,6 +29,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "weapon.h"
 #include "_weapon.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #endif
@@ -180,6 +181,7 @@ AnimTypeClass::AnimTypeClass(char const * ininame) :
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	CustomPalette[0] = 0;
+	BloomEmission = -1;
 #endif
 	Create_ID();
 	IsSentient = true;
@@ -461,6 +463,10 @@ bool AnimTypeClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (ini.Is_Present(Name(), "CustomPalette"))
 			ini.Get_String(Name(), "CustomPalette", "", CustomPalette, sizeof(CustomPalette));
+		if (ini.Is_Present(Name(), "Bloom.Emission")) {
+			const float emission = ini.Get_Float(Name(), "Bloom.Emission", 0);
+			BloomEmission = std::isfinite(emission) ? std::clamp(emission, 0.0f, 16.0f) : 0;
+		}
 #endif
 
 		char particle[32];

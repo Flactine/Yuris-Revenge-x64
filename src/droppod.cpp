@@ -122,7 +122,7 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 			if (Rule->C4Warhead) {
 				Explosion_Damage(coord, 100, linked, Rule->C4Warhead, true, NULL);
 				if (auto anim = Combat_Anim(100, Rule->C4Warhead, LAND_CLEAR, coord))
-					new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
+					Mark_Bright_Anim(new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord)), Rule->C4Warhead);
 			}
 			linked->Delete_Me();
 		} else {
@@ -171,7 +171,8 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 					Explosion_Damage(scattered_coord, 2 * weapon->Attack, LinkedTo, weapon->WarheadPtr, true, NULL);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (auto anim = Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord))
-						new AnimClass(anim, scattered_coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(scattered_coord));
+						Mark_Bright_Anim(new AnimClass(anim, scattered_coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(scattered_coord)),
+							weapon->WarheadPtr, weapon->IsBright);
 #else
 					new AnimClass(Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord), scattered_coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(scattered_coord));
 #endif

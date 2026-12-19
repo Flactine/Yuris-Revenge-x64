@@ -15,9 +15,19 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr char FrameShader[] = R"(
+constexpr char FrameShader[] =
+#include "dx11_bloom_color_shader.inc"
+R"(
 #ifdef SPRITE_SCENE
 StructuredBuffer<uint> packedScene : register(t0);
+Texture2D<float4> bloomImage : register(t1);
+StructuredBuffer<float4> emissionMask : register(t2);
+Texture2D<uint> bloomVisibility : register(t3);
+cbuffer BloomParameters : register(b1) {
+    uint4 bloomWorld;
+    float bloomIntensity; float bloomExposure; uint bloomDebug; uint bloomEnabled;
+    uint hasBloomVisibility; uint3 bloomPadding;
+};
 #else
 Texture2D<float> frame : register(t0);
 #endif
@@ -42,6 +52,7 @@ cbuffer FrameViewport : register(b0) {
 #endif
     uint2 imageOrigin;
     uint2 imageSize;
+    int2 shake;
 };
 // A sliding steel insert. Texture coordinates follow the leading rail, so
 // revealing another column never stretches the visible part of the plate.
@@ -89,6 +100,37 @@ float3 Unpack565(uint color) {
     return float3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
         (blue << 3) | (blue >> 2)) / 255.0f;
 }
+float3 CompositeBloom(float3 color, float2 pixel) {
+#ifdef SPRITE_SCENE
+    [branch] if (bloomEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw)) {
+        uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
+        float visibility = 1 - emissionMask[at.y * frameSize.x + at.x].a;
+        [branch] if (visibility <= 0) return color;
+        [branch] if (hasBloomVisibility) {
+            [branch] if (bloomVisibility.Load(int3(at, 0)) == 0u)
+                return bloomDebug ? float3(0, 0, 0) : color;
+        }
+        uint w, h;
+        bloomImage.GetDimensions(w, h);
+        float2 pos = clamp((pixel + 0.5) * 0.5 - 0.5, 0, float2(w-1,h-1));
+        uint2 a = uint2(pos), b = min(a + 1, uint2(w-1,h-1));
+        float2 f = frac(pos);
+        float3 top = lerp(bloomImage.Load(int3(a,0)).rgb, bloomImage.Load(int3(b.x,a.y,0)).rgb, f.x);
+        float3 bottom = lerp(bloomImage.Load(int3(a.x,b.y,0)).rgb, bloomImage.Load(int3(b,0)).rgb, f.x);
+        float3 glow = max(0, lerp(top,bottom,f.y) * bloomIntensity);
+        float3 sceneLinear = BloomDecode(color);
+        if (bloomDebug) {
+            float3 energy = bloomDebug == 1 ? emissionMask[at.y * frameSize.x + at.x].rgb : glow;
+            return lerp(color, BloomEncode(BloomTone(max(energy, 0) * bloomExposure)), visibility);
+        }
+        [branch] if (!any(glow > 0) && bloomExposure == 1) return color;
+        float3 hdr = sceneLinear / max(1 - sceneLinear, 1.0 / 65504.0);
+        float3 mapped = BloomTone((hdr + glow) * bloomExposure);
+        return lerp(color, BloomEncode(mapped), visibility);
+    }
+#endif
+    return color;
+}
 float4 PS(Vertex input) : SV_TARGET {
     // Match the exact pixel-center mapping used by UI cutouts and sprite
     // scenes. Hardware point samplers round differently near texel edges.
@@ -129,7 +171,11 @@ float4 PS(Vertex input) : SV_TARGET {
                 p.x += shift;
                 [branch] if (p.x >= worldSize.x) return Steel(p.x - worldSize.x, p.y);
                 p -= imageOrigin;
-                if (any(p >= imageSize)) return float4(0, 0, 0, 1);
+                // Preserve fixed letterboxing. Unsigned underflow clips the
+                // opposite edge as well, before any texture/buffer address.
+                uint2 original = p;
+                p -= uint2(shake);
+                if (any(max(original, p) >= imageSize)) return float4(0, 0, 0, 1);
                 uint2 source = cropOrigin + ((p * 2u + 1u) * cropSize) / (imageSize * 2u);
                 if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
                 [branch] if (smoothDownscale) {
@@ -144,7 +190,7 @@ float4 PS(Vertex input) : SV_TARGET {
                     float2 f = frac(pos);
                     float3 top = lerp(Unpack565(LoadPixel(a)), Unpack565(LoadPixel(uint2(b.x, a.y))), f.x);
                     float3 bottom = lerp(Unpack565(LoadPixel(uint2(a.x, b.y))), Unpack565(LoadPixel(b)), f.x);
-                    return float4(lerp(top, bottom, f.y), 1.0f);
+                    return float4(CompositeBloom(lerp(top, bottom, f.y), float2(worldOrigin) + pos), 1.0f);
                 }
                 pixel = worldOrigin + source;
             }
@@ -160,7 +206,7 @@ float4 PS(Vertex input) : SV_TARGET {
     // HUD texture dimensions come from worldSize, so frameSize.x is free.
     return float4(Unpack565(color), float(frameSize.x) / 1000.0f);
 #else
-    return float4(Unpack565(color), 1.0f);
+    return float4(CompositeBloom(Unpack565(color), float2(pixel)), 1.0f);
 #endif
 }
 )";
@@ -180,9 +226,11 @@ struct SceneViewportConstants {
     UINT cropX, cropY, cropWidth, cropHeight;
     UINT shift, panelWidth, panelHeight, passOption; // HUD backdrop opacity or world downsampling
     UINT imageX, imageY, imageWidth, imageHeight;
+    POINT shake;
+    UINT padding[2];
 };
 
-static_assert(sizeof(SceneViewportConstants) == 112);
+static_assert(sizeof(SceneViewportConstants) == 128);
 
 // A fixed separable approximation keeps cost independent of BlurSize. Clamp
 // to the copied rectangle, not the larger texture retained between tooltips.
@@ -242,6 +290,7 @@ void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     if (battle) {
         const auto& d = layout.logicalWorld;
         const auto& s = layout.sourceWorld;
+        constants.shake = layout.shake;
         constants.worldX = d.left;
         constants.worldY = d.top;
         constants.worldWidth = d.right - d.left;
@@ -328,6 +377,8 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     result = device.CreateBuffer(&viewportDesc, nullptr, spriteDimensions.GetAddressOf());
     if (FAILED(result)) return result;
+    viewportDesc.ByteWidth = 48;
+    device.CreateBuffer(&viewportDesc, nullptr, bloomDimensions.GetAddressOf());
     tooltipBlur.Initialize(device); // Optional. A tint still works without this shader.
 
     // The normal presenter supports feature level 10. The indexed scene shader
@@ -461,7 +512,9 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
 
 bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
-    UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout) const
+    UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout,
+    ID3D11ShaderResourceView* bloom, RECT bloomWorld, float bloomIntensity, ID3D11ShaderResourceView* emissionMask,
+    float exposure, unsigned debug, ID3D11ShaderResourceView* visibility) const
 {
     if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
         || !sceneWidth || !sceneHeight) return false;
@@ -471,13 +524,27 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
     auto* input = &pixels;
     context.PSSetShaderResources(0, 1, &input);
+    struct BloomParameters { UINT world[4]; float intensity, exposure; UINT debug, enabled, visibility, padding[3]; };
+    const BloomParameters parameters{{UINT(bloomWorld.left), UINT(bloomWorld.top), UINT(bloomWorld.right), UINT(bloomWorld.bottom)},
+        std::isfinite(bloomIntensity) ? std::clamp(bloomIntensity, 0.0f, 4.0f) : 0,
+        std::isfinite(exposure) ? std::clamp(exposure, 0.0f, 8.0f) : 1,
+        (std::min)(debug, 2u), bloom && emissionMask ? 1u : 0u, visibility ? 1u : 0u, {}};
+    if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
+    context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());
+    context.PSSetShaderResources(1, 1, &bloom);
+    context.PSSetShaderResources(2, 1, &emissionMask);
+    context.PSSetShaderResources(3, 1, &visibility);
     context.Draw(3, 0);
 
     // A subsequent sprite batch writes the same buffer as a compute UAV.
     ID3D11ShaderResourceView* nullView = nullptr;
     context.PSSetShaderResources(0, 1, &nullView);
+    context.PSSetShaderResources(1, 1, &nullView);
+    context.PSSetShaderResources(2, 1, &nullView);
+    context.PSSetShaderResources(3, 1, &nullView);
     ID3D11Buffer* nullBuffer = nullptr;
     context.PSSetConstantBuffers(0, 1, &nullBuffer);
+    context.PSSetConstantBuffers(1, 1, &nullBuffer);
     return true;
 }
 

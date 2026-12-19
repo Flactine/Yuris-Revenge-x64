@@ -319,20 +319,34 @@ void LogicClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	team_cost.Stop();
 	FrameCost::Timer effect_cost(FrameCost::LogicEffects);
+	FrameCost::Timer part_cost(FrameCost::EffectDisks);
 #endif
 	for (index = DiskLasers.Count() - 1; index >= 0; index--) {
 		DiskLasers[index]->AI();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part_cost.Next(FrameCost::EffectSpotlights);
+#endif
 	SpotLightClass::Update_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part_cost.Next(FrameCost::EffectLasers);
+#endif
 	LaserDrawClass::Update_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	part_cost.Stop();
+#endif
 	IonStormClass::AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer rad_cost(FrameCost::EffectRadiation);
+#endif
 
 	for (index = RadSites.Count() - 1; index >= 0; index--) {
 		RadSites[index]->AI();
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	rad_cost.Stop();
 	effect_cost.Stop();
 	FrameCost::Timer lighting_cost(FrameCost::Lighting);
 #endif

@@ -1031,6 +1031,169 @@ static void CheckCloningPowerPolicy()
     Session.Type = mode;
 }
 
+static void CheckPowerPlantDamagePolicy()
+{
+    using namespace GameExtensions;
+    const auto mode = Session.Type;
+    Session.Type = GAME_NORMAL;
+    auto* original = RuleINI;
+    CCINIClass rules, map;
+    RuleINI = &rules;
+    rules.Put_String("CrateRules", "HealBaseNoScatter", "no");
+    BuildingTypeClass station("P11_POWER_STATION"), plain("P11_POWER_PLAIN");
+    station.Power = plain.Power = 100;
+    station.MaxStrength = plain.MaxStrength = 1000;
+    UnitTypeClass unit("P11_POWER_UNIT");
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    const auto baseline = TechnoRules();
+    const auto bitsOf = [](float value) {
+        uint32_t bits = 0;
+        memcpy(&bits, &value, sizeof(bits));
+        return bits;
+    };
+    Verify(TechnoPolicy::PowerPlantDamageOutput(100, 0.5, bitsOf(0.25f)) == 87 &&
+        TechnoPolicy::PowerPlantDamageOutput(100, 0.5, bitsOf(0.0f)) == 100 &&
+        TechnoPolicy::PowerPlantDamageOutput(100, 0.5, bitsOf(-1.0f)) == 150 &&
+        TechnoPolicy::PowerPlantDamageOutput(100, 0.0, bitsOf(2.0f)) == 0,
+        "power plant damage scaling preserves rounding, zero-factor and negative-factor behavior");
+
+    struct Site final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        ~Site() override {
+            if (!GameActive && CountedAsOwned && House) House->Tracking_Remove(this);
+        }
+    };
+    HouseTypeClass country("P11_POWER_HOUSE");
+    HouseClass owner(&country);
+    Site site(&station, &owner), ordinary(&plain, &owner);
+    for (Site* building : {&site, &ordinary}) {
+        building->IsActive = true;
+        building->IsOn = true;
+        building->IsInLimbo = false;
+        building->Strength = 500;
+        building->CurrentMission = MISSION_GUARD;
+        building->MissionQueue = MISSION_NONE;
+        BuildingIndex::Synchronize(building);
+    }
+    uint32_t bits = 0;
+    Verify(!TechnoPolicy::PowerPlantDamageFactor(&station, bits) &&
+        site.Power_Output() == 50,
+        "power plants use native damage scaling before policy configuration");
+    rules.Put_String(station.Name(), "PowerPlant.DamageFactor", "0.25");
+    ConfigureScenarioDisplay(&map);
+    const auto active = TechnoRules();
+    const auto capabilities = TechnoPolicy::Capabilities();
+    Verify(TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        !TechnoFlag(&plain, PH_POWER_PLANT_DAMAGE_FACTOR),
+        "PowerPlant.DamageFactor is stored on the configured building type only");
+    Verify(TechnoPolicy::PowerPlantDamageFactor(&station, bits) && bits == bitsOf(0.25f) &&
+        !TechnoPolicy::PowerPlantDamageFactor(&plain, bits),
+        "PowerPlant.DamageFactor publishes its configured binary32 factor");
+    Verify(active.digest != baseline.digest &&
+        (capabilities & PH_TECHNO_CAP_POWER_PLANT_DAMAGE),
+        "PowerPlant.DamageFactor enters the building policy digest and capabilities");
+    Verify(site.Power_Output() == 87 && ordinary.Power_Output() == 50,
+        "a damaged power plant scales its output while unconfigured plants stay native");
+    const auto stamp = YR::Recording::Encode(active);
+    Verify(YR::Recording::PreparePlayback(stamp, capabilities) &&
+        YR::Recording::FinishPlayback(active) && YR::Recording::Accept(active),
+        "native playback carries the power plant damage policy");
+    YR::Recording::Reset();
+
+    NativeSave::PolicyBlock saved;
+    Verify(NativeSave::CapturePolicy(saved), "capture the power plant damage policy");
+    const auto stationOffset = station.Fetch_Heap_ID();
+    const auto plainOffset = plain.Fetch_Heap_ID();
+    Verify(saved.ValidEntries() && saved.header.powerPlantDamageFactors == saved.header.counts[3] &&
+        saved.powerPlantDamageFactors.at(stationOffset) == bitsOf(0.25f) &&
+        saved.powerPlantDamageFactors.at(plainOffset) == bitsOf(1.0f) &&
+        (saved.data.at(saved.Offset(YR_TECHNO_BUILDING) + stationOffset).flags &
+            PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        !(saved.data.at(saved.Offset(YR_TECHNO_BUILDING) + plainOffset).flags &
+            PH_POWER_PLANT_DAMAGE_FACTOR),
+        "power plant damage factors are saved per building type");
+    Verify(!saved.ValidHeader(NativeSave::PolicyVersion() & ~32768u, saved.header.mapVersion) &&
+        !saved.ValidEntries(capabilities & ~PH_TECHNO_CAP_POWER_PLANT_DAMAGE),
+        "saved power plant damage fields require their policy capability");
+    auto wrongKind = saved;
+    wrongKind.data.at(saved.Offset(YR_TECHNO_UNIT) + unit.Fetch_Heap_ID()).flags |=
+        PH_POWER_PLANT_DAMAGE_FACTOR;
+    Verify(!wrongKind.ValidEntries(), "power plant damage factors are restricted to buildings");
+    auto missingValues = saved;
+    missingValues.powerPlantDamageFactors.clear();
+    Verify(!missingValues.ValidEntries(), "power plant damage flags require their value vector");
+    auto nonCanonical = saved;
+    nonCanonical.powerPlantDamageFactors.at(stationOffset) = 0x7fc00000u;
+    Verify(!nonCanonical.ValidEntries(), "NaN power plant damage factors are rejected");
+    nonCanonical.powerPlantDamageFactors.at(stationOffset) = 0x3f800000u;
+    Verify(!nonCanonical.ValidEntries(), "a full factor cannot coexist with its policy flag");
+    auto previous = saved;
+    --previous.header.schema;
+    Verify(!previous.ValidHeader(NativeSave::PolicyVersion(), saved.header.mapVersion),
+        "the previous policy schema rejects power plant damage factors");
+    ILockBytesPtr memory;
+    IStoragePtr file;
+    NativeSave::PolicyBlock loaded;
+    Verify(SUCCEEDED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory)) &&
+        SUCCEEDED(StgCreateDocfileOnILockBytes(memory, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            0, &file)) &&
+        saved.Write(file) &&
+        loaded.Read(file, NativeSave::PolicyVersion(), NativeSave::VariableVersion()) &&
+        loaded.header.schema == saved.header.schema &&
+        loaded.powerPlantDamageFactors == saved.powerPlantDamageFactors &&
+        loaded.data.at(saved.Offset(YR_TECHNO_BUILDING) + stationOffset).flags ==
+            saved.data.at(saved.Offset(YR_TECHNO_BUILDING) + stationOffset).flags,
+        "power plant damage factors round trip through structured storage");
+
+    map.Put_String(station.Name(), "PowerPlant.DamageFactor", "25%");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoPolicy::PowerPlantDamageFactor(&station, bits) &&
+        bits == bitsOf(0.25f) && site.Power_Output() == 87,
+        "a percent map override parses to the same binary32 factor");
+    map.Put_String(station.Name(), "PowerPlant.DamageFactor", "0");
+    ConfigureScenarioDisplay(&map);
+    const auto zeroed = TechnoRules();
+    Verify(TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        TechnoPolicy::PowerPlantDamageFactor(&station, bits) && bits == 0 &&
+        site.Power_Output() == 100 && zeroed.digest != active.digest,
+        "a zero map factor removes power plant damage loss and changes the digest");
+    map.Put_String(station.Name(), "PowerPlant.DamageFactor", "1");
+    ConfigureScenarioDisplay(&map);
+    Verify(!TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        !TechnoPolicy::PowerPlantDamageFactor(&station, bits) &&
+        site.Power_Output() == 50 && TechnoRules() == baseline,
+        "a map factor of one overrides and disables the rules policy");
+    map.Put_String(station.Name(), "PowerPlant.DamageFactor", "bad");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        site.Power_Output() == 87 && TechnoRules() == active,
+        "an invalid map factor retains the rules policy");
+    map.Put_String(station.Name(), "PowerPlant.DamageFactor", "-1");
+    ConfigureScenarioDisplay(&map);
+    Verify(TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        TechnoPolicy::PowerPlantDamageFactor(&station, bits) && bits == bitsOf(-1.0f) &&
+        site.Power_Output() == 150,
+        "a negative map factor increases damaged power plant output");
+
+    {
+        NativeSave::PolicyRestore restoring(saved);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == active && TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        site.Power_Output() == 87,
+        "restoring the saved policy applies the saved power plant factor");
+    site.IsInLimbo = true;
+    ordinary.IsInLimbo = true;
+    BuildingIndex::Synchronize(&site);
+    BuildingIndex::Synchronize(&ordinary);
+    owner.Buildings.Clear();
+    owner.FactoryPlants.Clear();
+    ClearScenarioDisplay();
+    RuleINI = original;
+    Session.Type = mode;
+}
+
 static void CheckRoundOnePolicy()
 {
     using namespace GameExtensions;
@@ -1040,9 +1203,11 @@ static void CheckRoundOnePolicy()
         PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS | PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF |
         PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER | PH_TECHNO_CAP_TARGETING_OPTIONS |
         PH_TECHNO_CAP_COMBAT_TARGETING | PH_TECHNO_CAP_FACILITY_POWER |
-        PH_TECHNO_CAP_CLONING_POWER;
-    Verify(sizeof(PhobosTechnoPolicyV1) == 88 &&
+        PH_TECHNO_CAP_CLONING_POWER | PH_TECHNO_CAP_POWER_PLANT_DAMAGE;
+    Verify(sizeof(PhobosTechnoPolicyV1) == 96 &&
         !TechnoPolicy::CapabilityMask(80,~0u) &&
+        TechnoPolicy::CapabilityMask(88,~0u) ==
+            (roundOneCapabilities & ~PH_TECHNO_CAP_POWER_PLANT_DAMAGE) &&
         TechnoPolicy::CapabilityMask(sizeof(PhobosTechnoPolicyV1),~0u) == roundOneCapabilities &&
         (TechnoPolicy::Capabilities() & roundOneCapabilities) == roundOneCapabilities,
         "optional capabilities require the extended policy table and ignore unknown bits");
