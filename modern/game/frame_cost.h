@@ -20,7 +20,9 @@ enum Stage {
     AudioSort, AudioService, AudioCleanup, AudioStart, AudioSamples, SpotlightReplay, AnimReplay,
     AudioChannelPrepare, AudioCacheMiss, OverlayResource, OverlayOther, OverlayShadow, OverlayReplay, GpuScene,
     CommandBins, SplitBins, PathSearch, ThreatScan, UnitBase, UnitTechno, UnitMission, UnitMove, UnitFire,
-    CellWalk, ApproachTarget, MouseWait, TraceCapture, TracePublish, Count
+    CellWalk, ApproachTarget, MouseWait, TraceCapture, TracePublish,
+    HudInterval, PresentInterval, CaptureClose, RasterPrepare, RasterProjection, RasterPlanes, RasterUpload, RasterDispatch,
+    SaveCapture, SavePolicy, SaveObjects, SaveCheckpoint, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -86,6 +88,7 @@ struct SceneSample { unsigned batch, frame, slot; };
 SceneSample CaptureScene();
 void RecordScene(SceneSample sample, unsigned us);
 void RecordAudioMiss(int id, long long start);
+void RecordHud(long long intervalUs);
 void EndWork();
 void Finish();
 void Flush();

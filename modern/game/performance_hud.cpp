@@ -265,11 +265,13 @@ void Cycle()
     if (mode == Mode::Hardware) sampler.reset = true;
 }
 
-void Tick(double target)
+std::int64_t Tick(double target)
 {
     using namespace std::chrono;
-    const bool refresh = frames.Sample(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
-    if (mode == Mode::Hidden) return;
+    const auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    const auto interval = frames.last >= 0 && now > frames.last ? now - frames.last : 0;
+    const bool refresh = frames.Sample(now);
+    if (mode == Mode::Hidden) return interval;
     if (mode == Mode::Hardware) {
         if (changed) {
             nextSample = frames.elapsed;
@@ -283,5 +285,6 @@ void Tick(double target)
     }
     if (refresh || changed || frames.count == 100) panel.Format(mode, target, frames);
     changed = false;
+    return interval;
 }
 } // namespace YR::PerfHud

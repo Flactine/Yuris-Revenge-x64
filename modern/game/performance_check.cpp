@@ -167,7 +167,7 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,dirty_rects,") != std::string::npos);
+    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,hud_interval_us,present_interval_us,capture_close_us,raster_prepare_us,raster_projection_us,raster_planes_us,raster_upload_us,raster_dispatch_us,save_capture_us,save_policy_us,save_objects_us,save_checkpoint_us,dirty_rects,") != std::string::npos);
     CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,peak_ai_anim_name,peak_draw_anim_name"));
     CHECK(std::count(line.begin(), line.end(), ',') == 3 + Count + MetricCount + 1);
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
@@ -248,6 +248,46 @@ static int LocalCapture() {
     }
     CHECK(rows == 129);
     slow.close();
+
+    // Simulate the HUD and swap-chain clocks independently from the frame span.
+    // An unpresented tick must not lose the previous call. Multiple calls retain
+    // the longest interval, and an explicit finish breaks the chain on pause.
+    const auto base = Now() - hz.QuadPart;
+    Begin(2600);
+    RecordHud(0);
+    Record(Present, base);
+    Begin(2601);
+    RecordHud(31567);
+    RecordHud(99999);
+    Begin(2602);
+    RecordHud(15500);
+    Record(Present, base + hz.QuadPart / 25);
+    Record(Present, base + hz.QuadPart / 20);
+    Finish();
+    Begin(2603);
+    RecordHud(0);
+    Record(Present, Now());
+    Flush();
+    const auto cadence = output.parent_path() / (L"cadence-" + output.filename().wstring().substr(11));
+    std::ifstream samples(cadence);
+    CHECK(std::getline(samples, line) && line.starts_with("pid,match,frame,hud_interval_us,frame_us,capture_close_us,"));
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(std::getline(samples, line));
+        std::istringstream record(line);
+        std::string field;
+        std::vector<unsigned> values;
+        while (std::getline(record, field, ',')) values.push_back(std::stoul(field));
+        CHECK(values.size() == 17 && values[2] == 2600 + i);
+        CHECK(values[3] == (i == 1 ? 31567u : i == 2 ? 15500u : 0u));
+        CHECK(i == 2 ? values[12] >= 39999 && values[12] <= 40000 : !values[12]);
+    }
+    CHECK(!std::getline(samples, line));
+    samples.close();
+    std::ifstream extra(detail);
+    const std::string slowRows{std::istreambuf_iterator<char>(extra), {}};
+    CHECK(slowRows.find(",4,2601,") != std::string::npos && slowRows.find(",4,2602,") != std::string::npos);
+    extra.close();
+    fs::remove(cadence);
     fs::remove(detail);
     fs::remove(output);
     fs::remove(root / "YR-Performance/capture.ini");
@@ -382,7 +422,7 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v9.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v10.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
     std::ofstream(legacy) << "pid,match,frame,work_us,redraw_reasons,peak_ai_anim_name,peak_draw_anim_name\n";
     const auto oldSize = std::filesystem::file_size(legacy);

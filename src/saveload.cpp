@@ -25,6 +25,7 @@
 #include "game/autosave.h"
 #include "game/engine_scenario.h"
 #include "game/save_cost.h"
+#include "game/frame_cost.h"
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
 #include "game/building_index.h"
@@ -343,10 +344,16 @@ bool NativeSave::StartAutoSave(AutoSaveJob& job, const char* name, const wchar_t
 	const auto target = YR::Spawn::SavePath(name, cfg);
 	const ClientSave client{Session.Type == GAME_NORMAL ? cfg->customMissionID : 0, Options.GameSpeed};
 	return job.Start(target.c_str(), client, [label](SaveVersionInfo& info, IStream* stream, AutoSaveState& state) {
+			FrameCost::Timer capture(FrameCost::SaveCapture);
+			FrameCost::Timer phase(FrameCost::SavePolicy);
 			FillSaveInfo(info, label);
-			if (!CapturePolicy(state.policy) || !GameExtensions::Lines::Capture(state.lines) || !Put_All(stream, 0))
-				return false;
-			if (YR::Spawn::Replay::Active()) state.checkpoint = YR::Spawn::Replay::CaptureAutoSave();
+			if (!CapturePolicy(state.policy) || !GameExtensions::Lines::Capture(state.lines)) return false;
+			phase.Next(FrameCost::SaveObjects);
+			if (!Put_All(stream, 0)) return false;
+			if (YR::Spawn::Replay::Active()) {
+				phase.Next(FrameCost::SaveCheckpoint);
+				state.checkpoint = YR::Spawn::Replay::CaptureAutoSave();
+			}
 			return true;
 		});
 }

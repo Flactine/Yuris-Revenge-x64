@@ -1908,6 +1908,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput& input, RasterFailure& failure)
 {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    FrameCost::Timer phase(FrameCost::RasterPrepare);
+#endif
     failure = RasterFailure::None;
     const auto fail = [&](RasterFailure reason) -> ID3D11ShaderResourceView* {
         failure = reason;
@@ -1959,15 +1962,24 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             return nullptr;
         }
     };
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    phase.Next(FrameCost::RasterProjection);
+#endif
     auto* projected = initial.count ? project(initial) : nullptr;
     if (!input.voxels.empty() && !projected) return fail(RasterFailure::Projection);
 
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    phase.Next(FrameCost::RasterPlanes);
+#endif
     ID3D11ShaderResourceView* externalAlpha = nullptr;
     if (input.planes.alphaSource) {
         externalAlpha = input.planes.alphaSource->Resolve(device, context, input.width, input.height);
         if (!externalAlpha) return fail(RasterFailure::Alpha);
     }
     if (!batch.RestoreScene(context, input)) return fail(RasterFailure::Restore);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    phase.Next(FrameCost::RasterUpload);
+#endif
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
     const auto& stream = input.planes.terrain;
     batch.rows.Upload(context, input.rows, stream.id, stream.rows);
@@ -1981,6 +1993,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
     }
 
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    phase.Next(FrameCost::RasterDispatch);
+#endif
     BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, BinWidth), static_cast<UINT>(input.bytes.size_bytes()),
         static_cast<UINT>(input.tables.size()),
@@ -2047,7 +2062,13 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 // projecting into it and restore the scene bindings Project uses.
                 context.CSSetShaderResources(7, 1, &nullView);
                 context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+                phase.Next(FrameCost::RasterProjection);
+#endif
                 views[7] = project(pass.projections);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+                phase.Next(FrameCost::RasterDispatch);
+#endif
                 if (!views[7]) {
                     complete = false;
                     break;

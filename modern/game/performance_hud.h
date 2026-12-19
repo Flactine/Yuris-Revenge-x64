@@ -64,6 +64,7 @@ Mode Current();
 void Cycle();
 void Reset();
 void Pause();
-void Tick(double target);
+// Exact microseconds passed to the FPS history, zero for a new baseline.
+std::int64_t Tick(double target);
 const Panel& Read();
 } // namespace YR::PerfHud
