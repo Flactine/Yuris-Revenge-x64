@@ -7,6 +7,7 @@
 #include "builtype.h"
 #include "globals.h"
 #include "site_values.h"
+#include "techno_policy.h"
 #include <cstddef>
 #include <charconv>
 #include <cstring>
@@ -189,7 +190,14 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
     if (Read(session.mount_rules,cfg,name,out.mount_rules)) any=true;
     if (Read(session.spawn_rules,cfg,name,out.spawn_rules)) any=true;
     if ((type.Fetch_RTTI()==RTTI_BUILDINGTYPE || type.Fetch_RTTI()==RTTI_INFANTRYTYPE) &&
-        Read(session.facility_rules,cfg,name,out.facility_rules)) any=true;
+        Read(session.facility_rules,cfg,name,out.facility_rules)) {
+        // The policy snapshot also owns the default (no flag). A map view
+        // must never re-enable a factor disabled in the saved policy.
+        if ((out.facility_rules.present & 1u) &&
+            (TechnoPolicy::Capabilities() & PH_TECHNO_CAP_POWER_PLANT_DAMAGE))
+            out.facility_rules.present &= ~1u;
+        if (out.facility_rules.present) any=true;
+    }
     if (out.facility_rules.present & (1u<<9)) {
         auto& text=out.facility_rules.engineer_progress_offset;
         const auto* end=static_cast<const char*>(std::memchr(text,0,sizeof(text)));

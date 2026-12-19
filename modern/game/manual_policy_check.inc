@@ -1164,6 +1164,8 @@ static void CheckPowerPlantDamagePolicy()
         !TechnoPolicy::PowerPlantDamageFactor(&station, bits) &&
         site.Power_Output() == 50 && TechnoRules() == baseline,
         "a map factor of one overrides and disables the rules policy");
+    NativeSave::PolicyBlock disabled;
+    Verify(NativeSave::CapturePolicy(disabled), "capture an explicit native power factor");
     map.Put_String(station.Name(), "PowerPlant.DamageFactor", "bad");
     ConfigureScenarioDisplay(&map);
     Verify(TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
@@ -1177,12 +1179,20 @@ static void CheckPowerPlantDamagePolicy()
         "a negative map factor increases damaged power plant output");
 
     {
-        NativeSave::PolicyRestore restoring(saved);
+        NativeSave::PolicyRestore restoring(loaded);
         ConfigureScenarioDisplay(&map);
     }
-    Verify(TechnoRules() == active && TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
-        site.Power_Output() == 87,
-        "restoring the saved policy applies the saved power plant factor");
+    Verify(TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        TechnoPolicy::PowerPlantDamageFactor(&station,bits) && bits==bitsOf(0.25f),
+        "restore the saved power plant type flag and exact binary32 damage factor");
+    Verify(site.Power_Output() == 87, "restoring the saved policy applies the saved power plant factor");
+    Verify(TechnoRules() == active,"restoring power plant configuration reproduces the saved rule digest");
+    {
+        NativeSave::PolicyRestore restoring(disabled);
+        ConfigureScenarioDisplay(&map);
+    }
+    Verify(TechnoRules() == baseline && !TechnoFlag(&station, PH_POWER_PLANT_DAMAGE_FACTOR) &&
+        site.Power_Output() == 50, "saved default cannot be re-enabled by the current facility view");
     site.IsInLimbo = true;
     ordinary.IsInLimbo = true;
     BuildingIndex::Synchronize(&site);

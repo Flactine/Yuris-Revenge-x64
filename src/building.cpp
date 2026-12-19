@@ -7523,6 +7523,13 @@ int BuildingClass::Power_Output(void) const
 					view->facility_rules.power_plant_damage_factor,additions);
 		}
 		if (additions!=0.) {
+			// Flat enhancer grants are added after the saved damage scaling.
+			uint32_t bits{};
+			if (IsOn && power>0 && GameExtensions::TechnoPolicy::PowerPlantDamageFactor(Class,bits)) {
+				float factor{};
+				memcpy(&factor,&bits,sizeof(factor));
+				return GameExtensions::SiteValues::ScaledPower(power,HealthRatio,factor,additions);
+			}
 			if (double(power)+additions<=0.) return 0;
 			return int((std::clamp)(std::trunc(double(power)*HealthRatio)+additions,0.,2147483647.));
 		}
