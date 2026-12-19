@@ -10,6 +10,7 @@
 #include "line_snapshot.h"
 #include "game/save_cost.h"
 #include "game/autosave.h"
+#include <emmintrin.h>
 #include <atomic>
 #include <bit>
 #include <cstdint>
@@ -37,9 +38,35 @@ class SaveImage final : public IStream {
     ULONG refs = 1;
     Word previous[MaxRecord / sizeof(Word)];
     ULONG previousSize{};
+    unsigned denseBlocks{};
 
     static bool Candidate(ULONG n) {
         return n >= 128 && n <= MaxRecord && n % sizeof(Word) == 0;
+    }
+
+    // SSE2 is baseline on x64. Pack each 32-bit equality result to a
+    // byte, then require both halves of a word to match. No tail overread.
+    static Word Changes(const Word* base, const BYTE* input, unsigned count) {
+        Word mask = 0;
+        unsigned j = 0;
+        for (; j + 8 <= count; j += 8) {
+            const auto equal = [&](unsigned k) {
+                return _mm_cmpeq_epi32(
+                    _mm_loadu_si128(reinterpret_cast<const __m128i*>(input + (j + k) * sizeof(Word))),
+                    _mm_loadu_si128(reinterpret_cast<const __m128i*>(base + j + k)));
+            };
+            const auto lo = _mm_packs_epi32(equal(0), equal(2));
+            const auto hi = _mm_packs_epi32(equal(4), equal(6));
+            const auto both = _mm_cmpeq_epi16(_mm_packs_epi16(lo, hi), _mm_set1_epi16(-1));
+            const unsigned same = _mm_movemask_epi8(_mm_packs_epi16(both, both));
+            mask |= Word(~same & 255u) << j;
+        }
+        for (; j < count; ++j) {
+            Word value;
+            memcpy(&value, input + j * sizeof(Word), sizeof(Word));
+            mask |= Word(value != base[j]) << j;
+        }
+        return mask;
     }
 
     BYTE* Capture(BYTE* dst, const BYTE* src, ULONG n) {
@@ -49,28 +76,49 @@ class SaveImage final : public IStream {
             if (Candidate(n)) {
                 memcpy(previous, src, n);
                 previousSize = n;
+                denseBlocks = 0;
             }
             memcpy(dst, src, n);
             return dst + n;
         }
 
-        // Reserve the worst case up front so even the last speculative
-        // word store is inside this page. Source writes may be unaligned.
+        // Preserve the worker's 64-word masks, including partial blocks
+        // such as a 408-byte record. Compare in place, then emit set bits
+        // in source order without speculative stores to unchanged fields.
         const ULONG words = n / sizeof(Word);
-        for (ULONG i = 0; i < words;) {
-            BYTE* header = dst;
+        for (ULONG i = 0; i < words; i += 64) {
+            const unsigned count = words - i < 64 ? words - i : 64;
+            const auto* input = src + i * sizeof(Word);
+            auto* base = previous + i;
+            auto* header = dst;
             dst += sizeof(Word);
-            Word mask = 0;
-            for (unsigned bit = 0; bit < 64 && i < words; ++bit, ++i) {
-                Word value;
-                memcpy(&value, src + i * sizeof(Word), sizeof(value));
-                const bool changed = previous[i] != value;
-                previous[i] = value;
-                mask |= Word(changed) << bit;
-                memcpy(dst, &value, sizeof(value));
-                dst += sizeof(value) * changed;
+            if (denseBlocks) {
+                --denseBlocks;
+                Word mask = 0;
+                for (unsigned bit = 0; bit < count; ++bit) {
+                    Word value;
+                    memcpy(&value, input + bit * sizeof(Word), sizeof(value));
+                    const bool changed = base[bit] != value;
+                    base[bit] = value;
+                    mask |= Word(changed) << bit;
+                    memcpy(dst, &value, sizeof(value));
+                    dst += sizeof(value) * changed;
+                }
+                memcpy(header, &mask, sizeof(mask));
+                continue;
             }
+            Word mask = Changes(base, input, count);
             memcpy(header, &mask, sizeof(mask));
+            // Dense records favor the original branchless copy. Recheck after
+            // at most 16 KiB or when a new record size establishes a baseline.
+            if (unsigned(std::popcount(mask)) * 3 >= count) denseBlocks = 32;
+            while (mask) {
+                const auto bit = std::countr_zero(mask);
+                memcpy(base + bit, input + bit * sizeof(Word), sizeof(Word));
+                memcpy(dst, base + bit, sizeof(Word));
+                dst += sizeof(Word);
+                mask &= mask - 1;
+            }
         }
         return dst;
     }

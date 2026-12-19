@@ -1142,6 +1142,11 @@ void CheckAutoSave(const SaveFixture& file)
             memset(data, 0, n);
             if (!append(data, n) || !append(reinterpret_cast<const BYTE*>(&n), sizeof(n)) ||
                 !append(data, n)) return false;
+            // Exercise both 32-bit halves of all eight SIMD lanes in isolation.
+            for (unsigned lane = 0; lane < 16; ++lane) {
+                data[lane * 4 + 3] ^= 0x80;
+                if (!append(data, n)) return false;
+            }
             data[0] = 7;
             data[n - 1] = 9;
             if (n >= 520) data[511] = 61;
