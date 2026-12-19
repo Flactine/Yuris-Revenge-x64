@@ -20,7 +20,13 @@ struct TerrainHistory {
     std::size_t rows{}, bytes{}, tables{}, lookups{};
     // Limit additional live work independently of the initial viewport size.
     static constexpr std::size_t MaxRows = 1u << 18;
+    static constexpr std::size_t MaxWords = 1u << 21;
+    static constexpr std::size_t MaxTables = 1u << 22;
+    static constexpr std::size_t MaxLookups = 512;
     static constexpr std::size_t MaxExtraCommands = 1024;
+    enum Budget : unsigned {
+        Commands = 1, Growth = 2, Rows = 4, Words = 8, Tables = 16, Lookups = 32
+    };
     std::size_t initialCommands{};
     std::size_t forwarded{}, publishedPrefix{};
 
@@ -65,26 +71,37 @@ struct TerrainHistory {
     }
 
     template<class Stream>
+    unsigned Pressure(const Stream& stream) const
+    {
+        return (stream.pending.size() > (1u << 18) ? Commands : 0u) |
+            (id && stream.pending.size() > initialCommands + MaxExtraCommands ? Growth : 0u) |
+            (stream.rows.size() > MaxRows ? Rows : 0u) |
+            (stream.bytes.size() > MaxWords ? Words : 0u) |
+            (stream.tables.size() > MaxTables ? Tables : 0u) |
+            (stream.lookups.size() > MaxLookups ? Lookups : 0u);
+    }
+
+    void New_Stream()
+    {
+        // Published snapshots and device buffers may still hold the old offsets.
+        static std::uint64_t next = 0;
+        if (++next == 0) ++next;
+        id = next;
+        Changed_From(0);
+    }
+
+    template<class Stream>
     void Save(const Stream& stream, const Surface* source, const Surface* dest, const Rect& area)
     {
-        // Appended rows and retired spans still count towards the hard
-        // storage limits. Shared rows can grow the live queue independently.
-        // Tiny edits need not trigger an expensive redraw every 129 updates.
-        if (!id) initialCommands = stream.pending.size();
-        if (stream.pending.size() > (1u << 18) || stream.rows.size() > MaxRows || stream.bytes.size() > (1u << 21) ||
-            stream.tables.size() > (1u << 22) || stream.lookups.size() > 512 ||
-            stream.pending.size() > initialCommands + MaxExtraCommands) {
+        if (Pressure(stream)) {
             tile = nullptr;
             return;
         }
         tile = source;
         composite = dest;
         if (!id) {
-            // All tactical captures run on the game thread. A reset gets a
-            // fresh identity even when the same vectors and surfaces survive.
-            static std::uint64_t next = 0;
-            if (++next == 0) ++next;
-            id = next;
+            initialCommands = stream.pending.size();
+            New_Stream();
         }
         depth = DepthBuffer;
         alpha = AlphaBuffer;
