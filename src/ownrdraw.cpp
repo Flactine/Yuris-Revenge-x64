@@ -12,6 +12,7 @@
 #include "display/game_menu.h"
 #include "display/menu_paint.h"
 #include "game/gpu_page_art.h"
+#include "game/vector_font.h"
 #include "game/gpu_pause_art.h"
 #include "convert.h"
 #include "resource_ids.h"
@@ -10731,6 +10732,38 @@ int __fastcall OwnerDraw::DrawWideText(Surface * surface, wchar_t const * text, 
 	int y = rect->Top;
 	int width = rect->Right - rect->Left;
 	int height = rect->Bottom - rect->Top;
+#if defined(YR_X64_DX11)
+	// These are the two owner-drawn button templates and the large body
+	// rectangle selected by VecText. Keep ordinary controls on their old path.
+	const auto* options = YR::Text::Legacy();
+	const bool menu = options && options->menu && style==5 &&
+		((width==123 && height==24) || (width==121 && height==20));
+	const bool brief = options && options->brief && width>=400 && height>=100;
+	const YR::Text::LayoutScope role(brief ? YR::Text::LayoutRole::Brief :
+		menu ? YR::Text::LayoutRole::Menu : YR::Text::LayoutRole::Normal);
+	LTRBStruct customBounds{};
+	if (brief && surface && x>=0 && x<surface->Get_Width()) {
+		customBounds = *rect;
+		if (options->briefWidth) width = (std::min)(options->briefWidth,surface->Get_Width()-x);
+		customBounds.Right = x+width;
+		rect = &customBounds;
+		if (options->mark) {
+			const Rect border(x-3,y-3,width+6,height+6);
+			const auto ink = DSurface::Build_Hicolor_Pixel(64,64,64);
+			if (auto* page = YR::Display::PageCapture::For(surface))
+				YR::Display::Page_Box(*page,border,ink,YR::Display::PageCommands::Outline);
+			else surface->Draw_Rect(surface->Get_Rect(),border,ink);
+		}
+	}
+	if (menu && text && font) {
+		int tw{}, th{};
+		if (font->GetTextDimension(text,&tw,&th,0x7fff) && tw>0 && tw<=width) {
+			x += (width-tw)/2;
+			width = tw;
+			style &= ~1;
+		}
+	}
+#endif
 	if (style & 4) {
 		int tw;
 		int th;

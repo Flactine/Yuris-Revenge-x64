@@ -136,6 +136,8 @@ bool FUN_0053A120(void);
 #include "chronoscreen.h"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/unit_spawn.h"
+#include "game/extensions/heading.h"
 namespace {
 struct LogicPass {
 	LogicClass *layer;
@@ -169,7 +171,8 @@ void LogicClass::Update_Objects()
 	activePass = &pass;
 	while (pass.next < Count() && (pass.stop < 0 || pass.next < pass.stop)) {
 		pass.current = (*this)[pass.next++];
-		if (FrameCost::active) {
+		if (pass.current->Is_Techno() && GameExtensions::Units::SpawnTick(*static_cast<TechnoClass*>(pass.current))) continue;
+		if (FrameCost::active || FrameCost::Local::level >= 2) {
 			const auto kind = pass.current->Fetch_RTTI();
 			const auto anim = kind == RTTI_ANIM ? static_cast<AnimClass*>(pass.current)->Type : nullptr;
 			FrameCost::CallTimer cost(AiStage(kind), static_cast<unsigned>(kind), anim ? unsigned(anim->HeapID) + 1 : 0);
@@ -194,6 +197,7 @@ void LogicClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::RestoreSimulationFP();
 	FrameCost::Timer logic_cost(FrameCost::Logic);
+	GameExtensions::Heading::IssueFormation();
 	FrameCost::Timer trigger_cost(FrameCost::LogicTriggers);
 #endif
 	FramesThisSecond++;

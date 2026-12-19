@@ -10,7 +10,8 @@ param(
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
-    [string]$PhobosUI
+    [string]$PhobosUI,
+    [string]$PhobosDll
 )
 $ErrorActionPreference = 'Stop'
 if ($SyncPerf -ne 'Off' -and $Suite -ne 'production') { throw 'Use -Suite production with -SyncPerf.' }
@@ -48,11 +49,12 @@ if ($SyncPerf -ne 'Off') {
 [IO.Directory]::CreateDirectory($outputDir) | Out-Null
 $fixtureArgs = @()
 if ($Suite -eq 'phobos') {
-    if (!$SkipBuild) {
+    if (!$SkipBuild -and !$PhobosDll) {
         & $cmake --build $BuildDir --config $Configuration --target yr_phobos
         if ($LASTEXITCODE -ne 0) { throw 'Native Phobos build failed.' }
     }
-    $fixtureArgs += (Resolve-Path -LiteralPath (Join-Path $BuildDir "modern/game/$Configuration/Phobos-x64.dll")).Path
+    if (!$PhobosDll) { $PhobosDll = Join-Path $BuildDir "modern/game/$Configuration/Phobos-x64.dll" }
+    $fixtureArgs += (Resolve-Path -LiteralPath $PhobosDll).Path
     if ($PhobosUI) { $fixtureArgs += (Resolve-Path -LiteralPath $PhobosUI).Path }
 }
 $fixtures = switch ($Suite) {

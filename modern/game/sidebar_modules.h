@@ -21,38 +21,62 @@ inline constexpr SidebarPiece SupportPieces[] = {
     {"support_right", 144, 50, 84, 24}
 };
 
-// Check the complete one-frame payload before handing it to the SHP drawer.
-// RLE row lengths include the two-byte length prefix.
-inline bool ValidSidebarPiece(std::span<const unsigned char> bytes, const SidebarPiece& piece)
+// All frames of an optional button/radar animation must be safe to draw.
+// This runs once on a skin change, never on a frame change. RLE row lengths
+// include the two-byte length prefix and cannot be checked from headers alone.
+inline bool ValidSidebarArt(std::span<const unsigned char> bytes)
 {
-    if (bytes.size() < 32 || bytes.size() > 65536) return false;
+    if (bytes.size() < 32 || bytes.size() > 1024 * 1024) return false;
     auto word = [&](size_t p) { return bytes[p] | (int(bytes[p + 1]) << 8); };
-    if (word(0) || word(2) != piece.width || word(4) != piece.height || word(6) != 1) return false;
-    const int w = word(12), h = word(14);
-    if (!w || !h || word(8) + w > piece.width || word(10) + h > piece.height || word(30)) return false;
-    size_t p = word(28);
-    if (p < 32 || p >= bytes.size()) return false;
-    if (!(bytes[16] & 2)) return p + w * h <= bytes.size();
-    // Once per load, at most 50 short rows. A header alone cannot check
-    // the run boundaries that the native blitter will consume.
-    for (int y = 0; y < h; ++y) {
-        if (p + 2 > bytes.size()) return false;
-        const size_t end = p + word(p);
-        p += 2;
-        if (end <= p || end > bytes.size()) return false;
-        int x = 0;
-        while (p < end) {
-            if (bytes[p++]) ++x;
-            else {
-                if (p == end || !bytes[p]) return false;
-                x += bytes[p++];
-            }
+    const int width = word(2), height = word(4), count = word(6);
+    const size_t first = 8 + 24 * count;
+    if (word(0) || !count || count > 128 || first > bytes.size() ||
+        uint64_t(width) * height * count > 8 * 1024 * 1024) return false;
+    for (size_t frame = 8; frame < first; frame += 24) {
+        const int w = word(frame+4), h = word(frame+6);
+        if (!w || !h || word(frame) + w > width || word(frame+2) + h > height) return false;
+        size_t p = word(frame+20) | (size_t(word(frame+22)) << 16);
+        if (p < first || p >= bytes.size()) return false;
+        if (!(bytes[frame+8] & 2)) {
+            if (p + size_t(w) * h > bytes.size()) return false;
+            continue;
         }
-        if (x != w) return false;
+        for (int y = 0; y < h; ++y) {
+            if (p + 2 > bytes.size()) return false;
+            const size_t end = p + word(p);
+            p += 2;
+            if (end <= p || end > bytes.size()) return false;
+            int x = 0;
+            while (p < end) {
+                if (bytes[p++]) ++x;
+                else {
+                    if (p == end || !bytes[p]) return false;
+                    x += bytes[p++];
+                }
+            }
+            if (x != w) return false;
+        }
     }
     return true;
 }
 
+inline bool ValidSidebarPiece(std::span<const unsigned char> bytes, const SidebarPiece& piece)
+{
+    return bytes.size() >= 32 && bytes.size() <= 65536 && bytes[6] == 1 && !bytes[7] &&
+        bytes[2] + 256 * bytes[3] == piece.width && bytes[4] + 256 * bytes[5] == piece.height &&
+        ValidSidebarArt(bytes);
+}
+
+inline bool ValidSidebarToggle(std::span<const unsigned char> bytes)
+{
+    return bytes.size() >= 104 && bytes.size() <= 65536 &&
+        bytes[2] == 48 && !bytes[3] && bytes[4] == 20 && !bytes[5] &&
+        bytes[6] == 4 && !bytes[7] && ValidSidebarArt(bytes);
+}
 DSurface* Sidebar_Module_Atlas(int pitch);
+bool Sidebar_Custom_Supports(int pitch);
+bool Draw_Sidebar_Grip(DSurface& dst, bool pressed);
+struct BuildGrid;
+bool Draw_Sidebar_Categories(DSurface& dst, const BuildGrid& grid, int y);
 void Reset_Sidebar_Modules() noexcept;
 } // namespace YR::Display

@@ -41,6 +41,7 @@
 #include "zone.hh"
 
 template<class T> class DynamicVectorClass;
+struct CounterLedger;
 class TriggerClass;
 class FootClass;
 class FactoryClass;
@@ -240,12 +241,27 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		unsigned SpyVeterancy, PermanentRadar, RadarSources[32];
 		TypeList<unsigned> ReversedTypes;
 		int AuxiliaryPower, KeepAliveCount, KeepAliveBuildings;
+		struct CounterLedger* CounterData;
+		long long DrainCredit;
+		struct WeaponPowerPeriod {
+			int amount, duration, remaining, gradual;
+			unsigned start, next;
+			bool operator==(const WeaponPowerPeriod&) const = default;
+		};
+		TypeList<WeaponPowerPeriod> WeaponPowerPeriods;
+		long long ShotPower, ShotDrain, AppliedShotPower, AppliedShotDrain;
+		void Commit_Shot_Power(const char* weapon);
+		void Update_Shot_Power();
 		int TogglePowerCountdown;
 		struct {
 			bool Active, Human, Player, Started, Alerted, Triggers, BaseBuilding;
 			int Level, ControlLevel;
 			DiffType Difficulty;
 		} DebugControl;
+		// Native save graph owns this state. No raw pointers across reload.
+		struct { int Mode, Home, Side; unsigned Saved; } LocalControl;
+		// Local profile receipt identity. Never used for simulation or CRC.
+		struct { uint32_t Match[4], Sequence; } LocalRecords;
 		void Update_Power_AI();
 		signed char Degrades;
 		bool Can_Degrade() const;
@@ -324,6 +340,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A reservation belongs to the order, not the building used to exit it.
 		FactoryClass * AIProduction[5];
+		int DefensePluginHost; // Stable building ID, -1 when the combat lane is free.
 		FactoryClass ** AI_Production_Slot(RTTIType type, bool naval);
 		void Release_AI_Production(FactoryClass const * order);
 #endif
@@ -632,7 +649,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		TypeList<BuildingTypeClass const *> const &Base_Defenses() const;
 		BuildingTypeClass const *Choose_Power_Plant() const;
 		int Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai,
-			bool waivePrerequisites = false, bool waiveHouses = false) const;
+			bool waivePrerequisites = false, bool waiveHouses = false, bool waiveLevel = false) const;
 #endif
 
 		WaypointPathClass * Ensure_Path(PathType path);

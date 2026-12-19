@@ -69,6 +69,7 @@ struct Hit {
     ObjectClass* Target;
     int Distance;
     YR::Common::Combat::Engine::Identity identity;
+    int carrier=-1; // A suspended target must still belong to this carrier at impact.
     ObjectClass* LiveTarget() const { return Target && identity.Matches(Target) ? Target : nullptr; }
 };
 class Hits {
@@ -107,7 +108,7 @@ public:
         auto it = limits->find(target);
         return it != limits->end() && it->second.lastCurtain == index;
     }
-    void Add(ObjectClass* target, int distance, int limit, bool curtain = false) {
+    void Add(ObjectClass* target, int distance, int limit, bool curtain = false, int carrier = -1) {
         if (!limit) return;
         if (limit > 0) {
             if (!limits) limits.emplace();
@@ -137,7 +138,7 @@ public:
             if (!limits) limits.emplace();
             (*limits)[target].lastCurtain = count;
         }
-        Hit hit{target, distance, YR::Common::Combat::Engine::Identity(target)};
+        Hit hit{target, distance, YR::Common::Combat::Engine::Identity(target), carrier};
         if (count < Inline) local[count] = hit;
         else extra.push_back(hit);
         ++count;

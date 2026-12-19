@@ -13,5 +13,7 @@ void Execute(const TActionClass& entry);
 // Borrowed until the next render or clear. Null selects native formatting.
 const wchar_t* TimerText(int seconds);
 bool SavePending();
+bool RequestSuperSave();
+void CancelSuperSave();
 bool TakeSave(wchar_t (&label)[128]);
 }

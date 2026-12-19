@@ -20,6 +20,11 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "side.h"
 #include "game/start_roster.h"
 #include "game/building_index.h"
+#include "game/common_production.h"
+#include "game/extensions/hidden_delivery.h"
+#include "game/extensions/hidden_production.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/rules_session.h"
 #include "game/ares_emp.h"
 #include "game/ares_operator.h"
 #include "game/ares_sensors.h"
@@ -117,6 +122,8 @@ namespace Game { extern int ObserverMode; }
 #include <climits>
 #include <new>
 #include <objidl.h>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "light.h"
@@ -1151,6 +1158,7 @@ static void CountriesChecks()
 #include "prism_check.inc"
 #include "trigger_check.inc"
 #include "delivery_check.inc"
+#include "hidden_delivery_check.inc"
 #include "powers_check.inc"
 #include "sw_check.inc"
 #include "defence_check.inc"
@@ -1172,6 +1180,7 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     YR::Tests::AStarCapacity::Run(Check);
+    HiddenDeliveryChecks();
     YR::Tests::WaveBounds::Run(Check);
     IniCompositionCheck();
     rules.MaximumQueuedObjects = 20;
@@ -1340,6 +1349,7 @@ int main(int argc, char** argv)
     TooltipBounds();
     CountriesChecks();
     RequirementsChecks(rules);
+    HiddenNativeDeliveryChecks();
     FactoriesChecks(rules);
     IncomeChecks(rules);
     OreChecks(rules);

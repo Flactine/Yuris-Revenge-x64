@@ -60,6 +60,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
+#include "display/chat_ime.h"
 #include "game_exit.h"
 #include "resource_ids.h"
 #include "window_data.h"
@@ -374,6 +375,9 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		const bool owned = hudRelease != 0;
 		hudRelease = 0;
 		GameExtensions::CancelUIInput();
+#if defined(YR_X64_DX11)
+		YR::Display::Cancel_Grid_Control();
+#endif
 		if (owned && GetCapture() == hwnd) ReleaseCapture();
 	}
 	LPARAM keyboard_position;
@@ -400,7 +404,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		const bool right = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
 		if ((right || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
 			GameActive && ScenarioActive && TacticalActive && !SpecialDialog && !WS_Top_Window() && !GetCapture() &&
-			YR::Display::Pick_Grid_Control(mouse.logical.x, mouse.logical.y,
+			YR::Display::Pick_Grid_Control(mouse.inside ? mouse.logical.x : -1, mouse.inside ? mouse.logical.y : -1,
 				(GetKeyState(VK_MENU) & 0x8000) != 0, right, message == WM_LBUTTONUP)) return 0;
 #endif
 		const bool leftPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
@@ -957,6 +961,9 @@ void __fastcall IME_Send_Result(HWND window)
 // FUNCTION: GAMEMD 0x00778030
 int __fastcall OwnerDraw::ServiceIMEMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+#if defined(YR_X64_DX11)
+	if (hwnd == MainWindow) WindowPresentation::chatIme.Message(message, wParam);
+#endif
 	switch (message) {
 		case 0x10F:
 			UpdateIMECompositionString();

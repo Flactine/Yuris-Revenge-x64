@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/anim_attachment.h"
+#include "game/extensions/control_session.h"
 #endif
 #include "anim.h"
 #include "_bench.h"
@@ -182,6 +183,10 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	PowerOff(false)
 {
 	PaletteName[0] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FiringWeapon = -1;
+	FiringSlot = FiringX = FiringY = FiringZ = 0;
+#endif
 	Create_ID();
 	StartSoundAudioController.Init();
 	StopSoundAudioController.Init();
@@ -324,6 +329,10 @@ AnimClass::AnimClass(void) :
 	Invisible(false),
 	PowerOff(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FiringWeapon = -1;
+	FiringSlot = FiringX = FiringY = FiringZ = 0;
+#endif
 	Anims.Add(this);
 	StartSoundAudioController.Init();
 	StopSoundAudioController.Init();
@@ -338,6 +347,7 @@ AnimClass::~AnimClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Custom short animations may expire between storm AI ticks.
+	GameExtensions::Control::ReleaseSpawn(*this);
 	if (PsyDom::Anim == this) PsyDom::Anim = nullptr;
 	if (LightningStorm::CloudsManifesting.Count()) LightningStorm::CloudsManifesting.Delete(this);
 	if (LightningStorm::CloudsPresent.Count()) LightningStorm::CloudsPresent.Delete(this);
@@ -728,6 +738,9 @@ BounceResultType AnimClass::Bounce_AI(void)
 // FUNCTION: GAMEMD 0x00423AC0
 void AnimClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FiringWeapon>=0) Update_Firing_Anim();
+#endif
 	if (!IsInert && Type->Report != -1) {
 		FUN_00750D40(Center_Coord(), &StartSoundAudioController);
 	}
@@ -992,6 +1005,7 @@ void AnimClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 								if (infantry != NULL && infantry->Unlimbo(PositionCoord, DIR_SE)) {
+									GameExtensions::Control::SpawnLanded(*this,*infantry);
 #else
 								if (infantry->Unlimbo(PositionCoord, DIR_SE)) {
 #endif

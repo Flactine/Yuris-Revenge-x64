@@ -3,6 +3,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/sea_coverage.h"
 #endif
 #include "geometry.h"
 #include "ares_conversion.h"
@@ -159,6 +160,7 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     if (from->OpenTopped != to->OpenTopped && object.Cargo.Is_Something_Attached())
         SyncPassengers(foot, to->OpenTopped);
     if (tracked) owner.Tracking_Add(&object);
+    if (GameExtensions::Sea::enabled) GameExtensions::Sea::Update(object);
     if (object.IsSelected) GameExtensions::SelectionChanged();
     if (active) {
         if (!from->BombSight && to->BombSight) BombListInstance.AddDetector(&object);

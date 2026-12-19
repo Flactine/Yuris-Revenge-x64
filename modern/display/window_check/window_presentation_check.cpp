@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_presenter.h"
 #include "../window_presentation.h"
+#include "../chat_ime.h"
 
 #include <cstdio>
 #include <latch>
@@ -163,6 +164,27 @@ void Check_Viewport()
     Require(Is_Rect(Fit_Viewport({1, 1}, {320, 200}), 0, 0, 1, 1), "thin clients retain a pixel");
     const RECT empty = Fit_Viewport({0, 480}, {320, 200});
     Require(IsRectEmpty(&empty), "no viewport for empty client");
+}
+
+void Check_Chat_Ime()
+{
+    WindowPresentation::ChatImeSession session;
+    Require(session.Begin(7) && !session.Begin(7), "anchor once on chat entry");
+    for (const UINT event : {WM_SETFOCUS, WM_KILLFOCUS, WM_IME_SETCONTEXT, WM_INPUTLANGCHANGE,
+                             WM_IME_STARTCOMPOSITION, WM_SIZE, WM_DPICHANGED}) {
+        session.Message(event, 0);
+        session.Message(event, 1);
+        Require(session.Begin(7) && !session.Begin(7), "coalesce context changes at a stationary caret");
+    }
+    session.Message(WM_IME_NOTIFY, IMN_OPENCANDIDATE);
+    Require(session.Begin(7), "new candidate popup requires position");
+    session.Message(WM_IME_NOTIFY, IMN_SETCANDIDATEPOS);
+    session.Message(WM_IME_NOTIFY, IMN_CHANGECANDIDATE);
+    session.Message(WM_IME_COMPOSITION, 0);
+    Require(!session.Begin(7), "position notifications and choosing candidates must not restart IME");
+    session.Invalidate();
+    Require(session.Begin(7) && session.Begin(8) && !session.Begin(8),
+            "empty viewport and service replacement invalidate stationary anchor");
 }
 
 void Check_Dx11(HWND window, Fixture& fixture)
@@ -356,6 +378,7 @@ int main()
     static_assert(sizeof(void*) == 8);
     try {
         Check_Viewport();
+        Check_Chat_Ime();
         Check_Window();
         std::puts("Borrowed window frames, mouse exclusion, deferred DXGI presentation and viewport mapping passed.");
     } catch (const std::exception& failure) {

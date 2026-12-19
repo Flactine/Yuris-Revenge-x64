@@ -27,6 +27,7 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
 #include "game/battlefield_camera.h"
+#include "game/extensions/yard_ui.h"
 #include "game/sidebar_scale.h"
 #endif
 
@@ -478,7 +479,17 @@ drawn:
 			narrow.Width += extra;
 #endif
 			Surface *surface = LogicalSurface;
-			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FA3C, 0, where, narrow);
+			auto paintBar = [&](const SHPStruct* data, const Rect& clip) {
+				const auto* image = reinterpret_cast<const ShapeSet*>(data);
+#if defined(YR_X64_DX11)
+				using GameExtensions::Yard::Part;
+				const Part part = data == DAT_00B0FA3C ? Part::Spacer : data == DAT_00B0FA90 ? Part::LeftCap :
+					data == DAT_00B0FAA8 ? Part::Tile : Part::RightCap;
+				if (GameExtensions::Yard::PaintPart(part, *surface, *SidebarDrawer, image, 0, where.X, where.Y, clip)) return;
+#endif
+				Draw_Shape(*surface, *SidebarDrawer, image, 0, where, clip);
+			};
+			paintBar(DAT_00B0FA3C, narrow);
 			if (ThumbActive) {
 				where.X = DAT_00B0FC60->X;
 				where.Y = DAT_00B0FC60->Y + bar_offset;
@@ -486,12 +497,12 @@ drawn:
 				where.X = DAT_00B0FC64->X;
 				where.Y = DAT_00B0FC64->Y + bar_offset;
 			}
-			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FA90, 0, where, view);
+			paintBar(DAT_00B0FA90, view);
 			if (ThumbActive) {
 				where.X = DAT_00B0FC68->X;
 				where.Y = DAT_00B0FC58->Y + bar_offset;
 				for (int tile = 0; tile < DAT_00B0F9E4; tile++) {
-					Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FAA8, 0, where, view);
+					paintBar(DAT_00B0FAA8, view);
 					where.X += DAT_00B0FC68->Width;
 				}
 				for (int slot = 0; slot < 25; slot++) {
@@ -511,11 +522,11 @@ drawn:
 				// One repeated SHP per exposed tile, only on command bar redraw.
 				// Clip the last tile so the end cap stays inside the display.
 				for (; where.X < end; where.X += DAT_00B0FC68->Width)
-					Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FAA8, 0, where, strip);
+					paintBar(DAT_00B0FAA8, strip);
 				where.X = end;
 			}
 #endif
-			Draw_Shape(*surface, *SidebarDrawer, (ShapeSet const *)DAT_00B0FABC, 0, where, view);
+			paintBar(DAT_00B0FABC, view);
 			if (ThumbActive)
 				CommandBarStatics::ButtonA.Draw_Me(1);
 			else
@@ -616,7 +627,11 @@ void TabClass::AI(KeyNumType & input, Point2D const & xy)
 void TabClass::Draw_Credits_Tab(void)
 {
 	ShapeSet const * shape = (ShapeSet const *)DAT_00B0FB08;
-	Draw_Shape(*SidebarSurface, *SidebarDrawer, shape, 0, Point2D(0, 0), SidebarSurface->Get_Rect());
+#if defined(YR_X64_DX11)
+	if (!GameExtensions::Yard::PaintPart(GameExtensions::Yard::Part::Credits, *SidebarSurface, *SidebarDrawer,
+		shape, 0, 0, 0, SidebarSurface->Get_Rect()))
+#endif
+		Draw_Shape(*SidebarSurface, *SidebarDrawer, shape, 0, Point2D(0, 0), SidebarSurface->Get_Rect());
 	SidebarClass::IsToBlitSidebar = true;
 }
 

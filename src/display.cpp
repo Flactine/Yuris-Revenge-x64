@@ -10,6 +10,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/heading.h"
+#include "game/extensions/control_session.h"
 #include "game/extensions/production_lines.h"
 #include "game/extensions/line_placement.h"
 #include "game/extensions/build_range.h"
@@ -60,6 +62,10 @@
 #include "goptions.h"
 #include "incdec.h"
 #include "infatype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/unit_spawn.h"
+#endif
 #include "inline.h"
 #include "isotype.h"
 #include "keyboard.h"
@@ -1409,6 +1415,9 @@ void DisplayClass::Mouse_Right_Press(Point2D const & point)
 // FUNCTION: GAMEMD 0x004AAD30
 void DisplayClass::Mouse_Right_Release(Point2D const & point)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::Units::planningHub && GameExtensions::Units::UndoHub(false)) return;
+#endif
 	if (PendingObjectPtr && PendingObjectPtr->Is_Techno()) {
 		PendingObjectPtr = NULL;
 		PendingObject = NULL;
@@ -1433,6 +1442,9 @@ void DisplayClass::Mouse_Right_Release(Point2D const & point)
 		return;
 	}
 	if (IsTargettingMode != SUPER_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Heading::Cancel();
+#endif
 		IsTargettingMode = SUPER_NONE;
 		Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
 		return;
@@ -1593,9 +1605,14 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 	waypoint_action = (ActionType)Attack_Move_Action(waypoint_action, cell, object);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Keep cursor ownership separate from the action recipient. No second selection scan.
+	// Mixed selection resolves only the cursor. Each recipient checks its own deployment eligibility.
 	auto *selected = YR::Common::PrimarySelection();
 	auto *actor = selected ? selected->Techno_Type_Class() : nullptr;
+	if (actor && waypoint_action==ACTION_MOVE && Keyboard && Keyboard->Down(KN_D) && Planning_Active() &&
+		GameExtensions::Units::WaypointDuration() && GameExtensions::Units::DeploymentSelection(false)) {
+		Set_Default_Mouse(MOUSE_DEPLOY,wsmall);
+		return;
+	}
 	auto *hover = !shadow && object ? object->Techno_Type_Class() : nullptr;
 	auto named = [wsmall](int id) { return MouseClass::Use_Custom(AresNamedCursor::At(id), wsmall); };
 	auto custom = [wsmall](AresCursorRef ref) { return ref.Id && MouseClass::Use_Custom(ref, wsmall); };
@@ -1990,6 +2007,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		object = NULL;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PendingObjectPtr && GameExtensions::Units::planningHub) {
+		Cell anchor=cell;
+		bool complete=false;
+		if (GameExtensions::Units::PlanHub(nullptr,nullptr,cell,anchor,false,complete)) return;
+	}
 	const bool modern_left_click = !wsmall && Options.RightClickCommand && GameExtensions::MouseMode() == YR_MOUSE_NATIVE;
 	DWORD modern_click_time = 0;
 	DWORD modern_previous_time = 0;
@@ -2020,7 +2042,16 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				ProximityCheck = true;
 			}
 		}
+		Cell placement=cell+ZoneOffset;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool completeHub=false;
+		if (PendingObjectPtr->RTTI==RTTI_BUILDING && GameExtensions::Units::PlanHub(
+			static_cast<BuildingClass*>(PendingObjectPtr),object && object->RTTI==RTTI_BUILDING ?
+			static_cast<BuildingClass*>(object) : nullptr,cell,placement,ProximityCheck && ShroudCheck,completeHub)) return;
+		if (completeHub || (ProximityCheck && ShroudCheck)) {
+#else
 		if (ProximityCheck && ShroudCheck) {
+#endif
 			TechnoTypeClass const * type = dynamic_cast<TechnoTypeClass const *>(PendingObject);
 			bool naval = type && type->Naval;
 			int placementId = PendingObject->Fetch_Heap_ID();
@@ -2032,8 +2063,12 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			}
 #endif
 			const bool queued = OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::PLACE, PendingObjectPtr->RTTI,
-				placementId, naval, cell + ZoneOffset));
+				placementId, naval, placement));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (completeHub) {
+				GameExtensions::Units::CommitHub(queued);
+				if (!queued) return;
+			}
 			if (!queued && placementId <= -2) return;
 #else
 			(void)queued;
@@ -2049,7 +2084,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			if (!Debug_Map) {
 				CurrentBuildingTypeCopy = PendingObject;
 				CurrentBuildingCopy = PendingObjectPtr;
-				CurrentFoundationCopy_CenterCell = cell;
+				CurrentFoundationCopy_CenterCell = placement-ZoneOffset;
 				CurrentFoundationCopy_TopLeftOffset = ZoneOffset;
 				CurrentFoundationCopy_Data = CursorSize;
 				CurrentBuildingOwnerArrayIndexCopy = PendingHouse;
@@ -2079,9 +2114,13 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			auto *sw = PlayerPtr->SuperWeapon[slot];
 			if (action == ACTION_NO_FORCE_SHIELD || action == ACTION_NONE || action != sw->Class->Action) {
 				AresSW::Notify(*sw, AresSW::CannotFire);
-			} else if (OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, slot, cell))) {
-				IsTargettingMode = SUPER_NONE;
-				Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+			} else {
+				EventClass order(PlayerPtr->HeapID,EventClass::SPECIAL_PLACE,slot,cell);
+				if (GameExtensions::Heading::Aim(order) && OutList.Add(order)) {
+					GameExtensions::Heading::Cancel();
+					IsTargettingMode = SUPER_NONE;
+					Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+				}
 			}
 		}
 		IsTentative = false;
@@ -2196,6 +2235,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		BuildingClass * building = (BuildingClass *)object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (object->RTTI != RTTI_BUILDING || YR::View::VisibleToPointer(*building)) {
+			if (!wsmall && !modern_rubber_band && PlayerPtr && PlayerPtr->LocalControl.Mode==YR_CONTROL_TEST &&
+				object->Is_Techno() && object->IsActive && !object->IsInLimbo && !IsTypeSelecting() &&
+				object->CanBeSelectedNow() && !Map.Is_Shrouded(object->Get_Coord()) &&
+				(!Scen->Special.IsFogOfWar || !Map.Is_Under_Fog(object->Get_Coord())))
+				GameExtensions::Control::FocusTest(object->Owner_HouseClass());
 #else
 		if (building->RTTI != RTTI_BUILDING || building->House->Is_Player_Control() || building->TranslucencyLevel != 15 || building->Is_Sensed_By_Player()) {
 #endif

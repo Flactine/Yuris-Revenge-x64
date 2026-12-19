@@ -2,10 +2,16 @@
 #pragma once
 #include "techno_ref_api.h"
 #include "game/common_lifetime.h"
+#include <cstddef>
+struct YR_SidebarConfigV2;
 
 namespace GameExtensions::TechnoRefs {
 static_assert(sizeof(YR_TechnoRefV1) == 24 && sizeof(YR_TechnoSnapshotV1) == 16);
-static_assert(sizeof(YR_TechnoReaderV1) == 16);
+static_assert(offsetof(YR_TechnoReaderV1,read_effect_summary) == 16 && sizeof(YR_TechnoReaderV1) == 32);
+void ClearTypes() noexcept;
+void BindType(const YR_SidebarConfigV2&,const TechnoTypeClass&);
+int32_t __cdecl EffectSummary(const YR_TechnoRefV1*,int32_t*) noexcept;
+int32_t __cdecl TypeInfo(int32_t,int32_t,char*,uint32_t,uint32_t*) noexcept;
 
 inline YR_TechnoRefV1 Make(const YR::Common::TechnoRef& ref) noexcept
 {
@@ -27,11 +33,10 @@ inline YR_TechnoRefV1 Make(const TechnoClass& object) noexcept
 
 // One native tracker lookup. Never expose a pointer, hold an engine borrow
 // past the call, or maintain a second object registry.
-inline int32_t __cdecl Read(const YR_TechnoRefV1* ref, int32_t expected,
-    YR_TechnoSnapshotV1* out) noexcept
+inline int32_t ResolveRef(const YR_TechnoRefV1* ref, int32_t expected,
+    const TechnoClass*& result,YR_TechnoSnapshotV1* out=nullptr) noexcept
 {
-    if (!out) return YR_TECHNO_INVALID;
-    *out = {};
+    result = nullptr;
     if (!ref || expected < YR_TECHNO_ANY_TYPE) return YR_TECHNO_INVALID;
     RTTIType kind;
     switch (ref->kind) {
@@ -58,14 +63,24 @@ inline int32_t __cdecl Read(const YR_TechnoRefV1* ref, int32_t expected,
     const int index = key.UnscoredIndex();
     if (index < 0 || index % 4 != ref->kind) return YR_TECHNO_INVALID;
     if (expected != YR_TECHNO_ANY_TYPE && expected != key.id) return YR_TECHNO_TYPE_CHANGED;
-    *out = {key.id,object.House ? object.House->Fetch_ID() : -1,object.Strength,
+    result = &object;
+    if (out) *out = {key.id,object.House ? object.House->Fetch_ID() : -1,object.Strength,
         object.IsInLimbo ? uint32_t(YR_TECHNO_IN_LIMBO) : 0u};
     return object.IsInLimbo ? YR_TECHNO_LIMBO : YR_TECHNO_OK;
 }
 
+inline int32_t __cdecl Read(const YR_TechnoRefV1* ref, int32_t expected,
+    YR_TechnoSnapshotV1* out) noexcept
+{
+    if (!out) return YR_TECHNO_INVALID;
+    *out = {};
+    const TechnoClass* object{};
+    return ResolveRef(ref,expected,object,out);
+}
+
 inline const YR_TechnoReaderV1* Reader() noexcept
 {
-    static constexpr YR_TechnoReaderV1 reader{sizeof(YR_TechnoReaderV1), Read};
+    static constexpr YR_TechnoReaderV1 reader{sizeof(YR_TechnoReaderV1), Read, EffectSummary, TypeInfo};
     return &reader;
 }
 } // namespace GameExtensions::TechnoRefs

@@ -4,6 +4,16 @@
 #include "teleport.h"
 #include "tube.h"
 #include "tunnel.h"
+#include "game/extensions/slave_mining_policy.h"
+
+static_assert(!GameExtensions::Counters::OwnsSlaveMining(0,true,false));
+static_assert(!GameExtensions::Counters::OwnsSlaveMining(6,true,false));
+static_assert(!GameExtensions::Counters::OwnsSlaveMining(4,false,false));
+static_assert(GameExtensions::Counters::OwnsSlaveMining(1,true,false));
+static_assert(GameExtensions::Counters::OwnsSlaveMining(4,true,false));
+static_assert(GameExtensions::Counters::OwnsSlaveMining(5,true,false));
+static_assert(GameExtensions::Counters::OwnsSlaveMining(0,false,true));
+static_assert(GameExtensions::Counters::OwnsSlaveMining(5,false,true));
 
 struct NativeSaveStateCheck {
     // Use the game's actual COM streams, including the derived Load constructors.
@@ -77,6 +87,36 @@ struct NativeSaveStateCheck {
         carrier.SpawnTimer = 26;
         SlaveManagerClass slaves;
         slaves.RespawnTimer = 10;
+        {
+            InfantryClass worker;
+            SlaveManagerClass manager;
+            auto* node = new SlaveManagerClass::SlaveControl;
+            node->Slave = &worker;
+            node->State = 4;
+            manager.SlaveNodes.Add(node);
+            manager.Owner = &worker;
+            manager.RegenRate = 17;
+            worker.SlaveManager = &manager;
+            worker.SlaveOwner = &worker;
+            const bool active = GameActive;
+            GameActive = false;
+            manager.SetOwner(&worker);
+            check(manager.Owner == &worker && worker.SlaveManager == &manager && node->Slave == &worker,
+                "slave manager self handoff preserves its worker");
+            manager.Killed(nullptr, nullptr);
+            check(!manager.Owner && !node->Slave && !worker.SlaveOwner && node->State == 6 &&
+                node->RespawnTimer.Value() == 17,
+                "slave manager teardown detaches workers before callbacks");
+            manager.Killed(nullptr, nullptr);
+            check(!node->Slave && node->State == 6 && node->RespawnTimer.Value() == 17,
+                "repeated slave manager teardown does not retire a worker twice");
+            manager.SetOwner(&worker);
+            check(manager.Owner == &worker && worker.SlaveManager == &manager,
+                "released slave manager can reattach without deleting itself");
+            manager.Killed(nullptr, nullptr);
+            worker.SlaveManager = nullptr;
+            GameActive = active;
+        }
         ParasiteClass parasite(nullptr);
         parasite.SuppressionTimer = 32;
         parasite.DamageDeliveryTimer = 11;

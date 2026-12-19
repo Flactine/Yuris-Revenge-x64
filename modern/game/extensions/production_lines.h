@@ -8,13 +8,16 @@ class FactoryClass;
 class TechnoTypeClass;
 class TechnoClass;
 class Tactical;
+class Cell;
+struct YR_CoreRouteV1;
 namespace NativeSave { struct LineSnapshot; }
 namespace GameExtensions::Lines {
 struct Card { TechnoClass* producer; FactoryClass* factory; const TechnoTypeClass* product; int lane; };
 std::span<const Card> Cards(HouseClass&);
+void MergeCategoryProgress(HouseClass&,int (&stages)[6]);
 struct Placement { TechnoClass* producer{}; FactoryClass* factory{}; };
 bool ManagedBuilding(HouseClass&,int productObjectId);
-Placement ReadyBuilding(HouseClass&,int productObjectId);
+Placement ReadyBuilding(HouseClass&,int productObjectId,bool retry=false);
 void Placed(HouseClass&,int productObjectId);
 bool HasOrder(HouseClass&,const TechnoTypeClass&);
 void HideCards(TechnoClass&);
@@ -25,7 +28,10 @@ bool SelectedOnly(const TechnoTypeClass&);
 bool Independent(const TechnoClass&);
 int ProgressLane(const TechnoClass&,int position);
 bool Replaces(const BuildingClass&,const TechnoTypeClass&);
+bool NativeBuildingExit(const BuildingClass&,const TechnoTypeClass&);
+BuildingClass* CoreExit(HouseClass&,BuildingClass*,const TechnoTypeClass&,Cell,const YR_CoreRouteV1* route=nullptr);
 int ReservedPads(HouseClass&);
+int CoreReservations(HouseClass&);
 void Clear();
 void Configure(const TechnoTypeClass&);
 void Ready();

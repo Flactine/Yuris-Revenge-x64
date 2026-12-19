@@ -9,6 +9,7 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_bar.h"
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/heading.h"
 #endif
 #include "ftimer.h"
 #include <d3d.h>
@@ -76,6 +77,16 @@ extern bool Debug_Map;
 #include "game/engine_scenario.h"
 #include "game/sidebar_scale.h"
 #include "game/extensions/brief.h"
+#include "game/brief_format.h"
+#include "game/extensions/map_rules.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/mission_display.h"
+#include "game/extensions/tooltip_ui.h"
+#include "globals.h"
+#include "scenario.h"
+#include "scheme.h"
+#include "hsv.h"
+#include "house.h"
 #include "game/extensions/cinema.h"
 #include "game/extensions/service_lookup.h"
 #include "game/vector_font.h"
@@ -91,26 +102,122 @@ int __fastcall DrawWideText(Surface *, wchar_t const *, LTRBStruct *, BitFont *,
 namespace {
 // The service owns the policy and strings. Cache only native text and pixels
 // so neither a plugin unload nor the shared message surface can invalidate them.
+YR_MissionPageV1 missionView{};
+static bool missionVisible{};
 struct BriefPanel {
-	uint64_t epoch{}, revision{};
+	uint64_t epoch{}, revision{}, generation{};
+	int player{-1};
+	bool vectorFont{};
+	bool jumping{};
+	unsigned jumpTick{};
+	YR::Text::BriefFormat format;
 	const void* face{};
 	int lineHeight{}, width{}, height{};
 	std::vector<std::wstring> lines;
 	std::vector<unsigned short> pixels;
 	Rect raster{0, 0, 0, 0};
 
-	void Measure(BitFont& font, const YR_BriefTextV1& text)
+	// Only the configuration pass performs name lookup. No borrowed scenario
+	// data is retained across changes of map, player or saved-game generation.
+	static void Bind(std::wstring_view name, YR::Text::BriefFormat::Slot& slot)
 	{
+		if (!Scen || name.empty() || name.size() > 127) return;
+		if (name.starts_with(L"mission:")) {
+			name.remove_prefix(8);
+			slot.index=name==L"count" ? 0 : name==L"remaining" ? 1 : name==L"done" ? 2 : name==L"required" ? 3 : -1;
+			slot.mission=true;
+			return;
+		}
+		slot.global = name.starts_with(L"global:");
+		const bool scoped = slot.global || name.starts_with(L"local:");
+		if (scoped) {
+			name.remove_prefix(slot.global ? 7 : 6);
+			if (name.empty()) return;
+			if (name.find_first_not_of(L"0123456789") == name.npos) {
+				const auto index = wcstoul(std::wstring(name).c_str(), nullptr, 10);
+				if (index <= INT_MAX) slot.index = int(index);
+				return;
+			}
+		}
+		char key[512]{}; // up to 127 UTF-16 units, UTF-8 or the active code page
+		BOOL replaced = FALSE;
+		const bool utf8 = GetACP() == CP_UTF8;
+		if (!WideCharToMultiByte(CP_ACP, utf8 ? 0 : WC_NO_BEST_FIT_CHARS, name.data(), int(name.size()),
+			key, int(sizeof(key)-1), nullptr, utf8 ? nullptr : &replaced) || replaced) return;
+		if (!slot.global) {
+			slot.index = Scen->Local_From_Name(key);
+			if (slot.index<0) slot.index=GameExtensions::MapRules::NamedIndex(false,key);
+		}
+		if (slot.global || (!scoped && slot.index < 0)) {
+			slot.global = true;
+			slot.index = Scen->Global_From_Name(key);
+			if (slot.index<0) slot.index=GameExtensions::MapRules::NamedIndex(true,key);
+		}
+		if (!scoped && slot.index<0) slot.external.assign(name);
+	}
+
+	static bool Read(const YR::Text::BriefFormat::Slot& slot, int& value)
+	{
+		if (!slot.external.empty()) {
+			const auto* vars=GameExtensions::Lookup<YR_BriefVariablesV1>(YR_BRIEF_VARIABLES_SERVICE,1);
+			return YR::Text::ReadBriefVariable(vars,slot.external,value,[](bool credits,int32_t& number) {
+				if (!Scen || (credits && !PlayerPtr)) return false;
+				number=credits ? PlayerPtr->Available_Money() : Frame;
+				return true;
+			});
+		}
+		if (slot.mission) {
+			value=!missionVisible ? 0 : slot.index==0 ? missionView.count :
+				slot.index==1 ? missionView.remaining : slot.index==2 ? missionView.done : missionView.required;
+			return true;
+		}
+		if (slot.scheme) {
+			if (slot.index >= ColorSchemes.Count() || !ColorSchemes[slot.index]) return false;
+			const RGBClass color = ColorSchemes[slot.index]->HSV;
+			value = (color.Get_Red()<<16) | (color.Get_Green()<<8) | color.Get_Blue();
+			return true;
+		}
+		if (!Scen) return false;
+		if (GameExtensions::MapRules::Get(slot.global,slot.index,value)) return true;
+		bool flag{};
+		if (!(slot.global ? Scen->Fetch_Global_Value(slot.index,flag) :
+			Scen->Fetch_Local_Value(slot.index,flag))) return false;
+		value = flag;
+		return true;
+	}
+
+	void Update(BitFont& font, const YR_BriefTextV1& text)
+	{
+		const auto current = YR::Common::Scenario().generation;
+		const int owner = PlayerPtr ? int(PlayerPtr->ID) : -1;
+		const bool changed = epoch != GameExtensions::GameModule().ServiceRevision() ||
+			revision != text.revision || generation != current || player != owner;
+		if (changed) {
+			format.slots.clear();
+			for (unsigned i = 0; i < text.count; ++i)
+				if (text.lines[i].markup) format.Add(i,text.lines[i].markup,Bind);
+			generation = current;
+			player = owner;
+		}
+		const unsigned tick = unsigned(Frame)/4u;
+		if (!format.Refresh(Read) && !changed && (!jumping || jumpTick == tick) && face == font.InternalPTR &&
+			lineHeight == font.field_1C && vectorFont == YR::Text::Enabled()) return;
+		vectorFont = YR::Text::Enabled();
+		jumpTick = tick;
+		jumping = false;
+		size_t cursor = 0;
 		lines.resize(text.count);
 		width = height = 0;
 		for (unsigned i = 0; i < text.count; ++i) {
 			const auto& src = text.lines[i];
 			auto& line = lines[i];
-			if (src.markup && YR::Text::Enabled()) {
-				line = src.markup;
+			const bool styled = src.markup && vectorFont;
+			const auto* source = styled ? src.markup : src.text;
+			format.Render(i,line,source ? source : L"",styled,cursor);
+			if (styled) {
+				jumping |= YR::Text::AnimateBrief(line,tick,i);
 				YR::Text::CompileCsf(line);
-				if (line == src.markup) line = src.text;
-			} else line = src.text;
+			}
 			int w = 0, h = 0;
 			if (!line.empty() && font.GetTextDimension(line.c_str(), &w, &h, text.max_line_width)) {
 				width = MAX(width, w);
@@ -146,6 +253,46 @@ struct BriefPanel {
 	}
 };
 
+void Draw_Mission_Page(Surface& hud,const Rect& view)
+{
+	static BriefPanel panel;
+	missionVisible=GameExtensions::Counters::MissionPage(missionView);
+	auto* face=BitFont::Instance;
+	if (!missionVisible || !missionView.rows || !face || !face->InternalPTR || !BitText::Instance) return;
+	const int step=(std::max)(12,face->field_1C+2);
+	bool changed=panel.face!=face->InternalPTR || panel.lineHeight!=step || panel.lines.size()!=size_t(missionView.rows);
+	panel.lines.resize(missionView.rows);
+	// Compare only the current page. Reuse text and GPU pixels until
+	// a displayed number, the page or font actually changes.
+	for (int i=0;i<missionView.rows;++i) {
+		missionView.text[i][95]=0;
+		const auto* line=reinterpret_cast<const wchar_t*>(missionView.text[i]);
+		if (panel.lines[i]!=line) { panel.lines[i]=line; changed=true; }
+	}
+	panel.face=face->InternalPTR;
+	panel.lineHeight=step;
+	const Rect box(view.X+missionView.x,view.Y+missionView.y,282,step*missionView.rows+8);
+	const auto rect=Intersect(view,box);
+	if (!rect.Is_Valid()) return;
+#if defined(YR_X64_DX11)
+	if (&hud!=CompositeSurface) {
+		constexpr unsigned slot=YR::Display::BattleHud::MissionSlot;
+		auto& layers=YR::Display::battleHud;
+		const RECT bounds{rect.X,rect.Y,rect.X+rect.Width,rect.Y+rect.Height};
+		if (changed || panel.raster!=rect || layers.layers[slot].data!=panel.pixels.data() || panel.pixels.empty()) {
+			panel.pixels.assign(size_t(rect.Width)*rect.Height,0);
+			BSurface target(rect.Width,rect.Height,2,panel.pixels.data());
+			panel.Paint(target,*face,target.Get_Rect(),box.X-rect.X+4,box.Y-rect.Y+4,step);
+			panel.raster=rect;
+			YR::Display::Set_Battle_Hud(panel.pixels.data(),rect.Width*2,bounds,slot,55);
+		} else layers.mask|=1u<<slot;
+		return;
+	}
+#endif
+	hud.Fill_Rect_Trans(rect,RGBClass(0,0,0),55);
+	panel.Paint(hud,*face,rect,box.X+4,box.Y+4,step);
+	TacticalMap->Register_Dirty_Area(rect-TacticalRect.TopLeft);
+}
 void Draw_Brief_Panel(Surface& hud, Rect view)
 {
 	static BriefPanel panel;
@@ -162,8 +309,9 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 	}
 	auto* font = BitFont::Instance;
 	if (!font || !font->InternalPTR || !BitText::Instance) return;
-	if (panel.epoch != GameExtensions::GameModule().ServiceRevision() || panel.revision != text->revision ||
-		panel.face != font->InternalPTR || panel.lineHeight != font->field_1C) panel.Measure(*font, *text);
+	// The brief service already decoded legacy escapes, including literal ##.
+	const YR::Text::LayoutScope formatted(YR::Text::LayoutRole::FormattedPanel);
+	panel.Update(*font,*text);
 
 	const int inset = std::clamp(GameExtensions::CinemaFrame.bar_height, 0, view.Height / 2);
 	view.Y += inset;
@@ -752,6 +900,10 @@ void GScreenClass::Render(void)
 
 	if (Buttons) Buttons->Draw_All(false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((Map.IsTargettingMode!=SUPER_NONE || GameExtensions::Heading::Forming()) && MouseCursor) {
+		const auto point=MouseCursor->Get_Mouse_Point();
+		GameExtensions::Heading::Guide(point.X,point.Y);
+	}
 	GameExtensions::DrawUI();
 #endif
 
@@ -772,7 +924,10 @@ void GScreenClass::Render(void)
 	YR::Spawn::Replay::ClearBarLayout();
 	if (YR::Spawn::Replay::bar.visible && YR::Spawn::Replay::Playing() && GameActive && ScenarioActive && TacticalActive && TacticalMap)
 		Draw_Replay_Bar(*hud, view);
-	if (GameActive && ScenarioActive && TacticalActive && TacticalMap) Draw_Brief_Panel(*hud, view);
+	if (GameActive && ScenarioActive && TacticalActive && TacticalMap) {
+		Draw_Mission_Page(*hud, view);
+		Draw_Brief_Panel(*hud, view);
+	}
 	if (GameActive && ScenarioActive && TacticalActive && TacticalMap && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden) {
 		const Rect panel = YR::PerfHud::Read().Draw(*hud, view, noteHeight);
 #if defined(YR_X64_DX11)
@@ -787,6 +942,9 @@ void GScreenClass::Render(void)
 	if (ToolTips != NULL) {
 		ToolTips->Draw_Current();
 	}
+#if defined(YR_X64_DX11)
+	GameExtensions::Tips::FinishFrame(ToolTips && ToolTips->IsToolTipShowing());
+#endif
 
 	if (Session.EnableMultiplayerDebug) {
 		Multiplayer_Debug_Print(false);

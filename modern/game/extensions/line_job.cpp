@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "line_job.h"
+#include "observation_runtime.h"
+#include "core_delivery.h"
 #include "site.h"
 #include "production_lines.h"
 #include "airport.h"
@@ -106,19 +108,38 @@ bool NeedsNearby(const BuildingClass& site, const TechnoTypeClass& type)
 // Refineries have a native fixed miner exit that bypasses occupation checks
 // and forces Harvest on every product. Use the configured exit and rings
 // around it, like IndependentProduction::ReleaseNearby, on these sites.
-static bool ReleaseNearby(TechnoClass& site, TechnoClass& product, BuildingClass* building)
+static bool ReleaseNearby(TechnoClass& site, TechnoClass& product, BuildingClass* building,bool core=false,const Cell* reachable=nullptr)
 {
     const auto& type = *product.Techno_Type_Class();
     const auto* unit = type.Fetch_RTTI() == RTTI_UNITTYPE ? static_cast<const UnitTypeClass*>(&type) : nullptr;
     Coord anchor = site.Get_Coord();
     if (building) anchor += building->Class->ExitCoordinate;
     const bool airborne = !building && site.Get_Height_AGL() > 0;
-    const Cell origin = anchor.As_Cell();
+    Cell origin = anchor.As_Cell();
+    if (core && building) {
+        // Only on a core launch. An authored exit in a hole of an irregular
+        // foundation is valid, so test the actual footprint once before
+        // probing nearby cells. Include the bib in the fallback offset.
+        const auto base=building->Get_Coord().As_Cell();
+        auto* yard=building->Class;
+        auto* cells=yard->Occupy_List(true);
+        for (int i=0;cells && i<4096 && cells[i]!=REFRESH_EOL;++i) {
+            if (base.X+cells[i].X!=origin.X || base.Y+cells[i].Y!=origin.Y) continue;
+            origin=base+Cell(short(yard->Width()/2),short(yard->Height(true)));
+            break;
+        }
+    }
+    // A ground core must be able to reach the deployment anchor. Check
+    // indexed zones before creating it, including each fallback exit.
+    const int targetZone=reachable ? Map.Get_Cell_Zone(reachable,type.MZone,false) : -1;
+    if (reachable && targetZone<0) return false;
     auto place = [&](Cell dest) {
         if (unsigned(dest.X) >= MAP_CELL_W || unsigned(dest.Y) >= MAP_CELL_H ||
             !Map.Is_Valid(dest) || !Map.In_Local_Radar(dest, false)) return false;
         auto& cell = Map[dest];
         if (cell.CellID != dest) return false;
+        if (reachable && Map.Get_Cell_Zone(&dest,type.MZone,cell.IsUnderBridge && cell.IsBridgeTraversable)!=targetZone)
+            return false;
         const bool bridge = product.IsOnBridge;
         product.IsOnBridge = cell.IsUnderBridge && cell.IsBridgeTraversable;
         if (product.Can_Enter_Cell(&cell, FACING_NONE, -1, nullptr, false) == MOVE_OK) {
@@ -150,7 +171,7 @@ static bool ReleaseNearby(TechnoClass& site, TechnoClass& product, BuildingClass
     return false;
 }
 
-bool ExitNearby(BuildingClass& site, TechnoClass& product) { return ReleaseNearby(site,product,&site); }
+bool ExitNearby(BuildingClass& site, TechnoClass& product,bool core,const Cell* reachable) { return ReleaseNearby(site,product,&site,core,reachable); }
 
 struct Job {
     static bool Valid(const FactoryClass& f, int lane)
@@ -159,8 +180,14 @@ struct Job {
         if (!type || !Accepts(*type,lane)) return false;
         const auto kind = type->Fetch_RTTI();
         const auto expected = kind == RTTI_UNITTYPE ? RTTI_UNIT : kind == RTTI_INFANTRYTYPE ? RTTI_INFANTRY : kind == RTTI_BUILDINGTYPE ? RTTI_BUILDING : RTTI_AIRCRAFT;
-        return f.LineInterval > 0 && f.LineInterval <= INT_MAX / FactoryClass::STEP_COUNT &&
-            f.LineElapsed >= 0 && f.LineElapsed < f.LineInterval &&
+        const bool core=Core::Fabricating(f);
+        const bool clock=Core::AwaitingExit(f)
+            ? expected==RTTI_BUILDING && f.Object->IsInLimbo && f.Production.Fetch_Stage()==FactoryClass::STEP_COUNT
+            : core
+            ? expected==RTTI_BUILDING && f.Object->IsInLimbo && f.LineElapsed<=f.LineInterval &&
+                (f.LineElapsed==f.LineInterval)==(f.Production.Fetch_Stage()==FactoryClass::STEP_COUNT)
+            : f.LineInterval<=INT_MAX/FactoryClass::STEP_COUNT && f.LineElapsed<f.LineInterval;
+        return f.LineInterval>0 && f.LineElapsed>=0 && clock &&
             unsigned(f.Production.Fetch_Stage()) <= FactoryClass::STEP_COUNT &&
             !f.QueuedObjects.Count() && f.Object && f.Object->House == f.House &&
             f.Object->Fetch_RTTI() == expected && (f.Object->IsInLimbo ||
@@ -192,13 +219,16 @@ struct Job {
     static bool Update(TechnoClass& site, FactoryClass& f, int lane)
     {
         if (f.LineFrame == Frame || f.Get_House() != site.House) return false;
+        if (Core::AwaitingExit(f)) return !f.Get_Object();
         f.LineFrame = Frame;
         if (!f.Get_Object()) return true;
         if (Site::Waiting(&f)) return false;
+        if (site.Observations && ObservationFrozen(site)) return false;
         if (!site.IsActive || site.IsInLimbo || site.Strength <= 0 || !Powered(site) ||
             site.Get_Mission() == MISSION_CONSTRUCTION || site.Get_Mission() == MISSION_DECONSTRUCTION ||
             site.MissionQueue == MISSION_DECONSTRUCTION) return false;
         if (!f.Has_Completed()) {
+            if (Core::Advance(f)) return false;
             // Freeze the fractional stage during manual or power holds and
             // retry a missing installment on the next eligible simulation tick.
             if (!f.Is_Building() || ++f.LineElapsed < f.LineInterval) return false;
@@ -259,6 +289,7 @@ bool Start(TechnoClass& site, const TechnoTypeClass& type, double speed, bool bo
             (!HasDock(b,type) || Airport::Native(type) || !Airport::Allows(*b.Class,type))) return false;
     } else if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE || type.Naval || !Ground(type) || (site.Fetch_RTTI()!=RTTI_UNIT && site.Fetch_RTTI()!=RTTI_AIRCRAFT)) return false;
     auto slot = std::make_unique<FactoryClass>();
+    Core::Admission admission(&site);
     if (!slot->Set(type, *site.House, false)) return false;
     Job::Arm(*slot, type.Build_Time_For(*site.House, bonus), speed);
     Slot(site,lane) = slot.release();

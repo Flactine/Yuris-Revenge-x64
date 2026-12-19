@@ -112,6 +112,24 @@ class RepositoryTest(unittest.TestCase):
     def setUpClass(cls):
         cls.rows, cls.services, cls.chapters = api.collect()
 
+    def test_approved_port_members_resolve_to_one_service(self):
+        by_name = {r.name: r.services for r in self.rows if r.kind == "表成员"}
+        seen = set()
+        for line in (api.ROOT / "tools/port_api_plan.tsv").read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            code, kind, owner, service, op, _, _, _, table = line.split("\t")
+            if table == "-":
+                continue
+            with self.subTest(code=code):
+                label = service + " ABI 1"
+                self.assertIn(kind, {"N", "E"})
+                self.assertNotIn((service, op), seen)
+                seen.add((service, op))
+                self.assertEqual(by_name[table + "." + op], [label])
+                self.assertEqual(self.services[label]["role"], "宿主发布" if owner == "H" else "宿主查询")
+        self.assertTrue(seen)
+
     def test_host_services_and_named_callback_types(self):
         self.assertEqual(self.services["yr.techno.reader ABI 1"]["role"], "宿主发布")
         self.assertEqual(self.services["yr.simulation.v1 ABI 1"]["role"], "宿主发布")

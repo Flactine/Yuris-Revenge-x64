@@ -2,11 +2,34 @@
 #include "always.h"
 #include "geometry.h"
 #include "rules_session.h"
+#include "upgrade_work.h"
+#include "optional_policies.h"
+#include "heading.h"
+#include "phase3_rules.h"
+#include "rule_views.h"
+#include "environment_runtime.h"
+#include "settlement_api.h"
+#include "unit_policy.h"
+#include "unit_runtime.h"
+#include "sea_coverage.h"
+#include "weapon_runtime.h"
+#include "counter_runtime.h"
+#include "power_enhancer.h"
+#include "directional_hit.h"
+#include "unit_spawn.h"
+#include "observation_runtime.h"
+#include "super_action.h"
+#include "mission_actions.h"
+#include "suprtype.h"
+#include <unordered_set>
 #include "techno_policy.h"
 #include "map_rules.h"
+#include "techno_ref.h"
 #include "game/spawn.h"
 #include "game/spawn_playback.h"
 #include "service_lookup.h"
+#include "attach_effect.h"
+#include "interceptor_policy.h"
 #include "queue_policy.h"
 #include "range_policy.h"
 #include "site_policy.h"
@@ -24,6 +47,7 @@
 #include "side.h"
 #include "production_cash.h"
 #include "production_dispatch.h"
+#include "production_callbacks.h"
 #include "production_lines.h"
 #include "airport_exit.h"
 #include "refund.h"
@@ -45,11 +69,18 @@
 #include "cell.h"
 #include "_map.h"
 #include "mouse.h"
+#include "shields.inc"
 #include <algorithm>
 
 namespace GameExtensions {
 namespace {
 uint64_t revision{};
+const YR_CounterPolicyV1* CounterApi() {
+    const auto* service=Counters::Policy();
+    return service && service->begin && service->section && service->events && service->apply ? service : nullptr;
+}
+std::unordered_set<const SuperWeaponTypeClass*> saveActions;
+const YR_SuperActionV1* Actions() { return Lookup<YR_SuperActionV1>(YR_SUPER_ACTION_SERVICE,1); }
 bool aliases{};
 bool queueBuildings{};
 int maxAdjacent=-1;
@@ -81,6 +112,7 @@ int32_t __cdecl findExtra(const char* id) {
     return -1;
 }
 void resetRange() {
+    Core::ResetRules();
     extraUnits.clear();
     extraTypes.clear();
     useExtras=checkUnits=trackBuildings=trackFeet=false;
@@ -95,16 +127,18 @@ void resetRange() {
 const YR_DispatchV1* DispatchService() {
     return Lookup<YR_DispatchV1>(YR_DISPATCH_SERVICE,1);
 }
-void __cdecl Entries(void* context,uint32_t source,const char* section,YR_EntryVisitV1 visit,void* data) {
-    auto* ini = source == YR_INI_MAP ? static_cast<CCINIClass*>(context) :
+template<bool Keys>
+void __cdecl VisitSection(void* context,uint32_t source,const char* section,YR_EntryVisitV1 visit,void* data) {
+    auto* ini = source == YR_INI_MAP ? ConfigView::Map(context) :
         source == YR_INI_RULES ? RuleINI : nullptr;
     if (!ini || !section || !visit) return;
     ini->Reset();
     if (auto* bucket = ini->Find_Section(section))
         for (auto* entry = bucket->EntryList.First(); entry && entry->Is_Valid(); entry = entry->Next())
-            if (entry->Value) visit(data,entry->Value);
+            if (const auto* text = Keys ? entry->Entry : entry->Value) visit(data,text);
     ini->Reset();
 }
+constexpr YR_ListEntriesV1 Entries = VisitSection<false>;
 const YR_RefundV1* Refunds() {
     return Lookup<YR_RefundV1>(YR_REFUND_SERVICE,1);
 }
@@ -143,12 +177,8 @@ const YR_BuildSpeedV1* Speed() {
 int32_t __cdecl FindBuilding(const char* name) {
     return BuildingTypeClass::From_Name(name);
 }
-int32_t __cdecl Count(const void* owner, int32_t index) {
-    if (!owner || index < 0 || index >= BuildingTypes.Count()) return 0;
-    return static_cast<const HouseClass*>(owner)->ABQuantity.Peek(index);
-}
 int32_t __cdecl HasEntry(void* context, uint32_t source, const char* section, const char* key) {
-    auto* ini = source == YR_INI_MAP ? static_cast<CCINIClass*>(context) :
+    auto* ini = source == YR_INI_MAP ? ConfigView::Map(context) :
         source == YR_INI_RULES ? RuleINI : nullptr;
     if (!ini || !section || !key) return 0;
     ini->Reset();
@@ -161,19 +191,80 @@ bool Offline() {
     return !Session.Play && !Session.Record && !YR::Spawn::Replay::Playing() &&
         (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
 }
+
+// V1 reads MAP then RULES on zero length. The legacy engineer parser treats
+// an explicitly empty map field exactly like an invalid percentage: use
+// General for that field, without falling back to the earlier building rule.
+int32_t __cdecl ReadEngineer(void* raw, uint32_t source, const char* section, const char* key,
+    char* buffer, uint32_t capacity) {
+    const auto& config = *static_cast<const YR_SidebarConfigV2*>(raw);
+    if (source == YR_INI_RULES && HasEntry(config.context, YR_INI_MAP, section, key)) {
+        if (buffer && capacity) *buffer = 0;
+        return 0;
+    }
+    return config.read(config.context, source, section, key, buffer, capacity);
+}
 }
 
+const YR_IniKeysV1* IniKeys() noexcept {
+    static const YR_IniKeysV1 api{sizeof(api),VisitSection<true>};
+    return &api;
+}
 bool RulesActive() noexcept {
     return revision && revision == GameModule().ServiceRevision() && Offline();
 }
 bool QueueBuildings() noexcept {
     return queueBuildings && RulesActive();
 }
-bool HaveRulesServices() {
-    return TechnoPolicy::Available() || (Providers() && Adjacency()) || Gate() || Crew() || Engineer() || Speed() || Recruitment() ||
+static const YR_AttachEffectV1* AttachAPI() {
+    const auto* api=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
+    return api && api->reset && api->begin && api->bind && api->rule && api->binding && api->enabled ? api : nullptr;
+}
+static const YR_InterceptorV1* Interceptors() {
+    auto* a=Lookup<YR_InterceptorV1>(YR_INTERCEPTOR_SERVICE,1);
+    return a && a->reset && a->configure && a->weapon ? a : nullptr;
+}
+static bool HaveTypeRules() {
+    if (Phase3Rules::Available()) return true;
+    if (Interceptors()) return true;
+    if (AttachAPI() || Shield::Api()) return true;
+    return CounterApi() || TechnoPolicy::Available() || (Providers() && Adjacency()) || Gate() || Crew() || Engineer() || Speed() || Recruitment() ||
         QueuePolicy() || Refunds() || Income() || Reactor() || DispatchService() || Sites();
 }
+bool HaveRulesServices() {
+    return HaveTypeRules() || Actions() || Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1);
+}
+bool HaveSuperActions() { return RulesActive() && (Phase3Rules::HasDelivery() || Phase3Rules::HasLimboKill() || CounterApi() || (Actions() && Actions()->action)); }
+void ConfigureSuperAction(const YR_SidebarConfigV2& config,const SuperWeaponTypeClass& type) {
+    Phase3Rules::Super(config,HasEntry,type);
+    if (type.Type==SUPER_SPY_PLANE || type.Type==SUPER_PARA_DROP || type.Type==SUPER_AMER_PARA_DROP) {
+        YR_AirRouteV1 route{};
+        if (Policies::AirRoute(config,HasEntry,type.Name(),route)) Heading::BindRoute(type,route);
+    }
+    Environment::Bind(config,HasEntry,type.Name());
+    if (const auto* c=CounterApi()) {
+        Counters::Bind(type.Name(),type.HeapID,false);
+        c->section(&config,type.Name(),HasEntry,VisitSection<true>);
+        Counters::mask=c->events();
+    }
+    if (Actions() && Actions()->action && Actions()->action(&config,type.Name(),HasEntry) == YR_SUPER_SAVE)
+        saveActions.insert(&type);
+}
+bool IsSaveAction(const SuperWeaponTypeClass& type) {
+    return !saveActions.empty() && RulesActive() && saveActions.contains(&type);
+}
 bool BeginRules(const YR_SidebarConfigV2& config) {
+    UpgradeWork::Clear();
+    RuleViews::Clear();
+    Phase3Rules::Clear();
+    TechnoRefs::ClearTypes();
+    Counters::Reset();
+    Units::ResetTypes();
+    if (const auto* e=Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);e && e->reset) e->reset();
+    ResetObservationWeapons();
+    WeaponPolicy::ResetPursuit();
+    saveActions.clear();
+    MissionActions::CancelSuperSave();
     Placing::Clear();
     resetRange();
     Lines::Clear();
@@ -183,12 +274,18 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     queueBuildings = false;
     if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
     const bool policy = TechnoPolicy::Begin();
-    if (policy) MapRules::Configure(static_cast<CCINIClass*>(config.context));
-    if (!Offline() || !HaveRulesServices()) return policy;
+    if (policy) MapRules::Configure(ConfigView::Map(config.context));
+    if (!Offline()) return policy;
     // Launcher recording has its own switch. Decide before the first order,
     // even though its writer only opens later in scenario initialization.
     if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->recordReplay && cfg->mode != YR::Spawn::Mode::Load)
         return policy;
+    if (!HaveTypeRules()) {
+        // Event-only providers need the session guard, not a type registry pass.
+        if (Actions() || Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1))
+            revision = GameModule().ServiceRevision();
+        return policy;
+    }
     if (auto* refund = Refunds(); refund && refund->configure) refund->configure(refund->state,&config);
     auto* range=Range();
     auto* filter=Providers();
@@ -217,12 +314,29 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     if (auto* crew = Crew(); crew && crew->configure) crew->configure(crew->state, &config);
     if (auto* gate = Gate(); gate && gate->reset) gate->reset(gate->state);
     revision = GameModule().ServiceRevision();
-    Placing::Configure(static_cast<CCINIClass*>(config.context));
+    if (const auto* effects=AttachAPI()) effects->begin(&config,HasEntry,VisitSection<true>);
+    if (auto* a=Interceptors()) a->reset();
+    if (const auto* counters=CounterApi()) counters->begin(&config,HasEntry,VisitSection<true>);
+    Environment::Begin(config,HasEntry,VisitSection<true>);
+    Shield::Begin(config,Entries);
+    Phase3Rules::Begin(config,HasEntry);
+    RuleViews::Begin(config,Entries);
+    if (const auto* api=Directional::Service()) api->begin(&config);
+    Placing::Configure(ConfigView::Map(config.context));
     return true;
 }
 void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& type) {
+    if (revision && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
+        UpgradeWork::Configure(config,HasEntry,static_cast<const BuildingTypeClass&>(type));
+        Core::BindEffects(config,static_cast<const BuildingTypeClass&>(type),HasEntry);
+    }
+    Phase3Rules::Type(config,HasEntry,type);
+    RuleViews::BindType(config,type);
     TechnoPolicy::Configure(config,type);
     if (!revision) return;
+    TechnoRefs::BindType(config,type);
+    if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(&config,HasEntry,type.Name(),YR_AE_UNIT);
+    if (auto* a=Interceptors()) a->configure(&config,type.Name(),HasEntry);
     if (siteEnabled && type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
         Sites()->configure(&config,HasEntry,FindBuilding,0,type.Fetch_Heap_ID(),type.Name());
     if ((rangeEnabled || adjacencyEnabled) && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
@@ -264,15 +378,62 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
     }
     if (auto* gate = Gate(); gate && gate->configure_type)
         gate->configure_type(gate->state,&config,type.Name(),FindBuilding,HasEntry);
+    Units::IndexType(type,config);
+    Placing::BindVisual(config,type);
+    if (type.Fetch_RTTI()==RTTI_UNIT)
+        if (const auto* api=Directional::Service()) api->vehicle(&config,type.Name());
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
+        if (const auto* e=Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);e && e->configure)
+            e->configure(&config,FindBuilding,type.Fetch_Heap_ID(),type.Name());
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) Environment::BindFoundation(config,HasEntry,type.Name());
+    Environment::Bind(config,HasEntry,type.Name(),true);
+    Shield::Bind(config,type);
+    if (const auto* c=CounterApi()) {
+        Counters::BindProduct(type,config,HasEntry);
+        if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) Counters::Bind(type.Name(),type.Fetch_Heap_ID(),true);
+        c->section(&config,type.Name(),HasEntry,VisitSection<true>);
+    }
+    if (type.Fetch_RTTI()==RTTI_INFANTRYTYPE) WeaponPolicy::BindInfantry(config,type);
     if (auto* speed = Speed(); speed && speed->configure_type)
         speed->configure_type(speed->state,&config,type.Name());
     if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE)
-        if (auto* engineer = Engineer(); engineer && engineer->configure_type)
-            engineer->configure_type(engineer->state,&config,type.Name());
+        if (auto* engineer = Engineer(); engineer && engineer->configure_type && config.read) {
+            auto view = config;
+            const YR_SidebarConfigV2 overlay{config.side, &view, ReadEngineer, nullptr};
+            engineer->configure_type(engineer->state,&overlay,type.Name());
+        }
 }
 void FinalizeRules(const YR_SidebarConfigV2& config) {
-    TechnoPolicy::ConfigureWarheads(config);
-    TechnoPolicy::ConfigureWeapons(config);
+    UpgradeWork::Finalize();
+    const auto* weapon = revision ? Lookup<YR_WeaponPolicyV1>(YR_WEAPON_POLICY_SERVICE,1) : nullptr;
+    const auto* counters=revision ? CounterApi() : nullptr;
+    const auto* unit=revision ? Units::Policy() : nullptr;
+    const auto warhead=+[](const YR_SidebarConfigV2* view,const char* name) {
+        RuleViews::BindImpact(*view,name);
+        Shield::Warhead(*view,name);
+        if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(view,HasEntry,name,YR_AE_WARHEAD);
+        if (const auto* api=Directional::Service()) api->warhead(view,name);
+        if (const auto* api=Units::Policy();api && api->warhead) api->warhead(view,name);
+        Environment::Bind(*view,HasEntry,name);
+        if (const auto* api=WeaponPolicy::Service(); api && api->warhead) api->warhead(view,name);
+        if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
+    };
+    const auto bind=+[](const YR_SidebarConfigV2* view,const char* name,int32_t range,int32_t index) {
+        Sea::Weapon(*view,name,index);
+        Phase3Rules::Weapon(*view,HasEntry,name,index);
+        RuleViews::BindWeapon(*view,name,index);
+        if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(view,HasEntry,name,YR_AE_WEAPON);
+        Environment::Bind(*view,HasEntry,name);
+        if (const auto* api=Units::Policy(); api && api->weapon) api->weapon(view,name,range);
+        const bool indexWeapon=WeaponPolicy::Service() || CounterApi();
+        if (indexWeapon || Phase3Rules::HasBeam()) BindObservationWeapon(view,name,index,indexWeapon);
+        if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
+    };
+    const auto* effects=revision ? AttachAPI() : nullptr;
+    const bool attachEnabled=effects && effects->enabled();
+    TechnoPolicy::ConfigureWarheads(config,unit || weapon || counters || attachEnabled || Shield::enabled || RuleViews::HaveImpacts() || (revision && Directional::Service()) ? warhead : nullptr);
+    TechnoPolicy::ConfigureWeapons(config,unit || weapon || counters || attachEnabled || RuleViews::HaveWeapons() || Phase3Rules::HasBeam() ? bind : nullptr);
+    if (counters) Counters::mask=counters->events();
     TechnoPolicy::Finalize();
     if (!revision) return;
     auto* api = Recruitment();
@@ -290,6 +451,20 @@ bool SameRecruit(const TechnoTypeClass* a, const TechnoTypeClass* b) {
     return api && api->same && api->same(api->state,kind,a->Fetch_Heap_ID(),b->Fetch_Heap_ID());
 }
 void EndRules() {
+    Units::ClearHubTimers();
+    RuleViews::Clear();
+    Phase3Rules::Clear();
+    if (const auto* api=Directional::Service()) api->begin(nullptr);
+    Environment::Clear();
+    UpgradeWork::Clear();
+    Shield::Clear();
+    Counters::Reset();
+    Units::ResetTypes();
+    if (const auto* e=Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);e && e->reset) e->reset();
+    ResetObservationWeapons();
+    WeaponPolicy::ResetPursuit();
+    saveActions.clear();
+    MissionActions::CancelSuperSave();
     Placing::Clear();
     resetRange();
     Lines::Clear();
@@ -297,6 +472,9 @@ void EndRules() {
     if (auto* d = DispatchService(); d && d->configure) d->configure(d->state,nullptr,nullptr,0);
     queueBuildings = false;
     revision = 0;
+    TechnoRefs::ClearTypes();
+    if (auto* effects=AttachAPI()) effects->reset();
+    if (auto* a=Interceptors()) a->reset();
     aliases = false;
     if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
     if (auto* crew = Crew(); crew && crew->configure) crew->configure(crew->state,nullptr);
@@ -308,7 +486,8 @@ void EndRules() {
 bool ProductionAllowed(const HouseClass& owner, const TechnoTypeClass& type) {
     if (!RulesActive()) return true;
     auto* gate = Gate();
-    return !gate || !gate->allows || gate->allows(gate->state,type.Name(),&owner,Count);
+    return !gate || !gate->allows ||
+        ProductionCallbacks::Allows(*gate,type.Name(),owner,BuildingTypes.Count());
 }
 void ActiveBuildingChanged(HouseClass& owner, int index) {
     if (!RulesActive()) return;
@@ -316,6 +495,9 @@ void ActiveBuildingChanged(HouseClass& owner, int index) {
         owner.Production_Status_Changed();
 }
 bool KeepEmptyRule(const char* key) {
+    if (Phase3Rules::KeepEmptyLimboKill(key)) return true;
+    if (key && (!_stricmp(key,"EngineerCaptureLevel") || !_stricmp(key,"EngineerDamage") ||
+        !_stricmp(key,"EngineerDetected.EVA")) && Engineer()) return true;
     if (auto* s=Sites(); s && s->keep_empty && s->keep_empty(key)) return true;
     if (auto* r=Range(); r && r->keep_empty && r->keep_empty(key)) return true;
     if (auto* f=Providers(); f && f->keep_empty && f->keep_empty(key)) return true;
@@ -330,7 +512,7 @@ bool KeepEmptyRule(const char* key) {
 namespace Site {
 bool Enabled(const HouseClass& h,const BuildingTypeClass& t) {
     if (!siteEnabled || !RulesActive() || !h.Class || t.IsWall || t.IsFirestormWall ||
-        t.ToOverlay || t.PowersUpBuilding[0]) return false;
+        t.ToOverlay || t.PowersUpBuilding[0] || Units::Universal(t.Name())) return false;
     if (h.Is_Human_Player()) return Sites()->enabled(int(h.Class->Side),t.HeapID);
     auto* ai=Lookup<YR_SiteAIV1>(YR_SITE_AI_SERVICE,1);
     return ai && ai->enabled && ai->enabled(int(h.Class->Side),t.HeapID);
@@ -342,6 +524,7 @@ void BindAI(FactoryClass& f) {
         obj->House!=h || obj->Fetch_RTTI()!=RTTI_BUILDING || f.Completion()!=0) return;
     auto* t=static_cast<BuildingClass*>(obj)->Class;
     if (t && Enabled(*h,*t)) f.Bind_AI_Site();
+    else if (t) Core::BindYard(f);
 }
 // Use the saved product link once placed, even on a rules reload.
 FactoryClass* Order(const BuildingClass& b) {
@@ -393,7 +576,7 @@ BuildingClass* Waiting(FactoryClass* f) {
     if (!b->House || !b->Class || b->House!=f->Get_House() || !b->House->Is_Human_Player() ||
         (b->House->Fetch_Factory(RTTI_BUILDINGTYPE,b->Class->Naval,b->Class->BuildCat)!=f &&
          Lines::FoundationFactory(*b)!=f)) return nullptr;
-    return Enabled(*b->House,*b->Class) ? b : nullptr;
+    return (Core::NeedsPlacement(*f) || Enabled(*b->House,*b->Class)) ? b : nullptr;
 }
 bool Prompt(FactoryClass* f,int id) {
     auto* b=Waiting(f);

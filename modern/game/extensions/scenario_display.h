@@ -12,6 +12,18 @@ typedef struct YR_ScenarioDisplayV1 {
     // Only local presentation. The view expires on return. Null clears the session.
     void (__cdecl *configure)(void*, const YR_SidebarConfigV2*);
 } YR_ScenarioDisplayV1;
+// Optional tail of yr.scenario.display v1. Strings and output storage are
+// borrowed for one call. A negative time means no live sample is available.
+typedef struct YR_ObserverTipV1 {
+    const wchar_t *name, *description, *cost_label, *time_label, *power_label;
+    int32_t cost, seconds, power;
+} YR_ObserverTipV1;
+typedef struct YR_ObserverTipTextV1 { wchar_t text[2048]; } YR_ObserverTipTextV1;
+typedef struct YR_ScenarioObserverV1 {
+    YR_ScenarioDisplayV1 base;
+    // Return 1 for plain, terminated text or 0 for the host fallback.
+    int32_t (__cdecl *observer_tip)(const YR_ObserverTipV1*, YR_ObserverTipTextV1*);
+} YR_ScenarioObserverV1;
 typedef struct YR_CreditTextV1 {
     uint32_t struct_size;
     void* state;

@@ -19,6 +19,9 @@
 
 #ifdef YR_MODERN_BUILD
 #include <cstdint>
+#if defined(_WIN64)
+#include "game/extensions/archive_file.h"
+#endif
 #endif
 
 // SYNTHETIC: GAMEMD 0x004739D0 SYMBOL
@@ -121,6 +124,14 @@ int CCFileClass::Size(void)
 {
 	if (Is_Resident()) return(Data.Get_Size());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!BASECLASS::Is_Open()) {
+		if (auto resolve=GameExtensions::LooseAssets::resolve) {
+			const auto n=resolve(File_Name(),nullptr,0);
+			if (n>0 || (n<0 && !BASECLASS::Is_Available())) return n>0 ? n : -n;
+		}
+	}
+#endif
 	if (!BASECLASS::Is_Available()) {
 		int length = 0;
 		MFCD::Offset(File_Name(), NULL, NULL, NULL, &length);
@@ -137,6 +148,9 @@ bool CCFileClass::Is_Available(int)
 		Availability = 1;
 		return(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto resolve=GameExtensions::LooseAssets::resolve; resolve && resolve(File_Name(),nullptr,0)) return true;
+#endif
 	if (MFCD::Offset(File_Name())) {
 		Availability = 1;
 		return(true);
@@ -159,7 +173,11 @@ bool CCFileClass::Is_Open(void) const
 // FUNCTION: GAMEMD 0x00473CE0
 void CCFileClass::Close(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Data=::Buffer();
+#else
 	new(&Data) ::Buffer;
+#endif
 	Position = 0;
 	BASECLASS::Close();
 }
@@ -169,9 +187,39 @@ int CCFileClass::Open(int rights)
 {
 	Close();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool triedLoose=false;
+	bool archiveCandidate=false;
+	if (rights==READ) {
+		if (auto resolve=GameExtensions::LooseAssets::resolve) {
+			const int n=resolve(File_Name(),nullptr,0);
+			if (n<0 && BASECLASS::Is_Available()) {
+				if (BASECLASS::Open(rights)) return true;
+				BASECLASS::Close();
+				triedLoose=true;
+			}
+			if (n!=0 && n>=-1048576 && n<=1048576) {
+				archiveCandidate=true;
+				const auto bytes=n>0 ? n : -n;
+				// Buffer owns the copy. An open stream survives DLL unload.
+				try { new(&Data) ::Buffer(bytes); }
+				catch (...) { new(&Data) ::Buffer; }
+				if (Data.Get_Buffer() && resolve(File_Name(),Data.Get_Buffer(),bytes)==bytes) return true;
+				Data=::Buffer();
+			}
+		}
+	}
+	// A failed loose open must not mask the package or native MIX stream.
+	if (!triedLoose && ((rights & WRITE) || BASECLASS::Is_Available())) {
+		if (BASECLASS::Open(rights)) return true;
+		if (!archiveCandidate) return false;
+		BASECLASS::Close();
+	}
+#else
 	if ((rights & WRITE) || BASECLASS::Is_Available()) {
 		return(BASECLASS::Open(rights));
 	}
+#endif
 
 	MFCD * mixfile = NULL;
 	void * pointer = NULL;

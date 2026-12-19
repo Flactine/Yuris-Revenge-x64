@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "protocol_grid.h"
+#include "counter_runtime.h"
+#include "rules_session.h"
+#include "stringtable.h"
+#include "house.h"
+#include <cwchar>
+
+namespace GameExtensions::Choices {
+namespace {
+using Box=protocol_grid::Cell;
+constexpr unsigned slot=YR::Display::BattleHud::ProtocolSlot;
+struct Card {char id[64];bool enabled,confirm;};
+struct State {
+    uint64_t revision{};
+    int owner=-1,page=0,armed=-1,pending=-1;
+    bool open{},visible{};
+    char request[64]{};
+    protocol_grid::Layout grid{};
+    Card cards[48]{};
+} s;
+bool Inside(Box r,int x,int y) {return x>=r.x && y>=r.y && x<r.x+r.w && y<r.y+r.h;}
+int Color(int rgb) {return DSurface::Build_Hicolor_Pixel(rgb>>16,(rgb>>8)&255,rgb&255);}
+void Fill(Surface& dst,Box b,int rgb) {
+    dst.Fill_Rect(Rect(b.x,b.y,b.w,b.h),Color(rgb));
+}
+void Label(Surface& dst,Box b,int y,const wchar_t* label,int color) {
+    const Rect area(b.x+2,b.y+y,b.w-4,17);
+    const Point2D pt(area.Width/2,0);
+    Simple_Text_Print_Wide(label,&dst,&area,&pt,Color(color),TBLACK,
+        TextPrintType(TPF_8POINT|TPF_FULLSHADOW|TPF_CENTER),1);
+}
+const wchar_t* Local(const char* key,const wchar_t* fallback) {
+    if (!key || !*key) return fallback;
+    const auto* text=StringTable::LoadString(key,nullptr,__FILE__,__LINE__);
+    return text && *text && wcsncmp(text,L"MISSING:",8)?text:fallback;
+}
+bool Read(YR_CounterViewV1& view) {
+    return Counters::Active(YR_CT_PANEL) && PlayerPtr && !PlayerPtr->IsDefeated &&
+        (Counters::Run(YR_CT_PANEL,PlayerPtr,nullptr,nullptr,nullptr,0,nullptr,nullptr,-1,-1,&view)&YR_CT_HANDLED) &&
+        view.count>0 && view.count<=4096;
+}
+}
+void Reset() {
+    YR::Display::battleHud.mask&=~(1u<<slot);
+    s={};
+}
+bool Status(int* points,int* progress) {
+    YR_ProtocolViewV1 snapshot{{sizeof(snapshot)},0,0};
+    auto& view=snapshot.base;
+    if (!Read(view) || !view.button) return false;
+    if (points) *points=view.points;
+    if (progress) *progress=view.experience;
+    return true;
+}
+bool Open() {
+    if (!Status(nullptr,nullptr)) return false;
+    s.open=true;
+    s.owner=int(PlayerPtr->HeapID);s.revision=ServiceRevision();
+    return true;
+}
+bool Hit(int x,int y) {
+    return s.visible && (s.open || Inside(s.grid.button,x,y));
+}
+bool Wheel(bool up) {
+    if (!s.visible || !s.open) return false;
+    s.page=(std::clamp)(s.page+(up?-1:1),0,s.grid.pages-1);
+    s.armed=-1;
+    return true;
+}
+bool Mouse(int x,int y,bool left) {
+    if (!Hit(x,y)) return false;
+    if (!left) {s.open=false;s.armed=-1;return true;}
+    if (!s.open) {Open();return true;}
+    int item=s.grid.hit(x,y);
+    if (item==-3 || item==-4) return Wheel(item==-3);
+    if (item<0) {
+        if (item!=-2) s.open=false;
+        s.armed=-1;
+        return true;
+    }
+    auto& card=s.cards[item-s.grid.page*s.grid.cols*s.grid.rows];
+    if (!card.enabled || !card.id[0] || s.pending>=0) return true;
+    if (card.confirm && s.armed!=item) {s.armed=item;return true;}
+    s.armed=-1; s.pending=item;
+    strcpy_s(s.request,card.id);
+    return true;
+}
+void Draw() {
+    if (!Counters::Active(YR_CT_PANEL)) {if (s.visible) Reset();return;}
+    auto* dst=HudSurface();
+    if (!dst || !PlayerPtr || TacticalRect.Width<320 || TacticalRect.Height<200) {Reset();return;}
+    if (s.owner!=int(PlayerPtr->HeapID) || s.revision!=ServiceRevision()) {
+        Reset();s.owner=PlayerPtr->HeapID;s.revision=ServiceRevision();
+    }
+    YR_ProtocolStatusV1 status{{{sizeof(status)},1,0},0,0};
+    auto& snapshot=status.base;
+    auto& view=snapshot.base;
+    if (!Read(view) || !view.button) {Reset();return;}
+    if (snapshot.open_requested) s.open=true;
+    s.grid=protocol_grid::make(TacticalRect.X,TacticalRect.Y,TacticalRect.Width,TacticalRect.Height,
+        view.columns,view.lines,s.page,view.count);
+    s.page=s.grid.page;
+    s.visible=true;
+    const auto& g=s.grid;
+    wchar_t label[128]{};
+    const auto region=s.open ? g.body:g.button;
+    Fill(*dst,region,0x112536);
+    const int seconds=view.cooldown>0 ? protocol_grid::Seconds(view.cooldown,Tips::TimerRate()) : 0;
+    auto progress=[&](Box b) {
+        if (view.cooldown<=0 || status.cooldown_total<view.cooldown) return;
+        b.y+=b.h-3;b.h=2;
+        b.w=int(int64_t(b.w)*(status.cooldown_total-view.cooldown)/status.cooldown_total);
+        if (b.w>0) Fill(*dst,b,0x42b8c9);
+    };
+    if (!s.open) {
+        progress(g.button);
+        if (view.cooldown>0) swprintf_s(label,L"\u534f\u8bae %d:%02d",seconds/60,seconds%60);
+        else swprintf_s(label,L"\u534f\u8bae  %d",view.points);
+        Label(*dst,g.button,3,label,0xffd77a);
+    } else {
+        YR_ChoiceV1 rows[48]{};
+        view.first=g.cols*g.rows*g.page;
+        view.capacity=g.cols*g.rows;
+        view.rows=rows;
+        if (!Read(view)) {Reset();return;}
+        Box title=g.body;title.w-=g.close.w;
+        swprintf_s(label,L"%.36ls   %d",Local(view.title,L"\u534f\u8bae"),view.points);
+        Label(*dst,title,5,label,0xffd77a);
+        Label(*dst,g.close,4,L"\u5173\u95ed",0xe8edf2);
+        Label(*dst,g.prev,3,L"<",0xffd77a);
+        Label(*dst,g.next,3,L">",0xffd77a);
+        Box foot{g.prev.x+g.prev.w,g.prev.y,g.body.w-g.prev.w-g.next.w,g.prev.h};
+        progress(foot);
+        if (view.cooldown) swprintf_s(label,L"\u51b7\u5374 %d:%02d",seconds/60,seconds%60);
+        else swprintf_s(label,L"%d / %d",g.page+1,g.pages);
+        Label(*dst,foot,3,label,0xf1f6f7);
+        // Rendering needs the visible rows only. Store IDs by value so an
+        // unload between drawing and the input event never retains DLL data.
+        const int count=(std::min)(view.capacity,view.count-view.first);
+        for (int i=0;i<count;++i) {
+            auto b=g.item(i); b.x+=2;b.y+=2;b.w-=4;b.h-=4;
+            auto& row=rows[i];
+            auto& card=s.cards[i];card={};
+            if (!row.id || !*row.id || strnlen(row.id,64)>=64) continue;
+            strcpy_s(card.id,row.id);
+            card.enabled=row.enabled!=0;card.confirm=row.confirm!=0;
+            const bool armed=s.armed==view.first+i;
+            Fill(*dst,b,armed?0x74542a:card.enabled?0x225464:0x263646);
+            swprintf_s(label,L"%hs",card.id);
+            Label(*dst,b,2,armed?L"\u518d\u6b21\u70b9\u51fb\u786e\u8ba4":Local(row.title,label),card.enabled?0xffedbd:0x99adbc);
+            if (status.used&(uint64_t(1)<<i)) swprintf_s(label,L"\u5df2\u4f7f\u7528");
+            else swprintf_s(label,L"%d/%d  %d\u70b9  $%d",row.level,row.levels,row.points,row.cash);
+            Label(*dst,b,b.h-19,label,card.enabled?0xd0f3ff:0x93a7b5);
+        }
+    }
+    PublishHud(region.x,region.y,region.w,region.h,slot);
+}
+}
+namespace GameExtensions::Counters {
+void DispatchChoice(HouseClass& owner) {
+    auto& s=Choices::s;
+    if (s.pending<0 || &owner!=PlayerPtr) return;
+    const int index=s.pending;
+    s.pending=-1;
+    if (s.owner==int(owner.HeapID) && s.revision==ServiceRevision() && !owner.IsDefeated)
+        Run(YR_CT_PICK,&owner,s.request,nullptr,nullptr,index);
+}
+}

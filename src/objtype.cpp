@@ -274,6 +274,28 @@ void FUN_005F77F0(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The single-candidate part of Who_Can_Build_Me. A paid building may
+// borrow a physical exit without substituting the house's building list,
+// rerunning the build-limit check or requiring an empty factory.
+static bool Producer_Matches(BuildingClass const& b, HouseClass const& house, ObjectTypeClass const& type,
+	int kind, int ownable, TechnoTypeClass const* airportProduct, bool needsPower, bool legal)
+{
+	return !b.IsInLimbo && b.Class->ToBuild==kind &&
+		(!airportProduct || GameExtensions::Airport::Allows(*b.Class,*airportProduct)) &&
+		(!needsPower || (b.IsOn && !b.EMPLockRemaining)) &&
+		b.Mission!=MISSION_DECONSTRUCTION && b.MissionQueue!=MISSION_DECONSTRUCTION &&
+		(!legal || b.House->Can_Build(&type,true,true)>0) &&
+		(house.IsHuman || (b.Class->Get_Ownable() & ownable));
+}
+
+bool GameExtensions::Lines::NativeBuildingExit(const BuildingClass& b,const TechnoTypeClass& type)
+{
+	return !b.Class->Naval && Producer_Matches(b,*b.House,type,RTTI_BUILDINGTYPE,type.Get_Ownable(),nullptr,false,false) &&
+		!Replaces(b,type);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F7900
 BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopower, bool legal, HouseClass * house) const
 {
@@ -289,19 +311,8 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 	for (int index = 0; index < count; index++) {
 		BuildingClass * building = house->Buildings[index];
 
-		if (!building->IsInLimbo &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			building->Class->ToBuild == factoryKind &&
-			(!productType || GameExtensions::Airport::Allows(*building->Class,*productType)) &&
-			(!needsnopower || (building->IsOn && !building->EMPLockRemaining)) &&
-#else
-			building->Class->ToBuild == RTTI &&
-			(!needsnopower || building->IsOn) &&
-#endif
-			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
-			(!legal || building->House->Can_Build(this, true, true) > 0) &&
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			(house->IsHuman || (building->Class->Get_Ownable() & ownable))) {
+		if (Producer_Matches(*building,*house,*this,factoryKind,ownable,productType,needsnopower,legal)) {
 			if ((RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE || RTTI == RTTI_AIRCRAFTTYPE || RTTI == RTTI_BUILDINGTYPE) &&
 				GameExtensions::Lines::Replaces(*building, *static_cast<TechnoTypeClass const *>(this))) continue;
 			if (RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE) {
@@ -316,6 +327,11 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 				}
 			}
 #else
+		if (!building->IsInLimbo &&
+			building->Class->ToBuild == RTTI &&
+			(!needsnopower || building->IsOn) &&
+			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
+			(!legal || building->House->Can_Build(this, true, true) > 0) &&
 			(building->Class->Get_Ownable() & ownable)) {
 #endif
 

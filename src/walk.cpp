@@ -278,6 +278,18 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				}
 
 				MoveType move = LinkedTo->Can_Enter_Cell(&Map[cell], dir, LinkedTo->Get_Cell_Height(), NULL, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Hold before consuming the first step onto the foundation.
+				// Never reserve an occupied spot or poll the full building list.
+				if (move == MOVE_OK && LinkedTo->Get_Mission() == MISSION_CAPTURE &&
+					LinkedTo->NavCom && LinkedTo->Fetch_RTTI()==RTTI_INFANTRY &&
+					next.Cell_Building() == LinkedTo->NavCom &&
+					static_cast<InfantryClass*>(LinkedTo)->Wait_At_Entrance()) {
+					IsReallyMoving = false;
+					LinkedTo->Stop_Movement_Animation();
+					return;
+				}
+#endif
 				if (move != MOVE_OK) {
 					IsReallyMoving = false;
 					LinkedTo->Stop_Movement_Animation();

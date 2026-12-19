@@ -4,6 +4,7 @@
 #include "anim.h"
 #include "blight.h"
 #include "bullet.h"
+#include "game/extensions/observation_runtime.h"
 #include "bullettype.h"
 #include "particle.h"
 #include "capmgr.h"
@@ -316,6 +317,28 @@ void Restoring(AbstractClass* receiver, bool factoryOwned) {
     r.factoryOwned = factoryOwned;
     r.Queue(registry.loading);
     Swizzler.FinishObjectLinks = FinishRestore;
+}
+
+void RedirectIncoming(TechnoClass& victim,BulletClass& flare)
+{
+    auto& registry=State();
+    const auto key=reinterpret_cast<std::uintptr_t>(static_cast<AbstractClass*>(&victim));
+    const Order cutoff=registry.last;
+    Order cursor=0;
+    // Only subscriptions to this victim. Assignment invalidates the current
+    // edge; restart at the next registration, never walk the bullet array.
+    for (;;) {
+        registry.Flush();
+        const auto it=registry.incoming.upper_bound({key,cursor});
+        if (it==registry.incoming.end() || it->first.first!=key || it->first.second>cutoff) break;
+        cursor=it->first.second;
+        auto* obj=it->second.object;
+        if (obj->Fetch_RTTI()!=RTTI_BULLET) continue;
+        auto* b=static_cast<BulletClass*>(obj);
+        auto* source=b->Firing_Unit();
+        if (b!=&flare && b->TarCom==&victim && source && source->House &&
+            victim.House && !source->House->Is_Ally(victim.House)) b->Assign_Target(&flare);
+    }
 }
 
 unsigned Dispatch(const AbstractClass* target, bool all) {

@@ -17,6 +17,7 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/extensions/unit_runtime.h"
 #include "persistence/load_reference.h"
 #endif
 #include "partsys.h"
@@ -67,6 +68,12 @@ DynamicVectorClass<CaptureManagerClass *> CaptureManagerArray;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include <memory>
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/unit_spawn.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/slot_runtime.h"
+#include "game/extensions/unit_nearby.h"
+#include <vector>
 #endif
 
 // FUNCTION: GAMEMD 0x004717D0
@@ -76,6 +83,9 @@ CaptureManagerClass::CaptureManagerClass(TechnoClass * owner, int damage, bool i
 	Owner(owner)
 {
 	MaxControlNodes = damage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TransferDelay = 0;
+#endif
 	InfiniteMindControl = infinite;
 	OverloadDeathSoundPlayed = false;
 	OverloadDamageDelay = 30;
@@ -90,6 +100,9 @@ CaptureManagerClass::CaptureManagerClass(void) :
 {
 	Owner = 0;
 	MaxControlNodes = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TransferDelay = 0;
+#endif
 	InfiniteMindControl = false;
 	OverloadDeathSoundPlayed = false;
 	OverloadDamageDelay = 30;
@@ -114,22 +127,154 @@ CaptureManagerClass::~CaptureManagerClass(void)
 	CaptureManagerArray.Delete(this);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void GameExtensions::Units::Handoff(TechnoClass& firer,TechnoClass& target,int mode)
+{
+	if (!RulesActive() || !firer.IsActive || !target.IsActive || firer.Strength<=0 || target.Strength<=0 ||
+		firer.IsInLimbo || target.IsInLimbo || !firer.House) return;
+	if (mode==1 && (!target.MindControlledBy || target.MindControlledBy==&firer || firer.House!=target.House)) {
+		Counters::Slots::ReceivePending(firer,target);
+		return;
+	}
+	if (firer.House!=target.House) return;
+	auto* donor=mode==1 ? target.MindControlledBy : &firer;
+	auto* receiver=mode==1 ? firer.CaptureManager : target.CaptureManager;
+	auto* sender=donor ? donor->CaptureManager : nullptr;
+	if ((mode!=1 && mode!=2) || !receiver || !sender || sender==receiver) return;
+	// Native control nodes have no target-to-slot index. Inspect only
+	// this donor's list at detonation, preserving its order on transfer.
+	for (int i=0;i<sender->ControlNodes.Count();) {
+		if (receiver->CannotControlAnyMore()) return;
+		auto* node=sender->ControlNodes[i];
+		if (!node || !node->Unit || (mode==1 && node->Unit!=&target)) { ++i; continue; }
+		if (!receiver->Accept_Control(*sender,i)) ++i;
+		if (mode==1) return;
+	}
+	if (mode==2) Counters::Slots::TransferPending(firer,target,-1);
+}
+
+bool CaptureManagerClass::Accept_Control(CaptureManagerClass& sender, int index)
+{
+	const bool bySlot=Owner && GameExtensions::Counters::Slots::Controller(*Owner);
+	if (bySlot!=(sender.Owner && GameExtensions::Counters::Slots::Controller(*sender.Owner))) return false;
+	if (!GameExtensions::RulesActive() || this==&sender || !Owner || !sender.Owner || !Owner->House ||
+		Owner->House!=sender.Owner->House || Owner->CaptureManager!=this || sender.Owner->CaptureManager!=&sender ||
+		!Owner->IsActive || !sender.Owner->IsActive || Owner->IsInLimbo || sender.Owner->IsInLimbo ||
+		Owner->Strength<=0 || sender.Owner->Strength<=0 || Owner->Deactivated || Owner->IsUnderEMP() ||
+		Owner->MindControlledBy || Owner->MindControlledByHouse ||
+		(Owner->Fetch_RTTI()==RTTI_BUILDING && !Owner->IsPowerOnline()) ||
+		CannotControlAnyMore() ||
+		unsigned(index)>=unsigned(sender.ControlNodes.Count())) return false;
+	const auto* source = GameExtensions::Units::Traits(sender.Owner->Techno_Type_Class()->Name());
+	const auto* dest = GameExtensions::Units::Traits(Owner->Techno_Type_Class()->Name());
+	if (!source || !(source->flags & YR_CONTROL_SEND) || !dest || !(dest->flags & YR_CONTROL_RECEIVE)) return false;
+	auto* node = sender.ControlNodes[index];
+	if (!node || !node->Unit || node->Unit==Owner || node->Unit->MindControlledBy!=sender.Owner ||
+		!node->Unit->IsActive || node->Unit->IsInLimbo || node->Unit->Strength<=0 || !node->OriginalOwner) return false;
+	if (bySlot && !GameExtensions::Counters::Slots::Transfer(*sender.Owner,*Owner,*node->Unit,false)) return false;
+	if (node->Unit->House!=Owner->House || (!bySlot && GameExtensions::Counters::Active(YR_CT_MIND) &&
+		(GameExtensions::Counters::Run(YR_CT_MIND,Owner->House,Owner->Techno_Type_Class()->Name(),
+			Owner,node->Unit,ControlNodes.Count())&YR_CT_DENY))) return false;
+	// Keep the exact node (including OriginalOwner). No release, capture,
+	// score change or callback can interleave the two ownership updates.
+	if (!ControlNodes.Add(node)) return false;
+	sender.ControlNodes.Delete_Index(index);
+	node->Unit->MindControlledBy=Owner;
+	node->LinkDrawTimer=Rule->MindControlAttackLineFrames;
+	YR_LINKS_CHANGED(sender.Owner);
+	YR_LINKS_CHANGED(Owner);
+	if (bySlot) GameExtensions::Counters::Slots::Transfer(*sender.Owner,*Owner,*node->Unit,true);
+	GameExtensions::Units::TransferFeedback(*sender.Owner,false);
+	GameExtensions::Units::TransferFeedback(*Owner,true);
+	return true;
+}
+
+void CaptureManagerClass::Transfer_AI()
+{
+	if (TransferDelay>0) --TransferDelay;
+	if (Frame%15 || TransferDelay || !Owner || !Owner->House || Owner->IsInLimbo || !Owner->IsActive ||
+		CannotControlAnyMore()) return;
+	const auto* cfg = GameExtensions::Units::Traits(Owner->Techno_Type_Class()->Name());
+	if (!cfg || !cfg->control_count || cfg->control_range<=0 || cfg->control_range>40*CELL_LEPTON ||
+		!(cfg->flags & YR_CONTROL_RECEIVE) || Owner->Deactivated || Owner->IsUnderEMP() ||
+		Owner->MindControlledBy || Owner->MindControlledByHouse ||
+		(Owner->Fetch_RTTI()==RTTI_BUILDING && !Owner->IsPowerOnline())) return;
+	// Only the local cell/air bins every 15 ticks. Duplicate cells of one
+	// building and jumpjet overlaps must not consume two per-sender quotas.
+	struct Source { int distance,id; CaptureManagerClass* manager; };
+	std::vector<Source> sources;
+	GameExtensions::Units::Nearby(*Owner,Owner->Center_Coord().As_Cell(),1+cfg->control_range/CELL_LEPTON,
+		[&](TechnoClass& t) {
+			if (t.House!=Owner->House || !t.CaptureManager ||
+				(!t.CaptureManager->ControlNodes.Count() && !GameExtensions::Counters::Slots::HasConnections(t))) return false;
+			const auto* entry = GameExtensions::Units::Traits(t.Techno_Type_Class()->Name());
+			if (!entry || !(entry->flags & YR_CONTROL_SEND)) return false;
+			const int distance = Point2D(Owner->Center_Coord()).Distance_To(Point2D(t.Center_Coord()));
+			if (distance<=cfg->control_range) sources.push_back({distance,t.Fetch_ID(),t.CaptureManager});
+			return false;
+		});
+	std::sort(sources.begin(),sources.end(),[](const Source& a,const Source& b) {
+		return a.distance!=b.distance ? a.distance<b.distance : a.id<b.id;
+	});
+	CaptureManagerClass* last=nullptr;
+	for (const auto& source : sources) {
+		if (last==source.manager) continue;
+		last=source.manager;
+		int taken=0;
+		for (int i=last->ControlNodes.Count()-1; i>=0 && (cfg->control_count<0 || taken<cfg->control_count); --i) {
+			if (CannotControlAnyMore()) break;
+			if (Accept_Control(*last,i)) ++taken;
+		}
+		if (last->Owner && (cfg->control_count<0 || taken<cfg->control_count))
+			taken+=GameExtensions::Counters::Slots::TransferPending(*last->Owner,*Owner,
+				cfg->control_count<0 ? -1 : cfg->control_count-taken);
+		if (taken) {
+			TransferDelay=cfg->control_cooldown;
+			if (!(cfg->flags & YR_CONTROL_ALL) || CannotControlAnyMore()) return;
+		}
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00471A50
 void CaptureManagerClass::HandleOverload(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Transfer_AI();
+	const bool custom=Owner && GameExtensions::Counters::Slots::Controller(*Owner);
+	const double load=custom ? GameExtensions::Counters::Slots::NativeOverload(*Owner) : double(ControlNodes.Count());
+	if (custom && !(load>0.)) {
+		if (OverloadPipState>0) --OverloadPipState;
+		if (OverloadDamageDelay>0) --OverloadDamageDelay;
+		OverloadDeathSoundPlayed=false;
+		return;
+	}
+	if ((!custom && !InfiniteMindControl) || !Rule || !Rule->OverloadCount.Count() ||
+		!Rule->OverloadFrames.Count() || !Rule->OverloadDamage.Count()) return;
+#else
 	if (!InfiniteMindControl) return;
+#endif
 	if (OverloadPipState > 0) --OverloadPipState;
 	if (OverloadDamageDelay > 0) {
 		--OverloadDamageDelay;
 		return;
 	}
 	int stage = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	while (load > Rule->OverloadCount[stage]) {
+#else
 	while (ControlNodes.Count() > Rule->OverloadCount[stage]) {
+#endif
 		if (stage >= Rule->OverloadCount.Count() - 1) break;
 		++stage;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	OverloadDamageDelay = Rule->OverloadFrames[(std::min)(stage,Rule->OverloadFrames.Count()-1)];
+	int damage = Rule->OverloadDamage[(std::min)(stage,Rule->OverloadDamage.Count()-1)];
+#else
 	OverloadDamageDelay = Rule->OverloadFrames[stage];
 	int damage = Rule->OverloadDamage[stage];
+#endif
 	if (damage > 0) {
 		OverloadPipState = 10;
 		Owner->Take_Damage(damage, 0, Rule->C4Warhead, NULL, false, false, NULL);
@@ -160,6 +305,14 @@ bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 	if (techno == NULL) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool slots=Owner && GameExtensions::Counters::Slots::Controller(*Owner);
+	if (slots && techno->CurrentMission!=MISSION_DECONSTRUCTION && techno->CurrentMission!=MISSION_CONSTRUCTION &&
+		techno->MindControlledBy && techno->MindControlledBy->House==Owner->House &&
+		!techno->Techno_Type_Class()->ImmuneToPsionics && !techno->Has_Ability(ABILITY_PSIONICS_IMMUNE) &&
+		!(techno->BunkerLinkedItem && techno->RTTI==RTTI_UNIT) && !techno->IsIronCurtained())
+		return GameExtensions::Counters::Slots::CanLink(*Owner,*techno);
+#endif
 	if (techno->Owner_HouseClass() == Owner->Owner_HouseClass()) {
 		return false;
 	}
@@ -182,6 +335,13 @@ bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 	if (techno->IsIronCurtained()) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (slots) return techno->CurrentMission!=MISSION_DECONSTRUCTION && techno->CurrentMission!=MISSION_CONSTRUCTION &&
+		GameExtensions::Counters::Slots::CanLink(*Owner,*techno);
+	if (GameExtensions::Counters::Active(YR_CT_MIND) &&
+		(GameExtensions::Counters::Run(YR_CT_MIND,Owner->House,Owner->Techno_Type_Class()->Name(),
+			Owner,techno,ControlNodes.Count())&YR_CT_DENY)) return false;
+#endif
 	if (InfiniteMindControl || ControlNodes.Count() < MaxControlNodes || MaxControlNodes == 1) {
 		if (techno->CurrentMission == MISSION_DECONSTRUCTION || techno->CurrentMission == MISSION_CONSTRUCTION) {
 			return false;
@@ -202,7 +362,11 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 		return false;
 	}
 
-	if (MaxControlNodes == 1) {
+	if (MaxControlNodes == 1
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !GameExtensions::Counters::Slots::Controller(*Owner)
+#endif
+	) {
 		FreeAll();
 	}
 
@@ -275,6 +439,9 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 	for (int index = ControlNodes.Count() - 1; index >= 0; index--) {
 		ControlNode * node = ControlNodes[index];
 		if (node->Unit == techno) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Owner) GameExtensions::Counters::Slots::Released(*Owner,*techno);
+#endif
 			if (techno->MindControlRingAnim != NULL) {
 				techno->MindControlRingAnim->Delete_Me();
 				techno->MindControlRingAnim = NULL;
@@ -324,6 +491,10 @@ void CaptureManagerClass::DrawLinks(void) const
 		static_cast<FootClass *>(Owner)->ParasiteImUsing->Victim)) return;
 #endif
 	bool ownerSelected = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* origin=Owner->Transporter && GameExtensions::Units::KeepControl() ? Owner->Transporter : Owner;
+	ownerSelected=origin->IsSelected;
+#endif
 	if (Owner->IsSelected) {
 		ownerSelected = true;
 	}
@@ -331,6 +502,11 @@ void CaptureManagerClass::DrawLinks(void) const
 		ControlNode * node = ControlNodes[index];
 		TechnoClass * unit = node->Unit;
 		bool draw = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!unit) continue;
+		auto* end=unit->Transporter && GameExtensions::Units::KeepControl() ? unit->Transporter : unit;
+		draw=end->IsSelected;
+#endif
 		if (node->LinkDrawTimer.Value() > 0) {
 			draw = true;
 		}
@@ -338,6 +514,17 @@ void CaptureManagerClass::DrawLinks(void) const
 			draw = true;
 		}
 		if (Owner != NULL && unit != NULL && (ownerSelected || draw)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (end!=unit || origin!=Owner) {
+				if (!origin->IsVisible || !end->IsVisible || !end->TClass || origin->IsInLimbo || end->IsInLimbo) continue;
+				Coord start=origin->Fire_Coord(-1-index%5,Coord(0,0,0));
+				Coord target=end->Center_Coord();
+				target.Z+=end->TClass->LeptonMindControlOffset;
+				if (origin==end) { start=target; start.X+=128; start.Z+=128; }
+				origin->Draw_A_Link_To(start,target,Owner->House->RemapColorRGB);
+				continue;
+			}
+#endif
 			Coord target = unit->Position;
 			target.Z += unit->Techno_Type_Class()->LeptonMindControlOffset;
 			Owner->Draw_A_Link_To(Owner->Fire_Coord(-1 - index % 5, Coord(0, 0, 0)), target, Owner->House->RemapColorRGB);
@@ -348,6 +535,9 @@ void CaptureManagerClass::DrawLinks(void) const
 // FUNCTION: GAMEMD 0x004722A0
 bool CaptureManagerClass::CannotControlAnyMore(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Owner && GameExtensions::Counters::Slots::Controller(*Owner)) return false;
+#endif
 	if (InfiniteMindControl) {
 		return false;
 	}
@@ -530,6 +720,9 @@ bool CaptureManagerClass::NeedsToDrawLinks(void) const
 	}
 	for (int index = ControlNodes.Count() - 1; index >= 0; index--) {
 		ControlNode * node = ControlNodes[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (node->Unit->Transporter && node->Unit->Transporter->IsSelected && GameExtensions::Units::KeepControl()) return true;
+#endif
 		if (node->Unit->IsSelected) {
 			return true;
 		}
@@ -567,6 +760,7 @@ HRESULT STDMETHODCALLTYPE CaptureManagerClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (FAILED(result)) return result;
 	new (this) CaptureManagerClass(NoInitClass());
+	if (TransferDelay<0) return Swizzler.Fail(STG_E_INVALIDHEADER);
 	result = Swizzler.Swizzle(reinterpret_cast<void **>(&Owner));
 	if (FAILED(result)) return result;
 

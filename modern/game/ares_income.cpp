@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "extensions/counter_runtime.h"
 #include "geometry.h"
 #include "ares_income.h"
 #include "engine_economy.h"
@@ -126,6 +127,8 @@ static int PostCredits(HouseClass &owner, int amount)
     }
     const int actual = amount > room ? int(room) : amount;
     owner.Credits += actual;
+    if (actual>0 && GameExtensions::Counters::Active(YR_CT_MONEY))
+        GameExtensions::Counters::Run(YR_CT_MONEY,&owner,"",nullptr,nullptr,double(actual));
     return actual;
 }
 
@@ -260,6 +263,8 @@ void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, in
         const int after = balance();
         if (after > before) {
             const unsigned gain = unsigned(after) - unsigned(before);
+            if (GameExtensions::Counters::Active(YR_CT_HARVEST))
+                GameExtensions::Counters::Run(YR_CT_HARVEST,&owner,nullptr,nullptr,nullptr,gain);
             owner.HarvestedCredits += gain < UINT_MAX - owner.HarvestedCredits
                 ? gain : UINT_MAX - owner.HarvestedCredits;
         }

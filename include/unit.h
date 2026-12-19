@@ -22,6 +22,19 @@ class UnitClass : public FootClass
 		bool IsFollowing;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int SeekerIndex, SeekerRetry;
+		int AutoDeployCell, AutoDeployOwner;
+		unsigned AutoDeployDeadline;
+		int LiftRequest, LiftedUnit;
+		int DiveDepth, SurfaceDelay, DiveDirection;
+		int BoardingRider;
+		bool VerifiedLanding;
+		bool LowerForCargo() const;
+		void Update_Lift();
+		bool Drop_Lift();
+		bool Can_Lift_Unit(const UnitClass&) const;
+		void Update_Dive();
+		void Plan_Deploy(Cell destination, unsigned duration);
+		void Check_Planned_Deploy();
 #endif
 		bool IsDumping;
 		bool IsHarvesting;

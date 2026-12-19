@@ -13,6 +13,7 @@
 #include "game/extensions/map_rules.h"
 #include "game/extensions/team_orders.h"
 #include "game/extensions/team_load.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/extensions/team_chrono.h"
 #include "game/extensions/team_repair.h"
 #endif
@@ -352,6 +353,9 @@ void __cdecl FUN_004068E0(char const * text, ...);
 // FUNCTION: GAMEMD 0x006E9140
 void TeamClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (House && House->LocalControl.Saved) return;
+#endif
 	if (Suspended) {
 		if (SuspendTimer != 0) {
 			return;
@@ -536,6 +540,38 @@ void TeamClass::AI(void)
 			INVOKE_YR(0x3F, ENTER_BATTLE_BUNKER);
 			INVOKE_YR(0x40, GARRISON_STRUCTURE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case (TeamMissionType)20000:
+			case (TeamMissionType)20001: {
+				IsNextMission=true;
+				if (!GameExtensions::RulesActive()) break;
+				const bool collect=int(mission.Mission)==20001;
+				const int wp=mission.Data.Value;
+				if (collect && (unsigned(wp)>=WAYPT_COUNT || !Scen->Is_Valid_Waypoint(wp))) break;
+				// This command addresses the first capable team member. Do not
+				// look up waypoint occupants until outstanding requests settle.
+				for (auto* member=Get_Member();member;member=member->Member) {
+					if (!member->IsActive || member->IsInLimbo || member->Strength<=0 ||
+						member->Fetch_RTTI()!=RTTI_UNIT) continue;
+					auto* carrier=static_cast<UnitClass*>(member);
+					const auto* cfg=GameExtensions::Units::Traits(carrier->Class->Name());
+					if (!cfg || !(cfg->flags&YR_LIFT_ENABLE)) continue;
+					if (!collect) {
+						if (carrier->LiftedUnit>=0 && !carrier->IsDeactivated())
+							IsNextMission=!carrier->Locomotion->Is_Moving_Now() && carrier->Drop_Lift();
+					} else if (carrier->LiftedUnit<0) {
+						if (carrier->LiftRequest>=0) { IsNextMission=false; break; }
+						const Cell at=Scen->Get_Waypoint_Cell(wp);
+						if (!Map.In_Radar(at)) break;
+						auto* rider=Map[at].Cell_Unit(false);
+						if (!rider || !carrier->Can_Lift_Unit(*rider)) break;
+						carrier->QueueMission(MISSION_MOVE,false);
+						carrier->Assign_Destination(rider,true);
+						IsNextMission=carrier->LiftRequest<0;
+					}
+					break;
+				}
+				break;
+			}
 			case (TeamMissionType)20002:
 			case (TeamMissionType)20003:
 				if (GameExtensions::MapRules::Active() &&

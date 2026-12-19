@@ -7,8 +7,10 @@
 #include "service_lookup.h"
 #include "techno_policy.h"
 #include "production_lines.h"
+#include "upgrade_work.h"
 #include "airport.h"
 #include "game/common_counts.h"
+#include "counter_runtime.h"
 #include "game/building_index.h"
 #include "persistence/policy_block.h"
 #include "globals.h"
@@ -180,6 +182,7 @@ int64_t Amount(const HouseClass& owner,Type type,bool queue)
     const auto* building=key.category==RTTI_BUILDINGTYPE ? static_cast<const BuildingTypeClass*>(type) : nullptr;
     const bool upgrade=building && *building->PowersUpBuilding;
     int64_t total=upgrade ? int64_t(BuildingIndex::UpgradeCount(&owner,key.id)) : YR::Common::Owned(owner,key);
+    if (building) total+=Counters::VirtualCount(owner,key.id);
     if (queue) {
         auto* f=owner.Fetch_Factory(Airport::Kind(*type),type->Naval,building ? building->BuildCat : 0);
         if (f) {
@@ -189,6 +192,7 @@ int64_t Amount(const HouseClass& owner,Type type,bool queue)
                 !type->DontScore && !type->IsInsignificant) --total;
         }
         total+=Lines::Reserved(const_cast<HouseClass&>(owner),*type,true);
+        if (building && UpgradeWork::DefenseProduct(owner)==type) ++total;
     }
     return total;
 }

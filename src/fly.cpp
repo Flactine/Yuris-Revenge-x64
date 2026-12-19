@@ -7,6 +7,9 @@
 #include "globals.h"
 #include "geometry.h"
 #include "fly.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/unit_runtime.h"
+#endif
 #include "_map.h"
 #include "_rand.h"
 #include "_rtti.h"
@@ -1194,6 +1197,14 @@ void FlyLocomotionClass::Tumble(void)
 // FUNCTION: GAMEMD 0x004CFE20
 int STDMETHODCALLTYPE FlyLocomotionClass::Apparent_Speed(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo->CurrentMission==MISSION_MOVE && LinkedTo->Status>=32 && LinkedTo->Status<48 &&
+		LinkedTo->Fetch_RTTI()==RTTI_AIRCRAFT) {
+		const auto* cfg=GameExtensions::Units::Traits(LinkedTo->TClass->Name());
+		if (cfg && (cfg->flags&YR_ORBIT_HOLD) && cfg->orbit_speed>0 && cfg->orbit_speed<=256)
+			return int(double(cfg->orbit_speed)*CurrentSpeed);
+	}
+#endif
 	return(static_cast<double>(LinkedTo->TClass->MaxSpeed) * CurrentSpeed);
 }
 

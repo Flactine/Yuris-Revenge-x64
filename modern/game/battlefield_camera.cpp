@@ -6,6 +6,8 @@
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/tactical_zoom.h"
 #include "game/extensions/line_sidebar.h"
+#include "game/extensions/production_lines.h"
+#include "game/extensions/yard_ui.h"
 #include "game/sidebar_scale.h"
 #include "game/sidebar_modules.h"
 #include "display/battle_presentation.h"
@@ -25,6 +27,14 @@
 #include "scenario.h"
 #include "session.h"
 #include "mouse.h"
+#include "xmouse.h"
+#include "_xmouse.h"
+#include "keyboard.h"
+#include "_keyboar.h"
+#include "house.h"
+#include "factory.h"
+#include "techno.h"
+#include "techtype.h"
 #include "tactical.h"
 #include "zbuffer.h"
 #include "abuffer.h"
@@ -77,7 +87,7 @@ struct Motion {
 Motion motion;
 BattleSlide edge, drawer;
 BattleSlide gridSlide;
-int requestedColumns{}, offsets[4]{};
+int requestedColumns{}, offsets[6]{};
 int dockShift{};
 struct Planes {
     std::unique_ptr<DSurface> primary, composite;
@@ -118,6 +128,11 @@ std::unique_ptr<DSurface> gridPanel;
 std::unique_ptr<DSurface> gridArt;
 BattleCamera docked;
 bool wantRadar = false;
+SidebarVisibility visibility;
+bool modularActive{};
+bool forcedRadar{}, gripPressed{};
+int categoryPressed{-1};
+uint64_t sidebarRevision{};
 bool forcedWide = false;
 
 struct Preparation {
@@ -181,8 +196,17 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar(), const C
     }
     const int sidebar = VisibleRect.Width - next.screenWidth;
     const bool reset = next.Native() && !floating;
-    const auto panel = !floating ? RadarPanelLayout{} : layoutChange
+    auto panel = !floating ? RadarPanelLayout{} : layoutChange
         ? Floating_Radar_Layout(VisibleRect.Width, SidebarClass::TabButtons[0].Y) : floatingRadar;
+    if (floating && layoutChange && modularActive) {
+        const auto& layout = GameExtensions::Yard::Layout();
+        const int rows = Map.Max_Visible();
+        const int count = Map.GetVisibleCameoCount();
+        if (rows > 0 && count >= layout.columns) {
+            const int pitch = SidebarClass::Cameos_Width(count / rows) / 2;
+            panel = Fit_Radar_Layout(panel,next.screenHeight,pitch,layout.columns,layout.shellFit,layout.radarFit);
+        }
+    }
     if (floating && (!SidebarSurface || panel.sourceHeight <= 0 ||
         panel.sourceHeight > SidebarSurface->Get_Height() || panel.left < 0 ||
         panel.height > next.screenHeight)) return false;
@@ -390,6 +414,8 @@ bool Battlefield_Edge_Scroll(bool east, bool apply) noexcept
 {
     if (camera.fixed) return false;
     if (!Floating_Radar() || !TacticalMap || Debug_Map || SpecialDialog || UserInputLocked) return false;
+    if (modularActive && (!GameExtensions::Yard::Layout().edgePan || floatingRadar.hidden ||
+        !buildGrid.columns || buildGrid.top + buildGrid.height < camera.screenHeight)) return false;
     if (east ? !AtRightLimit() : !edge.Active()) return false;
     if (apply) edge.Aim(east, NowMs());
     return true;
@@ -426,7 +452,7 @@ void Mask_Native_Map_Edges(Surface& surface)
 
 bool Battlefield_Contains(int x, int y) noexcept
 {
-    if (floatingRadar.Contains(x, y) || buildGrid.Contains(x, y)) return false;
+    if (floatingRadar.Contains(x, y) || floatingRadar.Grip(x,y) || buildGrid.Contains(x, y)) return false;
     if (drawer.Active() && battlePresentation.drawerWidth && x >= camera.screenWidth - int(battlePresentation.drawerWidth))
         return false;
     if (!Battlefield_Active()) return NativeMapArea().Is_Point_Within(Point2D(x, y));
@@ -489,7 +515,7 @@ void Battlefield_Camera_Action(int action, int param3, int param4, int param5) n
 
 bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool control) noexcept
 {
-    if (camera.fixed || pendingCut.width) return true;
+    if (camera.fixed || pendingCut.width || forcedWide) return true;
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || UserInputLocked ||
         drawer.Active() || Debug_Map || SpecialDialog != SDLG_NONE || TacticalMap->ZoomFactor != 1.0 || !Battlefield_Contains(x, y))
         return false;
@@ -517,9 +543,32 @@ bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool contr
     return true;
 }
 
+void Battlefield_Zoom_Command(ZoomKey key) noexcept
+{
+    if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || !GameInFocus ||
+        UserInputLocked || Debug_Map || SpecialDialog || camera.fixed || pendingCut.target ||
+        forcedWide || drawer.Active() || TacticalMap->ZoomFactor != 1.0 || Map.Is_Playing_Movie()) return;
+    const auto view = Current();
+    if (key == ZoomKey::Fit) {
+        // Like a scripted absolute cut, fit ignores the wheel range. Reuse
+        // its allocation guard and remember the view for action 18001.
+        const int fit = view.FitMapPercent(Map.LocalRect.Width, Map.LocalRect.Height);
+        if (fit && fit != request.target) Battlefield_Camera_Action(18000, fit);
+        return;
+    }
+    const int delta = key == ZoomKey::In ? 120 : key == ZoomKey::Out ? -120 : 0;
+    Battlefield_Zoom_Input(view.left + view.screenWidth / 2, view.screenHeight / 2,
+        delta, key == ZoomKey::Reset, true);
+}
+
 void Toggle_Floating_Radar() noexcept
 {
-    if (Debug_Map || UserInputLocked || !Map.IsSidebarActive || Map.Is_Playing_Movie()) return;
+    if (forcedWide || Debug_Map || UserInputLocked || !Map.IsSidebarActive || Map.Is_Playing_Movie()) return;
+    const auto& layout = GameExtensions::Yard::Layout();
+    if (layout.overlay) {
+        if (!forcedRadar) visibility.Toggle(layout);
+        return;
+    }
     if (buildGrid.columns || (requestedColumns && !Floating_Radar())) {
         requestedColumns = requestedColumns ? 0 : buildGrid.columns;
         return;
@@ -528,9 +577,15 @@ void Toggle_Floating_Radar() noexcept
     wantRadar = !wantRadar;
 }
 
+void Show_Overlay_Tab() noexcept
+{
+    if (!forcedWide && !forcedRadar && !Debug_Map && !UserInputLocked && GameExtensions::Yard::Layout().overlay)
+        visibility.Wake();
+}
+
 void Change_Build_Grid(bool toggleQuick) noexcept
 {
-    if (Debug_Map || UserInputLocked || !Map.IsSidebarActive || Map.Is_Playing_Movie() ||
+    if (forcedWide || Debug_Map || UserInputLocked || !Map.IsSidebarActive || Map.Is_Playing_Movie() ||
         PlayerPtr == DAT_00AC1198) return;
     wantRadar = true;
     quickBar.drag = -1;
@@ -547,6 +602,28 @@ static int VisibleCameos(int tab)
     return GameExtensions::LineSidebar::Visible(tab, Map.Column[tab].BuildableCount);
 }
 
+static int CategoryCount(int page)
+{
+    return unsigned(page) < 3 ? VisibleCameos(page) : vehiclePages.Count(page);
+}
+
+bool Select_Overlay_Category(int page, bool cycle) noexcept
+{
+    const auto& layout = GameExtensions::Yard::Layout();
+    if (!layout.six || !vehiclePages.ready || !Floating_Radar() || forcedWide || UserInputLocked ||
+        Debug_Map || forcedRadar || !Map.IsSidebarActive || Map.Is_Playing_Movie() || unsigned(page) >= 6 ||
+        (buildGrid.columns && !buildGrid.six)) return false;
+    if (cycle) page = vehiclePages.Next(Map.ActiveTabIndex == 3 ? vehiclePages.page : -1);
+    if (!CategoryCount(page)) return false;
+    const int tab = (std::min)(3,page);
+    Map.SetTab(tab);
+    if (Map.ActiveTabIndex != tab) return false;
+    if (page >= 3) vehiclePages.page = page;
+    if (visibility.state != SidebarVisibility::Open) Show_Overlay_Tab();
+    Map.IsForceCompleteRedraw = Map.IsToBlitSidebar = true;
+    return true;
+}
+
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept
 {
     if (!buildGrid.Contains(x, y)) return false;
@@ -556,15 +633,43 @@ bool Scroll_Build_Grid(int x, int y, bool up) noexcept
         quickBar.Page(stride, up ? -1 : 1);
         return true;
     }
-    auto& start = offsets[pane.tab];
+    const int page = buildGrid.six ? buildGrid.category : pane.tab;
+    auto& start = offsets[page];
     if (up) start = (std::max)(0, start - stride);
-    else if (start + pane.rows * stride < VisibleCameos(pane.tab)) start += stride;
+    else if (start + pane.rows * stride < (buildGrid.six ? CategoryCount(page) : VisibleCameos(pane.tab))) start += stride;
     return true;
+}
+
+void Cancel_Grid_Control() noexcept
+{
+    categoryPressed = -1;
+    quickBar.drag = -1;
+    if (gripPressed && floatingRadar.hidden) battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+    gripPressed = false;
 }
 
 bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept
 {
     const auto& g = buildGrid;
+    if (release && categoryPressed >= 0) {
+        const int page = std::exchange(categoryPressed,-1);
+        if (g.CategoryAt(x,y) == page) Select_Overlay_Category(page);
+        return true;
+    }
+    if (!release && !forcedWide && !UserInputLocked && g.CategoryAt(x,y) >= 0) {
+        categoryPressed = right ? -1 : g.CategoryAt(x,y);
+        return true;
+    }
+    if (release && gripPressed) {
+        Cancel_Grid_Control();
+        if (floatingRadar.Grip(x,y)) Show_Overlay_Tab();
+        return true;
+    }
+    if (!release && !forcedWide && !UserInputLocked && floatingRadar.Grip(x,y)) {
+        gripPressed = !right;
+        if (gripPressed) battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+        return true;
+    }
     if (release) {
         if (quickBar.drag < 0) return false;
         const int slot = g.SlotAt(x, y);
@@ -593,8 +698,8 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
     }
     if (right) return false;
     if (const int start = g.FooterAt(y); start >= 0) {
-        const int dx = Sidebar_To_Design(x - g.TabLeft()) + SidebarRect.X;
-        const int dy = Sidebar_To_Design(y - g.top - start);
+        const int dx = g.ControlX(x - g.TabLeft()) + SidebarRect.X;
+        const int dy = g.ControlX(y - g.top - start);
         const auto hit = [&](const ShapeButtonClass& b) {
             return dx >= b.X && dx < b.X + b.Width && dy >= 7 && dy < 7 + b.Height;
         };
@@ -623,9 +728,10 @@ static void ClearGrid()
 
 static void UpdateGrid()
 {
+    const auto& layout = GameExtensions::Yard::Layout();
     const auto available = Grid_Tabs(VisibleCameos(0), VisibleCameos(1), VisibleCameos(2), VisibleCameos(3));
     if (!available || PlayerPtr == DAT_00AC1198) {
-        offsets[0] = offsets[1] = offsets[2] = offsets[3] = 0;
+        offsets[0] = offsets[1] = offsets[2] = offsets[3] = offsets[4] = offsets[5] = 0;
         ClearGrid();
         return;
     }
@@ -634,33 +740,73 @@ static void UpdateGrid()
     const auto now = NowMs();
     gridSlide.Aim(requestedColumns != 0, now);
     BuildGrid g;
+    g.support = !layout.overlay || layout.support;
+    g.nativeCells = layout.overlay;
+    g.shellWidth = r.shell ? r.width : 0;
     const int registeredRows = Map.Max_Visible();
     if (registeredRows <= 0 || !SidebarSurface) { ClearGrid(); return; }
     const int registered = Map.GetVisibleCameoCount();
     g.buttonColumns = registered / registeredRows;
-    if (g.buttonColumns < 2) { ClearGrid(); return; }
+    if (g.buttonColumns < 1) { ClearGrid(); return; }
     g.pitch = SidebarClass::Cameos_Width(g.buttonColumns) / 2;
     g.sourceY = Map.Column[Map.ActiveTabIndex].Y;
-    g.header = Sidebar_To_Screen(g.sourceY - r.sourceHeight);
+    g.header = g.ControlHeight(g.sourceY - r.sourceHeight);
     g.top = r.height - r.bevel;
     const auto* bottom = SidebarClass::SidebarBottomShape;
     const int footerHeight = bottom ? (std::max)(int(bottom->Get_Height()), 7 + SidebarClass::Upgrade.Height) : 0;
-    g.footer = Sidebar_To_Screen(footerHeight);
+    g.footer = g.ControlHeight(footerHeight);
     const int artRows = (SidebarSurface->Get_Height() - g.sourceY) / SidebarRowHeight;
     const int slots = (std::min)({60, registered, artRows * 2});
     const int space = camera.screenHeight - g.top;
     const int base = Sidebar_To_Screen(22 + 2 * g.pitch) - Sidebar_To_Screen(22);
-    if (base <= 0 || slots < 2) { ClearGrid(); return; }
-    const int fit = 3 + (std::max)(0, camera.screenWidth - SidebarMinFieldWidth - r.width) * 3 / base;
+    if (base <= 0 || slots < (layout.overlay ? 1 : 2)) { ClearGrid(); return; }
+    const int extraSpace = (std::max)(0,camera.screenWidth - SidebarMinFieldWidth - Sidebar_Screen_Width());
+    const int fit = layout.overlay ? 2 + (extraSpace * SidebarScaleNormal + 49) /
+        (60 * Sidebar_Scale_Percent()) : 3 + extraSpace * 3 / base;
     const int desired = (std::min)(fit, requestedColumns ? requestedColumns : buildGrid.columns);
-    const int primaryCount = VisibleCameos(Map.ActiveTabIndex);
+    g.six = layout.six && vehiclePages.ready && slots >= 3 && desired >= 3 &&
+        vehiclePages.visible == VisibleCameos(3) && g.header > 0;
+    if (g.six) {
+        g.category = Map.ActiveTabIndex == 3 ? vehiclePages.page : Map.ActiveTabIndex;
+        g.categoryRevision = vehiclePages.revision;
+        g.available = (available & 7) | (vehiclePages.Count(3) ? 8 : 0) |
+            (vehiclePages.Count(4) ? 16 : 0) | (vehiclePages.Count(5) ? 32 : 0);
+        if (layout.progress && PlayerPtr && !PlayerPtr->IsDefeated) {
+            // The six native primary queues are indexed directly. A vehicle
+            // designated as aircraft may share a page with the airfield.
+            auto sample = [&](FactoryClass* queue, int page) {
+                auto* object = queue ? queue->Get_Object() : nullptr;
+                if (!object) return;
+                if (page >= 3) {
+                    const auto* type = object->Techno_Type_Class();
+                    if (!type) return;
+                    page = VehiclePages::Classify(object->Fetch_RTTI()==RTTI_AIRCRAFT,type->ConsideredAircraft,type->Naval);
+                }
+                g.stages[page] = (std::max)(g.stages[page],std::clamp(queue->Completion(),0,54));
+            };
+            sample(PlayerPtr->BuildingFactory,0);
+            sample(PlayerPtr->Primary_ForDefenses,1);
+            sample(PlayerPtr->InfantryFactory,2);
+            sample(PlayerPtr->UnitFactory,3);
+            sample(PlayerPtr->Primary_ForShips,4);
+            sample(PlayerPtr->AircraftFactory,5);
+            GameExtensions::Lines::MergeCategoryProgress(*PlayerPtr,g.stages);
+        }
+    }
+    const int primaryCount = g.six ? CategoryCount(g.category) : VisibleCameos(Map.ActiveTabIndex);
     const int pairColumns = Grid_Columns(desired, primaryCount, quickBar.count, slots);
     // Quick slots contain persistent native indices, never selected-line indices.
-    const bool showQuick = !GameExtensions::LineSidebar::Filtered() && quickBar.enabled && slots >= 4 && pairColumns >= 2 &&
-        space >= g.header + 2 * Sidebar_To_Screen(pairColumns == 2 ? 50 : 33);
-    g.columns = showQuick ? pairColumns : Grid_Columns(desired, primaryCount, 0, slots);
-    if (g.columns < 2) { ClearGrid(); return; }
-    g.width = BuildGrid::Width(g.pitch, g.columns);
+    const bool showQuick = !g.six && !GameExtensions::LineSidebar::Filtered() && quickBar.enabled && slots >= 4 && pairColumns >= 2 &&
+        (!layout.overlay || pairColumns == desired) &&
+        space >= g.header + 2 * Sidebar_To_Screen(layout.overlay || pairColumns == 2 ? 50 : 33);
+    g.columns = showQuick ? pairColumns : layout.overlay ? (std::min)(desired,slots)
+        : Grid_Columns(desired, primaryCount, 0, slots);
+    if (g.columns < (layout.overlay ? 1 : 2)) { ClearGrid(); return; }
+    g.width = layout.overlay ? Modular_Grid_Width(g.pitch,g.columns) : BuildGrid::Width(g.pitch, g.columns);
+    if (g.width < g.TabWidth()) { ClearGrid(); return; }
+    // Only exposed shoulders consume input. A missing or incomplete pack
+    // leaves that part of the overlay transparent, including hit testing.
+    if (layout.overlay) g.support = layout.support && g.width > g.TabWidth() && Sidebar_Custom_Supports(g.pitch);
     g.rowHeight = g.RowHeight();
     if (showQuick) {
         quickBar.Page(g.columns, 0);
@@ -675,13 +821,13 @@ static void UpdateGrid()
     g.slide = g.width - gridSlide.Advance(now, g.width);
     // A partial last page must not resize or scroll the normal strip.
     const int reserved = showQuick ? (std::min)(quickBar.count, g.columns) : 0;
-    const int limit = (std::min)({5, (std::max)(1, (slots - reserved) / g.columns),
+    const int limit = (std::min)({layout.overlay ? 40 : 5, (std::max)(1, (slots - reserved) / g.columns),
         (space - g.height - g.footer - g.header) / g.rowHeight});
     if (limit < 1) { ClearGrid(); return; }
     const int totalRows = (primaryCount + g.columns - 1) / g.columns;
-    const int rows = (std::min)(totalRows, limit);
-    auto& offset = offsets[Map.ActiveTabIndex];
-    offset = std::clamp(offset / g.columns, 0, totalRows - rows) * g.columns;
+    const int rows = layout.overlay ? layout.RowLimit(limit) : (std::min)(totalRows, limit);
+    auto& offset = offsets[g.six ? g.category : Map.ActiveTabIndex];
+    offset = std::clamp(offset / g.columns, 0, (std::max)(0,totalRows - rows)) * g.columns;
     g.lower = {Map.ActiveTabIndex, g.upper.count, rows, offset,
         (std::min)(primaryCount - offset, rows * g.columns), g.height};
     g.height += g.header + rows * g.rowHeight;
@@ -776,6 +922,52 @@ static void ApplyCameraCut()
     if (Map.PendingObject) Map.Set_Cursor_Pos();
 }
 
+static void ApplyModularSidebar()
+{
+    const auto& layout = GameExtensions::Yard::Layout();
+    if (!layout.overlay && !modularActive) return;
+    if (sidebarRevision != GameExtensions::Yard::SettingsRevision() || !layout.overlay) {
+        sidebarRevision = GameExtensions::Yard::SettingsRevision();
+        visibility = {};
+        forcedRadar = gripPressed = false;
+        categoryPressed = -1;
+        modularActive = layout.overlay;
+        wantRadar = layout.overlay;
+        requestedColumns = 0;
+        floatingRadar.hidden = false;
+        ClearGrid();
+        if (!layout.overlay) return;
+    }
+    if (!PlayerPtr || !Map.IsSidebarActive || Debug_Map || !ScenarioActive) return;
+    // These are the house's existing capture/destruction aware counters.
+    forcedRadar = layout.radarOnly && !PlayerPtr->BuildingFactories && !PlayerPtr->UnitFactories &&
+        !PlayerPtr->InfantryFactories && !PlayerPtr->AircraftFactories && !PlayerPtr->NumShipyards;
+    if (layout.autoHide && Floating_Radar() && !drawer.Active()) {
+        const bool blocked = !GameInFocus || SpecialDialog || UserInputLocked || !MouseCursor ||
+            forcedRadar || (visibility.state == SidebarVisibility::Open &&
+                (!buildGrid.columns || buildGrid.top + buildGrid.height >= camera.screenHeight)) ||
+            quickBar.drag >= 0 || Map.PendingObject || Map.Is_Playing_Movie() ||
+            (Keyboard && (Keyboard->Down(KN_LMOUSE) || Keyboard->Down(KN_RMOUSE)));
+        const auto p = blocked ? Point2D(-1,-1) : MouseCursor->Get_Mouse_Point();
+        const bool inside = floatingRadar.Contains(p.X,p.Y) || buildGrid.Contains(p.X,p.Y);
+        const bool edgeHit = (p.X >= camera.screenWidth-2 && p.X < camera.screenWidth &&
+            p.Y >= 0 && p.Y < camera.screenHeight) || floatingRadar.Grip(p.X,p.Y);
+        visibility.Poll(layout,GetTickCount(),inside,edgeHit,blocked);
+    }
+    const bool hidden = !forcedRadar && visibility.state == SidebarVisibility::Hidden;
+    if (floatingRadar.hidden != hidden) {
+        floatingRadar.hidden = hidden;
+        battleHud.mask &= ~((1u << BattleHud::RadarSlot) | (1u << BattleHud::DrawerSlot));
+        Map.IsForceCompleteRedraw = Map.IsToBlitSidebar = true;
+    }
+    const bool open = visibility.state == SidebarVisibility::Open && !forcedRadar;
+    requestedColumns = open ? layout.columns : 0;
+    if (!open) {
+        if (hidden) ClearGrid();
+        if (edge.Active()) edge.Aim(false,NowMs());
+    }
+}
+
 void Apply_Battlefield_Zoom()
 {
     // Scripted cuts are also valid with the HUD hidden. Do not let a queued
@@ -800,6 +992,7 @@ void Apply_Battlefield_Zoom()
         if (pendingCut.target) ApplyCameraCut();
         return;
     }
+    if (!forcedWide && !camera.fixed) ApplyModularSidebar();
     if ((wantRadar != Floating_Radar() || drawer.Active()) && !motion.target && GameActive && ScenarioActive &&
         TacticalActive && TacticalMap && !Map.Is_Scrolling() && !SpecialDialog &&
         TacticalMap->ZoomFactor == 1.0 && !Map.Is_Playing_Movie()) UpdateDrawer();
@@ -860,10 +1053,16 @@ void Reset_Battlefield_Zoom(bool resume)
     if (!resume) {
         pendingCut = {};
         zoomOptions = {};
+        modularActive = false;
+        categoryPressed = -1;
+        forcedRadar = gripPressed = false;
+        sidebarRevision = 0;
+        visibility = {};
+        floatingRadar.hidden = false;
         wantRadar = false;
         requestedColumns = 0;
         quickBar.drag = -1;
-        offsets[0] = offsets[1] = offsets[2] = offsets[3] = 0;
+        offsets[0] = offsets[1] = offsets[2] = offsets[3] = offsets[4] = offsets[5] = 0;
     }
     const int zoom = motion.target ? motion.target : camera.percent;
     request = {};
@@ -899,7 +1098,7 @@ void Set_Full_Width_Presentation(bool wide)
     Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
 
-static bool DrawGrid()
+static bool DrawGrid(bool publish = true)
 {
     const auto& g = buildGrid;
     const auto& r = floatingRadar;
@@ -911,7 +1110,7 @@ static bool DrawGrid()
     }
     const int head = g.sourceY - r.sourceHeight;
     const int quickFooter = g.upper.rows ? g.lower.y - g.rowHeight : 0;
-    const int foot = Sidebar_To_Design((std::max)(g.footer, quickFooter));
+    const int foot = g.ControlX((std::max)(g.footer, quickFooter));
     const int artHeight = (std::max)(head, foot);
     if (!gridArt || gridArt->Get_Height() < artHeight)
         gridArt.reset(DSurface::Create_Memory_Surface(SidebarDesignWidth, artHeight));
@@ -921,15 +1120,15 @@ static bool DrawGrid()
     // Keep each native control strip directly under the radar. The extra
     // columns have their own rim, without magnifying the curved artwork.
     auto trim = [&](int y, int height, int sourceHeight) {
-        const int extra = g.width - r.width;
+        const int extra = g.width - g.TabWidth();
         if (extra) {
             const bool bottom = y + height == g.height;
             const int band = y && !bottom ? height : (std::min)(height, Sidebar_To_Screen(24));
             const int top = bottom ? y : y + height - band;
-            if (band < height) gridPanel->Fill_Rect(clip, {0, y, extra, height}, 0xf81f);
+            if (band < height || !g.support) gridPanel->Fill_Rect(clip, {0, y, extra, height}, 0xf81f);
             // Right-anchored controls cover the right cap. Clip the left
             // cap and only repeat the exposed middle, at most four tiles.
-            for (int x = 0; x < extra;) {
+            for (int x = 0; g.support && x < extra;) {
                 const auto& part = SupportPieces[x ? 1 : 0];
                 const int w = (std::min)(extra - x, Sidebar_To_Screen(part.width));
                 const int source = (std::max)(1, Sidebar_To_Design(w));
@@ -938,12 +1137,14 @@ static bool DrawGrid()
                 x += w;
             }
         }
-        return gridPanel->Blit_From({extra, y, r.width, height}, *gridArt,
+        return gridPanel->Blit_From({extra, y, g.TabWidth(), height}, *gridArt,
             {0, 0, SidebarDesignWidth, sourceHeight}, false, true);
     };
     auto draw = [&](const GridPane& pane) {
         const int header = pane.tab < 0 ? 0 : g.header;
-        if (header) {
+        if (header && g.six) {
+            if (!Draw_Sidebar_Categories(*gridPanel,g,pane.y)) return false;
+        } else if (header) {
             const Rect tabs(0, 0, SidebarDesignWidth, head);
             if (!gridArt->Blit_From(tabs, *SidebarSurface, {0, r.sourceHeight, SidebarDesignWidth, head},
                 false, true) || !trim(pane.y, header, head)) return false;
@@ -969,7 +1170,7 @@ static bool DrawGrid()
                 }
             }
         }
-        const int total = pane.tab < 0 ? quickBar.count : VisibleCameos(pane.tab);
+        const int total = pane.tab < 0 ? quickBar.count : g.six ? CategoryCount(g.category) : VisibleCameos(pane.tab);
         if (pane.tab >= 0 && total > pane.count) {
             const int track = pane.rows * g.rowHeight;
             gridPanel->Fill_Rect(clip, {g.width - 8, pane.y + header + track * pane.offset / total,
@@ -984,19 +1185,23 @@ static bool DrawGrid()
         if (!height) return true;
         const Rect footer(0, 0, SidebarDesignWidth, foot);
         gridArt->Fill(0);
-        Draw_Shape(*gridArt, *SidebarDrawer, SidebarClass::SidebarBottomShape, 0,
+        Draw_Shape(*gridArt, *GameExtensions::Yard::PanelPalette(), GameExtensions::Yard::PanelShape(SidebarClass::SidebarBottomShape), 0,
             Point2D(0, 0), footer, SHAPE_WIN_REL);
         auto arrow = [&](ShapeButtonClass& b, bool enabled) {
-            if (auto* shape = b.Get_Shape_Data())
-                Draw_Shape(*gridArt, *SidebarDrawer, shape, enabled ? ShapeButtonClass::UP_SHAPE :
-                    ShapeButtonClass::DISABLED_SHAPE, Point2D(b.X - SidebarRect.X, 7), footer, SHAPE_NORMAL);
+            if (auto* shape = b.Get_Shape_Data()) {
+                const int frame = enabled ? ShapeButtonClass::UP_SHAPE : ShapeButtonClass::DISABLED_SHAPE;
+                if (!GameExtensions::Yard::PaintButton(b.ID,*gridArt,shape,frame,b.X-SidebarRect.X,7,false))
+                    Draw_Shape(*gridArt, *SidebarDrawer, shape, frame, Point2D(b.X - SidebarRect.X, 7), footer, SHAPE_NORMAL);
+            }
         };
         arrow(SidebarClass::Upgrade, pane.offset + pane.count < total);
         arrow(SidebarClass::Waypoint, pane.offset > 0);
         return trim(y, height, foot);
     };
     if (!drawFooter(g.rowHeight, quickFooter, g.upper, quickBar.count) ||
-        !drawFooter(g.height - g.footer, g.footer, g.lower, VisibleCameos(g.lower.tab))) return false;
+        !drawFooter(g.height - g.footer, g.footer, g.lower, g.six ? CategoryCount(g.category) : VisibleCameos(g.lower.tab))) return false;
+    if (!publish) return true;
+    GameExtensions::Yard::Decorate(*gridPanel,0,0,g.width,g.height,g.top);
     const SpriteLockScope prepared(gridPanel.get());
     const auto* pixels = static_cast<const unsigned short*>(gridPanel->Lock());
     if (!pixels) return false;
@@ -1006,13 +1211,57 @@ static bool DrawGrid()
     return true;
 }
 
+// The reveal owns only a cropped copy. The spark band must never become
+// part of the cached radar or of a reusable production strip.
+static bool RevealPanel(Surface& source, int x, int top, int width, int height,
+    unsigned slot, bool decorate)
+{
+    if (!height) return true;
+    const Rect bounds(x, top, width, height);
+    if (!hud || !hud->Blit_From(bounds, source, {0, 0, width, height}, false, true)) return false;
+    if (decorate) {
+        const auto* scene = GameExtensions::Lookup<YR_CinemaV1>(YR_CINEMA_SERVICE, 1);
+        if (scene && scene->decorate) {
+            if (auto* data = static_cast<uint16_t*>(hud->Lock(Point2D(x, top)))) {
+                scene->decorate(scene->state, GetTickCount(), data, hud->Stride()/2, width, height);
+                hud->Unlock();
+            }
+        }
+    }
+    Publish_Battle_Hud(x, top, width, height, slot);
+    return true;
+}
+
 bool Draw_Floating_Radar(bool changed, int output, int drain)
 {
-    const auto& r = floatingRadar;
+    auto& r = floatingRadar;
     if (!radarPanel || !SidebarSurface) return false;
+    if (r.hidden && !forcedWide) {
+        battleHud.mask &= ~(1u << BattleHud::DrawerSlot);
+        // Reuse the cached radar texture for a small recovery button.
+        if (!(battleHud.mask & (1u << BattleHud::RadarSlot))) {
+            r.customGrip = Draw_Sidebar_Grip(*radarPanel,gripPressed);
+            if (!r.customGrip) {
+                const Rect box(0,0,r.GripWidth(),r.GripHeight());
+                radarPanel->Fill_Rect(box,box,gripPressed ? 0x346b : 0x1063);
+                radarPanel->Draw_Rect(box,0xad76);
+                const int s = r.GripWidth() / 4;
+                radarPanel->Draw_Line(Point2D(s,2*s),Point2D(3*s,s),0xffff);
+                radarPanel->Draw_Line(Point2D(s,2*s),Point2D(3*s,3*s),0xffff);
+            }
+            const auto* data = static_cast<const unsigned short*>(radarPanel->Lock());
+            if (!data) return false;
+            Set_Battle_Hud(data,radarPanel->Stride(),{r.left+r.width-r.GripWidth(),0,r.left+r.width,r.GripHeight()},BattleHud::RadarSlot);
+            radarPanel->Unlock();
+        }
+        return true;
+    }
+    const int reveal = std::clamp(GameExtensions::CinemaFrame.sidebar_reveal, 0, 1000);
     if (forcedWide) {
-        const int reveal = std::clamp(GameExtensions::CinemaFrame.sidebar_reveal, 0, 1000);
-        if (!reveal || wantRadar || !hud) return true;
+        battleHud.mask &= ~((1u << BattleHud::RadarSlot) | (1u << BattleHud::DrawerSlot));
+        if (!reveal || !hud) return true;
+    }
+    if (forcedWide && !wantRadar) {
         const int h = VisibleRect.Height * reveal / 1000;
         if (h <= 0) return true;
         const int sourceHeight = (std::max)(1, SidebarSurface->Get_Height() * reveal / 1000);
@@ -1030,10 +1279,10 @@ bool Draw_Floating_Radar(bool changed, int output, int drain)
         Publish_Battle_Hud(x, 0, r.width, h, BattleHud::CinemaPanelSlot);
         return true;
     }
-    if (buildGrid.columns && !(battleHud.mask & (1u << BattleHud::DrawerSlot)) && !DrawGrid()) return false;
+    if (!forcedWide && buildGrid.columns && !(battleHud.mask & (1u << BattleHud::DrawerSlot)) && !DrawGrid()) return false;
     // Snapshot only on transition entry. The GPU moves the same texture
     // through the whole slide, including mid-flight direction reversals.
-    if (drawer.Active() && !(battleHud.mask & (1u << BattleHud::DrawerSlot))) {
+    if (!forcedWide && drawer.Active() && !(battleHud.mask & (1u << BattleHud::DrawerSlot))) {
         const int top = r.ContentHeight();
         const int height = VisibleRect.Height - top;
         if (!drawerPanel) drawerPanel.reset(DSurface::Create_Memory_Surface(r.width, height));
@@ -1054,9 +1303,20 @@ bool Draw_Floating_Radar(bool changed, int output, int drain)
     const Rect clip = radarPanel->Get_Rect();
     if (refresh) {
         const int y = r.height - r.bevel;
-        if (!radarPanel->Blit_From({0, r.gauge, r.width, r.ContentHeight()},
-            *SidebarSurface, {0, 0, SidebarDesignWidth, r.sourceHeight}, false, true) ||
-            !radarPanel->Fill_Rect(clip, {0, y, r.width, r.bevel}, 0x1063) ||
+        if (r.bandHeight) {
+            const int narrow = Sidebar_Screen_Width();
+            const int extra = r.width-narrow;
+            const int bottom = r.gauge+r.bandY+r.bandHeight;
+            if (!radarPanel->Fill_Rect(clip,{0,r.gauge,extra,r.ContentHeight()},0xf81f) ||
+                !radarPanel->Blit_From({extra,r.gauge,narrow,r.bandY},*SidebarSurface,
+                    {0,0,SidebarDesignWidth,38},false,true) ||
+                !radarPanel->Blit_From({0,r.gauge+r.bandY,r.width,r.bandHeight},*SidebarSurface,
+                    {0,38,SidebarDesignWidth,r.bandSource},false,true) ||
+                (bottom < y && !radarPanel->Blit_From({extra,bottom,narrow,y-bottom},*SidebarSurface,
+                    {0,38+r.bandSource,SidebarDesignWidth,r.sourceHeight-38-r.bandSource},false,true))) return false;
+        } else if (!radarPanel->Blit_From({0, r.gauge, r.width, r.ContentHeight()},
+            *SidebarSurface, {0, 0, SidebarDesignWidth, r.sourceHeight}, false, true)) return false;
+        if (!radarPanel->Fill_Rect(clip, {0, y, r.width, r.bevel}, 0x1063) ||
             !radarPanel->Fill_Rect(clip, {2, y, r.width - 4, r.bevel - 1}, 0x52ab) ||
             !radarPanel->Fill_Rect(clip, {4, y, r.width - 8, 1}, 0xad76)) return false;
     }
@@ -1064,6 +1324,14 @@ bool Draw_Floating_Radar(bool changed, int output, int drain)
     if (!radarPanel->Fill_Rect(clip, {0, 0, r.width, r.gauge}, 0x18e3)) return false;
     if (used > 0 && !radarPanel->Fill_Rect(clip, {0, 1, used, r.gauge - 2},
         drain > output ? 0xf9a4 : 0x5e89)) return false;
+    if (forcedWide) {
+        const auto& g = buildGrid;
+        const auto crop = PanelReveal::Crop(g.columns ? g.top : r.height, g.columns ? g.height : 0, reveal);
+        if (!RevealPanel(*radarPanel, r.left, 0, r.width, crop.radar, slot, !crop.grid)) return false;
+        return !crop.grid || (DrawGrid(false) && RevealPanel(*gridPanel, g.left, g.top,
+            g.width, crop.grid, BattleHud::DrawerSlot, true));
+    }
+    if (refresh) GameExtensions::Yard::Decorate(*radarPanel,0,0,r.width,r.height);
     const SpriteLockScope prepared(radarPanel.get());
     const auto* pixels = static_cast<const unsigned short*>(radarPanel->Lock());
     if (!pixels) return false;

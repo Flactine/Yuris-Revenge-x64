@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_payload.h"
+#include "game/extensions/unit_spawn.h"
 #include "ares_drop.h"
 #include "building.h"
 #include "builtype.h"
@@ -143,6 +144,7 @@ void Manifest::Apply(TechnoClass &host) const
                     // Preloaded riders never entered the map under their own movement zone.
                     passenger->IsInPlayfield = true;
                     passenger->Transporter = &host;
+                    GameExtensions::Units::InitialRider(host,*passenger,capacity-room);
                     if (carrier->OpenTopped) {
                         passenger->Set_Coord(host.PositionCoord);
                         host.EnteredOpenTopped(passenger);

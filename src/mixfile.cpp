@@ -6,6 +6,10 @@
 #include "always.h"
 #include "rect.h"
 #include "mixfile.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <vector>
+#endif
 #include "bsearch.h"
 #include "buff.h"
 #include "ccfile.h"
@@ -42,6 +46,102 @@ void Exit_Process(int code);
 // SYNTHETIC: GAMEMD 0x005B3B10 SYMBOL
 // _$E19
 List<MixFileClass *> MixFileClass::List;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void MixFileClass::Visit_Zip_Members(int (__cdecl *accept)(const unsigned char*,unsigned))
+{
+	if (!accept) return;
+	// Only at global configuration. A MIX directory can lack file names.
+	// Probe signatures through one handle per uncached archive and reuse
+	// a 64 KiB read window. Never change the engine's archive cache.
+	std::vector<unsigned char> window,payload;
+	std::vector<int> order,matches;
+	for (auto* mix=List.First();mix && mix->Is_Valid();mix=mix->Next()) {
+		if (!mix->HeaderBuffer || mix->DataSize<=0 || mix->Count<=0) continue;
+		const auto size=unsigned(mix->DataSize);
+		auto valid=[size](const SubBlock& e) {
+			return e.Offset>=0 && e.Size>=22 && unsigned(e.Offset)<=size && unsigned(e.Size)<=size-unsigned(e.Offset);
+		};
+		auto zip=[](const unsigned char* p){return p[0]=='P' && p[1]=='K' && p[2]==3 && p[3]==4;};
+		if (mix->Data) {
+			for (int i=0;i<mix->Count;++i) {
+				const auto& block=mix->HeaderBuffer[i];
+				if (!valid(block)) continue;
+				auto* bytes=static_cast<const unsigned char*>(mix->Data)+block.Offset;
+				if (zip(bytes)) accept(bytes,unsigned(block.Size));
+			}
+			continue;
+		}
+		if (!mix->Filename || mix->DataStart<=0) continue;
+		CCFileClass file(mix->Filename);
+		if (!file.Open(FileClass::READ)) continue;
+		const auto base=static_cast<long long>(mix->DataStart)-file.BiasStart;
+		if (base<0 || base+size>file.Size()) continue;
+		auto read=[&](int offset,unsigned char* dst,int n) {
+			const int pos=int(base+offset);
+			return file.Seek(pos,SEEK_SET)==pos && file.Read(dst,n)==n;
+		};
+		// Directories are sorted by file ID, not disk position. Probe
+		// adjacent signatures together, then publish in directory order.
+		order.clear();
+		matches.clear();
+		try {
+			order.reserve(mix->Count);
+			matches.reserve(mix->Count);
+		} catch (...) { return; }
+		for (int i=0;i<mix->Count;++i) {
+			const auto& e=mix->HeaderBuffer[i];
+			if (valid(e) && e.Size<=64*1024*1024) order.push_back(i);
+		}
+		std::sort(order.begin(),order.end(),[&](int a,int b) {
+			return mix->HeaderBuffer[a].Offset<mix->HeaderBuffer[b].Offset;
+		});
+		int begin=0,end=0;
+		for (const int i:order) {
+			const auto& e=mix->HeaderBuffer[i];
+			if (e.Offset<begin || e.Offset+4>end) {
+				begin=e.Offset;
+				const int n=(std::min)(65536,mix->DataSize-begin);
+				try { window.resize(n); } catch (...) { return; }
+				if (!read(begin,window.data(),n)) break;
+				end=begin+n;
+			}
+			if (zip(window.data()+(e.Offset-begin))) matches.push_back(i);
+		}
+		std::sort(matches.begin(),matches.end());
+		for (const int i:matches) {
+			const auto& e=mix->HeaderBuffer[i];
+			try { payload.resize(e.Size); } catch (...) { return; }
+			if (read(e.Offset,payload.data(),e.Size) && zip(payload.data()))
+				accept(payload.data(),unsigned(e.Size));
+		}
+	}
+}
+
+int MixFileClass::Read_Member(char const* name, void* output, int capacity) const
+{
+	if (!Filename || !HeaderBuffer || DataStart <= 0 || !name || !output || capacity <= 0) return 0;
+	char upper[_MAX_PATH];
+	if (strnlen_s(name, sizeof upper) >= sizeof upper) return 0;
+	strcpy_s(upper, name);
+	_strupr_s(upper);
+	CRCEngine crc;
+	SubBlock key{crc(upper, strlen(upper)), 0, 0};
+	auto* block = Binary_Search<SubBlock>(HeaderBuffer, Count, key);
+	if (!block || block->Offset < 0 || block->Size <= 0 || block->Size > capacity ||
+		block->Offset > DataSize - block->Size) return 0;
+	if (Data) {
+		memcpy(output, static_cast<const char*>(Data) + block->Offset, block->Size);
+	} else {
+		CCFileClass file(Filename);
+		if (!file.Open(FileClass::READ)) return 0;
+		const auto pos = static_cast<long long>(DataStart) - file.BiasStart + block->Offset;
+		if (pos < 0 || pos > file.Size() - block->Size || file.Seek(int(pos), SEEK_SET) != pos ||
+			file.Read(output, block->Size) != block->Size) return 0;
+	}
+	return block->Size;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x005B3C00
 int __cdecl compfunc(void const * ptr1, void const * ptr2)

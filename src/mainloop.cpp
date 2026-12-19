@@ -68,6 +68,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "audattr.h"
+extern AudioAttribs * AudioVoiceAttribs;
+extern AudioAttribs * AudioScoreAttribs;
+extern AudioAttribs * AudioSoundAttribs;
 #include "game/autosave.h"
 #include "game/cpu_policy.h"
 #include "game/type_select.h"
@@ -83,6 +87,8 @@ int __fastcall Play_Taunt(char taunt);
 #include "game/spawn_replay_controls.h"
 #include "game/spawn_replay_bar.h"
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/environment_runtime.h"
+#include "game/extensions/control_session.h"
 #include "index.h"
 #include "stringtable.h"
 #include "game/engine_commands.h"
@@ -302,6 +308,9 @@ bool __fastcall Main_Loop_End(void)
 		++Session.Suspended;
 		Lock_Scenario_Input();
 		if (PlayerWins || PlayerLoses) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Control::FinishRecords(PlayerWins);
+#endif
 			if (ToolTips != NULL) {
 				ToolTips->Activate(false);
 			}
@@ -1088,6 +1097,21 @@ bool Main_Loop(void)
 		if (index >= static_cast<unsigned>(AnimTypes.Count()) || !AnimTypes[index]) return nullptr;
 		return AnimTypes[index]->IniName;
 	});
+	if (FrameCost::Local::audioDue) {
+		FrameCost::Local::AudioSnapshot sample;
+		sample.setting = int(Options.SoundVolume * AUDIO_LEVEL_MAX);
+		Theme.Sample_Playback(sample.track, sample.volume);
+		auto read = [&](const AudioAttribs* source, int index) {
+			if (!source) return;
+			sample.available |= 1u << index;
+			sample.gain[index*2] = source->VolumeLevel.level / (1 << AUDIO_LEVEL_SCALE);
+			sample.gain[index*2+1] = source->VolumeLevel.newLevel / (1 << AUDIO_LEVEL_SCALE);
+		};
+		read(AudioSoundAttribs,0);
+		read(AudioScoreAttribs,1);
+		read(AudioVoiceAttribs,2);
+		FrameCost::Local::Audio(sample);
+	}
 	if (FrameCost::active) {
 		FrameCost::Add(FrameCost::ClientLaunch, YR::Spawn::Enabled());
 		FrameCost::Add(FrameCost::GameSpeed, Options.GameSpeed);
@@ -1201,6 +1225,9 @@ bool Main_Loop(void)
 		YR::Common::Engine::SimulationBatch batch;
 #endif
 		Logic.AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Environment::scheduled) GameExtensions::Environment::Tick();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::Common::Engine::DrainCaptures();
 #endif

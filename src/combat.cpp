@@ -9,6 +9,8 @@
 #include "combat.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "game/extensions/directional_hit.h"
+#include "game/extensions/counter_runtime.h"
 #endif
 #include "_rtti.h"
 #include "_rules.h"
@@ -30,6 +32,8 @@
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/cell_spread.h"
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/sling_index.h"
 #include "game/ares_emp.h"
 #include "game/ares_operator.h"
 #include "game/extensions/techno_policy.h"
@@ -161,6 +165,7 @@ int __fastcall Explosion_Damage(
 	ObjectClass *object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AreaDamage::Hits groups;
+	const auto* projectile=GameExtensions::Directional::Explosion::Take();
 #else
 	DynamicVectorClass<DamageGroup *> groups;
 #endif
@@ -202,6 +207,25 @@ int __fastcall Explosion_Damage(
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool trackedAir = warhead->Affects_Air(coord.Z - cell_height, cptr->IsUnderBridge, Rule->DamageAirConsiderBridges);
+	// Exact eligibility and distance are shared by spatially indexed sling candidates.
+	auto collectPayload=[&](ObjectClass* candidate) {
+		if (candidate->Fetch_RTTI()!=RTTI_UNIT) return;
+		auto& carrier=*static_cast<UnitClass*>(candidate);
+		if (carrier.LiftedUnit<0 || carrier.IsInLimbo || !carrier.IsActive ||
+			!carrier.IsDown || carrier.Strength<=0 || !warhead->MaxAffect) return;
+		auto* link=TargetTracker.Find_Index(carrier.LiftedUnit);
+		if (!link || !link->Data || link->Data->Fetch_RTTI()!=RTTI_UNIT) return;
+		auto* cargo=static_cast<UnitClass*>(link->Data);
+		if (cargo->Transporter!=&carrier || !cargo->IsInLimbo || !cargo->IsActive ||
+			!cargo->Class || cargo->Strength<=0 || !GameExtensions::Units::IsPayload(*cargo)) return;
+		if (cargo==source && !GameExtensions::AreaDamageAllowsSelf(cargo->Class->DamageSelf,
+			GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead),crush)) return;
+		if (Scen->Special.IsHarvesterImmune && Rule->HarvesterUnit.Is_In_List(cargo->Class)) return;
+		const int d=coord.Distance_To(GameExtensions::Units::SlingPosition(carrier));
+		if (d>range) return;
+		if (close && d<0x55 && cargo->IsIronCurtained() && !cargo->ForceShielded) blocked=true;
+		groups.Add(cargo,d,1,warhead->CurtainDuration!=0,carrier.Fetch_ID());
+	};
 	if (trackedAir) {
 #else
 	if (cell_height < coord.Z) {
@@ -218,6 +242,7 @@ int __fastcall Explosion_Damage(
 				for (int index = 0; index < bin.Count(); ++index) {
 					auto* techno = bin[index];
 					if (!techno || !techno->IsActive || !techno->IsDown || techno->Strength <= 0) continue;
+					collectPayload(techno);
 					if (techno == source && !GameExtensions::AreaDamageAllowsSelf(
 						source->Techno_Type_Class()->DamageSelf,
 						GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead), false)) continue;
@@ -331,6 +356,7 @@ int __fastcall Explosion_Damage(
 		for (; object; object = object->Next) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			collectPayload(object);
 			const bool selfDamageAllowed = object != source || GameExtensions::AreaDamageAllowsSelf(
 				source->Techno_Type_Class()->DamageSelf,warhead &&
 				GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead),crush);
@@ -394,6 +420,20 @@ int __fastcall Explosion_Damage(
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Per explosion, supplement the native hit order using only overlapping sling bins;
+	// the one-hit cap deduplicates visited carriers without widening their search or scanning all carriers.
+	if (warhead->MaxAffect && GameExtensions::Units::HasIndexedPayloads()) {
+		for (int y=GameExtensions::Transport::SlingAxis(int64_t(coord.Y)-range);y<=GameExtensions::Transport::SlingAxis(int64_t(coord.Y)+range);++y) {
+			for (int x=GameExtensions::Transport::SlingAxis(int64_t(coord.X)-range);x<=GameExtensions::Transport::SlingAxis(int64_t(coord.X)+range);++x) {
+				for (const int id:GameExtensions::Units::PayloadBin(x+y*32)) {
+					auto* entry=TargetTracker.Find_Index(id);
+					if (!entry || !entry->Data || entry->Data->Fetch_ID()!=id || entry->Data->Fetch_RTTI()!=RTTI_UNIT) continue;
+					auto* carrier=static_cast<UnitClass*>(entry->Data);
+					if (trackedAir || carrier->GetLastFlightMapCoords()==CELL_NONE) collectPayload(carrier);
+				}
+			}
+		}
+	}
 	const YR::Common::Combat::Engine::Identity attacker(source);
 #endif
 	for (int j = 0; j < groups.Count(); j++) {
@@ -418,10 +458,19 @@ int __fastcall Explosion_Damage(
 					distance /= 2;
 				}
 
-				if (object->Strength > 0 &&
-					object->IsDown &&
-					!object->IsInLimbo &&
-					distance <= range) {
+				bool present=object->IsDown && !object->IsInLimbo;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (groups[j].carrier>=0) {
+					const auto* host=TargetTracker.Find_Index(groups[j].carrier);
+					const auto* cargo=static_cast<UnitClass*>(object);
+					const auto* carrier=host && host->Data && host->Data->Fetch_RTTI()==RTTI_UNIT
+						? static_cast<const UnitClass*>(host->Data) : nullptr;
+					present=carrier && cargo->Transporter==carrier && cargo->IsInLimbo &&
+						carrier->IsActive && carrier->IsDown && !carrier->IsInLimbo && carrier->Strength>0 &&
+						GameExtensions::Units::IsPayload(*cargo);
+				}
+#endif
+				if (object->Strength > 0 && present && distance <= range) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (warhead->EMPDuration && object->Is_Techno() && groups.FirstPulse(object, warhead->MaxAffect)) {
 						hit = true;
@@ -432,6 +481,8 @@ int __fastcall Explosion_Damage(
 						hit = true;
 						if (strength || warhead->AllowZeroDamage) {
 							int damage = strength;
+							GameExtensions::Directional::Hit bearing(projectile,object,damage);
+							GameExtensions::Counters::BlastLocation center(object,warhead,coord.As_Cell().X,coord.As_Cell().Y);
 							const auto result = object->Take_Damage(damage, distance, warhead, source, false, false, house);
 							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED || !groups[j].LiveTarget()) continue;
 						}
@@ -441,6 +492,10 @@ int __fastcall Explosion_Damage(
 					if (!strength && !warhead->AllowZeroDamage) continue;
 #endif
 					int damage = strength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					GameExtensions::Directional::Hit bearing(projectile,object,damage);
+					GameExtensions::Counters::BlastLocation center(object,warhead,coord.As_Cell().X,coord.As_Cell().Y);
+#endif
 					object->Take_Damage(
 						damage, distance, warhead,
 						source, false, false, house);

@@ -1591,7 +1591,12 @@ void __fastcall Planning_Store_Event(EventClass const & source)
 	EventClass * event = new EventClass;
 	*event = source;
 	if (event->Type == EventClass::MEGAMISSION) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Preserve deploy-on-arrival through the normal node queue.
+		event->Data.MegaMission.IsPlanningEvent = source.Data.MegaMission.IsPlanningEvent==3 ? 4 : 2;
+#else
 		event->Data.MegaMission.IsPlanningEvent = 2;
+#endif
 	}
 	PlanningTokenClass::Events.Add(event);
 }
@@ -1772,7 +1777,10 @@ bool __fastcall Planning_Allows_Event_Type(int type)
 void __fastcall Planning_Send_Event(EventClass event)
 {
 	if (event.Type == EventClass::MEGAMISSION) {
-		event.Data.MegaMission.IsPlanningEvent = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (event.Data.MegaMission.IsPlanningEvent!=3)
+#endif
+			event.Data.MegaMission.IsPlanningEvent = true;
 		FUN_006521C0(event);
 	}
 }

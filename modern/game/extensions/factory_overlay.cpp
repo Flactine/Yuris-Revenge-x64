@@ -5,6 +5,8 @@
 #include "service_lookup.h"
 #include "line_job.h"
 #include "production_lines.h"
+#include "core_delivery.h"
+#include "upgrade_work.h"
 #include "game/ares_ui.h"
 #include "building.h"
 #include "builtype.h"
@@ -26,10 +28,12 @@ const YR_FactoryBarsV1* Service() {
     return Lookup<YR_FactoryBarsV1>(YR_FACTORY_BARS_SERVICE,1);
 }
 int Read(FactoryClass* f) {
+    // Core orders are grouped by their original producer through deployment.
+    if (f && (Core::Fabricating(*f) || Core::Delivery(*f))) return -1;
     return f && f->Get_Object() ? std::clamp(f->Completion(),0,int(FactoryClass::STEP_COUNT)) : -1;
 }
-bool Progress(const BuildingClass& b,int& first,int& second) {
-    if (Lines::Independent(b)) {
+bool Progress(const BuildingClass& b,bool independent,int& first,int& second) {
+    if (independent) {
         const auto* api=Lookup<YR_ProducerProgressV1>(YR_PRODUCER_PROGRESS_SERVICE,1);
         if (!api || !api->read) return false;
         YR_ProgressInputV1 in{1,{Lines::ProgressLane(b,0),Lines::ProgressLane(b,1)},{-1,-1,-1}};
@@ -44,9 +48,12 @@ bool Progress(const BuildingClass& b,int& first,int& second) {
     auto& h=*b.House;
     if (!h.Is_Human_Player()) {
         first=Read(b.Factory);
-        if (b.Class->ToBuild==RTTI_BUILDINGTYPE && h.Primary_ForDefenses &&
+        int plugin=-1;
+        if (b.Class->ToBuild==RTTI_BUILDINGTYPE) UpgradeWork::DefenseProduct(h,&plugin);
+        if (b.Class->ToBuild==RTTI_BUILDINGTYPE && (h.Primary_ForDefenses || plugin>=0) &&
             (b.Factory || (h.ConYards.Count() && h.ConYards[0]==&b))) {
             second=Read(h.Primary_ForDefenses);
+            if (second<0) second=plugin;
             if (b.Factory==h.Primary_ForDefenses)
                 first=h.BuildingFactory!=b.Factory ? Read(h.BuildingFactory) : -1;
         }
@@ -91,7 +98,10 @@ bool Plan(const BuildingClass& b,Bars& out) {
         if (!(style.visibility & relation)) return false;
     }
     int first=-1,second=-1;
-    if (!Progress(b,first,second) || (first<0 && second<0)) return false;
+    const bool independent=Lines::Independent(b);
+    if (!Progress(b,independent,first,second) && independent) return false;
+    Core::ProducerProgress(b,independent,first,second);
+    if (first<0 && second<0) return false;
     const int length=b.Class->Height(false)*15/2;
     if (length<=0) return false;
     out.shape=art;

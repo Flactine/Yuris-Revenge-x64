@@ -68,6 +68,16 @@
 #include "session.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/observer_visibility.h"
+#include "game/common_presentation.h"
+#include "game/extensions/placing.h"
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/unit_spawn.h"
+#include "game/extensions/hub_geometry.h"
+#include <unordered_map>
+#include "game/extensions/slot_runtime.h"
+#include "infantry.h"
+#include "unit.h"
+#include "unittype.h"
 #endif
 #include "shapeset.h"
 #include "stimer.h"
@@ -143,6 +153,260 @@ bool __fastcall Planning_Active(void);
 void __fastcall Planning_Redraw(void);
 void __fastcall Planning_Draw_All(void);
 void __fastcall Planning_Draw_Remembered(void);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Draw_Deploy_Site(Tactical& view,const UnitClass& unit,Cell center,const ShapeSet* tiles)
+{
+	if (!unit.Class || !unit.Class->DeploysInto || unit.IsInLimbo || !unit.Strength ||
+		!Map.In_Radar(center) || Map[center].Is_Shrouded() || !NormalDrawer) return;
+	auto* form=GameExtensions::Placing::Deployment(unit,center);
+	const Cell origin=form->Width()>2 || form->Height(false)>2 ? Adjacent_Cell(center,FACING_NW) : center;
+	if (!Map.In_Radar(origin)) return;
+#if defined(YR_X64_DX11)
+	YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
+	const auto flags=ShapeFlags_Type(SHAPE_NONZERO_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_TRANSLUCENT75);
+	const auto* style=GameExtensions::Placing::Style(unit.Class);
+	auto* palette=NormalDrawer;
+	if (style) {
+		if (*style->shape) {
+			const auto* art=static_cast<const ShapeSet*>(AresUI::Shape(style->shape));
+			if (art && art->Get_Count()) tiles=art;
+		}
+		if (*style->palette) palette=AresUI::Palette(style->palette,NormalDrawer);
+	}
+	const auto offset=[&](Coord position) {
+		if (style) {
+			position.X+=style->x;
+			position.Y+=style->y;
+			position.Z+=style->z;
+		}
+		return position;
+	};
+	// Each footprint tile needs its own slope, altitude and live occupancy.
+	// Use only this visible marker's native occupied cells, never its bounding box.
+	if (tiles && tiles->Get_Count()) {
+		for (const auto* p=form->Occupy_List(true); p && *p!=REFRESH_EOL; ++p) {
+			const Cell cell=origin+*p;
+			if (!Map.In_Radar(cell) || Map[cell].Is_Shrouded()) continue;
+			auto& ground=Map[cell];
+			Point2D point;
+			if (!view.Coord_To_Pixel(offset(Coord_Whole(cell.As_Coord())),point)) continue;
+			const int height=(ISO_TILE_PIXEL_H/2)*ground.Height;
+			point.Y-=height+1;
+			const int frame=ground.Ramp ? 2+int(ground.Ramp) :
+				(ground.Is_Clear_To_Build(form->Speed,form,nullptr,&unit) ? 0 : 2);
+			Draw_Shape(*LogicalSurface,*palette,tiles,frame<tiles->Get_Count() ? frame : 0,
+				point,TacticalRect,flags,nullptr,-2-height);
+		}
+	}
+	// Never issue synchronous art loads while moving the cursor.
+	if (style && unsigned(style->anim)<unsigned(AnimTypes.Count()) && AnimTypes[style->anim]) {
+		auto* anim=AnimTypes[style->anim];
+		const auto* art=static_cast<const ShapeSet*>(anim->ImageData);
+		auto* convert=AresUI::Palette(anim->CustomPalette,AnimDrawer);
+		Point2D point;
+		if (art && art->Get_Count()>0 && convert &&
+			view.Coord_To_Pixel(offset(Map[center].Center_Coord()),point)) {
+			const int frames=(std::max)(1,art->Get_Count()/2);
+			Draw_Shape(*LogicalSurface,*convert,art,unsigned(Frame)%frames,point,TacticalRect,flags);
+		}
+	}
+	const auto* image=static_cast<const ShapeSet*>(form->BuildupData ? form->BuildupData : form->ImageData);
+	if (!image || image->Get_Count()<=0) return;
+	Cell visual=origin+Cell((form->Width()-1)/2-1,(form->Height(false)-1)/2-1);
+	if (!Map.In_Radar(visual)) visual=origin;
+	Coord anchor=Coord_Whole(visual.As_Coord());
+	anchor.Z=Map.Get_Height_GL(anchor);
+	Point2D point;
+	if (!view.Coord_To_Pixel(offset(anchor),point)) return;
+	const int frame=form->BuildupData && image->Get_Count()>=2 ? image->Get_Count()/2-1 : 0;
+	Draw_Shape(*LogicalSurface,*NormalDrawer,image,frame,point,TacticalRect,flags);
+}
+
+namespace {
+struct PlanCorner {
+    Cell origin{0,0};
+    int width{},height{},owner{},last{},margin{};
+};
+std::unordered_map<int,PlanCorner> deployMarkers;
+}
+void GameExtensions::Units::ClearDeployMarkers() { deployMarkers.clear(); }
+template<class Actor>
+static void Draw_Deploy_Marker(Tactical& view,const Actor& actor,const ShapeSet* tiles,const UnitClass* vehicle)
+{
+	const int index=actor.AutoDeployCell-1;
+	if (index<0 || index>=Map.Array.Length() || !Map.Array[index] || !PlayerPtr ||
+		!actor.House || actor.AutoDeployOwner!=actor.House->Fetch_ID() ||
+		!PlayerPtr->Is_Ally(actor.House) || actor.IsInLimbo || actor.Strength<=0) return;
+	const auto cell=Map.Array[index]->CellID;
+	if (!Map.In_Radar(cell) || Map[cell].Is_Shrouded()) return;
+	auto origin=cell;
+	int width=1,height=1;
+	if (vehicle && vehicle->Class && vehicle->Class->DeploysInto) {
+		Draw_Deploy_Site(view,*vehicle,cell,tiles);
+		auto* form=GameExtensions::Placing::Deployment(*vehicle,cell);
+		if (!form) return;
+		width=(std::max)(1,int(form->Width()));
+		height=(std::max)(1,int(form->Height(false)));
+		if (width>2 || height>2) origin=Adjacent_Cell(cell,FACING_NW);
+	}
+	const unsigned age=unsigned(Frame)+unsigned(GameExtensions::Units::WaypointDuration())-actor.AutoDeployDeadline;
+	deployMarkers[actor.Fetch_ID()]={origin,width,height,actor.AutoDeployOwner,Frame,age<8 ? int(8-age) : 0};
+}
+static void Draw_Deploy_Corners(Tactical& view)
+{
+#if defined(YR_X64_DX11)
+	YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
+	// One transient record per visible plan and a short tail for cancelled
+	// plans. No actor pointer survives cancellation or scenario teardown.
+	for (auto it=deployMarkers.begin();it!=deployMarkers.end();) {
+		const auto& marker=it->second;
+		const auto age=unsigned(Frame)-unsigned(marker.last);
+		if (age>=10) { it=deployMarkers.erase(it); continue; }
+		const int remaining=10-int(age);
+		++it;
+		const auto origin=marker.origin;
+		const int width=marker.width,height=marker.height,margin=marker.margin;
+		const int white=DSurface::Build_Hicolor_Pixel(216*remaining/10,255*remaining/10,255*remaining/10);
+		const int cyan=DSurface::Build_Hicolor_Pixel(38*remaining/10,223*remaining/10,255*remaining/10);
+		// Each corner projects at the actual foundation altitude. Two short
+		// strokes at each vertex follow the map axes, including rectangular yards.
+		for (const int u:{-1,1}) for (const int v:{-1,1}) {
+			const auto corner=origin+Cell(u>0 ? width-1 : 0,v>0 ? height-1 : 0);
+			if (!Map.In_Radar(corner) || Map[corner].Is_Shrouded()) continue;
+			Point2D at;
+			if (!view.Coord_To_Pixel(Map[corner].Center_Coord(),at)) continue;
+			at.X+=(u-v)*(ISO_TILE_PIXEL_W/4+margin);
+			at.Y+=(u+v)*(ISO_TILE_PIXEL_H/4+margin/2);
+			Point2D a(at.X-u*10,at.Y-u*5),b(at.X+v*10,at.Y-v*5);
+			LogicalSurface->Draw_Line(TacticalRect,at,a,cyan);
+			LogicalSurface->Draw_Line(TacticalRect,at,b,cyan);
+			--at.Y; --a.Y; --b.Y;
+			LogicalSurface->Draw_Line(TacticalRect,at,a,white);
+			LogicalSurface->Draw_Line(TacticalRect,at,b,white);
+		}
+	}
+}
+
+static bool Hub_Footprint_Visible(const BuildingTypeClass& form,const Cell& at)
+{
+    // A preview must not reveal terrain hidden under any part of its footprint.
+    for (auto* p=form.Occupy_List(true);p && *p!=REFRESH_EOL;++p) {
+        const auto tile=at+*p;
+        if (!Map.In_Radar(tile) || Map[tile].Is_Shrouded() || Map.Is_Fogged(Map[tile].Center_Coord())) return false;
+    }
+    return Map.In_Radar(at) && !Map[at].Is_Shrouded() && !Map.Is_Fogged(Map[at].Center_Coord());
+}
+static void Draw_Hub_Ghost(const BuildingTypeClass& form,const Cell& at,bool allowed)
+{
+    if (!TacticalMap || !NormalDrawer || !Hub_Footprint_Visible(form,at)) return;
+    Point2D center;
+    Coord world=Map[at].Center_Coord();
+    world.X+=(form.Width()-1)*128;
+    world.Y+=(form.Height(false)-1)*128;
+    if (!TacticalMap->Coord_To_Pixel(world,center)) return;
+    const auto* image=static_cast<const ShapeSet*>(form.BuildupData ? form.BuildupData : form.ImageData);
+    if (image && image->Get_Count()>0)
+        Draw_Shape(*LogicalSurface,*NormalDrawer,image,form.BuildupData ? (std::max)(0,int(image->Get_Count()/2)-1) : 0,
+            center,TacticalRect,ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_TRANSLUCENT50));
+    const int color=allowed ? DSurface::Build_Hicolor_Pixel(50,245,125) : DSurface::Build_Hicolor_Pixel(245,50,40);
+    // Each occupied foundation cell can have a different slope and altitude.
+    for (auto* p=form.Occupy_List(true);p && *p!=REFRESH_EOL;++p) {
+        const auto tile=at+*p;
+        Point2D c;
+        if (!Map.In_Radar(tile) || Map[tile].Is_Shrouded() || !TacticalMap->Coord_To_Pixel(Map[tile].Center_Coord(),c)) continue;
+        Point2D n(c.X,c.Y-14),e(c.X+28,c.Y),s(c.X,c.Y+14),w(c.X-28,c.Y);
+        LogicalSurface->Draw_Line(TacticalRect,n,e,color);
+        LogicalSurface->Draw_Line(TacticalRect,e,s,color);
+        LogicalSurface->Draw_Line(TacticalRect,s,w,color);
+        LogicalSurface->Draw_Line(TacticalRect,w,n,color);
+    }
+}
+static void Draw_Hub_Status(const BuildingTypeClass& form,const Cell& at,bool allowed,
+    int64_t remaining,int total,const YR_UnitSpawnDisplayV1& style)
+{
+    if (!TacticalMap || !LogicalSurface || !PlayerPtr || !Hub_Footprint_Visible(form,at)) return;
+    Point2D point;
+    Coord world=Map[at].Center_Coord();
+    world.X+=(form.Width()-1)*128;
+    world.Y+=(form.Height(false)-1)*128;
+    if (!TacticalMap->Coord_To_Pixel(world,point)) return;
+    if (style.ghost) Draw_Hub_Ghost(form,at,allowed);
+    point.X+=style.offset_x; point.Y+=style.offset_y;
+    const int color=DSurface::Build_Hicolor_Pixel(50,245,125);
+    const int width=GameExtensions::Units::HubGeometry::Progress(remaining,total);
+    LogicalSurface->Fill_Rect(TacticalRect,Rect(point.X-21,point.Y-24,42,6),0);
+    LogicalSurface->Draw_Rect(TacticalRect,Rect(point.X-21,point.Y-24,42,6),color);
+    if (width) LogicalSurface->Fill_Rect(TacticalRect,Rect(point.X-20,point.Y-23,width,4),color);
+    wchar_t text[32]{};
+    if (!remaining && !allowed) wcscpy_s(text,L"\u7b49\u5f85\u7a7a\u95f4");
+    else {
+        const int seconds=int(remaining/15);
+        _snwprintf_s(text,32,_TRUNCATE,L"%d:%02d",seconds/60,seconds%60);
+    }
+    point.Y-=38;
+    Fancy_Text_Print_Wide(L"%ls",LogicalSurface,&TacticalRect,&point,
+        ColorSchemes[PlayerPtr->Scheme],0,TextPrintType(0x4618),text);
+}
+static void Draw_Hub_Link(const TechnoClass& host,const TechnoClass& child,const YR_UnitSpawnDisplayV1& style)
+{
+    if (!TacticalMap || !LogicalSurface || (!style.line_base && !style.pulse)) return;
+    Point2D from,to;
+    if (!TacticalMap->Coord_To_Pixel(host.Center_Coord(),from) ||
+        !TacticalMap->Coord_To_Pixel(child.Center_Coord(),to)) return;
+    const int height=style.height<0 ? (std::min)(128,(std::abs(to.X-from.X)+std::abs(to.Y-from.Y))/4) : style.height;
+    const double peak=style.peak/100.;
+    auto curve=[&](int i) {
+        const double t=i/32.;
+        const double u=t<=peak ? (peak-t)/peak : (t-peak)/(1.-peak);
+        return Point2D(from.X+(to.X-from.X)*i/32,
+            from.Y+(to.Y-from.Y)*i/32-int(height*(1.-u*u)));
+    };
+    const int pulse=(unsigned(Frame)/2)%32;
+    auto previous=from;
+    // Fixed 32-segment local curve; thickness is capped by the public rules view.
+    for (int i=1;i<=32;++i) {
+        const auto next=curve(i);
+        const bool bright=style.pulse && ((i-1-pulse+32)%32)<5;
+        if (style.line_base || bright) {
+            const int color=bright ? DSurface::Build_Hicolor_Pixel(200,255,225) : DSurface::Build_Hicolor_Pixel(30,120,75);
+            for (int n=0;n<style.thickness;++n) {
+                const Point2D offset(0,n-style.thickness/2);
+                LogicalSurface->Draw_Line(TacticalRect,previous+offset,next+offset,color);
+            }
+        }
+        previous=next;
+    }
+}
+static void Draw_Deploy_Cursor(Tactical& view,const ShapeSet* tiles)
+{
+	if (!MouseCursor) return;
+	Point2D pixel=MouseCursor->Get_Mouse_Point();
+#if defined(YR_X64_DX11)
+	if (!YR::Display::Battlefield_Contains(pixel.X,pixel.Y)) return;
+	if (YR::Display::Battlefield_Active()) YR::Display::Battlefield_To_Render(pixel.X,pixel.Y);
+	else
+#endif
+	{
+		if (!TacticalRect.Is_Point_Within(pixel)) return;
+		pixel=pixel-TacticalRect.TopLeft;
+	}
+	if (GameExtensions::Units::planningHub) {
+#if defined(YR_X64_DX11)
+		YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
+		GameExtensions::Units::PreviewHub(view.Pixel_To_Cell(pixel),Draw_Hub_Ghost);
+		return;
+	}
+	const auto* object=GameExtensions::Units::DeploymentSelection(true);
+	if (!object) return;
+	const auto& unit=*static_cast<const UnitClass*>(object);
+	if (!unit.House || !unit.House->Is_Player_Control()) return;
+	Draw_Deploy_Site(view,unit,view.Pixel_To_Cell(pixel),tiles);
+}
+#endif
 
 static inline int Draw_Super_Weapon_Timers(int index);
 
@@ -1271,7 +1535,12 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer costDrawObjects(FrameCost::DrawObjects);
 #endif
-		Draw_Objects(true);
+		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Local::DrawWindow window;
+#endif
+			Draw_Objects(true);
+		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		costDrawObjects.Stop();
 		FrameCost::Timer costEffects(FrameCost::Effects);
@@ -1317,6 +1586,12 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		Draw_Placement(true);
 
 		bool planning = Planning_Active();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* settings=Map.PendingObject ? nullptr : GameExtensions::Units::Traits(nullptr);
+		const bool preview=settings && (settings->flags&YR_DEPLOY_PREVIEW);
+		const auto* tiles=static_cast<const ShapeSet*>(DisplayClass::PlacementShapes);
+		if ((preview && planning) || GameExtensions::Units::planningHub) Draw_Deploy_Cursor(*this,tiles);
+#endif
 		if (planning) {
 #if defined(YR_X64_DX11)
 			YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
@@ -1328,6 +1603,16 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		int count = Technos.Count();
 		for (i = 0; i < count; i++) {
 			TechnoClass * techno = Technos[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Reuse the existing action-line pass for fixed sites, including allies.
+			if (preview && techno->Fetch_RTTI()==RTTI_UNIT) {
+				const auto& unit=*static_cast<const UnitClass*>(techno);
+				if (unit.AutoDeployCell) Draw_Deploy_Marker(*this,unit,tiles,&unit);
+			} else if (preview && techno->Fetch_RTTI()==RTTI_INFANTRY) {
+				const auto& infantry=*static_cast<const InfantryClass*>(techno);
+				if (infantry.AutoDeployCell) Draw_Deploy_Marker(*this,infantry,tiles,nullptr);
+			}
+#endif
 			if (techno->House->Is_Player_Control()) {
 				if (planning) continue;
 				if (techno->IsSelected && TechnoClass::ActionLines) {
@@ -1340,6 +1625,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				if (planning) continue;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (techno->CounterData)
+				GameExtensions::Counters::Slots::DrawContributors(*techno);
+#endif
 			if (techno->Strength && techno->CaptureManager && techno->CaptureManager->NeedsToDrawLinks()) {
 				techno->CaptureManager->DrawLinks();
 			}
@@ -1368,6 +1657,18 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #endif
 			Planning_Draw_Remembered();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
+			GameExtensions::Units::DrawHubs(Draw_Hub_Status,Draw_Hub_Link);
+		}
+		if (!deployMarkers.empty()) {
+			if (preview) Draw_Deploy_Corners(*this);
+			else deployMarkers.clear();
+		}
+#endif
 
 		Draw_Sparkles(TacticalRect, TacticalRect);
 #if defined(YR_X64_DX11)

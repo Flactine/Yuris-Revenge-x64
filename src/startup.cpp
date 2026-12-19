@@ -70,8 +70,12 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/loose_asset_index.h"
+#include "game/extensions/archive_file.h"
 #include "game/extensions/techno_ref.h"
 #include "game/extensions/simulation_bridge.h"
+#include "game/extensions/ini_keys.h"
+#include "game/extensions/rules_session.h"
 #endif
 #include "factory.h"
 #include "fly.h"
@@ -700,6 +704,12 @@ static int32_t __cdecl Publish_Game_Services(const YR_ServicesV1* registry)
 {
 	return registry->publish(registry->context, YR_TECHNO_READER_SERVICE, 1,
 		GameExtensions::TechnoRefs::Reader(), sizeof(YR_TechnoReaderV1)) ||
+		registry->publish(registry->context, YR_INI_KEYS_SERVICE, 1,
+			GameExtensions::IniKeys(), sizeof(YR_IniKeysV1)) ||
+		registry->publish(registry->context, YR_EFFECT_COMMANDS_SERVICE, 1,
+			GameExtensions::SimulationBridge::Effects(), sizeof(YR_EffectCommandsV1)) ||
+		registry->publish(registry->context, YR_SCENARIO_VARIABLES_SERVICE, 1,
+			GameExtensions::SimulationBridge::Variables(), sizeof(YR_ScenarioVariablesV1)) ||
 		registry->publish(registry->context, YR_SIMULATION_SERVICE, 1,
 			GameExtensions::SimulationBridge::Service(), sizeof(YR_SimulationV1));
 }
@@ -731,6 +741,8 @@ static int Finish_Startup(int exit_status)
 	ReadyToQuit = 1;
 	GameActive = false;
 	GameExtensions::ResetUI();
+	GameExtensions::LooseAssets::resolve=nullptr;
+	GameExtensions::LooseAssets::Publish();
 	Game_Extension.Stop();
 	if (!Stop_Mouse_Polling()) {
 		OutputDebugStringA("Mouse polling did not stop during shutdown.\n");

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "frame_cost.h"
+#include "performance_options.h"
+#include "particle_cost.h"
+#include "load_probe.h"
 #include "save_cost.h"
 #include "path_edges.h"
 #include "shroud_changes.h"
@@ -255,6 +258,151 @@ static int LocalCapture() {
     fs::remove(root);
     return 0;
 }
+static int CheckDiagnostics() {
+    using namespace FrameCost;
+    struct Settings {
+        const char* recording = "no";
+        const char* standalone = "no";
+        const char* sample = "";
+        const char* timing = "";
+        const char* enabled = "";
+        const char* names = "no";
+        const char* detail = "";
+        const char* interval = "";
+    } s;
+    const YR_SidebarConfigV2 cfg{"",&s,[](void* ctx,uint32_t src,const char* section,
+        const char* key,char* buffer,uint32_t size)->int32_t {
+        const auto& values=*static_cast<Settings*>(ctx);
+        const char* value="";
+        if (!strcmp(section,"General") && !strcmp(key,"Debug.Recording")) value=values.recording;
+        if (!strcmp(section,"General") && !strcmp(key,"Debug.Recording.PlainNames")) value=values.names;
+        if (!strcmp(section,"GlobalControls")) {
+            if (!strcmp(key,"Performance.Diagnostics")) value=src==YR_INI_MAP ? values.enabled : "yes";
+            if (!strcmp(key,"Performance.Diagnostics.Standalone")) value=values.standalone;
+            if (!strcmp(key,"Performance.Diagnostics.SampleFrames")) value=values.sample;
+            if (!strcmp(key,"Performance.Diagnostics.RenderTiming")) value=values.timing;
+            if (!strcmp(key,"Performance.Diagnostics.RenderDetail")) value=values.detail;
+            if (!strcmp(key,"Performance.Diagnostics.RenderSampleMS")) value=values.interval;
+            if (!strcmp(key,"Performance.Diagnostics.ReportSeconds")) value=src==YR_INI_MAP ? "NaN" : "1.25";
+            if (!strcmp(key,"Performance.Diagnostics.SlowCallMS")) value="0.1";
+        }
+        strcpy_s(buffer,size,value);
+        return int32_t(strlen(buffer));
+    },nullptr};
+    CHECK(!Local::Read(nullptr).enabled && !Local::Read(&cfg).enabled);
+    s.standalone="yes";
+    auto opts=Local::Read(&cfg);
+    CHECK(opts.enabled && opts.standalone && !opts.native && opts.sampleFrames==30 && opts.reportMs==1250);
+    s.enabled="no";
+    CHECK(!Local::Read(&cfg).enabled);
+    s={"yes","no","999","yes","bad"};
+    opts=Local::Read(&cfg);
+    CHECK(opts.sampleFrames==120 && opts.native && opts.render && opts.enabled && !opts.standalone);
+    s.sample="-9";
+    CHECK(Local::Read(&cfg).sampleFrames==1);
+    s.sample="2";
+    s.detail="yes";
+    s.interval="999";
+    CHECK(Local::Read(&cfg).sampleMs==20 && Local::Read(&cfg).detail);
+    s.interval="0";
+    CHECK(Local::Read(&cfg).sampleMs==1);
+    wchar_t root[MAX_PATH], path[MAX_PATH];
+    CHECK(GetTempPathW(MAX_PATH,root) && GetTempFileNameW(root,L"yrd",0,path));
+    FILE* stream=nullptr;
+    CHECK(!_wfopen_s(&stream,path,L"w+bD") && stream);
+    Local::Configure(Local::Read(&cfg),stream);
+    CHECK(Local::sampleDraw);
+    {
+        Local::LoadProbe failed(true);
+        Local::LoadProbe::Scope abandoned{Local::LoadProbe::Tiles};
+    }
+    CHECK(!Local::LoadProbe::current);
+    {
+        Local::LoadProbe loading(true);
+        Local::LoadProbe::Scope load{Local::LoadProbe::Archives};
+        load.Next(Local::LoadProbe::Palettes);
+        load.Stop();
+        { Local::LoadProbe::Scope tint{Local::LoadProbe::Tint}; }
+        loading.Publish();
+    }
+    Begin(1);
+    CHECK(!Local::level && Local::audioDue);
+    Local::AudioSnapshot sound;
+    sound.track=3;
+    Local::Audio(sound);
+    Local::audioDue=true;
+    Local::Audio(sound);
+    sound.available=7;
+    sound.track=4;
+    Local::audioDue=true;
+    Local::Audio(sound);
+    { Local::DrawWindow window; Sleep(65); }
+    Begin(2);
+    Local::RecordParticle(Local::ParticleOp::Smoke,1,"PrivateID",0);
+    Finish();
+    CHECK(!Local::level);
+    s.names="yes";
+    s.detail="no";
+    Local::Configure(Local::Read(&cfg),stream);
+    CHECK(!Local::sampleDraw);
+    Begin(1);
+    CHECK(!active && !Local::level && !Timer(Sidebar).start);
+    using Local::ParticleOp;
+    CHECK(!Local::ParticleTimer{ParticleOp::NewSystem}.start);
+    Begin(2);
+    CHECK(!active && Local::level==3 && !Timer(AutoSave).start);
+    CHECK(Local::Charge(10,0)==10 && Local::Charge(30,0)==20 && Local::accounted==30);
+    const auto offset=Local::accounted;
+    CHECK(Local::Charge(3,offset)==3 && Local::Charge(4,Local::accounted)==4 &&
+        Local::Charge(12,offset)==5);
+    { Timer parent(Logic); Timer child(Houses); }
+    char label[]="SmokeSys";
+    Local::RecordParticle(ParticleOp::Smoke,1,label,7);
+    Local::RecordParticle(ParticleOp::Smoke,1,label,3);
+    Local::RecordParticle(ParticleOp::Gas,1,"bad/path",0);
+    { Local::ParticleTimer attempt{ParticleOp::DrawSystem}; attempt.name=label; }
+    label[0]='X';
+    { Local::ParticleTimer point{ParticleOp::DrawPoint}; }
+    LARGE_INTEGER hz{};
+    CHECK(QueryPerformanceFrequency(&hz));
+    RecordCall(AiParticles,0,Now()-hz.QuadPart/200);
+    RecordCall(AiParticles,0,Now()-hz.QuadPart/200);
+    { Timer t(InputMap); t.Next(InputHud); CHECK(t.start); t.Next(InputKeys); CHECK(!t.start); }
+    { Timer t(DrawUnits); CHECK(t.start); }
+    EndWork();
+    CHECK(!Local::level);
+    Flush();
+    Flush();
+    s.timing="no";
+    Local::Configure(Local::Read(&cfg),stream);
+    Begin(4);
+    CHECK(!Timer(DrawUnits).start && Timer(Sidebar).start && !CallTimer(AiParticles,0).start);
+    Local::Configure({});
+    CHECK(!Local::level);
+    std::rewind(stream);
+    std::string data;
+    char line[512];
+    while (std::fgets(line,sizeof line,stream)) data+=line;
+    std::fclose(stream);
+    CHECK(data.find("self_ms=")!=data.npos && data.find("name=logic calls=1")!=data.npos);
+    CHECK(data.find("load-stage name=tiles")==data.npos && data.find("tint-writes=1")!=data.npos &&
+        data.find("load-stage name=palette calls=1")!=data.npos);
+    CHECK(data.find("theme=3 ")!=data.npos && data.find("theme=3 ")==data.rfind("theme=3 ") &&
+        data.find("theme=4 ")!=data.npos && data.find("available=7")!=data.npos);
+    CHECK(data.find("performance-render: state=active samples=")!=data.npos);
+    CHECK(data.find("name=ai_particles calls=2")!=data.npos && data.find("slow=2")!=data.npos);
+    CHECK(data.find("name=sidebar calls=1")!=data.npos && data.find("name=input_hud calls=1")!=data.npos);
+    CHECK(data.find("name=ai_particles")==data.rfind("name=ai_particles"));
+    CHECK(data.find("particle-probe name=Smoke calls=2")!=data.npos);
+    CHECK(data.find("particle-type name=P-")!=data.npos && data.find("PrivateID")==data.npos &&
+        data.find("bad/path")==data.npos);
+    CHECK(data.find("particle-probe name=DrawPoint calls=1")!=data.npos);
+    CHECK(data.find("name=SmokeSys updates=2 sampled_draw_attempts=1 peak_particles=7")!=data.npos);
+    CHECK(data.find("name=SmokeSys")==data.rfind("name=SmokeSys"));
+    CHECK(data.find("name=draw_units calls=1")!=data.npos && data.find("name=auto_save")==data.npos);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--local") return LocalCapture();
     using namespace FrameCost;
@@ -267,7 +415,7 @@ int main(int argc, char** argv) {
         Binned(false, 8, 11);
         CHECK(!active && !fileSample && !timer.start && !search.start && !metrics[BinCommands]);
         Finish();
-        return 0;
+        return CheckDiagnostics();
     }
     CHECK(Group(0) == 2 && Group(8) == 1 && Group(119) == 0 && Group(120) == 2);
     Distribution d;

@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "light.h"
+#include "game/extensions/environment_runtime.h"
 #endif
 #include "ftimer.h"
 #include "fastmath.h"
@@ -906,6 +907,7 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 {
 	int i;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Environment::OverrideTint(r,g,b,tint);
 	// A permanent change needs the local tint of each cell. Do not overwrite
 	// the normal RGB keys of shared terrain converters with a single value.
 	const bool retint = !tint && r != -1;
@@ -934,6 +936,16 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 	Map.Update_Cell_Colors();
 #endif
 	Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Permanent map-color events update native palettes/cells before restoring
+	// the overlay; a single tinted pass would discard the base edit.
+	if (retint) {
+		int mixedR = -1, mixedG = -1, mixedB = -1;
+		bool mixed = false;
+		GameExtensions::Environment::OverrideTint(mixedR, mixedG, mixedB, mixed);
+		if (mixed) FUN_0053AD00(mixedR, mixedG, mixedB, true);
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0053AE00

@@ -722,6 +722,19 @@ static void SpawnConfigChecks()
         cfg.Observer(1) && !cfg.Observer(0) && !cfg.Observer(2) && cfg.slots[1].start == -1 &&
         !cfg.slots[0].allies && !cfg.slots[1].allies && !StartError(cfg, 2) && StartError(cfg, 1),
         "observer host keeps its color rank without reserving starts or joining teams");
+    {
+        auto two = cfg;
+        two.slots[0].spectator = true;
+        Check(two.ViewingObserverSeat(1) && !two.ViewingObserverSeat(0) && !two.ViewingObserverSeat(-1),
+            "two spectators match only the local node, even at a different color rank");
+        two.replayFile[0] = 'x';
+        two.replayViewPlayer = 1;
+        Check(!two.ViewingObserverSeat(1) && two.ViewingObserverSeat(0),
+            "recorded observer view follows the selected node");
+        two.slots[0].spectator = false;
+        Check(!two.ViewingObserverSeat(0) && !two.ViewingObserverSeat(1),
+            "a player viewing a recorded seat cannot inherit another spectator's panel");
+    }
     NodeNameType local{}, remote{};
     ConfigureNetworkNode(local, cfg, 0);
     ConfigureNetworkNode(remote, cfg, 1);

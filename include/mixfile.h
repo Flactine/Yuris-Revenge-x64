@@ -26,6 +26,11 @@ class MixFileClass : public Node<MixFileClass *>
 		static bool Offset(char const *filename, void ** realptr = 0, MixFileClass ** mixfile = 0, int * offset = 0, int * size = 0);
 		static void const * Retrieve(char const *filename);
 		static void DestroyCache(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Resolve a named member of this archive only, without changing search priority.
+		int Read_Member(char const* name, void* output, int capacity) const;
+		static void Visit_Zip_Members(int (__cdecl *accept)(const unsigned char*,unsigned));
+#endif
 
 		struct SubBlock {
 			int CRC;

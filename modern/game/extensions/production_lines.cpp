@@ -2,6 +2,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "production_lines.h"
+#include "yard_ui.h"
+#include "game/sidebar_scale.h"
+#include <memory>
 #include "build_range.h"
 #include "airport.h"
 #include "cinema.h"
@@ -11,10 +14,14 @@
 #include "dsurface.h"
 #include "draw.h"
 #include "dialog.h"
+#include <cstdio>
 #include <cwchar>
 #include "line_job.h"
+#include "core_delivery.h"
+#include "core_policy.h"
 #include "persistence/line_snapshot.h"
 #include "production_dispatch.h"
+#include "production_callbacks.h"
 #include "site.h"
 #include "rules_session.h"
 #include "service_lookup.h"
@@ -68,7 +75,10 @@ struct Site {
     Catalog* catalog{};
     int lane{};
     bool global{};
+    bool activeCore{};
+    int waitingCores{};
     int buildingId{-1};
+    YR::Display::CategoryProgress::Slot gauge;
     FactoryClass* factory() const { return LineJob::Slot(*producer,lane); }
     std::vector<Product> waiting;
     Product active() const {
@@ -77,6 +87,7 @@ struct Site {
     }
 };
 struct Player {
+    std::unique_ptr<YR::Display::CategoryProgress> progress;
     std::vector<Card> cards;
     std::map<int,Site*> placement;
     std::map<Product,std::vector<Site*>> offers;
@@ -84,6 +95,7 @@ struct Player {
     std::set<Site*> deferred;
     bool dirty{};
     int retry{};
+    int cores{}; // accepted manager, assigned FIFO and active fabrication
 };
 std::map<const TechnoTypeClass*,Catalog> types;
 using Lanes=std::array<Site,laneCount>;
@@ -141,16 +153,26 @@ bool trackPlacement(Site& s) {
     s.buildingId=obj->Fetch_ID();
     return true;
 }
-void hideCard(const Site& s) {
+void hideCard(Site& s) {
+    if (s.gauge.page>=0) players.at(s.owner).progress->Set(s.gauge);
     if (!(s.catalog->flags&YR_LINE_SHOW)) return;
     auto& cards=players.at(s.owner).cards;
     auto it=cardSlot(cards,s);
     if (it!=cards.end() && it->producer==s.producer && it->lane==s.lane) cards.erase(it);
 }
-void showCard(const Site& s) {
-    if (!(s.catalog->flags&YR_LINE_SHOW) || s.producer->IsInLimbo) return;
+void showCard(Site& s) {
+    if (s.producer->IsInLimbo) return;
     const auto* p=s.active();
     if (!p || privateTypes.contains(p)) return;
+    const auto& layout=Yard::Layout();
+    if (layout.six && layout.progress) {
+        auto& progress=players.at(s.owner).progress;
+        if (!progress) progress=std::make_unique<YR::Display::CategoryProgress>();
+        const int page=structure(p) ? int(buildTab(p)==5) : p->Fetch_RTTI()==RTTI_INFANTRYTYPE ? 2 :
+            YR::Display::VehiclePages::Classify(p->Fetch_RTTI()==RTTI_AIRCRAFTTYPE,p->ConsideredAircraft,p->Naval);
+        progress->Set(s.gauge,page,s.factory()->Completion());
+    }
+    if (!(s.catalog->flags&YR_LINE_SHOW)) return;
     auto& cards=players.at(s.owner).cards;
     auto it=cardSlot(cards,s);
     Card item{s.producer,s.factory(),p,s.lane};
@@ -182,6 +204,14 @@ bool ordinary(HouseClass& h,Product p) {
     return BuildingIndex::NextFactory(&h,Airport::Kind(*p),p->Naval,0) &&
         h.Can_Build(p,false,false)>0 && p->Who_Can_Build_Me(true,false,true,&h);
 }
+bool limited(HouseClass& h,Product p) {
+    return p && structure(p) && Core::Limited(h,*p);
+}
+void releaseCore(Site& s) {
+    if (!s.activeCore) return;
+    --players.at(s.owner).cores;
+    s.activeCore=false;
+}
 bool start(Site& s,Product p,bool global) {
     auto& b=*s.producer;
     if (s.factory() || !LineJob::Powered(b) || b.Get_Mission()==MISSION_CONSTRUCTION || !usable(s,p)) return false;
@@ -191,14 +221,23 @@ bool start(Site& s,Product p,bool global) {
         LineJob::Cancel(b,true,s.lane);
         return false;
     }
+    s.activeCore=structure(p) && Core::BindLine(*s.factory());
+    if (structure(p) && Core::Fabricating(*s.factory()))
+        Core::Producer(*s.factory(),static_cast<BuildingClass&>(b));
+    if (s.activeCore) ++players.at(s.owner).cores;
     s.global=global;
     showCard(s);
     return true;
 }
 void advance(Site& s) {
     if (s.waiting.empty()) return;
-    if (start(s,s.waiting.front(),false)) s.waiting.erase(s.waiting.begin());
-    else {
+    if (start(s,s.waiting.front(),false)) {
+        if (s.activeCore) {
+            --players.at(s.owner).cores;
+            --s.waitingCores;
+        }
+        s.waiting.erase(s.waiting.begin());
+    } else {
         auto& player=players.at(s.owner);
         player.deferred.insert(&s);
         player.retry=15;
@@ -243,8 +282,13 @@ struct Offer {
     HouseClass& owner;
     Product product{};
     std::vector<Site*> slots;
+    bool queued{};
     static int32_t __cdecl accept(void* raw,int32_t slot,const char*) {
         auto& o=*static_cast<Offer*>(raw);
+        // A queued handoff moves the existing reservation. A synchronous
+        // submit with queuing disabled has no manager reservation yet.
+        const bool transfer=o.queued && limited(o.owner,o.product);
+        if (transfer) --players.at(&o.owner).cores;
         reserved=o.product;
         bool accepted;
         if (size_t(slot)<o.slots.size()) accepted=start(*o.slots[slot],o.product,true);
@@ -254,6 +298,7 @@ struct Offer {
             transferring=false;
         }
         reserved=nullptr;
+        if (transfer && !accepted) ++players.at(&o.owner).cores;
         return accepted;
     }
     bool collect(Player& player,int manager,Product p) {
@@ -279,6 +324,7 @@ void pump(HouseClass& h,Player& state) {
     state.deferred.clear();
     for (auto* s:deferred) advance(*s);
     Offer offer{h};
+    offer.queued=true;
     for (int m:state.managers) {
         std::set<Product> blocked;
         for (int i=0;const char* name=d->item(d->state,h.HeapID,m,i);) {
@@ -308,16 +354,16 @@ FactoryClass* FoundationFactory(const BuildingClass& b) {
     return f && f->Get_Object()==&b && f->Get_House()==b.House ? f : nullptr;
 }
 static bool placeable(FactoryClass* f) {
-    return f && (f->Has_Completed() || (!f->Is_Suspended() && GameExtensions::Site::Waiting(f)));
+    return f && !Core::AwaitingExit(*f) && (f->Has_Completed() || (!f->Is_Suspended() && GameExtensions::Site::Waiting(f)));
 }
-Placement ReadyBuilding(HouseClass& h,int id) {
+Placement ReadyBuilding(HouseClass& h,int id,bool retry) {
     if (!RulesActive() || !ManagedBuilding(h,id)) return {};
     auto& s=*players.at(&h).placement.at(id);
     auto* b=s.producer;
     auto* f=s.factory();
     if (!b || b->House!=&h || !b->IsActive || b->IsInLimbo || b->Strength<=0 ||
         b->Get_Mission()==MISSION_DECONSTRUCTION || b->MissionQueue==MISSION_DECONSTRUCTION ||
-        !placeable(f) || f->Get_House()!=&h) return {};
+        !f || (retry ? !Core::AwaitingExit(*f) : !placeable(f)) || f->Get_House()!=&h) return {};
     auto* obj=f->Get_Object();
     if (!obj || obj->Fetch_ID()!=id || obj->House!=&h || !obj->IsInLimbo || obj->Fetch_RTTI()!=RTTI_BUILDING) return {};
     return {b,f};
@@ -329,6 +375,7 @@ void Placed(HouseClass& h,int id) {
     if (!s.factory() || s.factory()->Get_Object()) return;
     // Completed() detached the placed building. Retire only its empty
     // factory; a shared construction or defense queue may still be live.
+    releaseCore(s);
     forgetPlacement(s);
     hideCard(s);
     LineJob::Cancel(*s.producer,false,s.lane);
@@ -342,9 +389,15 @@ std::span<const Card> Cards(HouseClass& h) {
     if (it==players.end() || !RulesActive()) return {};
     return it->second.cards;
 }
+void MergeCategoryProgress(HouseClass& h,int (&stages)[6]) {
+    auto it=players.find(&h);
+    if (it==players.end() || !it->second.progress || !RulesActive()) return;
+    for (int page=0;page<6;++page)
+        stages[page]=(std::max)(stages[page],it->second.progress->Highest(page));
+}
 void HideCards(TechnoClass& b) {
     if (auto it=sites.find(&b);it!=sites.end()) {
-        for (const auto& s:it->second) if (s.producer) hideCard(s);
+        for (auto& s:it->second) if (s.producer) hideCard(s);
     }
 }
 void Clear() {
@@ -384,6 +437,60 @@ int ProgressLane(const TechnoClass& b,int position) {
 }
 bool Replaces(const BuildingClass& b,const TechnoTypeClass& p) {
     return Independent(b) && LineJob::Supports(p);
+}
+BuildingClass* CoreExit(HouseClass& owner,BuildingClass* producer,const TechnoTypeClass& product,Cell target,const YR_CoreRouteV1* route) {
+    auto* h=&owner;
+    BuildingClass* best=nullptr;
+    std::int64_t distance=0;
+    auto consider=[&](BuildingClass& b,bool accepted) {
+        if (b.House!=h || !b.Class || !b.IsActive || b.IsInLimbo || b.Strength<=0 ||
+            b.Transporter || b.IsInTransport || b.Get_Mission()==MISSION_CONSTRUCTION ||
+            b.Get_Mission()==MISSION_DECONSTRUCTION || b.MissionQueue==MISSION_DECONSTRUCTION ||
+            !LineJob::Powered(b) || GameExtensions::Site::Order(b)) return;
+        if (!accepted && !NativeBuildingExit(b,product)) return;
+        const auto pos=b.Get_Coord().As_Cell();
+        const std::int64_t x=pos.X-target.X,y=pos.Y-target.Y;
+        const auto d=x*x+y*y;
+        if (!best || d<distance || (d==distance && b.Fetch_ID()<best->Fetch_ID())) {
+            best=&b;
+            distance=d;
+        }
+    };
+    // Only on dispatch, not on a sidebar or production tick. The nearest
+    // powered exit depends on the chosen cell and current mission. Reuse
+    // the two candidate indexes instead of maintaining a spatial copy on
+    // every power, capture and mission change. The producer already owns
+    // the order even when a limit would block new orders of this type.
+    if (route && route->count) {
+        if (!route->buildings || route->count>4096) return nullptr;
+        // Restrict retries to the caller's live buildings of listed types.
+        // Closest to this specific target cannot be cached by producer.
+        for (unsigned i=0;i<route->count;++i) {
+            std::uint64_t cursor=0;
+            while (auto candidate=BuildingIndex::NextCoreExit(h,route->buildings[i],cursor)) {
+                cursor=candidate.Token;
+                consider(*candidate.Building,true);
+            }
+        }
+        return best;
+    }
+    if (producer) consider(*producer,true);
+    std::uint64_t cursor=0;
+    while (auto candidate=BuildingIndex::NextFactory(h,RTTI_BUILDINGTYPE,false,cursor)) {
+        cursor=candidate.Token;
+        if (candidate.Building!=producer) consider(*candidate.Building,false);
+    }
+    if (auto it=players.find(h);it!=players.end()) {
+        const auto offers=it->second.offers.find(&product);
+        if (offers!=it->second.offers.end()) for (auto* site:offers->second) {
+            // Catalog membership includes category, product list, naval
+            // restrictions and host producer filters. It is not an idle test.
+            auto* b=site->producer;
+            if (b!=producer && b->Fetch_RTTI()==RTTI_BUILDING)
+                consider(*static_cast<BuildingClass*>(b),true);
+        }
+    }
+    return best;
 }
 // Pre-existing units have not fired registration events for the newly
 // configured scenario. Rebuild once, also when no dispatch DLL is present.
@@ -427,8 +534,18 @@ void Ready() {
             factory=match->second;
         }
         if (!mode || c.mask==YR_LINE_CATEGORY_INVALID) continue;
-        if (c.mask) for (int k=0;k<laneCount;++k)
-            c.order[k]=d->lane_at(d->state,id,k);
+        if (c.mask) {
+            // The configured order arbitrates simultaneous deliveries as well
+            // as progress bars. Validate it once, before any job is accepted.
+            uint32_t remaining=c.mask;
+            for (int k=0;remaining && k<laneCount;++k) {
+                const int lane=d->lane_at(d->state,id,k);
+                if (unsigned(lane)>=laneCount || !(remaining & (1u<<lane))) break;
+                c.order[k]=lane;
+                remaining &= ~(1u<<lane);
+            }
+            if (remaining || c.mobile) { c.manager=-1; continue; }
+        }
         auto allowed=[&](int k){return c.mask ? (c.mask & (1u<<k))!=0 : factory && factory->ToBuild==kinds[k];};
         auto add=[&](Product p) {
             const auto& origin=factory ? static_cast<const TechnoTypeClass&>(*factory) : *source;
@@ -525,9 +642,19 @@ void Remove(TechnoClass& b) {
         if (destroyed && (flags&YR_LINE_RETURN) && d && RulesActive()) {
             const int m=catalog.manager;
             player.managers.insert(m);
-            if (auto* p=s.active()) d->recover(d->state,h->HeapID,m,p->Name());
-            for (auto* p:s.waiting) d->recover(d->state,h->HeapID,m,p->Name());
-        }
+            if (s.activeCore && !s.active()) releaseCore(s);
+            const auto lost=ProductionCallbacks::ReturnLane(*d,h->HeapID,m,s.active(),s.waiting,
+                [&](Product p) { if (limited(*h,p)) --player.cores; });
+            if (lost) {
+                // The producer is gone. Keep the original refund policy below
+                // even when the provider rejects both return and atomic restore.
+                char msg[160];
+                std::snprintf(msg,sizeof(msg),
+                    "Production: return failed house=%d manager=%d lane=%d rejected=%zu\n",
+                    int(h->HeapID),m,s.lane,lost);
+                OutputDebugStringA(msg);
+            }
+        } else player.cores-=s.waitingCores+int(s.activeCore);
     }
     for (const auto& [p,line]:catalog.offers) std::erase(player.offers.at(p),&forProduct(lanes,p));
     SelectionChanged();
@@ -541,14 +668,22 @@ void Update(TechnoClass& b) {
     if (!RulesActive()) return;
     const auto found=sites.find(&b);
     if (found==sites.end()) return;
-    const int size=found->second[0].catalog->size();
-    for (int i=0;i<size;++i) {
+    // Slots and saves use canonical category IDs. Only visit order follows
+    // Production.Categories, including when the first exit is blocked.
+    const auto& order=found->second[0].catalog->order;
+    for (int i:order) {
+        if (i<0) break;
         if (!LineJob::Slot(b,i)) continue;
         const bool done=LineJob::Tick(b,i);
         auto it=sites.find(&b);
         if (it==sites.end()) return;
         auto& s=it->second[i];
+        if (!done && s.gauge.page>=0 && s.factory()) {
+            const int stage=s.factory()->Completion();
+            if (stage!=s.gauge.stage) players.at(s.owner).progress->Set(s.gauge,s.gauge.page,stage);
+        }
         if (done) {
+            releaseCore(s);
             forgetPlacement(s);
             hideCard(s);
             s.global=false;
@@ -558,7 +693,7 @@ void Update(TechnoClass& b) {
         } else if (s.owner==PlayerPtr && s.factory() && s.factory()->Has_Changed()) {
             if (auto* p=s.active()) {
                 Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(p->Fetch_RTTI(),p->Fetch_Heap_ID(),p->Naval));
-                if (structure(p) && s.factory()->Has_Completed())
+                if (structure(p) && s.factory()->Has_Completed() && !Core::AwaitingExit(*s.factory()))
                     VoxClass::Play("EVA_ConstructionComplete",-1,-1);
             }
         }
@@ -741,6 +876,10 @@ int Reserved(HouseClass& h,const TechnoTypeClass& p,bool group) {
     }
     return (std::max)(0,count);
 }
+int CoreReservations(HouseClass& h) {
+    auto player=players.find(&h);
+    return player==players.end() ? 0 : player->second.cores;
+}
 int ReservedPads(HouseClass& h) {
     if (padTypes.empty() || !RulesActive() || !players.contains(&h)) return 0;
     // Only pad-bound aircraft in an independent catalog. The native pad
@@ -787,11 +926,22 @@ static int apply(HouseClass& h,const TechnoTypeClass& p,Action action,bool all,R
         bool removed=false;
         if (auto* s=r.selected) {
             auto& q=s->waiting;
+            const auto before=q.size();
             if (all) removed=std::erase(q,&p)>0;
             else if (auto it=std::find(q.begin(),q.end(),&p);it!=q.end()) { q.erase(it); removed=true; }
-        } else removed=d->cancel(d->state,h.HeapID,r.manager,p.Name(),all)!=0;
+            if (removed && limited(h,&p)) {
+                const auto n=int(before-q.size());
+                player.cores-=n;
+                s->waitingCores-=n;
+            }
+        } else {
+            const int n=d->cancel(d->state,h.HeapID,r.manager,p.Name(),all);
+            removed=n>0;
+            if (removed && limited(h,&p)) player.cores-=n;
+        }
         if (all || !removed) {
             auto stop=[&](Site& s) {
+                releaseCore(s);
                 forgetPlacement(s);
                 hideCard(s);
                 LineJob::Cancel(*s.producer,true,s.lane);
@@ -817,12 +967,16 @@ static int apply(HouseClass& h,const TechnoTypeClass& p,Action action,bool all,R
     } else if (f && f->Is_Suspended() && !f->Has_Completed()) {
         f->Start(false);
     } else {
-        if (h.FUN_0050B370(&p)) return 0;
+        if (h.FUN_0050B370(&p) || (structure(&p) && Core::Full(h,p,true))) return 0;
         if (auto* s=r.selected) {
             if (!usable(*s,&p)) return 0;
             if (s->factory() || !s->waiting.empty()) {
                 if ((structure(&p) && !QueueBuildings()) || int(s->waiting.size())>=Rule->MaximumQueuedObjects) return 0;
                 s->waiting.push_back(&p);
+                if (limited(h,&p)) {
+                    ++s->waitingCores;
+                    ++player.cores;
+                }
             } else if (!start(*s,&p,false)) return 0;
         } else {
             player.managers.insert(r.manager);
@@ -837,6 +991,7 @@ static int apply(HouseClass& h,const TechnoTypeClass& p,Action action,bool all,R
             } else {
                 if (!d->submit(d->state,h.HeapID,r.manager,p.Name(),Rule->MaximumQueuedObjects,
                     structure(&p),0,0,nullptr,nullptr)) return 0;
+                if (limited(h,&p)) ++player.cores;
                 pump(h,player);
             }
         }
@@ -923,6 +1078,7 @@ bool Restore(const NativeSave::LineSnapshot& save) {
         if (!byId.emplace(uint32_t(b->Fetch_ID())+1u,&lanes).second) return false;
     std::set<std::pair<unsigned,unsigned>> queues;
     std::set<FactoryClass*> active;
+    std::map<Player*,int> reservations;
     for (size_t i=0;i<in.size();) {
         if (in.size()-i<7) return false;
         const unsigned owner=in[i++], m=in[i++], key=in[i++], id=in[i++], cursor=in[i++], job=in[i++], count=in[i++];
@@ -931,6 +1087,7 @@ bool Restore(const NativeSave::LineSnapshot& save) {
         auto* h=Houses[owner];
         if (!h || h->HeapID!=int(owner)) return false;
         auto& player=players[h];
+        auto& cores=reservations[&player];
         Site* site=nullptr;
         if (id) {
             auto match=byId.find(id);
@@ -946,6 +1103,9 @@ bool Restore(const NativeSave::LineSnapshot& save) {
             if (p && structure(p) && !trackPlacement(*site)) return false;
             if (!p) player.deferred.insert(site);
             site->global=(cursor&1)!=0;
+            site->activeCore=f && Core::Fabricating(*f) && limited(*h,p);
+            if (site->activeCore) ++cores;
+            site->waitingCores=0;
             showCard(*site);
             site->waiting.clear();
         } else if (job || !queues.emplace(owner,m).second) return false;
@@ -953,6 +1113,10 @@ bool Restore(const NativeSave::LineSnapshot& save) {
         for (unsigned n=0;n<count;++n) {
             auto* p=decode(in[i++]);
             if (!p || !names.contains(p->Name()) || names.at(p->Name())!=p) return false;
+            if (limited(*h,p)) {
+                ++cores;
+                if (site) ++site->waitingCores;
+            }
             if (site) {
                 if (!site->catalog->offers.contains(p) || site->catalog->lane(p)!=site->lane) return false;
                 site->waiting.push_back(p);
@@ -971,6 +1135,10 @@ bool Restore(const NativeSave::LineSnapshot& save) {
     // Only restore has to identify orphaned mobile factory references.
     for (int i=0;i<Feet.Count();++i)
         if (auto* f=Feet[i]->MobileFactory; f && !active.erase(f)) return false;
-    return active.empty();
+    if (!active.empty()) return false;
+    // Publish once per restored owner, only after every order and factory
+    // reference was validated. A failed read must not add phantom slots.
+    for (auto [player,cores]:reservations) player->cores=cores;
+    return true;
 }
 }

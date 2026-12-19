@@ -20,7 +20,18 @@ const Table* Lookup(const char* name, uint32_t version)
     return table;
 }
 
-YR_SidebarConfigV2 ConfigView(CCINIClass* map, const char* side);
+// Keep the owner alive until the last synchronous callback, including when
+// the C view is copied into another input. A missing map keeps a null context.
+class ConfigView final : public YR_SidebarConfigV2 {
+    struct Source { CCINIClass* map; } source;
+public:
+    ConfigView(CCINIClass* map, const char* sideName);
+    ConfigView(const ConfigView&) = delete;
+    ConfigView& operator=(const ConfigView&) = delete;
+    static CCINIClass* Map(void* ctx) noexcept {
+        return ctx ? static_cast<Source*>(ctx)->map : nullptr;
+    }
+};
 void ConfigureScenarioDisplay(CCINIClass* map);
 void RestoreScenarioDisplay(const char* name);
 void ClearScenarioDisplay();

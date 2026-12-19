@@ -7,10 +7,13 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
+#include "game/extensions/observer_sight.h"
+#define YR_OBSERVER_SIGHT
 #include "game/shroud_changes.h"
 #include "game/spawn.h"
 #include "game/light_grid.h"
 #include "game/extensions/build_range.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/placing.h"
 #include <climits>
@@ -1420,7 +1423,11 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 				} else {
 					ok = false;
 				}
-			} else if (((BuildingTypeClass *)Map.PendingObject)->PowersUpBuilding[0] != '\0') {
+			} else if (((BuildingTypeClass *)Map.PendingObject)->PowersUpBuilding[0] != '\0'
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| GameExtensions::Units::Universal(static_cast<BuildingTypeClass const*>(Map.PendingObject)->Name())
+#endif
+			) {
 				BuildingClass * building = (BuildingClass *)Cell_Object();
 				if (building != NULL && building->RTTI == RTTI_BUILDING) {
 					BuildingTypeClass * ptype = (BuildingTypeClass *)Map.PendingObject;
@@ -1881,6 +1888,15 @@ void CellClass::Wipe_Depth(Point2D const & point, Rect const & cliprect)
 void CellClass::Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect)
 {
 	ShadowFrame = TacticalMap->Cell_Shadow(CellID, false);
+#if defined(YR_OBSERVER_SIGHT)
+	if (GameExtensions::ObserverCards::viewed>=0) {
+		FogFrame=TacticalMap->Cell_Shadow(CellID,true);
+		const int shade=GameExtensions::ObserverCards::Shade(CellID.X,CellID.Y);
+		Draw_Shroud_Or_Fog_Shape(point,cliprect,shade==2 ? 15 : 0);
+		if (shade==1) Draw_Fog_Shape(point,cliprect,15);
+		return;
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (YR::Spawn::Replay::drawingFullMap) {
 		// Keep both simulation caches current, but submit neither mask.

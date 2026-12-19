@@ -2,13 +2,18 @@
 #include "always.h"
 #include "geometry.h"
 #include "extension_ui.h"
+#include "tooltip_ui.h"
 #include "banners.h"
 #include "game/extensions/yard_ui.h"
 #include "service_lookup.h"
 #include "companion_ui.h"
+#include "presentation_policy.h"
 #include "cinema.h"
 #include "selected_display.h"
 #include "production_lines.h"
+#include "upgrade_work.h"
+#include "building.h"
+#include "builtype.h"
 #include "sw_sidebar.h"
 #include "globals.h"
 #include "game/common_house.h"
@@ -32,8 +37,13 @@
 #include "_convert.h"
 #include "color.hh"
 #include <algorithm>
+#include <cmath>
+#include "game/sidebar_scale.h"
 
+#include "protocol_panel.inc"
 #include "line_cards.inc"
+#include "upgrade_cards.inc"
+#include "observer_sidebar.inc"
 
 extern bool UserInputLocked, GameInFocus;
 
@@ -48,9 +58,10 @@ namespace {
 const KaleidoscopeHudV1* Companion()
 {
     auto* hud = Lookup<PhobosHudV1>("Phobos.HUD", 1);
-    return hud && hud->companion ? hud->companion : Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
+    if (auto* peer = Presentation::Companion(hud)) return peer;
+    return Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
 }
-enum class Panel { None, Selected, Special, Lines };
+enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade };
 Panel captured[2]{};
 bool Visible()
 {
@@ -66,16 +77,29 @@ int YardSkin(int fallback)
 {
     auto* p = Companion();
     int32_t side = -1;
-    return p && p->skin && p->skin(p->context, &side) && side >= 0 ? side : fallback;
+    return p && p->skin && p->skin(p->context, &side) && side >= 0 ? Yard::Effective(side) : fallback;
 }
 bool ProtocolStatus(int* points, int* progress)
 {
     auto* p = Companion();
-    return p && p->open_protocol && p->protocol_status && p->protocol_status(p->context, points, progress);
+    if (Counters::Active(YR_CT_PANEL)) {
+        if (!Choices::Status(points,progress)) return false;
+        // Prefer the companion's matching snapshot. Older providers have
+        // no HUD hooks and keep using the host's read-only view.
+        if (p && p->open_protocol && p->protocol_status)
+            p->protocol_status(p->context,points,progress);
+        return true;
+    }
+    return p && p->open_protocol && p->protocol_status && p->protocol_status(p->context,points,progress);
 }
 bool OpenProtocol()
 {
     auto* p = Companion();
+    if (Counters::Active(YR_CT_PANEL)) {
+        if (!Choices::Status(nullptr,nullptr)) return false;
+        if (p && p->protocol_status && p->open_protocol && p->open_protocol(p->context)) return true;
+        return Choices::Open();
+    }
     return p && p->open_protocol && p->open_protocol(p->context);
 }
 
@@ -98,14 +122,92 @@ void PublishHud(int x, int y, int width, int height, unsigned slot)
         if (r.Is_Valid()) TacticalMap->Register_Dirty_Area(r - TacticalRect.TopLeft, false);
     }
 }
+namespace {
+using BattleLayer=YR::Display::BattleHud;
+constexpr unsigned balanceMask=(1u<<BattleLayer::BalanceSlot)|(1u<<BattleLayer::SidebarBalanceSlot);
+struct DirtyBalance {
+    Rect area{0,0,0,0};
+    void include(const Rect& r) {
+        if (!area.Is_Valid()) {area=r;return;}
+        const int x=(std::min)(area.X,r.X), y=(std::min)(area.Y,r.Y);
+        area=Rect(x,y,(std::max)(area.X+area.Width,r.X+r.Width)-x,(std::max)(area.Y+area.Height,r.Y+r.Height)-y);
+    }
+    void publish(unsigned slot) const {
+        if (area.Is_Valid()) PublishHud(area.X,area.Y,area.Width,area.Height,slot);
+    }
+};
+struct BalanceCanvas {
+    Surface& surface;
+    YR_BalanceStyleV1 style{};
+    DirtyBalance field{},side{};
+    static void __cdecl line(void* ctx,const char*,const char*,double limit,double amount) {
+        auto& canvas=*static_cast<BalanceCanvas*>(ctx);
+        const auto& s=canvas.style;
+        if (!s.title || !std::isfinite(limit) || !std::isfinite(amount)) return;
+        const auto dx=std::clamp(s.x,-32768,32768),dy=std::clamp(s.y,-32768,32768);
+        const int sw=YR::Display::Sidebar_Screen_Width();
+        Rect box(TacticalRect.X,TacticalRect.Y,HudWidth(),TacticalRect.Height);
+        if (s.sidebar) {
+            if (YR::Display::Floating_Radar()) {
+                const auto& radar=YR::Display::floatingRadar;
+                if (radar.hidden) return;
+                const auto& grid=YR::Display::buildGrid;
+                const int left=grid.columns && grid.width>0 ? (std::min)(radar.left,grid.left) : radar.left;
+                box=Rect(left,0,radar.left+radar.width-left,HudHeight());
+            } else {
+                if (HudWidth()+sw>VisibleRect.Width) return;
+                box=Rect(TacticalRect.X?0:VisibleRect.Width-sw,0,sw,HudHeight());
+            }
+        }
+        const int x=box.X+(s.sidebar?YR::Display::Sidebar_To_Screen(dx):dx);
+        const int y=box.Y+(s.sidebar?YR::Display::Sidebar_To_Screen(dy):dy);
+        auto& dst=canvas.surface;
+        const Rect area=Intersect(Rect(x,y,168,16),Intersect(box,dst.Get_Rect()));
+        if (!area.Is_Valid()) return;
+        dst.Fill_Rect(area,Choices::Color(0x141814));
+        wchar_t text[160]{};
+        _snwprintf_s(text,_countof(text),_TRUNCATE,L"%.120ls %.8g",s.title,amount);
+        const Point2D pt(x-area.X,y-area.Y);
+        Simple_Text_Print_Wide(text,&dst,&area,&pt,Choices::Color(int(s.color&0xffffff)),TBLACK,TPF_8POINT,1);
+        if (s.bar && limit>0) {
+            const int width=(std::min)(120,box.X+box.Width-x);
+            const auto bar=Intersect(area,Rect(x,y+12,width,3));
+            if (bar.Is_Valid()) {
+                dst.Fill_Rect(bar,Choices::Color(0x373737));
+                const int progress=int(width*std::clamp(amount/limit,0.,1.));
+                const auto filled=Intersect(bar,Rect(x,y+12,progress,3));
+                if (filled.Is_Valid()) dst.Fill_Rect(filled,Choices::Color(0x64c878));
+            }
+        }
+        (s.sidebar?canvas.side:canvas.field).include(area);
+    }
+};
+void DrawBalances() {
+    if (!Counters::Active(YR_CT_BALANCE) || PlayerPtr->IsDefeated) return;
+    auto* surface=HudSurface();
+    if (!surface) return;
+    BalanceCanvas canvas{*surface};
+    YR_BalanceViewV1 view{{sizeof(view),&canvas,BalanceCanvas::line},&canvas.style};
+    Counters::Run(YR_CT_BALANCE,PlayerPtr,nullptr,nullptr,nullptr,0,nullptr,nullptr,
+        -1,-1,nullptr,nullptr,nullptr,nullptr,nullptr,1.,&view.base);
+    canvas.field.publish(BattleLayer::BalanceSlot);
+    canvas.side.publish(BattleLayer::SidebarBalanceSlot);
+}
+}
 void DrawUI()
 {
+    YR::Display::battleHud.mask &= ~balanceMask;
+    UpgradeCards::Hide();
     Banners::Draw();
-    if (!Visible()) { CancelUIInput(); LineCards::Reset(); return; }
-    Yard::BeginFrame(GetTickCount(), HudHeight());
+    if (!Visible()) { CancelUIInput(); ObserverCards::Hide(); LineCards::Reset(); return; }
     SWBar::Draw();
     SelectedDisplay::Draw();
+    // Local production controls and spectator cards share one HUD slot.
+    if (ObserverCards::Draw()) return;
+    UpgradeCards::Draw();
+    DrawBalances();
     LineCards::Draw();
+    Choices::Draw();
 }
 void CancelUIInput()
 {
@@ -115,13 +217,17 @@ void CancelUIInput()
 }
 void ResetUI()
 {
+    UpgradeCards::Hide();
     CancelUIInput();
+    Choices::Reset();
     SelectedDisplay::Reset();
     SWBar::Reset();
+    ObserverCards::Hide();
     LineCards::Reset();
-    YR::Display::battleHud.mask &= ~((1u<<6) | (1u<<8) | (1u<<9));
+    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<6) | (1u<<8) | (1u<<9));
 }
 void SelectionChanged() {
+    UpgradeCards::Hide();
     SelectedDisplay::Changed();
     Lines::SelectionChanged();
 }
@@ -129,7 +235,8 @@ void SupersChanged() { SWBar::Changed(); }
 
 bool UIWheel(int x, int y, bool up)
 {
-    return UIInteractive() && (LineCards::Wheel(x,y,up) || SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
+    return UIInteractive() && (Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
+        SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
 }
 bool UIInput(unsigned key, int x, int y)
 {
@@ -137,6 +244,7 @@ bool UIInput(unsigned key, int x, int y)
     if (key && code != KN_LMOUSE && code != KN_RMOUSE) return false;
     if (!UIInteractive()) { CancelUIInput(); return false; }
     if (!key) {
+        if (Choices::Hit(x,y) || ObserverCards::Hit(x,y) || UpgradeCards::Hit(x,y)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
         return captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) || selected || SWBar::Hit(x,y);
     }
@@ -150,7 +258,10 @@ bool UIInput(unsigned key, int x, int y)
         if (panel == Panel::Special) SWBar::Mouse(x,y,i+1,false);
         return panel != Panel::None;
     }
-    if (LineCards::Mouse(x,y,i == 0)) owner = Panel::Lines;
+    if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
+    else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
+    else if (LineCards::Mouse(x,y,i == 0)) owner = Panel::Lines;
+    else if (UpgradeCards::Mouse(x,y,i!=0)) owner = Panel::Upgrade;
     else if (SelectedDisplay::Input(x,y,1+i*2,Keyboard->Down(KN_LSHIFT),Keyboard->Down(KN_LCTRL)))
         owner = Panel::Selected;
     else if (SWBar::Mouse(x,y,i+1,true)) owner = Panel::Special;

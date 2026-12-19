@@ -136,6 +136,13 @@ struct Config {
     {
         return house < 8 && house < unsigned(playerCount) && slots[house].spectator;
     }
+    // The viewed node is local-first, but House IDs rank players by color.
+    // A different observer's slot never authorizes the current view.
+    bool ViewingObserverSeat(int house) const
+    {
+        return mode == Mode::Network && playerCount > 0 && playerCount <= 8 &&
+            players[ViewIndex()].house == house && Observer(house);
+    }
 };
 // Accumulate all surviving participants during the existing defeat count.
 // A team must be reciprocal for every pair, not just allied to a common leader.

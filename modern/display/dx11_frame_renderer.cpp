@@ -104,6 +104,13 @@ float4 PS(Vertex input) : SV_TARGET {
     // Opt-in text layers rasterize onto black, so antialiased edges don't
     // pick up the magenta key. Ordinary keyed layers remain unchanged.
     if (frameSize.y != 0u) {
+        if (cropSize.x) {
+            float radius = float(cropSize.x);
+            float2 delta = max(radius - float2(min(pixel,worldSize-1u-pixel)) - 0.5f, 0.0f);
+            float d = dot(delta,delta);
+            if (d > radius*radius) discard;
+            if (d > (radius-1.0f)*(radius-1.0f)) color = cropSize.y;
+        }
         // Tooltip uses the ordinary magenta key even with a tinted backing.
         uint rgb = frameSize.y;
         if (color == 0xf81fu)
@@ -645,6 +652,8 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.sceneWidth = layer.opacity;
         const bool tooltip = index == BattleHud::TooltipSlot;
         constants.sceneHeight = tooltip ? (0x1000000u | layer.backdropRGB) : 0;
+        constants.cropWidth = tooltip ? layer.cornerRadius : 0;
+        constants.cropHeight = tooltip ? layer.border565 : 0;
         if (tooltip && layer.backdropBlur > 0 && layer.backdropOpacity < 100 &&
             tooltipBlur.Draw(device, context, target, *spriteDimensions.Get(), fit, layer)) {
             blending = false;

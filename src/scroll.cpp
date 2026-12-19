@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/heading.h"
 #include "game/client_options.h"
 #endif
 #include "scroll.h"
@@ -563,7 +564,31 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 	bool fog;
 	bool shadow;
 	Point2D point;
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Heading::Forming()) {
+		if (message==WM_CAPTURECHANGED || message==WM_LBUTTONUP || message==WM_RBUTTONUP) {
+			const auto p=MAKEPOINTS(lParam);
+			const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
+			if (message==WM_CAPTURECHANGED || !Resolve_Point(pos,cell,coord,object,fog,shadow))
+				GameExtensions::Heading::Cancel();
+			else GameExtensions::Heading::EndFormation(cell);
+			IsMouseDown=false;
+			if (message!=WM_CAPTURECHANGED) ReleaseCapture();
+		}
+		return;
+	}
+	if ((message==WM_LBUTTONDOWN || message==WM_RBUTTONDOWN) &&
+		(wParam&(MK_LBUTTON|MK_RBUTTON))==(MK_LBUTTON|MK_RBUTTON)) {
+		const auto p=MAKEPOINTS(lParam);
+		const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
+		if (Resolve_Point(pos,cell,coord,object,fog,shadow) && GameExtensions::Heading::BeginFormation(cell)) {
+			BASECLASS::Abort_Drag_Select();
+			IsMouseDown=true;
+			SetCapture(MainWindow);
+			return;
+		}
+	}
+#endif
 	switch (message) {
 
 		case WM_LBUTTONDOWN: {
@@ -578,6 +603,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 					if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Modern_Right_Click_Orders()
 						&& action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT) action = ACTION_NONE;
 					Map.Mouse_Left_Up(cell, shadow, object, action);
+					if (Map.IsTargettingMode!=SUPER_NONE) GameExtensions::Heading::Press(cell,action);
 #else
 					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 #endif
@@ -698,6 +724,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		}
 
 		case WM_CAPTURECHANGED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Heading::Release();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (reinterpret_cast<HWND>(lParam) != MainWindow && IsMouseDown == true) {
 #else

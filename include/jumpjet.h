@@ -43,6 +43,8 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual FireErrorType STDMETHODCALLTYPE Can_Fire(void) override;
 		static JumpjetLocomotionClass * From(ILocomotion * motion);
 		void Face_Target(DirType dir);
+		DirType Body_Angle() const { return Facing.Current(); }
+		void Set_Body_Angle(DirType dir) { Facing.Set(dir); }
 #endif
 		virtual Matrix3DStruct STDMETHODCALLTYPE Draw_Matrix(int * key) override;
 		virtual LayerType STDMETHODCALLTYPE In_Which_Layer(void) override;

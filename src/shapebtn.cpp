@@ -17,6 +17,7 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
 #include "game/battlefield_camera.h"
+#include "game/extensions/yard_ui.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x0069DCD0 SYMBOL
@@ -130,7 +131,10 @@ int ShapeButtonClass::Draw_Me(int forced)
 #if defined(YR_X64_DX11)
 		if (!DrawOnSidebar && surf == CompositeSurface && YR::Display::Battlefield_Active() &&
 			position.Y >= YR::Display::Battlefield_Screen_Height()) position.Y += YR::Display::Battlefield_Bar_Offset();
-		if (DrawOnSidebar && !DrawFaded && ShapeDrawer == SidebarDrawer &&
+		if (ShapeDrawer == SidebarDrawer && GameExtensions::Yard::PaintButton(ID, *surf, ShapeData,
+			shapenum, position.X, position.Y, DrawFaded)) {
+			ShapeDrawer->Set_Remap(NULL);
+		} else if (DrawOnSidebar && !DrawFaded && ShapeDrawer == SidebarDrawer &&
 			YR::Display::Try_Queue_Input_Button(*surf, *ShapeDrawer, ShapeData, shapenum,
 				Point2D(DrawOffset.X + X, DrawOffset.Y + Y), rect)) {
 			ShapeDrawer->Set_Remap(NULL);

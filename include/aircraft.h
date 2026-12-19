@@ -133,6 +133,13 @@ class AircraftClass : public FootClass, public IFlyControl
 		char NumParadropsLeft;
 		bool IsCarryallNotLanding;
 		bool IsReturningFromAttackRun;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		xCell DirectionalExit;
+		xCell DirectionalStart;
+		int DirectionalRounds;
+		xCell OrbitLast;
+		bool OrbitReturnPending;
+#endif
 
 	private:
 		int Do_MISSION_MOVE_Carryall(void);

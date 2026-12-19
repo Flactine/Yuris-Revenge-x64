@@ -15,6 +15,9 @@
 #include "scenario.h"
 #include "xstraw.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/phase3_rules.h"
+#include "game/extensions/optional_policies.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/sw_sidebar_api.h"
 #include "game/extensions/selected_display_api.h"
@@ -36,6 +39,7 @@
 #include <string>
 
 extern CCINIClass UIMDINI;
+#include "extensions/protocol_grid.h"
 namespace {
 void Verify(bool ok, const char* message)
 {
@@ -46,6 +50,66 @@ void Verify(bool ok, const char* message)
 }
 
 #include "pcx_backdrop_check.inc"
+#include "limbo_kill_check.inc"
+void testProtocolGrid()
+{
+    static_assert(protocol_grid::Seconds(0,15)==0 && protocol_grid::Seconds(1,15)==1);
+    static_assert(protocol_grid::Seconds(6750,15)==450 && protocol_grid::Seconds(61,60)==2);
+    static_assert(protocol_grid::Seconds(15,0)==1 && protocol_grid::Seconds(2147483647,1)==2147483647);
+    using protocol_grid::Layout;
+    using protocol_grid::make;
+    const auto check=[](bool ok){ Verify(ok,"protocol panel hit test"); };
+    auto hitCell = [](const Layout& l, const protocol_grid::Cell& c) { return l.hit(c.x + c.w / 2, c.y + c.h / 2); };
+
+    Layout lo = make(5000, 5000, 8000, 6000, 0, -1, -7, 1);
+    check(lo.cols == 1 && lo.rows == 1 && lo.count == 1 && lo.pages == 1 && lo.page == 0);
+    Layout hi = make(5000, 5000, 8000, 6000, 99, 99, 9999, 100);
+    int hcap = hi.cols * hi.rows;
+    check(hi.cols == 8 && hi.rows == 6 && hi.count == 100);
+    check(hi.pages == (100 + hcap - 1) / hcap && hi.page == hi.pages - 1);
+
+    Layout full = make(0, 0, 8000, 6000, 8, 6, 0, 31);
+    Layout tiny = make(0, 0, 320, 200, 8, 6, 0, 31);
+    check(full.cols == 8 && full.rows == 6);
+    check(tiny.cols >= 1 && tiny.cols <= 8 && tiny.rows >= 1 && tiny.rows <= 6);
+    check(tiny.cols < full.cols || tiny.rows < full.rows);
+    check(tiny.body.x >= 0 && tiny.body.y >= 0 && tiny.body.x + tiny.body.w <= 320 && tiny.body.y + tiny.body.h <= 200);
+
+    Layout a = make(40, 30, 1200, 900, 4, 3, 1, 31);
+    Layout b = make(140, 130, 1200, 900, 4, 3, 1, 31);
+    check(a.cols == b.cols && a.rows == b.rows && a.pages == b.pages && a.page == 1 && a.pages >= 2);
+    check(b.body.x - a.body.x == 100 && b.body.y - a.body.y == 100);
+    check(b.prev.x - a.prev.x == 100 && b.next.y - a.next.y == 100 && b.close.x - a.close.x == 100);
+    protocol_grid::Cell a0 = a.item(0), b0 = b.item(0);
+    check(b0.x - a0.x == 100 && b0.y - a0.y == 100 && b0.w == a0.w && b0.h == a0.h);
+    int lf = a.body.x - 40, rt = 1240 - (a.body.x + a.body.w);
+    int tp = a.body.y - 30, bt = 930 - (a.body.y + a.body.h);
+    check(lf >= 0 && rt >= 0 && tp >= 0 && bt >= 0);
+    check(lf - rt <= 1 && rt - lf <= 1 && tp - bt <= 1 && bt - tp <= 1);
+
+    int cap = a.cols * a.rows, rem = a.count - a.page * cap;
+    if (rem > cap) rem = cap;
+    check(rem > 0);
+    for (int i = 0; i < rem; ++i) {
+        protocol_grid::Cell c = a.item(i);
+        int hx = c.x + c.w / 2, hy = c.y + c.h / 2;
+        check(c.w > 0 && c.h > 0 && a.hit(hx, hy) == a.page * cap + i);
+        check(b.hit(hx + 100, hy + 100) == a.hit(hx, hy));
+    }
+    check(hitCell(a, a.prev) == -3 && hitCell(a, a.next) == -4 && hitCell(a, a.close) == -5);
+    check(a.hit(39, 29) == -1 && a.hit(100000, 100000) == -1);
+
+    Layout last = make(2000, 1500, 1200, 900, 4, 3, 999, 31);
+    Layout same = make(2000, 1500, 1200, 900, 4, 3, 0, 31);
+    int lcap = last.cols * last.rows, lrem = last.count - last.page * lcap;
+    check(last.page == last.pages - 1 && lrem > 0 && lrem < lcap);
+    protocol_grid::Cell blank = same.item(lrem);
+    check(hitCell(last, blank) == -2);
+
+    Layout mx = make(0, 0, 1920, 1080, 8, 6, 4096, 4096);
+    int mcap = mx.cols * mx.rows;
+    check(mx.count == 4096 && mx.page == mx.pages - 1 && mx.pages == (4096 + mcap - 1) / mcap);
+}
 #include "yard_ui_check.inc"
 #include "manual_policy_check.inc"
 #include "map_trigger_check.inc"
@@ -79,6 +143,8 @@ void Verify(bool ok, const char* message)
 int wmain(int argc, wchar_t** argv)
 {
     CheckPcxBackdrop();
+    CheckLimboKillPlan();
+    testProtocolGrid();
     Verify(argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
     std::string text = "[Sidebar]\nCreditsIndicator.MaxStep=60\nPowerDelta.Show=yes\n"
         "PowerDelta.ConditionYellow=75%\nPowerDelta.ConditionRed=100%\nWeedsCounter.Show=no\nHarvesterCounter.Show=yes\nProducingProgress.Show=yes\n";
@@ -287,11 +353,17 @@ int wmain(int argc, wchar_t** argv)
     CheckTechnoRef(player);
     Verify(module.FindService(YR_SIMULATION_SERVICE,1,sizeof(YR_SimulationV1)) == SimulationBridge::Service(),
         "simulation API published");
+    Verify(module.FindService(YR_EFFECT_COMMANDS_SERVICE,1,sizeof(YR_EffectCommandsV1)) == SimulationBridge::Effects() &&
+        module.FindService(YR_SCENARIO_VARIABLES_SERVICE,1,sizeof(YR_ScenarioVariablesV1)) == SimulationBridge::Variables() &&
+        module.FindService(YR_TECHNO_READER_SERVICE,1,offsetof(YR_TechnoReaderV1,read_effect_summary)) == TechnoRefs::Reader() &&
+        !module.FindService(YR_TECHNO_READER_SERVICE,1,sizeof(YR_TechnoReaderV1)+1),
+        "scenario commands and compatible techno reader prefix published");
     CheckSimulationBridge(player);
     ResetDisplay();
     RuleINI = nullptr;
     module.Stop();
     Verify(!Tips::Available() && !CameoOrder::Available(), "release clears tooltip and sorting services");
+    Verify(!GameExtensions::Phase3Rules::HasLimboKill(),"service disappearance disables kill launch capability");
     Verify(!GameExtensions::Lookup<PhobosPlacingV1>(PH_PLACING_SERVICE,1),"evacuation released on unload");
     Verify(!GameExtensions::Lookup<PhobosAdjacencyV1>(PH_ADJACENCY_SERVICE,1),"adjacency released on unload");
     Verify(!module.FindService("Phobos.SelectedDisplay",1,1), "native HUD services released");

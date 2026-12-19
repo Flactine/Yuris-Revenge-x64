@@ -9,6 +9,7 @@
 #include "techno.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_income.h"
+#include "game/extensions/upgrade_work.h"
 #endif
 
 #include "banim.hh"
@@ -43,6 +44,14 @@ class BuildingClass : public TechnoClass
 		FactoryClass * IndependentInfantry;
 		FactoryClass * IndependentAircraft;
 		int IndependentExitFrame;
+		int AutoSellCountdown, AutoSellSpyCount, AutoPackOwner;
+		GameExtensions::UpgradeWork::Work PluginOrder;
+		int SiegeHit, SiegeReview;
+		int ContestDelay;
+		bool Contested;
+		int TransferCredit, TransferReceiver, TransferReceiverID;
+		char DrainWeaponName[25];
+		void Set_Drain_Credit(HouseClass * receiver, int amount);
 #endif
 
 		CDTimerClass<FrameTimerClass> CountDown;
@@ -310,7 +319,11 @@ class BuildingClass : public TechnoClass
 		void Run_Delayed_Fire(void);
 		void Start_Delayed_Fire(int stage, CoordStruct const & coords);
 		void Update_Overpowerers(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void FUN_00457DE0(bool, bool, HouseClass* owner=nullptr);
+#else
 		void FUN_00457DE0(bool, bool);
+#endif
 		void FUN_00458200(void);
 		void FUN_00458330(void);
 		void Produce_Cash(void);

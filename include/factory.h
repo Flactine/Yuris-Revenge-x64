@@ -153,6 +153,11 @@ class FactoryClass : public AbstractClass
 		// A nonzero interval makes the producer the sole clock owner.
 		// No member initializers: NoInit must preserve the saved clock.
 		int LineInterval, LineElapsed, LineFrame, LineProbe;
+		// The facility that owns the progress bar, never the borrowed exit.
+		// Preserve its stable ID through detached delivery and deployment.
+		int CoreProducerID;
+		// Placement-first core orders keep their target separate from the clock.
+		int CorePlacement, CoreTarget; // 0 normal, 1 awaiting target, 2 target accepted
 #endif
 };
 

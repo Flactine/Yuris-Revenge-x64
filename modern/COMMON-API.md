@@ -2,13 +2,79 @@
 
 Phobos 与万花镜每项移植先按[移植工作规则](EXTENSION-PORTING.md)查现有能力。需要改公共入口时，按实际操作和公共定义两项核对[共享登记表](EXTENSION-WORK.md)。
 
+### 万花镜第四阶段第七轮
+
+本轮 40 项沿用已发布的接口。没有新增公开函数、回调或服务版本。宿主内部使用的吊点索引、连发检查、隐藏建筑加成与生产预留均不向 DLL 暴露。见[接口归属](EXTENSION-WORK.md#第四阶段第七轮的接口归属)和[第七轮集成](PHOBOS-EXTENSION.md#第七轮集成与验收范围)。
+
+### 万花镜第四阶段第六轮
+
+[超武规则表](game/extensions/phase3_rules_api.h)在 `YR_SuperRulesV1` 尾部追加一个可选回调 `limbo_kill`。引擎负责结算与存档，Phobos 提供规则。简报、吊点伤害及预览没有新增 DLL 函数。详见[分工](EXTENSION-WORK.md#第四阶段第六轮的接口归属)和[验收范围](PHOBOS-EXTENSION.md#第六轮集成与验收范围)。
+
+### 万花镜第四阶段第五轮
+
+[服务分工](EXTENSION-WORK.md#第四阶段第五轮的接口归属)记录[生产计划](game/extensions/core_policy.h)和[中枢显示](game/extensions/unit_policy.h)的可选前缀扩展。简报、资源及计数复用现有服务。引擎内部生产快照仅供原生检查，不导出 DLL 接口。[集成记录](PHOBOS-EXTENSION.md#第五轮集成与验收范围)说明边界。
+
+### 万花镜第四阶段第四轮
+
+[服务分工](EXTENSION-WORK.md#第四阶段第四轮的接口归属)涵盖外部简报变量、只读美术资源、建造来源、动态计数和格子显示。场景验证范围与存档变化见[集成记录](PHOBOS-EXTENSION.md#第四轮集成与验收范围)。
+
+### 万花镜第四阶段第三轮
+
+新增可选尾部与责任划分见[接口归属](EXTENSION-WORK.md#第四阶段第三轮的接口归属)，对象、账本、地形及查询开销见[集成记录](PHOBOS-EXTENSION.md#第三轮集成与验收范围)。
+
+### 万花镜第二十九批本地联调
+
+原生 x64 使用[存档格式 50、布局 0x64000052](../include/saveformat.h)。步兵规划部署、护盾、载员和心控关联等数据需与本版布局匹配。联机、录像及回放不启用本批离线模拟规则。既有服务保留可用前缀，查询扩展能力时检查表长和函数指针。移除扩展或重新载入规则会使借用的接口失效。
+
+| 游戏路径 | 接口、生命周期和开销 |
+|---|---|
+| 护盾、拦截与任务 | [yr.shield.policy](game/extensions/shield_policy.h) 提供参数，实例跟随宿主对象。[phobos.interceptor](game/extensions/interceptor_policy.h) 只提供本次拦截选槽，宿主仍校验对象、冷却与射程。[yr.mission.display](game/extensions/mission_display.h) 仅填充当前任务页，缺失时不画该层。 |
+| 载具、心控和驻军 | [YR_CounterSlotsV1](game/extensions/counter_slots.h) 按槽配置与现有占用判断准入、移交和淘汰。顺序会改变结果，仅读取本载具或控制关联的候选。需核对移除、转属、读档后关系和多来源退出。 |
+| 资源和协议 | [yr.counter.policy](game/extensions/counter_policy.h) 按类型分派。四种原生矿以资源归组。机场只更新有账本飞机的相应槽。绑定只读显式来源，最多 32 层，值变化后才比较最多 64 个对应阈值。侧栏报价只读取当前产品费用，飘字按收款方筛选。面板只绘制当前页，最多 48 项，点击在所属方更新时按 ID、序号、余额、资格和冷却重验。 |
+| 观察与投送 | 观察遮罩按视野变化更新，绘制时只访问相应格子。地形平台、光斑裁剪、任务简报和侧栏素材独立回退。指定建筑出口按类型索引，维修目标只比较当前蜂巢候选。 |
+
+独立构建与宿主验收记录见[共享登记表](EXTENSION-WORK.md)。各主流程仍需图形化实战与整局存读验证，未测真人联机和性能差值。
+
+### 万花镜第二十八批本地联调
+
+原生 x64 使用[存档格式 45、布局 0x6400004D](../include/saveformat.h)。新增反射弹标记、附加效果状态、转属、任务结算及分层地形。建筑队长断电解队以 SpawnDelay 等于 -2 表示。只读同版存档，沿用相同配置及注册顺序。模拟策略仅在未录像的离线对局启用。
+
+| 使用范围 | 接口与约束 |
+|---|---|
+| N001、9.3、10.1、10.11、10.12 | [附加效果](game/extensions/attach_effect.h)由 Phobos 提供配置，宿主按对象维护实例及来源。挂接和移除仅处理当前对象。计数器跨级仅处理变动的档位，通道从 0x40000000 起，和乘员、低血及自带效果分开。缺少服务时保留独立 kAE。 |
+| N126、10.15 | [方向装甲](game/extensions/directional_armor.h)读取原生弹体实际入射方向。先快照减伤前的伤害与武器，实际扣血后按槽登记，恢复更新时每槽只看队头。对象和武器用索引重查，失效记录丢弃。回调结束后每个单位每次最多反击一发，拒绝递归收录。 |
+| 资源与结算 | [计数器事件](game/extensions/counter_policy.h)复用对象和所属方账本。首次实际生产时核对所有配置费用，扣费成功后保留原付款方。余额不足则等待，取消按上限退款。分矿场和资源归并收入，到期才处理有收据的种类。读值回调仅按指定对象、槽和属性查询。投资到期、击杀、损失及债务调整只访问本方有效合约，空闲帧读取下次到期时间。 |
+| 任务、战斗与环境 | [成就](game/extensions/achievement.h)、[单位](game/extensions/unit_policy.h)、[附加武器](game/extensions/observation_policy.h)、[场景](game/extensions/environment_policy.h)沿用 v1，新增字段检查实际长度。成就按结局结算，地形按实际受影响格记录覆盖关系，发射筛选只访问当前候选目标。 |
+
+### 万花镜第二十七批本地联调
+
+本地 x64 [存档格式 44、布局 0x6400004C](../include/saveformat.h)。载具吊运、潜航、参战者、延后连发、计数与地形状态均须从新局开始。新增规则仅在未录像离线模式启用。普通对象不用为这些功能扫描全局对象表。
+
+| 操作 | 调用点与生命周期 |
+|---|---|
+| [电厂增幅](game/extensions/power_enhancer.h) | Phobos 发布 `yr.power.enhancer`。由宿主按所属方和增幅来源类型维护索引。查询只访问该电厂的关联来源，带半径的来源须核对各自距离。乘员贡献、建筑和插件增幅、受损缩放、固定增量各处理一次。停电、转属、移除、跨局与重建更新索引。 |
+| [地形、混色及灯光](game/extensions/environment_policy.h) | 按变更格和到期时间维护临时地形，清除受阻时延后。连通性可能跨区变化，仅在实际修改地形的批次重建原生分区。光照合成只处理有效光源，绘制不影响模拟。 |
+| [资源和资格](game/extensions/counter_policy.h) | `YR_CounterEventV1` 追加只在调用期借用的效果请求、显示与来源查询，旧前缀仍可用。舱位和控制预检不写账本。热路径按类型查命中项，按目标保存需要更新的计数槽链，结束立即摘除。来源使用原生对象 ID 索引，存读不保留裸指针。未交付协议奖励保存项目与数量游标，每轮最多交付八份，失败不重扣。|
+| [战斗与效果](game/extensions/observation_policy.h) | 参战份额在目标死亡时按实际攻击者分配，溢出仅分给仍有容量的参与者。共享伤害按同组对象 ID 稳定排序。挂载武器只访问本对象待发记录，模型按首次使用缓存。 |
+| [单位](game/extensions/unit_policy.h) | 吊运只维护当前目标和吊挂对象。D 加路径点复用规划节点，潜航按本车深度、命令及冷却更新。 |
+
+Release 引擎 61/61、万花镜 27/27、Phobos 2/2。两种加载顺序各通过 974 个宿主检查点，另有 95 个结算检查点。未做图形化实战和真人联机，尚无性能实测结论。
+
+### 万花镜第二十六批本地联调
+
+当时原生 x64 使用[存档格式 43，布局 0x6400004B](../include/saveformat.h)。新增按对象保存的扩展数据。旧版和未知版本在修改对局前拒绝。仅在允许离线模拟规则的会话中启用影响模拟的策略。DLL 只在回调期间借用参数，不能把宿主地址写入存档。
+
+- [计数策略](game/extensions/counter_policy.h)由宿主持有玩家和单位的稀疏数据。按已启用的事件位筛选，开火和超武预检只读，实际动作执行后才扣费。未使用时不建账本。按键有序写入已实际发生的记录，读取时核对数量、键顺序和有限数，失败清空。每对象保存一次计数，逐条读写是恢复各项值和时间戳所必需。
+- 每次规则配置只解析登记节和有关类型的键。运行时只检查该类型配置的资源与动作。卸矿时最多检查四个已有矿槽，避免已满资源挡住其他矿种。定时收入只访问配置该项的资源。贷款按玩家记录下一到期帧，到期或主动还款时才处理未结合同，每笔期限、利息及本金独立，提前还款按到期顺序稳定排序。空闲时不扫描合同或地图对象。
+- [战斗效果](game/extensions/observation_policy.h)和[单位策略](game/extensions/unit_policy.h)共用对象生命周期和失效处理。[控制](game/extensions/control_policy.h)、[航空方向](game/extensions/directional.h)、[成就](game/extensions/achievement.h)、[资源路径](game/extensions/loose_assets.h)按服务独立发布。使用前核对 ABI 和有效字段，不要求另一扩展同时存在。
+
 第一次开发引擎功能，请先读 [通用 API 入门指南](COMMON-API-QUICKSTART.md)。用一个建筑数量条件跑通编译和回归，再回来查接口边界与验收记录。
 
 基线为 `modern/x64` 的 `7e292abb`。这是初始盘点基线，当前实现进度见下文。范围覆盖引擎内部 C++ 模块，先接步兵、载具、飞机和建筑四类 Techno。现有 x86 条件分支保持原行为。外部 DLL ABI、脚本虚拟机、远程调用和编辑器接口另行评估。
 
 **12 个模块，50 项开发任务，52 种候选通知。首批 12 项任务验证其中 9 种通知。** 任务按可以独立提交和验收的成果划分。通知按订阅者需要区分的事实划分，属于任务的交付内容。两组数字不能相加估算工作量。候选通知只有找到调用方和可靠提交点后才接入。
 
-**2026-12-16 复验**　[三组 18 项审查](#三组修复后复验2026-12-16)后，补测了[真实工厂和跨进程读档](#对象恢复与跨进程续局)、[定时任务](#定时任务与跨进程复验)和[主分支合并后的续局](#主分支合并复验)。当前 x64 [存档格式为 41，布局为 0x64000048](../include/saveformat.h)，保留[寻路分区和目标处理顺序](CPU-PARALLELISM.md#14-读档一致性与寻路计划)。旧存档无法加载。联机和 x64 录像使用[协议 0x6405002a](network/protocol.h)。[Phobos 同步范围](PHOBOS-EXTENSION.md#p05-ai-触发条件与科技线路)包含五个类型开关、[受控基地车部署](PHOBOS-EXTENSION.md#p06-受控基地车部署)、[弹头不可击杀](PHOBOS-EXTENSION.md#p08-弹头不可击杀)、[攻击移动忽略武器检查](PHOBOS-EXTENSION.md#p08-攻击移动忽略武器检查)、[接近目标时停止](PHOBOS-EXTENSION.md#p08-接近目标时停止)、[混乱目标筛选](PHOBOS-EXTENSION.md#p08-混乱目标筛选)、[随机地图箱仅陆地](PHOBOS-EXTENSION.md#p08-随机地图箱仅陆地)、[基地回血不散开](PHOBOS-EXTENSION.md#p08-基地回血不散开)、[免费 MCV 与车辆箱上限](PHOBOS-EXTENSION.md#p08-免费-mcv-与车辆箱上限)、[连发无延迟](PHOBOS-EXTENSION.md#p08-连发无延迟)、[计时器暂停](PHOBOS-EXTENSION.md#p08-计时器暂停)、[建筑路径点](PHOBOS-EXTENSION.md#p08-建筑路径点)、[单位箱重抽概率](PHOBOS-EXTENSION.md#p08-单位箱重抽概率)、[邻近墙体伤害](PHOBOS-EXTENSION.md#p08-邻近墙体伤害)、[工程师修复](PHOBOS-EXTENSION.md#p08-工程师修复)、[自伤放行](PHOBOS-EXTENSION.md#p08-自伤放行)、[飞机开火保留乘客](PHOBOS-EXTENSION.md#p08-飞机开火保留乘客)、[基地中心忽略类型](PHOBOS-EXTENSION.md#p08-基地中心忽略类型)、[禁用目标选择提前返回](PHOBOS-EXTENSION.md#p08-禁用目标选择提前返回)、[飞机租借状态覆盖](PHOBOS-EXTENSION.md#p08-飞机租借状态覆盖)、[从自身位置自动索敌](PHOBOS-EXTENSION.md#p08-从自身位置自动索敌)、[盖特降档重置](PHOBOS-EXTENSION.md#p08-盖特降档重置)、[工厂与矿石精炼器供电](PHOBOS-EXTENSION.md#p08-工厂与矿石精炼器供电)、[克隆设施供电](PHOBOS-EXTENSION.md#p08-克隆设施供电)、共用变量、地图动作、小队命令、攻击与移动目标清单、工程师突袭开关、AI 触发条件图、科技线路、[所属方与单元格事件](PHOBOS-EXTENSION.md#p05-所属方与单元格事件)、[地图发射超武](PHOBOS-EXTENSION.md#p05-地图发射超武)及特殊登机服务的可用性。下文跨进程实测记录保留原测试版本。
+**2026-12-16 复验**　[三组 18 项审查](#三组修复后复验2026-12-16)后，补测了[真实工厂和跨进程读档](#对象恢复与跨进程续局)、[定时任务](#定时任务与跨进程复验)和[主分支合并后的续局](#主分支合并复验)。当时 x64 [存档格式为 41，布局为 0x64000049](../include/saveformat.h)，保留[寻路分区和目标处理顺序](CPU-PARALLELISM.md#14-读档一致性与寻路计划)。旧存档无法加载。联机和 x64 录像使用[协议 0x6405002a](network/protocol.h)。[Phobos 同步范围](PHOBOS-EXTENSION.md#p05-ai-触发条件与科技线路)包含五个类型开关、[受控基地车部署](PHOBOS-EXTENSION.md#p06-受控基地车部署)、[弹头不可击杀](PHOBOS-EXTENSION.md#p08-弹头不可击杀)、[攻击移动忽略武器检查](PHOBOS-EXTENSION.md#p08-攻击移动忽略武器检查)、[接近目标时停止](PHOBOS-EXTENSION.md#p08-接近目标时停止)、[混乱目标筛选](PHOBOS-EXTENSION.md#p08-混乱目标筛选)、[随机地图箱仅陆地](PHOBOS-EXTENSION.md#p08-随机地图箱仅陆地)、[基地回血不散开](PHOBOS-EXTENSION.md#p08-基地回血不散开)、[免费 MCV 与车辆箱上限](PHOBOS-EXTENSION.md#p08-免费-mcv-与车辆箱上限)、[连发无延迟](PHOBOS-EXTENSION.md#p08-连发无延迟)、[计时器暂停](PHOBOS-EXTENSION.md#p08-计时器暂停)、[建筑路径点](PHOBOS-EXTENSION.md#p08-建筑路径点)、[单位箱重抽概率](PHOBOS-EXTENSION.md#p08-单位箱重抽概率)、[邻近墙体伤害](PHOBOS-EXTENSION.md#p08-邻近墙体伤害)、[工程师修复](PHOBOS-EXTENSION.md#p08-工程师修复)、[自伤放行](PHOBOS-EXTENSION.md#p08-自伤放行)、[飞机开火保留乘客](PHOBOS-EXTENSION.md#p08-飞机开火保留乘客)、[基地中心忽略类型](PHOBOS-EXTENSION.md#p08-基地中心忽略类型)、[禁用目标选择提前返回](PHOBOS-EXTENSION.md#p08-禁用目标选择提前返回)、[飞机租借状态覆盖](PHOBOS-EXTENSION.md#p08-飞机租借状态覆盖)、[从自身位置自动索敌](PHOBOS-EXTENSION.md#p08-从自身位置自动索敌)、[盖特降档重置](PHOBOS-EXTENSION.md#p08-盖特降档重置)、[工厂与矿石精炼器供电](PHOBOS-EXTENSION.md#p08-工厂与矿石精炼器供电)、[克隆设施供电](PHOBOS-EXTENSION.md#p08-克隆设施供电)、共用变量、地图动作、小队命令、攻击与移动目标清单、工程师突袭开关、AI 触发条件图、科技线路、[所属方与单元格事件](PHOBOS-EXTENSION.md#p05-所属方与单元格事件)、[地图发射超武](PHOBOS-EXTENSION.md#p05-地图发射超武)及特殊登机服务的可用性。下文跨进程实测记录保留原测试版本。
 
 ## API 暴露索引
 
@@ -17,6 +83,20 @@ Phobos 与万花镜每项移植先按[移植工作规则](EXTENSION-PORTING.md)�
 索引区分引擎内部的 `YR::Common`、跨 DLL 的公开 C 接口、服务表和辅助回调。宿主查表不保证对方 DLL 已发布或当前模式可用。文档中的引用包括示例、说明和测试。查不到引用也不代表源码没有调用。索引只覆盖引擎仓库，独立 DLL 仓库中的私有实现需另查。
 
 本地运行 `python tools/api_index.py --bundle build/api-index` 可刷新 Markdown 并生成可离线搜索的 HTML 和供工具读取的 JSON。依赖、自动生成时机和核对方式见[自动构建文档](CI.md#api-索引自动生成)。章节标注方式见[移植工作规则](EXTENSION-PORTING.md)第 9 节。
+
+### 扩展读取跳号配置
+
+配置阶段通过宿主 [`yr.ini.keys`](game/extensions/ini_keys.h) ABI 1 的 `YR_IniKeysV1.keys` 枚举指定规则或地图节的键名。按键读值沿用 `YR_SidebarConfigV2.read`，空值是否存在由 `YR_EntryExistsV1` 判断。来源独立、按需读取，离开回调后不得保存借用的键名指针。首个使用方为万花镜的载员逃生分组，见[分工与用例](EXTENSION-WORK.md#配置期的稀疏-ini-键名)。
+
+### 离线单位、武器和超武配置
+
+以下 v1 服务仅在未录像的单机任务与遭遇战使用。宿主用同一轮类型配置分发单位、武器、弹头与超武。每个类别只在规则加载或读档重建时读一遍已注册类型，因为独立的武器和弹头段无法从使用者列表完整推导。单独再扫一遍会重复访问全部定义。清局及替换 DLL 后旧查询失效，缺表、短表或缺少所需回调时保留原生行为。
+
+- [武器策略](game/extensions/weapon_policy.h)按单位读取近距离选槽、移动开火和导弹散布。由引擎验证武器存在与目标资格并使用模拟随机数。独立弹头仅在命中时查询。
+- [单位策略](game/extensions/unit_policy.h)提供处置、电量、驻军、插件、编队和从属单位等决策。建筑保存自动出售状态和吸电来源。所属方保存电量转移及开火电量期限，过期按时间处理。本地存档版本见[第二十七批联调](#万花镜第二十七批本地联调)。
+- [货舱格子](game/extensions/cargo_display.h)只读实际储量。原生矿仓或与其等容量的单一资金槽可显示。未知共享仓、错误上限和冲突绑定均停用额外图标。只绘制裁剪区内的图标，隐藏帧保留间距。
+- [经验成长](game/extensions/experience_growth.h)在[击杀计价](game/extensions/settlement_api.h)与原生分配之后按接收者换算。额外奖励只给最终击杀者。伤害与维修使用实际生命差值，在触发器执行之前读取，避免把触发器引起的二次变化计入这次命中。
+- [超武操作](game/extensions/super_action.h)按注册类型分类。存档请求不持有 DLL 指针。同帧合并，任务动作 500 使用独立请求。主循环再次检查模式与保存资格，统一生成文件名和结果通知。
 
 ## 已接入的接口（2026-12-15）
 

@@ -18,6 +18,7 @@
 #include "game/ares_drop.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_sw.h"
+#include "game/extensions/rules_session.h"
 #include "game/engine_super.h"
 #endif
 #include "super.h"
@@ -252,7 +253,8 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 		if (onHold) SetOnHold(true);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!WasGranted) AresSW::Notify(*this, AresSW::Detected);
-		if (IsOneTime || (!ShotsFired && Class->SW.Initial)) Forced_Charge(announce);
+		if (IsOneTime || (!ShotsFired && Class->SW.Initial) ||
+			(GameExtensions::IsSaveAction(*Class) && House->Is_Human_Player())) Forced_Charge(announce);
 		else if (Class->SW.Virtual && VirtualFrame >= 0 && !Class->UseChargeDrain) {
 			int left = VirtualLeft - (Frame - VirtualFrame);
 			if (left <= 0) Forced_Charge(announce);
@@ -682,6 +684,8 @@ wchar_t const * SuperClass::NameReadiness(void) const
 char SuperClass::CanFire(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsPresent && GameExtensions::IsSaveAction(*Class) && House->Is_Human_Player())
+		return !IsSuspended && (!Class->SW.Auto || Class->SW.Manual) && AresSW::Affordable(*this);
 	if (!IsPresent || !AresSW::Affordable(*this) || (Class->SW.Auto && !Class->SW.Manual) ||
 		DeliveryFrame >= 0 || (ChargeDrainState == FIRESTORM_ON ? Class->SWUnstoppable :
 			(Class->SW.UseAI && !AresSW::ConstraintsMet(*this)))) return false;

@@ -1091,6 +1091,24 @@ int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D
     Set_Battle_Hud(full, 2, {0,0,1,7}, slot);
     layer.backdropBlur = 64;
     if (CompareDraw(renderer, device, context, 1, 7, unfiltered)) return Fail("No full-frame backdrop");
+    Set_Battle_Presentation({{5,5},{5,5},{0,0,5,5},{0,0,5,5}});
+    const unsigned short empty[25]{};
+    const unsigned short rounded[]{key,key,key,key,key,key,key,key,key,key,key,key,0x001f,key,key,
+        key,key,key,key,key,key,key,key,key,key};
+    if (FAILED(renderer.Upload(device,context,{empty,5,5,10}))) return Fail("Upload rounded tooltip");
+    Set_Battle_Hud(rounded,10,{0,0,5,5},slot,100);
+    layer.cornerRadius = 2;
+    layer.border565 = 0xf800;
+    layer.backdropRGB = 0x123456;
+    constexpr std::uint32_t expected[]{
+        black,red,red,red,black, red,tint,tint,tint,red, red,tint,blue,tint,red,
+        red,tint,tint,tint,red, black,red,red,red,black};
+    if (CompareDraw(renderer,device,context,5,5,expected)) return Fail("Tooltip corner and border");
+    layer.opacity = layer.backdropOpacity = 0;
+    constexpr std::uint32_t hidden[25]{
+        black,black,black,black,black,black,black,black,black,black,black,black,black,
+        black,black,black,black,black,black,black,black,black,black,black,black};
+    if (CompareDraw(renderer,device,context,5,5,hidden)) return Fail("Fade complete tooltip");
     Set_Battle_Presentation();
     std::puts("Tooltip backdrop clipping, tint, foreground and retained redraw passed.");
     return 0;

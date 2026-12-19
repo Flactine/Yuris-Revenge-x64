@@ -24,6 +24,7 @@
 #include "game/extensions/build_speed.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/airport.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/service_lookup.h"
 #include "warhead.h"
@@ -201,6 +202,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	Drainable(false),
 	SensorsSight(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SeaSensorRadius(0), SeaDepth(-1),
 	DesignatorRange(-1), InhibitorRange(-1),
 #endif
 	DetectDisguiseRange(0),
@@ -689,6 +691,9 @@ int TechnoTypeClass::Build_Time_For(HouseClass const &owner, bool factoryBonus) 
 	if (factoryBonus && factor > 0 && factor != 1 && ticks) {
 		// Ares truncates after each factory. A single power would round differently.
 		int count = owner.FUN_00500910(GameExtensions::Airport::Kind(*this), kind == RTTI_UNITTYPE && Naval);
+		// Hidden factories augment a deployed lane, but cannot start one or supply an exit.
+		if (count>0) count+=(std::min)(INT_MAX-count,GameExtensions::Counters::VirtualFactoryCount(
+			owner,GameExtensions::Airport::Kind(*this),kind==RTTI_UNITTYPE && Naval));
 		while (count > 1) {
 			const int next = Production_Ticks(ticks * factor);
 			if (next == ticks) break;

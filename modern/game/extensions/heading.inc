@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included from control_session.cpp. Input drafts never enter saved state.
+#include "heading.h"
+#include "formation_tint.h"
+#include "formation_pose.h"
+#include "observation_runtime.h"
+#include "spawnmgr.h"
+#include "weapon.h"
+#include "bullettype.h"
+#include "unit.h"
+#include "unittype.h"
+#include "infantry.h"
+#include "infatype.h"
+#include "lightcon.h"
+#include "bsurface.h"
+#include "stbuffer.h"
+#include "_voxel.h"
+#include "voxel.h"
+#include "ramp.hh"
+#include "voxlib.h"
+#include "motlib.h"
+#include "voxdrsys.h"
+#include "_convert.h"
+#include "draw.h"
+#include "shapeset.h"
+#include "filesystem.h"
+#include "super_action.h"
+#include "directional.h"
+#include "airport_exit.h"
+#include "cell.h"
+#include "aircraft.h"
+#include "suprtype.h"
+#include "super.h"
+#include "event.h"
+#include "queue.h"
+#include "target.h"
+#include "index.h"
+#include "flight_path.h"
+#include <unordered_map>
+#include <charconv>
+#include <cstring>
+#include "_tactica.h"
+#include "_surface.h"
+#include "_rect.h"
+#include "tactical.h"
+#include "dsurface.h"
+#include "game/battlefield_camera.h"
+#include <cmath>
+
+namespace GameExtensions::Heading {
+namespace {
+std::unordered_map<int,int> spacing;
+std::unordered_map<int,YR_AirRouteV1> routes;
+std::unordered_map<int,double> dragging;
+std::unordered_map<int,const ShapeSet*> arrows;
+struct Draft { int house{-1}, slot{-1}; Cell first{0,0}; } draft;
+struct Launch {
+    HouseClass* owner{};
+    Cell first{0,0}, second{0,0};
+    int gap{};
+    bool spy{};
+    const YR_AirRouteV1* options{};
+};
+const Launch* active{};
+const YR_DirectionalV1* Api()
+{
+    auto* p=Lookup<YR_DirectionalV1>(YR_DIRECTIONAL_SERVICE,1);
+    return p && p->spacing && p->route ? p : nullptr;
+}
+}
+namespace {
+// Only active-drag sprites are cached; borrowed identities are never dereferenced.
+// A paint visits only the cached covered pixels of this slot.
+struct Ghost {
+    struct Dot { short x,y; uint16_t color; };
+    std::vector<Dot> dots;
+    GhostPose::CacheKey key{};
+    bool ready{};
+    Rect bounds{0,0,0,0};
+    bool Fail() { ready=false; dots.clear(); bounds=RECT_NONE; return false; }
+    bool Build(FootClass& u,const Cell& at,int facing) {
+        auto* art=u.TClass;
+        if (!art) return Fail();
+        const auto& cell=Map[at];
+        const bool vehicle=u.Fetch_RTTI()==RTTI_UNIT;
+        const VoxelDataStruct* alternate=nullptr;
+        bool flatDisguise=false;
+        if (vehicle) {
+            const auto& unit=static_cast<const UnitClass&>(u);
+            auto* base=unit.Class;
+            if (!base) return Fail();
+            if (base->Harvester && unit.IsDumping && base->UnloadingClass) base=base->UnloadingClass;
+            auto* disguise=unit.IsClearlyVisibleTo(PlayerPtr) ? nullptr : unit.GetDisguise(true);
+            if (disguise) {
+                if (disguise->Fetch_RTTI()!=RTTI_UNITTYPE) return Fail();
+                art=static_cast<const UnitTypeClass*>(disguise);
+                flatDisguise=disguise!=base && !art->IsVoxel;
+            } else {
+                auto* water=base->WaterImage ? base->Water_Art(cell.Land_Type(),cell.IsUnderBridge) : nullptr;
+                alternate=GhostPose::UseChargeArt(unit.Observations!=nullptr,base==unit.Class,water!=nullptr)
+                    ? GameExtensions::ChargeModel(u) : nullptr;
+                if (GhostPose::UseUnloadArt(alternate!=nullptr,unit.Deployed,base->UnloadingClass!=nullptr)) base=base->UnloadingClass;
+                art=water ? water : base;
+                if (GhostPose::UseNoSpawnArt(alternate!=nullptr,art==unit.Class,base->NoSpawnAlt,unit.SpawnManager!=nullptr) &&
+                    base->SpawnAltVoxel.VoxLib && base->SpawnAltVoxel.MotLib &&
+                    // Query only this eligible carrier's nodes once per slot paint;
+                    // no maintained dock count exists in the public manager API.
+                    !unit.SpawnManager->CountDockedSpawns()) alternate=&base->SpawnAltVoxel;
+            }
+        }
+        const int slope=vehicle && !u.In_Air() && !cell.IsUnderBridge && unsigned(cell.Ramp)<RAMP_COUNT ? int(cell.Ramp) : 0;
+        const int house=u.House ? int(u.House->HeapID) : -1;
+        const int elevation=vehicle ? u.BarrelPitch.Current().As_Int() : 0;
+        const int mode=vehicle && u.Has_Turret_Weapons() && !static_cast<UnitClass&>(u).Class->IsGattling ? u.FUN_0070DCF0() : -1;
+        auto* palette=u.GetRemapColour();
+        const auto& body=alternate ? *alternate : art->Voxel;
+        const void* identity=art->IsVoxel ? static_cast<const void*>(body.VoxLib) : art->Get_Image_Data();
+        const auto* weapon=vehicle ? u.Get_Class_Weapon_Data() : nullptr;
+        const bool invisible=weapon && weapon->Weapon && weapon->Weapon->Bullet && weapon->Weapon->Bullet->IsInvisible;
+        const bool charged=vehicle && u.Has_Turret_Weapons() && !static_cast<UnitClass&>(u).Class->IsGattling;
+        const auto* draw=vehicle ? static_cast<const UnitTypeClass*>(art) : nullptr;
+        const bool articulated=vehicle && (draw->IsTurretEquipped || (u.Has_Turret_Weapons() && u.FUN_0070DCE0()));
+        const bool mapped=!charged || unsigned(mode)<unsigned(draw->ChargerCount);
+        const auto* top=vehicle && mapped ? (charged ? &draw->ChargerTurrets[mode] : &draw->AuxVoxel) : nullptr;
+        const auto* tube=vehicle && mapped ? (charged ? &draw->ChargerBarrels[mode] : &draw->AuxVoxel2) : nullptr;
+        const auto model=[](const VoxelDataStruct* part) {
+            return part ? GhostPose::ModelIdentity{part->VoxLib,part->MotLib} : GhostPose::ModelIdentity{};
+        };
+        const GhostPose::CacheKey next{u.Fetch_ID(),art->Fetch_ID(),facing,slope,house,elevation,mode,
+            weapon ? weapon->FireFLH.X : 0,weapon ? weapon->FireFLH.Z : 0,art,identity,palette,
+            palette ? palette->Get_Translate_Table() : nullptr,model(&body),model(top),
+            model(vehicle && !art->IsVoxel ? &art->AuxVoxel2 : tube),model(vehicle ? &art->AuxVoxel2 : nullptr),
+            invisible,flatDisguise,u.Fetch_RTTI()==RTTI_INFANTRY && cell.Land_Type()==LAND_WATER && !cell.IsUnderBridge,
+            articulated};
+        if (ready && key==next) return !dots.empty();
+        ready=false;
+        dots.clear();
+        key=next;
+        if (!palette || !palette->Get_Translate_Table()) return false;
+        const auto* mixed=vehicle && !flatDisguise && !art->IsVoxel && art->IsTurretEquipped && art->AuxVoxel2.VoxLib &&
+            art->AuxVoxel2.MotLib ? &art->AuxVoxel2 : nullptr;
+        std::vector<uint32_t> layers;
+        if (art->IsVoxel || mixed) layers.resize(256*256);
+        Rect captured=RECT_NONE;
+        bool complete=true;
+        auto rot=Get_Slope_Matrix(slope);
+        rot.Rotate_Z(DirType(facing).As_Radian32());
+        const auto capture=[&](const VoxelDataStruct& part,const Matrix3D& transform) {
+                auto* model=part.VoxLib;
+                auto* motion=part.MotLib;
+                if (!model) return true;
+                if (!motion || !model->Get_Layer_Count() || model->Get_Layer_Count()>64 ||
+                    motion->Get_Frame_Count()<=0 || motion->Get_Layer_Count()<int(model->Get_Layer_Count())) return false;
+                const auto view=Get_Isometric_View_Matrix()*transform;
+                VoxelDrawSystem::Precalculate_Light(model,0,0,view,VoxelCameraMatrix,VoxelLightSource,3.0f);
+                VoxelDrawSystem::Reset();
+                // Rebuild only this model's bounded layers at pose zero. Never
+                // invoke live Draw_It or touch type caches, recoil or locomotion.
+                for (unsigned i=0;i<model->Get_Layer_Count();++i)
+                    VoxelDrawSystem::Prep_For_Object(model,i,0,VoxelCameraMatrix*(view*motion->Get_Layer_Matrix(i,0)));
+                const auto result=VoxelDrawSystem::Render();
+                auto* surface=VoxelDrawSystem::Get_Surface();
+                const auto r=result.Bounds;
+                if (!surface || surface->Bytes_Per_Pixel()!=1 || r.X<0 || r.Y<0 || r.Width<=0 || r.Height<=0 ||
+                    r.Width>surface->Get_Width()-r.X || r.Height>surface->Get_Height()-r.Y ||
+                    result.Point.X < -128 || result.Point.Y < -128 ||
+                    r.Width>128-result.Point.X || r.Height>128-result.Point.Y) return false;
+                const auto* src=static_cast<const unsigned char*>(surface->Lock(Point2D(r.X,r.Y)));
+                if (!src) return false;
+                captured=Union(captured,Rect(result.Point.X,result.Point.Y,r.Width,r.Height));
+                // Capture the bounded part only when its slot cache changes.
+                for (int y=0;y<r.Height;++y,src+=surface->Stride())
+                    for (int x=0;x<r.Width;++x)
+                        if (src[x]) layers[(y+result.Point.Y+128)*256+x+result.Point.X+128]=
+                            GhostPose::CoveredPixel(uint16_t(palette->Convert_Pixel(src[x])));
+                surface->Unlock();
+                return true;
+            };
+        if (art->IsVoxel) {
+            GhostPose::MaterialScope material(VoxelDrawSystem::EnableLighting,VoxelDrawSystem::EnableZBuffer,VoxelNormalTranslateTable);
+            if (!body.VoxLib || !capture(body,rot)) return false;
+            if (vehicle) {
+                auto& unit=static_cast<UnitClass&>(u);
+                const auto& draw=*static_cast<const UnitTypeClass*>(art);
+                const bool charged=u.Has_Turret_Weapons() && !unit.Class->IsGattling;
+                const bool mapped=!charged || unsigned(mode)<unsigned(draw.ChargerCount);
+                if (mapped) {
+                    auto mount=rot;
+                    mount.Translate_X(draw.TurretOffset*PIXELS_PER_LEPTON);
+                    auto barrel=mount;
+                    const auto origin=barrel.Get_Translation();
+                    barrel.Translate(-origin);
+                    barrel.Rotate_Y(-u.BarrelPitch.Current().As_Radian32());
+                    barrel.Translate(origin);
+                    if (articulated) {
+                        const auto& top=charged ? draw.ChargerTurrets[mode] : draw.AuxVoxel;
+                        const auto& tube=charged ? draw.ChargerBarrels[mode] : draw.AuxVoxel2;
+                        const bool ahead=GhostPose::BarrelAhead(DirType(facing).As_Dir4());
+                        if ((!ahead && !capture(tube,barrel)) || !capture(top,mount) ||
+                            (ahead && !capture(tube,barrel))) return false;
+                    } else if (draw.AuxVoxel2.VoxLib) {
+                        auto fixed=rot;
+                        fixed.Rotate_Y(-(u.BarrelPitch.Current().As_Radian32()-fixed.Get_Y_Rotation()));
+                        if (const auto* weapon=u.Get_Class_Weapon_Data(0))
+                            fixed.Translate(weapon->FireFLH.X*PIXELS_PER_LEPTON,0,weapon->FireFLH.Z*PIXELS_PER_LEPTON);
+                        if (!capture(draw.AuxVoxel2,fixed)) return false;
+                    }
+                }
+            }
+        } else {
+            const auto* shp=static_cast<const ShapeSet*>(art->Get_Image_Data());
+            if (!shp || shp->Get_Count()<=0 || shp->Get_Width()<1 || shp->Get_Height()<1 ||
+                shp->Get_Width()>256 || shp->Get_Height()>256) return false;
+            const int w=shp->Get_Width(),h=shp->Get_Height();
+            int frame=0;
+            if (flatDisguise) frame=0;
+            else if (u.Fetch_RTTI()==RTTI_INFANTRY) {
+                const auto* type=static_cast<const InfantryTypeClass*>(art);
+                if (!type->DoControls) return false;
+                const auto& seq=type->DoControls[key.swimming ? 0x10 : DO_STAND_READY];
+                frame=GhostPose::Frame(seq.Frame,(std::max)(seq.Jump,0),InfantryClass::HumanShape[DirType(facing).As_Dir32()]);
+            } else if (vehicle) {
+                const auto& type=*static_cast<const UnitTypeClass*>(art);
+                const int direction=type.Facings==FACING_COUNT ? Facing_Add(DirType(facing).Round_To_8(),FACING_45) : 0;
+                frame=GhostPose::StandingFrame(direction,type.StartStandFrame,type.StandingFrames,type.StartWalkFrame,type.WalkFrames);
+            }
+            if (unsigned(frame)>=unsigned(shp->Get_Count())) return false;
+            std::vector<uint16_t> pixels(size_t(w)*h,0);
+            std::vector<uint16_t> coverage(size_t(w)*h,0xffff);
+            BSurface canvas(w,h,2,pixels.data());
+            BSurface mask(w,h,2,coverage.data());
+            const auto draw=[&](int number) {
+                Draw_Shape(canvas,*palette,shp,number,Point2D(w/2,h/2),canvas.Get_Rect(),SHAPE_CENTER);
+                Draw_Shape(mask,*palette,shp,number,Point2D(w/2,h/2),mask.Get_Rect(),SHAPE_CENTER);
+            };
+            draw(frame);
+            if (vehicle && !flatDisguise && static_cast<const UnitTypeClass*>(art)->IsTurretEquipped) {
+                const auto& type=*static_cast<const UnitTypeClass*>(art);
+                const int top=GhostPose::TurretFrame(DirType(facing).As_Dir32(),type.WalkFrames);
+                const auto barrel=[&] {
+                    GhostPose::MaterialScope material(VoxelDrawSystem::EnableLighting,VoxelDrawSystem::EnableZBuffer,VoxelNormalTranslateTable);
+                    auto m=rot;
+                    m.Translate_X(type.TurretOffset/8);
+                    const auto pivot=m.Get_Translation();
+                    const auto muzzle=weapon ? Vector3(weapon->FireFLH.X/-8,0,weapon->FireFLH.Z/-8) : Vector3(0,0,0);
+                    auto pitch=u.BarrelPitch.Current();
+                    if (invisible)
+                        pitch=DirType(Dir256(GhostPose::BarrelPitch256(pitch.As_Dir256())));
+                    m.Translate(-pivot);
+                    m.Translate(-muzzle);
+                    m.Rotate_Y(-pitch.As_Radian32());
+                    m.Translate(muzzle);
+                    m.Translate(pivot);
+                    complete=capture(*mixed,m); // A failed barrel keeps the body but must be retried.
+                };
+                const bool ahead=GhostPose::BarrelAhead(DirType(facing).As_Dir4());
+                if (mixed) GhostPose::MergeShape(w,h,pixels.data(),coverage.data(),layers.data());
+                if (mixed && !ahead) barrel();
+                if (unsigned(top)<unsigned(shp->Get_Count())) {
+                    draw(top);
+                    if (mixed) GhostPose::MergeShape(w,h,pixels.data(),coverage.data(),layers.data());
+                }
+                if (mixed && ahead) barrel();
+            }
+            bounds=Rect(-w/2,-h/2,w,h);
+            // Two backgrounds distinguish transparency from every RGB565 color.
+            // Only this bounded sprite is decoded, once per cache rebuild.
+            if (!mixed) for (int y=0;y<h;++y)
+                for (int x=0;x<w;++x)
+                    if (pixels[y*w+x]==coverage[y*w+x]) {
+                        dots.push_back({short(x-w/2),short(y-h/2),pixels[y*w+x]});
+                    }
+            if (mixed) captured=Union(captured,bounds);
+        }
+        if (!layers.empty()) {
+            bounds=captured;
+            // Compact only the covered rectangle during a pose change. A mixed
+            // model must blend once per pixel, regardless of overlapping parts.
+            for (int y=bounds.Y;y<bounds.Y+bounds.Height;++y)
+                for (int x=bounds.X;x<bounds.X+bounds.Width;++x)
+                    if (auto c=layers[(128+y)*256+128+x];c&0x10000u) dots.push_back({short(x),short(y),uint16_t(c)});
+        }
+        ready=complete && !dots.empty();
+        return !dots.empty();
+    }
+    bool Paint(const Point2D& center,bool valid,bool large) const {
+        if (CompositeSurface->Bytes_Per_Pixel()!=2) return false;
+        const auto clip=Intersect(TacticalRect,CompositeSurface->Get_Rect());
+        const auto dirty=Intersect(clip,Rect(center.X+bounds.X,center.Y+bounds.Y,bounds.Width,bounds.Height));
+        if (dirty.Width<=0 || dirty.Height<=0) return true;
+        auto* dst=static_cast<unsigned char*>(CompositeSurface->Lock());
+        if (!dst) return false;
+        const auto stride=CompositeSurface->Stride();
+        for (const auto& p:dots) {
+            const int x=center.X+p.x,y=center.Y+p.y;
+            if (unsigned(x-dirty.X)>=unsigned(dirty.Width) || unsigned(y-dirty.Y)>=unsigned(dirty.Height)) continue;
+            auto& pixel=reinterpret_cast<uint16_t*>(dst+y*stride)[x];
+            pixel=Tint565(pixel,p.color,valid,large);
+        }
+        CompositeSurface->Unlock();
+        TacticalMap->Register_Dirty_Area(dirty-TacticalRect.TopLeft,false);
+        return true;
+    }
+};
+std::vector<Ghost> ghosts;
+struct LineOrder {
+    int owner{-1},count{},issued{};
+    int ids[256]{};
+    Cell start{0,0},end{0,0};
+    bool drawing{},enabled{};
+    Cell Position(int lane) const {
+        const auto p=FlightPath::Formation({start.X,start.Y},{end.X,end.Y},lane,count);
+        return Cell(p.x,p.y);
+    }
+} line;
+}
+void ConfigureFormation(const YR_SidebarConfigV2& cfg)
+{
+    char text[32]{};
+    if (cfg.read && (cfg.read(cfg.context,YR_INI_MAP,"General","FormationMove.Enable",text,sizeof text) ||
+        cfg.read(cfg.context,YR_INI_RULES,"General","FormationMove.Enable",text,sizeof text))) {
+        text[31]=0;
+        line.enabled=!_stricmp(text,"yes") || !_stricmp(text,"true") || !strcmp(text,"1");
+    }
+}
+bool BeginFormation(const Cell& start)
+{
+    if (!line.enabled || !RulesActive() || !PlayerPtr || Map.IsTargettingMode!=SUPER_NONE ||
+        Map.PendingObject || !Map.In_Radar(start) || CurrentObject.Count()<2) return false;
+    line.count=line.issued=0;
+    line.owner=PlayerPtr->HeapID;
+    line.start=line.end=start;
+    // Only a two-button press snapshots selected movable units. No live
+    // object list is consulted while previewing or dispatching the order.
+    for (int i=0;i<CurrentObject.Count() && line.count<256;++i) {
+        auto* obj=CurrentObject[i];
+        if (!obj || !obj->Is_Foot() || !obj->IsActive || obj->IsInLimbo) continue;
+        auto* unit=static_cast<TechnoClass*>(obj);
+        if (unit->House!=PlayerPtr || unit->IsALoaner || unit->Strength<=0) continue;
+        if (unit->Fetch_RTTI()==RTTI_AIRCRAFT && (unit->CurrentMission==MISSION_ENTER ||
+            unit->Get_Height_AGL()<unit->TClass->GetFlightLevel())) continue;
+        line.ids[line.count++]=unit->Fetch_ID();
+    }
+    line.drawing=line.count>1;
+    ghosts.clear();
+    if (line.drawing) ghosts.resize(line.count);
+    if (!line.drawing) line.count=0;
+    return line.drawing;
+}
+bool Forming() { return line.drawing; }
+bool EndFormation(const Cell& end)
+{
+    if (!line.drawing) return false;
+    line.drawing=false;
+    line.end=end;
+    ghosts.clear();
+    if (end==line.start || !Map.In_Radar(end)) line.count=0;
+    Map.Flag_To_Redraw(GS_REDRAW_ALL);
+    return true;
+}
+namespace { bool assigningLine{}; }
+void SupersedeFormation()
+{
+    if (!assigningLine && !line.drawing) line.count=0;
+}
+void IssueFormation()
+{
+    if (line.drawing || line.issued>=line.count) return;
+    if (!PlayerPtr || line.owner!=int(PlayerPtr->HeapID) || !RulesActive()) { line.count=0; return; }
+    const int stop=(std::min)(line.issued+16,line.count);
+    while (line.issued<stop && OutList.Count<MAX_EVENTS-8) {
+        const int slot=line.issued++;
+        auto* entry=TargetTracker.Find_Index(line.ids[slot]);
+        auto* obj=entry ? entry->Data : nullptr;
+        if (!obj || !obj->Is_Foot() || obj->Fetch_ID()!=line.ids[slot]) continue;
+        auto* unit=static_cast<TechnoClass*>(obj);
+        const auto at=line.Position(slot);
+        if (unit->House==PlayerPtr && unit->IsActive && unit->Strength>0 && !unit->IsInLimbo &&
+            unit->IsSelected && !unit->IsInTransport && !unit->IsALoaner && Map.In_Radar(at)) {
+            if (unit->Fetch_RTTI()==RTTI_AIRCRAFT && (unit->CurrentMission==MISSION_ENTER ||
+                unit->Get_Height_AGL()<unit->TClass->GetFlightLevel())) continue;
+            if (unit->Fetch_RTTI()!=RTTI_AIRCRAFT && !unit->In_Air() &&
+                static_cast<FootClass*>(unit)->Can_Enter_Cell(&Map[at])==MOVE_NO) continue;
+            assigningLine=true;
+            const bool sent=unit->Player_Assign_Mission(unit->CanAttackOnTheMove() ? MISSION_ATTACK_MOVE : MISSION_MOVE,
+                                        nullptr,&Map[at]);
+            assigningLine=false;
+            if (sent && OutList.Count) {
+                // Local rules are disabled for network and replay. Carry the
+                // direction with the pending order until it actually executes.
+                const auto angle=DirType().Direction(line.start.As_Coord(),line.end.As_Coord()).As_Int();
+                OutList[OutList.Count-1].Data.MegaMission.IsPlanningEvent=char(32+(((angle+1024)>>11)&31));
+            }
+        }
+    }
+}
+void Cancel() { ghosts.clear(); draft={}; line.drawing=false; line.count=0; }
+void Release() { if (dragging.contains(draft.slot)) Cancel(); }
+double GuideScale(const char* text)
+{
+    if (!text || !*text) return 1.;
+    double scale{};
+    const auto end=text+std::strlen(text);
+    const auto result=std::from_chars(text,end,scale);
+    return result.ec==std::errc{} && result.ptr==end && std::isfinite(scale)
+        ? std::clamp(scale,.25,4.) : 1.;
+}
+void Guide(int x,int y)
+{
+    if (line.drawing && TacticalMap && CompositeSurface && RulesActive()) {
+#if defined(YR_X64_DX11)
+        if (!YR::Display::Battlefield_Contains(x,y)) return;
+        YR::Display::Battlefield_To_Render(x,y);
+#endif
+        const auto dest=TacticalMap->Pixel_To_Cell(Point2D(x,y)-TacticalRect.TopLeft);
+        if (!Map.In_Radar(dest)) return;
+        line.end=dest;
+        const int face=dest==line.start ? 0 : (DirType().Direction(line.start.As_Coord(),dest.As_Coord()).As_Int()+1024)&0xf800;
+        const int vx=dest.X-line.start.X,vy=dest.Y-line.start.Y;
+        const double length=(std::max)(1.,std::hypot(2.*(vx-vy),double(vx+vy)));
+        const Point2D tip(int(std::round(20.*(vx-vy)/length)),int(std::round(10.*(vx+vy)/length)));
+        for (int i=0;i<line.count;++i) {
+            const auto at=line.Position(i);
+            if (!Map.In_Radar(at)) continue;
+            Coord c=at.As_Coord();
+            c.Z=Map.Get_Height_GL(c)+(Map[at].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+            Point2D pixel;
+            TacticalMap->Coord_To_Pixel(c,pixel);
+            const auto center=pixel+TacticalRect.TopLeft;
+            auto* record=TargetTracker.Find_Index(line.ids[i]);
+            auto* obj=record ? record->Data : nullptr;
+            if (!obj || !obj->Is_Foot() || obj->Fetch_ID()!=line.ids[i]) continue;
+            auto& unit=*static_cast<FootClass*>(obj);
+            if (unit.House!=PlayerPtr || !unit.IsActive || unit.IsInLimbo || unit.Strength<=0) continue;
+            const bool valid=unit.In_Air() || unit.Fetch_RTTI()==RTTI_AIRCRAFT ||
+                unit.Can_Enter_Cell(&Map[at])!=MOVE_NO;
+            if (size_t(i)<ghosts.size() && ghosts[i].Build(unit,at,face) &&
+                ghosts[i].Paint(center,valid,line.count>32)) continue;
+            const int color=!valid ? DSurface::Build_Hicolor_Pixel(255,75,60)
+                                                   : DSurface::Build_Hicolor_Pixel(80,255,95);
+            CompositeSurface->Draw_Line(TacticalRect,center-Point2D(5,0),center+Point2D(5,0),color);
+            CompositeSurface->Draw_Line(TacticalRect,center-Point2D(0,4),center+Point2D(0,4),color);
+            if (line.count<=32) CompositeSurface->Draw_Line(TacticalRect,center,center+tip,color);
+            TacticalMap->Register_Dirty_Area(Rect(pixel.X-11,pixel.Y-11,23,23),false);
+        }
+        return;
+    }
+    if (draft.slot<0 || Map.IsTargettingMode!=draft.slot || !dragging.contains(draft.slot) ||
+        !PlayerPtr || draft.house!=PlayerPtr->HeapID || !TacticalMap || !CompositeSurface ||
+        !RulesActive() || !Api()) return;
+#if defined(YR_X64_DX11)
+    if (!YR::Display::Battlefield_Contains(x,y)) return;
+    YR::Display::Battlefield_To_Render(x,y);
+#endif
+    const auto cursor=Point2D(x,y);
+    if (!TacticalRect.Is_Point_Within(cursor)) return;
+    const auto dest=TacticalMap->Pixel_To_Cell(cursor-TacticalRect.TopLeft);
+    if (!Map.In_Radar(dest) || dest==draft.first) return;
+    auto project=[](Cell at) {
+        Coord pos=at.As_Coord();
+        pos.Z=Map.Get_Height_GL(pos)+(Map[at].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+        Point2D pixel;
+        TacticalMap->Coord_To_Pixel(pos,pixel);
+        return pixel+TacticalRect.TopLeft;
+    };
+    const auto start=project(draft.first),end=project(dest);
+    const double dx=end.X-start.X,dy=end.Y-start.Y;
+    const auto length=std::hypot(dx,dy);
+    if (length<2.) return;
+    if (const auto it=arrows.find(draft.slot);it!=arrows.end() && MouseDrawer) {
+        const auto* art=it->second;
+        const int frame=FlightPath::ArrowFrame(dx,dy);
+        const Point2D pos=end-TacticalRect.TopLeft;
+        const int w=art->Get_Width(),h=art->Get_Height();
+        Draw_Shape(*CompositeSurface,*MouseDrawer,art,frame,pos,TacticalRect,ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+        TacticalMap->Register_Dirty_Area(Rect(pos.X-w/2-2,pos.Y-h/2-2,w+4,h+4),false);
+        return;
+    }
+    const double size=(std::min)(dragging.at(draft.slot),length*.42/15.);
+    const auto scale=15.*size/length;
+    const int color=DSurface::Build_Hicolor_Pixel(255,224,88);
+    const int shadow=DSurface::Build_Hicolor_Pixel(40,32,12);
+    const auto stroke=[&](Point2D from,Point2D to) {
+        CompositeSurface->Draw_Line(TacticalRect,from+Point2D(1,1),to+Point2D(1,1),shadow);
+        CompositeSurface->Draw_Line(TacticalRect,from,to,color);
+    };
+    // Project only the cells on the gesture, never an enclosing map
+    // rectangle. Keep the arrow spacing continuous across terrain steps.
+    const int width=(std::max)(1,int(std::lround(size)));
+    const double interval=(std::max)(12.,54.*size);
+    const double tipSize=scale*length;
+    const int steps=(std::max)(std::abs(dest.X-draft.first.X),std::abs(dest.Y-draft.first.Y));
+    int left=start.X,right=start.X,top=start.Y,bottom=start.Y;
+    auto prev=end;
+    double ahead=0.;
+    for (int segment=0;segment<steps;++segment) {
+        const double t=double(steps-segment-1)/steps;
+        const Cell sample(draft.first.X+int(std::lround((dest.X-draft.first.X)*t)),
+                          draft.first.Y+int(std::lround((dest.Y-draft.first.Y)*t)));
+        if (!Map.In_Radar(sample)) continue;
+        const auto current=segment+1==steps ? start : project(sample);
+        left=(std::min)(left,prev.X); right=(std::max)(right,prev.X);
+        top=(std::min)(top,prev.Y); bottom=(std::max)(bottom,prev.Y);
+        const double sx=prev.X-current.X,sy=prev.Y-current.Y;
+        const double len=std::hypot(sx,sy);
+        if (len<1.) continue;
+        for (int i=0;i<width;++i) {
+            const auto offset=std::abs(sx)>=std::abs(sy) ? Point2D(0,i) : Point2D(i,0);
+            stroke(current+offset,prev+offset);
+        }
+        while (ahead<len) {
+            const Point2D tip(prev.X-int(std::lround(ahead*sx/len)),prev.Y-int(std::lround(ahead*sy/len)));
+            for (const int sign:{-1,1}) {
+                const Point2D wing(tip.X-int(std::lround(tipSize*(sx+sign*.55*sy)/len)),
+                    tip.Y-int(std::lround(tipSize*(sy-sign*.55*sx)/len)));
+                stroke(wing,tip);
+            }
+            ahead+=interval;
+        }
+        ahead-=len;
+        prev=current;
+    }
+    const int pad=4+int(std::ceil(18.*size));
+    const Rect bounds(left-pad,top-pad,right-left+pad*2+1,bottom-top+pad*2+1);
+    const auto dirty=Intersect(bounds,TacticalRect);
+    if (dirty.Is_Valid()) TacticalMap->Register_Dirty_Area(dirty-TacticalRect.TopLeft,false);
+}
+void Press(const Cell& cell,int action)
+{
+    const int slot=Map.IsTargettingMode;
+    if (!dragging.contains(slot)) return;
+    Cancel();
+    if (!PlayerPtr || !RulesActive() || !Api() || !Map.In_Radar(cell) ||
+        unsigned(slot)>=unsigned(PlayerPtr->SuperWeapon.Count())) return;
+    const auto* sw=PlayerPtr->SuperWeapon[slot];
+    if (sw && sw->Class && action!=ACTION_NONE && action==sw->Class->Action)
+        draft={int(PlayerPtr->HeapID),slot,cell};
+}
+bool Begin()
+{
+    line={};
+    spacing.clear();
+    routes.clear();
+    dragging.clear();
+    arrows.clear();
+    Cancel();
+    return RulesActive() && Api();
+}
+void BindRoute(const SuperWeaponTypeClass& type,const YR_AirRouteV1& route)
+{
+    if (type.Type!=SUPER_SPY_PLANE && (route.mode!=YR_AIR_HEADING ||
+        (type.Type!=SUPER_PARA_DROP && type.Type!=SUPER_AMER_PARA_DROP))) return;
+    routes.insert_or_assign(type.Fetch_Heap_ID(),route);
+}
+const YR_AirRouteV1* RouteOptions(int index)
+{
+    if (!RulesActive()) return nullptr;
+    const auto it=routes.find(index);
+    return it!=routes.end() ? &it->second : nullptr;
+}
+void Type(const YR_SidebarConfigV2& cfg,const SuperWeaponTypeClass& type)
+{
+    if (type.Type!=SUPER_SPY_PLANE && type.Type!=SUPER_PARA_DROP && type.Type!=SUPER_AMER_PARA_DROP) return;
+    char arrow[128]{};
+    const auto keyArrow="SW.Directional.ArrowSHP";
+    if (cfg.read && (cfg.read(cfg.context,YR_INI_MAP,type.Name(),keyArrow,arrow,sizeof arrow) ||
+        cfg.read(cfg.context,YR_INI_RULES,type.Name(),keyArrow,arrow,sizeof arrow))) {
+        arrow[sizeof arrow-1]=0;
+        const auto n=std::strlen(arrow);
+        if (n>4 && !_stricmp(arrow+n-4,".shp") && !std::strpbrk(arrow,"/\\:") && !std::strstr(arrow,"..")) {
+            const auto* shape=static_cast<const ShapeSet*>(FileSystem::LoadFile(arrow,true));
+            if (shape && shape->Get_Count()>=256 && shape->Get_Width()>0 && shape->Get_Height()>0)
+                arrows.emplace(type.Fetch_Heap_ID(),shape);
+        }
+    }
+    if (auto* route=RouteOptions(type.Fetch_Heap_ID())) {
+        spacing.emplace(type.Fetch_Heap_ID(),route->spacing);
+        if (route->drag) {
+            char value[64]{};
+            const auto key="SW.Directional.GuideScale";
+            if (cfg.read && (cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) ||
+                cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value))) {
+                value[sizeof(value)-1]=0;
+                dragging.emplace(type.Fetch_Heap_ID(),GuideScale(value));
+            } else dragging.emplace(type.Fetch_Heap_ID(),1.);
+        }
+        return;
+    }
+    if (auto* api=Api()) {
+        const auto gap=api->spacing(&cfg,type.Name());
+        if (unsigned(gap)<=512) spacing.emplace(type.Fetch_Heap_ID(),gap);
+        else if (api->struct_size>=sizeof(YR_DirectionalDragV1)) {
+            const auto* ext=reinterpret_cast<const YR_DirectionalDragV1*>(api);
+            const auto drag=ext->drag_spacing ? ext->drag_spacing(&cfg,type.Name()) : -1;
+            if (unsigned(drag)<=512) {
+                char value[64]{};
+                const char* key="SW.Directional.GuideScale";
+                if (!cfg.read || (!cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) &&
+                    !cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value))) value[0]=0;
+                value[sizeof(value)-1]=0;
+                dragging.emplace(type.Fetch_Heap_ID(),GuideScale(value));
+                spacing.emplace(type.Fetch_Heap_ID(),drag);
+            }
+        }
+    }
+}
+bool Aim(EventClass& e)
+{
+    auto& data=e.Data.Special;
+    if (spacing.empty() || !spacing.contains(data.ID) || !RulesActive() || !Api()) { Cancel(); return true; }
+    const Cell at(data.Where.X,data.Where.Y);
+    if (draft.house!=e.ID || draft.slot!=data.ID) {
+        if (dragging.contains(data.ID)) return false;
+        draft={e.ID,data.ID,at};
+        return false;
+    }
+    if (at==draft.first) return false;
+    data.Direction=at;
+    data.Where=draft.first;
+    return true; // The caller only retires the draft if the queue accepted it.
+}
+void Dispatch(HouseClass& owner,const EventClass& e)
+{
+    const auto& data=e.Data.Special;
+    const Cell first(data.Where.X,data.Where.Y);
+    Launch launch{};
+    const auto* previous=active;
+    active=nullptr;
+    // Only a local offline command may consume the additional heading.
+    // Network and replay packets retain the shorter original payload.
+    if (!spacing.empty() && &owner==PlayerPtr && RulesActive() && Api() &&
+        unsigned(data.ID)<unsigned(owner.SuperWeapon.Count())) {
+        const auto it=spacing.find(data.ID);
+        const auto* sw=owner.SuperWeapon[data.ID];
+        if (it!=spacing.end() && sw && sw->Class) {
+            const Cell second(data.Direction.X,data.Direction.Y);
+            if (second!=CELL_NONE && second!=first && Map.In_Radar(first) && Map.In_Radar(second)) {
+                launch={&owner,first,second,it->second,sw->Class->Type==SUPER_SPY_PLANE};
+                launch.options=RouteOptions(data.ID);
+                active=&launch;
+            }
+        }
+    }
+    owner.Place_Special_Blast(SuperWeaponType(data.ID),first);
+    active=previous;
+}
+bool Route(AircraftClass& aircraft,int lane,int count,Cell& entry,AbstractClass*& target)
+{
+    if (!active || aircraft.House!=active->owner || !target || target->Fetch_RTTI()!=RTTI_CELL) return false;
+    const Cell origin=static_cast<CellClass*>(target)->CellID;
+    if (active->spy && origin!=active->first) return false;
+    const auto* p=Api();
+    if (!p) return false;
+    YR_HeadingRouteV1 result{};
+    const auto inside=[](int32_t x,int32_t y)->int32_t {
+        return unsigned(x)<MAP_CELL_W && unsigned(y)<MAP_CELL_H && Map.In_Radar(Cell(x,y));
+    };
+    const auto& a=active->first;
+    const auto& b=active->second;
+    if (!p->route({a.X,a.Y},{b.X,b.Y},lane,count,active->spy ? active->gap : 0,inside,&result)) return false;
+    double forwardX=b.X-a.X, forwardY=b.Y-a.Y;
+    const bool line=active->spy && active->options && active->options->mode==YR_AIR_LINE;
+    if (line && active->options->cross && count>1) {
+        const double distance=active->options->cross_distance/std::hypot(forwardX,forwardY);
+        const YR_HeadingCellV1 through{short(a.X+std::lround(forwardX*distance)),
+                                     short(a.Y+std::lround(forwardY*distance))};
+        YR_HeadingRouteV1 crossed{};
+        bool routed=p->route(result.target,through,0,1,0,inside,&crossed)!=0;
+        if (!routed && !inside(through.X,through.Y)) {
+            const auto ends=FlightPath::Ray::ray_ends({result.target.X,result.target.Y},{through.X,through.Y},inside);
+            if (ends.valid) {
+                crossed.target=result.target;
+                crossed.entry={short(ends.reverse.x),short(ends.reverse.y)};
+                crossed.exit={short(ends.forward.x),short(ends.forward.y)};
+                routed=true;
+            }
+        }
+        if (routed) {
+            result=crossed;
+            forwardX=through.X-result.target.X;
+            forwardY=through.Y-result.target.Y;
+        }
+    }
+    const auto valid=[](YR_HeadingCellV1 c) {
+        return unsigned(c.X)<MAP_CELL_W && unsigned(c.Y)<MAP_CELL_H && Map.Array[c.X+MAP_CELL_W*c.Y];
+    };
+    if (!valid(result.entry) || !valid(result.exit) || !valid(result.target) || !inside(result.target.X,result.target.Y))
+        return false;
+    entry=Cell(result.entry.X,result.entry.Y);
+    int leptons{};
+    if (AirportExit::DistanceFromTarget(aircraft.Techno_Type_Class(),leptons)) {
+        // Fixed distances start at the shifted lane target. Negative values
+        // invert approach. Out-of-world points retain the normal edge spawn.
+        const double dx=-forwardX,dy=-forwardY;
+        const double scale=leptons/(256.*std::hypot(dx,dy));
+        Cell fixed(result.target.X+int(std::lround(dx*scale)),result.target.Y+int(std::lround(dy*scale)));
+        if (unsigned(fixed.X)<MAP_CELL_W && unsigned(fixed.Y)<MAP_CELL_H &&
+            Map.Array[fixed.X+MAP_CELL_W*fixed.Y]) entry=fixed;
+    }
+    if (active->spy) target=&Map[Cell(result.target.X,result.target.Y)];
+    aircraft.DirectionalExit=Cell(result.exit.X,result.exit.Y);
+    if (active->spy && aircraft.Is_Weapon_Equipped()) {
+        aircraft.DirectionalStart=Cell(result.target.X,result.target.Y);
+        if (line) aircraft.DirectionalRounds=-1; // override the configured spy mission at dispatch
+    }
+    return true;
+}
+}

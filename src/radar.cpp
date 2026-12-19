@@ -36,6 +36,7 @@
 #include "game/spawn.h"
 #include "game/radar_drag.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/observer_sight.h"
 #endif
 #include "houstype.h"
 #include "incdec.h"
@@ -61,6 +62,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/extensions/yard_ui.h"
 #include "game/battlefield_bounds.h"
 #include "game/gpu_hud_shape.h"
 #include "game/gpu_radar.h"
@@ -400,6 +402,15 @@ static bool Initial_Observer_Radar()
 }
 #endif
 
+static void Draw_Radar_Art(ConvertClass& drawer, const ShapeSet* shape, int frame, int x, int y)
+{
+#if defined(YR_X64_DX11)
+	if (GameExtensions::Yard::PaintPart(GameExtensions::Yard::Part::Radar, *SidebarSurface, drawer, shape,
+		frame, x, y, SidebarSurface->Get_Rect())) return;
+#endif
+	Draw_Shape(*SidebarSurface, drawer, shape, frame, Point2D(x,y), SidebarSurface->Get_Rect());
+}
+
 // FUNCTION: GAMEMD 0x00653100
 void RadarClass::Draw_It(bool forced)
 {
@@ -417,10 +428,12 @@ void RadarClass::Draw_It(bool forced)
 	if (IsToRedraw) {
 		ShapeSet const * frame_shape = (ShapeSet const *)RadarFrameShape;
 #if defined(YR_X64_DX11)
-		if (!YR::Display::Queue_Radar_Header(*SidebarSurface, *SidebarDrawer, frame_shape, Point2D(RadX, RadY),
+		if (GameExtensions::Yard::CustomPanel() || !YR::Display::Queue_Radar_Header(*SidebarSurface, *SidebarDrawer, frame_shape, Point2D(RadX, RadY),
 			RadarStatics::DAT_00B04978, RadarStatics::DAT_00B04910)) {
+		if (!GameExtensions::Yard::PaintPart(GameExtensions::Yard::Part::Top, *SidebarSurface, *SidebarDrawer,
+			frame_shape, 0, RadX, RadY, SidebarSurface->Get_Rect()))
 #endif
-		Draw_Shape(*SidebarSurface, *SidebarDrawer, frame_shape, 0, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+			Draw_Shape(*SidebarSurface, *SidebarDrawer, frame_shape, 0, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
 		RadarStatics::DAT_00B04978.Draw_Me(true);
 		RadarStatics::DAT_00B04910.Draw_Me(true);
 #if defined(YR_X64_DX11)
@@ -460,10 +473,10 @@ void RadarClass::Draw_It(bool forced)
 				if (RadarAnimFrame >= 0 && RadarAnimFrame < ((ShpHeader *)RadarAnim)->Count) {
 					ConvertClass * drawer = FUN_0072F510();
 #if defined(YR_X64_DX11)
-					if (!YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
+					if (GameExtensions::Yard::CustomPanel() || !YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
 						(ShapeSet const *)RadarAnim, RadarAnimFrame, Point2D(RadX, RadWidth)))
 #endif
-					Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, RadarAnimFrame, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+					Draw_Radar_Art(*drawer, (ShapeSet const *)RadarAnim, RadarAnimFrame, RadX, RadWidth);
 					LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 				}
 			}
@@ -484,7 +497,7 @@ void RadarClass::Draw_It(bool forced)
 					IsToRedraw = false;
 					if (full) {
 						ConvertClass * drawer = FUN_0072F510();
-						Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+						Draw_Radar_Art(*drawer, (ShapeSet const *)RadarAnim, 32, RadX, RadWidth);
 						Draw_Names();
 						LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 					} else {
@@ -506,10 +519,10 @@ void RadarClass::Draw_It(bool forced)
 					IsToRedraw = false;
 					ConvertClass * drawer = FUN_0072F510();
 #if defined(YR_X64_DX11)
-					if (!YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
+					if (GameExtensions::Yard::CustomPanel() || !YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
 						(ShapeSet const *)RadarAnim, 0, Point2D(RadX, RadWidth)))
 #endif
-					Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 0, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+					Draw_Radar_Art(*drawer, (ShapeSet const *)RadarAnim, 0, RadX, RadWidth);
 					LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 				}
 				break;
@@ -908,7 +921,7 @@ void RadarClass::Draw_Names(void)
 	}
 
 	ConvertClass * drawer = FUN_0072F510();
-	Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+	Draw_Radar_Art(*drawer, (ShapeSet const *)RadarAnim, 32, RadX, RadWidth);
 
 	y = RadOffX + 2;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1624,6 +1637,15 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 	coord.Z = Map.Get_Height_GL(coord);
 	bool shadow = MainWindow && Map.Is_Shrouded(coord);
 	bool fog = MainWindow && Map.Is_Under_Fog(coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool spectator=GameExtensions::ObserverCards::viewed>=0;
+	if (spectator) {
+		const Cell at=coord.As_Cell();
+		const int shade=GameExtensions::ObserverCards::Shade(at.X,at.Y);
+		shadow=shade==2;
+		fog=shade==1;
+	}
+#endif
 
 	int hash = (point.X - 5 * point.Y) & 0xFF;
 	RADAR_HASH_TABLE::BucketType & bucket = RadarTrackingTable->Buckets[hash];
@@ -1634,6 +1656,9 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		RadarTrackingStruct & track = entries[index].Key;
 		TechnoClass * candidate = track.Object;
 		if (track.Position != point) continue;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (spectator && (shadow || fog)) continue;
+#endif
 		if (shadow && !candidate->House->Is_Player_Control()) continue;
 		if (candidate->Techno_Type_Class()->IsStealthy && !PlayerPtr->Is_Ally(candidate)) continue;
 		if (candidate->Techno_Type_Class()->IsInsignificant && !candidate->Techno_Type_Class()->IsRadarVisible &&
@@ -2227,10 +2252,10 @@ void RadarClass::Render_Radar(void)
 				ConvertClass * drawer = FUN_0072F510();
 				LastDrawRect = RadarRect;
 #if defined(YR_X64_DX11)
-				if (!YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
+				if (GameExtensions::Yard::CustomPanel() || !YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
 					(ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth)))
 #endif
-				Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+				Draw_Radar_Art(*drawer, (ShapeSet const *)RadarAnim, 32, RadX, RadWidth);
 			}
 
 #if defined(YR_X64_DX11)
@@ -2322,7 +2347,7 @@ void RadarClass::Play_Movie(void)
 
 	if (FullRedraw == true && !unknown_bool_14BD) {
 		ConvertClass * drawer = FUN_0072F510();
-		Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+		Draw_Radar_Art(*drawer, (ShapeSet const *)RadarAnim, 32, RadX, RadWidth);
 		LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 		DebugString("Radar: Movie full redrawn\n");
 	}
@@ -2385,6 +2410,9 @@ void RadarClass::Play_Movie(void)
 // FUNCTION: GAMEMD 0x00657CE0
 void RadarClass::Complete_Radar_Refresh(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!RadarSurface || (MainWindow && !RadarTrackingTable)) return;
+#endif
 	if (MainWindow == NULL) {
 #if defined(YR_X64_DX11)
 		if (YR::Display::radarCapture.Matches(RadarSurface)) YR::Display::radarCapture.Restore(true);

@@ -242,6 +242,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool RevealToAll;
 		bool Drainable;
 		int SensorsSight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		mutable int SeaSensorRadius, SeaDepth;
+#endif
 		int DetectDisguiseRange;
 		int BombSight;
 		int LeadershipRating;

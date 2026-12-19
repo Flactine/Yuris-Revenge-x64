@@ -19,6 +19,13 @@ typedef struct YR_HealthBarV1 {
     // Borrowed for the current draw only. Null keeps the native style.
     const YR_HealthBarStyleV1* (__cdecl *style)(void*, const char* type);
 } YR_HealthBarV1;
+// Optional presentation only. The host owns output and all arguments
+// expire on return. Zero selects the standard 17-pip shield.
+typedef struct YR_ShieldStylesV1 {
+    YR_HealthBarV1 base;
+    int32_t (__cdecl *shield)(const YR_SidebarConfigV2*,const char* unit,const char* shield,
+        YR_HealthBarStyleV1* out);
+} YR_ShieldStylesV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

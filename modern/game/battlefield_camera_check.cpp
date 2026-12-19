@@ -40,6 +40,16 @@ int main()
     Require(edge.Advance(2320, 336) == 336);
 
     BattleZoomRequest q;
+    constexpr auto fitView = BattleCamera::Make(168, 1752, 1048, 100);
+    static_assert(fitView.FitMapPercent(40, 20) == 73);
+    static_assert(fitView.FitMapPercent(20, 40) == 78);
+    static_assert(fitView.FitMapPercent(1, 1) == 200 && fitView.FitMapPercent(0, 1) == 0);
+    static_assert(fitView.FitMapPercent(100, 80) == 29);
+    static_assert(PanelReveal::Crop(160, 0, 500).radar == 80);
+    static_assert(PanelReveal::Crop(160, 640, -1).radar == 0);
+    static_assert(PanelReveal::Crop(160, 640, 200).grid == 0);
+    static_assert(PanelReveal::Crop(160, 640, 500).grid == 240);
+    static_assert(PanelReveal::Crop(160, 640, 1500).grid == 640);
     q.Queue(20, 31, -60, false);
     Require(q.target == 100 && q.wheel == -60);
     q.Queue(21, 36, -60, false);

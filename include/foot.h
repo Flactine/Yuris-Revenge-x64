@@ -125,6 +125,12 @@ class FootClass : public TechnoClass
 		bool IsScanLimited;
 		bool IsInitiated;
 		bool IsNewNavCom;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// One-based native cell index; zero means no deferred facing.
+		unsigned FormationSlot;
+		unsigned short FormationFacing;
+		short FormationOwner;
+#endif
 		bool IsPlanningToLook;
 		bool IsDeploying;
 		bool IsFiring;

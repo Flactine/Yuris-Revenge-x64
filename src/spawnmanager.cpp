@@ -28,6 +28,49 @@
 #include "techno.h"
 #include "techtype.h"
 #include "cast.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/common_space.h"
+#include "game/extensions/weapon_runtime.h"
+#include "scenario.h"
+#include "rocket.h"
+#include <cmath>
+#include <climits>
+
+namespace {
+bool AssignScatteredMissile(AircraftClass *unit, AbstractClass *destination)
+{
+	if (!destination || !unit->Class->MissileSpawn || !Scen) return false;
+	const auto *rule = GameExtensions::WeaponPolicy::ForType(unit->Class->Name());
+	if (!rule || !rule->scatter_enabled || rule->scatter_min < 0 || rule->scatter_max < rule->scatter_min)
+		return false;
+	const int low = rule->scatter_min, high = rule->scatter_max;
+	const Coord center = destination->As_Coord();
+	Coord point = center;
+	const int radius = high > low ? Scen->RandomNumber(low,high) : high;
+	if (radius > 0) {
+		// Original RandomDouble draws from 1..INT_MAX, divided by 2^31.
+		const double sample = Scen->RandomNumber(1,INT_MAX) / 2147483648.0;
+		const double angle = sample * 6.2831853071795864769;
+		const int64_t x = int64_t(center.X) + int(radius * std::cos(angle));
+		const int64_t y = int64_t(center.Y) + int(radius * std::sin(angle));
+		if (x >= 0 && x < MAP_CELL_W * CELL_LEPTON_W && y >= 0 && y < MAP_CELL_H * CELL_LEPTON_H) {
+			const Coord candidate(int(x),int(y),center.Z);
+			if (YR::Common::Space::Lookup(Map,candidate)) point = candidate;
+		}
+	}
+	const auto *cell = YR::Common::Space::Lookup(Map,point);
+	unit->Assign_Destination(cell ? const_cast<CellClass *>(cell) : destination, true);
+	ILocomotion *motion = unit->Locomotion;
+	if (motion) {
+		IPersistPtr persist(motion);
+		CLSID id;
+		if (persist && SUCCEEDED(persist->GetClassID(&id)) && id == LocomotionClass::CLSIDs::Rocket)
+			static_cast<RocketLocomotionClass *>(motion)->Set_Spawn_Impact(point);
+	}
+	return true;
+}
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x006B6A00 SYMBOL
 // _$E2
@@ -289,6 +332,9 @@ void SpawnManagerClass::AI()
 					NewTarget = 0;
 					YR_LINKS_CHANGED(Owner);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!AssignScatteredMissile(unit,Target))
+#endif
 				unit->Assign_Destination(Target, 1);
 			} else {
 				CellClass &cell = Map[Owner->Get_Cell()];

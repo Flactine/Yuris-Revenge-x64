@@ -8,6 +8,8 @@
 #include "team.h"
 #include "foot.h"
 #include "techtype.h"
+#include "unit_runtime.h"
+#include "counter_runtime.h"
 
 namespace GameExtensions::TeamLoad {
 namespace {
@@ -34,6 +36,7 @@ struct Cursor {
     FootClass* carrier{};
     FootClass* rider{};
     const TechnoTypeClass* carrierType{};
+    bool lift{};
 };
 
 bool Active(const FootClass& unit)
@@ -56,9 +59,12 @@ int32_t __cdecl NextCarrier(void* context, PH_LoadCarrierV1* out)
     for (; unit; unit = unit->Member) {
         if (!Active(*unit) || Entering(*unit)) continue;
         const auto* type = unit->Techno_Type_Class();
-        if (!type || type->MaxPassengers <= unit->Cargo.How_Many()) continue;
-        const int used = unit->Cargo.GetTotalSize();
-        if (used >= type->MaxPassengers) continue;
+        if (!type || type->MaxPassengers<=0) continue;
+        const auto* policy=unit->Fetch_RTTI()==RTTI_UNIT && type->BalloonHover ? Units::Traits(type->Name()) : nullptr;
+        cursor.lift=policy && (policy->flags&YR_LIFT_ENABLE);
+        if (!cursor.lift && type->MaxPassengers<=unit->Cargo.How_Many()) continue;
+        const int used=cursor.lift ? 0 : unit->Cargo.GetTotalSize();
+        if (used>=type->MaxPassengers) continue;
         cursor.carrier = unit;
         cursor.carrierType = type;
         cursor.rider = nullptr;
@@ -78,6 +84,7 @@ int32_t __cdecl NextRider(void* context, PH_LoadRiderV1* out)
         if (unit == cursor.carrier || !Active(*unit)) continue;
         const auto* type = unit->Techno_Type_Class();
         if (!type || !cursor.carrierType->Passengers.Permits(type)) continue;
+        if (cursor.lift && !Counters::HasRoom(*cursor.carrier,unit)) continue;
         cursor.rider = unit;
         *out = {type->Size, Entering(*unit) ? 1 : 0,
             (unit->Fetch_RTTI() == RTTI_AIRCRAFT || type->ConsideredAircraft) ? 1 : 0};
@@ -86,10 +93,17 @@ int32_t __cdecl NextRider(void* context, PH_LoadRiderV1* out)
     return 0;
 }
 
+void __cdecl Enter(void* context);
 int32_t __cdecl RequestBoarding(void* context)
 {
     const auto& cursor = *static_cast<Cursor*>(context);
     if (!cursor.rider) return YR_BOARD_DECLINED;
+    if (!cursor.bridge) {
+        if (!cursor.lift || !cursor.carrier->In_Air()) return YR_BOARD_NATIVE;
+        if (!cursor.carrier->House || !cursor.carrier->House->Is_Ally(cursor.rider)) return YR_BOARD_DECLINED;
+        Enter(context);
+        return Entering(*cursor.rider) ? YR_BOARD_PENDING : YR_BOARD_DECLINED;
+    }
     const auto carrier = TechnoRefs::Make(*cursor.carrier);
     const auto rider = TechnoRefs::Make(*cursor.rider);
     if (!carrier.registration || !rider.registration) return YR_BOARD_DECLINED;
@@ -116,7 +130,7 @@ bool Step(TeamClass& team)
     const auto* api = Service();
     if (!api) return false;
     Cursor cursor{team.Get_Member(), Boarding()};
-    const PH_LoadOpsV1 ops{&cursor, NextCarrier, NextRider, cursor.bridge ? RequestBoarding : nullptr, Enter};
+    const PH_LoadOpsV1 ops{&cursor, NextCarrier, NextRider, (cursor.bridge || RulesActive()) ? RequestBoarding : nullptr, Enter};
     return api->step(&ops) == 1;
 }
 }

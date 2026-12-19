@@ -1,0 +1,103 @@
+# 方案号	类别	发布方	服务	成员或位置	能力	条目（允许多对多）	边界和验收反例	第三阶段核准表类型
+B01	N	H	yr.effect.commands	attach	施加效果	I001 K13.3 N001	来源、目标、类型、延时、自有标志与成功数。宿主验证本局引用和模拟阶段，保留现有规则查询。	YR_EffectCommandsV1
+B02	N	H	yr.effect.commands	detach	按类型或组移除	I002 I003 N001	同一目标和移除阶段，用互斥筛选种类及名称列表，重叠组只计一次，空列表不清空全部。	YR_EffectCommandsV1
+B03	N	H	yr.effect.commands	transfer	实例移交	I004 K7.5 K10.1 N001	移交前校验双方、来源、层数和余时，失败保留原实例。宿主礼盒内部复用同一事务。	YR_EffectCommandsV1
+B04	N	H	yr.scenario.variables	read	读局部或全局变量	I008 I010	作用域和索引明确，未定义与零区分。旧 PH_VariableOps 仅回调内有效。	YR_ScenarioVariablesV1
+B05	N	H	yr.scenario.variables	write	写局部或全局变量	I009 I011	检查模拟授权、作用域和索引。重复赋值不重复通知，按旧版处理跨局边界。	YR_ScenarioVariablesV1
+B06	E	H	yr.techno.reader	read_effect_summary	生效效果摘要	X102	对象引用换取生效的不同 pAE 类型数，排除未激活、待移除及过期层，不混入 kAE。	YR_TechnoReaderV1
+B07	E	H	yr.techno.reader	read_type_info	类型说明与飞行属性	X102	种类及类型索引换取描述标签和固定翼标记，各自有有效位，调用方提供缓冲区。旧 read 只接实例。	YR_TechnoReaderV1
+B08	E	K	yr.achievement.record	observe_spawn	动画与生成结果	X102	宿主调用 K 可选接收端，记录施放者关联和成功落地两个阶段，以事件序号去重。无接收方、落地失败均不改变模拟。	YR_AchievementSpawnV1
+K01	E	K	yr.counter.policy	build_permission	按来源授予和撤销建造权	K12.1 K13.3	任务或协议奖励产生带玩家、类型、来源、期限的许可变动，宿主合并多来源。到期撤销不删其他来源，不能用 allows 代替。	YR_CounterPermissionV1
+K02	E	K	yr.environment.effects	surface_limits	平台承重与高度规则	K14.1	按地表配置返回承重、高度及破坏条件，profile 和 tile 只选层与地表。宿主维护通行与占用。	YR_EnvironmentSurfaceV1
+K03	E	K	yr.production.dispatch	bind_upgrade	插件订单与宿主槽绑定	K5.3 K5.5 K5.4	下单保存宿主标识与槽号，交付重验，取消退款与读档同一订单。普通出口选择不提供该关系。	YR_DispatchUpgradeV1
+K04	E	K	yr.counter.policy	delivery_rule	协议奖励交付规则	K13.2 K13.5 K13.6 K13.3	在奖励选择时按奖励项返回授权期限或隐藏交付分组，两种互斥结果。宿主分别执行撤销与虚拟注册，不生成假实体。	YR_CounterDeliveryV1
+K05	E	K	yr.observation.policy	mount_cycle	挂载层发射周期	K8.11 K9.2 K10.9	每次实际开火以来源、挂载实例、层和轮次取冷却决策，拒发不扣、击杀只减一次。普通连发延迟独立。	YR_ObservationCycleV1
+K06	F	K	yr.counter.policy	apply	计数事件上下文	K10.11 K10.12 K10.2 K10.10 K10.6 K10.9	在有大小的事件尾部传真实爆心、来源身份及弹槽等缺失信息。已有 sample 复用字段和上限查询，不扩事件掩码。持续实例按来源失效。	-
+K07	F	K	yr.unit.policy	traits	载运与驻军规则	K4.1 K6.3 K7.1 K7.2 K7.3	按请求尺寸读取吊运、盟友指挥及运动参数，老前缀维持原值。混驻撤出与索敌分别在原生操作重验，不能整楼换主。	-
+K08	F	K	yr.unit.policy	gift	变身与继承条件	K7.5	gift 已按尺寸请求，补乘客和效果继承掩码。新单位生成失败不得先销毁原对象。	-
+K09	F	K	yr.counter.policy	slots	容量与心控贡献	K10.13 K10.14	复用 describe、allows 及 FAST_ENTER、FAST_EXIT。槽描述补未完成贡献和登载保留规则，转交与失败恢复由宿主完成。	-
+K10	R	K	yr.unit.policy	handoff	完成控制的转交	K7.6	已有直击移交。范围逐个执行相同容量和原主检查，反馈在成功后处理。	-
+K11	R	K	yr.counter.policy	apply	现有资源及显示事件	K10.3 K10.4 K10.7 K10.8	复用已有余额、报价、矿仓、任务与效果事件，显示和存读分别补。飘字不可作为结算凭据。	-
+K12	R	K	Kaleidoscope.HUD	protocol_status/open_protocol	协议入口	K13.2 X130	现有表已留位置，补空函数、查询大小及缺席降级，点击后仍重验资格。	-
+K13	H	H	-	vision	观战视野与雷达历史	K3.4 F108 X138 N155 N158	保留各阵营探索历史，切换、读档及雷达重用同一视角。揭图与遮蔽属于模拟，不能由显示遮罩改动。	-
+K14	H	H	-	placement	落点预览与提交	K4.2 K5.4 U009	同一原生地基查询供悬停和提交，提交重验占用。无须导出预览对象。	-
+K15	H	H	-	cargo	换乘与回滚	K4.1 K7.5 K10.13 X089 N094 N073 F113 X122	先保留目的槽及落点再移源，转属或落地失败回滚。快速进出及所有权规则另取，整队装载不等于原子换乘。	-
+K16	H	H	-	surface	通行与占位失效	N017 K14.1	承重破坏与障碍摧毁只共用变更地格的通行刷新，不共用触发条件。	-
+K17	H	H	-	command	编队、部署与选择输入	K4.3 K4.2	拖动预览和混选排序在原生命令分派解决，选择后才求落点。	-
+K18	R	K	yr.loose.assets	begin/read	资源与阵营重载	K1.3 K3.5 K3.7	复用包读取路径与本地切换处理，验证多次切换、素材优先级及缺包回退。	-
+K19	R	K	yr.brief	text	简报变量	K2.8	复用文本替换，未知变量保留原文。	-
+K20	R	K	yr.environment.effects	mix/trace	光照与投影	K14.2 K14.3	结束已登记光源、重染及像素遮挡由原生维护，先验证来源清理和高差裁剪。	-
+K21	R	K	yr.health_bar	style/shield	血条及盾条	K2.6	已有盾条样式可选尾部。受击边沿和护甲规则独立，显示不触发游戏事件。	-
+K22	R	K	yr.construction.core	plan	核心运输和附属建筑	K5.4 K5.5	现有核心计划、出口、补建及落地路径复用，地面和运输机交付在宿主补状态。	-
+K23	E	K	yr.super.action	air_route	航空增援路线	K12.3	已有固定出生距离不能表达 Line、Cross 与贴地路径，按批次返回编队及高度模式，原生负责飞行。	YR_SuperRouteV1
+K24	R	K	yr.sidebar.yard_skin	request/frame	选厂侧栏换肤	K3.7 K1.3	侧栏刷新复用原入口，资源读取走 K18，切换时清除失效皮肤。	-
+K25	H	H	-	effect_lifetime	状态冻结与转属	K9.1 K10.1	在已有状态登记、对象冻结和转属时清理强引用。表现读取不拥有实例。	-
+P01	E	P	yr.shield.policy	bind_defense	盾护甲与供电	N005 X100 K2.6	旧 bind 输出没有尺寸，另取护甲、继承、断电策略，禁止原位扩大旧结构。K 缺 P 时保留独立显示。	PhobosShieldRulesV1
+P02	H	H	-	map_event	破盾与效果触发	A074 A077	600 仅在受击使盾从有到无时对绑定对象送达一次，606 按效果类型检查活动实例。复用宿主状态，分开实现，不伪造 owns 回调。	-
+P03	F	P	phobos.attach_effect	rule/binding	效果生命周期与绑定	N001 N160 X014 X030 X060 X061 X063 X084 X085 X107 X062	两种返回结构已有尺寸，按需补触发、结束、继发、显示和嘲讽条件。经验倍率字段已有。宿主负责层数、转属、死亡和恢复。	-
+P04	R	P	yr.directional.armor	damage	方向装甲	N126	保留已有方向计算，验证角区分界与缺配置回退。	-
+P05	R	P	phobos.interceptor	weapon	拦截武器	N037	原策略选拦截武器，命中和失效由原生弹体处理。	-
+P06	E	P	Phobos.TechnoPolicy	combat_rules	作战与索敌属性	F054 F063 F102 F136 F150 F185 N035 N067 N075 N091 N113 N118 M006 N136 N175 X015 X054 X055 X056 X058 X161 F014 F111	每类型读取目标资格、响应、范围与威胁权重。现有位标志不能表达距离、时间、倍率。沿用原生目标索引。	PhobosTypeRulesV1
+P07	E	P	Phobos.TechnoPolicy	life_rules	出生与状态转换	F065 F077 F089 F161 F163 F173 F180 N070 N071 N077 N078 N087 N096 N097 N122 N164 N166 N167 X020 X021 N112 F184 N099	每类型绑定初值、转换阈值、保留项与失效条件。易主和换型只走一次原生转换，心控重置与移交分离。	PhobosTypeRulesV1
+P08	E	P	Phobos.TechnoPolicy	movement_rules	移动参数	F001 F032 F033 F079 F107 F115 F125 F126 F127 F134 F021 F037 F051 F157 F162 N034 N065 N123 N129 N178 N179 X006 X011 X022 X023 X047 X048 X049 X050 X051	按类型和运动模式给速度、转向、潜深与占地参数。宿主负责寻路、指令与位置提交。	PhobosTypeRulesV1
+P09	E	P	Phobos.TechnoPolicy	transport_rules	载具与乘员策略	F074 F113 F117 F158 F182 N032 N072 N073 N081 N084 N094 N121 X032 X122	装载资格、驾驶员与乘客继承、出入和死亡处置。按类型读取，宿主重验容量与归属。	PhobosTypeRulesV1
+P10	E	P	Phobos.TechnoPolicy	mount_rules	武器挂点与弹仓	F066 F097 F153 F165 F168 F190 N027 N090 N092 N093 N100 N109 N110 N111 N114 N130 N131 N132 N182 U034 X012 X016 X118	按类型、武器槽读取挂点、弹仓组与装填条件。手动装填与命中共用唯一原生弹量，禁止双扣。	PhobosTypeRulesV1
+P11	E	P	Phobos.TechnoPolicy	spawn_rules	子机与甲板	F128 N069 N082 N095 N105 X007 X025 X029	按母体类型返回队列、出生点及依存条件，母体消失时解除引用。	PhobosTypeRulesV1
+P12	E	P	Phobos.TechnoPolicy	facility_rules	设施与经济属性	F011 F024 F056 F061 F072 F075 F098 F130 N013 N021 N104 N117 X035 F152 F160 X149	每设施类型的资源槽、功率、维修和卸矿定量配置，原生维护库存与上下电。不能只返回开关。	PhobosTypeRulesV1
+P13	R	P	yr.power.enhancer	adjust	电厂增幅	N020	保留已有来源与增幅调整，验重复来源及断电。	-
+P14	E	P	Phobos.TechnoPolicy	factory_rules	工厂出口与订单	F057 F069 F070 F112 N015 N019 N156 X027 X034 X040 X096 X171	按工厂类型读取出口、生产线、升级条件与优惠。不得调用 K 独占的 dispatch，订单排队、取消与恢复由宿主处理。	PhobosTypeRulesV1
+P15	E	P	Phobos.ExtendedBuildingPlacing	placement_rules	地基及部署形态	F071 F140 N016 N024 X041 X044	按建筑类型返回地基、覆盖与转换约束。已有 schedule、assign、decide 管腾挪与时机，不提供这些参数。	PhobosSiteRulesV1
+P16	R	P	Phobos.ExtendedBuildingPlacing	decide	自动放置	N025 X120	复用自动放置尾部决策，重查受阻和取消，缺表保留普通放置。	-
+P17	R	P	Phobos.BuildLimits	blocked	建造限制组	N076	现有 members、extras、shared、queue 与原生配置读取已覆盖分组，验证队列及额外上限。不能替代任务授权。	-
+P18	R	P	Phobos.AirportExit	distance/configure	增援与机场出口	F038 F051	已有出生距离和出口坐标。野外朝向由原生降落读类型运动参数，不能从出口坐标反推。	-
+P19	E	P	Phobos.TechnoPolicy	fire_rules	逐武器发射参数	F073 F192 N051 N063 N169 N170 N171 N174 N176 N177 N181 N184	武器索引换取选点、延迟、资格和附加弹头序列。连发重算不重复消费随机数。	PhobosTypeRulesV1
+P20	E	P	Phobos.TechnoPolicy	damage_rules	弹头受击与修正	F106 F149 F171 F176 F178 F183 N133 N134 N137 N141 N142 N143 N144 N147 N152 N154 N162 X068 X071 F007 F120	每弹头返回过滤、抗性、合并伤害和触发时点。相同建筑多格只结算一次，反弹防递归。	PhobosTypeRulesV1
+P21	E	P	Phobos.TechnoPolicy	impact_rules	命中后动作	F181 N138 N139 N145 N146 N148 N149 N150 N151 N153 N157 N159 N161 N163 X037 X064 X067 X070 X148 N135 X069 F174	按弹头给出命中结果的定型参数，如易主、位移、附带武器。原生先结算再重验存活和所属方，无脚本命令透传。	PhobosTypeRulesV1
+P22	N	P	yr.projectile.rules	trajectory	弹道及运动参数	F085 F086 F087 F091 F092 N006 N042 N043 N044 N045 N046 N047 N048 N050 X077	按抛射体类型返回有判别字段的轨迹参数，宿主运行弹道和碰撞。拦截策略不含普通飞行参数。	YR_ProjectileRulesV1
+P23	N	P	yr.projectile.rules	payload	弹体时序与载荷	N038 N039 N040 N041 X078	按弹体返回寿命、释放与重索敌条件。宿主统一处理失效、回收和引爆去重。	YR_ProjectileRulesV1
+P24	N	P	yr.super.rules	delivery	超武投送及目标	A085 F004 F028 F093 F094 F099 F101 F118 F124 N056 N059 N173 N053	每超武类型读取目标约束、费用、后继及投送时序，宿主提交时重验，不能假定 K 的 super.action 存在。	YR_SuperRulesV1
+P25	E	P	Phobos.TechnoPolicy	attachment_rules	父子单位关系	N002 X098	按父类型和挂点读取子类型、重生条件和层级。宿主管生存期，阻止循环挂载并恢复引用。	PhobosTypeRulesV1
+P26	E	P	Phobos.TechnoPolicy	visibility_rules	单位侦测与雷达	F131 X008 N083	RadarInvisibleToHouse 属于单位类型，读取相对阵营掩码及探测半径，宿主对当前观察方判定，禁止依赖 K。	PhobosTypeRulesV1
+P27	N	P	yr.world.rules	scenario	全局规则	F002 F022 F026 F027 F044 F049 F143 F147 F187 A009 N180 N185	每局复制资源生长、保活、环境与全局倍率的有类型默认值。辐射与优势系统的实例行为另做原生状态验证。	YR_WorldRulesV1
+P28	N	P	yr.world.rules	terrain	地形对象规则	F141 F142 F145 N017 N120 X139 X140	按地形类型读取通行、雷达、色盘及销毁表现，移除后只使所在格失效。	YR_WorldRulesV1
+P29	N	P	yr.world.rules	overlay	覆盖物规则	F081 F148 X139 X140	覆盖物索引与地形类型分离，读取高度、色盘及雷达色，覆盖替换后刷新。	YR_WorldRulesV1
+P30	E	P	Phobos.TechnoPolicy	relation_rules	控制与所属关系	F058 X119 X093	按类型及阵营关系读取继承、共享控制和战败处置，宿主在转属及断连时重验。	PhobosTypeRulesV1
+A01	R	P	Phobos.TeamCombat	plan/score	脚本选敌与移动	A018 A019 X091	旧 TargetType 38 等在宿主做工厂、地形和 AE 过滤，保留既有评分。射程修正由宿主组合，缺 K 时回退。	-
+A02	R	P	Phobos.TeamLoad	step	登载脚本	A024 X122	复用登载协商，失败继续原生流程，装载后再提交任务。	-
+A03	R	K	Kaleidoscope.CarryallBoarding	request	吊运协商	A049 X089	20000、20001 属 K，由宿主分派任务分支。保留 request 和缺席回退，补落地中断清理。	-
+A04	H	H	-	orders	命令与任务处理	A087 F016 F035 N064 X026 X033 X038 X045 X053 X088 X090 X095 X165	在已有语音、集结点、警戒、让路与任务阶段补原生操作。任务失效即退出，不额外发布对象集合。	-
+A05	E	P	Phobos.AIConditions	trigger_rules	触发与调度条件	X147 X151	每触发器返回分组、科技与调度约束，已有布尔判断不提供排期。调度和随机序由宿主维护。	PhobosTriggerRulesV1
+A06	N	P	yr.ai.planning	base_rules	基地与产线规划	A005 A007 F050 N012 N068 X087 X094 X145 X146 X159 X170	按基地规划配置返回扩张间距、预算和续单条件，已有订单去重，不重发已预留任务。	YR_AIPlanningV1
+A07	N	P	yr.ai.planning	task_budget	任务身份与仲裁	A001 X153 X154	按任务类别返回软预算、冲突优先与预留期。宿主保留身份、生命周期与只读诊断，取消时释放。	YR_AIPlanningV1
+A08	N	P	yr.ai.planning	support_rules	支援与驻防	A004 X150 X155 X157 X158 X162 X163	按编组返回支援、驻防半径和重评约束，地形适应、选址、联合预留由原生规划器完成。驻军诊断不发指令。	YR_AIPlanningV1
+A09	H	H	-	SameRecruit	招募身份原生合并	F096	由宿主在规则绑定时接收 TeamMember.ConsideredAs，复用 SameRecruit。K 在场时沿用 yr.recruit.identity，缺席时走宿主别名索引，不要求 P 重发同名服务。	-
+A10	H	H	-	variables	变量输出	M008 U027	导出与热键在原生局内变量域完成，避免为遍历变量再暴露批读接口。	-
+A11	H	H	-	session	调试与存档显示	E003 M004 M005 U025 U026	复用调试命令、截图与帧推进，仅读本地状态，联机禁用改变模拟的调试动作。	-
+V01	N	P	yr.art.rules	type_art	单位及建筑美术	F010 F015 F017 F018 F029 F052 F053 F055 F060 F067 F100 F109 F110 F137 F138 F164 F166 F193 F195 N007 N022 N028 N031 N033 N079 N106 N124 N125 X001 X002 X003 X080 X114 X132 N140	按类型返回图像分支、缩放、序列、阴影和附着点。宿主按可见性与状态选择，换型后不复用旧图。	YR_ArtRulesV1
+V02	N	P	yr.art.rules	animation	动画与残骸	F039 F041 F043 F045 F046 F047 F048 F116 F144 F159 F169 F170 F175 F177 F186 M012 N010 X005 X081 X082 X083 X125	按动画或残骸类型读取关键帧、附着、可见性及引爆时点。模拟引爆不能依赖可见帧。	YR_ArtRulesV1
+V03	N	P	yr.art.rules	particle	粒子及尾迹	F082 F083 F105 N004 X097	按粒子或尾迹类型输出方向、速度和采样间隔。来源离场后停止采样。	YR_ArtRulesV1
+V04	N	P	yr.art.rules	beam	射线及开火表现	F191 F196 F197 F198 F199 F200 N168 N183	按武器取颜色、弧高和相对挂点，绘制散布不得消耗模拟随机流。	YR_ArtRulesV1
+V05	N	P	yr.art.rules	audio	音效及语音	F031 F068 F119 N011 N052 N062 N085 N101 N107 N115 U055 X124 X137	按声音事件及主体给候选语音、接收方与抑制条件。受众筛选留在本地。	YR_ArtRulesV1
+V06	N	P	yr.art.rules	scene	局部光照与天气	E001 E002 F008 F023 U018 X126	按场景返回光照和天气参数，雨雪雷电与帧率仅影响本地画面。无天气伤害入口。	YR_ArtRulesV1
+V07	E	P	Phobos.HUD	display_options	界面样式	F019 F104 F129 U003 U005 U007 U012 U013 U021 U023 U040 U046 U052 U063 X042 X109 U056 X110 X111 X112 X128 X144	按界面区域读取只读布局、颜色和显示条件。血条用宿主快照，缺 K 仍能画，选项不参与模拟。	PhobosHudRulesV1
+V08	E	P	Phobos.HUD	input_options	操作与快捷键	F003 F006 U017 U024 U028 U029 U030 U033 U034 U035 U036 U038 U039 U042 U043 X115 X116 X117 X121 U008 N098	读取本地按键、选择优先级与模式默认值。自动建造切换复用原生自动放置，影响模拟的命令进入原有同步队列。	PhobosHudRulesV1
+V09	R	P	Phobos.HUD	factory_page	生产切页	U022	已有可选尾部，缺函数时维持原页。	-
+V10	R	P	Phobos.SWSidebar	layout	超武页签	N057	复用页签布局与可用性检查，切换阵营后重验。	-
+V11	R	P	Phobos.Tooltips	format	提示与说明	U048 U057	沿用提示格式化及背景规则，原因与可建性同源。	-
+V12	E	P	Phobos.SelectedDisplay	entry_style	选择条目与载员	X103 X104 X105 X108	按类型返回独立分组、叠图和乘员提示样式，宿主聚合选择后复用原布局及拾取。	PhobosEntryRulesV1
+V13	H	H	-	text	本地文本、数字及计时	U010 U011 U014 U016 U019 U037 U047 M003 X113	文本、占位图、游戏时间和数字显示在宿主格式化。实际收入或伤害先结算，再向本地投递。	-
+V14	H	H	-	reveal	视野边界	F064	复用原生揭图与地图边界限制，不能改写观察者的模拟阵营。	-
+W01	N	H	yr.ui.controls	create	创建控件	X143	按有类型的创建描述分配代际句柄，复制初始文本与布局。九种构造共用控件生命周期。	-
+W02	N	H	yr.ui.controls	open	打开根控件	X143	指定模态，拒绝子控件重复接管。	-
+W03	N	H	yr.ui.controls	close	关闭与释放	X143	按单个句柄或本调用方全部关闭，回调栈退出后销毁，失效句柄拒绝访问。	-
+W04	N	H	yr.ui.controls	set_parent	调整控件树	X143	空父级表示摘下，子树由父管理但不转移调用方所有权。阻止循环及跨所有者挂接。	-
+W05	N	H	yr.ui.controls	set_view	更新通用外观	X143	尺寸、位置、锚点、可见性、启用、边框与色彩用有效位局部更新。	-
+W06	N	H	yr.ui.controls	set_text	内容与提示	X143	指定文本、提示内容、委托和宽度，调用内复制。	-
+W07	N	H	yr.ui.controls	set_skin	控件皮肤	X143	面板背景和按钮样式按类型校验，资源失败保留原皮肤。	-
+W08	N	H	yr.ui.controls	bind_input	输入事件绑定	X143	按事件绑定快捷键及点击、勾选、关闭操作，以调用方和事件标识路由，断开先拒新事件、注销并排空在途回调，再释放该调用方全部句柄。	-
+W09	N	H	yr.ui.controls	activate	主动触发按钮	X143	走与实际点击相同的禁用、关闭及重入检查。	-
+W10	N	H	yr.ui.controls	set_checked	勾选状态	X143	仅对勾选控件生效，状态不变不重复派发。	-
+W11	N	H	yr.ui.controls	layout	布局与网格	X143	行、列、网格、列表列宽及图标间距按布局类型传有界参数。	-
+W12	N	H	yr.ui.controls	select_page	切换页面	X143	绝对或相对页号，页数变化时重验。	-
+W13	N	H	yr.ui.controls	page_info	分页快照	X143	同一次只读查询取当前页和总页数。	-
+W14	N	H	yr.ui.controls	refresh	刷新列表	X143	仅令目标列表或图标条缓存失效，父级关闭时停止。	-

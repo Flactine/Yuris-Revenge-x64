@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "frame_cost.h"
+#include "performance_options.h"
+#include "particle_cost.h"
+#include "load_probe.h"
+#include "draw_sampler.h"
+#include <cwchar>
+#include <map>
+#include <string>
+#include <vector>
 #include "save_cost.h"
 #include <windows.h>
 #include <cstdio>
@@ -52,6 +60,104 @@ constexpr const char* counters[] = {
     "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
+// The optional extension log shares timestamps with the independent CSV capture.
+// Emit only touched stages at the report boundary; no per-frame array clear.
+constexpr const char* particleNames[] = {"Smoke","Gas","Fire","Spark","Railgun","Other",
+    "DrawSystem","DrawShape","DrawPoint","NewSystem","FreeSystem","NewParticle","FreeParticle"};
+static_assert(std::size(particleNames)==unsigned(Local::ParticleOp::End));
+struct DiagnosticWindow {
+    Local::DrawSampler sampler;
+    struct Totals { unsigned long long calls{}, ticks{}, peak{}, slow{}, own{}; };
+    Local::AudioSnapshot audio{};
+    unsigned audioReports{};
+    unsigned long long audioTick{};
+    Totals entries[Count]{};
+    Totals particles[std::size(particleNames)]{};
+    struct Activity { unsigned updates{}, draws{}, peak{}; char label[32]{}; };
+    std::map<std::string,Activity,std::less<>> types;
+    std::vector<Activity*> sampledTypes;
+    Stage touched[Count]{};
+    unsigned used{}, frames{}, last{}, pid{};
+    unsigned long long session{}, since{};
+    long long threshold{}, frequency{};
+    Local::Options options{};
+    FILE* output{};
+    bool owned{};
+
+    void Add(Stage stage, long long ticks,long long before) {
+        if (!entries[stage].calls) touched[used++] = stage;
+        Add(entries[stage],ticks,before);
+    }
+    void Add(Totals& e, long long ticks,long long before) {
+        e.own+=Local::Charge(ticks,before);
+        ++e.calls;
+        const auto n = static_cast<unsigned long long>((std::max)(ticks,0LL));
+        e.ticks += n;
+        e.peak = (std::max)(n,e.peak);
+        e.slow += ticks >= threshold;
+    }
+    void Emit(unsigned long long now) {
+        if (!output || !frames) return;
+        std::fprintf(output,"performance: revision=1 pid=%u start_tick=%llu state=active window_ms=%llu sampled_frames=%u scopes=%u\n",
+            pid,session,now-since,frames,used);
+        for (unsigned i=0; i<used; ++i) {
+            const auto stage=touched[i];
+            auto& e=entries[stage];
+            std::fprintf(output,"performance-stage: name=%s calls=%llu total_ms=%.4f peak_ms=%.4f slow=%llu self_ms=%.4f\n",
+                names[stage],e.calls,1000.0*e.ticks/frequency,1000.0*e.peak/frequency,e.slow,1000.0*e.own/frequency);
+            e={};
+        }
+        if (options.native) {
+            std::fprintf(output,"particle-performance state=active sampled_frames=%u types=%zu\n",frames,sampledTypes.size());
+            for (unsigned i=0; i<std::size(particles); ++i) {
+                auto& e=particles[i];
+                if (!e.calls) continue;
+                std::fprintf(output,"particle-probe name=%s calls=%llu total_ms=%.4f peak_ms=%.4f slow=%llu self_ms=%.4f\n",
+                    particleNames[i],e.calls,1000.0*e.ticks/frequency,1000.0*e.peak/frequency,e.slow,1000.0*e.own/frequency);
+                e={};
+            }
+            for (auto* a : sampledTypes) {
+                std::fprintf(output,"particle-type name=%s updates=%u sampled_draw_attempts=%u peak_particles=%u\n",
+                    a->label,a->updates,a->draws,a->peak);
+                a->updates=a->draws=a->peak=0;
+            }
+            sampledTypes.clear();
+        }
+        sampler.Report(output,frequency);
+        std::fflush(output);
+        since=now;
+        frames=used=0;
+    }
+    void Close() {
+        Local::level=0;
+        Local::audioDue=false;
+        audioReports=0;
+        audioTick=0;
+        if (!output) return;
+        Emit(GetTickCount64());
+        Local::sampleDraw=false;
+        sampler.Stop();
+        sampledTypes.clear();
+        types.clear();
+        if (owned) std::fclose(output);
+        output=nullptr;
+        owned=false;
+    }
+    void Begin(unsigned frame) {
+        Local::level=0;
+        Local::accounted=0;
+        const auto now=GetTickCount64();
+        Local::audioDue=audioReports<96 && (!audioReports || now-audioTick>=100);
+        if (Local::audioDue) audioTick=now;
+        if (frame%options.sampleFrames) return;
+        if (now-since>=options.reportMs) Emit(now);
+        if (!frames || last!=frame) ++frames;
+        last=frame;
+        Local::level=options.render ? 3 : options.native ? 2 : 1;
+    }
+    ~DiagnosticWindow() { Close(); }
+};
+DiagnosticWindow diagnostics;
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
 constexpr const char* fileStages[] = {
     "prepare", "create_storage", "metadata", "link_stream", "serialize", "unlink", "commit", "release", "publish", "compress", "write",
@@ -242,6 +348,95 @@ long long ThreadTime() {
     return ticks(kernel) + ticks(user);
 }
 }
+void Local::LoadProbe::Publish() const {
+    const auto& d=diagnostics;
+    if (current!=this || !d.output) return;
+    constexpr const char* labels[]={"mix","palette","light-converters","building-art","tiles","building-tile-fixup","resources","tint"};
+    static_assert(std::size(labels)==Size);
+    std::fprintf(d.output,"performance-load: revision=1 pid=%u start_tick=%llu state=ready tint-writes=%u\n",
+        d.pid,d.session,phases[Tint].calls);
+    for (unsigned i=0;i<Size;++i) if (phases[i].calls)
+        std::fprintf(d.output,"load-stage name=%s calls=%u total_ms=%.4f\n",labels[i],phases[i].calls,
+            1000.0*phases[i].ticks/d.frequency);
+    std::fflush(d.output);
+}
+void Local::Audio(const AudioSnapshot& sample) {
+    auto& d=diagnostics;
+    if (!audioDue || !d.output) return;
+    audioDue=false;
+    if (d.audioReports && sample==d.audio) return;
+    d.audio=sample;
+    ++d.audioReports;
+    std::fprintf(d.output,"performance-audio: revision=1 pid=%u start_tick=%llu tick=%llu state=%s settings-sfx=%d theme=%d theme-volume=%d sfx-current=%d sfx-target=%d score-current=%d score-target=%d voice-current=%d voice-target=%d available=%u output-level=unmeasured\n",
+        d.pid,d.session,d.audioTick,sample.available==7 ? "ready" : "partial",sample.setting,sample.track,sample.volume,
+        sample.gain[0],sample.gain[1],sample.gain[2],sample.gain[3],sample.gain[4],sample.gain[5],sample.available);
+    if (d.options.standalone) std::fflush(d.output);
+}
+void Local::RecordParticle(ParticleOp op, long long elapsed, const char* name, unsigned count,long long before) {
+    auto& d=diagnostics;
+    if (level < 2 || op >= ParticleOp::End) return;
+    d.Add(d.particles[unsigned(op)],elapsed,before);
+    if (!name || op > ParticleOp::DrawSystem) return;
+    // One stable node per registered system encountered in this scenario.
+    // Only touched nodes are emitted. Never retain game pointers or use game RNG.
+    auto pos=d.types.find(name);
+    if (pos==d.types.end()) {
+        pos=d.types.try_emplace(name).first;
+        auto& label=pos->second.label;
+        const auto n=pos->first.size();
+        if (d.options.plainNames && n && n<sizeof label &&
+            std::strspn(name,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.")==n)
+            std::memcpy(label,name,n+1);
+        else std::snprintf(label,sizeof label,"P-%llX-%zu",d.session,d.types.size());
+    }
+    auto& a=pos->second;
+    if (!a.updates && !a.draws) d.sampledTypes.push_back(&a);
+    if (op==ParticleOp::DrawSystem) ++a.draws;
+    else {
+        ++a.updates;
+        a.peak=(std::max)(a.peak,count);
+    }
+}
+void Local::Drawing(bool running) {
+    if (running) diagnostics.sampler.Enter();
+    else diagnostics.sampler.Leave();
+}
+void Local::Configure(Local::Options options, FILE* stream,const void* displayEntry,const void* policyEntry) {
+    auto& d=diagnostics;
+    d.Close();
+    if (!options.enabled || !options.sampleFrames) return;
+    LARGE_INTEGER hz{};
+    if (!QueryPerformanceFrequency(&hz) || hz.QuadPart<=0) return;
+    if (!stream) {
+        wchar_t path[MAX_PATH]{};
+        const auto n=GetModuleFileNameW(nullptr,path,MAX_PATH);
+        if (!n || n>=MAX_PATH) return;
+        auto* leaf=std::wcsrchr(path,L'\\');
+        if (!leaf) return;
+        const auto capacity=std::size(path)-(++leaf-path);
+        const auto* name=options.standalone ? L"Kaleidoscope-performance.log" : L"Kaleidoscope.log";
+        if (std::wcslen(name)>=capacity || wcscpy_s(leaf,capacity,name) ||
+            _wfopen_s(&stream,path,L"a")!=0) {
+            OutputDebugStringA("performance: state=blocked reason=log-open\n");
+            return;
+        }
+        d.owned=true;
+    }
+    d.output=stream;
+    d.options=options;
+    d.frequency=hz.QuadPart;
+    d.threshold=(std::max)(1LL,static_cast<long long>(options.slowMs*d.frequency/1000.0));
+    d.session=d.since=GetTickCount64();
+    d.pid=GetCurrentProcessId();
+    if (options.detail) {
+        sampleDraw=d.sampler.Start(options.sampleMs,displayEntry,policyEntry);
+        std::fprintf(stream,"performance-render: revision=2 pid=%u start_tick=%llu state=%s sample_ms=%u scope=objects\n",
+            d.pid,d.session,sampleDraw ? "ready" : "blocked",options.sampleMs);
+    }
+    std::fprintf(stream,"performance: revision=1 pid=%u start_tick=%llu state=pending sample_every=%u interval_ms=%u native=%d render_timing=%d gpu_time=unmeasured\n",
+        d.pid,d.session,options.sampleFrames,options.reportMs,int(options.native),int(options.render));
+    std::fflush(stream);
+}
 long long Now() {
     LARGE_INTEGER ticks;
     QueryPerformanceCounter(&ticks);
@@ -271,10 +466,11 @@ void RecordFile(const FileSample& sample) {
 }
 void Begin(unsigned frame, AnimLookup lookup) {
     auto& stats = Stats();
-    if (!stats.frequency) return;
     // Keep the sample open through the message pump and frame pacing. Close it
     // before taking the next timestamp, so checkpoint I/O isn't a render spike.
     if (active) Finish();
+    if (diagnostics.output) diagnostics.Begin(frame);
+    if (!stats.frequency) return;
     report = &stats;
     active = true;
     stats.lookup = lookup;
@@ -295,17 +491,21 @@ void Begin(unsigned frame, AnimLookup lookup) {
     stats.cpuStart = ThreadTime();
     stats.start = Now();
 }
-long long Record(Stage stage, long long start) {
-    if (!active) return 0;
+long long Record(Stage stage, long long start,long long before) {
+    if (!active && !Local::level) return 0;
     const auto end = Now();
+    if (Local::Wants(stage)) diagnostics.Add(stage,end-start,before);
+    if (!active) return end;
     report->Accumulate(stage, end - start);
     if (stage == ReplaySelected && replayParent != Count)
         report->Accumulate(replayParent, end - start);
     return end;
 }
-void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne, UnitSnapshot unit) {
-    if (!active) return;
+void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne, UnitSnapshot unit,long long before) {
+    if (!active && !Local::level) return;
     const auto elapsed = Now() - start;
+    if (Local::Wants(stage)) diagnostics.Add(stage,elapsed,before);
+    if (!active) return;
     auto& r = *report;
     r.Accumulate(stage, elapsed);
     if (stage == DrawAnims) {
@@ -356,6 +556,7 @@ void RecordSearch(Stage stage, long long start) {
     if (us > peak) peak = us;
 }
 void EndWork() {
+    Local::level=0;
     if (!active || (report->measured[0] & (1ull << Work))) return;
     auto& r = *report;
     r.Accumulate(Work, Now() - r.start);
@@ -375,7 +576,10 @@ void EndWork() {
     }
 }
 void Finish() {
-    if (!active) return;
+    if (!active) {
+        Local::level=0;
+        return;
+    }
     auto& r = *report;
     EndWork();
     Record(FrameSpan, r.start);
@@ -421,6 +625,7 @@ void Finish() {
     }
 }
 void Flush() {
+    if (diagnostics.output) diagnostics.Emit(GetTickCount64());
     if (!report || !report->frequency) return;
     if (active) Finish();
     report->WriteDetails();

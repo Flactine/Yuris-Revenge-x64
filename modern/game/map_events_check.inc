@@ -16,6 +16,38 @@ static void CheckNativeMapEvents(HouseClass& player)
     unit.House = &player;
     const int country = player.Class->House;
     char row[256]{};
+    {
+        TriggerTypeClass broken("P5BROKE");
+        sprintf_s(row,"%s,<none>,Shield,0,1,1,1,0",player.Class->Name());
+        input.Put_String("Triggers",broken.Name(),row);
+        input.Put_String("Events",broken.Name(),"1,600,2,0,0");
+        input.Put_String("Actions",broken.Name(),"1,510,0,0,1,0,0,0,A");
+        Verify(broken.Read_INI(input) && broken.Attaches_To()==ATTACH_OBJECT &&
+            broken.Write_INI(output) && output.Get_String("Events",broken.Name(),"",row,sizeof(row)) &&
+            !strcmp(row,"1,600,2,0,0"),"600 shield break is an object event with two FA2 operands");
+        TriggerClass notify(&broken);
+        const auto event=TEventType(MapEvents::ShieldBroken);
+        unit.ShieldPoints=10;
+        Verify(!notify.Should_Spring(event,&unit,false,true),"600 ignores a live shield");
+        unit.ShieldPoints=0;
+        Verify(!notify.Should_Spring(TEVENT_TIME,&unit,false,true) &&
+            !notify.Should_Spring(event,nullptr,false,true) && notify.Should_Spring(event,&unit,false,true),
+            "600 requires the specific shield break signal and attached unit");
+    }
+    {
+        TriggerTypeClass attached("P5FX");
+        sprintf_s(row,"%s,<none>,Attach,0,1,1,1,0",player.Class->Name());
+        input.Put_String("Triggers",attached.Name(),row);
+        input.Put_String("Events",attached.Name(),"1,606,2,0,FX");
+        input.Put_String("Actions",attached.Name(),"1,510,0,0,1,0,0,0,A");
+        Verify(attached.Read_INI(input) && attached.Attaches_To()==ATTACH_OBJECT &&
+            attached.Write_INI(output) && output.Get_String("Events",attached.Name(),"",row,sizeof(row)) &&
+            !strcmp(row,"1,606,2,0,FX"),"606 preserves the named effect on the attached object");
+        TriggerClass notify(&attached);
+        const auto event=TEventType(MapEvents::EffectAttached);
+        Verify(!notify.Should_Spring(event,&unit,false,true) &&
+               !notify.Should_Spring(event,nullptr,false,true),"606 rejects missing recipient or effect");
+    }
     TriggerTypeClass definition("P5ENTER");
     sprintf_s(row, "%s,<none>,Entry,0,1,1,1,0", player.Class->Name());
     input.Put_String("Triggers", definition.Name(), row);

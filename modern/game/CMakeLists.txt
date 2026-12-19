@@ -62,6 +62,8 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_ui.cpp
     extensions/extension_sidebar.cpp
     extensions/rules_session.cpp
+    extensions/phase3_rules.cpp
+    extensions/rule_views.cpp
     extensions/production_lines.cpp
     extensions/airport_exit.cpp
     extensions/airport.cpp
@@ -69,6 +71,9 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     extensions/core_delivery.cpp
     extensions/extension_ui.cpp
     extensions/yard_ui.cpp
+    extensions/control_session.cpp
+    extensions/counter_runtime.cpp
+    extensions/unit_spawn.cpp
     extensions/techno_policy.cpp
     extensions/map_rules.cpp
     extensions/team_load.cpp
@@ -184,7 +189,7 @@ if(BUILD_TESTING)
     target_link_libraries(yr_map_pack_check PRIVATE yr_modern_core)
     target_compile_features(yr_map_pack_check PRIVATE cxx_std_20)
     add_test(NAME yr_map_pack_check COMMAND yr_map_pack_check)
-    foreach(check IN ITEMS light_grid ground_redraw anim_attachment team_production performance sidebar_scale battlefield_camera)
+    foreach(check IN ITEMS light_grid ground_redraw anim_attachment team_production production_callbacks presentation_policy performance sidebar_scale battlefield_camera)
         add_executable(yr_${check}_check ${check}_check.cpp)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
         add_test(NAME yr_${check}_check COMMAND yr_${check}_check)

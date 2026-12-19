@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included after the native combat types in techno.cpp.
+#include "game/common_object.h"
+#include "weapon_visual.h"
+#include <tuple>
+
+namespace GameExtensions::Aiming {
+using Bucket=std::tuple<int,uint32_t,int>;
+struct Target {
+    Bucket bucket{};
+    bool manual{};
+    int intent{};
+    uint32_t when{};
+};
+static std::map<Bucket,int> occupancy;
+static std::unordered_map<int,Target> assigned;
+static void Drop(const Bucket& key)
+{
+    auto old=occupancy.find(key);
+    if (old!=occupancy.end() && --old->second<=0) occupancy.erase(old);
+}
+static void Forget(const TechnoClass& actor)
+{
+    if (actor.Observations) actor.Observations->manualTarget=0;
+    if (assigned.empty()) return;
+    auto old=assigned.find(actor.Fetch_ID());
+    if (old!=assigned.end()) {
+        Drop(old->second.bucket);
+        assigned.erase(old);
+    }
+}
+static bool Participant(const TechnoClass& actor)
+{
+    return Obs::distributed && actor.Is_Foot() && actor.IsActive && !actor.IsInLimbo &&
+        actor.House && actor.TClass && RulesActive();
+}
+static uint32_t Group(const TechnoClass& actor,AbstractClass* target)
+{
+    if (!target || !target->Is_Techno()) return 0;
+    auto* data=actor.Get_Class_Weapon_Data(actor.What_Weapon_Should_I_Use(target));
+    const auto* info=data ? Obs::Behavior(data->Weapon) : nullptr;
+    return info ? info->coordination_group : 0;
+}
+static void Record(TechnoClass& actor) noexcept
+{
+    if (!Obs::distributed) return;
+    const auto group=Participant(actor) ? Group(actor,actor.TarCom) : 0;
+    if (!group) return Forget(actor);
+    const int id=actor.TarCom->Fetch_ID();
+    const Bucket key{actor.House->Fetch_ID(),group,id};
+    try {
+        auto& state=assigned[actor.Fetch_ID()];
+        const bool manual=(actor.Observations && actor.Observations->manualTarget==id) ||
+            (state.manual && std::get<2>(state.bucket)==id) ||
+            (state.intent==id && uint32_t(Frame)-state.when<=2u);
+        if (manual) Obs::Ensure(actor).manualTarget=id;
+        else if (actor.Observations) actor.Observations->manualTarget=0;
+        if (key!=state.bucket) {
+            ++occupancy[key];
+            Drop(state.bucket);
+        }
+        state={key,manual,0,0};
+    } catch (...) { Forget(actor); }
+}
+static void Intent(TechnoClass& actor,AbstractClass* target) noexcept
+{
+    if (actor.Observations) actor.Observations->manualTarget=0;
+    if (!Participant(actor)) return;
+    try {
+        if (!Group(actor,target)) {
+            if (auto it=assigned.find(actor.Fetch_ID());it!=assigned.end()) {
+                it->second.manual=false;
+                it->second.intent=0;
+            }
+            return;
+        }
+        auto& state=assigned[actor.Fetch_ID()];
+        state.manual=false;
+        state.intent=target->Fetch_ID();
+        state.when=uint32_t(Frame);
+        if (actor.TarCom==target) Record(actor);
+    } catch (...) {}
+}
+static int Count(const Bucket& key)
+{
+    auto found=occupancy.find(key);
+    return found==occupancy.end() ? 0 : found->second;
+}
+static int Score(const TechnoClass& actor,const TechnoClass& target,const WeaponTypeClass* weapon,int value)
+{
+    if (!Obs::distributed || value<=0) return value;
+    const auto* info=Obs::Behavior(weapon);
+    if (!info || !info->coordination_group || !Participant(actor)) return value;
+    const Bucket key{actor.House->Fetch_ID(),info->coordination_group,target.Fetch_ID()};
+    int others=Count(key);
+    auto current=assigned.find(actor.Fetch_ID());
+    if (current!=assigned.end()) {
+        if (current->second.manual && actor.TarCom &&
+            std::get<2>(current->second.bucket)==actor.TarCom->Fetch_ID()) return value;
+        if (others>0 && current->second.bucket==key) --others;
+    }
+    return ((0x7fff-(std::min)(others,0x7ffe))<<16) | (std::min)(value,65535);
+}
+static void Rebalance(TechnoClass& actor,ThreatType threat,const Coord& origin)
+{
+    if (!actor.TarCom || !Participant(actor)) return;
+    Record(actor);
+    if ((uint32_t(Frame)+uint32_t(actor.Fetch_ID()))%15u) return;
+    auto state=assigned.find(actor.Fetch_ID());
+    if (state==assigned.end() || state->second.manual) return;
+    const Bucket key=state->second.bucket;
+    const int others=Count(key)-1;
+    if (others<=0) return;
+    // Reuse the native bounded candidate search, only for a shared target
+    // on this participant's scheduled update. No world or weapon scan.
+    auto* next=actor.Greatest_Threat(threat,origin,false);
+    if (next && next!=actor.TarCom && Group(actor,next)==std::get<1>(key) &&
+        Count({std::get<0>(key),std::get<1>(key),next->Fetch_ID()})<others)
+        actor.Assign_Target(next);
+}
+}
+
+namespace GameExtensions::Beams {
+using Key=std::tuple<int,int,int>;
+struct Tracking {
+    YR::Common::TechnoRef shooter;
+    int target,weapon,slot,burst;
+    Key key() const { return {shooter.id,slot,burst}; }
+};
+static std::map<Key,LaserDrawClass*> beams;
+static std::unordered_map<LaserDrawClass*,Tracking> tracking;
+static std::unordered_map<const LaserDrawClass*,YR_WeaponBehaviorV1> arcs;
+
+void Retire(LaserDrawClass* beam) noexcept
+{
+    if (!arcs.empty()) arcs.erase(beam);
+    if (tracking.empty()) return;
+    auto it=tracking.find(beam);
+    if (it==tracking.end()) return;
+    auto b=beams.find(it->second.key());
+    if (b!=beams.end() && b->second==beam) beams.erase(b);
+    tracking.erase(it);
+}
+void Update(LaserDrawClass* beam) noexcept
+{
+    if (tracking.empty()) return;
+    auto it=tracking.find(beam);
+    if (it==tracking.end()) return;
+    auto& t=it->second;
+    auto* actor=const_cast<TechnoClass*>(YR::Common::Resolve(t.shooter).object);
+    auto* target=actor ? actor->TarCom : nullptr;
+    if (!actor || !target || target->Fetch_ID()!=t.target || actor->IsInLimbo ||
+        !actor->IsActive || !RulesActive() || !actor->IsCloseEnoughToAttack(target)) {
+        beam->Duration=0;
+        return;
+    }
+    const auto* slot=actor->Get_Class_Weapon_Data(t.slot);
+    if (!slot || !slot->Weapon || slot->Weapon->Fetch_ID()!=t.weapon) { beam->Duration=0; return; }
+    const auto previous=actor->BurstIndex;
+    actor->BurstIndex=t.burst;
+    beam->Start=actor->Fire_Coord(t.slot,Coord(0,0,0));
+    actor->BurstIndex=previous;
+    beam->End=target->Center_Coord();
+    beam->Set_Stage(0);
+}
+static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam)
+{
+    const auto* info=Obs::Behavior(weapon);
+    if (!beam || !target || !info || !info->tracking) return;
+    const Tracking t{YR::Common::Reference(actor),target->Fetch_ID(),weapon->Fetch_ID(),slot,actor.BurstIndex};
+    if (!t.shooter.registration) return;
+    try {
+        auto old=beams.find(t.key());
+        if (old!=beams.end()) {
+            const auto it=tracking.find(old->second);
+            if (it!=tracking.end() && it->second.target==t.target && it->second.weapon==t.weapon &&
+                old->second->Duration>0) { beam->Duration=0; return; }
+            old->second->Duration=0;
+        }
+        tracking.emplace(beam,t);
+        beams[t.key()]=beam;
+        beam->Duration=INT_MAX;
+        beam->Fades=false;
+    } catch (...) { Retire(beam); }
+}
+const YR_WeaponBehaviorV1* Arc(const LaserDrawClass* beam) noexcept
+{
+    if (arcs.empty()) return nullptr;
+    const auto found=arcs.find(beam);
+    return found!=arcs.end() && RulesActive() ? &found->second : nullptr;
+}
+void ArcShot(WeaponTypeClass* weapon,const Coord& from,const Coord& to)
+{
+    const auto* info=Obs::Behavior(weapon);
+    if (!info || !info->ribbons || info->ribbons>5 || info->generations<1 || info->generations>5 ||
+        info->thickness<1 || info->thickness>32 || info->duration<1) return;
+    const RGBClass black(0,0,0);
+    try {
+        auto beam=std::make_unique<LaserDrawClass>(from,to,info->z_adjust,true,black,black,black,
+            info->duration,false,false,1.f,0.f);
+        arcs.emplace(beam.get(),*info);
+        beam.release();
+    } catch (...) {}
+}
+void Reset() noexcept
+{
+    // Each registered visual must be retired before campaign change or
+    // unplug. This is a single pass over current beams, not all objects.
+    for (auto& [beam,_]:tracking) beam->Duration=0;
+    for (auto& [beam,_]:arcs) const_cast<LaserDrawClass*>(beam)->Duration=0;
+    tracking.clear(); beams.clear(); arcs.clear();
+    Aiming::assigned.clear(); Aiming::occupancy.clear();
+}
+}

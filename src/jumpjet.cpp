@@ -6,6 +6,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "jumpjet.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/unit_runtime.h"
+#endif
 #include "_map.h"
 #include "_rules.h"
 #include "building.h"
@@ -598,6 +601,13 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 		FlightLevel = Height;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unit && unit->LiftedUnit>=0) {
+		const double rate=GameExtensions::Units::LiftRules(*unit).speed;
+		if (rate==0.) CurrentSpeed=TargetSpeed=0.;
+		else if (rate!=1.) TargetSpeed=(std::min)(double(distance),TargetSpeed*rate);
+	}
+#endif
 	CellClass * dest = &Map[HeadToCoord];
 	if (balloon || dest->Land_Type() == LAND_WATER || dest->Land_Type() == LAND_BEACH || (unit != NULL && unit->Techno_Type_Class()->DeployToLand)) {
 		FlightLevel = Height;
@@ -950,6 +960,13 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		height_diff = height - Desired_Flight_Level();
 	} else height_diff = height - ground_height;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo->Fetch_RTTI()==RTTI_UNIT && LinkedTo->TClass->BalloonHover &&
+		static_cast<UnitClass*>(LinkedTo)->LowerForCargo()) {
+		desired_height=16;
+		height_diff=height-ground_height;
+	}
+#endif
 	bool moved = false;
 	if (height_diff < desired_height
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -997,6 +1014,10 @@ void JumpjetLocomotionClass::Movement_AI(void)
 			Facing.Set(LinkedTo->GetTargetDirection(LinkedTo->TarCom));
 		} else LinkedTo->PrimaryFacing.Set(Facing.Current());
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo->Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(LinkedTo)->LiftedUnit>=0)
+		GameExtensions::Units::RefreshPayloadIndex(*static_cast<UnitClass*>(LinkedTo));
+#endif
 	if (need_to_mark) LinkedTo->Mark(MARK_DOWN);
 	else LinkedTo->IsDown = was_down;
 }

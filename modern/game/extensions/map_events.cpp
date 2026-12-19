@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "map_events.h"
 #include "map_events_api.h"
+#include "attach_runtime.h"
 #include "map_rules.h"
 #include "script_lists.h"
 #include "service_lookup.h"
@@ -70,7 +71,9 @@ int32_t __cdecl MatchesHouse(void* data, int32_t house)
 
 int32_t __cdecl MatchesType(void* data, const char* text)
 {
-    const auto* type = static_cast<Context*>(data)->entrant->Techno_Type_Class();
+    const auto& ctx = *static_cast<Context*>(data);
+    if (ctx.event.Event == EffectAttached) return HasPhobosEffect(*ctx.entrant,text);
+    const auto* type = ctx.entrant->Techno_Type_Class();
     return type && type->IniName == text;
 }
 
@@ -87,8 +90,9 @@ bool Evaluate(TEventClass& event, const HouseClass* owner, const ObjectClass* en
 {
     if (!MapRules::Active() || !event.String[0]) return false;
     const auto* api = Api();
-    if (!api || (Entry(event.Event) && (!entrant || !entrant->Is_Techno()))) return false;
-    Context ctx{event, owner, Entry(event.Event) ? static_cast<const TechnoClass*>(entrant) : nullptr};
+    const bool needsObject=Entry(event.Event) || event.Event==EffectAttached;
+    if (!api || (needsObject && (!entrant || !entrant->Is_Techno()))) return false;
+    Context ctx{event, owner, needsObject ? static_cast<const TechnoClass*>(entrant) : nullptr};
     const PH_MapEventOps ops{&ctx, Owns, MatchesHouse, MatchesType, MatchesList};
     return api->evaluate(&ops, event.Event, event.Data.Value, event.String) == 1;
 }

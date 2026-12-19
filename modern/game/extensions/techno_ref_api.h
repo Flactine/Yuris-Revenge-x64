@@ -30,6 +30,7 @@ typedef struct YR_TechnoSnapshotV1 {
     int32_t strength;
     uint32_t flags;
 } YR_TechnoSnapshotV1;
+enum { YR_TYPE_LABEL_VALID = 1, YR_TYPE_FIXED_WING_VALID = 2, YR_TYPE_FIXED_WING = 4 };
 
 typedef struct YR_TechnoReaderV1 {
     uint32_t struct_size;
@@ -38,6 +39,13 @@ typedef struct YR_TechnoReaderV1 {
     // In-place conversion preserves identity. expected_type checks the current
     // type only (A -> B -> A matches A). Never cache prior properties or owner.
     int32_t (__cdecl *read)(const YR_TechnoRefV1*, int32_t expected_type, YR_TechnoSnapshotV1*);
+    // Optional tail. One count per active Phobos effect type, regardless of
+    // stacks. Unavailable data is an error, not a confirmed zero.
+    int32_t (__cdecl *read_effect_summary)(const YR_TechnoRefV1*, int32_t* count);
+    // Pass a current category-local heap index. The caller owns the buffer.
+    // Returned label is truncated to capacity-1. Check valid bits separately.
+    int32_t (__cdecl *read_type_info)(int32_t kind, int32_t type_index,
+        char* label, uint32_t capacity, uint32_t* flags);
 } YR_TechnoReaderV1;
 #pragma pack(pop)
 #ifdef __cplusplus

@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "condition_values.h"
+#include "unit_runtime.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
@@ -44,7 +45,7 @@ bool Count(const HouseClass& owner, int object, double& value) {
     const auto* type = Resolve(object);
     if (!type) return false;
     if (type->Fetch_RTTI() == RTTI_BUILDINGTYPE &&
-        static_cast<const BuildingTypeClass*>(type)->PowersUpBuilding[0]) {
+        (static_cast<const BuildingTypeClass*>(type)->PowersUpBuilding[0] || Units::Universal(type->Name()))) {
         value = BuildingIndex::UpgradeCount(&owner, type->Fetch_Heap_ID());
     } else
         value = YR::Common::Active(owner, YR::Common::TypeKey::From(*type));

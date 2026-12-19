@@ -7,6 +7,9 @@
 #include "credits.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
+#if defined(YR_X64_DX11)
+#include "game/vector_font.h"
+#endif
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/scenario_display.h"
 #endif
@@ -147,6 +150,10 @@ void CreditClass::Graphic_Logic(bool forced)
 			{
 				Rect textBounds = SidebarSurface->Get_Rect();
 				Point2D textPosition = Point2D(xx, 2);
+#if defined(YR_X64_DX11)
+				const YR::Text::LayoutScope counter(YR::Text::LayoutRole::Counter);
+				textPosition.Y = YR::Text::CounterY(textPosition.Y);
+#endif
 				const auto* formatter = GameExtensions::Lookup<YR_CreditTextV1>(YR_CREDIT_TEXT_SERVICE, 1);
 				wchar_t amount[32]{};
 				if (formatter && formatter->format && formatter->format(formatter->state, Current, amount, 32) > 0 && amount[0]) {

@@ -4,6 +4,15 @@
 #include "simulation_bridge.h"
 #include "game/common_contract.h"
 #include "scenario.h"
+#include "techno_ref.h"
+#include "map_rules.h"
+#include "attach_runtime.h"
+#include "rules_session.h"
+#include "extension.h"
+#include "airctype.h"
+#include <cstring>
+#include <string>
+#include <unordered_map>
 
 namespace GameExtensions::SimulationBridge {
 namespace {
@@ -62,8 +71,88 @@ int32_t __cdecl DeferCapture(uint64_t token, const YR_TechnoRefV1* subject,
         default: return YR_SIM_REJECTED;
     }
 }
+
+TechnoClass* Actor(const YR_TechnoRefV1* ref) noexcept
+{
+    const TechnoClass* object{};
+    // The native tracker only lends const views. Upgrade only for the duration
+    // of a live authorized command, never for UI or normal reader requests.
+    return TechnoRefs::ResolveRef(ref,YR_TECHNO_ANY_TYPE,object)==YR_TECHNO_OK ?
+        const_cast<TechnoClass*>(object) : nullptr;
+}
+int32_t Result(int count,int32_t* out) noexcept
+{
+    if (count<0) return YR_SIM_REJECTED;
+    *out=count;
+    return 1;
+}
+bool ValidName(const char* id) noexcept { return id && *id && strnlen(id,64)<64; }
+int32_t __cdecl Attach(uint64_t token,const YR_TechnoRefV1* target,const YR_TechnoRefV1* source,
+                       const YR_EffectItemV1* items,uint32_t count,int32_t* out) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (!target || !out || !items || !count || count>YR_EFFECT_MAX_ITEMS) return YR_SIM_BAD_ARGUMENT;
+    // Only this command's borrowed list. Validate it before changing any actor.
+    for (uint32_t i=0;i<count;++i) {
+        const auto& row=items[i];
+        if (!ValidName(row.id) || row.initial<0 || row.delay< -1 || row.recreate< -1 ||
+            unsigned(row.self_owned)>1) return YR_SIM_BAD_ARGUMENT;
+    }
+    auto* unit=Actor(target);
+    auto* invoker=source ? Actor(source) : nullptr;
+    if (!unit || (source && !invoker)) return YR_SIM_EXPIRED;
+    return Result(CommandAttach(*unit,invoker,items,count),out);
+}
+int32_t __cdecl Detach(uint64_t token,const YR_TechnoRefV1* target,int32_t filter,
+                       const char* const* ids,uint32_t count,int32_t* out) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (!target || !out || !ids || !count || count>YR_EFFECT_MAX_ITEMS ||
+        (filter!=YR_EFFECT_TYPE && filter!=YR_EFFECT_GROUP)) return YR_SIM_BAD_ARGUMENT;
+    for (uint32_t i=0;i<count;++i) if (!ValidName(ids[i])) return YR_SIM_BAD_ARGUMENT;
+    auto* unit=Actor(target);
+    if (!unit) return YR_SIM_EXPIRED;
+    return Result(CommandDetach(*unit,filter==YR_EFFECT_GROUP,ids,count),out);
+}
+int32_t __cdecl Transfer(uint64_t token,const YR_TechnoRefV1* from,const YR_TechnoRefV1* to,
+                         int32_t* out) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (!from || !to || !out) return YR_SIM_BAD_ARGUMENT;
+    auto* source=Actor(from);
+    auto* target=Actor(to);
+    if (!source || !target) return YR_SIM_EXPIRED;
+    if (source==target) return YR_SIM_BAD_ARGUMENT;
+    return Result(CommandTransfer(*source,*target),out);
+}
+int32_t __cdecl ReadVariable(uint64_t token,int32_t scope,int32_t index,int32_t* out) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (!out || unsigned(scope)>1 || index<0) return YR_SIM_BAD_ARGUMENT;
+    try {
+        return MapRules::Get(scope==YR_VARIABLE_GLOBAL,index,*out) ? 1 : YR_SIM_REJECTED;
+    } catch (...) { return YR_SIM_REJECTED; }
+}
+int32_t __cdecl WriteVariable(uint64_t token,int32_t scope,int32_t index,int32_t value) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (unsigned(scope)>1 || index<0) return YR_SIM_BAD_ARGUMENT;
+    try {
+        return MapRules::Set(scope==YR_VARIABLE_GLOBAL,index,value) ? 1 : YR_SIM_REJECTED;
+    } catch (...) { return YR_SIM_REJECTED; }
+}
 }
 
+const YR_EffectCommandsV1* Effects() noexcept
+{
+    static constexpr YR_EffectCommandsV1 service{sizeof(service),Attach,Detach,Transfer};
+    return &service;
+}
+const YR_ScenarioVariablesV1* Variables() noexcept
+{
+    static constexpr YR_ScenarioVariablesV1 service{sizeof(service),ReadVariable,WriteVariable};
+    return &service;
+}
 const YR_SimulationV1* Service() noexcept
 {
     static constexpr YR_SimulationV1 service{sizeof(service),RandomRange,DeferCapture};
@@ -77,5 +166,66 @@ bool Invoke(YR_SimulationCallbackV1 callback, void* context) noexcept
     struct Close { ~Close() { active = 0; } } close;
     callback(context,active);
     return true;
+}
+}
+
+namespace GameExtensions::TechnoRefs {
+namespace {
+struct TypeMetadata { std::string label; uint32_t flags{}; };
+std::unordered_map<int,TypeMetadata> metadata;
+}
+
+void ClearTypes() noexcept { metadata.clear(); }
+void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
+{
+    const int key=YR::Common::TypeKey::From(type).UnscoredIndex();
+    if (key<0 || !cfg.read) return;
+    char value[256]{};
+    const auto read=[&](const char* field) {
+        return cfg.read(cfg.context,YR_INI_MAP,type.Name(),field,value,sizeof(value)) ||
+               cfg.read(cfg.context,YR_INI_RULES,type.Name(),field,value,sizeof(value));
+    };
+    TypeMetadata info{};
+    if (read("UIDescription") && *value) {
+        info.label=value;
+        info.flags|=YR_TYPE_LABEL_VALID;
+    }
+    info.flags|=YR_TYPE_FIXED_WING_VALID;
+    if (type.Fetch_RTTI()==RTTI_AIRCRAFTTYPE) {
+        const auto& plane=static_cast<const AircraftTypeClass&>(type);
+        const bool jumpjet=read("ThisIsAJumpjet") && (*value=='1' || *value=='y' || *value=='Y' ||
+            *value=='t' || *value=='T');
+        if (!plane.IsRotorEquipped && !plane.MissileSpawn && !jumpjet) info.flags|=YR_TYPE_FIXED_WING;
+    }
+    metadata.insert_or_assign(key,std::move(info));
+}
+
+int32_t __cdecl TypeInfo(int32_t kind,int32_t index,char* label,uint32_t capacity,uint32_t* flags) noexcept
+{
+    if (flags) *flags=0;
+    if (label && capacity) *label=0;
+    if (!flags || !label || !capacity || unsigned(kind)>3 || index<0 || index>=INT_MAX/4)
+        return YR_TECHNO_INVALID;
+    if (YR::Common::Scenario().phase!=YR::Common::Phase::Running || !RulesActive()) return YR_TECHNO_WRONG_PHASE;
+    const auto it=metadata.find(index*4+kind);
+    if (it==metadata.end()) return YR_TECHNO_INVALID;
+    const auto& info=it->second;
+    const size_t size=(std::min)(info.label.size(),size_t(capacity-1));
+    std::memcpy(label,info.label.data(),size);
+    label[size]=0;
+    *flags=info.flags;
+    return YR_TECHNO_OK;
+}
+int32_t __cdecl EffectSummary(const YR_TechnoRefV1* ref,int32_t* count) noexcept
+{
+    if (!count) return YR_TECHNO_INVALID;
+    *count=0;
+    const TechnoClass* object{};
+    const auto status=ResolveRef(ref,YR_TECHNO_ANY_TYPE,object);
+    if (status!=YR_TECHNO_OK) return status;
+    const int n=ActivePhobosTypes(*object);
+    if (n<0) return YR_TECHNO_INVALID;
+    *count=n;
+    return YR_TECHNO_OK;
 }
 }

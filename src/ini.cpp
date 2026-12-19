@@ -903,7 +903,13 @@ double INIClass::Get_Float(char const * section, char const * entry, double defv
 	INIEntry * entryptr = Find_Entry(section, entry);
 	if (entryptr != NULL && entryptr->Value != NULL) {
 		float val;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Some extension keys retain explicit empty values. The same
+		// key in [General] must not replace a default with uninitialized data.
+		if (sscanf(entryptr->Value, "%f", &val) != 1) return defvalue;
+#else
 		sscanf(entryptr->Value, "%f", &val);
+#endif
 		defvalue = val;
 		if (strchr(entryptr->Value, '%%') != NULL) {
 			defvalue /= 100.0;

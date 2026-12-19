@@ -4,6 +4,7 @@
 #include "geometry.h"
 #include "ares_firestorm.h"
 #include "ares_sw.h"
+#include "extensions/counter_runtime.h"
 #include "building_index.h"
 #include "globals.h"
 #include "_rules.h"
@@ -176,6 +177,7 @@ void Stop(SuperClass& sw)
         sw.IsOneTime = false;
         sw.Lose();
     }
+    GameExtensions::Counters::RestoreQueuedUse(sw);
 }
 
 void Drain(HouseClass& owner, int damage)

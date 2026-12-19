@@ -2,6 +2,9 @@
 // Copyright 2026 ra2-decomp contributors
 #include "sidebar_scale.h"
 #include "sidebar_modules.h"
+#include "sidebar_effects.h"
+#include "observer_inventory.h"
+#include "extensions/cargo_view.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +25,182 @@ void Require(bool ok, const char* message)
 int main()
 {
 	using namespace YR::Display;
+	SidebarFlash flash;
+	ModularSidebar layout;
+	ReadSidebarEffects([](bool,const char*,const char*) { return ""; },flash,layout);
+	Require(!layout.enabled && !layout.overlay && flash.cameos && !flash.supers && flash.boost == 30 &&
+		flash.period == 1000 && flash.pulses == 2,"companion HUD defaults independent of modular sidebar");
+	SidebarPulse unit, building, super;
+	Require(unit.Sample(flash,100,1,2,true,false,false) > 1.29 &&
+		unit.Sample(flash,600,2,2,true,false,false) == 1.0,"production pulse crest and trough");
+	Require(unit.Sample(flash,2100,3,2,true,false,false) == 1.0 && !unit.running &&
+		unit.Sample(flash,2200,4,2,true,false,false) == 1.0,"finite pulse does not restart while ready");
+	Require(unit.Sample(flash,2201,5,3,true,false,false) > 1.29 &&
+		unit.Sample(flash,2202,6,3,false,false,false) == 1.0,"slot reassignment and readiness loss");
+	Require(building.Sample(flash,0xffffff00,1,1,true,true,false) > 1.29 &&
+		building.Sample(flash,2744,2,1,true,true,false) > 1.29,"continuous building glow across timer wrap");
+	Require(super.Sample(flash,10,1,5,true,false,true) == 1.0 &&
+		super.Sample(flash,20,2,5,false,false,true) == 1.0 &&
+		super.Sample(flash,30,3,5,true,false,true) > 1.29 &&
+		super.Sample(flash,40,5,5,true,false,true) == 1.0,"only observed charge edges trigger");
+	uint16_t pixels[] = {0x0801,0xffff,0x1234,0x0020,0,0x4567};
+	BrightenSidebar565(pixels,3,2,2,2.0);
+	Require(pixels[0]==0x1002 && pixels[1]==0xffff && pixels[2]==0x1234 && pixels[3]==0x0040 &&
+		!pixels[4] && pixels[5]==0x4567,"RGB565 pulse saturates without crossing row boundaries");
+	ReadSidebarEffects([](bool player,std::string_view section,std::string_view key) {
+		if (player) return section=="Kaleidoscope" && (key=="Sidebar.Modular" || key=="Sidebar.EdgePan") ? "yes" : "";
+		if (section=="Sidebar") {
+			if (key=="CameoFlash") return "no";
+			if (key=="SWFlash") return "yes";
+			if (key=="CameoFlashBoost" || key=="CameoFlashPulses") return "170";
+			if (key=="CameoFlashPeriod" || key=="SWFlashH") return "-3";
+		}
+		if (section=="Kaleidoscope") {
+			if (key=="Sidebar.Columns") return "4";
+			if (key=="Sidebar.HeightMode") return "rATio";
+			if (key=="Sidebar.HeightPercent") return "50";
+			if (key=="Sidebar.EdgePan") return "false";
+			if (key=="Sidebar.Overlay" || key=="Sidebar.AutoHide" || key=="Sidebar.CollapseCycle") return "1";
+		}
+		return "";
+	},flash,layout);
+	Require(layout.enabled && layout.overlay && !layout.edgePan && layout.columns==4 &&
+		layout.autoHide && layout.RowLimit(8)==4, "player opt-in and UI precedence with legacy ratio");
+	Require(!flash.cameos && flash.supers && flash.height==16 && flash.boost==100 && flash.period==200 &&
+		flash.pulses==6,"independent flash toggles and limits");
+	int x=0, y=0;
+	Require(flash.Anchor(31,1920,1080,x,y) && x==1860 && y==1064 &&
+		!flash.Anchor(-1,1920,1080,x,y) && !flash.Anchor(32,3840,2160,x,y) &&
+		!flash.Anchor(INT32_MAX,3840,2160,x,y),"bounded superweapon slots");
+	flash.x=INT32_MAX;
+	Require(!flash.Anchor(31,1920,1080,x,y),"overflowed X calibration ignored");
+	flash.x=0; flash.y=INT32_MIN;
+	Require(!flash.Anchor(0,1920,1080,x,y),"overflowed Y calibration ignored");
+	SidebarVisibility vis;
+	vis.Toggle(layout);
+	Require(vis.state == SidebarVisibility::Radar,"cycle starts with radar");
+	vis.Toggle(layout);
+	Require(vis.state == SidebarVisibility::Hidden && !vis.Poll(layout,500,false,true,false),
+		"manual hide does not auto reopen");
+	vis.Toggle(layout);
+	Require(!vis.Poll(layout,500,false,false,false) && !vis.Poll(layout,740,false,false,true) &&
+		!vis.Poll(layout,800,false,false,false) && vis.Poll(layout,1040,false,false,false) &&
+		vis.state == SidebarVisibility::Hidden,"drag cancels auto hide countdown");
+	Require(!vis.Poll(layout,1050,false,true,false) && vis.Poll(layout,1170,false,true,false) &&
+		vis.state == SidebarVisibility::Open,"edge delay restores overlay");
+	vis.Wake();
+	Require(!vis.Poll(layout,1200,false,false,false) && !vis.Poll(layout,1500,false,false,false) &&
+		!vis.Poll(layout,1600,true,false,false) && !vis.Poll(layout,1700,false,false,false) &&
+		vis.Poll(layout,1940,false,false,false),"keyboard wake stays open until mouse enters and leaves");
+	layout.mode = ModularSidebar::Rows; layout.rows = 99; layout.columns = 8;
+	layout.Normalize();
+	Require(layout.columns == 2 && !layout.autoHide && layout.RowLimit(4) == 1,"invalid grid values");
+	auto hidden = Floating_Radar_Layout(1024,160);
+	hidden.hidden = true;
+	Require(!hidden.Contains(1023,20) && hidden.Grip(1023,20) && !hidden.Grip(1023,30),
+		"hidden radar intercepts only its recovery button");
+	ReadSidebarEffects([](bool player,std::string_view section,std::string_view key) {
+		if (player) return key=="Sidebar.Modular" || key=="Sidebar.ShellFit" ? "yes" : "";
+		if (section=="Sidebar") return key=="ProducingProgress.Show" ? "yes" : "";
+		if (key=="Sidebar.Columns") return "3";
+		if (key=="Sidebar.SixCategories.ProducingProgress.Offset") return "3, -2";
+		return key=="Sidebar.Overlay" || key=="Sidebar.SixCategories" ? "true" : "";
+	},flash,layout);
+	Require(layout.six && layout.shellFit && !layout.radarFit && layout.progress &&
+		layout.progressX == 3 && layout.progressY == -2,"shell overrides radar and reads progress offset");
+	Require(VehiclePages::Classify(false,true,true)==5 && VehiclePages::Classify(true,false,true)==5 &&
+		VehiclePages::Classify(false,false,true)==4 && VehiclePages::Classify(false,false,false)==3,
+		"aircraft classification takes precedence over naval");
+	vehiclePages.Begin();
+	vehiclePages.Add(4); vehiclePages.Add(3); vehiclePages.Add(5); vehiclePages.Add(4);
+	vehiclePages.Finish(4);
+	Require(vehiclePages.Next(3)==4 && vehiclePages.Next(4)==5 && vehiclePages.Next(5)==3,"vehicle command cycles all pages");
+	vehiclePages.page=4;
+	BuildGrid split;
+	split.six=true; split.width=228; split.header=28; split.category=4;
+	Require(split.HandlesTabAction(0,true) && split.HandlesTabAction(4,true) && split.HandlesTabAction(5,true) &&
+		!split.HandlesTabAction(-1,true) && !split.HandlesTabAction(6,true) &&
+		!split.HandlesTabAction(4,false) && !BuildGrid{}.HandlesTabAction(3,true),
+		"map action 114 only routes six pages for an active offline overlay");
+	split.categoryRevision=vehiclePages.revision;
+	split.lower = {3,0,1,0,2,0};
+	Require(split.Entry(0)==GridEntry{3,0} && split.Entry(1)==GridEntry{3,3} &&
+		split.Entry(2).tab==-1,"two ships map to nonadjacent visible indices");
+	Require(split.CategoryAt(0,0)==0 && split.CategoryAt(227,27)==5 &&
+		split.CategoryAt(228,0)==-1 && split.CategoryAt(100,28)==-1,"six category header clipping");
+	vehiclePages.Begin();
+	vehiclePages.Add(5);
+	vehiclePages.Finish(1);
+	Require(split.Entry(0).tab==-1 && vehiclePages.Next(3)==5 && vehiclePages.page==5,
+		"selection changes invalidate old click and skip empty categories");
+	vehiclePages.Finish(2);
+	Require(!vehiclePages.ready && vehiclePages.Source(5,0)<0,"incomplete projection disables six category view");
+	vehiclePages={};
+	CategoryProgress progress;
+	CategoryProgress::Slot firstLine,secondLine,thirdLine;
+	progress.Set(firstLine,4,52);
+	progress.Set(secondLine,4,52);
+	progress.Set(thirdLine,4,20);
+	progress.Set(firstLine);
+	Require(progress.Highest(4)==52,"equal production leaders survive one cancellation");
+	progress.Set(secondLine,5,0);
+	Require(progress.Highest(4)==20 && progress.Highest(5)==0,"changed queue restores previous leader");
+	progress.Set(secondLine);
+	progress.Set(secondLine);
+	progress.Set(thirdLine,4,54);
+	Require(progress.Highest(5)==-1 && progress.Highest(4)==54,"last queue removed and ready stage retained");
+	{
+		YR_CargoStyleV1 bar{};
+		bar.spacing=4;
+		bar.frame=2;
+		bar.partial_frame=-1;
+		int hits=0;
+		GameExtensions::CargoView::Icons(bar,{2,1,2},-4,4,0,16,3,[&](int frame,int x) {
+			Require((hits==0 && x==0 && frame==2) || (hits>0 && x==4+4*hits && frame==0),
+				"cargo skips hidden frames while preserving their spacing");
+			++hits;
+		});
+		Require(hits==3,"cargo excludes left-clipped full icon");
+		hits=0;
+		bar.spacing=1;
+		GameExtensions::CargoView::Icons(bar,{INT32_MAX,0,0},-1000000000,2,0,600,3,[&](int,int x) {
+			Require(x==hits++,"cargo jumps to the first overlapping pixel");
+		});
+		Require(hits==601,"INT_MAX cargo bar only visits visible centers including the right edge");
+	}
+	GameExtensions::ObserverCards::Clock clock;
+	Require(clock.Read(0)==-1 && clock.Observe(1,18) && !clock.Observe(1,45) && !clock.Observe(1,2) &&
+		clock.Read(1)==45,"multiple factories create one temporary cameo with the furthest clock");
+	Require(clock.Read(2)==-1 && clock.Observe(2,0) && clock.Read(2)==0 && clock.Read(3)==-1,
+		"player switch and cancelled orders expire stale clocks");
+	GameExtensions::ObserverCards::Inventory inventory;
+	inventory.Place(1,0,4,false);
+	inventory.Place(1,0,4,false);
+	inventory.Place(2,0,4,false);
+	inventory.Place(3,0,6,false);
+	Require(inventory.houses[0].rows[0].Count(4)==2 && inventory.objects.size()==3,
+		"grouped observer placements are idempotent");
+	inventory.Remove(1);
+	inventory.Remove(1);
+	Require(inventory.houses[0].rows[0].Count(4)==1,"passenger leaves the world once");
+	inventory.Place(1,0,4,false);
+	inventory.Place(2,1,4,false);
+	inventory.Place(1,0,7,true);
+	Require(!inventory.houses[0].rows[0].Count(4) && inventory.houses[0].rows[0].Count(6)==1 &&
+		inventory.houses[0].rows[1].Count(7)==1 && inventory.houses[1].rows[0].Count(4)==1,
+		"unload, capture, conversion and dense row index repair");
+	inventory.Place(1,0,-1,false);
+	Require(inventory.houses[0].rows[1].items.empty(),"hidden conversion drops previous group");
+	inventory={};
+	Require(inventory.objects.empty() && inventory.houses.empty(),"observer state discarded on restore");
+	unsigned char animation[58]{};
+	animation[2]=animation[4]=animation[12]=animation[14]=animation[36]=animation[38]=1;
+	animation[6]=2; animation[28]=56; animation[52]=57;
+	Require(ValidSidebarArt(animation),"two-frame button");
+	animation[52]=55;
+	Require(!ValidSidebarArt(animation),"later frame cannot overlap header");
+	animation[52]=58;
+	Require(!ValidSidebarArt(animation),"later frame cannot read past payload");
 	Require(Grid_Columns(8, 3, 3, 16) == 3, "collapse unused extensions");
 	Require(Grid_Columns(8, 4, 3, 10) == 4, "expand one cell");
 	Require(Grid_Columns(8, 8, 2, 10) == 8 && Grid_Columns(8, 2, 8, 10) == 8, "share slots");
@@ -50,6 +229,17 @@ int main()
 	Require(!ValidSidebarPiece(sample, GridPieces[2]), "reject run beyond frame");
 	sample[32] = 5;
 	Require(!ValidSidebarPiece(sample, GridPieces[2]), "reject truncated row");
+	unsigned char toggle[108]{};
+	toggle[2]=48; toggle[4]=20; toggle[6]=4;
+	for (int i=0; i<4; ++i) {
+		toggle[12+24*i]=toggle[14+24*i]=1;
+		toggle[28+24*i]=static_cast<unsigned char>(104+i);
+	}
+	Require(ValidSidebarToggle(toggle),"complete four-state restore button");
+	toggle[6]=3;
+	Require(!ValidSidebarToggle(toggle),"partial button must use the native fallback");
+	toggle[6]=4; toggle[100]=108;
+	Require(!ValidSidebarToggle(toggle),"reject invalid pressed state before drawing");
 	const auto both = Grid_Tabs(3, 0, 4, 0);
 	Require(quickBar.Add({0, 2}) && quickBar.Add({2, 3}) && !quickBar.Add({0, 2}), "mixed shortcuts and duplicate");
 	quickBar.Shift(0, 1, 1);
@@ -94,6 +284,67 @@ int main()
 		Require(Sidebar_Scale_Percent() == percent, "stored percent");
 		const auto r = Floating_Radar_Layout(1920, 197);
 		floatingRadar = r;
+		auto grip = r;
+		grip.hidden = true;
+		for (const bool custom : {false,true}) {
+			grip.customGrip = custom;
+			const int x = 1920 - Sidebar_To_Screen(custom ? 48 : 24);
+			const int h = Sidebar_To_Screen(custom ? 20 : 24);
+			Require(grip.Grip(x,0) && grip.Grip(1919,h-1) && !grip.Grip(x-1,0) &&
+				!grip.Grip(1920,0) && !grip.Grip(x,h) && !grip.Grip(-1,-1),
+				"restore button hit area matches art and rejects outside release");
+		}
+		BuildGrid shoulders;
+		shoulders.support=false;
+		shoulders.columns=4;
+		shoulders.width=Modular_Grid_Width(63,4);
+		shoulders.header=shoulders.footer=Sidebar_To_Screen(32);
+		shoulders.rowHeight=Sidebar_To_Screen(50);
+		shoulders.upper.rows=1;
+		shoulders.lower.y=shoulders.rowHeight+shoulders.footer;
+		shoulders.height=2*shoulders.lower.y+shoulders.header;
+		const int headerEnd=shoulders.lower.y+shoulders.header;
+		const int footerStart=shoulders.height-shoulders.footer;
+		Require(!shoulders.Contains(0,shoulders.rowHeight) && !shoulders.Contains(0,headerEnd-1) &&
+			shoulders.Contains(0,headerEnd) && !shoulders.Contains(0,footerStart),
+			"missing support art exposes map between quick and regular panes");
+		shoulders.support=true;
+		Require(shoulders.Contains(0,shoulders.rowHeight) && shoulders.Contains(0,headerEnd-1) &&
+			shoulders.Contains(0,footerStart) && !shoulders.Contains(0,footerStart+Sidebar_To_Screen(24)),
+			"only painted support rows intercept the map");
+		for (int cols=1; cols<=7; ++cols) {
+			BuildGrid grid;
+			grid.columns=cols;
+			grid.pitch=63;
+			grid.nativeCells=true;
+			grid.width=Modular_Grid_Width(63,cols);
+			grid.height=grid.rowHeight=grid.RowHeight();
+			grid.lower={3,0,1,0,cols,0};
+			for (int i=0; i<cols; ++i) {
+				Require(grid.SlotAt(grid.X(i),0)==i && grid.SlotAt(grid.X(i+1)-1,grid.height-1)==i,
+					"modular visual corners map to the same slot");
+				Require(grid.CellWidth(i)==grid.IconWidth(i) && grid.X(i+1)<grid.width,
+					"native modular icons preserve rails");
+			}
+			Require(grid.SlotAt(grid.X(0)-1,0)<0 && grid.SlotAt(grid.X(cols),0)<0,
+				"modular rails cannot place orders");
+			const auto radar=Fit_Radar_Layout(r,1440,63,cols,false,true);
+			const auto shell=Fit_Radar_Layout(r,1440,63,cols,true,true);
+			if (cols==3 || cols==4) {
+				Require(shell.shell && shell.width==grid.width && shell.height>radar.height &&
+					radar.width==shell.width && !radar.shell && radar.bandHeight>0,"fit styles share width only");
+				int dx,dy;
+				Require(!radar.Contains(radar.left,radar.gauge) &&
+					radar.ToDesign(radar.left,radar.gauge+radar.bandY,500,dx,dy) && dx==500 && dy==38 &&
+					radar.ToDesign(1919,radar.gauge+radar.bandY+radar.bandHeight-1,500,dx,dy) &&
+					dx==667 && dy==157,"fit radar band maps to original clickable bounds");
+				Require(shell.ToDesign(shell.left,shell.gauge,500,dx,dy) && dx==500 && !dy &&
+					shell.ToDesign(1919,shell.height-shell.bevel-1,500,dx,dy) && dx==667 && dy==196,
+					"entire scaled shell maps to original clickable bounds");
+				Require(Fit_Radar_Layout(r,r.height,63,cols,true,true).width==r.width,
+					"short screens preserve unscaled radar");
+			} else Require(shell.width==r.width && radar.width==r.width,"fit limited to 3 or 4 columns");
+		}
 		for (int cols = 2; cols <= 8; ++cols) {
 			BuildGrid g;
 			g.columns = cols;
@@ -258,7 +509,7 @@ int main()
 	Require(Sidebar_Grid_Row_Height(5) == 20, "five-column row height");
 
 	for (int base = 63; base <= 64; ++base) {
-		for (int columns = SidebarColumnsMin; columns <= SidebarColumnsMax; ++columns) {
+		for (int columns = 1; columns <= ModularColumnsMax; ++columns) {
 			int previous = 0;
 			for (int column = 0; column <= columns; ++column) {
 				const int position = Sidebar_Column_Position(base, columns, column);

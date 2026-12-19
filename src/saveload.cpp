@@ -21,6 +21,7 @@
 #include "persistence/policy_block.h"
 #include "persistence/line_snapshot.h"
 #include "game/extensions/production_lines.h"
+#include "game/extensions/control_session.h"
 #include "persistence/autosave_job.h"
 #include "game/autosave.h"
 #include "game/engine_scenario.h"
@@ -980,6 +981,7 @@ bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 	// Post_Load_Game owns the single building and radar jam rebuilds.
 	Post_Load_Game();
 	if (!GameExtensions::Lines::Restore(lines)) return false;
+	if (!GameExtensions::Control::Validate()) return false;
 
 	Map.Init_IO();
 	Map.Activate(1);

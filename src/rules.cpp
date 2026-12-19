@@ -10,6 +10,7 @@
 #include "game/ares_ore.h"
 #include "game/common_config.h"
 #include "game/common_rule_config.h"
+#include "game/extensions/loose_asset_index.h"
 #include "game/production_index.h"
 #include "game/client_assets.h"
 #include <climits>
@@ -983,6 +984,7 @@ void RulesClass::Initialize(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ArmorTypes.Clear();
 	YR::Common::Config::ResetLayeredRules(*this);
+	GameExtensions::LooseAssets::Configure(ini,true);
 	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
 	AllowParallelAIQueues = true;
 	DebugKeysEnabled = true;
@@ -1070,12 +1072,18 @@ void RulesClass::Initialize(CCINIClass & ini)
 		if (langini.Load(langfile, true) > 1) {
 			return;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::LooseAssets::Configure(langini,false);
+#endif
 		Addition(langini);
 	}
 
 	Read_ColorAdd(ini);
 
 	if (Session.Type != GAME_NORMAL && Session.MPGameMode != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::LooseAssets::Configure(*Session.MPGameMode->GetINI(),false);
+#endif
 		Addition(*Session.MPGameMode->GetINI());
 	}
 }

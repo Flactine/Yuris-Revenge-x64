@@ -10,6 +10,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/loading_bar.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -500,7 +501,7 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 			Page_Box(page, fill, DSurface::Build_Hicolor_Pixel(color), PageCommands::Outline);
 		}
 		Rect clip = shape;
-		clip.Width = int(shape.Width * ratio);
+		clip.Width = LoadingBarWidth(shape.Width, ratio);
 		return Page_Shape(page, *drawer, barImage, shape.Top_Left() + barOffset, clip);
 	};
 	if (Dialog && surface == AlternateSurface) {
@@ -523,10 +524,11 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 			| ((color.Get_Blue() >> (unsigned char)DSurface::BlueLeft) << DSurface::BlueRight));
 	}
 	Rect bar = shape;
-	bar.Width = (int)(shape.Width * ratio);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bar.Width = YR::Display::LoadingBarWidth(shape.Width, ratio);
 	Draw_Shape(*surface, *drawer, (ShapeSet *)barImage, 0, barOffset, bar, ShapeFlags_Type(0x400));
 #else
+	bar.Width = (int)(shape.Width * ratio);
 	Draw_Shape(*surface, *drawer, (ShapeSet *)Buffer, 0, Point2D(0, 0), bar, ShapeFlags_Type(0x400));
 #endif
 }

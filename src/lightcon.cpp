@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "lightcon.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/load_probe.h"
+#endif
 #include "dsurface.h"
 #include "globals.h"
 #include "ion.h"
@@ -147,6 +150,9 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, bool ion_light)
 {
 	if (IntensityLevels >= 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Local::LoadProbe::Scope tintCost{FrameCost::Local::LoadProbe::Tint};
+#endif
 		if (TintMask == NULL) {
 			TintMask = DAT_00829C20;
 		}

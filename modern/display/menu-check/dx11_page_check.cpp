@@ -18,6 +18,9 @@
 #include "ramfile.h"
 #include "srfcache.h"
 #include "game/gpu_page_art.h"
+#include "game/loading_bar.h"
+#include "game/sidebar_modules.h"
+#include "game/brief_format.h"
 #include "game/gpu_pause_art.h"
 #include "game/performance_hud.h"
 #include "game/vector_font.h"
@@ -1032,6 +1035,53 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
     MixFileClass loadmd("LOADMD.MIX", &key), load("LOAD.MIX", &key);
     MixFileClass sidemd("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
+    {
+        // A switch may use the expansion art, the original art, or both.
+        // Compare the direct archive reader with the normal mounted view.
+        std::vector<unsigned char> bytes(65536);
+        Check(!sidemd.Read_Member("MISSING-PIECE.SHP",bytes.data(),int(bytes.size())) &&
+            !side.Read_Member("MISSING-PIECE.SHP",bytes.data(),int(bytes.size())), "missing side member");
+        bool valid = true;
+        for (const char* name : {"SIDE1.SHP","SIDE2.SHP","SIDE3.SHP","SIDEBAR.PAL"}) {
+            const auto expected = Load(name);
+            const auto* archive = &sidemd;
+            int count = archive->Read_Member(name,bytes.data(),int(bytes.size()));
+            if (!count) {
+                archive = &side;
+                count = archive->Read_Member(name,bytes.data(),int(bytes.size()));
+            }
+            Check(count > 0 && size_t(count) == expected.size() &&
+                !std::memcmp(bytes.data(),expected.data(),expected.size()), name);
+            if (!std::strcmp(name,"SIDEBAR.PAL")) {
+                Check(count == 768,"side palette size");
+            } else {
+                Check(count >= 32,"side SHP header");
+                const auto* stock = reinterpret_cast<const SHPStruct*>(expected.data());
+                const SidebarPiece piece{name,0,0,stock->Get_Width(),stock->Get_Height()};
+                const bool accepted = ValidSidebarPiece({bytes.data(),size_t(count)},piece);
+                std::printf("%s %dx%d frames=%d size=%d valid=%d\n",name,piece.width,piece.height,
+                    stock->Get_Count(),count,int(accepted));
+                valid &= accepted;
+            }
+            bytes[0] ^= 0xff;
+            Check(!archive->Read_Member(name,bytes.data(),count-1) && bytes[0]!=expected[0],
+                "undersized side member buffer remains untouched");
+        }
+        Check(valid,"single-frame side art");
+        bytes.resize(1024 * 1024);
+        int checked = 0;
+        for (const char* name : {"ADDON.SHP","TOP.SHP","CREDITS.SHP","RADAR.SHP","SELL.SHP","REPAIR.SHP",
+            "R-DN.SHP","R-UP.SHP","TAB00.SHP","TAB01.SHP","TAB02.SHP","TAB03.SHP","DIPLOBTN.SHP","OPTBTN.SHP",
+            "LSPACER.SHP","LENDCAP.SHP","BTTNBKGD.SHP","RENDCAP.SHP","BUTTON00.SHP","BUTTON24.SHP"}) {
+            int n = sidemd.Read_Member(name,bytes.data(),int(bytes.size()));
+            if (!n) n = side.Read_Member(name,bytes.data(),int(bytes.size()));
+            if (!n) continue;
+            Check(ValidSidebarArt({bytes.data(),size_t(n)}),name);
+            ++checked;
+        }
+        std::printf("PASS %d optional sidebar SHP animations validated\n",checked);
+        std::puts("PASS isolated mixed sidebar archive reads, missing member and short capacity");
+    }
     Colors::Init();
     BitText text;
     BitText::Instance = &text;
@@ -1276,7 +1326,8 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     const std::string fontIni = "[Font]\nEnabled=yes\nFamily=Segoe UI\n[Icons]\nBadge=FSALG.SHP,0,MPLSU.PAL,20\n"
         "[TextStyle.Gold]\nColor=#FF0000\nGradientEnd=#0000FF\n";
     fixture(L"YR-Font.ini",std::vector<unsigned char>(fontIni.begin(),fontIni.end()));
-    YR::Text::Configure();
+    YR::Text::LegacyOptions legacy{L"",16,2};
+    YR::Text::Configure(&legacy); // Explicit native settings retain the icon and style.
     Check(DeleteFileW(L"YR-Font.ini"), "release example settings");
     std::wstring preset = L"[icon=badge][Gold]AB[/Gold]";
     YR::Text::CompileCsf(preset);
@@ -1287,8 +1338,177 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     }
     Check(spans.ops.size()==3 && spans.ops.front().kind==PageCommands::Image &&
         spans.ops[1].ink==0xf800 && spans.ops[2].ink==31, "INI icon alias and gradient preset");
+    YR::Text::Configure(&legacy);
+    int tracked{}, plainDigits{}, tall{};
+    Check(YR::Text::Measure(*font,L"1234",&tracked,&tall,0), "legacy font fallback");
+    legacy.digitTracking=0;
+    YR::Text::Configure(&legacy);
+    Check(YR::Text::Measure(*font,L"1234",&plainDigits,&tall,0) && tracked == plainDigits+8,
+        "legacy digit tracking counts only advances");
+    auto legacyAdvance = [&](const wchar_t* line) { return font->String_Pixel_Width(line,0); };
+    const int letters = legacyAdvance(L"ABC");
+    Check(legacyAdvance(L"\u00a7LAB\u00a7x001FC") == letters+2 &&
+        legacyAdvance(L"\u00a7nA\u00a7mB\u00a7kC\u00a7r") == letters &&
+        legacyAdvance(L"\u00a7l\u00a7y09ABC") == letters, "legacy style resets and hidden codes");
+    Check(legacyAdvance(L"##FF0000") == legacyAdvance(L"#")+legacyAdvance(L"FF0000") &&
+        legacyAdvance(L"\u00a7\u00a7") == legacyAdvance(L"\u00a7") &&
+        legacyAdvance(L"\u00a7x12") == legacyAdvance(L"\u00a7")+legacyAdvance(L"x12"), "escaped and truncated codes");
+    {
+        YR::Text::LayoutScope resolved(YR::Text::LayoutRole::FormattedPanel);
+        Check(legacyAdvance(L"#FF0000") > 0, "compiled map panel bypasses inline color parsing");
+    }
+    Check(legacyAdvance(L"#FF0000") == 0, "layout key includes legacy processing mode");
+    spans.Clear();
+    {
+        PageCapture capture(&scratch,&spans);
+        text.Print(font,&scratch,L"#FF0000A\u00a7X07E0B\u00a71C",21,85,0,0);
+    }
+    Check(spans.ops.size()==3 && spans.ops[0].ink==0xf800 && spans.ops[1].ink==0x07e0 &&
+        spans.ops[2].ink==0x0015, "legacy RGB888, RGB565 and palette inks");
     YR::Text::Close();
     Check(page.background.ops.back().kind == PageCommands::GrayGlyph, "grayscale page capture");
+    {
+        constexpr auto markup = L"[[[scheme=07][b]\u76ee\u6807[var=Score] [var=missing][reset]";
+        constexpr auto plain = L"[\u76ee\u6807#{Score} #{missing}";
+        {
+            const std::wstring source=L"[jump]Az09 \u76ee\u6807[u]Q[reset]End";
+            auto first=source, again=source, next=source;
+            Check(YR::Text::AnimateBrief(first,0,0) && YR::Text::AnimateBrief(again,0,0) &&
+                first==again, "brief jump is deterministic without gameplay RNG");
+            Check(YR::Text::AnimateBrief(next,1,0) && first!=next &&
+                first.find(L"[jump]")==first.npos && first.ends_with(L"[reset]End") &&
+                first.find(L" \u76ee\u6807[u]")!=first.npos,
+                "brief jump changes glyphs, retains scripts, decorations and reset");
+            std::wstring literal=L"[[jump]Still [color=#00FF00]Plain[reset]";
+            const auto original=literal;
+            Check(!YR::Text::AnimateBrief(literal,0,0) && literal==original,
+                "escaped jump tag never animates");
+            std::wstring unknown=L"[jump]#{unknown}[reset]";
+            Check(!YR::Text::AnimateBrief(unknown,0,0) && unknown==L"#{unknown}[reset]",
+                "brief jump preserves unresolved external placeholders");
+            std::wstring unicode=L"[jump]\u76ee\u6807 \xD83D\xDE00[reset]";
+            Check(!YR::Text::AnimateBrief(unicode,9,3) &&
+                unicode==L"\u76ee\u6807 \xD83D\xDE00[reset]",
+                "brief jump retains unavailable script glyphs and UTF16 pairs");
+        }
+        YR::Text::BriefFormat external;
+        {
+            YR::Text::BriefFormat adapted;
+            const auto source=L"[u][var=native:credits][reset]/[var=native:frame]/[var=IHCoreUnknown]";
+            const auto plainSource=L"#{native:credits}/#{native:frame}/#{IHCoreUnknown}";
+            adapted.Add(0,source,[](auto name,auto& slot){slot.external.assign(name);});
+            YR_BriefVariablesV1 provider{sizeof(provider),
+                +[](const uint16_t* key,int32_t* value) -> int32_t {
+                    *value=-17;
+                    return !wcscmp(reinterpret_cast<const wchar_t*>(key),YR_BRIEF_NATIVE_CREDITS) ? 1 : 0;
+                }};
+            const YR_BriefVariablesV1* available=&provider;
+            bool scenario=true, player=true;
+            int credits=91, frame=120, nativeReads=0;
+            auto refresh=[&] {
+                return adapted.Refresh([&](const auto& slot,int& number) {
+                    return YR::Text::ReadBriefVariable(available,slot.external,number,
+                        [&](bool money,int32_t& result) {
+                            ++nativeReads;
+                            if (!scenario || (money && !player)) return false;
+                            result=money ? credits : frame;
+                            return true;
+                        });
+                });
+            };
+            auto rendered=[&](bool styled) {
+                size_t cursor=0;
+                std::wstring line;
+                adapted.Render(0,line,styled ? source : plainSource,styled,cursor);
+                return line;
+            };
+            Check(refresh() && nativeReads==1 && rendered(false)==L"-17/120/#{IHCoreUnknown}" &&
+                rendered(true)==L"[u]-17[reset]/120/#{IHCoreUnknown}","brief provider priority and native fallback in both text modes");
+            available=nullptr;
+            Check(refresh() && rendered(false)==L"91/120/#{IHCoreUnknown}","brief unload uses native values without borrowed callbacks");
+            provider.struct_size=0;
+            available=&provider;
+            Check(!refresh(),"brief truncated provider falls back without calling it");
+            provider.struct_size=sizeof(provider);
+            provider.read=nullptr;
+            Check(!refresh(),"brief missing reader uses native fallback");
+            provider.read=+[](const uint16_t*,int32_t* number) -> int32_t { *number=777; return -1; };
+            Check(!refresh() && rendered(false)==L"91/120/#{IHCoreUnknown}",
+                "brief failed provider cannot publish a partially written value");
+            credits=-3; frame=121;
+            Check(refresh() && !refresh() && rendered(false)==L"-3/121/#{IHCoreUnknown}","brief live values invalidate only on change");
+            player=false;
+            Check(refresh() && rendered(false)==L"#{native:credits}/121/#{IHCoreUnknown}","brief missing player clears credits");
+            scenario=false;
+            Check(refresh() && rendered(false)==plainSource,"brief failed scenario read clears all native values");
+            scenario=player=true;
+            Check(refresh() && rendered(true)==L"[u]-3[reset]/121/#{IHCoreUnknown}","brief new scenario restores styles and values");
+            provider.read=+[](const uint16_t*,int32_t* number) -> int32_t { *number=7; return 1; };
+            Check(refresh() && rendered(false)==L"7/7/7","brief late provider overrides only after a successful read");
+            available=nullptr;
+            Check(refresh() && rendered(false)==L"-3/121/#{IHCoreUnknown}","brief disconnect clears third party values");
+        }
+        {
+            constexpr auto styled=L"[u]#{bad[[br]#FF0000\u00a7r}[var=ok][reset]";
+            constexpr auto plain=L"#{bad[br]#FF0000\u00a7r}#{ok}";
+            YR::Text::BriefFormat opaque;
+            opaque.Add(0,styled,[](auto name,auto& slot){ if (name==L"ok") slot.index=0; });
+            Check(opaque.slots.size()==1 && opaque.Refresh([](const auto&,int& value){ value=5; return true; }),
+                "brief literal variable contents cannot create display slots");
+            for (bool rich : {false,true}) {
+                size_t cursor=0;
+                std::wstring line;
+                opaque.Render(0,line,rich ? styled : plain,rich,cursor);
+                Check(line==(rich ? L"[u]#{bad[[br]#FF0000\u00a7r}5[reset]" : L"#{bad[br]#FF0000\u00a7r}5"),
+                    "brief opaque fallback preserves following variable offsets in both modes");
+            }
+        }
+        external.Add(0,L"[var=Other]",[](auto name,auto& slot){ slot.external.assign(name); });
+        auto externalText=[&] {
+            size_t pos=0;
+            std::wstring line;
+            external.Render(0,line,L"#{Other}",false,pos);
+            return line;
+        };
+        Check(external.Refresh([](const auto& s,int& v){ v=-17; return s.external==L"Other"; }) &&
+            externalText()==L"-17" && external.Refresh([](const auto&,int&){return false;}) &&
+            externalText()==L"#{Other}","brief provider disconnect restores the unresolved variable");
+        YR::Text::BriefFormat brief;
+        brief.Add(0,markup,[](std::wstring_view name,auto& slot) {
+            if (name == L"Score") slot.index = 5;
+        });
+        int score = -8, color = 0x123456;
+        auto read = [&](const auto& slot, int& value) {
+            if (slot.index != (slot.scheme ? 7 : 5)) return false;
+            value = slot.scheme ? color : score;
+            return true;
+        };
+        auto render = [&](bool styled) {
+            size_t cursor{};
+            std::wstring line;
+            brief.Render(0,line,styled ? markup : plain,styled,cursor);
+            return line;
+        };
+        Check(brief.Refresh(read) && !brief.Refresh(read) &&
+            render(true) == L"[[[color=#123456][b]\u76ee\u6807-8 #{missing}[reset]" &&
+            render(false) == L"[\u76ee\u6807-8 #{missing}", "brief resolves styled and bitmap from one snapshot");
+        score = 1000;
+        color = 0xabcdef;
+        Check(brief.Refresh(read) && render(false) == L"[\u76ee\u68071000 #{missing}" &&
+            render(true).find(L"[color=#ABCDEF]") != std::wstring::npos, "brief value and scheme change");
+        Check(brief.Refresh([](const auto&,int&) { return false; }) && render(false) == plain,
+            "brief drops stale variables");
+        brief.Add(1,L"[scheme=07][var=Score]/[var=Score]",[](auto,auto& slot){ slot.index=5; });
+        Check(brief.Refresh(read), "bind additional brief row");
+        for (bool styled : {false,true}) {
+            size_t cursor{};
+            std::wstring line;
+            brief.Render(0,line,styled ? markup : plain,styled,cursor);
+            brief.Render(1,line,styled ? L"[scheme=07][var=Score]/[var=Score]" : L"#{Score}/#{Score}",styled,cursor);
+            Check(line == (styled ? L"[color=#ABCDEF]1000/1000" : L"1000/1000"),
+                "preserve mixed-row offsets across repeated variables");
+        }
+    }
     Check(!PageCapture::current && page.background.runs.size() < page.background.ops.size(), "batch letters");
     DSurface map(7, 3, true);
     map.Fill(0x55a7);
@@ -1297,14 +1517,19 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     original.Blit_From(image, map, map.Get_Rect(), false, false);
     Check(Page_Bitmap(page.background, image, map), "preview");
     Compare(device, gpu, layer, page, original);
-    for (int pct : {0, 1, 33, 99, 100, 12}) {
+    static_assert(LoadingBarShape(456,25,1) && !LoadingBarShape(456,25,2) &&
+        !LoadingBarShape(455,25,1) && !LoadingBarShape(456,26,1));
+    static_assert(LoadingBarWidth(456,-0.1)==0 && LoadingBarWidth(456,0.5)==228 &&
+        LoadingBarWidth(456,1.3)==456);
+    for (int pct : {0, 1, 33, 50, 99, 100, 12}) {
         page.overlay.Clear();
         scratch.Blit_From(original);
         Rect bounds = progress->GetFrameBounds(0);
         const Rect border(40, 320, bounds.Width + 6, bounds.Height + 6);
         scratch.Draw_Rect(border, 0xbdef);
         Page_Box(page.overlay, border, 0xbdef, PageCommands::Outline);
-        Rect clip(43, 323, bounds.Width * pct / 100, bounds.Height);
+        Rect clip(43, 323, LoadingBarWidth(bounds.Width,pct/100.0), bounds.Height);
+        Check(clip.Width == bounds.Width * pct / 100, "progress selects native SHP width");
         Draw_Shape(scratch, drawer, (ShapeSet*)progress, 0, {0, 0}, clip, SHAPE_WIN_REL);
         Check(Page_Shape(page.overlay, drawer, progress, clip.Top_Left(), clip), "clipped bar");
         Compare(device, gpu, layer, page, scratch);

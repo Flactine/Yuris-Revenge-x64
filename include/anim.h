@@ -69,6 +69,11 @@ class AnimClass : public ObjectClass
 
 		AudioController StartSoundAudioController;
 		AudioController StopSoundAudioController;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Copy borrowed muzzle offsets. A firing slot can be temporary.
+		int FiringWeapon, FiringSlot, FiringX, FiringY, FiringZ;
+		void Update_Firing_Anim();
+#endif
 
 		static DynamicVectorClass<AnimClass *> Array;
 

@@ -6,21 +6,642 @@
 #include "taction.h"
 #include "side.h"
 #include "session.h"
+#include "game/zoom_command.h"
+#include "game/extensions/control_session.h"
+#include "game/extensions/loose_asset_index.h"
+#include "game/extensions/loose_assets.h"
+#include "game/extensions/cone_geometry.h"
+#include "game/extensions/terrain_layers.h"
+#include "game/extensions/site_values.h"
+#include "game/extensions/upgrade_work.h"
+#include "game/extensions/shields.h"
+#include "game/extensions/observer_sight.h"
+#include "game/extensions/environment_runtime.h"
+#include "game/extensions/archive_file.h"
+#include "game/extensions/archive_asset_kind.h"
+#include "game/extensions/formation_tint.h"
+#include "game/extensions/formation_pose.h"
+#include "game/extensions/sea_coverage.h"
+#include "game/extensions/heading.h"
+#include "game/extensions/flight_path.h"
+#include "game/extensions/transport_geometry.h"
+#include "game/extensions/garrison_runtime.h"
+#include "game/extensions/sling_index.h"
+#include "game/extensions/deployment_selection.h"
+#include "game/extensions/rules_session.h"
+
+static void CheckControlAndResources(HouseClass& player)
+{
+    using namespace GameExtensions;
+#include "environment_check.inc"
+    {
+        UpgradeWork::Work order{1,4,0,101,0,3,90,1,2};
+        Verify(order.Valid() && order.Due()==33,"independent upgrade first charge");
+        order.elapsed=1; order.paid=33;
+        Verify(order.Valid() && order.Due()==34,"saved upgrade keeps rounding remainder");
+        order.elapsed=2; order.paid=67;
+        Verify(order.Valid() && order.Due()==34,"upgrade exact final charge");
+        order.paid=68;
+        Verify(!order.Valid() && UpgradeWork::fresh.Valid(),"invalid payment rejected");
+        order={1,4,0,INT_MAX,0,INT_MAX,0,0,0};
+        Verify(order.Due()==1,"upgrade installments avoid integer overflow");
+    }
+    Verify(SiteValues::FormIndex(0,4)==0 && SiteValues::FormIndex(4,4)==1 &&
+        SiteValues::FormIndex(25,4)==3 && SiteValues::FormIndex(31,4)==0 &&
+        SiteValues::FormIndex(16,0)==0,"deployment form uses rounded, wrapped facing");
+    Verify(SiteValues::PlacementWait(0,700,0)==LLONG_MAX &&
+        SiteValues::PlacementWait(600,609,10)==1 && SiteValues::PlacementWait(600,610,10)==0,
+        "AI placement timeout can be disabled and expires on its deadline");
+    {
+        IStream* fog=nullptr;
+        Verify(CreateStreamOnHGlobal(nullptr,TRUE,&fog)==S_OK,"observer stream available");
+        if (fog) {
+            const uint32_t count=MAP_CELL_TOTAL;
+            std::vector<ObserverCards::Sight> tiles(count);
+            tiles[50].coverage=3;
+            tiles[51].coverage=1;
+            const uint32_t fade[]={1,8,51};
+            ULONG wrote{};
+            auto rewind=[&] { fog->Seek(LARGE_INTEGER{},STREAM_SEEK_SET,nullptr); };
+            fog->Write(&count,sizeof count,&wrote);
+            fog->Write(tiles.data(),count*sizeof(tiles[0]),&wrote);
+            rewind();
+            Verify(FAILED(ObserverCards::Load(fog,31)),"truncated observer fade metadata rejected");
+            fog->Seek(LARGE_INTEGER{},STREAM_SEEK_END,nullptr);
+            fog->Write(fade,sizeof fade,&wrote);
+            rewind();
+            Verify(SUCCEEDED(ObserverCards::Load(fog,31)),"overlap and delayed grey staged for restoration");
+            rewind();
+            Verify(FAILED(ObserverCards::Load(fog,32)),"invalid observer slot clears staged state");
+            rewind();
+            Verify(SUCCEEDED(ObserverCards::Save(fog,-1)),"empty observer view saves");
+            rewind();
+            Verify(SUCCEEDED(ObserverCards::Load(fog,31)),"empty observer view clears slot");
+            fog->Release();
+        }
+        ObserverCards::Sight sight{};
+        Verify(sight.Shade(true)==2 && !sight.Change(true),"unknown tiles ignore unmatched sight removal");
+        Verify(sight.Change(false) && !sight.Change(false) && !sight.Change(true) &&
+            sight.Shade(true)==0,"overlapping sources retain visibility");
+        Verify(sight.Change(true) && sight.Shade(true)==1 && sight.Shade(false)==0 &&
+            !sight.Change(true),"revealed ground survives final sight removal");
+        ObserverCards::SharedSight shared{};
+        const uint32_t high=1u<<31;
+        shared.Change(high,false);
+        Verify(shared.Shade(high,true)==0 && shared.Shade(1,true)==2,
+            "observer last house visibility never leaks to a different viewer");
+        shared.Change(high,true);
+        Verify(shared.Shade(high,true)==1 && shared.Shade(0,true)==2,
+            "observer switching to no allies removes the old explored mask");
+        shared.Change(2,false);
+        shared.Change(4,false);
+        shared.Change(2,true);
+        Verify(shared.Shade(1,true)==2 && shared.Shade(2,true)==1 && shared.Shade(6,true)==0,
+            "allied sight uses current relations without changing individual history");
+    }
+    {
+        YR_ShieldRuleV1 policy{};
+        policy.maximum=100; policy.heal=15; policy.interval=3;
+        policy.respawn=40; policy.delay=8; policy.absorb=1000;
+        int hp=30,due=0;
+        Verify(Shield::Absorb(policy,hp,38)==8 && !hp,"broken shield passes excess");
+        Shield::Schedule(policy,11,hp,due);
+        Shield::Recover(policy,18,hp,due);
+        Verify(!hp && due==19,"shield stays broken before deadline");
+        Shield::Recover(policy,19,hp,due);
+        Verify(hp==40 && due==22,"shield respawn schedules self healing");
+        Shield::Recover(policy,22,hp,due);
+        Verify(hp==55 && due==25,"shield healing increments once");
+        int separate=30;
+        Verify(Shield::AbsorbArmor(policy,separate,100,50)==40 && separate==0,
+            "overflow returns to hull armor units");
+        separate=30;
+        Verify(!Shield::AbsorbArmor(policy,separate,100,0) && separate==30,
+            "shield armor immunity suppresses direct damage");
+        Verify(!Shield::AbsorbArmor(policy,separate,0,20) && separate==10,
+            "hull immunity does not prevent shield damage");
+        policy.absorb=750; policy.pass=250; policy.discard=1;
+        Verify(Shield::Absorb(policy,hp,100)==25 && !hp,"overflow discarded, bypass preserved");
+    }
+    {
+        namespace Lift=GameExtensions::Transport;
+        int dyingPayload=7;
+        Verify(!Lift::ClaimPayloadDeath(8,dyingPayload) && dyingPayload==7 &&
+            Lift::ClaimPayloadDeath(7,dyingPayload) && dyingPayload==-1 &&
+            !Lift::ClaimPayloadDeath(7,dyingPayload),
+            "payload death claims only its own link once before native death effects");
+        Verify(Lift::ValidLiftReferences(3,-1,-1) && Lift::ValidLiftReferences(3,7,-1) &&
+            Lift::ValidLiftReferences(3,-1,7) && !Lift::ValidLiftReferences(3,7,8) &&
+            !Lift::ValidLiftReferences(3,-2,-1) && !Lift::ValidLiftReferences(3,-1,-2) &&
+            !Lift::ValidLiftReferences(3,3,-1) && !Lift::ValidLiftReferences(3,-1,3),
+            "load accepts idle or one lift link but rejects self and malformed references");
+        Verify(Lift::PayloadDamageBlocked(100,-1,1) &&
+            Lift::PayloadDamageBlocked(100,1,0) &&
+            !Lift::PayloadDamageBlocked(100,0,1) &&
+            !Lift::PayloadDamageBlocked(100,-1,-1) &&
+            !Lift::PayloadDamageBlocked(-100,1,1) &&
+            !Lift::PayloadDamageBlocked(0,1,1),
+            "payload immunity blocks positive hits only; repair and explicit no survive");
+        Verify(Lift::PayloadFlag(-1,1) && !Lift::PayloadFlag(-1,-1) &&
+            !Lift::PayloadFlag(0,1) && Lift::PayloadFlag(1,0),
+            "payload explicit yes/no overrides carrier; absent defaults disabled");
+        Verify(!Lift::CabinRules(true,true) && Lift::CabinRules(true,false) &&
+            !Lift::CabinRules(false,false),
+            "external payload excludes cabin modifiers without changing passengers");
+        Verify(Lift::ExternalPayload(7,7,true,true,true) &&
+            !Lift::ExternalPayload(7,-1,true,true,true) &&
+            !Lift::ExternalPayload(8,7,true,true,true) &&
+            !Lift::ExternalPayload(-1,-1,true,true,true) &&
+            !Lift::ExternalPayload(7,7,false,true,true) &&
+            !Lift::ExternalPayload(7,7,true,false,true) &&
+            !Lift::ExternalPayload(7,7,true,true,false),
+            "payload identity survives reference restore but not release, replacement or disabled rules");
+        int forward=1,lateral=2,height=3;
+        Verify(!Lift::ParseFLH("9,,5",forward,lateral,height) &&
+            !Lift::ParseFLH("1,2,3,4",forward,lateral,height) &&
+            !Lift::ParseFLH("999999999999,0,1",forward,lateral,height) &&
+            forward==1 && lateral==2 && height==3 &&
+            Lift::ParseFLH(" -80, 4, +25 ",forward,lateral,height) &&
+            forward==-80 && lateral==4 && height==25,"sling FLH commits only complete triples");
+        int x=-1,y=-1,probes=0;
+        const auto blocked=[&](int a,int b){++probes;return false;};
+        Verify(!Lift::PickRelease(511,511,blocked,x,y) && probes==16 && x==-1 && y==-1 &&
+            !Lift::PickRelease(-1,7,blocked,x,y) && probes==16,"blocked edge release stays inside the grid");
+        Verify(Lift::PickRelease(8,8,[](int a,int b){return b==7 || a==9;},x,y) &&
+            x==8 && y==7,"release prefers adjacent cardinal cells with stable ties");
+        Verify(Lift::CanSucceed(63,false,false) && !Lift::CanSucceed(-1,false,false) &&
+            !Lift::CanSucceed(Lift::InitialRider|2,false,false) && !Lift::CanSucceed(1,true,false) &&
+            !Lift::CanSucceed(1,false,true),"squad succession excludes initial riders, missing and transported members");
+        Verify(Lift::MayCommand(0,1,true,1) && !Lift::MayCommand(0,1,true,0) &&
+            !Lift::MayCommand(0,1,false,1) && Lift::CellTarget(0,0,512)==-1 &&
+            Lift::CellTarget(511,511,512)==-262144,"mixed garrison limits orders by occupant owner and preserves edge cells");
+        Verify(Heading::Tint565(0,0xffff,true,true)==0x03e0 &&
+            Heading::Tint565(0,0xffff,false,true)==0x7800 && Heading::Tint565(0xffff,0,true,false)==0x7bef,
+            "formation preview shades occupied and available cells separately");
+        {
+            Lift::SlingIndex index;
+            const int carrier=Lift::SlingBin(256,256),sling=Lift::SlingBin(32768,256);
+            index.Set(7,sling); index.Set(8,sling); index.Set(7,sling);
+            Verify(carrier!=sling && index.At(carrier).empty() && index.At(sling).size()==2,
+                "far horizontal sling is indexed at the payload rather than the missed carrier, without duplicates");
+            index.Set(7,carrier); index.Erase(8); index.Erase(8);
+            Verify(index.At(sling).empty() && index.At(carrier).size()==1 && index.At(carrier)[0]==7,
+                "moving a sling repairs swapped reverse slots and expiry is idempotent");
+            index.Erase(7); index.Set(7,sling);
+            Verify(index.At(carrier).empty() && index.At(sling).size()==1,
+                "released carrier IDs can be reused without reviving the old sling bin");
+            index.Clear(); index.Set(9,carrier);
+            Verify(index.At(sling).empty() && index.At(carrier).size()==1 && index.At(carrier)[0]==9 &&
+                Lift::SlingAxis(-32768)==0 && Lift::SlingAxis(INT_MAX)==31,
+                "index clear and repopulation leave no stale payloads, including off-map offsets");
+        }
+        {
+            struct Candidate { bool eligible,low; } actors[]={{false,false},{true,true},{true,false},{true,false}};
+            auto choose=[&](int count) {
+                return Units::SelectDeployment<Candidate>(count,[&](int i)->const Candidate* {
+                    return actors[i].eligible ? &actors[i] : nullptr;
+                },[](const Candidate& actor) { return actor.low; });
+            };
+            Verify(choose(4)==&actors[2],"mixed deploy selection filters eligibility before preferring the first normal priority");
+            actors[2].eligible=actors[3].eligible=false;
+            Verify(choose(4)==&actors[1],"mixed deploy selection falls back to the first eligible low priority");
+            actors[1].eligible=false;
+            Verify(!choose(4) && !choose(0),"mixed deploy selection never substitutes an ineligible primary actor");
+            actors[0]={true,false}; actors[1]={true,false};
+            Verify(choose(4)==&actors[0],"equal deploy priorities preserve current selection order");
+        }
+        namespace Pose=Heading::GhostPose;
+        Verify(Pose::UseChargeArt(true,true,false) && !Pose::UseChargeArt(true,true,true) &&
+            !Pose::UseChargeArt(true,false,false) && !Pose::UseChargeArt(false,true,false),
+            "formation charge art requires native observations and original art, never target water or a substitute");
+        Verify(Pose::UseUnloadArt(false,true,true) && !Pose::UseUnloadArt(true,true,true) &&
+            !Pose::UseUnloadArt(false,false,true) && !Pose::UseUnloadArt(false,true,false),
+            "formation deployed art needs an unloading class and cannot override charge art");
+        Verify(Pose::UseNoSpawnArt(false,true,true,true) && !Pose::UseNoSpawnArt(true,true,true,true) &&
+            !Pose::UseNoSpawnArt(false,false,true,true) && !Pose::UseNoSpawnArt(false,true,false,true) &&
+            !Pose::UseNoSpawnArt(false,true,true,false),
+            "formation empty-spawn art cannot override charge or substituted body and requires its own manager");
+        Verify(Pose::StandingFrame(3,80,2,16,6)==86 &&
+            Pose::StandingFrame(7,80,0,16,6)==58 && Pose::Frame(200,6,4)==224 &&
+            Pose::Frame(INT_MAX,2,1)==-1 && Pose::Frame(0,-1,3)==-1,
+            "formation uses ready or swim first frames and art standing strides without firing state");
+        Verify(Pose::TurretFrame(0,6)==52 && Pose::TurretFrame(31,6)==51 &&
+            Pose::TurretFrame(32,6)==-1 && Pose::TurretFrame(0,INT_MAX)==-1 &&
+            !Pose::BarrelAhead(0) && Pose::BarrelAhead(1) && Pose::BarrelAhead(2) && !Pose::BarrelAhead(3),
+             "formation turret frames wrap and barrel compositing follows native quadrants");
+        Verify(Pose::BarrelPitch256(64)==64 && Pose::BarrelPitch256(128)==85 &&
+            Pose::BarrelPitch256(0)==85 && Pose::BarrelPitch256(255)==1,
+            "formation invisible barrel pitch follows native quarter turn compression");
+        {
+            Pose::CacheKey original{},changed{};
+            int mesh=0,motion=0,table=0;
+            changed.body={&mesh,&motion};
+            Verify(!(original==changed),"formation alternate hull mesh and motion invalidate cache");
+            original=changed; changed.body.motion=nullptr;
+            Verify(!(original==changed),"formation HVA replacement invalidates unchanged VXL");
+            original=changed; changed.barrel={&mesh,&motion};
+            Verify(!(original==changed),"formation mixed barrel replacement invalidates cache");
+            original=changed; changed.translation=&table;
+            Verify(!(original==changed),"formation palette translation replacement invalidates cache");
+            original=changed; changed.invisible=true;
+            Verify(!(original==changed),"formation projectile change invalidates barrel pitch");
+            original=changed; changed.flhX=80;
+            Verify(!(original==changed),"formation weapon FLH change invalidates barrel pivot");
+            original=changed; changed.flatDisguise=true;
+            Verify(!(original==changed),"formation disguise reveal invalidates composite layers");
+            original=changed; changed.swimming=true;
+            Verify(!(original==changed),"formation water and bridge transitions invalidate infantry pose");
+            original=changed; changed.auxiliary={&mesh,&motion};
+            Verify(!(original==changed),"formation fixed barrel remains keyed in charger mode");
+            original=changed; changed.articulated=true;
+            Verify(!(original==changed),"formation fixed and articulated turret transitions invalidate pose");
+            std::vector<uint32_t> layers(256*256);
+            uint16_t pixels[3]{0,0xffff,0},coverage[3]{0,0xffff,0xffff};
+            Pose::MergeShape(3,1,pixels,coverage,layers.data());
+            const int first=128*256+127;
+            Verify(layers[first]==Pose::CoveredPixel(0) && layers[first+1]==Pose::CoveredPixel(0xffff) &&
+                !layers[first+2] && pixels[1]==0 && coverage[0]==0xffff,
+                "formation consumes SHP once while preserving black white and transparency");
+            layers[first]=Pose::CoveredPixel(7);
+            layers[first+1]=Pose::CoveredPixel(7);
+            pixels[1]=9; coverage[1]=9;
+            Pose::MergeShape(3,1,pixels,coverage,layers.data());
+            Verify(layers[first]==Pose::CoveredPixel(7) && layers[first+1]==Pose::CoveredPixel(9),
+                "formation rear barrel covers hull but turret alone covers rear barrel");
+            pixels[0]=11; coverage[0]=11;
+            Pose::MergeShape(3,1,pixels,coverage,layers.data());
+            Verify(layers[first]==Pose::CoveredPixel(11) && layers[first+1]==Pose::CoveredPixel(9) &&
+                !layers[first+2],"formation consumed layers never restore hull over barrel or duplicate coverage");
+        }
+        {
+            int lighting=0,depth=0;
+            unsigned char normals[3]{1,7,19};
+            const auto failedCapture=[&] {
+                Pose::MaterialScope guard(lighting,depth,normals);
+                normals[0]=99; normals[2]=0;
+                Verify(lighting==1 && depth==1,"formation capture enables depth and lighting locally");
+                return false;
+            };
+            Verify(!failedCapture() && !lighting && !depth && normals[0]==1 && normals[2]==19,
+                "formation failed capture restores lighting depth and shared normal material");
+            lighting=1;
+            {
+                Pose::MaterialScope outer(lighting,depth,normals);
+                normals[1]=3;
+                { Pose::MaterialScope inner(lighting,depth,normals); normals[1]=4; }
+                Verify(normals[1]==3 && lighting && depth,"formation nested capture restores outer material");
+            }
+            Verify(lighting==1 && !depth && normals[1]==7,"formation preserves preexisting render flags");
+        }
+        namespace Flight=GameExtensions::FlightPath;
+        int exitX=-1,exitY=-1,exitCalls=0;
+        Verify(GameExtensions::Garrison::ExitCell(0,0,3,2,[&](int x,int y) {
+            ++exitCalls; return x==2 && y==2;
+        },exitX,exitY) && exitX==2 && exitY==2 && exitCalls==4,
+            "rectangular garrison keeps native exit order without probing outside map");
+        exitX=exitY=-1;
+        Verify(GameExtensions::Garrison::ExitCell(510,510,2,2,[](int x,int y) {
+            return x==509 && y==511;
+        },exitX,exitY) && exitX==509 && exitY==511,
+            "edge garrison can evacuate through the left foundation side");
+        exitX=exitY=-1;
+        Verify(GameExtensions::Garrison::ExitCell(20,30,1,4,[](int x,int y){return x==19 && y==29;},exitX,exitY) &&
+            exitX==19 && exitY==29,"garrison checks the northwest corner when other exits are blocked");
+        exitX=exitY=-1;
+        Verify(!GameExtensions::Garrison::ExitCell(20,30,1,4,[](int,int){return false;},exitX,exitY) &&
+            exitX==-1 && exitY==-1,"blocked garrison does not manufacture an exit");
+        Verify(Sea::PerWeaponNaval(true,0) && Sea::PerWeaponNaval(true,5) && Sea::PerWeaponNaval(true,7) &&
+            !Sea::PerWeaponNaval(false,0) && !Sea::PerWeaponNaval(true,1) && !Sea::PerWeaponNaval(true,2) &&
+            !Sea::PerWeaponNaval(true,3) && !Sea::PerWeaponNaval(true,4) && !Sea::PerWeaponNaval(true,6),
+            "submerged extra weapons bypass only the primary-secondary policy modes");
+        Verify(Flight::ArrowFrame(0,-1)==0 && Flight::ArrowFrame(1,0)==64 && Flight::ArrowFrame(0,1)==128 &&
+            Flight::ArrowFrame(-1,0)==192 && Flight::ArrowFrame(-1,-1)==224,
+            "dragged superweapon selects clockwise art from north");
+        Verify(Flight::DockAttempt(true,false,false,1,3) && !Flight::DockAttempt(false,false,true,12,3) &&
+            Flight::DockAttempt(false,true,true,12,3) && !Flight::DockAttempt(true,false,true,13,3) &&
+            Flight::DockAttempt(true,false,true,27,3),"orbit return uses a staggered retry for unavailable airports");
+        Verify(Flight::OrbitControl(false,false,false) && !Flight::OrbitControl(true,false,false) &&
+            !Flight::OrbitControl(false,true,false) && !Flight::OrbitControl(false,false,true) &&
+            !Flight::OrbitControl(true,true,true),
+            "airport queue, selected dock and radio links each independently retain native approach control");
+        int dx=100,dy=50;
+        Verify(Flight::Vertex({100,100},dx,dy,[](int x,int y){return x<151 && y<=200;}) &&
+            dx==50 && dy==25,"edge orbit clips along the chosen direction");
+        std::vector<int> sonar(512*512);
+        int touches=0;
+        auto apply=[&](int x,int y,int64_t step){sonar[y*512+x]+=int(step); ++touches;};
+        Sea::Coverage(0,0,3,apply,1);
+        Sea::Coverage(1,0,3,apply,1);
+        touches=0;
+        Sea::Move(0,0,1,0,3,apply,1);
+        Verify(touches==5 && sonar[0]==2 && sonar[4]==2 && sonar[3*512]==0,
+            "sonar updates only changed edge cells with overlap");
+        Sea::Coverage(1,0,3,apply,-1);
+        Verify(sonar[0]==1 && sonar[4]==1,"removing one sensor preserves another");
+        int tx=-1,ty=-1;
+        Verify(Sea::FindSurface(0,0,tx,ty,[](int x,int y){return x+y>=2;},
+            [](int x,int){return x==0;}) && tx==0 && ty==2,"surfacing avoids blocked rays and map edges");
+        tx=ty=-1;
+        Verify(!Sea::FindSurface(511,511,tx,ty,[](int,int){return false;},
+            [](int,int){return false;}),"submarine never surfaces through a fully blocked corner");
+        Flight::Point point{};
+        bool correct=true;
+        for (int x=-1;x<=1;++x) for (int y=-1;y<=1;++y) {
+            if (!x && !y) continue;
+            auto at=[&](int i) {return Flight::Point{30+x*i,30+y*i};};
+            const auto expected=at(x && y ? 6 : 7);
+            correct=correct && Flight::Next(at(0),at(12),at(5),at(2),2,point) &&
+                point.x==expected.x && point.y==expected.y &&
+                !Flight::Next(at(0),at(12),at(0),at(11),0,point);
+        }
+        Verify(correct && !Flight::Next({0,0},{0,0},{7,9},{0,0},0,point) &&
+            Flight::Next({0,0},{30,40},{3,4},{0,0},5,point) && point.x==6 && point.y==8,
+            "directed strafing projects in eight directions and stops short of exit");
+        Verify(Flight::Next({10,10},{110,11},{60,50},{59,10},1,point) && point.x==61 && point.y==11 &&
+            Flight::Next({110,11},{10,10},{60,50},{61,11},1,point) && point.x==59 && point.y==10 &&
+            Flight::Next({10,10},{11,110},{50,60},{10,59},1,point) && point.x==11 && point.y==61,
+            "directional shallow and steep routes project onto their original ray in both headings");
+        Verify(Flight::Closest(500,500,false)==2 && Flight::Closest(500,500,true)==14 &&
+            Flight::Radius(1280,100,1)==4101 && Flight::Radius(1280,100,16)==1280,
+            "orbit starts near the aircraft and respects the available turn rate");
+        const auto last=Flight::Formation({510,511},{511,511},255,256);
+        Verify(last.x==511 && last.y==511 && Flight::Formation({12,4},{2,4},1,3).x==7 &&
+            Flight::Formation({5,7},{8,7},4,6).y==8,"formation wraps short rows and stays on the grid");
+        Verify(ObserverCards::Front(0x80000003u,3)==0x80000000u &&
+            ObserverCards::Front(2,2)==0 && ObserverCards::Front(3,0)==3,
+            "fog fronts advance independently for each house");
+    }
+    Verify(Heading::GuideScale("")==1. && Heading::GuideScale("nan")==1. &&
+        Heading::GuideScale("2.5x")==1. && Heading::GuideScale("2.5")==2.5 &&
+        Heading::GuideScale("0")==.25 && Heading::GuideScale("5")==4.,
+        "guide scale rejects malformed input and clamps authored values");
+    {
+        using GroundStack=GameExtensions::Environment::Layers;
+        using GameExtensions::Environment::PlatformPassage;
+        Verify(PlatformPassage(true,true,true,true,false) &&
+            !PlatformPassage(false,true,true,true,false) && !PlatformPassage(true,false,true,true,false) &&
+            !PlatformPassage(true,true,false,true,false) && !PlatformPassage(true,true,true,false,false) &&
+            !PlatformPassage(true,true,true,true,true),
+            "platform water lane excludes ice, disabled depth, surfaced hulls, denied crossing and bridge decks");
+        GroundStack layers;
+        Verify(layers.Put({"A",10,20}) && layers.Put({"B",12,50}) &&
+            !layers.Put({"C",1,30},false) && layers.Put({"A",8,60},false) &&
+            layers.stack.size()==2 && layers.wake==50,
+            "refresh moves one layer and cancels its previous deadline");
+        layers.Expire(20);
+        Verify(layers.Damage(2,false,false) && layers.stack.back().hp==6 &&
+            layers.stack.front().hp==12 && layers.ValidState(),"only the exposed layer takes damage");
+        auto saved=layers;
+        saved.Expire(50);
+        Verify(saved.stack.size()==1 && saved.stack.back().hp==6 && saved.wake==60,
+            "a buried layer still expires independently");
+        Verify(layers.Damage(0,true,false) && layers.stack.size()==1 && layers.stack.back().hp==12 &&
+            layers.wake==50,"breaking the top reveals the original layer");
+        layers.Put({"C",10,GroundStack::never});
+        Verify(layers.Damage(0,false,true) && layers.stack.empty(),"restore removes the entire stack");
+        layers.Retry(25);
+        Verify(layers.ValidState() && layers.wake==55,"an occupied cell retries restoration");
+        auto pending=layers;
+        pending.Expire(55);
+        pending.Retry(55);
+        Verify(pending.ValidState() && pending.stack.empty() && pending.wake==85,
+            "loaded pending recovery retries without resurrecting a destroyed layer");
+        Verify(layers.Put({"D",1,GroundStack::never}) && layers.wake==GroundStack::never &&
+            layers.ValidState(),"replacement cancels a pending restoration");
+        saved.stack.push_back(saved.stack.front());
+        Verify(!saved.ValidState(),"duplicate profiles rejected in a loaded cell");
+        saved.stack.pop_back();
+        ++saved.wake;
+        Verify(!saved.ValidState(),"stale timer rejected in a loaded cell");
+        GroundStack ice;
+        Verify(ice.Put({"lake",100,GroundStack::never,1}) &&
+            !ice.LoadIce(1.5,2.,4.,90,100) && ice.LoadIce(2.,2.,4.,90,100) &&
+            ice.stack.back().cracked && ice.wake==190 && ice.ValidState(),
+            "vehicle load starts one ice timer");
+        auto restored=ice;
+        Verify(!restored.LoadIce(3.,2.,4.,90,130) && restored.wake==190 &&
+            restored.LoadIce(4.,2.,4.,90,140) && restored.wake==140,
+            "light loads cannot extend cracked ice and heavy loads break it");
+        restored.Expire(140);
+        Verify(restored.stack.empty() && ice.Put({"lake",100,300,1}) &&
+            !ice.stack.back().cracked && ice.wake==300 && ice.ValidState(),
+            "refreezing clears cracks and previous expiry");
+        ice.stack.back().ice=0;
+        ice.stack.back().cracked=1;
+        Verify(!ice.ValidState(),"reject cracked non-ice layer");
+        GroundStack deck;
+        Verify(deck.Put({"platform",100,GroundStack::never}) && !deck.LoadIce(100.,2.,4.,90,1) &&
+            deck.wake==GroundStack::never && !deck.stack.back().cracked,
+            "platform remains immune to ice weight thresholds");
+        using namespace GameExtensions::SiteValues;
+        Verify(ScaledPower(100,.5,1.,10.)==60 && ScaledPower(100,.5,0.,10.)==110 &&
+            ScaledPower(100,.2,2.,10.)==10 && ScaledPower(3,.5,1.,0.)==1,
+            "damage factor applies once before flat enhancer amount");
+        Verify(Delay(40,true,0,false,false)==0 && Delay(0,true,20,false,true)==20 &&
+            Delay(40,true,20,true,true)==0 && CapturePercent(10,30,25)==50 &&
+            CapturePercent(10,30,40)==100, "building override, neutral bypass and entry timing");
+    }
+    int rows=0;
+    int covered=0,segments=0;
+    Environment::GroundTiles(128,128,-60,0,121,[&](int x,int y,int start,int length) {
+        Verify(start==covered-60 && length>0,"projected footprint has no gaps");
+        for (int at=start;at<start+length;++at)
+            Verify(x==int(std::floor(.5+at/60.)) && y==int(std::floor(.5-at/60.)),
+                "spotlight edge split matches pixel projection");
+        covered+=length;
+        ++segments;
+    });
+    Verify(covered==121 && segments<8,"spotlight visits tile spans, not pixels");
+    auto paint=[&](int,int y,int width,int) {
+        Verify(y>=-2 && y<2 && width>0,"beam clips each scanline");
+        ++rows;
+    };
+    Environment::Beam(0,0,100,0,20,10,-2,2,paint);
+    Verify(rows==4,"horizontal beam reaches the screen clip");
+    Environment::Beam(0,0,0,0,20,10,-2,2,paint);
+    Verify(rows==4,"source within its ellipse does not emit inverted spans");
+    if (Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1)) {
+        const auto previousResolver=LooseAssets::resolve;
+        LooseAssets::resolve=[](const char* name,void* buffer,int size) noexcept {
+            if (!name || strcmp(name,"art/fixture.shp")) return 0;
+            if (!buffer) return 4;
+            if (size!=4) return 0;
+            memcpy(buffer,"unit",4);
+            return 4;
+        };
+        CCFileClass art("art/fixture.shp");
+        Verify(art.Is_Available() && art.Size()==4 && art.Open(FileClass::READ),
+            "art stream opens a read-only package asset");
+        LooseAssets::resolve=nullptr;
+        char bytes[5]{};
+        Verify(art.Read(bytes,4)==4 && !strcmp(bytes,"unit") && art.Seek(-2,SEEK_END)==2 &&
+            art.Read(bytes,2)==2 && bytes[0]=='i',"package copy keeps seek and read after provider disconnect");
+        art.Close();
+        Verify(!art.Is_Open() && !art.Is_Available(),"closing a package stream releases its owned copy");
+        LooseAssets::resolve=[](const char* name,void* buffer,int size) noexcept {
+            if (!name || (strcmp(name,"art/fixture.wav") && strcmp(name,"art/fixture.csf"))) return 0;
+            if (!buffer) return -4;
+            if (size!=4) return 0;
+            memcpy(buffer,"data",4);
+            return strcmp(name,"art/fixture.csf") ? 4 : 0;
+        };
+        CCFileClass audio("art/fixture.wav"),broken("art/fixture.csf");
+        Verify(audio.Size()==4 && audio.Open(FileClass::READ) && audio.Read(bytes,4)==4 &&
+            !memcmp(bytes,"data",4),"nonpreferred passive data falls back to a package stream");
+        Verify(!broken.Open(FileClass::READ) && !broken.Is_Open(),
+            "failed package read clears a partially filled resident buffer");
+        audio.Close();
+        using YR::ArchiveAssets::Classify;
+        using YR::ArchiveAssets::Kind;
+        Verify(Classify("strings.CSF")==Kind::Data && Classify("movie.BIK")==Kind::Data &&
+            Classify("rules.ini")==Kind::NativeOnly && Classify("code.lua")==Kind::NativeOnly &&
+            Classify("game.exe")==Kind::NativeOnly,"passive file tier excludes configuration and code");
+        LooseAssets::resolve=previousResolver;
+        CCINIClass files, unrelated;
+        files.Put_String("GlobalControls","Files.IgnoreRoot","Test.shp, Pack.MIX, sub/image.shp");
+        LooseAssets::Configure(files,true);
+        const auto index=LooseAssets::current.load();
+        Verify(index && index->names.size()==1,"resource filter excludes paths and containers");
+        if (index) {
+            const auto name=YR::Unicode::Utf8(index->directory+L"test.SHP");
+            const auto nested=YR::Unicode::Utf8(index->directory+L"sub\\test.shp");
+            LooseAssets::Configure(unrelated,false);
+            Verify(LooseAssets::Blocked(name.c_str()) && !LooseAssets::Blocked(nested.c_str()),
+                "only a loose file at the executable root is ignored");
+            files.Put_String("GlobalControls","Files.IgnoreRoot","none");
+            LooseAssets::Configure(files,false);
+            Verify(!LooseAssets::Blocked(name.c_str()),"new global layer replaces the entire list");
+        }
+        LooseAssets::Publish();
+    }
+    if (!Lookup<YR_ControlPolicyV1>(YR_CONTROL_POLICY_SERVICE,1)) return;
+    const auto oldType=Session.Type;
+    const auto prior=Map.IsTargettingMode;
+    Session.Type=GAME_NORMAL;
+    Map.IsTargettingMode=SUPER_NONE;
+    HouseClass other(player.Class);
+    other.IsHuman=other.IsPlayerControl=false;
+    other.IsAITriggersOn=other.IsBaseBuilding=true;
+    RuleINI->Put_String("General","CampaignControl.Enabled","yes");
+    RuleINI->Put_String("General","TestMode.Enabled","yes");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(Control::Execute(YR_TAKE_ACTION,other.HeapID) && PlayerPtr==&other &&
+        !other.IsAITriggersOn && !other.IsBaseBuilding && Control::Validate(),
+        "campaign action transfers local orders and suspends the destination AI");
+    const auto savedControl=other.LocalControl;
+    other.LocalControl.Saved=false;
+    Verify(!Control::Validate(),"campaign transfer requires the controlled AI snapshot");
+    other.LocalControl=savedControl;
+    other.LocalControl.Home=other.HeapID;
+    Verify(!Control::Validate(),"restored takeover cannot return to itself");
+    other.LocalControl=savedControl;
+    other.IsAITriggersOn=true;
+    Verify(!Control::Validate(),"restored takeover rejects an active AI on the controlled house");
+    other.IsAITriggersOn=false;
+    Verify(Control::Validate() && !Control::Execute(YR_TEST_TOGGLE),"test mode cannot overlap control transfer");
+    Map.IsTargettingMode=SuperWeaponType(0);
+    Verify(!Control::Execute(YR_RETURN_ACTION) && PlayerPtr==&other,"routing cannot change during aiming");
+    Map.IsTargettingMode=SUPER_NONE;
+    Verify(Control::Execute(YR_RETURN_ACTION) && PlayerPtr==&player && !other.IsHuman &&
+        !other.IsPlayerControl && other.IsAITriggersOn && other.IsBaseBuilding && Control::Validate(),
+        "return restores the original house and AI options");
+    {
+        HouseClass third(player.Class);
+        third.IsHuman=third.IsPlayerControl=false;
+        third.IsAITriggersOn=false;
+        third.IsBaseBuilding=true;
+        other.Credits=137;
+        third.Credits=251;
+        const int homeCredits=player.Credits;
+        Verify(Control::Execute(YR_TAKE_ACTION,other.HeapID) &&
+            Control::Execute(YR_TAKE_ACTION,other.HeapID) &&
+            Control::Execute(YR_TAKE_ACTION,third.HeapID) && PlayerPtr==&third &&
+            !other.LocalControl.Saved && !other.IsHuman && !other.IsPlayerControl &&
+            other.IsAITriggersOn && other.IsBaseBuilding && !third.IsAITriggersOn &&
+            !third.IsBaseBuilding && third.LocalControl.Home==int(player.HeapID) && Control::Validate(),
+            "1.3 repeated takeover preserves snapshot then resumes only the previous AI");
+        Verify(!Control::Execute(YR_TAKE_ACTION,-1) && PlayerPtr==&third && Control::Validate(),
+            "1.3 invalid destination preserves current takeover and return address");
+        Verify(Control::Execute(YR_RETURN_ACTION) && PlayerPtr==&player &&
+            !third.IsHuman && !third.IsPlayerControl && !third.IsAITriggersOn && third.IsBaseBuilding &&
+            other.Credits==137 && third.Credits==251 && player.Credits==homeCredits && Control::Validate(),
+            "1.3 return restores nondefault AI flags without transferring house funds");
+        Verify(Control::Execute(YR_TAKE_ACTION,other.HeapID),"1.3 prepare defeated destination");
+        Session.Type=GAME_SKIRMISH;
+        other.IsDefeated=true;
+        Control::Defeated(other);
+        Verify(PlayerPtr==&player && !player.LocalControl.Mode && !other.LocalControl.Saved &&
+            !other.IsHuman && other.IsAITriggersOn && other.IsBaseBuilding && Control::Validate(),
+            "1.3 defeated controlled house returns home and releases its AI snapshot");
+        other.IsDefeated=false;
+        Session.Type=GAME_NORMAL;
+    }
+    Verify(!Control::FocusTest(&other) && Control::Execute(YR_TEST_TOGGLE) && other.LocalControl.Saved &&
+        Control::FocusTest(&other) && PlayerPtr==&other && Control::Validate() &&
+        Control::FocusTest(&player) && PlayerPtr==&player && Control::Execute(YR_TEST_TOGGLE) &&
+        !other.LocalControl.Saved && other.IsAITriggersOn,"test control pauses and resumes all eligible houses");
+    RuleINI->Put_String("General","CampaignControl.Enabled","no");
+    RuleINI->Put_String("General","TestMode.Enabled","no");
+    PlayerPtr=&player;
+    ClearScenarioDisplay();
+    Map.IsTargettingMode=prior;
+    Session.Type=oldType;
+}
+
+static void CheckFactorySelection()
+{
+    using namespace GameExtensions;
+    BuildingTypeClass dock("TABDOCK"), overrideType("TABOVERRIDE");
+    dock.ToBuild = RTTI_UNITTYPE;
+    dock.Naval = true;
+    overrideType.ToBuild = RTTI_NONE;
+    CCINIClass map;
+    map.Put_String("General","SetTabBySelectingFactory","yes");
+    map.Put_String("TABOVERRIDE","SetTabBySelecting","5");
+    ConfigureScenarioDisplay(&map);
+    if (Yard::FactoryTabsAvailable()) {
+        Verify(Yard::FactoryPage(dock,0,true) == 4 && Yard::FactoryPage(dock,0,false) == 3,
+            "selected shipyard adapts to six or four categories");
+        Verify(Yard::FactoryPage(overrideType,0,true) == 5 && Yard::FactoryPage(overrideType,0,false) == -1,
+            "map can override a non-factory without selecting an invalid native tab");
+    } else {
+        Verify(Yard::FactoryPage(dock,0,true) == -1, "absent category provider leaves tabs alone");
+    }
+    ClearScenarioDisplay();
+    Verify(Yard::FactoryPage(dock,0,true) == -1, "clear discards selection policy");
+    map.Put_String("General","SetTabBySelectingFactory","no");
+    ConfigureScenarioDisplay(&map);
+    Verify(Yard::FactoryPage(overrideType,0,true) == -1, "disabled selection ignores map override");
+    ClearScenarioDisplay();
+}
 
 static void CheckYardUI(HouseClass& player)
 {
     using namespace GameExtensions;
+    CheckFactorySelection();
+    CheckControlAndResources(player);
+    const auto start = AllCommands.Count();
+    YR::Display::RegisterZoomCommands();
+    const auto* cuts = Lookup<YR_CameraActionV1>(YR_CAMERA_ACTION_SERVICE,1);
+    const bool fit = cuts && cuts->cut;
+    Verify(AllCommands.Count() == start + (fit ? 4 : 3) &&
+        !strcmp(AllCommands[start]->Get_Unique_Name(),"Tactical Zoom In") &&
+        !strcmp(AllCommands[start+1]->Get_Unique_Name(),"Tactical Zoom Out") &&
+        !strcmp(AllCommands[start+2]->Get_Unique_Name(),"Tactical Zoom Reset") &&
+        (!fit || !strcmp(AllCommands[start+3]->Get_Unique_Name(),"Tactical Zoom Fit Map")),
+        "tactical zoom command bindings follow available camera actions");
     // The local-only action must complete even if the peer DLL is absent.
     TActionClass action;
     action.Action = TActionType(YR_YARD_MAP_ACTION);
     action.TriggerRect.X = 1;
     action.Data.Value = 0;
-    SideClass allied("GDI"), soviet("Nod");
+    SideClass allied("GDI"), soviet("Nod"), third("ThirdSide");
     const auto original = Scen->PlayerSideIndex;
     Scen->PlayerSideIndex = 0;
     Verify(action(&player,nullptr,nullptr,Cell(0,0)), "yard action completes independently of the renderer");
     if (!Yard::Available()) {
         Verify(YardSkin(0) == 0, "Phobos alone uses home skin");
+        Verify(!Yard::Effects() && !Yard::Layout().enabled, "Phobos alone keeps native sidebar effects");
         Scen->PlayerSideIndex = original;
         return;
     }
@@ -29,12 +650,19 @@ static void CheckYardUI(HouseClass& player)
     map.Put_String("General","Sidebar.YardSkinDuration","2000");
     map.Put_String("AI","BuildConst","GACNST,NACNST");
     ConfigureScenarioDisplay(&map);
+    Verify(Yard::Effects()!=nullptr, "companion HUD enables local sidebar settings");
     Verify(YardSkin(0) == 1 && Scen->PlayerSideIndex == 0, "opening map action selects visual side without changing player");
+    action.TriggerRect.X = 2;
+    Verify(action(&player,nullptr,nullptr,Cell(0,0)) && YardSkin(0) == 1, "next side waits for the first sweep");
+    action.TriggerRect.X = 999;
+    Verify(action(&player,nullptr,nullptr,Cell(0,0)) && YardSkin(0) == 1, "invalid request does not replace the queued side");
     Yard::BeginFrame(GetTickCount()+1000,1080);
     const auto edge = Yard::Boundary(0,1);
     Verify(Yard::Source(1) == 0 && Yard::Source(0) == -1 && edge >= 540 && edge <= 660 && Yard::Boundary(1,0) < 0, "one moving boundary shared by HUD components");
     Yard::BeginFrame(GetTickCount()+2100,1080);
-    Verify(Yard::Boundary(0,1) < 0 && YardSkin(0) == 1, "completed transition remains on target skin");
+    Verify(Yard::Boundary(0,1) < 0 && YardSkin(0) == 2 && Yard::Source(2) == 1, "queued transition starts from the previous target");
+    Yard::BeginFrame(GetTickCount()+4200,1080);
+    Verify(Yard::Boundary(1,2) < 0 && YardSkin(0) == 2, "completed transition remains on target skin");
     action.TriggerRect.X = -1;
     Verify(action(&player,nullptr,nullptr,Cell(0,0)) && YardSkin(1) == 0, "map action -1 restores player skin");
     ClearScenarioDisplay();
@@ -57,6 +685,7 @@ static void CheckYardUI(HouseClass& player)
     yard.Class = nullptr;
     ClearScenarioDisplay();
     Verify(YardSkin(7) == 7, "scenario clear discards skin");
+    Verify(!Yard::Effects() && !Yard::Layout().enabled, "scenario clear discards sidebar effects");
     Scen->PlayerSideIndex = original;
 }
 

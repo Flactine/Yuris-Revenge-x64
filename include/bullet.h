@@ -75,6 +75,9 @@ class BulletClass : public ObjectClass
 		void Detonate(Coord const & coord);
 		void InitScalable(void);
 		WeaponTypeClass * Get_Weapon_Type(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TechnoClass* Firing_Unit() const { return Payback; }
+#endif
 		void Shrapnel(void);
 		void NukeMaker(void);
 		void ApplyRadiationToCell(Cell cell, int radius, int amount);
@@ -136,6 +139,7 @@ class BulletClass : public ObjectClass
 		int Range;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int MissileIndex;
+		bool ReflectedShot;
 #endif
 
 		static DynamicVectorClass<BulletClass *> Array;

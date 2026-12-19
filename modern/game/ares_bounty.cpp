@@ -70,8 +70,10 @@ namespace {
 struct Notice {
     Coord Location;
     int Start;
-    wchar_t Text[24];
+    wchar_t Text[96];
+    unsigned Color;
     bool Gain;
+    int dx,dy;
 };
 constexpr unsigned Capacity = 64;
 Notice notices[Capacity];
@@ -86,7 +88,9 @@ void Show(Coord const &where, int amount)
     auto &n = notices[(first + size++) % Capacity];
     n.Location = where;
     n.Start = Frame;
+    n.dx=n.dy=0;
     n.Gain = amount > 0;
+    n.Color=n.Gain ? 0x00ff00 : 0xff0000;
     const long long value = amount;
     swprintf_s(n.Text, L"%lc$%lld", n.Gain ? L'+' : L'-', n.Gain ? value : -value);
 }
@@ -136,6 +140,24 @@ void Award(TechnoClass &victim, TechnoClass const &killer)
 
 void Clear() { first = size = 0; }
 
+void Resource(TechnoClass* unit,const wchar_t* text,unsigned color,int dx,int dy)
+{
+    if (!unit || unit->IsInLimbo || unit->Visual_Character()==VISUAL_HIDDEN) return;
+    ResourceAt(unit->PositionCoord,text,color,dx,dy);
+}
+
+void ResourceAt(const Coord& where,const wchar_t* text,unsigned color,int dx,int dy)
+{
+    if (!text || !*text || !GameExtensions::Income_Visible(where)) return;
+    if (size==Capacity) { first=(first+1)%Capacity; --size; }
+    auto& n=notices[(first+size++)%Capacity];
+    n.Location=where;
+    n.Start=Frame;
+    n.dx=dx;n.dy=dy;
+    n.Color=color;
+    wcsncpy_s(n.Text,text,_TRUNCATE);
+}
+
 void Draw(Tactical &view)
 {
     while (size && static_cast<unsigned>(Frame - notices[first].Start) >= 30) {
@@ -146,8 +168,9 @@ void Draw(Tactical &view)
         auto &n = notices[(first + i) % Capacity];
         Point2D pos;
         if (!view.Coord_To_Pixel(n.Location, pos) || Map.Is_Shrouded(n.Location)) continue;
+        pos.X+=n.dx;pos.Y+=n.dy;
         pos.Y -= 12 + (Frame - n.Start) / 2;
-        const auto color = DSurface::Build_Hicolor_Pixel(n.Gain ? RGBClass(0, 255, 0) : RGBClass(255, 0, 0));
+        const auto color = DSurface::Build_Hicolor_Pixel(RGBClass((n.Color>>16)&255,(n.Color>>8)&255,n.Color&255));
         Simple_Text_Print_Wide(n.Text, LogicalSurface, &TacticalRect, &pos, color, 0, (TextPrintType)0x149, 1);
     }
     // Reuse the same screen-space pass without sharing bounty caps or lifetime.

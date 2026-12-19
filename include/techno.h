@@ -43,6 +43,7 @@
 #include "threat.hh"
 #include "zgrad.hh"
 
+struct CounterLedger;
 class ParticleSystemClass;
 class WaveClass;
 class LaserDrawClass;
@@ -50,6 +51,7 @@ class EBolt;
 class WeaponTypeClass;
 class ShapeSet;
 struct WeaponDataStruct;
+struct ObservationBook;
 class AnimClass;
 class TemporalClass;
 class AirstrikeClass;
@@ -125,6 +127,11 @@ class TechnoClass : public RadioClass
 		YR_OBJECT_LINK(BuildingLightClass, MobileLight);
 		bool InitialPayloadApplied;
 		bool CrateCloakable;
+		struct CounterLedger* CounterData;
+		int SpawnParent, SpawnSlot, SpawnDelay, SpawnRounds;
+		unsigned long long SpawnMask;
+		int SquadHead, SquadNext, SquadPlan;
+		YR_OBJECT_LINK(AnimClass, SquadMarker);
 #endif
 		int CurrentWeaponNumber;
 		int CurrentRanking;
@@ -307,6 +314,8 @@ class TechnoClass : public RadioClass
 		void Credit_Kill_Experience(TechnoClass &killer, int points) const;
 		bool OperatorDeactivated, PowerDeactivated;
 		AresEffects::List Effects;
+		ObservationBook* Observations; // Preserve during derived NoInit placement construction.
+		int ShieldProfile, ShieldPoints, ShieldDue;
 #endif
 
 		bool IsSinking;

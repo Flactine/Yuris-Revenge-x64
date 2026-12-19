@@ -3,6 +3,11 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_sw.h"
+#include "extensions/rules_session.h"
+#include "extensions/counter_runtime.h"
+#include "extensions/phase3_rules.h"
+#include "extensions/environment_runtime.h"
+#include "extensions/mission_actions.h"
 #include "game/engine_super.h"
 namespace SWAPI = YR::Common::SuperWeapons;
 #include "ares_triggers.h"
@@ -269,8 +274,10 @@ bool Available(SuperClass const &sw)
     int country = owner.Class->HeapID;
     if ((cfg.Required.Count() && !cfg.Required.Is_In_List(country)) || cfg.Forbidden.Is_In_List(country)) return false;
     if (auto aux = sw.Class->AuxBuilding; aux && !owner.Has_Building_Prerequisite(aux->HeapID)) return false;
-    for (int i = 0; i < cfg.Negative.Count(); ++i) if (YR::Common::Active(owner, {RTTI_BUILDINGTYPE, cfg.Negative[i]}) > 0) return false;
-    for (int i = 0; i < cfg.Aux.Count(); ++i) if (YR::Common::Active(owner, {RTTI_BUILDINGTYPE, cfg.Aux[i]}) > 0) return true;
+    for (int i = 0; i < cfg.Negative.Count(); ++i) if (YR::Common::Active(owner, {RTTI_BUILDINGTYPE, cfg.Negative[i]}) > 0 ||
+        GameExtensions::Counters::VirtualCount(owner,cfg.Negative[i])>0) return false;
+    for (int i = 0; i < cfg.Aux.Count(); ++i) if (YR::Common::Active(owner, {RTTI_BUILDINGTYPE, cfg.Aux[i]}) > 0 ||
+        GameExtensions::Counters::VirtualCount(owner,cfg.Aux[i])>0) return true;
     return !cfg.Aux.Count();
 }
 
@@ -366,9 +373,16 @@ static int ModeOf(SuperWeaponTypeClass const &type)
     }
 }
 bool IronTarget(SuperWeaponTypeClass const &type) { return ModeOf(type) == Iron; }
+static bool CustomEffect(SuperWeaponTypeClass const &type)
+{
+    // Custom INI types such as Mission have no built-in Special_From_Name
+    // value. Only explicitly configured offline providers claim these IDs.
+    return (type.Type==SUPER_GENERIC_WARHEAD || type.Type==SUPER_NONE) && !type.UseChargeDrain && !type.SW.Amount &&
+        GameExtensions::Counters::Instant(type.Name());
+}
 bool Instant(SuperWeaponTypeClass const &type)
 {
-    return type.SW.UseAI || type.Type == SUPER_HUNTER_SEEKER || type.Type == SUPER_BATTERY ||
+    return CustomEffect(type) || GameExtensions::IsSaveAction(type) || type.SW.UseAI || type.Type == SUPER_HUNTER_SEEKER || type.Type == SUPER_BATTERY ||
         ((type.Type == SUPER_SONAR_PULSE || type.Type == SUPER_PSYCHIC_REVEAL) && type.SW.Radius == -1);
 }
 
@@ -822,6 +836,7 @@ bool Engine::End(SuperClass &sw)
     if (sw.Class->Type == SUPER_BATTERY) AresPowers::Battery(sw,false);
     AresSW::Announce(sw,sw.ChronoMapCoords,false);
     if (sw.IsOneTime) { sw.IsOneTime = false; sw.Lose(); }
+    GameExtensions::Counters::RestoreQueuedUse(sw);
     return true;
 }
 
@@ -889,6 +904,7 @@ Result Engine::ExecuteMapStrike(SuperClass &action, Cell const &cell)
         if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
     } else if (!Execute(action, cell, false)) return Result::Rejected;
     if (warp) sw.House->ChronoSourceIndex = -1;
+    GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     Visual(sw, cell);
     Notify(sw, AresSW::Launch);
     if (!deferred && kind != SUPER_LIGHTNING_STORM && kind != SUPER_PSYCHIC_DOMINATOR)
@@ -901,32 +917,53 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
 {
     using namespace AresSW;
     Cell cell = target;
-    bool warp = action.Class->Type == SUPER_CHRONO_WARP;
+    const bool save = GameExtensions::IsSaveAction(*action.Class);
+    bool warp = !save && action.Class->Type == SUPER_CHRONO_WARP;
     auto source = warp ? AresPowers::ChronoSource(action) : &action;
     if (!source || source->Firing || !Held(*source) || source->IsSuspended) return Result::Rejected;
     auto &sw = *source;
     auto &cfg = sw.Class->SW;
     if (!automatic && cfg.Auto && !cfg.Manual) return Result::Rejected;
-    if (sw.ChargeDrainState == SuperClass::FIRESTORM_ON) {
+    if (!save && sw.ChargeDrainState == SuperClass::FIRESTORM_ON) {
         if (automatic || sw.Class->SWUnstoppable) return Result::Rejected;
         return End(sw) ? Result::Ended : Result::Rejected;
     }
-    if (!Ready(sw) || !SWAPI::Available(sw)) return Result::Rejected;
+    const bool manualSave = save && sw.House->Is_Human_Player() && !automatic;
+    if ((!manualSave && !Ready(sw)) || !SWAPI::Available(sw)) return Result::Rejected;
     if (!Affordable(sw)) {
         if (player) Notify(sw,NoFunds);
         return Result::Rejected;
     }
-    bool pick = !warp && (automatic || (cfg.UseAI && sw.House->Is_Human_Player()));
+    if (GameExtensions::Counters::Active(YR_CT_SUPER_CHECK) &&
+        (GameExtensions::Counters::Run(YR_CT_SUPER_CHECK,sw.House,sw.Class->Name())&YR_CT_DENY))
+        return Result::Rejected;
+    if (save) {
+        if ((!sw.House->Is_Human_Player() && !cfg.AI) ||
+            !GameExtensions::MissionActions::RequestSuperSave()) return Result::Rejected;
+        if (manualSave && !sw.IsOneTime) {
+            struct SaveGuard {
+                SuperClass& source;
+                ~SaveGuard() { source.Firing=false; }
+            } guard{sw};
+            sw.Firing=true;
+            if (GameExtensions::Counters::Active(YR_CT_SUPER))
+                GameExtensions::Counters::Run(YR_CT_SUPER,sw.House,sw.Class->Name(),nullptr,nullptr,1);
+            GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
+            return Result::Activated;
+        }
+    }
+    const bool custom = !save && !warp && CustomEffect(*sw.Class);
+    bool pick = !custom && !save && !warp && (automatic || (cfg.UseAI && sw.House->Is_Human_Player()));
     // A two-step target requires a paired warp command. Never generate
     // repeated source selections in the automatic update loop.
-    if (automatic && sw.Class->Type == SUPER_CHRONO_SPHERE) return Result::Rejected;
+    if (!save && automatic && sw.Class->Type == SUPER_CHRONO_SPHERE) return Result::Rejected;
     if (pick && !Pick(sw,cell)) {
         if (player) Notify(sw,CannotFire);
         return Result::Rejected;
     }
     bool firestorm = sw.Class->Type == SUPER_FIRESTORM;
     bool battery = sw.Class->Type == SUPER_BATTERY;
-    bool noCell = battery || firestorm || sw.Class->Type == SUPER_HUNTER_SEEKER ||
+    bool noCell = custom || save || battery || firestorm || sw.Class->Type == SUPER_HUNTER_SEEKER ||
         (sw.Class->Type == SUPER_EMPULSE && sw.Class->Powers.Self) ||
         ((sw.Class->Type == SUPER_PSYCHIC_REVEAL || sw.Class->Type == SUPER_SONAR_PULSE) && cfg.Radius == -1);
     if (!noCell && (!Map.In_Radar(cell) || (!pick && !Target(action,cell,!sw.House->Is_Human_Player())))) return Result::Rejected;
@@ -935,22 +972,39 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
         ~Guard() { Source.Firing = false; }
     } guard{sw};
     sw.Firing = true;
-    if (!warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player) ? Result::Selected : Result::Rejected;
+    if (!save && !warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player) ? Result::Selected : Result::Rejected;
 
+    // Capture the recipient before Execute can remove or convert the target.
+    HouseClass* counterRecipient=nullptr;
+    if (!noCell && GameExtensions::Counters::Active(YR_CT_SUPER)) {
+        auto& square=Map[cell];
+        if (auto* target=square.Cell_Techno(Point2D(0,0),square.IsUnderBridge))
+            counterRecipient=target->House;
+    }
     bool deferred = sw.Class->Type == SUPER_UNIT_DELIVERY && cfg.Deferment != 0;
-    if (firestorm) {
+    if (save) {
+        // Already queued at the main-loop save point. One-shot grants and
+        // AI orders still consume the normal cost and reset their charge.
+    } else if (firestorm) {
         AresFirestorm::Click(sw);
         if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return Result::Rejected;
     } else if (deferred) {
         if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
+    } else if (custom) {
+        if (!(GameExtensions::Counters::Run(YR_CT_SUPER,sw.House,sw.Class->Name(),nullptr,nullptr,1)&YR_CT_HANDLED))
+            return Result::Rejected;
     } else if (!battery && !Execute(action,cell,player)) {
         if (player) Notify(sw,Abort);
         return Result::Rejected;
     }
     if (warp) sw.House->ChronoSourceIndex = -1;
     Money(*sw.House,cfg.Amount);
+    if (GameExtensions::Environment::bound && cell!=CELL_NONE && Map.In_Radar(cell))
+        GameExtensions::Environment::Impact(cell.As_Coord(),sw.Class->Name(),int(sw.Class->Type),0,0);
+    if (!custom && GameExtensions::Counters::Active(YR_CT_SUPER))
+        GameExtensions::Counters::Run(YR_CT_SUPER,sw.House,sw.Class->Name(),nullptr,nullptr,1,counterRecipient);
     ++sw.ShotsFired;
-    if (sw.Class->UseChargeDrain) {
+    if (!save && sw.Class->UseChargeDrain) {
         sw.ChronoMapCoords = cell;
         sw.NextDrain = Frame + (std::max)(1,cfg.Delay);
         if (!firestorm) {
@@ -968,7 +1022,10 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
             sw.Lose();
             sw.House->IsRecalcNeeded = true;
         }
+        if (!save) GameExtensions::Counters::RestoreQueuedUse(sw);
     }
+    GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
+    if (save) return Result::Activated;
     Visual(sw,cell);
     Notify(sw,AresSW::Launch);
     if (!deferred && sw.Class->Type != SUPER_LIGHTNING_STORM && sw.Class->Type != SUPER_PSYCHIC_DOMINATOR)

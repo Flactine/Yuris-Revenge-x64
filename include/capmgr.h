@@ -29,6 +29,11 @@ class CaptureManagerClass : public AbstractClass
 		int OverloadPipState;
 		TechnoClass * Owner;
 		int OverloadDamageDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int TransferDelay;
+		bool Accept_Control(CaptureManagerClass& sender, int index);
+		void Transfer_AI();
+#endif
 
 		CaptureManagerClass(void);
 		CaptureManagerClass(TechnoClass * owner, int damage, bool infinite);

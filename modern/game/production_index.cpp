@@ -3,14 +3,17 @@
 #include "geometry.h"
 #include "production_index.h"
 #include "extensions/core_delivery.h"
+#include "extensions/upgrade_work.h"
 #include "engine_production.h"
 #include "globals.h"
 #include "_rules.h"
 #include "rules.h"
 #include "house.h"
+#include "houstype.h"
 #include "factory.h"
 #include "unit.h"
 #include "airctype.h"
+#include "builtype.h"
 #include <map>
 #include <optional>
 #include <unordered_map>
@@ -25,14 +28,17 @@ struct Record {
     TechnoClass const *product{};
     HouseClass const *owner{};
     TechnoTypeClass const *type{};
-    bool gatherer{};
+    bool gatherer{},defense{};
     // MSVC allocates buckets even for a default-constructed empty table.
     // Factories without a waiting list need no such allocation.
     std::optional<std::unordered_map<TechnoTypeClass const *, int>> waiting;
     std::int64_t queuedPads{};
     Order padRevision{};
+    Order coreRevision{};
+    int coreSide{-1}, queuedCores{};
 };
 Order lastOrder{};
+std::unordered_map<HouseClass const*,int> defenses;
 std::unordered_map<FactoryClass const *, Record> records;
 // Factories is append-only except for stable erases. The ordinal breaks
 // ties exactly as that vector does, even if a later factory starts first.
@@ -76,6 +82,11 @@ void Unlink(Record &r) {
     if (!r.product) return;
     products.erase({r.owner, r.type, r.order});
     if (r.gatherer) products.erase({r.owner, nullptr, r.order});
+    if (r.defense) {
+        auto it=defenses.find(r.owner);
+        if (it!=defenses.end() && !--it->second) defenses.erase(it);
+        r.defense=false;
+    }
     byProduct.erase(r.product);
     r.product = nullptr;
     r.owner = nullptr;
@@ -105,6 +116,9 @@ int Hidden(HouseClass const &owner, int id) {
     auto it = house->second.find(id);
     return it == house->second.end() ? 0 : it->second;
 }
+bool DefenseBusy(HouseClass const& owner) {
+    return defenses.contains(&owner) || GameExtensions::UpgradeWork::DefenseProduct(owner);
+}
 void Register(FactoryClass &factory) {
     records[&factory].order = ++lastOrder;
 }
@@ -115,6 +129,10 @@ void Remove(FactoryClass &factory) {
     records.erase(it);
 }
 void ProductChanged(FactoryClass &factory) {
+    if (!factory.Get_Object() && GameExtensions::Core::AwaitingExit(factory))
+        GameExtensions::Core::Forget(factory);
+    else if (!factory.Get_Object() && (GameExtensions::Core::Delivery(factory) || GameExtensions::Core::Fabricating(factory)))
+        GameExtensions::Core::Released(factory);
     auto it = records.find(&factory);
     if (it == records.end()) return;
     auto &r = it->second;
@@ -126,6 +144,10 @@ void ProductChanged(FactoryClass &factory) {
     r.product = product;
     r.type = type;
     r.owner = factory.Get_House();
+    // Reuse normal product install, transfer, removal and load reconstruction.
+    // No per-upgrade walk of AI yards or independent factories.
+    r.defense=type->Fetch_RTTI()==RTTI_BUILDINGTYPE && static_cast<const BuildingTypeClass*>(type)->BuildCat==5;
+    if (r.defense) ++defenses[r.owner];
     r.gatherer = product->Fetch_RTTI() == RTTI_UNIT && r.type->ResourceGatherer;
     products.emplace(Key{r.owner, r.type, r.order}, &factory);
     if (r.gatherer) products.emplace(Key{r.owner, nullptr, r.order}, &factory);
@@ -142,6 +164,24 @@ FactoryClass *ProductFactory(TechnoClass const &product) {
     auto it = byProduct.find(&product);
     return it != byProduct.end() ? it->second : nullptr;
 }
+void VisitProgress(HouseClass const &owner, void (*visit)(TechnoTypeClass const &, int)) {
+    int pluginStage=-1;
+    if (const auto* type=GameExtensions::UpgradeWork::DefenseProduct(owner,&pluginStage);
+        type && pluginStage<FactoryClass::STEP_COUNT) visit(*type,pluginStage);
+    // Once per displayed spectator frame. Multiple independent orders can
+    // contribute to the same icon. Read only this house's occupied slots;
+    // maintaining stage buckets for every house would also tax normal play.
+    auto it = products.lower_bound({&owner, nullptr, 0});
+    for (; it != products.end() && std::get<0>(it->first) == &owner; ++it) {
+        if (!std::get<1>(it->first)) continue; // secondary gatherer alias
+        auto &factory = *it->second;
+        const auto *item = factory.Get_Object();
+        if (!item || !item->TClass || item->House != &owner || factory.Is_Suspended()) continue;
+        const int stage = GameExtensions::Core::Delivery(factory)
+            ? GameExtensions::Core::DeliveryStage(factory) : factory.Completion();
+        if (stage >= 0 && stage < FactoryClass::STEP_COUNT) visit(*item->TClass, stage);
+    }
+}
 bool InProduction(TechnoClass const &product) {
     auto *f = ProductFactory(product);
     return f && f->Is_Building();
@@ -157,6 +197,30 @@ void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta) 
     if (!value) r.waiting->erase(&type);
     if (r.padRevision == pads.revision && pads.rules)
         r.queuedPads += std::int64_t(delta) * pads.Weight(&type);
+    if (r.coreRevision && r.coreRevision==GameExtensions::Core::RuleRevision()) {
+        auto* owner=factory.Get_House();
+        if (!owner || !owner->Class || r.coreSide!=int(owner->Class->Side) || !owner->Is_Human_Player())
+            r.coreRevision=0;
+        else if (GameExtensions::Core::Limited(*owner,type)) r.queuedCores+=delta;
+    }
+}
+int QueuedCores(FactoryClass &factory) {
+    const auto it=records.find(&factory);
+    auto* owner=factory.Get_House();
+    if (it==records.end() || !it->second.waiting || !owner || !owner->Class) return 0;
+    auto& r=it->second;
+    const auto revision=GameExtensions::Core::RuleRevision();
+    if (r.coreRevision!=revision || r.coreSide!=int(owner->Class->Side)) {
+        // One pass over distinct waiting types in this shared lane on first
+        // demand after rule change or restore. No saved quota, and a map may
+        // have replaced the carrier policy. Further queue edits apply deltas.
+        r.coreRevision=revision;
+        r.coreSide=int(owner->Class->Side);
+        r.queuedCores=0;
+        for (const auto& [type,n]:*r.waiting)
+            if (GameExtensions::Core::Limited(*owner,*type)) r.queuedCores+=n;
+    }
+    return r.queuedCores;
 }
 int Waiting(FactoryClass const &factory, TechnoTypeClass const *type) {
     auto it = records.find(&factory);
@@ -186,6 +250,7 @@ std::int64_t Pads(HouseClass const &owner, FactoryClass const *factory) {
     return it->second + r.queuedPads + pads.Weight(r.type);
 }
 void Forget(HouseClass const &owner) {
+    GameExtensions::Core::Forget(owner);
     hidden.erase(&owner);
     pads.active.erase(&owner.AAQuantity);
     // Only this house's surviving orders on teardown. Unlink also erases
@@ -193,11 +258,13 @@ void Forget(HouseClass const &owner) {
     while (true) {
         auto it = products.lower_bound({&owner, nullptr, 0});
         if (it == products.end() || std::get<0>(it->first) != &owner) break;
+        GameExtensions::Core::Forget(*it->second);
         Unlink(records.at(it->second));
     }
 }
 void Clear() {
     GameExtensions::Core::Clear();
+    defenses.clear();
     records.clear();
     products.clear();
     byProduct.clear();

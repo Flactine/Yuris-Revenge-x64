@@ -111,6 +111,11 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	if (IsVariableComparison(Event))
 		return String[0] && GameExtensions::MapRules::Event(Event, Data.Value, String);
 
+	if (Event==GameExtensions::MapEvents::ShieldBroken)
+		return event==Event && object && object->Is_Techno() && GameExtensions::MapRules::Active() &&
+			GameExtensions::MapEvents::Available() && !static_cast<const TechnoClass*>(object)->ShieldPoints;
+	if (Event==GameExtensions::MapEvents::EffectAttached)
+		return event==Event && GameExtensions::MapEvents::Evaluate(*this,house,object);
 	if (GameExtensions::MapEvents::Ownership(Event))
 		return GameExtensions::MapEvents::Evaluate(*this, house, nullptr);
 	if (GameExtensions::MapEvents::Entry(Event))
@@ -473,8 +478,8 @@ NeedType Event_Needs(TEventType event)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// FA2 code 2 stores the numeric operand in the existing String field.
 	// This also preserves it in Build_INI_Entry and Compute_CRC.
-	if (IsVariableComparison(event) || GameExtensions::MapEvents::Ownership(event) ||
-		GameExtensions::MapEvents::Entry(event)) return NEED_NUMBER_AND_TECHNO;
+	if (event==GameExtensions::MapEvents::ShieldBroken || IsVariableComparison(event) || GameExtensions::MapEvents::Ownership(event) ||
+		GameExtensions::MapEvents::Entry(event) || event==GameExtensions::MapEvents::EffectAttached) return NEED_NUMBER_AND_TECHNO;
 #endif
 	switch (event) {
 		case TEVENT_THIEVED:
@@ -557,6 +562,8 @@ NeedType Event_Needs(TEventType event)
 AttachType Attaches_To(TEventType event)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (event==GameExtensions::MapEvents::ShieldBroken || event==GameExtensions::MapEvents::EffectAttached)
+		return GameExtensions::MapRules::Active() && GameExtensions::MapEvents::Available() ? ATTACH_OBJECT : ATTACH_NONE;
 	if (GameExtensions::MapEvents::Entry(event))
 		return GameExtensions::MapRules::Active() && GameExtensions::MapEvents::Available() ? ATTACH_CELL : ATTACH_NONE;
 	if (GameExtensions::MapEvents::Ownership(event) && !GameExtensions::MapEvents::Available()) return ATTACH_NONE;

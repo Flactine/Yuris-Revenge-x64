@@ -6,8 +6,12 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/observer_sidebar.h"
+#include "game/extensions/heading.h"
+#include "game/extensions/yard_ui.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/site.h"
+#include "game/extensions/core_delivery.h"
 #include "game/extensions/production_lines.h"
 #include "game/extensions/airport.h"
 #include "game/extensions/line_sidebar.h"
@@ -204,7 +208,7 @@ static bool Routed(const TechnoTypeClass* product) {
 }
 static bool NativeReady(const TechnoTypeClass& product, FactoryClass* factory) {
 	return !Filtered() && factory && product.Fetch_RTTI()==RTTI_BUILDINGTYPE &&
-		factory->Has_Completed() && factory->Is_Currently_Producing(&product);
+		factory->Has_Completed() && !Core::AwaitingExit(*factory) && factory->Is_Currently_Producing(&product);
 }
 static bool Click(const TechnoTypeClass& product, FactoryClass* native, bool right, bool shift) {
 	// This path is restricted to unrecorded offline games. Bind to the
@@ -214,6 +218,7 @@ static bool Click(const TechnoTypeClass& product, FactoryClass* native, bool rig
 	if (!Routed(&product)) return Filtered();
 	if (!right && NativeReady(product,native)) return false;
 	auto* active = Lines::Current(*PlayerPtr,product);
+	if (!right && active && Core::AwaitingExit(*active)) return true;
 	if (!right && product.Fetch_RTTI()==RTTI_BUILDINGTYPE && active &&
 		Site::Prompt(active,product.Fetch_Heap_ID())) return true;
 	if (!right && product.Fetch_RTTI() == RTTI_BUILDINGTYPE && active && active->Has_Completed()) {
@@ -314,6 +319,7 @@ void SidebarClass::Init_Clear(void)
 #endif
 #if defined(YR_X64_DX11)
 	YR::Display::quickBar = {};
+	YR::Display::vehiclePages = {};
 #endif
 	BASECLASS::Init_Clear();
 
@@ -384,6 +390,7 @@ static bool Observer_Sidebar()
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A replay viewer has no additional house. Keep the recorded roster intact.
 	if (YR::Spawn::Replay::Spectating() && Session.Type == GAME_SKIRMISH) return true;
+	if (PlayerPtr != DAT_00AC1198 && GameExtensions::ObserverCards::RosterObserver()) return true;
 #endif
 	return PlayerPtr == DAT_00AC1198;
 }
@@ -430,8 +437,9 @@ static bool Sidebar_Grid_Temps(void)
 
 static int Sidebar_Grid_Resolve_Columns(void)
 {
-	const int columns = YR::Display::Sidebar_Columns_Configured();
-	if (columns <= YR::Display::SidebarColumnsMin) return 2;
+	const auto& layout = GameExtensions::Yard::Layout();
+	const int columns = layout.enabled && !layout.overlay ? layout.columns : YR::Display::Sidebar_Columns_Configured();
+	if (columns == YR::Display::SidebarColumnsMin) return 2;
 	if (Debug_Map || (PlayerPtr != nullptr && Observer_Sidebar())) return 2;
 	if (!Sidebar_Grid_Temps()) return 2;
 	return columns;
@@ -449,7 +457,7 @@ static int Sidebar_Grid_Row_Height(void)
 
 static bool Sidebar_Grid_Scaled(void)
 {
-	return Sidebar_Grid_Columns() > YR::Display::SidebarColumnsMin;
+	return Sidebar_Grid_Columns() != YR::Display::SidebarColumnsMin;
 }
 
 static int Sidebar_Grid_Frame_Width(void)
@@ -492,7 +500,7 @@ static void Sidebar_Grid_Ensure_Frame(void)
 	if (Sidebar_GridFrameReady) return;
 	if (!Sidebar_GridFrame || !SidebarClass::SidebarMiddleShape || !SidebarDrawer) return;
 	Sidebar_GridFrame->Fill(0);
-	Draw_Shape(*Sidebar_GridFrame, *SidebarDrawer, SidebarClass::SidebarMiddleShape, 0,
+	Draw_Shape(*Sidebar_GridFrame, *GameExtensions::Yard::PanelPalette(), GameExtensions::Yard::PanelShape(SidebarClass::SidebarMiddleShape), 0,
 		Point2D(-22, 0), Rect(0, 0, DAT_00B0B4FC, 50), SHAPE_WIN_REL);
 	Sidebar_GridFrameReady = true;
 }
@@ -503,10 +511,10 @@ static void Sidebar_Grid_Prepare_Edges(void)
 	const int rightX = 22 + 2 * DAT_00B0B4FC;
 	const int rightWidth = YR::Display::SidebarDesignWidth - rightX;
 	Sidebar_GridLeft->Fill(0);
-	Draw_Shape(*Sidebar_GridLeft, *SidebarDrawer, SidebarClass::SidebarMiddleShape, 0,
+	Draw_Shape(*Sidebar_GridLeft, *GameExtensions::Yard::PanelPalette(), GameExtensions::Yard::PanelShape(SidebarClass::SidebarMiddleShape), 0,
 		Point2D(0, 0), Rect(0, 0, 22, 50), SHAPE_WIN_REL);
 	Sidebar_GridRight->Fill(0);
-	Draw_Shape(*Sidebar_GridRight, *SidebarDrawer, SidebarClass::SidebarMiddleShape, 0,
+	Draw_Shape(*Sidebar_GridRight, *GameExtensions::Yard::PanelPalette(), GameExtensions::Yard::PanelShape(SidebarClass::SidebarMiddleShape), 0,
 		Point2D(-rightX, 0), Rect(0, 0, rightWidth, 50), SHAPE_WIN_REL);
 }
 
@@ -522,7 +530,7 @@ static void Sidebar_Grid_Ensure_Screen(int rows)
 {
 	const int columns = Sidebar_Grid_Columns();
 	const int scale = YR::Display::Sidebar_Scale_Percent();
-	const bool wanted = columns > YR::Display::SidebarColumnsMin && !YR::Display::Sidebar_Scale_Native()
+	const bool wanted = columns != YR::Display::SidebarColumnsMin && !YR::Display::Sidebar_Scale_Native()
 		&& DAT_00B0B4FC > 0 && DAT_00B0B4F8 > 0 && rows > 0;
 	if (!wanted) {
 		Sidebar_GridScreenActive = false;
@@ -1168,6 +1176,10 @@ bool SidebarClass::FUN_006A6290(int control)
 // FUNCTION: GAMEMD 0x006A6300
 bool SidebarClass::Add(RTTIType type, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Debug_Map && type==RTTI_BUILDINGTYPE && GameExtensions::UpgradeWork::Hidden(id) &&
+		PlayerPtr && !PlayerPtr->Factory_Producing_This(BuildingTypes[id])) return false;
+#endif
 	if (!Debug_Map) {
 		int previous = FUN_006ABD10();
 		int tab = GetObjectTabIdx(type, id, false);
@@ -1304,9 +1316,18 @@ static inline int Max_Visible_Cameos(void)
 extern CCToolTip * ToolTips;
 
 #if defined(YR_X64_DX11)
+namespace {
+struct CameoPulses {
+	std::vector<YR::Display::SidebarPulse> cells;
+	uint64_t revision{};
+	unsigned pass{};
+	int tab{-1};
+	bool repaint{}, inproduction{};
+} pulses;
+}
 static bool Is_Sidebar_Command(ShapeButtonClass& button)
 {
-	return SidebarSurface && SidebarDrawer && button.DrawOnSidebar && !button.DrawFaded &&
+	return !GameExtensions::Yard::CustomPanel() && SidebarSurface && SidebarDrawer && button.DrawOnSidebar && !button.DrawFaded &&
 		button.ShapeDrawer == SidebarDrawer && button.Get_Shape_Data() && YR::Display::Can_Queue_Sidebar(*SidebarSurface);
 }
 
@@ -1372,6 +1393,11 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 	// The player may finish and change state inside BASECLASS::Draw_It.
 	YR::Display::Begin_Radar_Movie(!Debug_Map && Map.Is_Playing_Movie());
+	if (IsSidebarActive && !Debug_Map && GameExtensions::Yard::PreparePanel(VisibleRect.Height)) {
+		IsToBlitSidebar = IsForceCompleteRedraw = true;
+		Sidebar_Grid_Reset_Frame();
+		YR::Display::battleHud.mask &= ~(1u << YR::Display::BattleHud::DrawerSlot);
+	}
 #endif
 
 	Surface * old = LogicalSurface;
@@ -1397,7 +1423,11 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 			YR::Display::SidebarPanelScope head(YR::Display::SidebarPanelScope::Head);
 #endif
+#if defined(YR_X64_DX11)
+			GameExtensions::Yard::PaintPanel(SidebarShape, SidebarRect.Y);
+#else
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarShape, 0, Point2D(0, SidebarRect.Y), window, SHAPE_WIN_REL);
+#endif
 
 #if defined(YR_X64_DX11)
 			YR::Display::SidebarPanelScope body(YR::Display::SidebarPanelScope::Body);
@@ -1423,13 +1453,25 @@ void SidebarClass::Draw_It(bool complete)
 #endif
 			{
 				for (int i = 0; i < Max_Visible_Cameos(); i++) {
+#if defined(YR_X64_DX11)
+					GameExtensions::Yard::PaintPanel(SidebarMiddleShape, y);
+#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
+#endif
 					y += (SidebarMiddleShape)->Get_Height();
 				}
 			}
 
+#if defined(YR_X64_DX11)
+			GameExtensions::Yard::PaintPanel(SidebarBottomShape, y);
+#else
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarBottomShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
-			Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)DAT_00B0B474, 0, Point2D(0, y + (SidebarBottomShape)->Get_Height()), window, SHAPE_WIN_REL);
+#endif
+#if defined(YR_X64_DX11)
+			if (!GameExtensions::Yard::PaintPart(GameExtensions::Yard::Part::Addon, *SidebarSurface, *SidebarDrawer,
+				(ShapeSet const *)DAT_00B0B474, 0, 0, y + SidebarBottomShape->Get_Height(), window))
+#endif
+				Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)DAT_00B0B474, 0, Point2D(0, y + (SidebarBottomShape)->Get_Height()), window, SHAPE_WIN_REL);
 		}
 
 #if defined(YR_X64_DX11)
@@ -1460,7 +1502,14 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 	const auto& grid = YR::Display::buildGrid;
 	const unsigned extra = grid.upper.count ? YR::Display::quickBar.tabs & ~(1u << ActiveTabIndex) : 0;
-	if (grid.columns && (complete || Column[ActiveTabIndex].IsToRedraw))
+	if (pulses.tab != ActiveTabIndex || pulses.revision != GameExtensions::Yard::SettingsRevision() ||
+		(!pulses.cells.empty() && !GameExtensions::Yard::Effects())) {
+		if (pulses.repaint) Column[ActiveTabIndex].IsToRedraw = true;
+		pulses = {};
+		pulses.tab = ActiveTabIndex;
+		pulses.revision = GameExtensions::Yard::SettingsRevision();
+	}
+	if (grid.columns && (complete || Column[ActiveTabIndex].IsToRedraw || pulses.repaint))
 		YR::Display::battleHud.mask &= ~(1u << YR::Display::BattleHud::DrawerSlot);
 #endif
 	Column[ActiveTabIndex].Draw_It(IsForceCompleteRedraw);
@@ -1572,6 +1621,9 @@ void SidebarClass::Blit_Sidebar(bool complete)
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Sidebar_Grid_Blit_Overlay(left, top, dest);
+#if defined(YR_X64_DX11)
+			if (VisibleSurface) GameExtensions::Yard::Decorate(*VisibleSurface,dest.X,dest.Y,dest.Width,dest.Height,-top);
+#endif
 #endif
 		};
 		const Rect credits_source(0, 0, SidebarRect.Width, 16);
@@ -1769,6 +1821,9 @@ void SidebarClass::Recalc(void)
 	const int initial = ActiveTabIndex;
 	LineUI::mapped = false;
 	if (PlayerPtr && GameExtensions::RulesActive()) GameExtensions::Lines::AddIcons(*PlayerPtr);
+#if defined(YR_X64_DX11)
+	YR::Display::vehiclePages.Begin();
+#endif
 #endif
 	for (int index = 0; index < STRIPS; index++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1784,6 +1839,10 @@ void SidebarClass::Recalc(void)
 #endif
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	if (GameExtensions::Yard::Layout().six)
+		YR::Display::vehiclePages.Finish(LineUI::Visible(3,Column[3].BuildableCount));
+#endif
 	if (previous || LineUI::Filtered() || mapped || LineUI::mapped) {
 #if defined(YR_X64_DX11)
 		if (changed) YR::Display::quickBar.drag = -1;
@@ -2351,6 +2410,9 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 			} else {
 				FactoryClass * factory = Buildables[index].Factory;
 				if (factory && factory->Has_Completed()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (GameExtensions::Core::AwaitingExit(*factory)) continue;
+#endif
 					TechnoClass * object = factory->Get_Object();
 					if (object && object->Fetch_RTTI() == RTTI_BUILDING) {
 						goto flash;
@@ -2377,7 +2439,8 @@ building:
 			if (changed) {
 				redraw = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-                bool completed = YR::Common::Production::Engine::Orders::State(*factory) == YR::Common::Production::Phase::Ready;
+                bool completed = !GameExtensions::Core::AwaitingExit(*factory) &&
+                    YR::Common::Production::Engine::Orders::State(*factory) == YR::Common::Production::Phase::Ready;
 #else
                 bool completed = factory->Has_Completed();
 #endif
@@ -2608,6 +2671,10 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 	const auto& grid = YR::Display::buildGrid;
 	const bool grouped = grid.columns && !Observer_Sidebar();
 	if (grouped || AllowedToDraw) {
+		const auto* flash = ID == Map.ActiveTabIndex ? GameExtensions::Yard::Effects() : nullptr;
+		if (flash && ((!flash->cameos && !flash->supers) || !flash->boost)) flash = nullptr;
+		const bool animate = flash && pulses.repaint && !IsToRedraw && !complete;
+		if (animate) IsToRedraw = true;
 #else
 	if (AllowedToDraw) {
 #endif
@@ -2622,6 +2689,19 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 
 			bool inproduction = false;
 			int scan = 0;
+#if defined(YR_X64_DX11)
+			const unsigned now = flash ? GetTickCount() : 0;
+			if (flash) {
+				++pulses.pass;
+				pulses.repaint = false;
+				// A pulse-only frame has no state change. Reuse the last real
+				// redraw's in-production result, skipping the strip-wide scan.
+				if (animate) {
+					inproduction = pulses.inproduction;
+					scan = BuildableCount;
+				}
+			}
+#endif
 			if (Observer_Sidebar()) {
 				scan = BuildableCount;
 			}
@@ -2632,6 +2712,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 				}
 			}
 
+#if defined(YR_X64_DX11)
+			if (flash) pulses.inproduction = inproduction;
+#endif
 			int rows = Map.Max_Visible() + (IsScrolling ? 1 : 0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			int columns = Sidebar_Grid_Columns();
@@ -2664,6 +2747,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					int index = (row + TopIndex) * columns + col;
 #if defined(YR_X64_DX11)
 					const int slot = row * columns + col;
+					bool charged = false;
+					if (animate && (size_t(slot) >= pulses.cells.size() || !pulses.cells[slot].running ||
+						pulses.cells[slot].pass + 1 != pulses.pass)) continue;
 					if (grouped) {
 						const auto item = grid.Entry(slot);
 						if (item.tab != ID || unsigned(item.index) >= unsigned(BuildableCount)) continue;
@@ -2719,7 +2805,8 @@ void SidebarClass::StripClass::Draw_It(bool complete)
                                     YR::Common::Production::Sidebar(*PlayerPtr, *obj, inproduction);
                                 if (reason != Reason::BuildingBusy && reason != Reason::NoFactory)
                                     production = reason == Reason::AtLimit;
-                                isbusy = reason != Reason::Allowed;
+                                isbusy = reason != Reason::Allowed ||
+                                    (!independent && GameExtensions::Core::Darken(*PlayerPtr,*obj));
 #else
 								if (obj->Fetch_RTTI() == RTTI_BUILDINGTYPE && inproduction) {
 									isbusy = true;
@@ -2750,6 +2837,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									// factory link issues PLACE events and owns its own lifetime.
 									lineCount = GameExtensions::Lines::Count(*PlayerPtr,*obj);
 									factory = GameExtensions::Lines::Current(*PlayerPtr,*obj);
+									if (!lineCount && !factory) isbusy=GameExtensions::Core::Full(*PlayerPtr,*obj);
 									redraw = true;
 								}
 #endif
@@ -2757,6 +2845,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									production = true;
 									completed = factory->Has_Completed();
 									if (completed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+										if (!GameExtensions::Core::AwaitingExit(*factory))
+#endif
 										state = StringTable::LoadString("TXT_READY", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 3411);
 									} else {
 										redraw = true;
@@ -2818,6 +2909,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							stage = PlayerPtr->SuperWeapon[spc]->Anim_Stage();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							auto *sw = PlayerPtr->SuperWeapon[spc];
+#if defined(YR_X64_DX11)
+							charged = sw->Is_Ready();
+#endif
 							darken = sw->Is_Ready() && !sw->CanFire();
 							redraw = true;
 #else
@@ -2829,6 +2923,24 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						production = false;
 					}
 
+#if defined(YR_X64_DX11)
+					double brightness = 1.0;
+					if (flash && unsigned(slot) < SELECT_STRIDE && unsigned(index) < unsigned(BuildableCount)) {
+						const auto& entry = Buildables[index];
+						const bool special = flash->supers && entry.BuildableType == RTTI_SPECIAL;
+						const bool ready = special ? charged : flash->cameos && obj && (completed || stage >= 54);
+						if ((ready || special) && size_t(slot) >= pulses.cells.size()) pulses.cells.resize(slot + 1);
+						if (size_t(slot) < pulses.cells.size()) {
+							auto& pulse = pulses.cells[slot];
+							const uint64_t key = (uint64_t(entry.BuildableType) << 32) | unsigned(entry.BuildableID);
+							redraw |= pulse.running;
+							brightness = pulse.Sample(*flash, now, pulses.pass, key, ready,
+								entry.BuildableType == RTTI_BUILDINGTYPE, special);
+							redraw |= pulse.running;
+							pulses.repaint |= pulse.running;
+						}
+					}
+#endif
 					Rect rect(0, 0, x + 60, y + 48);
 					if (!redraw) {
 						continue;
@@ -3006,6 +3118,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						}
 					}
 
+#if defined(YR_X64_DX11)
+					if (brightness > 1.0) GameExtensions::Yard::Brighten(*target, Rect(x, y, 60, 48), brightness);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (scaled_cells) {
 						const int cell_x = design_x;
@@ -3200,6 +3315,9 @@ bool SidebarClass::StripClass::Recalc(void)
 
 	bool scroll = false;
 	int max_visible = Map.GetVisibleCameoCount();
+#if defined(YR_X64_DX11)
+	const bool classify = ID == 3 && GameExtensions::Yard::Layout().six;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int columns = Sidebar_Grid_Columns();
 #else
@@ -3247,8 +3365,16 @@ bool SidebarClass::StripClass::Recalc(void)
 		// particular SelectedOnly is a view filter, not a build restriction.
 		if (ok || LineUI::selectionOnly) {
 			const bool hidden = tech && GameExtensions::RulesActive() && GameExtensions::Lines::SelectedOnly(*tech);
-			LineUI::views[ID].Observe(index, ok && LineUI::Show(LineUI::Filtered(),
-				Buildables[index].BuildableType == RTTI_SPECIAL,offered,hidden));
+			const bool visible = ok && LineUI::Show(LineUI::Filtered(),
+				Buildables[index].BuildableType == RTTI_SPECIAL,offered,hidden);
+			LineUI::views[ID].Observe(index,visible);
+#if defined(YR_X64_DX11)
+			// Piggyback on native reconciliation, after selected-line filtering.
+			// An unknown vehicle type leaves the four native pages intact.
+			if (visible && tech && classify)
+				YR::Display::vehiclePages.Add(YR::Display::VehiclePages::Classify(
+					Buildables[index].BuildableType == RTTI_AIRCRAFTTYPE, tech->ConsideredAircraft, tech->Naval));
+#endif
 			continue;
 		}
 #endif
@@ -3400,6 +3526,7 @@ static void Activate_Sidebar_Special(int spc)
 				Map.IsPowerMode = false;
 				Map.IsWaypointMode = false;
 				Map.PlaceBeaconMode = false;
+				GameExtensions::Heading::Cancel();
 				Map.IsTargettingMode = SuperWeaponType(spc);
 				Unselect_All();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3618,7 +3745,8 @@ int SidebarClass::StripClass::SelectClass::Action(
 
 		if (flags & LEFTPRESS) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (kind==RTTI_BUILDINGTYPE && GameExtensions::Site::Prompt(factory,id)) {
+			if (kind==RTTI_BUILDINGTYPE && ((factory && GameExtensions::Core::AwaitingExit(*factory)) ||
+				GameExtensions::Site::Prompt(factory,id))) {
 				ControlClass::Action(flags,key,0);
 				return 1;
 			}
@@ -3686,6 +3814,14 @@ int SidebarClass::StripClass::SelectClass::Action(
 					Map.IsForceCompleteRedraw = true;
 				}
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// No optimistic progress clock for a rejected new click.
+				// Ready placement, resume and cancellation were handled above.
+				if (GameExtensions::Core::Full(*PlayerPtr,*choice,true)) {
+					ControlClass::Action(flags,key,0);
+					return 1;
+				}
+#endif
 				factory = PlayerPtr->Fetch_Factory(
 					laneKind, choice->Naval, arg);
 				TechnoTypeClass const *type = Fetch_Techno_Type(
@@ -4337,6 +4473,7 @@ void SidebarClass::StripClass::FUN_006A8710(RTTIType type, int id)
 			}
 #if defined(YR_X64_DX11)
 			YR::Display::quickBar.Shift(ID, index, 1);
+			if (ID == 3) YR::Display::vehiclePages.ready = false;
 #endif
 			Buildables[index].BuildableType = type;
 			Buildables[index].BuildableID = id;
@@ -4429,7 +4566,8 @@ void SidebarClass::FUN_006A5130(bool full)
 	const int rows = Max_Visible();
 	DAT_00B0B500 = row_height;
 	DAT_00B0B504 = rows * row_height;
-	YR::Display::Set_Sidebar_Cameo_Hud_Fits(rows * Sidebar_Grid_Columns() <= YR::Display::SidebarCameoHudSlots);
+	YR::Display::Set_Sidebar_Cameo_Hud_Fits((!GameExtensions::Yard::Layout().enabled || !Sidebar_Grid_Scaled()) &&
+		rows * Sidebar_Grid_Columns() <= YR::Display::SidebarCameoHudSlots);
 	Sidebar_Grid_Ensure_Screen(rows);
 #else
 	DAT_00B0B500 = 50;

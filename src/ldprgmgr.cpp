@@ -489,6 +489,7 @@ static Rect Brief_Rect(void)
 #if defined(YR_X64_DX11)
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/loadscreen.h"
+#include "game/loading_bar.h"
 #include "game/loading_background.h"
 #include "palette.h"
 #include "_rules.h"
@@ -510,7 +511,7 @@ const char* __cdecl Rules_Key(void*, const char* section, int32_t ordinal, const
 // Read only the frame the loading page uses. Keep a private, decoded copy so
 // progress updates need neither file access nor repeated RLE decoding. The
 // regular theater cache is reset during loading and cannot own these layers.
-std::unique_ptr<unsigned char[]> Page_Shape_Data(const char* name, SHPStruct* stock)
+std::unique_ptr<unsigned char[]> Page_Shape_Data(const char* name, SHPStruct* stock, bool progress)
 {
 	if (!stock) return {};
 	CCFileClass file(name);
@@ -519,6 +520,7 @@ std::unique_ptr<unsigned char[]> Page_Shape_Data(const char* name, SHPStruct* st
 	SHPFrame frame{};
 	const int length = file.Size();
 	if (file.Read(header, sizeof(header)) != sizeof(header) || header[0] || !header[3] ||
+		(progress && !YR::Display::LoadingBarShape(header[1], header[2], header[3])) ||
 		header[1] != stock->Get_Width() || header[2] != stock->Get_Height() ||
 		file.Read(&frame, sizeof(frame)) != sizeof(frame) ||
 		frame.Width <= 0 || frame.Height <= 0 || frame.Left < 0 || frame.Top < 0 ||
@@ -551,7 +553,7 @@ struct PageLayer {
 	std::unique_ptr<ConvertClass> colors;
 	Point2D offset{0, 0};
 
-	void Load(YR_LoadLayerV1& layer, SHPStruct* stock)
+	void Load(YR_LoadLayerV1& layer, SHPStruct* stock, bool progress = false)
 	{
 		layer.image[sizeof(layer.image) - 1] = layer.palette[sizeof(layer.palette) - 1] = 0;
 		if (layer.dx >= -32768 && layer.dx <= 32767 && layer.dy >= -32768 && layer.dy <= 32767)
@@ -559,7 +561,7 @@ struct PageLayer {
 		if (*layer.image) {
 			const auto* ext = strrchr(layer.image, '.');
 			if (ext && !_stricmp(ext, ".pcx")) bitmap.reset(AresUI::LoadPagePicture(layer.image));
-			else shape = Page_Shape_Data(layer.image, stock);
+			else shape = Page_Shape_Data(layer.image, stock, progress);
 			if (!bitmap && !shape) DebugStringNoPrefix(" Loading layer unavailable, keeping stock image\n");
 		}
 		if (!bitmap && *layer.palette) {
@@ -695,7 +697,8 @@ void LoadProgressMgr::Draw(void)
 		PageLayer titleLayer, frameLayer;
 		auto* svc = GameExtensions::Lookup<YR_LoadScreenV1>(YR_LOADSCREEN_SERVICE, 1);
 		if (svc && svc->configure) {
-			YR_LoadScreenInputV1 input{GameExtensions::ConfigView(map, ""), Scen->PlayerSideIndex, Rules_Key};
+			const GameExtensions::ConfigView config(map, "");
+			YR_LoadScreenInputV1 input{config, Scen->PlayerSideIndex, Rules_Key};
 			YR_LoadArtV1 overrides{};
 			if (svc->configure(svc->state, &input, &overrides)) {
 				titleLayer.Load(overrides.title, TitleBarSHP);
@@ -703,7 +706,7 @@ void LoadProgressMgr::Draw(void)
 				auto& bar = overrides.bar;
 				if (Progress.Callback == this && (*bar.image || *bar.palette || bar.dx || bar.dy)) {
 					campaignBar = std::make_unique<PageLayer>();
-					campaignBar->Load(bar, static_cast<SHPStruct*>(Progress.Buffer));
+					campaignBar->Load(bar, static_cast<SHPStruct*>(Progress.Buffer), true);
 				}
 			}
 		}

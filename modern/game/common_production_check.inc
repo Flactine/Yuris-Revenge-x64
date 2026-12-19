@@ -141,10 +141,17 @@ static void CheckCommonProduction(HouseClass &owner)
             owner.Factory_Producing_This(&car) == &first && !rival.Factory_Producing_This(&car),
             "parallel factories resolve by registration order, independent of start order");
         auto *product = first.Get_Object();
+        auto countProgress = [](const HouseClass& house) {
+            static int count;
+            count = 0;
+            ProductionIndex::VisitProgress(house, [](const TechnoTypeClass&, int) { ++count; });
+            return count;
+        };
         Check(product && ProductionIndex::Gatherer(owner) == &first && !ProductionIndex::Gatherer(rival) &&
             !ProductionIndex::InProduction(*product) && Orders::Start(first, false) &&
-            ProductionIndex::InProduction(*product) && Orders::Pause(first, true) &&
-            !ProductionIndex::InProduction(*product), "AI observes its own gatherer and only running products");
+            ProductionIndex::InProduction(*product) && countProgress(owner)==1 && !countProgress(rival) &&
+            Orders::Pause(first, true) && !countProgress(owner) &&
+            !ProductionIndex::InProduction(*product), "only running orders are visible, once per gatherer and owner");
         Check(Orders::Enqueue(later, other) && Orders::Enqueue(later, other) &&
             later.Total(&other) == 2 && later.Is_Queued(&other), "duplicate reservations use the selected factory");
         ProductionIndex::Clear();

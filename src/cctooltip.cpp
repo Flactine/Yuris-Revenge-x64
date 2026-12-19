@@ -28,6 +28,7 @@
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
 #include "game/extensions/tooltip_ui.h"
+#include "game/vector_font.h"
 extern Rect * DAT_00B0FC58;
 #endif
 
@@ -287,12 +288,26 @@ void CCToolTip::Draw(ToolTipText const * text)
 		BitFont * font = BitFont::Instance;
 		int textwidth;
 		int textheight;
-		font->GetTextDimension(text->Text, &textwidth, &textheight, surface->Get_Width());
+		int wrap = surface->Get_Width();
+#if defined(YR_X64_DX11)
+		const auto* legacy = YR::Text::Legacy();
+		// PowerClass::GADGET_POWER. Reserve the actual margins in the
+		// wrap calculation so long localized values fit the power panel.
+		const bool power = CurrentToolTip && CurrentToolTip->ID == 999 && legacy && legacy->tipBox;
+		if (power && wrap>8) wrap-=8;
+#endif
+		font->GetTextDimension(text->Text, &textwidth, &textheight, wrap);
 		bounds.Right = bounds.Left + textwidth;
 		bounds.Bottom = bounds.Top + textheight;
 		int width = bounds.Right - bounds.Left + 8;
 		int height = bounds.Bottom - bounds.Top + 4;
 		if (bounds.Left + width > surface->Get_Width()) bounds.Left = surface->Get_Width() - width;
+#if defined(YR_X64_DX11)
+		if (power) {
+			bounds.Left = MAX(0,bounds.Left);
+			bounds.Top = MAX(0,MIN(bounds.Top,surface->Get_Height()-height));
+		}
+#endif
 		bounds.Right = bounds.Left + width;
 		bounds.Bottom = bounds.Top + height;
 		int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
@@ -309,6 +324,7 @@ void CCToolTip::Draw(ToolTipText const * text)
 		// Keep the opaque background, outline and clipped BitFont glyphs in
 		// one ordered update after the strip and controls.
 		YR::Display::SidebarPanelScope tip(YR::Display::SidebarPanelScope::Tooltip);
+		if (GameExtensions::Tips::DrawNative(*surface,drawrect.X,drawrect.Y,width,height,text->Text)) return;
 #endif
 		surface->Fill_Rect(drawrect, TBLACK);
 		surface->Draw_Rect(drawrect, color);

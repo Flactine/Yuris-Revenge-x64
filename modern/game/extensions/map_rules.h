@@ -11,6 +11,8 @@ bool Event(int id, int value, const char* text);
 bool Action(int id, int value, int p3, int p4, int p5, int p6);
 bool Script(int id, int argument);
 bool Get(bool global, int index, int& value);
+int NamedIndex(bool global,const char* key);
+bool Set(bool global, int index, int value);
 // Host-only view. Slots are fixed from Configure until MapRules::Clear.
 const int32_t* TimerVariable(bool global, int index);
 bool SetFlag(bool global, int index, bool value, bool& previous);

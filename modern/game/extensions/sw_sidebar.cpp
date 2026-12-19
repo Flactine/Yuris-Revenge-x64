@@ -118,6 +118,10 @@ struct Local {
     int previousSkin = -1;
     std::vector<PhobosSWItemV1> slots;
     std::vector<Column> columns;
+    // Slot identities are checked again after layout, scroll or owner changes.
+    std::unique_ptr<YR::Display::SidebarPulse[]> flashes;
+    unsigned pass{}, now{};
+    uint64_t flashRevision{};
     Rect panel{0,0,0,0}, toggle{0,0,0,0};
 } state;
 
@@ -279,7 +283,8 @@ int Find(int x, int y, int* anchorX = nullptr, int* anchorY = nullptr)
 
 const wchar_t* FireLabel(int row);
 
-void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover)
+void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover,
+    const YR::Display::SidebarFlash* effects, int slot)
 {
     auto* sw = Current(item.index);
     if (!sw) return;
@@ -306,6 +311,27 @@ void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover)
     if (sw->ShouldDrawProgress())
         canvas.Image(SidebarDrawer, Effect(true), sw->Anim_Stage() + 1, at,
             ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_TRANSLUCENT50));
+    if (effects && state.flashes && effects->ValidSlot(slot)) {
+        auto& pulse = state.flashes[slot];
+        const auto factor = pulse.Sample(*effects,state.now,state.pass,unsigned(item.index),sw->Is_Ready(),false,true);
+        // The native HUD publishes actual icon coordinates. A configured
+        // calibration rectangle must never recolor an unrelated map region.
+        auto area = box;
+        if (effects->calibrated) {
+            int x, y;
+            if (effects->Anchor(slot,state.width,state.height,x,y))
+                area = Intersect(box,Rect(x,y,effects->width,effects->height));
+            else area = {0,0,0,0};
+        }
+        if (area.Is_Valid()) {
+            if (effects->supers && factor > 1.0) Yard::Brighten(surface,area,factor);
+            if (effects->debug) {
+                surface.Draw_Rect(area,0xffff);
+                if (area.Width > 2 && area.Height > 2)
+                    surface.Draw_Rect(Rect(area.X+1,area.Y+1,area.Width-2,area.Height-2),0xffff);
+            }
+        }
+    }
     if (hover == item.index) surface.Draw_Rect(box, color);
 }
 
@@ -433,6 +459,7 @@ void Reset() { state = {}; }
 void Draw()
 {
     auto* target = HudSurface();
+    if (state.flashes) ++state.pass;
     if (!target || !Prepare()) return;
     const auto& s = state;
     const auto& art = s.art;
@@ -447,9 +474,18 @@ void Draw()
             Paint(*target, art.top, s.previous.top, edge, col.area.X, col.area.Y);
             Paint(*target, art.bottom, s.previous.bottom, edge, col.area.X, col.area.Y + col.area.Height - Height(art.bottom));
         }
+        auto* effects = Yard::Effects();
+        if (effects && (effects->supers || effects->debug)) {
+            if (!state.flashes || state.flashRevision != Yard::SettingsRevision()) {
+                state.flashes = std::make_unique<YR::Display::SidebarPulse[]>(YR::Display::SidebarFlash::MaxSupers);
+                state.flashRevision = Yard::SettingsRevision();
+            }
+            state.now = GetTickCount();
+        } else effects = nullptr;
+        int slot = 0;
         for (const auto& item : s.slots) {
             Paint(*target, art.center, s.previous.center, edge, item.x - s.options.offset, item.y - (s.options.height - 48) / 2);
-            Button(*target, item, color, hover);
+            Button(*target, item, color, hover, effects, slot++);
         }
         PublishHud(r.X, r.Y, r.Width, r.Height, 8);
     }

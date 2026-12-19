@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "game/cell_spread.h"
+#include "game/extensions/burst_guard.h"
 #include "terrain_refresh_check.inc"
 #include "combat.h"
 #include "isotype.h"
@@ -204,6 +205,33 @@ static void AreaChecks(RulesClass& rules)
     single.Add(&a, 2, 1);
     single.Add(&b, 1, 0);
     Check(single.Count() == 2 && !single[0].Target && single[1].Distance == 2, "single and zero hit caps");
+    {
+        Product victim(type,enemy,RTTI_UNIT);
+        victim.IsInLimbo=false;
+        victim.IsActive=true;
+        victim.Strength=100;
+        using namespace GameExtensions::Obs;
+        const BurstTarget burst(&victim);
+        Check(burst.Live() && BurstTarget(nullptr).Live(),"mount accepts a live target and cell orders");
+        victim.House=&owner;
+        Check(!burst.Live(),"a synchronous capture terminates the extra weapon burst");
+        victim.House=&enemy;
+        victim.Strength=0;
+        Check(!burst.Live(),"a lethal first barrel suppresses paired and delayed mount rounds");
+        victim.Strength=1;
+        victim.IsInLimbo=true;
+        Check(!burst.Live(),"a hidden target cannot continue a mount burst");
+        Check(!ShotReceipt(false,false,47,13) && ShotReceipt(true,false,47,13)==48 &&
+            ShotReceipt(false,true,47,13)==14 && ShotReceipt(true,false,INT_MAX,0)==INT_MAX,
+            "spawner cooldown requires assignment and ordinary shots use native delay without overflow");
+    }
+    Hits sling;
+    sling.Add(&a,2,1,true,7);
+    sling.Add(&b,1,1);
+    sling.Add(&a,2,1,true,7);
+    Check(sling.Count()==2 && sling[0].Target==&a && sling[0].carrier==7 &&
+        sling[1].Target==&b && sling[1].carrier==-1 && sling.LastCurtain(&a,0),
+        "sling index supplement preserves carrier hit order and curtain while deduplicating the same external payload");
     Hits unlimited;
     for (int i = 0; i < 80; ++i) unlimited.Add(&a, i, -1);
     Check(unlimited.Count() == 80 && unlimited[79].Distance == 79, "unlimited hits preserve encounter order across inline storage");

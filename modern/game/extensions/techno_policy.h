@@ -53,8 +53,10 @@ bool Authorized() noexcept;
 bool Begin();
 void ConfirmNetwork() noexcept;
 void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type);
-void ConfigureWarheads(const YR_SidebarConfigV2& config);
-void ConfigureWeapons(const YR_SidebarConfigV2& config);
+void ConfigureWarheads(const YR_SidebarConfigV2& config,
+    void (__cdecl *visit)(const YR_SidebarConfigV2*,const char*) = nullptr);
+void ConfigureWeapons(const YR_SidebarConfigV2& config,
+    void (__cdecl *visit)(const YR_SidebarConfigV2*,const char*,int32_t,int32_t) = nullptr);
 void Finalize();
 void Clear();
 bool StopWhenInRange(const TechnoTypeClass* type) noexcept;

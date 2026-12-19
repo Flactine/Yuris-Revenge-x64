@@ -9,9 +9,13 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/sea_coverage.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/extensions/service_lookup.h"
 #include "game/recording_rules.h"
 #include "game/extensions/map_rules.h"
+#include "game/extensions/environment_runtime.h"
+#include "game/extensions/control_session.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -30,6 +34,9 @@ extern int WestwoodOnline_GameID;
 #include "game/ares_sw.h"
 #include "game/ares_radar_jam.h"
 #include "game/frame_cost.h"
+#include "game/load_probe.h"
+#include "game/performance_options.h"
+#include "game/extensions/scenario_display.h"
 #include "game/frame_trace.h"
 #include "game/autosave.h"
 #include "game/engine_scenario.h"
@@ -1108,6 +1115,8 @@ void Post_Load_Game(void)
 	NativeSave::RebuildScenarioIndexes();
 	GameExtensions::ResetDisplay();
 	GameExtensions::RestoreScenarioDisplay(Scen->ScenarioName);
+	GameExtensions::Sea::Rebuild();
+	GameExtensions::Units::RebuildPayloadIndex();
 #endif
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
@@ -2247,6 +2256,15 @@ again:
 	TacticalMap = new Tactical;
 	TacticalMap->Set_View_Dimensions(TacticalRect);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using FrameCost::Local::LoadProbe;
+	LoadProbe loading([&] {
+		const auto* display = GameExtensions::Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE,1);
+		if (!display || !display->configure) return false;
+		const GameExtensions::ConfigView view(&ini,"");
+		return FrameCost::Local::Read(&view).enabled;
+	}());
+#endif
 	Scen->Theater = ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE);
 	Init_Theater(Scen->Theater);
 	Session.Update_Progress(30);
@@ -2362,7 +2380,13 @@ again:
 
 	TubeClass::Read_INI(ini);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LoadProbe::Scope tileFixup{LoadProbe::TileFixup};
+#endif
 	BuildingTypeClass::Post_Read_Tile_Fixup();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tileFixup.Stop();
+#endif
 
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 
@@ -2385,9 +2409,15 @@ again:
 	TerrainClass::Read_INI(ini);
 	Call_Back();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LoadProbe::Scope growth{LoadProbe::Resources};
+#endif
 	VeinholeMonsterClass::Init_Vein_Growth_System(true);
 	TiberiumClass::Init_Tiberium_Growth_System();
 	TiberiumClass::Init_Tiberium_Spread_System();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	growth.Stop();
+#endif
 	Session.Update_Progress(72);
 
 	Map.Compute_Radar_Image();
@@ -2488,6 +2518,7 @@ again:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!preview) {
 		GameExtensions::ConfigureScenarioDisplay(&ini);
+		loading.Publish();
 		if (Session.Play && !YR::Recording::FinishPlayback(GameExtensions::TechnoRules())) return false;
 	}
 #endif
@@ -3215,6 +3246,8 @@ void ScenarioClass::Save(IStream * stream) const
 	if (SUCCEEDED(result)) result = AllowableUnitMaximums.Save(stream);
 	if (SUCCEEDED(result)) result = AllowableUnitCounts.Save(stream);
 	if (SUCCEEDED(result)) result = Write_Exact(stream, &::Seed, sizeof(::Seed));
+	if (SUCCEEDED(result)) result = GameExtensions::Environment::Save(stream);
+	if (SUCCEEDED(result)) result = GameExtensions::Control::SaveRecords(stream);
 #else
 	stream->Write(this, sizeof(*this), NULL);
 
@@ -3255,6 +3288,8 @@ void ScenarioClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) result = AllowableUnitCounts.Load(stream);
 	int matchSeed;
 	if (SUCCEEDED(result)) result = Read_Exact(stream, &matchSeed, sizeof(matchSeed));
+	if (SUCCEEDED(result)) result = GameExtensions::Environment::Load(stream);
+	if (SUCCEEDED(result)) result = GameExtensions::Control::LoadRecords(stream);
 	if (FAILED(result)) {
 		RandomNumber = previousRandom;
 		return result;

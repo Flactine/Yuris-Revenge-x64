@@ -30,6 +30,9 @@
 #include "layer.hh"
 #include "tube.hh"
 #include <new.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/environment_runtime.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0069EA40 SYMBOL
 // _$E2
@@ -1269,6 +1272,10 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 		if (abs(cell_height - Map[destcell].Height) < 2) {
 			height = Map[destcell].Height;
 			ground = Map[destcell].Land_Type();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (LinkedTo->Fetch_RTTI()==RTTI_UNIT && GameExtensions::Environment::UnderPlatform(
+				*static_cast<const UnitClass*>(LinkedTo),Map[destcell])) ground=LAND_WATER;
+#endif
 		} else {
 			height = cell_height;
 			ground = LAND_ROAD;

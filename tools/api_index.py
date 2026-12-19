@@ -51,7 +51,19 @@ TERMS = {
     "range_policy": "建造范围与来源资格", "reactor_power": "反应堆电力",
     "recruit_identity": "招募身份", "refund": "退款与回收",
     "scenario_display": "对局显示、资金文本与选择", "selected_display_api": "选中栏",
-    "simulation_api": "模拟随机数与延后捕获", "site_policy": "工地、AI 与效果",
+    "ini_keys": "按来源读取 INI 节内键名",
+    "cargo_display": "原生货舱格子显示",
+    "experience_growth": "经验换算与晋升",
+    "upgrade_policy": "建筑插件独立订单",
+    "environment_policy": "场景地形与光照", "power_enhancer": "电厂增幅",
+    "counter_slots": "乘员和心控槽位", "shield_policy": "护盾与伤害吸收",
+    "mission_display": "任务显示", "interceptor_policy": "抛射体拦截",
+    "counter_policy": "资源、冷却与协议", "observation_policy": "附加效果与命中",
+    "achievement": "成就记录", "control_policy": "离线操作控制",
+    "attach_effect": "附加效果及其来源", "directional_armor": "方向装甲与来袭角度",
+    "directional": "航空队航向", "loose_assets": "资源搜索路径",
+    "unit_policy": "建筑处置与电力", "weapon_policy": "武器选择与发射", "super_action": "超武操作分类",
+    "settlement_api": "载员逃生与击杀经验", "simulation_api": "模拟随机数与延后捕获", "site_policy": "工地、AI 与效果",
     "strike_api": "地图发射超武", "sw_sidebar_api": "超武侧栏", "tactical_zoom": "视角与缩放",
     "team_chrono_api": "超时空小队", "team_combat_api": "小队战斗", "team_flow_api": "脚本流程",
     "team_load_api": "小队装载与运输机登机", "team_orders_api": "小队命令",
@@ -246,13 +258,17 @@ def header_entries(path, source, parser, aliases=None):
 # Raw Service()/FindService() use erased pointers; verify these bindings against
 # the headers as well. Typed Lookup<T>() and publish(...,sizeof(T)) are discovered.
 ERASED = {
+    "yr.unit.policy": "YR_UnitPolicyV1",
+    "yr.construction.core": "YR_CorePolicyV1",
+    "yr.counter.policy": "YR_CounterPolicyV1",
+    "yr.observation.policy": "YR_ObservationPolicyV1",
     "Phobos.Tooltips": "PhobosTooltipV1",
     "Phobos.SWSidebar": "PhobosSWBarV1",
     "Phobos.SelectedDisplay": "PhobosSelectedV1",
     "Phobos.TechnoPolicy": "PhobosTechnoPolicyV1",
 }
 CALL = re.compile(
-    r'\b(?:(?:Lookup\s*<\s*(?P<table>\w+)\s*>|(?:Find)?Service)\s*\(\s*'
+    r'\b(?:(?:(?:Lookup|RuleTail)\s*<\s*(?P<table>\w+)\s*>|(?:Find)?Service)\s*\(\s*'
     r'|(?P<publish>publish)\s*\(\s*[^,()]+,\s*)'
     r'(?P<key>"[^"\n]+"|\w+_SERVICE)\s*,\s*(?P<version>\d+)\b')
 MACRO = re.compile(r'(?m)^\s*#define\s+(\w+_SERVICE)\s+"([^"]+)"')
@@ -277,6 +293,9 @@ def connect_services(entries, headers, sources):
         if "Lookup" not in source and "Service" not in source and "publish" not in source:
             continue
         text = uncomment(source)
+        # These helpers hard-code ABI 1. Preserve newlines for the site index.
+        if path.endswith(("/phase3_rules.cpp", "/optional_policies.h")):
+            text = re.sub(r'\b(?:Prefix|Tail)<(\w+)>\((\w+_SERVICE)\)', r'Lookup<\1>(\2,1)', text)
         for m in CALL.finditer(text):
             key = m["key"]
             service = ids[key] if key[0] != '"' else key[1:-1]
@@ -299,9 +318,23 @@ def connect_services(entries, headers, sources):
     missing = set(ids.values()) - {s["id"] for s in bindings.values()}
     if missing:
         raise ValueError(f"service ID without confirmed ABI or lookup: {sorted(missing)}")
+    # A versioned tail may embed a previous table as its first field.
+    # Index those members on the same service, never as new service IDs.
+    tails = defaultdict(set)
+    for table, decl in structures.items():
+        prefix = re.match(r'(\w+)\s+base(?:\s*;|$)', decl.signature)
+        if prefix and prefix[1] in structures:
+            tails[prefix[1]].add(table)
+            tails[table].add(prefix[1])
     for label, row in sorted(bindings.items()):
+        seen = set(row["tables"])
+        pending = list(seen)
+        while pending:
+            for table in tails[pending.pop()] - seen:
+                pending.append(table)
+                seen.add(table)
+        row["tables"] = sorted(seen)
         row["sites"] = list(dict.fromkeys(row["sites"]))
-        row["tables"].sort()
         row["topic"] = structures[row["tables"][0]].topic
         for e in entries:
             if e.scope == ABI and e.name.split(".")[0] in row["tables"]:
@@ -379,8 +412,11 @@ def read(path):
     return (ROOT / path).read_text(encoding="utf-8-sig", errors="replace")
 
 
-def collect():
-    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
+def collect(files=None):
+    if files is None:
+        files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
+        files += subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard",
+                                         "-z", "--", EXT], cwd=ROOT).decode().split("\0")
     files = {p for p in files if (p.endswith(".md") or (p.startswith(("modern/", "src/"))
              and p.endswith((".h", ".cpp", ".inc", ".hpp")))) and (ROOT / p).is_file()}
     # These documents may accompany the first run before they have been staged.

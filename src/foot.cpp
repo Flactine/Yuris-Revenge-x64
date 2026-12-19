@@ -10,6 +10,16 @@
 #include "jumpjet.h"
 #include "factory.h"
 #include "game/extensions/production_lines.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/settlement_api.h"
+#include "game/extensions/weapon_runtime.h"
+#include "game/extensions/attach_runtime.h"
+#include "game/extensions/slot_runtime.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/transport_geometry.h"
+#include "game/passenger_limbo.h"
 #include "game/ares_ore.h"
 #include "game/frame_cost.h"
 #include "game/approach_walk.h"
@@ -94,6 +104,96 @@
 #include "tube.hh"
 #include "cast.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cmath>
+#include <unordered_map>
+namespace {
+// Transient, like FireArc_OnRulesChange. A load rebinds rules and begins
+// with an empty controller. Never overwrite the saved locomotor throttle.
+// Only active pursuits allocate a row. AI and speed use one indexed lookup
+// per unit while the table is nonempty, with no second update traversal.
+struct PursuitControl {
+	int target, owner, type, desired, maximum;
+	uint32_t touched;
+	int32_t inBand;
+	double original, applied;
+};
+std::unordered_map<int,PursuitControl> pursuits;
+
+void EndPursuit(const FootClass& unit)
+{
+	if (!pursuits.empty()) pursuits.erase(unit.Fetch_ID());
+}
+
+bool SamePursuit(const FootClass& actor, const PursuitControl& state)
+{
+	return actor.TarCom && actor.TarCom->Fetch_ID() == state.target &&
+		actor.House && actor.House->Fetch_ID() == state.owner && actor.TClass &&
+		actor.TClass->Fetch_ID() == state.type && uint32_t(Frame)-state.touched <= 8u;
+}
+
+void TouchPursuit(FootClass& actor, int desired)
+{
+	const int id = actor.Fetch_ID();
+	if (id <= 0 || !actor.House || !actor.TarCom || actor.TarCom == &actor) return;
+	auto found = pursuits.find(id);
+	if (found != pursuits.end() && SamePursuit(actor,found->second)) {
+		found->second.desired = desired;
+		found->second.touched = uint32_t(Frame);
+		return;
+	}
+	if (found != pursuits.end()) pursuits.erase(found);
+	const double original = actor.Speed > 0 && actor.Speed <= 1. ? actor.Speed : 1.;
+	const int maximum = actor.Current_Speed();
+	try {
+		pursuits.emplace(id,PursuitControl{actor.TarCom->Fetch_ID(),actor.House->Fetch_ID(),
+			actor.TClass->Fetch_ID(),desired,maximum > 0 ? maximum : 1,uint32_t(Frame),0,original,original});
+	} catch (const std::bad_alloc&) { /* retain native speed */ }
+}
+
+void UpdatePursuit(FootClass& actor)
+{
+	auto found = pursuits.find(actor.Fetch_ID());
+	if (found == pursuits.end()) return;
+	auto& state = found->second;
+	if (!SamePursuit(actor,state) || !actor.TarCom->Is_Foot() || actor.IsInLimbo) {
+		pursuits.erase(found);
+		return;
+	}
+	auto* target = static_cast<FootClass*>(actor.TarCom);
+	const auto* policy = GameExtensions::WeaponPolicy::ForType(actor.TClass->Name());
+	const auto* api = GameExtensions::WeaponPolicy::Service();
+	if (!policy || policy->follow_hysteresis < 0 || !api || !api->follow_speed ||
+		!target->House || !target->IsActive || target->IsInLimbo || target->Strength <= 0) {
+		pursuits.erase(found);
+		return;
+	}
+	const int speed = target->Current_Speed();
+	const Coord from = actor.Center_Coord(), to = target->Center_Coord();
+	const double dx = double(from.X)-to.X, dy = double(from.Y)-to.Y;
+	const double squared = dx*dx+dy*dy;
+	if (speed <= 0 || squared > INT_MAX) {
+		pursuits.erase(found);
+		return;
+	}
+	const auto value = api->follow_speed(policy,state.desired,int(std::sqrt(squared)),speed,
+		state.maximum,state.original,state.applied,&state.inBand);
+	state.applied = value > 0. && value <= state.original ? value : state.original;
+}
+
+double PursuitThrottle(const FootClass& actor)
+{
+	if (pursuits.empty() || actor.RTTI != RTTI_UNIT || actor.Speed <= 0.) return actor.Speed;
+	const auto found = pursuits.find(actor.Fetch_ID());
+	if (found == pursuits.end() || !found->second.inBand || !SamePursuit(actor,found->second) ||
+		!GameExtensions::RulesActive()) return actor.Speed;
+	return found->second.applied;
+}
+}
+
+void GameExtensions::WeaponPolicy::ResetPursuit() noexcept { pursuits.clear(); }
+#endif
+
 extern bool AllowVoice;
 
 extern bool ScenarioActive;
@@ -139,6 +239,9 @@ FootClass::FootClass(HouseClass * house) :
 	IsScanLimited(false),
 	IsInitiated(false),
 	IsNewNavCom(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FormationSlot(0), FormationFacing(0), FormationOwner(-1),
+#endif
 	IsPlanningToLook(false),
 	IsDeploying(false),
 	IsFiring(false),
@@ -230,6 +333,7 @@ FootClass::FootClass(NoInitClass const & x) :
 FootClass::~FootClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	EndPursuit(*this);
 	// Destruction is also safe if the caller did not send an invalidation first.
 	GameExtensions::Lines::Remove(*this);
 	delete MobileFactory;
@@ -935,10 +1039,35 @@ AbstractClass * FootClass::Approach_Target(bool force)
 		int primary = What_Weapon_Should_I_Use(TarCom);
 
 		int maxrange = Weapon_Range(primary);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int weaponRange = maxrange;
+#endif
 		if (maxrange >= 0x200) {
 			maxrange -= 0x80;
 		}
 		bool inrange = In_Range(TarCom, primary);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool matching = false;
+		if (RTTI == RTTI_UNIT && weaponRange > 0 && TarCom->Is_Foot()) {
+			const auto *policy = GameExtensions::WeaponPolicy::ForType(TClass->Name());
+			if (policy && policy->follow_buffer >= 0) {
+				const auto *api = GameExtensions::WeaponPolicy::Service();
+				auto *target = static_cast<FootClass *>(TarCom);
+				if (api && api->follow_radius && target->House && target->Current_Speed() > 0) {
+					const Coord from = Center_Coord(), to = target->Center_Coord();
+					int32_t close = inrange;
+					const int radius = api->follow_radius(policy, weaponRange, from.X, from.Y, to.X, to.Y, &close);
+					if (radius > 0 && radius <= weaponRange) {
+						maxrange = radius;
+						inrange = inrange && close;
+						matching = policy->follow_hysteresis >= 0 && api->follow_speed;
+						if (matching) TouchPursuit(*this,radius);
+					}
+				}
+			}
+		}
+		if (!matching) EndPursuit(*this);
+#endif
 
 		if (!inrange && CurrentMission == MISSION_STICKY) {
 			if (!force) {
@@ -2117,6 +2246,45 @@ int FootClass::Do_MISSION_ENTER(void)
 		contact = Dynamic_Cast<TechnoClass *>(ArchiveTarget);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* host=contact ? contact : Dynamic_Cast<TechnoClass*>(NavCom);
+	if (GameExtensions::Counters::Slots::Board(*this,host)) return 1;
+	const auto* lift=host && host->Fetch_RTTI()==RTTI_UNIT && host->TClass->BalloonHover &&
+		(host->In_Air() || static_cast<UnitClass*>(host)->BoardingRider>=0) ? GameExtensions::Units::Traits(host->TClass->Name()) : nullptr;
+	const bool boarding=lift && (lift->flags&YR_LIFT_ENABLE) && !IsMindControlled() &&
+		(Fetch_RTTI()==RTTI_INFANTRY || (lift->flags&YR_LIFT_VEHICLES)) &&
+		House && host->House && House->Is_Ally(host) && host->House->Is_Ally(this) &&
+		host->MindControlledBy!=this && !static_cast<FootClass*>(host)->Locomotion->Is_Moving_Now();
+	if (host && host!=this && host->Fetch_RTTI()==RTTI_UNIT && MissionQueue==MISSION_NONE &&
+		!IsInTransport && !IsInLimbo && !IsTethered && !In_Air() && (boarding || !host->In_Air()) &&
+		host->IsActive && !host->IsInLimbo && host->Strength>0 &&
+		std::abs(PositionCell.X-host->PositionCell.X)<=1 && std::abs(PositionCell.Y-host->PositionCell.Y)<=1 && IsOnBridge==host->IsOnBridge &&
+		(boarding || GameExtensions::Counters::Slots::FastTransfer(*host,*this,false)) &&
+		Transmit_Message(RADIO_CAN_LOAD,host)==RADIO_ROGER) {
+		if (boarding) {
+			auto& carrier=*static_cast<UnitClass*>(host);
+			if (carrier.NavCom || carrier.LiftRequest>=0 || carrier.CurrentMission==MISSION_UNLOAD) return 1;
+			if (carrier.BoardingRider>=0 && carrier.BoardingRider!=Fetch_ID()) return 1;
+			carrier.BoardingRider=Fetch_ID();
+			if (carrier.HeightAGL>16) return 1;
+			carrier.BoardingRider=-1;
+		}
+		if (ContainsLink(host)) Transmit_Message(RADIO_OVER_OUT,host);
+		if (YR::Game::PassengerLimbo::Enter(*this)) {
+			ArchiveTarget=nullptr;
+			IsOnBridge=false;
+			MissionAccumulateTime=0;
+			sub_70DE00(0);
+			SetCurrentWeaponStage(0);
+			Transporter=host;
+			host->AddPassenger(this);
+			if (host->Techno_Type_Class()->OpenTopped) host->EnteredOpenTopped(this);
+			if (Techno_Type_Class()->OpenTopped) SetTargetForPassengers(nullptr);
+			Hidden();
+			return 1;
+		}
+	}
+#endif
 	if (contact != NULL) {
 		if (Transmit_Message(RADIO_DOCKING, contact) != RADIO_ROGER && !IsTethered) {
 			Transmit_Message(RADIO_OVER_OUT);
@@ -2323,6 +2491,9 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 {
 	int index;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == TarCom) EndPursuit(*this);
+#endif
 	BASECLASS::Detach(target, all);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (MobileFactory == target) MobileFactory = nullptr;
@@ -2730,6 +2901,18 @@ void FootClass::AI(void)
 		IsIdle = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FormationSlot) {
+			if (IsToScatter || IsScattering || !House || int(House->HeapID)!=FormationOwner || IsInLimbo || IsInTransport ||
+				!GameExtensions::RulesActive()) FormationSlot=0;
+			else if (!TarCom && !Locomotion->Is_Moving_Now() &&
+				PositionCell.X==int((FormationSlot-1)%MAP_CELL_W) && PositionCell.Y==int((FormationSlot-1)/MAP_CELL_W)) {
+				DirType face(FormationFacing);
+				PrimaryFacing.Set_Desired(face);
+				if (TClass->JumpJet) Locomotion->Do_Turn((DirStruct&)face);
+				if (!PrimaryFacing.Is_Rotating()) FormationSlot=0;
+			}
+		}
+		if (!pursuits.empty() && RTTI == RTTI_UNIT) UpdatePursuit(*this);
 		auto const &conversion = Techno_Type_Class()->Conversion;
 		if (AresFirestorm::ActiveCount && !IsInLimbo && AresFirestorm::Contact(*this)) return;
 		if (conversion.Water || conversion.Land) Ares_Convert_Terrain(*this);
@@ -2984,14 +3167,19 @@ void FootClass::Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_i
 int FootClass::Current_Speed(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int speed = Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias * Effects.Speed;
+	int speed = int((std::clamp)(Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias * Effects.Speed *
+		GameExtensions::PhobosSpeed(*this),double(INT_MIN),double(INT_MAX)));
 #else
 	int speed = Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias;
 #endif
 	if (Has_Ability(ABILITY_FASTER)) {
 		speed *= Rule->VeteranSpeed;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	speed *= PursuitThrottle(*this);
+#else
 	speed *= Speed;
+#endif
 	if (RTTI == RTTI_UNIT && ((UnitClass *)this)->Flagged != HOUSE_NONE) {
 		speed /= 2;
 	}
@@ -3007,6 +3195,8 @@ void FootClass::Draw_It(Point2D const &, Rect const &) const
 bool FootClass::Limbo(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FormationSlot=0;
+	EndPursuit(*this);
 	// UnitClass publishes after its own flag handoff.
 	std::optional<YR::Common::Engine::WorldChange> change;
 	if (YR::Common::Engine::Observed(*this) && Fetch_RTTI() != RTTI_UNIT)
@@ -3054,6 +3244,8 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 
 	HRESULT result = TechnoClass::Load(stream);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SUCCEEDED(result) && (FormationSlot>MAP_CELL_TOTAL || (FormationSlot && unsigned(FormationOwner)>=32)))
+		result=Swizzler.Fail(STG_E_INVALIDHEADER);
 	Locomotion.Detach();
 	new (&RouteQueue) decltype(RouteQueue);
 	new (&NavQueue) decltype(NavQueue);
@@ -3691,6 +3883,10 @@ bool FootClass::Tiberium_Check(Cell & center)
 		if (!Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), center, TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) return(false);
 		CellClass * cptr = &Map[center];
 		if (cptr->Land_Type() == LAND_TIBERIUM && !Can_Enter_Cell(cptr)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Counters::Active(YR_CT_GATHER) &&
+				GameExtensions::Counters::Gather(*this,int(cptr->Tiberium_Type_Here()))==0) return false;
+#endif
 			return(true);
 		}
 	}
@@ -3718,7 +3914,12 @@ Cell FootClass::ScanForTiberium(int rad, bool allow_weighted)
 	Cell bestcell = CELL_NONE;
 
 	Cell center = Center_Coord().As_Cell();
-	if (Map[center].Land_Type() == LAND_TIBERIUM) {
+	if (Map[center].Land_Type() == LAND_TIBERIUM
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& (!GameExtensions::Counters::Active(YR_CT_GATHER) ||
+		    GameExtensions::Counters::Gather(*this,int(Map[center].Tiberium_Type_Here()))!=0)
+#endif
+	) {
 		return(center);
 	} else {
 		Cell cell(0, 0);
@@ -4188,7 +4389,7 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 	if ((count <= 0 || pilotChance <= 0) && !Cargo.Is_Something_Attached()) return;
 	const int passengerChance = type->PassengerChance[rank];
 	const bool airborne = Get_Height_AGL() > 2 * LEVEL_LEPTON_H;
-	const bool stock = passengerChance == -1 && Fetch_RTTI() == RTTI_UNIT &&
+	const bool stockEligible = passengerChance == -1 && Fetch_RTTI() == RTTI_UNIT &&
 		!type->Crashable && !type->JumpJet && !airborne && !IsToExplode;
 
 	auto available = [&](FootClass &person, Cell dest, Coord &pos) {
@@ -4208,7 +4409,7 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 		}
 		return true;
 	};
-	auto place = [&](FootClass &person, bool passenger) {
+	auto place = [&](FootClass &person, bool passenger, bool stock = false) {
 		Coord pos = PositionCoord;
 		const bool adjacent = passenger && !stock;
 		const Cell origin = pos.As_Cell();
@@ -4264,10 +4465,50 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 	while (Cargo.Is_Something_Attached()) {
 		auto *passenger = RemoveFirstPassenger();
 		if (!passenger) break;
+		if (Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(this)->LiftedUnit==passenger->Fetch_ID()) {
+			auto& carrier=*static_cast<UnitClass*>(this);
+			carrier.LiftedUnit=-1;
+			carrier.VerifiedLanding=false;
+			if (passenger->InOpenToppedTransport) ExitedOpenTopped(passenger);
+			const auto rule=GameExtensions::Units::Sling(carrier);
+			int x=0,y=0;
+			const auto clear=[&](int a,int b) {
+				const Cell id(a,b);
+				return Map.In_Radar(id) && !Map[id].IsUnderBridge && !Map[id].Cell_Building() &&
+					!Map[id].Cell_Unit(false) && passenger->Can_Enter_Cell(&Map[id])==MOVE_OK;
+			};
+			passenger->Transporter=nullptr;
+			passenger->IsInTransport=false;
+			if (!rule.destroy && !IsInLimbo && GameExtensions::Transport::PickRelease(
+				PositionCell.X,PositionCell.Y,clear,x,y)) {
+				Coord pos(Cell(x,y));
+				pos.Z=Map.Get_Height_GL(pos);
+				const YR::Common::Engine::UnloadScope unloading(passenger);
+				if (passenger->Unlimbo(pos,PrimaryFacing.Current().As_Dir256())) {
+					passenger->QueueMission(MISSION_GUARD,false);
+					continue;
+				}
+			}
+			passenger->RegisterDestruction(killer);
+			passenger->Delete_Me();
+			continue;
+		}
 		if (type->OpenTopped) ExitedOpenTopped(passenger);
-		const bool escape = !forced && !IsInLimbo && (stock ||
-			(passengerChance > 0 && Scen->RandomNumber(1, 100) <= passengerChance));
-		if (escape && place(*passenger, true)) continue;
+		int chance = passengerChance;
+		const bool eligible = !forced && !IsInLimbo;
+		if (eligible) {
+			const auto* events = GameExtensions::Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1);
+			if (events && events->try_escape && GameExtensions::RulesActive()) {
+				const YR_EscapeInputV1 input{sizeof(input),rank,2-passenger->Veterancy.Remaining_Levels(),
+					passengerChance,type->Name(),passenger->Techno_Type_Class()->Name()};
+				const int value = events->try_escape(&input);
+				if (unsigned(value) <= 100u) chance = value;
+			}
+		}
+		const bool stock = stockEligible && chance == -1;
+		const bool escape = eligible && (stock ||
+			(chance > 0 && Scen->RandomNumber(1, 100) <= chance));
+		if (escape && place(*passenger, true, stock)) continue;
 		passenger->Transporter = nullptr;
 		passenger->RegisterDestruction(killer);
 		passenger->Delete_Me();

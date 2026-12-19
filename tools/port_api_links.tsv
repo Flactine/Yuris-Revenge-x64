@@ -1,0 +1,30 @@
+# 原候选或UI组	关联操作或旧UIExt后缀	结论
+G01	P01 P02 K21	护盾规则补防御配置。破盾在受击边沿投递，读盾条不发事件。
+G02	B03 P03 K08	显式移交保留一个动作，自动继承调用宿主同一实现。施加、移除另计。
+G03	K07 K08 K09 P09 K15 A03	座位、快速进出和吊运协商已有入口。换乘、落地及撤销由宿主作为一个事务处理。
+G04	K01 P17	保留按来源授权。建造组限制复用 blocked，限额不授予许可。
+G05	K02 K16 P28	承重和地形各取各的规则，原生只共享变更地格刷新。
+E01	K06 V07	用现有 sample 和上限字段，补跨对象引用。显示只吃快照。
+E02	K06 P10 P21 V08	原生弹仓只有一个写入者，手动命令和命中动作各有入口，机场补给复用。
+E03	K05 K06 P10 P19	独立挂载层与普通连发分开，避免在两个位置扣冷却。
+E04	K14 P15	预演和确认共用原生地基判定，新增的是形态参数。
+E05	K03 K22 P14	订单和插件槽绑定独立于工厂出口，取消、退款及恢复按原订单执行。
+E06	K09 K10 P07 P21	已完成移交复用 handoff，未完成贡献随槽位处理。命中解除与换型重置分开执行。
+E07	K13 V07	视野历史原生保存，雷达过滤按类型，面板只读。
+E08	K04 K12	同一奖励描述区分永久授权和隐藏交付，实际注册分离。协议按钮已有入口。
+E09	K06 P03	爆心及来源补事件上下文，宿主分别维护持续记录，避免最后来源覆盖。
+E10	K07 A08	逐乘员目标和按所属方撤出在原生分开检查，AI 预约仅供规划。
+W01	CreatePanel CreateDialog CreateButton CreateIconButton CreateCheckBox CreateLabel CreateIconStrip CreateListGrid CreatePageView	X143
+W02	Open	X143
+W03	Close CloseAll	X143
+W04	AddChild RemoveChild	X143
+W05	SetPos SetSize SetVisible SetEnabled SetAnchor SetBackColor SetBorder	X143
+W06	SetText SetTooltip SetTooltipDelegated SetTooltipMaxWidth	X143
+W07	Panel_SetShpBackground Button_SetIconFromFile Button_SetColor Button_SetFillOpacity Button_SetDrawHoverBorder	X143
+W08	Button_SetOnClick Button_SetOnRightClick Button_SetShortcut CheckBox_SetOnToggle Dialog_SetCloseAction	X143
+W09	Button_Click	X143
+W10	SetChecked	X143
+W11	PageView_SetGrid ListGrid_SetColumns IconStrip_SetItemSize IconStrip_SetSpacing Layout_ArrangeRow Layout_ArrangeColumn Layout_ArrangeGrid	X143
+W12	PageView_SetPage PageView_NextPage PageView_PrevPage	X143
+W13	PageView_GetPageCount PageView_GetPageIndex	X143
+W14	ListGrid_Refresh IconStrip_Refresh	X143

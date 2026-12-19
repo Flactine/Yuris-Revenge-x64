@@ -1173,8 +1173,14 @@ void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater
 }
 
 // FUNCTION: GAMEMD 0x00546DA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/load_probe.h"
+#endif
 void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::LoadProbe::Scope tileCost{FrameCost::Local::LoadProbe::Tiles};
+#endif
 	CDTimerClass<SystemTimerClass> timer = 0;
 	IsometricTileTypeClass *ptr;
 

@@ -18,8 +18,10 @@
 #include "game/engine_lifetime.h"
 #include "game/engine_production.h"
 #include "game/extensions/rules_session.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/extensions/site.h"
 #include "game/extensions/core_delivery.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/extensions/airport.h"
 #include "game/extensions/build_limits.h"
 #include "game/extensions/service_lookup.h"
@@ -30,6 +32,7 @@
 #include "game/production_index.h"
 #include "game/engine_economy.h"
 #include "builtype.h"
+#include "game/extensions/upgrade_work.h"
 namespace ProductionAPI = YR::Common::Production;
 #endif
 #include "rules.h"
@@ -86,7 +89,7 @@ FactoryClass::FactoryClass(void) :
 	IsSuspended(false),
 	IsOnHold(true)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, LineInterval(0), LineElapsed(0), LineFrame(-1), LineProbe(-1)
+	, LineInterval(0), LineElapsed(0), LineFrame(-1), LineProbe(-1), CoreProducerID(-1), CorePlacement(0), CoreTarget(-1)
 #endif
 {
 	Create_ID();
@@ -175,10 +178,16 @@ bool FactoryClass::Redeem_Production(TechnoClass* producer)
 	// remains when the sidebar detaches or a second exit event arrives.
 	int ignored = 0;
 	if (!Cancel_Current(ignored, true) || Object) return true;
+	if (GameExtensions::Counters::Active(YR_CT_PRODUCED))
+		GameExtensions::Counters::Run(YR_CT_PRODUCED,owner,type->Name(),nullptr,nullptr,1);
 	if (!LineInterval && owner == PlayerPtr) Map.Abandon_Production(type->Fetch_RTTI(), type->Fetch_Heap_ID(), this);
 	if (amount) {
-		owner->Refund_Money(amount);
-		if (producer && producer->House == owner) GameExtensions::ShowIncome(producer, amount, true);
+		// Use the same settlement as Refund_Money and its actual receipt.
+		// A full treasury can accept less than the configured award. A
+		// missing or capped cosmetic notice must never retry the order.
+		const int posted = YR::Common::Economy::Engine::SettleCredits(*owner, amount).actual;
+		if (posted > 0 && producer && producer->House == owner)
+			GameExtensions::ShowIncome(producer, posted, true);
 	}
 	Resume_Queue();
 	return true;
@@ -200,6 +209,21 @@ void FactoryClass::Advance_Production(TechnoClass* producer)
 			IsDifferent = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const auto* cash = Cash_Order(Object);
+			if (Object && GameExtensions::Counters::Active(YR_CT_BUY)) {
+				// The receipt belongs to this product, not the queue. Only the
+				// first production step debits it, even across a pause or reload.
+				YR_CounterValueV1 paid{};
+				if (!GameExtensions::Counters::Inspect(*Object,"$Bill",paid) || !paid.value) {
+					const auto result=GameExtensions::Counters::Run(YR_CT_BUY,House,
+						Object->Techno_Type_Class()->Name(),Object,nullptr,1);
+					if (result&YR_CT_DENY) {
+						Production.Set_Stage(Production.Fetch_Stage()-1);
+						OnHold=true;
+						return;
+					}
+					if (result&YR_CT_HANDLED) Balance=OriginalBalance=Object->PurchasePrice=0;
+				}
+			}
 			if (cash && cash->free_order) Balance = OriginalBalance = Object->PurchasePrice = 0;
 #endif
 			int cost = Cost_Per_Tick();
@@ -274,9 +298,13 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 {
 	bool single = object.Fetch_RTTI() == RTTI_BUILDINGTYPE;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// AI yards and independent producers can reach Set without a sidebar order.
+	if (single && house.DefensePluginHost>=0 && static_cast<const BuildingTypeClass&>(object).BuildCat==5 &&
+		GameExtensions::UpgradeWork::DefenseReserved(house)) return false;
 	if (single && GameExtensions::QueueBuildings()) single = false;
 	// Check actual ownership again on promotion and on AI or independent starts.
 	if (GameExtensions::BuildLimits::Blocked(house,object,false)) return false;
+	if (GameExtensions::Core::Blocked(house,object,GameExtensions::Core::Admission::producer)) return false;
 #endif
 	if (single) {
 		Abandon();
@@ -304,6 +332,8 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	LineProbe=-1;
 	if (Object && Object->Veterancy.Experience < 1 && AresRequirements::SpyVeteran(house, object))
 		Object->Veterancy.Set_Veteran(true);
+	CorePlacement=0;
+	CoreTarget=-1;
 #endif
 	if (!house.Is_Human_Player() && Object != NULL && Object->Fetch_RTTI() == RTTI_BUILDING) {
 		((BuildingClass *)Object)->IsToRebuild = true;
@@ -313,6 +343,9 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 		Balance = object.Cost_Of(House);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (const auto* cash = Cash_Order(Object); cash && cash->free_order) Balance = OriginalBalance = 0;
+		if (GameExtensions::Counters::Active(YR_CT_PRICE) &&
+			(GameExtensions::Counters::Run(YR_CT_PRICE,House,object.Name(),Object)&YR_CT_HANDLED))
+			Balance=OriginalBalance=0;
 #endif
 		Object->PurchasePrice = Balance;
 	}
@@ -336,6 +369,8 @@ void FactoryClass::Set(TechnoClass & object)
 	IsSuspended = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LineProbe=-1;
+	CorePlacement=0;
+	CoreTarget=-1;
 	ProductionIndex::ProductChanged(*this);
 #endif
 }
@@ -411,6 +446,12 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 		// already have been retired when destruction reaches Abandon.
 		if (Is_AI_Site() && !Object->IsInLimbo) consume=true;
 		GameExtensions::Site::Cancelling site(Is_AI_Site() ? this : GameExtensions::Site::Cancelling::current);
+		if (!consume && GameExtensions::Counters::Active(YR_CT_BUY)) {
+			YR_CounterValueV1 paid{};
+			if (GameExtensions::Counters::Inspect(*Object,"$Bill",paid) && paid.value &&
+				unsigned(paid.extra)<unsigned(Houses.Count()) && Houses[paid.extra] && int(Houses[paid.extra]->HeapID)==paid.extra)
+				GameExtensions::Counters::Run(YR_CT_BUY,Houses[paid.extra],Object->Techno_Type_Class()->Name(),Object,nullptr,-1);
+		}
 		// Set normally zeroes a free invoice. A restored queue may be
 		// cancelled before the first AI update has refreshed that invoice.
 		if (!consume && Object->PurchasePrice > Balance) {
@@ -446,7 +487,8 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 			}
 			if (Object->Fetch_RTTI() == RTTI_BUILDING) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!Is_AI_Site() || House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
+				if ((!Is_AI_Site() && !GameExtensions::Core::Yard(*this)) ||
+					House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
 #endif
 					House->BuildStructure = STRUCT_NONE;
 			}
@@ -586,6 +628,15 @@ HRESULT STDMETHODCALLTYPE FactoryClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		result = Load_Reference_Vector(stream, QueuedObjects, true);
 		if (FAILED(result)) return Swizzler.Fail(result);
+		// Validate the packed target without touching the map before reference restoration.
+		if (unsigned(CorePlacement)>2 || (CorePlacement==1 && CoreTarget!=-1) ||
+			(CorePlacement==2 && ((unsigned(CoreTarget)&0xffffu)>=MAP_CELL_W ||
+				(unsigned(CoreTarget)>>16)>=MAP_CELL_H))) {
+			QueuedObjects.Clear();
+			CorePlacement=0;
+			CoreTarget=-1;
+			return Swizzler.Fail(STG_E_INVALIDHEADER);
+		}
 #else
 		result = S_OK;
 #endif
@@ -655,7 +706,8 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 {
 	if (target == (AbstractClass *)Object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (Is_AI_Site() && House && Object && House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
+		if ((Is_AI_Site() || GameExtensions::Core::Yard(*this)) && House && Object &&
+			House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
 			House->BuildStructure=STRUCT_NONE;
 		if (Object && !LineInterval && !Object->IsInLimbo && Object->Fetch_RTTI()==RTTI_BUILDING) {
 			Production.Set_Rate(0);
@@ -682,6 +734,7 @@ void FactoryClass::Resume_Queue(void)
 		// Keep this entry queued until Begin_Production returns. Its failure path
 		// can delete an empty factory.
 		const TechnoTypeClass *object = ProductionAPI::Engine::Orders::Queued(*this, 0);
+		if (object && House && GameExtensions::Core::Blocked(*House,*object)) return;
 		const int id = object->Fetch_Heap_ID();
 		const bool started = id >= 0
 			&& House->Begin_Production(object->Fetch_RTTI(), id, object->Naval, true) == PROD_OK;
@@ -892,8 +945,11 @@ Delivery Orders::Deliver(FactoryClass &f)
         kind = Delivery::Mobile;
         if (f.Object->Fetch_RTTI() == RTTI_BUILDING) {
             auto *type = static_cast<BuildingTypeClass const *>(f.Object->Class_Of());
-            kind = type->PowersUpBuilding[0] ? Delivery::Upgrade : Delivery::Building;
+            kind = type->PowersUpBuilding[0] || GameExtensions::Units::Universal(type->Name())
+                ? Delivery::Upgrade : Delivery::Building;
         }
+        if (GameExtensions::Counters::Active(YR_CT_PRODUCED) && f.Object->Techno_Type_Class())
+            GameExtensions::Counters::Run(YR_CT_PRODUCED,f.House,f.Object->Techno_Type_Class()->Name(),f.Object,nullptr,1);
         if (f.House && !Rule->AllowParallelAIQueues) f.House->Release_AI_Production(&f);
         f.Object = nullptr;
         ProductionIndex::ProductChanged(f);

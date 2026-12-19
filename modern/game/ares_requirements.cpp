@@ -2,6 +2,8 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "extensions/rules_session.h"
+#include "extensions/unit_runtime.h"
+#include "extensions/counter_runtime.h"
 #include "extensions/airport.h"
 #include "extensions/production_lines.h"
 #include "ares_triggers.h"
@@ -94,7 +96,8 @@ bool ActualOrPlanned(HouseClass const &owner, int id,
 {
     if (id < 0 || id >= BuildingTypes.Count() || !BuildingTypes[id]) return false;
     if (!planned) return owner.Has_Building_Prerequisite(id);
-    if (BuildingTypes[id]->PowersUpBuilding[0] && owner.Has_Building_Prerequisite(id)) return true;
+    if ((BuildingTypes[id]->PowersUpBuilding[0] || GameExtensions::Units::Universal(BuildingTypes[id]->Name()))
+        && owner.Has_Building_Prerequisite(id)) return true;
     for (int i = 0; i < count; ++i) if ((*planned)[i] == BuildingTypes[id]) return true;
     return false;
 }
@@ -508,7 +511,9 @@ bool FactoryAllowed(HouseClass const &owner, TechnoTypeClass const &type)
     const unsigned allowed = (cfg.Owners ? cfg.Owners : ~0u) & ~cfg.Forbidden;
     if (allowed & owner.PermanentPlans) return true;
     return (allowed & (BuildingIndex::FactoryCountries(&owner, kind, false) |
-                       BuildingIndex::FactoryCountries(&owner, kind, true))) != 0;
+                       BuildingIndex::FactoryCountries(&owner, kind, true) |
+                       GameExtensions::Counters::VirtualFactoryPlans(owner,kind,false) |
+                       GameExtensions::Counters::VirtualFactoryPlans(owner,kind,true))) != 0;
 }
 }
 

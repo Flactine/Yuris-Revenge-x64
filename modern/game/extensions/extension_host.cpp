@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extension_host.h"
+#include "settlement_api.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <map>
 #include <string>
@@ -50,8 +52,32 @@ struct Module::Group {
     std::vector<const Resident*> frames;
     enum Phase { Idle, Publishing, Binding } phase = Idle;
     bool badPublication = false;
+    YR_SettlementEventsV1 decisions{sizeof(YR_SettlementEventsV1)};
+    bool escapeConflict{}, experienceConflict{};
+
+    // Accumulate only while publishing. No per-event provider walk.
+    void IndexDecisions(const void* table, uint32_t bytes) {
+        static_assert(sizeof(YR_SettlementEventsV1) == 24 &&
+            sizeof(YR_EscapeInputV1) == 32 && sizeof(YR_ExperienceInputV1) == 32);
+        uint32_t size{};
+        if (bytes < sizeof(size)) return;
+        std::memcpy(&size, table, sizeof(size));
+        if (size > bytes || size < offsetof(YR_SettlementEventsV1,price_experience)) return;
+        YR_SettlementEventsV1 input{};
+        std::memcpy(&input, table, size < sizeof(input) ?
+            offsetof(YR_SettlementEventsV1,price_experience) : sizeof(input));
+        if (input.try_escape && !escapeConflict) {
+            escapeConflict = decisions.try_escape != nullptr;
+            decisions.try_escape = escapeConflict ? nullptr : input.try_escape;
+        }
+        if (input.price_experience && !experienceConflict) {
+            experienceConflict = decisions.price_experience != nullptr;
+            decisions.price_experience = experienceConflict ? nullptr : input.price_experience;
+        }
+    }
 
     ~Group() {
+        decisions = {};
         // Even an unsuccessful connect may already hold references.
         for (auto it = loaded.rbegin(); it != loaded.rend(); ++it) {
             auto& dll = **it;
@@ -75,7 +101,12 @@ struct Module::Group {
         auto& group = *static_cast<Group*>(context);
         if (group.phase != Publishing) return 1;
         if (name && *name && version && table && bytes &&
-            group.registry[name].try_emplace(version, Service{table, bytes}).second) return 0;
+            group.registry[name].try_emplace(version, Service{table, bytes}).second) {
+            constexpr auto prefix = sizeof(YR_SETTLEMENT_PROVIDER_PREFIX)-1;
+            if (version==1 && !std::strncmp(name,YR_SETTLEMENT_PROVIDER_PREFIX,prefix) && name[prefix])
+                group.IndexDecisions(table,bytes);
+            return 0;
+        }
         group.badPublication = true;
         return 1;
     }
@@ -180,6 +211,10 @@ const char* Module::Activate(const wchar_t* primary, const wchar_t* companions, 
         }
     }
     if (auto error = group->Bind(PublishHost)) return error;
+    if (Host.log && group->escapeConflict)
+        Host.log(Host.log_context,"Conflicting escape policies; using native passenger rules");
+    if (Host.log && group->experienceConflict)
+        Host.log(Host.log_context,"Conflicting experience policies; using native kill valuation");
     // Preserve a primary sidebar. A service-only primary may instead be paired
     // with a V2 sidebar provider. Resolve one owner once, never per frame.
     auto* owner = group->loaded.front().get();
@@ -237,12 +272,23 @@ void Module::Load_Configured()
             Host.log(Host.log_context, "Native extension group rolled back; retrying primary only");
         }
         error = Load(primary);
+        // An incomplete group may have lost a competing provider (including
+        // an invalid duplicate service ID). Keep the usual primary recovery,
+        // but do not choose a simulation policy by load order.
+        if (!error) Active->decisions = {};
     }
     if (Host.log) Host.log(Host.log_context, error ? error : "Native extension loaded");
 }
 
 const void* Module::FindService(const char* name, uint32_t version, uint32_t minimum_bytes) const
 {
+    // Group-owned view for the engine only. Peers bind the original provider
+    // tables through the unchanged registry, never this merged view.
+    if (Active && name && !std::strcmp(name,YR_SETTLEMENT_SERVICE)) {
+        const auto& d=Active->decisions;
+        return version==1 && minimum_bytes && minimum_bytes<=sizeof(d) &&
+            (d.try_escape || d.price_experience) ? &d : nullptr;
+    }
     return Active ? Active->Find(name, version, minimum_bytes) : nullptr;
 }
 

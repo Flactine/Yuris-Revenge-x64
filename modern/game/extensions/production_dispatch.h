@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "production_gate.h"
+#include "ini_keys.h"
 enum YR_LineStatus { YR_LINE_IDLE, YR_LINE_WAITING, YR_LINE_DISABLED,
     YR_LINE_PAUSED, YR_LINE_FUNDS, YR_LINE_WORKING, YR_LINE_READY };
 #define YR_DISPATCH_SERVICE "yr.production.dispatch"
 #pragma pack(push, 8)
 // The host owns all entities. Only definition names and the current house
 // index enter this API. It neither charges an order nor creates an object.
-typedef void (__cdecl *YR_EntryVisitV1)(void*,const char* value);
-typedef void (__cdecl *YR_ListEntriesV1)(void*,uint32_t,const char*,YR_EntryVisitV1,void*);
 enum { YR_LINE_CATEGORY_INVALID=8 }; // Invalid override: no lane, no fallback.
 typedef int32_t (__cdecl *YR_AcceptOrderV1)(void*,int32_t slot,const char* product);
 enum { YR_LINE_SHOW=1, YR_LINE_BONUS=2, YR_LINE_RETURN=4, YR_LINE_REFUND=8,
@@ -69,4 +68,17 @@ typedef struct YR_DispatchV1 {
     int32_t (__cdecl *from_airport)(void*,const char* product);
     int32_t (__cdecl *airport_allows)(void*,const char* site,const char* product);
 } YR_DispatchV1;
+// A binding belongs to the order, not to the policy. IDs include generation.
+// At delivery compare the original binding with the host's live reservation.
+// Eligibility, payment, cancellation and installation stay with the host.
+typedef struct YR_UpgradeBindingV1 {
+    uint32_t struct_size;
+    int32_t house, product, slot;
+    uint64_t host, order;
+} YR_UpgradeBindingV1;
+typedef struct YR_DispatchUpgradeV1 {
+    YR_DispatchV1 base;
+    int32_t (__cdecl *bind_upgrade)(const YR_UpgradeBindingV1* live,
+        const YR_UpgradeBindingV1* previous,int32_t slot_count,YR_UpgradeBindingV1* result);
+} YR_DispatchUpgradeV1;
 #pragma pack(pop)

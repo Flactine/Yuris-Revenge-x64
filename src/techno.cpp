@@ -9,11 +9,29 @@
 #include "game/frame_cost.h"
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/health_bar.h"
+#include "game/extensions/shields.h"
+#include "game/extensions/cargo_view.h"
+#include "game/extensions/presentation_policy.h"
 #include "game/extensions/factory_overlay.h"
 #include "game/extensions/site.h"
 #include "game/extensions/sw_sidebar.h"
 #include "game/extensions/country_crew.h"
 #include "game/extensions/rules_session.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/slot_runtime.h"
+#include "game/extensions/counter_geometry.h"
+#include "game/extensions/garrison_runtime.h"
+#include "game/extensions/environment_runtime.h"
+#include "game/extensions/directional_hit.h"
+#include "game/extensions/unit_policy.h"
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/sea_coverage.h"
+#include "game/extensions/heading.h"
+#include "game/extensions/unit_spawn.h"
+#include "game/extensions/settlement_api.h"
+#include "game/extensions/experience_growth.h"
+#include <cmath>
+#include "game/extensions/weapon_runtime.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/drop_crate.h"
 #include "game/extensions/service_lookup.h"
@@ -160,6 +178,53 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "bench.hh"
 #include "tube.hh"
 #include "trajhelp.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/observation_runtime.inc"
+#include "game/extensions/weapon_behavior.inc"
+namespace GameExtensions::Directional {
+DamageResult Apply(const Shot* shot,TechnoClass& target,const WarheadTypeClass* wh,int amount,int distance,bool forced)
+{
+	DamageResult out{amount};
+	if (!shot || !amount || forced || !wh || target.Fetch_RTTI()!=RTTI_UNIT ||
+		unsigned(distance)>64 || unsigned(shot->incoming)>65535 || !RulesActive()) return out;
+	const auto* policy=Service();
+	if (!policy || !policy->directional(wh->Name())) return out;
+	out.amount=policy->damage(target.Techno_Type_Class()->Name(),wh->Name(),
+		target.PrimaryFacing.Current().As_Int() & 65535,shot->incoming,amount);
+	if (shot->reflected || amount<0 || !Counters::Active(YR_CT_REFLECT)) return out;
+	out.incoming=((shot->incoming+128)>>8)&255;
+	if (const auto* weapon=shot->weapon; weapon && weapon->WarheadPtr==wh) {
+		const auto& ids=Obs::weaponIDs;
+		const auto it=ids.find(weapon->Name());
+		if (it!=ids.end() && unsigned(it->second)<unsigned(Weapons.Count()) && Weapons[it->second]==weapon)
+			out.weapon=it->second;
+	}
+	return out;
+}
+}
+
+int GameExtensions::Counters::FindWeapon(const char* name)
+{
+    const auto it=Obs::weaponIDs.find(name);
+    return it==Obs::weaponIDs.end() ? -1 : it->second;
+}
+bool GameExtensions::Counters::ReturnShot(TechnoClass& unit,TechnoClass& attacker,int index,int damage)
+{
+    if (Obs::Borrow::current || unsigned(index)>=unsigned(Weapons.Count())) return true;
+    auto* gun=Weapons[index];
+    auto* data=unit.Get_Class_Weapon_Data(0);
+    if (!gun || !data || !gun->Bullet || gun->Burst<=0 || gun->Spawner || gun->Suicide || gun->LimboLaunch ||
+        gun->DiskLaser || gun->DrainWeapon || gun->Abductor) return true;
+    const auto* wh=gun->WarheadPtr;
+    if (!wh || wh->Temporal || wh->Parasite || wh->MindControl || wh->IvanBomb) return true;
+    Obs::Borrow scope(unit,0,*data,gun);
+    scope.extra=scope.reflected=true;
+    scope.power=damage;
+    if (unit.TechnoClass::Can_Fire(&attacker,0,true)!=FIRE_OK || !unit.In_Range(&attacker,0)) return true;
+    Obs::Book::Round round{};
+    return Obs::BurstTick(unit,scope,round,&attacker)>=0;
+}
+#endif
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
@@ -225,7 +290,8 @@ TechnoClass::TechnoClass(HouseClass * house) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR_RAW_LINK(MobileLight)(nullptr),
 	InitialPayloadApplied(false),
-	CrateCloakable(false),
+	CrateCloakable(false), CounterData(nullptr),
+	SpawnParent(-1), SpawnSlot(-1), SpawnDelay(-1), SpawnRounds(0), SpawnMask(0), SquadHead(-1), SquadNext(-1), SquadPlan(-1), YR_RAW_LINK(SquadMarker)(nullptr),
 #endif
 	CurrentWeaponNumber(0),
 	CurrentRanking(-1),
@@ -330,6 +396,8 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	BountyAwarded(false), DestructionSettled(false), DropCrateOverride(-2),
 	DriverKilled(false), SurvivorsDone(false),
 	OperatorDeactivated(false), PowerDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
+	Observations(nullptr),
+	ShieldProfile(0), ShieldPoints(0), ShieldDue(0),
 #endif
 	IsSinking(false),
 	WasSinkingAlready(false),
@@ -517,7 +585,37 @@ bool TechnoClass::Is_Players_Army(void) const
 int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (InOpenToppedTransport) {
+		const int slot=GameExtensions::Units::PayloadSlot(*this);
+		if (slot>=0) return slot;
+	}
 	const auto *ammoType = TClass;
+	if (target && target->Fetch_RTTI()==RTTI_BULLET && ammoType) {
+		if (auto* api=GameExtensions::Obs::Interception()) {
+			const int index=api->weapon(ammoType->Name());
+			if (unsigned(index)<TechnoTypeClass::MAX_WEAPONS) {
+				const auto* slot=Get_Class_Weapon_Data(index);
+				if (slot && slot->Weapon) return index;
+			}
+		}
+	}
+	// The original distance policy runs at selection entry for Techno
+	// targets only. Ground/terrain, invalid slots and missing weapons
+	// retain the complete native path, including low-ammo selection.
+	if (target && target->Is_Techno()) {
+		const auto *policy = GameExtensions::WeaponPolicy::ForType(ammoType->Name());
+		if (policy && unsigned(policy->switch_slot) <= 1) {
+			const auto *api = GameExtensions::WeaponPolicy::Service();
+			if (api && api->select_slot) {
+				const Coord from = Center_Coord(), to = target->Center_Coord();
+				const int slot = api->select_slot(policy, from.X, from.Y, to.X, to.Y);
+				if (unsigned(slot) <= 1) {
+					const auto *data = Get_Class_Weapon_Data(slot);
+					if (data && data->Weapon) return slot;
+				}
+			}
+		}
+	}
 	const int lowAmmo = ammoType->LowAmmoSlot(Ammo);
 	if (lowAmmo >= 0 && Get_Class_Weapon_Data(lowAmmo)->Weapon) return lowAmmo;
 	bool inwater;
@@ -660,6 +758,19 @@ none:
 	}
 	TechnoClass * techno = (TechnoClass *)target;
 	unsigned char underwater = techno->TClass->Underwater;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (underwater && techno->Fetch_RTTI()==RTTI_UNIT &&
+		(TClass->NavalTargeting==0 || TClass->NavalTargeting==5 || TClass->NavalTargeting==7)) {
+		const auto* dive=GameExtensions::Units::Traits(techno->TClass->Name());
+		const auto* api=GameExtensions::Units::Policy();
+		if (dive && (dive->flags&YR_DIVE_ENABLE) && api && api->naval) {
+			if (dive->dive_depth ? !static_cast<UnitClass*>(techno)->DiveDepth : int(techno->CloakDelay)>0) return 0;
+			if (PrimaryWeapon && api->naval(PrimaryWeapon->Name(),TClass->NavalTargeting)) return 0;
+			if (SecondaryWeapon && api->naval(SecondaryWeapon->Name(),TClass->NavalTargeting)) return 1;
+			return -1;
+		}
+	}
+#endif
 	bool organic = techno->TClass->Organic;
 	bool hover = techno->TClass->Speed == SPEED_HOVER;
 	bool unnatural = techno->TClass->Unnatural;
@@ -791,6 +902,10 @@ Coord TechnoClass::Fire_Coord(int which, Point3D base) const
 		angle = Turret_Facing().As_Radian32();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Obs::Borrow::Matches(*this,which) && GameExtensions::Obs::Borrow::current->onBody)
+		angle=(AbstractFlags & 4) && foot->Locomotion ? 0. : PrimaryFacing.Current().As_Radian32();
+#endif
 	matrix.Translate(tclass->TurretOffset, 0, 0);
 	matrix.Rotate_Z(angle);
 	matrix.Translate(flhx, flhy * (BurstIndex % 2 != 0 ? -1 : 1), flhz);
@@ -991,9 +1106,21 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 TechnoClass::~TechnoClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Sea::Remove(*this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Obs::RetireContributor(*this);
+	if (GameActive && CounterData) {
+		GameExtensions::Counters::CloseDock(*this);
+		GameExtensions::Counters::Slots::Removed(*this);
+	}
+	GameExtensions::Counters::Clear(CounterData);
+	if (SpawnParent>=0 && GameActive) GameExtensions::Units::MemberRemoved(*this);
 	GameExtensions::Forget(*this);
 	AresRadarJam::Remove(this);
 	if (Effects.Head) Effects.Clear();
+	GameExtensions::Aiming::Forget(*this);
+	GameExtensions::Obs::Clear(*this);
 #endif
 	if (PlanningToken != NULL) {
 		PlanningToken->Destroy();
@@ -1703,6 +1830,49 @@ void TechnoClass::Draw_Pre_Render(Point2D const & point, Rect const & cliprect) 
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct CounterDrawContext { Point2D anchor; const Rect& clip; };
+void __cdecl PaintCounterBar(void* raw,const YR_CounterBarV1* bar)
+{
+	if (!bar || !bar->image || !*bar->image || bar->count<0 || bar->rounds<0 ||
+		int64_t(bar->count)+bar->rounds>INT_MAX || unsigned(bar->mode)>YR_BAR_PIPS ||
+		std::abs(int64_t(bar->spacing))>8192) return;
+	const auto& ctx=*static_cast<CounterDrawContext*>(raw);
+	const auto* art=static_cast<const ShapeSet*>(AresUI::Shape(bar->image));
+	if (!art || art->Get_Count()<=0 || art->Get_Width()<=0 || art->Get_Width()>8192) return;
+	auto draw=[&](const ShapeSet* shape,int frame,Point2D at) {
+		if (!shape || frame<0 || frame>=shape->Get_Count()) return;
+#if defined(YR_X64_DX11)
+		Draw_Unit_Marker(*NormalDrawer,shape,frame,at,ctx.clip);
+#else
+		Draw_Shape(*LogicalSurface,*NormalDrawer,shape,frame,at,ctx.clip,ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
+	};
+	const int64_t x=int64_t(ctx.anchor.X)+bar->x,y=int64_t(ctx.anchor.Y)+bar->y;
+	auto at=[&](const ShapeSet* shape,int frame,int64_t px,int64_t py) {
+		if (px>=INT_MIN && px<=INT_MAX && py>=INT_MIN && py<=INT_MAX)
+			draw(shape,frame,Point2D(int(px),int(py)));
+	};
+	if (bar->box && *bar->box && bar->box_frame>=0)
+		at(static_cast<const ShapeSet*>(AresUI::Shape(bar->box)),bar->box_frame,
+			x+bar->box_x,y+bar->box_y);
+	const int spacing=bar->spacing ? bar->spacing : art->Get_Width();
+	const auto* pips=bar->mode==YR_BAR_PIPS ? reinterpret_cast<const YR_CounterPipsV1*>(bar) : nullptr;
+	const int filled=bar->count+bar->rounds;
+	const int count=pips ? pips->total : filled;
+	if (count<filled) return;
+	const int64_t left=bar->mode==YR_BAR_GROUPS || pips ? (int64_t(count)-1)*spacing/2 : 0;
+	const auto range=counter_geometry::visible(count,x-left,spacing,ctx.clip.X,ctx.clip.Width,art->Get_Width());
+	// Per drawn bar, visit only potentially visible sprites; clipping bounds
+	// work for arbitrarily long configured strips without allocating cells.
+	for (int64_t i=range.first;i<range.last;++i)
+		at(art,i<bar->count ? bar->frame : i<filled ? bar->round_frame : pips->empty_frame,
+			x+i*spacing-left,y);
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F64A0
 void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect, bool sensed_underground) const
 {
@@ -1789,6 +1959,8 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		int health_bar_count;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int pip_rows = 1;
+		CounterDrawContext bars{xpoint+Point2D(0,TClass->PixelSelectionBracketDelta-(RTTI==RTTI_INFANTRY ? 24 : 25)),cliprect};
+		GameExtensions::Counters::DrawBars(*this,&bars,PaintCounterBar);
 #endif
 
 		if (RTTI == RTTI_INFANTRY) {
@@ -1809,9 +1981,7 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 			health_bar_count = 17;
 			if ((RTTI == RTTI_UNIT || RTTI == RTTI_AIRCRAFT) && ObjectTypeClass::PipShapes) {
 				const auto* service = GameExtensions::Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
-				const auto* bar = service && service->style ? service->style(service->state, TClass->Name()) : nullptr;
-				if (bar && bar->length >= 2 && bar->length <= 62 && bar->rows >= 0 && bar->rows <= 5
-					&& bar->board[0] && !bar->board[sizeof(bar->board) - 1]) {
+				if (const auto* bar = GameExtensions::Presentation::Health(service, TClass->Name())) {
 					// Theater cache also remembers misses. An absent board must
 					// keep native dimensions even while the unit is not selected.
 					const auto* shp = static_cast<const ShapeSet*>(AresUI::Shape(bar->board));
@@ -1820,6 +1990,38 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 						health_bar_count = bar->length;
 						pip_rows = bar->rows;
 					}
+				}
+			}
+			GameExtensions::Shield::Sample shield;
+			if (GameExtensions::Shield::enabled && (RTTI==RTTI_UNIT || RTTI==RTTI_AIRCRAFT) &&
+				ObjectTypeClass::PipShapes && static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes)->Get_Count()>16 &&
+				GameExtensions::Shield::Read(*this,shield)) {
+				const auto* art=shield.style.board[0] ? static_cast<const ShapeSet*>(AresUI::Shape(shield.style.board)) : nullptr;
+				if (!art || art->Get_Count()<=0 || art->Get_Width()<=0 || art->Get_Height()<=0) {
+					art=static_cast<const ShapeSet*>(ObjectTypeClass::SelectShapes);
+					shield.style.length=17;
+					shield.style.rows=1;
+				}
+				const int y=TClass->PixelSelectionBracketDelta-32-pip_rows+shield.offset;
+				const int count=(std::max)(1,int(int64_t(shield.points)*shield.style.length/shield.maximum));
+				const auto* pip=static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
+				const int frame=pip->Get_Count()>19 ? 19 : 16;
+				if (IsSelected && art) {
+#if defined(YR_X64_DX11)
+					Draw_Unit_Marker(*NormalDrawer,art,0,xpoint+Point2D(1,y),cliprect,SHAPE_ALPHA);
+#else
+					Draw_Shape(*LogicalSurface,*NormalDrawer,art,0,xpoint+Point2D(1,y),cliprect,ShapeFlags_Type(SHAPE_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
+				}
+				// One sprite per visible shield pip and row. No type searches
+				// or shared UI state changes in the raster loop.
+				for (int i=0;i<count;++i) for (int row=0;row<shield.style.rows;++row) {
+					const Point2D at=xpoint+Point2D(2-shield.style.length+2*i,y+1+row);
+#if defined(YR_X64_DX11)
+					Draw_Unit_Marker(*NormalDrawer,pip,frame,at,cliprect);
+#else
+					Draw_Shape(*LogicalSurface,*NormalDrawer,pip,frame,at,cliprect,ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
 				}
 			}
 			if (IsSelected) {
@@ -1883,6 +2085,54 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 #else
 		if (House->Is_Ally(PlayerPtr) || (SpiedBy & (1 << PlayerPtr->Class->House))) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Reuse native pip visibility. A custom cargo bar can coexist
+			// with other scales, including PipScale=none.
+			if ((TClass->Capacity > 0 || GameExtensions::Counters::Active(YR_CT_CARGO)) && NormalDrawer && GameExtensions::RulesActive()) {
+				const auto* api = GameExtensions::Lookup<YR_CargoDisplayV1>(YR_CARGO_DISPLAY_SERVICE,1);
+				auto drawCargo=[&](const YR_CargoStyleV1* bar,double amount,int capacity) {
+				if (bar && bar->count>=0 && bar->spacing>=0 && !bar->image[127] && !bar->box[127]) {
+					const bool infantry = RTTI==RTTI_INFANTRY;
+					const int count = bar->count ? bar->count : infantry ? 3 : 5;
+					YR_CargoRunsV1 runs{};
+					if (api->runs(amount,capacity,count,&runs) &&
+						runs.full>=0 && unsigned(runs.partial)<=1 && runs.empty>=0 &&
+						int64_t(runs.full)+runs.partial+runs.empty==count) {
+						auto* icon = static_cast<const ShapeSet*>(*bar->image ? AresUI::Shape(bar->image) :
+							infantry ? ObjectTypeClass::PipShapes : ObjectTypeClass::Pip2Shapes);
+						const int64_t x=int64_t(xpoint.X)+bar->x;
+						const int64_t y=int64_t(xpoint.Y)+TClass->PixelSelectionBracketDelta-25+bar->y;
+						auto mark = [&](const ShapeSet* shape,int frame,int64_t px,int64_t py) {
+							if (!shape || frame<0 || frame>=shape->Get_Count() || px<INT32_MIN || px>INT32_MAX ||
+								py<INT32_MIN || py>INT32_MAX) return;
+							const Point2D point{int(px),int(py)};
+#if defined(YR_X64_DX11)
+							Draw_Unit_Marker(*NormalDrawer,shape,frame,point,cliprect);
+#else
+							Draw_Shape(*LogicalSurface,*NormalDrawer,shape,frame,point,cliprect,
+								ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
+						};
+						if (icon && icon->Get_Width()>0 && icon->Get_Height()>0) {
+							if (*bar->box && bar->box_frame>=0)
+								mark(static_cast<const ShapeSet*>(AresUI::Shape(bar->box)),bar->box_frame,x+bar->box_x,y+bar->box_y);
+							GameExtensions::CargoView::Icons(*bar,runs,x,icon->Get_Width(),cliprect.X,
+								int64_t(cliprect.X)+cliprect.Width,icon->Get_Count(),
+								[&](int frame,int px) { mark(icon,frame,px,y); });
+						}
+					}
+				}
+				};
+				if (api && api->style && api->runs) {
+					GameExtensions::Counters::Cargo cargo;
+					if (GameExtensions::Counters::Gather(*this,-1,&cargo)>=0) {
+						for (int i=0;i<4;++i) if (cargo.styles[i] && cargo.capacities[i]>0 && cargo.capacities[i]<=INT_MAX)
+							drawCargo(cargo.styles[i],cargo.amounts[i],int(cargo.capacities[i]));
+					} else if (TClass->Capacity>0)
+						drawCargo(api->style(TClass->Name(),TClass->Capacity),Storage.Get_Total_Amount(),TClass->Capacity);
+				}
+			}
+#endif
 			Draw_Pips(xpoint + Point2D(-10, 10), xpoint, cliprect);
 		}
 	}
@@ -1892,6 +2142,22 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 bool TechnoClass::Limbo(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Sea::Remove(*this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive && !IsInLimbo && CounterData) GameExtensions::Counters::Slots::Removed(*this);
+	if (Observations) {
+		GameExtensions::Obs::PAE::Update(*this,YR_AE_ENTRY);
+		Observations->charge={};
+		for (auto& item:Observations->slots) GameExtensions::Obs::EndIndicator(*this,item.second.state);
+		Observations->dirty=true;
+	}
+	GameExtensions::Aiming::Forget(*this);
+	if (SquadMarker) {
+		AnimClass* marker=SquadMarker;
+		SquadMarker=nullptr;
+		marker->Delete_Me();
+	}
 	if (MobileLight) {
 		MobileLight->Delete_Me();
 		MobileLight = nullptr;
@@ -1968,6 +2234,16 @@ bool TechnoClass::Unlimbo(Coord const & coord, Dir256 dir)
 			BombListInstance.AddDetector(this);
 		}
 		House->Tracking_Active_Add(this, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Obs::Seed(*this);
+		if (Tag) {
+			const YR::Common::Combat::Engine::Identity spawned(this);
+			GameExtensions::Obs::PAE::Seed(*this);
+			if (!spawned.Matches(this) || !IsActive) return false;
+		} else GameExtensions::Obs::PAE::Seed(*this);
+		if (!CaptureManager && GameExtensions::Counters::Slots::Controller(*this))
+			CaptureManager=new CaptureManagerClass(this,1,false);
+#endif
 		PrimaryFacing.Set(dir);
 		BarrelPitch.Set(DIR_E << 8);
 		BarrelPitch.Set_Desired(DirType(DIR_E << 8) - (TClass->FireAngle << 8));
@@ -1984,7 +2260,10 @@ bool TechnoClass::Unlimbo(Coord const & coord, Dir256 dir)
 		SightIncrease = Get_Sight_Bonus(coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (TClass->Defence.HasSpotlight) AresDefence::SyncLight(*this);
-		if (!InitialPayloadApplied) TClass->InitialPayload.Apply(*this);
+		if (!InitialPayloadApplied) {
+			TClass->InitialPayload.Apply(*this);
+			GameExtensions::Units::InitialLift(*this);
+		}
 #endif
 		if (!Map.In_Local_Radar(coord.As_Cell())) {
 			IsDiscoveredByPlayer = false;
@@ -2051,13 +2330,23 @@ bool TechnoClass::In_Weapon_Range(Coord const & coord, AbstractClass * target, W
 		range += TClass->AirRangeBonus;
 	}
 	if (CanOccupyFire()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Fetch_RTTI()==RTTI_BUILDING && GameExtensions::Garrison::Independent(*static_cast<const BuildingClass*>(this)))
+			range+=GetOccupyRangeBonus()<<8;
+		else
+#endif
 		range = (GetOccupyRangeBonus() + Rule->OccupyWeaponRange) << 8;
 	}
 	if (BunkerLinkedItem != NULL && RTTI != RTTI_BUILDING) {
 		range += Rule->BunkerWeaponRangeBonus << 8;
 	}
 	if (InOpenToppedTransport) {
-		range += Rule->OpenToppedRangeBonus << 8;
+		bool cabin=true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		cabin=GameExtensions::Units::UsesCabinRules(*this);
+#endif
+		if (cabin)
+			range += Rule->OpenToppedRangeBonus << 8;
 	}
 	BulletTypeClass const * bullet = weapon->Bullet;
 	int total = range;
@@ -2316,12 +2605,20 @@ bool TechnoClass::CanAutoTargetObject(
 	if (object == NULL || object->IsInLimbo || object->Strength == 0) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool submerged=GameExtensions::Sea::enabled && GameExtensions::Sea::Submerged(*object);
+	if (submerged && !GameExtensions::Sea::Visible(*object,House)) return false;
+	if (!submerged)
+#endif
 	if (object->Cloak == CLOAKED) {
 		if (!Map[object->Center_Coord()].Is_Sensed(House->HeapID)
 			&& House != object->House) return(false);
 	}
 	if (!object->IsInPlayfield) return(false);
 	if (object->Current_Mission_Control().IsNoThreat) return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!submerged)
+#endif
 	if (object->HeightAGL < -20) return(false);
 
 	Coord objectcoord = object->Center_Coord();
@@ -2528,6 +2825,9 @@ bool TechnoClass::CanAutoTargetObject(
 	if (areamod != 1) value = (int)(areamod * value);
 	if (value) {
 		value = MAX(1, value);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		value = GameExtensions::Aiming::Score(*this,*object,weapon,value);
+#endif
 		return(true);
 	}
 	value = 0;
@@ -2964,10 +3264,20 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 void TechnoClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Shield::enabled) GameExtensions::Shield::Tick(*this);
+	if (Observations) GameExtensions::Obs::Tick(*this);
 	if ((IsUnderEMP() || Deactivated) && TemporalTargetingMe == nullptr)
 		GameExtensions::TechnoPolicy::FreezeTimers(*this,true,false);
 	const auto *activeType = Techno_Type_Class();
+	if (GameExtensions::Sea::enabled && activeType->SeaSensorRadius>0) GameExtensions::Sea::Update(*this);
 	if (activeType->RadarJamRadius > 0 && RTTI != RTTI_BUILDING) AresRadarJam::Synchronize(*this);
+	if (CounterData) GameExtensions::Counters::UpdatePending(*this);
+	if (GameExtensions::Counters::Active(YR_CT_SUPPLY) && House && IsActive && !IsInLimbo && Strength>0 &&
+		CurrentMission!=MISSION_CONSTRUCTION && CurrentMission!=MISSION_DECONSTRUCTION)
+		GameExtensions::Counters::Run(YR_CT_SUPPLY,House,activeType->Name(),this,
+			TarCom && TarCom->Is_Techno() ? static_cast<TechnoClass*>(TarCom) : nullptr);
+	if (CounterData && GameExtensions::Counters::Active(YR_CT_RECOVER) && House && !IsInLimbo && Strength>0 &&
+		(GameExtensions::Counters::Run(YR_CT_RECOVER,House,activeType->Name(),this)&YR_CT_ACTOR_LOST)) return;
 	if (Effects.Head || activeType->Effect.Duration) Effects.Tick(*this);
 #endif
 	if (IsMouseHovering) {
@@ -3053,6 +3363,14 @@ void TechnoClass::AI(void)
 			DrainAnim = NULL;
 		}
 		if (DrainTarget) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			TechnoClass* plant = DrainTarget;
+			if (plant->Fetch_RTTI() == RTTI_BUILDING) {
+				auto* site = static_cast<BuildingClass*>(plant);
+				site->Set_Drain_Credit(nullptr, 0);
+				site->DrainWeaponName[0] = 0;
+			}
+#endif
 			DrainTarget->DrainingMe = NULL;
 			if (DrainTarget->House) {
 				DrainTarget->House->RecalcPower = true;
@@ -3660,6 +3978,9 @@ bool TechnoClass::Should_Uncloak(void) const
 bool TechnoClass::Is_Ready_To_Cloak(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::enabled && TClass->SeaDepth>=0 && GameExtensions::RulesActive()) return false;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!Can_Cloak(true)) return false;
 #else
 	if (!Is_Allowed_To_Recloak() && !Has_Ability(ABILITY_CLOAK)) {
@@ -3722,6 +4043,9 @@ bool TechnoClass::Select(void)
 			}
 		}
 		FUN_00637840(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (SpawnParent>=0 || SquadHead>=0) GameExtensions::Units::SelectSquad(*this);
+#endif
 		return(true);
 	}
 	return(false);
@@ -3730,7 +4054,11 @@ bool TechnoClass::Select(void)
 // FUNCTION: GAMEMD 0x006FC030
 bool TechnoClass::CanBeSelectedNow(void) const
 {
-	if (SlaveOwner != NULL) {
+	if (SlaveOwner != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& (Fetch_RTTI()!=RTTI_INFANTRY || GameExtensions::Counters::Gather(*this,-1)<0)
+#endif
+	) {
 		return(false);
 	}
 	if (Deactivated) {
@@ -3759,12 +4087,16 @@ int TechnoClass::GetFireErrorWithoutRange(AbstractClass * target, int which) con
 FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, bool check_range) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!AresOperator::Operated(*this)) return FIRE_ILLEGAL;
+	if (!AresOperator::Operated(*this) || GameExtensions::Obs::Frozen(*this)) return FIRE_ILLEGAL;
 #endif
 	if (!target) {
 		return FIRE_ILLEGAL;
 	}
-	if (SlaveOwner) {
+	if (SlaveOwner
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& (Fetch_RTTI()!=RTTI_INFANTRY || GameExtensions::Counters::Gather(*this,-1)<0)
+#endif
+	) {
 		return FIRE_ILLEGAL;
 	}
 	if (IsWarpingIn()) {
@@ -3840,6 +4172,24 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	if (!weapon || (weapon->IsIonSensitive && House->IonSensitivesShouldBeOffline())) {
 		return FIRE_CANT;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExtensions::Obs::PAE::Allow(*this,target,*weapon)) return FIRE_CANT;
+	if (!GameExtensions::Units::PayloadFireAllowed(*this)) return FIRE_REARM;
+	if (RTTI==RTTI_UNIT && static_cast<const UnitClass*>(this)->LiftedUnit>=0 &&
+		!GameExtensions::Units::LiftRules(*static_cast<const UnitClass*>(this)).fire) return FIRE_REARM;
+	if (RTTI==RTTI_UNIT && TClass->Underwater && static_cast<const UnitClass*>(this)->DiveDepth) {
+		const auto* config=GameExtensions::Units::Traits(TClass->Name());
+		const auto* api=GameExtensions::Units::Policy();
+		int seen=0,hold=0;
+		if (config && api && api->dive && api->dive(config,weapon->Name(),nullptr,0,&seen,&hold) &&
+			(!check_range || In_Range(target,weaponIndex))) return FIRE_REARM;
+	}
+	if (House) {
+		const auto* policy = GameExtensions::Units::Policy();
+		if (policy && policy->unpowered && GameExtensions::RulesActive() &&
+			policy->unpowered(weapon->Name(),House->Power,House->Drain)) return FIRE_CANT;
+	}
+#endif
 	if (weapon->DrainWeapon && techno && techno->DrainingMe) {
 		return FIRE_ILLEGAL;
 	}
@@ -3901,7 +4251,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	}
 #endif
 	if (InOpenToppedTransport) {
-		if (!weapon->FireInTransport) {
+		bool cabin=true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		cabin=GameExtensions::Units::UsesCabinRules(*this);
+#endif
+		if (cabin && !weapon->FireInTransport) {
 			return FIRE_ILLEGAL;
 		}
 	}
@@ -3938,6 +4292,12 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 			return FIRE_CANT;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (weapon->Bullet->IsAntiAircraft && TClass->LandTargeting!=1 && !target->In_Air()) {
+		const auto* payload=GameExtensions::Phase3Rules::Payload(weapon->Bullet);
+		if (payload && (payload->present&YR_PAYLOAD_AA_ONLY)) return FIRE_ILLEGAL;
+	}
+#endif
 	if (target->In_Air() && !weapon->Bullet->IsAntiAircraft) {
 		return LocomotorTarget != target ? FIRE_ILLEGAL : FIRE_REARM;
 	}
@@ -3947,21 +4307,44 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	if (techno) {
 		CellClass* below = techno->Get_Cell_Ptr();
 		bool onWater = below->Land_Type() == LAND_WATER || techno->Get_Cell_Ptr()->Land_Type() == LAND_BEACH;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* navalApi=GameExtensions::Units::Policy();
+		const bool selectedNaval=navalApi && navalApi->naval &&
+			GameExtensions::Sea::PerWeaponNaval(GameExtensions::Sea::Submerged(*techno),TClass->NavalTargeting);
+#endif
 		if (techno->In_Air()) {
 			onWater = false;
 		}
 		if (techno->IsOnBridge) {
 			onWater = false;
-		} else if (onWater && SelectNavalTargeting(target) == -1) {
+		} else if (onWater &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Extra slots use the selected weapon, not the primary/secondary veto.
+			!selectedNaval &&
+#endif
+			SelectNavalTargeting(target) == -1) {
 			return FIRE_ILLEGAL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (onWater && !techno->IsOnBridge && techno->TClass->Underwater && techno->Fetch_RTTI()==RTTI_UNIT) {
+			if (GameExtensions::Sea::Submerged(*techno) && !GameExtensions::Sea::Visible(*techno,House)) return FIRE_ILLEGAL;
+			const auto* cfg=GameExtensions::Units::Traits(techno->TClass->Name());
+			const auto* api=GameExtensions::Units::Policy();
+			if (cfg && (cfg->flags&YR_DIVE_ENABLE) && (!cfg->dive_depth ? !int(techno->CloakDelay) : static_cast<UnitClass*>(techno)->DiveDepth>0) &&
+				api && api->naval && !api->naval(weapon->Name(),TClass->NavalTargeting)) return FIRE_ILLEGAL;
+		}
+#endif
 		if (((ObjectClass*)target)->On_Ground() && !onWater) {
 			if (Techno_Type_Class()->LandTargeting == 1) {
 				return FIRE_ILLEGAL;
 			}
 		}
 	} else {
-		if (!target->In_Air() && !weapon->Bullet->IsAntiGround) {
+		if (!target->In_Air() && !weapon->Bullet->IsAntiGround
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !(target->Fetch_RTTI()==RTTI_BULLET && GameExtensions::Obs::Interception())
+#endif
+		) {
 			return FIRE_ILLEGAL;
 		}
 		if (target->Fetch_RTTI() == RTTI_CELL
@@ -3989,7 +4372,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 			return FIRE_REARM;
 		}
 	} else {
-		if (Arm.Value()) {
+		if (Arm.Value()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !GameExtensions::Obs::Borrow::Independent(*this,weaponIndex)
+#endif
+		) {
 			return FIRE_REARM;
 		}
 	}
@@ -4006,7 +4393,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		return FIRE_REARM;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (RTTI == RTTI_AIRCRAFT ? Ammo == 0 : !weapon->HasAmmo(Ammo)) return FIRE_AMMO;
+	const uint32_t counterCheck=!GameExtensions::Obs::Borrow::Reflected(*this,weaponIndex) && GameExtensions::Counters::Active(YR_CT_CAN_FIRE) ?
+		GameExtensions::Counters::Run(YR_CT_CAN_FIRE,House,weapon->Name(),const_cast<TechnoClass*>(this),techno) : 0;
+	if (counterCheck & YR_CT_DENY) return FIRE_REARM;
+	if (!GameExtensions::Obs::Borrow::Independent(*this,weaponIndex) && !(counterCheck&YR_CT_NO_AMMO) &&
+		(RTTI == RTTI_AIRCRAFT ? Ammo == 0 : !weapon->HasAmmo(Ammo))) return FIRE_AMMO;
 #else
 	if (Ammo == 0) {
 		return FIRE_AMMO;
@@ -4034,7 +4425,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (weapon->WarheadPtr->MindControl && (weapon->WarheadPtr->PermanentControl
-			? !weapon->WarheadPtr->Can_Take_Control(*techno, House) : !CaptureManager->CanCapture(techno))) {
+			? !weapon->WarheadPtr->Can_Take_Control(*techno, House) : !CaptureManager->CanCapture(techno) ||
+				(GameExtensions::Counters::Slots::Controller(*this) &&
+				 !GameExtensions::Counters::Slots::CanLink(*const_cast<TechnoClass*>(this),*techno,weapon->Name())))) {
 #else
 		if (weapon->WarheadPtr->MindControl && !CaptureManager->CanCapture(techno)) {
 #endif
@@ -4155,7 +4548,11 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 			target = &Map[(Coord const &)PositionCoord];
 		} else if (target != NULL && (target->AbstractFlags & 2)) {
 			ObjectClass * object = (ObjectClass *)target;
-			if (object->IsActive == false || object->Strength == 0) {
+			if (object->IsActive == false || (object->Strength == 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !(object->Fetch_RTTI()==RTTI_BULLET && GameExtensions::Obs::Interception())
+#endif
+			)) {
 				target = NULL;
 			} else if (object->Is_Foot()) {
 				TechnoClass * foot = (TechnoClass *)target;
@@ -4171,6 +4568,9 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 
 	TarCom = target;
 	GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Aiming::Record(*this);
+#endif
 
 	if (SpawnManager != NULL && target == NULL) {
 		SpawnManager->SetTarget(NULL);
@@ -4188,6 +4588,9 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 			ParticleSystems[0] = NULL;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && target==TarCom) GameExtensions::Obs::Flare(*this,target);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006FCFA0
@@ -4210,7 +4613,12 @@ int TechnoClass::Rearm_Delay(int which) const
 	}
 
 	UnitClass const * unit = (this == NULL) ? NULL : ((RTTI == RTTI_UNIT) ? (UnitClass const *)this : NULL);
-	if (BurstIndex < weapon->Burst) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int burst=GameExtensions::Obs::Borrow::Matches(*this,which) ? 1 : weapon->Burst;
+#else
+	const int burst=weapon->Burst;
+#endif
+	if (BurstIndex < burst) {
 		int delay = -1;
 		if (BurstIndex > 0 && BurstIndex <= 4 && unit != NULL) {
 			delay = unit->Class->BurstDelay[BurstIndex - 1];
@@ -4219,7 +4627,8 @@ int TechnoClass::Rearm_Delay(int which) const
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int delay = weapon->ROF * House->ROFBias * Effects.ROF + Random_Pick(0, 2);
+	int delay = GameExtensions::Obs::PAE::Truncate(weapon->ROF * House->ROFBias * Effects.ROF *
+		GameExtensions::Obs::PAE::Stats(*this).rof + Random_Pick(0, 2));
 #else
 	int delay = weapon->ROF * House->ROFBias + Random_Pick(0, 2);
 #endif
@@ -4229,7 +4638,11 @@ int TechnoClass::Rearm_Delay(int which) const
 	}
 
 	if (CanOccupyFire()) {
-		if (GetOccupantCount() > 0) {
+		if (GetOccupantCount() > 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& GameExtensions::Garrison::firing!=this
+#endif
+		) {
 			delay = delay / GetOccupantCount();
 		}
 		if (Rule->OccupyROFMultiplier > 0.0f) {
@@ -4295,6 +4708,7 @@ LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, Wea
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (laser && weapon && weapon->Effects.LaserThickness >= 0) laser->Thickness = weapon->Effects.LaserThickness;
+	GameExtensions::Beams::Track(*this,target,weapon,which,laser);
 #endif
 	return(laser);
 }
@@ -4516,7 +4930,8 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 
 	if (damage > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		damage = (int)(House->FirepowerBias * FirepowerBias * Effects.Firepower * damage);
+		damage = GameExtensions::Obs::PAE::Truncate(House->FirepowerBias * FirepowerBias * Effects.Firepower * damage *
+			GameExtensions::Obs::PAE::Stats(*this).firepower);
 #else
 		damage = (int)(House->FirepowerBias * FirepowerBias * damage);
 #endif
@@ -4524,7 +4939,8 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 			damage = (int)(damage * Rule->VeteranCombat);
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		damage = (int)((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * target->ArmorBias * target->Effects.Armor));
+		damage = GameExtensions::Obs::PAE::Truncate((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) *
+			target->ArmorBias * target->Effects.Armor * GameExtensions::Obs::PAE::Stats(*target).armor));
 #else
 		damage = (int)((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 #endif
@@ -4553,20 +4969,60 @@ static constexpr unsigned FireAnimIndex(int count, unsigned direction)
 static_assert(FireAnimIndex(7, 16384) == 0 && FireAnimIndex(8, 0) == 1);
 static_assert(FireAnimIndex(15, 57344) == 0 && FireAnimIndex(16, 2048) == 3);
 static_assert(FireAnimIndex(31, 0) == 2 && FireAnimIndex(32, 65535) == 4);
+void AnimClass::Update_Firing_Anim()
+{
+	using GameExtensions::Obs::Borrow;
+	if (!OwnerObject || !OwnerObject->Is_Techno() || Borrow::current ||
+		unsigned(FiringWeapon)>=unsigned(Weapons.Count())) return;
+	auto& unit=*static_cast<TechnoClass*>(OwnerObject);
+	auto* gun=Weapons[FiringWeapon];
+	if (!gun || !unit.TClass || !unit.IsActive || unit.IsInLimbo || !gun->Anim.Count()) return;
+	const int slot=FiringSlot&255;
+	if (slot>=TechnoTypeClass::MAX_WEAPONS) return;
+	const auto* native=unit.Get_Class_Weapon_Data(slot);
+	if (!native) return;
+	Borrow borrow(unit,slot,*native,gun);
+	borrow.onBody=(FiringSlot&256)!=0;
+	// The saved lateral offset already includes this shot's burst parity.
+	borrow.slot.FireFLH=Point3D(FiringX,unit.BurstIndex%2 ? -FiringY : FiringY,FiringZ);
+	auto* next=gun->Anim[FireAnimIndex(gun->Anim.Count(),unit.Fire_Direction().As_Int())];
+	if (next) Type=const_cast<AnimTypeClass*>(next);
+	Set_Coord(unit.Fire_Coord(slot,Coord(0,0,0))-unit.Center_Coord());
+}
 #endif
 BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Obs::Frozen(*this)) return nullptr;
+	if (!GameExtensions::Units::PayloadFireAllowed(*this)) return nullptr;
+#endif
 	WeaponTypeClass * weapon = Get_Class_Weapon_Data(which)->Weapon;
 	if (weapon == NULL) {
 		return(NULL);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (EMPLockRemaining || DriverKilled || (int)WeaponLock > 0 || !AresOperator::Operated(*this) || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
+	const bool independent=GameExtensions::Obs::Borrow::Independent(*this,which);
+	if (RTTI==RTTI_UNIT && static_cast<UnitClass*>(this)->LiftedUnit>=0 &&
+		!GameExtensions::Units::LiftRules(*static_cast<UnitClass*>(this)).fire) return nullptr;
+	if (!GameExtensions::Obs::PAE::Allow(*this,target,*weapon)) return nullptr;
+	if (EMPLockRemaining || DriverKilled || (int)WeaponLock > 0 || !AresOperator::Operated(*this) || (!independent && RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
 	if (weapon->WarheadPtr && weapon->WarheadPtr->Temporal && (!TemporalImUsing || TemporalImUsing->Owner != this)) return nullptr;
+	const bool reflected=GameExtensions::Obs::Borrow::Reflected(*this,which);
+	if (!reflected && target && GameExtensions::Counters::Active(YR_CT_CAN_FIRE) &&
+		(GameExtensions::Counters::Run(YR_CT_CAN_FIRE,House,weapon->Name(),this,
+			target->Is_Techno() ? static_cast<TechnoClass*>(target) : nullptr) & YR_CT_DENY)) return nullptr;
 #endif
 
 	ObjectClass * object = As_Object(target);
 	BulletTypeClass const * btype = weapon->Bullet;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* extras=GameExtensions::Obs::Extras(*this,which);
+	const bool mounted=Observations && Observations->mounts && !GameExtensions::Obs::Borrow::current;
+	const YR::Common::Combat::Engine::Identity extraAim(extras || mounted ? object : nullptr);
+	const int burst=GameExtensions::Obs::Borrow::Matches(*this,which) ? 1 : weapon->Burst;
+#else
+	const int burst=weapon->Burst;
+#endif
 
 	if (Debug_Map || target == NULL) {
 		return(NULL);
@@ -4575,6 +5031,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	if (object != NULL && object->IsInLimbo) {
 		return(NULL);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI==RTTI_UNIT && !GameExtensions::Obs::Charging(*this,YR_CHARGE_PREPARE,target,weapon)) return nullptr;
+#endif
 
 	if (weapon->Suicide) {
 		int damage = Techno_Type_Class()->MaxStrength;
@@ -4591,7 +5050,13 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	}
 
 	if (weapon->Spawner) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!SpawnManager) return nullptr;
+#endif
 		SpawnManager->SetTarget(target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (independent) GameExtensions::Obs::Borrow::current->assignedSpawn=true;
+#endif
 		if ((!IsOwnedByPlayer && !IsDiscoveredByPlayer) || ((Map.Is_Shrouded(Center_Coord()) || Map.Is_Fogged(Center_Coord())) && (Fetch_RTTI() != RTTI_AIRCRAFT || !IsOwnedByPlayer))) {
 			if (object != NULL) {
 				HouseClass * owner = object->Owner_HouseClass();
@@ -4618,6 +5083,13 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			return(NULL);
 		}
 		FUN_0070FD70((BuildingClass *)target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (target->Fetch_RTTI() == RTTI_BUILDING && DrainTarget == (BuildingClass*)target &&
+			GameExtensions::RulesActive()) {
+			auto* site = static_cast<BuildingClass*>(target);
+			strncpy_s(site->DrainWeaponName, weapon->Name(), _TRUNCATE);
+		}
+#endif
 		Assign_Target(NULL);
 		return(NULL);
 	}
@@ -4635,7 +5107,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 	Coord target_coord;
 	if (Techno_Type_Class()->SprayAttack) {
-		int step = 8 / weapon->Burst;
+		int step = 8 / burst;
 		if (BurstIndex == 0) {
 			SprayOffsetIndex = Scen->RandomNumber(0, 7);
 		} else {
@@ -4657,6 +5129,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		target = &Map[target_coord];
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool leftMuzzle=BurstIndex%2!=0;
+#endif
 	Coord fire_coord = Fire_Coord(which, Coord(0, 0, 0));
 
 	DirType dir;
@@ -4679,7 +5154,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	}
 	if (firepower > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		firepower = (int)(House->FirepowerBias * FirepowerBias * Effects.Firepower * weapon->Attack);
+		firepower = GameExtensions::Obs::PAE::Truncate(House->FirepowerBias * FirepowerBias * Effects.Firepower *
+			weapon->Attack * GameExtensions::Obs::PAE::Stats(*this).firepower);
 #else
 		firepower = (int)(House->FirepowerBias * FirepowerBias * weapon->Attack);
 #endif
@@ -4694,7 +5170,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		firepower = (int)(firepower * Rule->BunkerDamageMultiplier);
 	}
 	if (InOpenToppedTransport) {
-		firepower = (int)(firepower * Rule->OpenToppedDamageMultiplier);
+		bool cabin=true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		cabin=GameExtensions::Units::UsesCabinRules(*this);
+#endif
+		if (cabin)
+			firepower = (int)(firepower * Rule->OpenToppedDamageMultiplier);
 	}
 
 	if (weapon->DiskLaser) {
@@ -4703,7 +5184,11 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			BurstIndex++;
 			ChargeTurretDelay = Rearm_Delay(which);
 			Arm = ChargeTurretDelay;
-			BurstIndex %= weapon->Burst;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Obs::Charging(*this,YR_CHARGE_SHOT);
+			GameExtensions::Obs::PAE::Update(*this,YR_AE_FIRE);
+#endif
+			BurstIndex %= burst;
 			disk->Fire(this, (TechnoClass *)target, weapon, firepower);
 			return(NULL);
 		}
@@ -4711,12 +5196,35 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 	Point2D offset = Point2D(target_coord) - Point2D(fire_coord);
 	int max_speed = weapon->Get_Speed(fastmath::sqrt(offset.X * offset.X + offset.Y * offset.Y));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (reflected) {
+		const auto power=GameExtensions::Obs::Borrow::current->power;
+		firepower=power>0 ? power : weapon->Attack;
+	}
+#endif
 	BulletClass * bullet = Create_Bullet(weapon->Bullet, target, this, firepower, weapon->WarheadPtr, max_speed, weapon->IsBright);
 	TVelocity3D<double> velocity;
 
 	if (bullet != NULL) {
 		bullet->Set_Weapon_Type(weapon);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bullet->ReflectedShot=reflected;
+		if (GameExtensions::Environment::bound && !reflected)
+			GameExtensions::Environment::Fired(weapon->Name());
+		const uint32_t counterShot=!reflected && GameExtensions::Counters::Active(YR_CT_SHOT) ?
+			GameExtensions::Counters::Shot(House,weapon->Name(),this,target) : 0;
+		if (!reflected && House) House->Commit_Shot_Power(weapon->Name());
+		if (!reflected && RTTI==RTTI_UNIT && TClass->Underwater) {
+			const auto* cfg=GameExtensions::Units::Traits(TClass->Name());
+			const auto* api=GameExtensions::Units::Policy();
+			int visible=0,hold=0;
+			if (cfg && api && api->dive && api->dive(cfg,weapon->Name(),nullptr,0,&visible,&hold)) {
+				if (visible>0 && Cloak==CLOAKED) Do_Uncloak(true);
+				if (int(CloakDelay)<visible) CloakDelay=visible;
+				auto* boat=static_cast<UnitClass*>(this);
+				if (cfg->dive_depth && boat->SurfaceDelay<hold) boat->SurfaceDelay=hold;
+			}
+		}
 		if (weapon->WarheadPtr && weapon->WarheadPtr->Temporal && TemporalImUsing)
 			TemporalImUsing->WeaponSlot = which;
 		if (weapon->WarheadPtr && weapon->WarheadPtr->Parasite && Is_Foot()) {
@@ -4911,9 +5419,16 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					arm /= 2;
 #endif
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if ((counterShot & YR_CT_NO_ROF) && BurstIndex>=burst) arm=0;
+#endif
 				ChargeTurretDelay = arm;
 				Arm = arm;
-				BurstIndex %= weapon->Burst;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::Obs::Charging(*this,YR_CHARGE_SHOT);
+				GameExtensions::Obs::PAE::Update(*this,YR_AE_FIRE);
+#endif
+				BurstIndex %= burst;
 
 				AnimTypeClass const * a = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4939,7 +5454,29 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 				if (a != NULL) {
 					AnimClass * anim = new AnimClass(a, fire_coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					using namespace GameExtensions;
+					if (anim && Fetch_RTTI()==RTTI_BUILDING && !anim->Owner && Phase3Rules::HasBeam()) {
+						if (a->Makes_Infantry()) anim->Set_Infantry_Owner(House,nullptr,House,false);
+						else anim->Owner=House;
+					}
+					if (anim && count && unsigned(which)<TechnoTypeClass::MAX_WEAPONS &&
+						!Obs::movingAnims.empty() && !CanOccupyFire()) {
+						const auto it=Obs::movingAnims.find(weapon);
+						if (it!=Obs::movingAnims.end()) {
+							const auto flh=Get_Class_Weapon_Data(which)->FireFLH;
+							anim->FiringWeapon=it->second;
+							anim->FiringSlot=which|(Obs::Borrow::Matches(*this,which) && Obs::Borrow::current->onBody ? 256 : 0);
+							anim->FiringX=flh.X;
+							anim->FiringY=leftMuzzle ? -flh.Y : flh.Y;
+							anim->FiringZ=flh.Z;
+							if (Fetch_RTTI()==RTTI_BUILDING) anim->Attach_To(this);
+						}
+					}
+					if (anim && Fetch_RTTI() == RTTI_BUILDING) {
+#else
 					if (Fetch_RTTI() == RTTI_BUILDING) {
+#endif
 						int zadjust = (fire_coord - Render_Coord()).Y / -4;
 						anim->ZAdjust = min(zadjust, 0);
 						if (GetOccupantCount() > 0) {
@@ -5040,7 +5577,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				if (InOpenToppedTransport && Transporter && weapon->DecloakToFire) Transporter->Do_Uncloak();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				YR::Common::Combat::Engine::CommitShot(*this, weapon->AmmoCost);
+				if (!independent) YR::Common::Combat::Engine::CommitShot(*this, (counterShot&YR_CT_NO_AMMO) ? 0 : weapon->AmmoCost);
+				GameExtensions::Beams::ArcShot(weapon,fire_coord,target_coord);
 #else
 				Reduce_Ammunition();
 #endif
@@ -5073,6 +5611,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	}
 
 	if (weapon->LimboLaunch) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (independent && !bullet) return nullptr;
+#endif
 		if (Techno_Type_Class()->ReselectIfLimboed && IsSelected && Owner_HouseClass()->Is_Player_Control() && target->Fetch_RTTI() == RTTI_INFANTRY) {
 			ShouldBeReselectOnUnlimbo = true;
 		}
@@ -5107,6 +5648,18 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		Assign_Target(NULL);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((mounted || extras) && bullet && !weapon->LimboLaunch && extraAim.Matches(object)) {
+		const YR::Common::Combat::Engine::Identity fired(bullet);
+		if (mounted && !GameExtensions::Obs::Mounts(*this,which,target)) return nullptr;
+		if (extras && extraAim.Matches(object)) {
+			const YR::Common::Combat::Engine::Identity shooter(this);
+			GameExtensions::Obs::FireExtras(*this,target,which,*extras);
+			if (!shooter.Matches(this) || !IsActive || IsInLimbo || Strength<=0) return nullptr;
+		}
+		if (!fired.Matches(bullet)) return nullptr;
+	}
+#endif
 	return(bullet);
 }
 
@@ -5158,9 +5711,35 @@ void Planning_Send_Event(EventClass event);
 bool TechnoClass::Player_Assign_Mission(MissionType order, AbstractClass * target, AbstractClass * destination, AbstractClass * nearby)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI==RTTI_UNIT && static_cast<UnitClass*>(this)->VerifiedLanding &&
+		(CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD) && GameExtensions::RulesActive()) return false;
+	if (House==PlayerPtr && Is_Foot() && (order==MISSION_MOVE || order==MISSION_ATTACK ||
+		order==MISSION_ATTACK_MOVE || order==MISSION_GUARD || order==MISSION_UNLOAD ||
+		order==MISSION_ENTER || order==MISSION_GUARD_AREA)) {
+		GameExtensions::Heading::SupersedeFormation();
+	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Fetch_RTTI()==RTTI_BUILDING && PlayerPtr && !Planning_Active() &&
+		(order==MISSION_ATTACK || order==MISSION_UNLOAD || order==MISSION_GUARD) &&
+		!GameExtensions::Obs::Frozen(*this) && !EMPLockRemaining &&
+		!(order==MISSION_ATTACK && Techno_Type_Class()->NoManualFire) &&
+		GameExtensions::Garrison::Controls(*static_cast<BuildingClass*>(this),PlayerPtr))
+		return OutList.Add(EventClass(PlayerPtr->HeapID,TargetClass(this),order,target,destination,nearby));
 	// Group orders can originate from another selected object's cursor.
+	if (GameExtensions::Obs::Frozen(*this)) return false;
 	if (!YR::Common::Orders::CanOrder(*this)) return false;
 	if (order == MISSION_ATTACK && Techno_Type_Class()->NoManualFire) return false;
+	if (order == MISSION_ATTACK && DrainTarget && target && target->Is_Techno() &&
+		DrainTarget->Fetch_RTTI() == RTTI_BUILDING && GameExtensions::RulesActive()) {
+		TechnoClass* plant = DrainTarget;
+		const auto* name = static_cast<BuildingClass*>(plant)->DrainWeaponName;
+		const auto* policy = GameExtensions::Units::Policy();
+		if (*name && policy && policy->block_distant) {
+			const Coord from = Center_Coord(), to = target->Center_Coord();
+			if (policy->block_distant(name, from.X, from.Y, to.X, to.Y)) return false;
+		}
+	}
 	if (order == MISSION_UNLOAD && Manual_Unload_Blocked()) return false;
 #endif
 	bool attack_move = FUN_00731BF0() && CanAttackOnTheMove();
@@ -5170,9 +5749,19 @@ bool TechnoClass::Player_Assign_Mission(MissionType order, AbstractClass * targe
 
 	if (Planning_Active()) {
 		EventClass event(PlayerPtr->HeapID, TargetClass(this), order, target, destination, nearby);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (order==MISSION_MOVE && !target && destination && destination->Fetch_RTTI()==RTTI_CELL &&
+			Keyboard && Keyboard->Down(KN_D) && GameExtensions::Units::WaypointDuration()>0 &&
+			GameExtensions::Units::CanPlanDeployment(*this)) {
+			event.Data.MegaMission.IsPlanningEvent=3;
+		}
+#endif
 		Planning_Send_Event(event);
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Aiming::Intent(*this,order==MISSION_ATTACK ? target : nullptr);
+#endif
 
 	if (AllowVoice) {
 		if (order == MISSION_HARVEST) {
@@ -5553,7 +6142,11 @@ bool TechnoClass::Can_Player_Move(void) const
 	if (!IsNotWarping()) {
 		return(false);
 	}
-	if (SlaveOwner != NULL) {
+	if (SlaveOwner != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& (Fetch_RTTI()!=RTTI_INFANTRY || GameExtensions::Counters::Gather(*this,-1)<0)
+#endif
+	) {
 		return(false);
 	}
 	if (Deactivated) {
@@ -5599,6 +6192,10 @@ bool TechnoClass::Holds_Fire_On_Guard() const
 // FUNCTION: GAMEMD 0x00700D50
 bool TechnoClass::Can_Deploy_Now(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Fetch_RTTI()!=RTTI_UNIT && Cargo.How_Many() && GameExtensions::Counters::Slots::Carrier(*this))
+		return !IsInLimbo && !IsWarpingIn() && !IsUnderEMP() && !IsSinking;
+#endif
 	Cell cell = PositionCell;
 	CellClass * cellptr = &Map[cell];
 	if (cellptr != NULL && cellptr->Is_Near_Tunnel_NW()) return(false);
@@ -5609,17 +6206,29 @@ bool TechnoClass::Can_Deploy_Now(void) const
 		case RTTI_UNIT: {
 			UnitClass const * unit = (UnitClass const *)this;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (IsWarpingIn() && unit->Class->Max_Passengers() > 0) return false;
+			const bool slotCarrier=GameExtensions::Counters::Slots::Carrier(*unit);
+			if (IsWarpingIn() && (unit->Class->Max_Passengers() > 0 || slotCarrier)) return false;
 #endif
 			if (IsUnderEMP() || unit->CurrentTube >= TUBE_FIRST) return(false);
-			if (unit->Class->DeploysInto == NULL && unit->Class->Max_Passengers() == 0 && !unit->Class->IsSimpleDeployer && BunkerLinkedItem == NULL && !unit->FUN_00746D00()) return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (unit->LiftedUnit>=0 && unit->Cargo.Is_Something_Attached() && !IsWarpingIn()) return true;
+#endif
+			if (unit->Class->DeploysInto == NULL && unit->Class->Max_Passengers() == 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !slotCarrier
+#endif
+				&& !unit->Class->IsSimpleDeployer && BunkerLinkedItem == NULL && !unit->FUN_00746D00()) return(false);
 			if (unit->Class->DeploysInto != NULL && unit->ParasiteEatingMe != NULL) return(false);
 			if (unit->Class->DeploysInto != NULL && unit->Class->DeploysInto->IsConstructionYard && MindControlledBy != NULL
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				&& !GameExtensions::TechnoFeatures(PH_ALLOW_DEPLOY_CONTROLLED_MCV)
 #endif
 			) return(false);
-			if (unit->Class->Max_Passengers() > 0) {
+			if (unit->Class->Max_Passengers() > 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| slotCarrier
+#endif
+			) {
 				if (IsOnBridge) return(false);
 				Cell here = PositionCell;
 				CellClass * hereptr = &Map[here];
@@ -5870,8 +6479,17 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 			}
 			vt_entry_48C(0, 0, 0, 0);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* previousHouse=House;
+		if (CounterData) GameExtensions::Counters::Slots::Removed(*this);
+#endif
 		House = newowner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Sea::enabled) GameExtensions::Sea::Update(*this);
+		GameExtensions::Units::OwnerChanged(*this);
+		if (GameExtensions::Counters::Active(YR_CT_CAPTURE))
+			GameExtensions::Counters::Run(YR_CT_CAPTURE,newowner,TClass->Name(),this,nullptr,1,previousHouse);
+		if (DrainTarget && DrainTarget->House) DrainTarget->House->RecalcPower = true;
 		if (Effects.Head) Effects.OwnerChanged(newowner);
 		if (SlaveManager) {
 			const auto &nodes = SlaveManager->SlaveNodes;
@@ -5919,12 +6537,17 @@ void TechnoClass::Set_Owner(HouseClass * newowner)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (House != newowner) {
+		if (CounterData) GameExtensions::Counters::Slots::Removed(*this);
+		GameExtensions::Aiming::Forget(*this);
 		GameExtensions::Forget(*this);
 		if (newowner && (!IsInLimbo || Transporter || IsInTransport)) GameExtensions::Placed(*newowner, *this);
 	}
 #endif
 	House = newowner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::enabled) GameExtensions::Sea::Update(*this);
+	GameExtensions::Units::OwnerChanged(*this);
+	if (DrainTarget && DrainTarget->House) DrainTarget->House->RecalcPower = true;
 	if (Effects.Head) Effects.OwnerChanged(newowner);
 #endif
 	IsOwnedByPlayer = (newowner == PlayerPtr && PlayerPtr != NULL);
@@ -5937,12 +6560,43 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 {
 	bool negative = damage < 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* projectile=GameExtensions::Directional::Hit::Take(this,damage);
+	if (GameExtensions::Units::PayloadDamageImmune(*this,damage)) {
+		// Stop before relative damage and receive-hit callbacks can synthesize damage.
+		damage=0;
+		return RESULT_NONE;
+	}
+	// Infiltration is a hit, independent of positive damage, including a
+	// zero-damage strike. SharedDamage::OnReceiveDamage considers all signs
+	// before mitigation. Native Infiltrate also owns spy-sale notification.
+	if (!GameExtensions::Obs::echo && RTTI == RTTI_BUILDING && warhead && IsActive && !IsInLimbo && Strength > 0 &&
+		CurrentMission != MISSION_CONSTRUCTION && CurrentMission != MISSION_DECONSTRUCTION) {
+		auto *building = static_cast<BuildingClass *>(this);
+		if (building->Class && building->Class->Spyable && House && GameExtensions::RulesActive()) {
+			const auto *api = GameExtensions::WeaponPolicy::Service();
+			if (api && api->infiltrates && api->infiltrates(warhead->Name())) {
+				auto *spy = house ? house : source ? source->House : nullptr;
+				if (spy && spy != House && !spy->Is_Ally(House) && !IsBeingWarpedOut()) {
+					building->Infiltrate(spy);
+					if (!IsActive || Strength <= 0 || IsInLimbo) return RESULT_NONE;
+				}
+			}
+		}
+	}
 	if (!forced && warhead && !warhead->Affects_House(source && source->House ? source->House : house, House)) {
 		damage = 0;
 		return RESULT_NONE;
 	}
 	const bool relative = !forced && warhead && warhead->Uses_Relative_Damage();
+	const int raw_hit=damage;
 	if (relative) damage = warhead->Relative_Damage(*this, damage);
+	if (!GameExtensions::Obs::Hit(*this,warhead,damage,raw_hit,source,house,forced,no_crew)) return RESULT_NONE;
+	if (Tag && IsActive && Strength>0) {
+		const YR::Common::Combat::Engine::Identity recipient(this), attacker(source);
+		GameExtensions::Obs::PAE::Hit(*this,warhead,source,damage);
+		if (!recipient.Matches(this) || !IsActive || Strength<=0) return RESULT_ALREADY_DESTROYED;
+		if (!attacker.Matches(source)) source=nullptr;
+	} else GameExtensions::Obs::PAE::Hit(*this,warhead,source,damage);
 	if (damage == 0 && !forced && warhead) {
 		if (!relative && !warhead->AllowZeroDamage) return RESULT_NONE;
 		if (IsIronCurtained() && Strength > 0 && warhead->Effect.Penetrate && !warhead->EffectsRequireDamage &&
@@ -5962,7 +6616,8 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (!forced && !negative) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias * Effects.Armor));
+		damage = GameExtensions::Obs::PAE::Truncate((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) *
+			ArmorBias * Effects.Armor * GameExtensions::Obs::PAE::Stats(*this).armor));
 #else
 		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 #endif
@@ -6091,11 +6746,37 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int beforeHit = Strength;
 	const YR::Common::Combat::Engine::Identity hitSource(source);
+	const int beforeDirection=damage;
+	const auto bearing=GameExtensions::Directional::Apply(projectile,*this,warhead,damage,distance,forced);
+	damage=bearing.amount;
+	// Snapshot the configured field before any lethal trigger can change the
+	// victim, shooter or their house. Nested hits each own their snapshot.
+	double rebate=0.;
+	if (GameExtensions::Counters::Active(YR_CT_REBATE) && source && source!=this && source->House &&
+		warhead && beforeHit>0 && projectile && !forced && !projectile->reflected && projectile->weapon &&
+		projectile->weapon->WarheadPtr==warhead && projectile->attacker>0 && projectile->attacker==source->Fetch_ID())
+		rebate=GameExtensions::Counters::RebateBeforeHit(*source,*this,projectile->weapon->Name());
 #endif
 	ResultType result = ObjectClass::Take_Damage(damage, distance, warhead, source, forced, no_crew, house);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (result == RESULT_ALREADY_DESTROYED) return result;
 	if (source && !hitSource.Matches(source)) source = nullptr;
+	if (bearing.incoming>=0 && source && source!=this && source->House && Strength>0 && Strength<beforeHit)
+		GameExtensions::Counters::RecordHit(*this,*source,bearing.incoming,bearing.weapon,beforeDirection);
+	if (warhead && House && Strength>0 && GameExtensions::Counters::Active(YR_CT_CHARGE))
+		GameExtensions::Counters::Run(YR_CT_CHARGE,House,warhead->Name(),this,source,double(beforeHit)-Strength,
+            nullptr,nullptr,0,0,nullptr,nullptr,nullptr,nullptr,nullptr,warhead->Versus(Techno_Type_Class()->Armor));
+	if (source && source!=this && warhead && source->House) {
+		const double delta=double(beforeHit)-(std::max)(0,Strength);
+		if (result==RESULT_DESTROYED && Strength<=0 && rebate!=0.)
+			GameExtensions::Counters::Run(YR_CT_REBATE,source->House,projectile->weapon->Name(),source,this,
+				rebate<0 ? beforeHit : rebate,nullptr,rebate<0 ? nullptr : &rebate);
+		if (GameExtensions::Counters::Active(YR_CT_HIT))
+			GameExtensions::Counters::Run(YR_CT_HIT,source->House,warhead->Name(),source,this,1);
+		const auto change=delta>0 ? YR_CT_DAMAGE : YR_CT_HEAL;
+		if (delta && GameExtensions::Counters::Active(change))
+			GameExtensions::Counters::Run(change,source->House,warhead->Name(),source,this,std::abs(delta));
+	}
 	const YR::Common::Combat::Impact impact{result, {beforeHit, Strength,
 		negative ? YR::Common::Combat::Change::Heal : YR::Common::Combat::Change::Damage}};
 	if (!negative && impact.Survived() && impact.DealtDamage() && TClass->Healing.CombatDelay > 0)
@@ -6156,6 +6837,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	switch (result) {
 		case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Units::OnDestroyed(*this);
 			if (Fetch_RTTI() != RTTI_BUILDING && AresOre::LeavesRemains(*Techno_Type_Class()))
 				AresOre::Scatter(*this);
 			if (Fetch_RTTI() != RTTI_BUILDING && Techno_Type_Class()->TiberiumSpill &&
@@ -6184,6 +6866,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			if (DrainingMe != NULL) {
 				Stop_Drain(DrainingMe);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Withdraw pending and completed slot contributions before native
+			// FreeAll releases ownership and invalidates the other contributors.
+			if (CounterData) GameExtensions::Counters::Slots::Removed(*this);
+#endif
 			if (CaptureManager != NULL) {
 				CaptureManager->FreeAll();
 			}
@@ -6389,6 +7076,48 @@ void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage
 }
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions {
+static bool Growth(TechnoClass& unit, unsigned reason, double amount, const HouseClass* other = nullptr)
+{
+	const auto* api = Lookup<YR_GrowthV1>(YR_GROWTH_SERVICE,1);
+	if (!api || !api->enabled || !api->advance || !RulesActive() || !unit.House || !Rule) return false;
+	const auto* type = unit.Techno_Type_Class();
+	if (!type || !type->IsTrainable) return false;
+	if (unit.Observations) Obs::Tick(unit);
+	const auto* effects=unit.Observations && unit.Observations->experience ? Obs::Policy() : nullptr;
+	if (!effects && !(api->enabled(type->Name()) & (1u << reason))) return false;
+	unsigned relation = 0;
+	if (other) {
+		if (unit.House == other) relation = YR_XP_OWNER;
+		else if (unit.House->Is_Ally(other)) relation = YR_XP_ALLIES;
+		else if (other->Class && !_stricmp(other->Class->IniName,"Neutral")) relation = YR_XP_NEUTRAL;
+		else if (other->Class && !_stricmp(other->Class->IniName,"Special")) relation = YR_XP_SPECIAL;
+		else relation = YR_XP_ENEMIES;
+	}
+	const double cap = (std::min)(2.,double(Rule->VeteranCap));
+	const YR_GrowthInputV1 input{sizeof(input),reason,relation,type->Cost_Of(unit.House),
+		type->Name(),unit.Veterancy.Experience,amount,Rule->VeteranRatio,cap};
+	if (effects) return Obs::Advance(unit,*effects,input);
+	const double result = api->advance(&input);
+	if (!std::isfinite(result) || result < 0. || result > cap || result < input.progress) return false;
+	unit.Veterancy.Experience = float(result);
+	return true;
+}
+void CreditHealthChange(TechnoClass* source, ObjectClass& target, int before)
+{
+	if (target.Is_Techno() && before!=target.Strength && target.Strength>0) {
+		auto& unit=static_cast<TechnoClass&>(target);
+		if (unit.Observations) Obs::PAE::Update(unit);
+	}
+	if (!source || source == &target || !source->IsActive || before == target.Strength ||
+		!target.Is_Techno()) return;
+	const auto* owner = static_cast<TechnoClass&>(target).House;
+	if (!owner) return;
+	const double delta = double(before) - (std::max)(0,target.Strength);
+	if (delta>0 && before>0) Obs::Contribution(static_cast<TechnoClass&>(target),*source);
+	if (delta) Growth(*source,delta > 0 ? YR_XP_DAMAGE : YR_XP_REPAIR,std::abs(delta),owner);
+}
+}
 // Ares 3.0p1, new/customizableveterancy. A proxy changes the XP recipient,
 // while score and kill statistics still belong to the original attacker.
 void TechnoClass::Credit_Kill_Experience(TechnoClass &killer, int points) const
@@ -6439,10 +7168,12 @@ void TechnoClass::Credit_Kill_Experience(TechnoClass &killer, int points) const
 		recipient->House->Is_Ally(House)) return;
 
 	auto award = [points](TechnoClass &unit, double scale) {
-		const double weighted = points * scale;
+		const double weighted = points * scale * GameExtensions::Obs::PAE::Stats(unit).experience;
 		if (!(weighted >= 1.) || !unit.TClass->IsTrainable) return;
+		const int amount = weighted >= INT_MAX ? INT_MAX : int(weighted);
+		if (GameExtensions::Growth(unit,YR_XP_KILL,amount)) return;
 		const int cost = unit.TClass->Cost_Of(unit.House);
-		if (cost > 0) unit.Veterancy.Made_A_Kill(cost, weighted >= INT_MAX ? INT_MAX : int(weighted));
+		if (cost > 0) unit.Veterancy.Made_A_Kill(cost,amount);
 	};
 
 	auto *owner = recipient->SpawnOwner;
@@ -6491,6 +7222,8 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool captureLoss = !destroyer && YR::Common::Combat::Engine::captureLoss == this;
 	if (!YR::Common::Combat::Engine::BeginSettlement(*this, !destroyer)) return;
+	if (!captureLoss && House && GameExtensions::Counters::Active(YR_CT_LOSS))
+		GameExtensions::Counters::Run(YR_CT_LOSS,House,TClass->Name(),this,destroyer,TClass->Cost_Of(House));
 	if (destroyer) GameExtensions::TeamCombat::Killed(*destroyer,*this);
 	if (destroyer && !BountyAwarded) AresBounty::Award(*this, *destroyer);
 #endif
@@ -6510,7 +7243,8 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 #endif
 	if (!Techno_Type_Class()->DontScore) {
 		if (destroyer != NULL) {
-			if (destroyer->House->Is_Ally(this)) {
+			const bool alliedKill = destroyer->House->Is_Ally(this);
+			if (alliedKill) {
 				points = 0;
 			} else if (Veterancy.Is_Veteran()) {
 				points += points;
@@ -6518,7 +7252,20 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 				points *= 3;
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Credit_Kill_Experience(*destroyer, points);
+			int experience = points;
+			const auto* events = GameExtensions::Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1);
+			if (!alliedKill && events && events->price_experience && GameExtensions::RulesActive()) {
+				const YR_ExperienceInputV1 input{sizeof(input),2-Veterancy.Remaining_Levels(),
+					2-destroyer->Veterancy.Remaining_Levels(),points,TClass->Name(),
+					destroyer->Techno_Type_Class()->Name()};
+				const int value = events->price_experience(&input);
+				if (value >= 0) experience = value;
+			}
+			if (!alliedKill && GameExtensions::Counters::Active(YR_CT_KILL))
+				GameExtensions::Counters::Run(YR_CT_KILL,destroyer->House,TClass->Name(),destroyer,this,TClass->Cost_Of(House));
+			if (alliedKill || !GameExtensions::Obs::Share(*this,*destroyer,experience))
+				Credit_Kill_Experience(*destroyer, experience);
+			if (!alliedKill) GameExtensions::Growth(*destroyer,YR_XP_BONUS,0);
 #else
 			if (destroyer->InOpenToppedTransport && destroyer->Transporter != NULL && destroyer->Transporter->Techno_Type_Class()->IsTrainable) {
 				destroyer->Transporter->Veterancy.Made_A_Kill(destroyer->Transporter->Techno_Type_Class()->Cost_Of(House), points);
@@ -6595,6 +7342,8 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!YR::Common::Combat::Engine::BeginSettlement(*this, false)) return;
+	if (House && GameExtensions::Counters::Active(YR_CT_LOSS))
+		GameExtensions::Counters::Run(YR_CT_LOSS,House,TClass->Name(),this,nullptr,TClass->Cost_Of(House),source);
 #endif
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
@@ -6756,6 +7505,12 @@ VisualType TechnoClass::Visual_Character(bool raw, HouseClass const * house) con
 {
 	if (Techno_Type_Class()->IsInvisible && IsOwnedByPlayer) return(VISUAL_NORMAL);
 	if (Techno_Type_Class()->IsInvisible && !IsOwnedByPlayer && !Debug_Map) return(VISUAL_HIDDEN);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::enabled && !Debug_Map && GameExtensions::Sea::Submerged(*this)) {
+		if (!raw && (!MainWindow || YR::View::SharesCloak(*this))) return VISUAL_SHADOWY;
+		return GameExtensions::Sea::Visible(*this,house ? house : PlayerPtr) ? VISUAL_SHADOWY : VISUAL_HIDDEN;
+	}
+#endif
 	if (Cloak == UNCLOAKED || Debug_Map || Fetch_RTTI() == RTTI_BUILDING) return(VISUAL_NORMAL);
 	if (Cloak == CLOAKED) {
 		if (raw && house != NULL && Map[PositionCoord.As_Cell()].Is_Sensed(house->HeapID)) return(VISUAL_SHADOWY);
@@ -7392,7 +8147,11 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 			}
 		}
 
-		if (IsBeingWarpedOut() || IsWarpingIn()) {
+		if (IsBeingWarpedOut() || IsWarpingIn()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| (Observations && Observations->translucent && GameExtensions::RulesActive())
+#endif
+		) {
 			if (this != NULL && RTTI == RTTI_BUILDING && As_Building((TechnoClass *)this)->Class->DoubleThick) {
 				flags = ShapeFlags_Type(flags|SHAPE_TRANSLUCENT75);
 			} else {
@@ -7584,7 +8343,11 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 		}
 	}
 
-	if (IsBeingWarpedOut() || IsWarpingIn()) {
+	if (IsBeingWarpedOut() || IsWarpingIn()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| (Observations && Observations->translucent && GameExtensions::RulesActive())
+#endif
+	) {
 		if (!(RTTI == RTTI_UNIT && ((UnitClass const *)this)->TerrainPalette)) {
 			if (this != NULL && RTTI == RTTI_BUILDING && As_Building((TechnoClass *)this)->Class->DoubleThick) {
 				flags = ShapeFlags_Type(flags|SHAPE_TRANSLUCENT75|SHAPE_ZGRAD);
@@ -7794,7 +8557,11 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Object(VoxelDataStruct const & vo
 
 	SurfaceRegion region = VoxelDrawSystem::Render();
 
-	if (IsBeingWarpedOut() || IsWarpingIn()) {
+	if (IsBeingWarpedOut() || IsWarpingIn()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| (Observations && Observations->translucent && GameExtensions::RulesActive())
+#endif
+	) {
 		if (this != NULL && RTTI == RTTI_BUILDING && As_Building((TechnoClass *)this)->Class->DoubleThick) {
 			flags = ShapeFlags_Type(flags|SHAPE_TRANSLUCENT75);
 		} else {
@@ -7925,6 +8692,14 @@ static inline void Stop_Drain(TechnoClass * drainer)
 		drainer->DrainAnim = NULL;
 	}
 	if (drainer->DrainTarget != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TechnoClass* plant = drainer->DrainTarget;
+		if (plant->Fetch_RTTI() == RTTI_BUILDING) {
+			auto* site = static_cast<BuildingClass*>(plant);
+			site->Set_Drain_Credit(nullptr, 0);
+			site->DrainWeaponName[0] = 0;
+		}
+#endif
 		drainer->DrainTarget->DrainingMe = NULL;
 		if (drainer->DrainTarget->House != NULL) {
 			drainer->DrainTarget->House->RecalcPower = true;
@@ -7937,7 +8712,9 @@ static inline void Stop_Drain(TechnoClass * drainer)
 void TechnoClass::Detach(AbstractClass const * target, bool all)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (TarCom && target==TarCom) GameExtensions::Aiming::Forget(*this);
 	if (all && MobileLight == target) MobileLight = nullptr;
+	if (all && SquadMarker == target) SquadMarker = nullptr;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (all && Effects.Head) Effects.Expired(target);
@@ -8624,6 +9401,12 @@ int TechnoClass::Risk(void) const
 // FUNCTION: GAMEMD 0x00708BC0
 double TechnoClass::Tiberium_Load(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI==RTTI_INFANTRY) {
+		const auto load=GameExtensions::Counters::Gather(*this,-1);
+		if (load>=0) return load;
+	}
+#endif
 	if (Techno_Type_Class()->Capacity != 0) {
 		double amount = Storage.Get_Total_Amount();
 		return(amount / Techno_Type_Class()->Capacity);
@@ -8645,6 +9428,9 @@ int TechnoClass::Pip_Count(void) const
 	switch (Techno_Type_Class()->PipScale) {
 
 		case PIPSCALE_AMMO:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Counters::ReplacesAmmo(*this)) return 0;
+#endif
 			current = Ammo;
 			maximum = Techno_Type_Class()->Max_Pips();
 			break;
@@ -9055,6 +9841,15 @@ bool TechnoClass::Target_Something_Nearby(Coord const & coord, ThreatType threat
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Units::IsPayload(*this)) {
+		if (!GameExtensions::Units::PayloadFireAllowed(*this)) return false;
+		if (GameExtensions::Units::PayloadSyncTarget(*this)) {
+			Assign_Target(Transporter->TarCom);
+			return TarCom!=nullptr;
+		}
+		// Native targeting timer bounds this local search; no extra carrier-side scan.
+		threat=THREAT_RANGE;
+	}
 	const auto* targetingType = Techno_Type_Class();
 	if (GameExtensions::TechnoPolicy::AutoTargetOwnPosition(targetingType)) {
 		if (GameExtensions::TechnoPolicy::AutoTargetOwnPositionSelf(targetingType)) {
@@ -9085,6 +9880,10 @@ bool TechnoClass::Target_Something_Nearby(Coord const & coord, ThreatType threat
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (TarCom && GameExtensions::Obs::distributed)
+		GameExtensions::Aiming::Rebalance(*this,threat,coord);
+#endif
 	return(TarCom != NULL);
 }
 
@@ -9177,6 +9976,9 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Counters::Slots::Carrier(*this)) return;
+#endif
 	if (Techno_Type_Class()->Max_Passengers() > 0) {
 		Point2D shift(0, 0);
 		int pips = Class_Of()->Max_Pips();
@@ -9318,6 +10120,9 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 #endif
 			}
 		} else if (Techno_Type_Class()->PipScale == PIPSCALE_AMMO) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Counters::ReplacesAmmo(*this)) return;
+#endif
 			int wrap = Techno_Type_Class()->PipWrap;
 			if (wrap == 0) {
 				int left = pips;
@@ -9894,10 +10699,12 @@ bool TechnoClass::Should_Self_Heal_Now(void) const
 HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Counters::Clear(CounterData);
 	CurrentTargetThreatValues.Clear();
 	CurrentTargets.Clear();
 	AttackedTargets.Clear();
 	if (Effects.Head) Effects.Clear();
+	GameExtensions::Obs::Clear(*this);
 #endif
 	HRESULT result = BASECLASS::Load(stream);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -9906,7 +10713,9 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 	new (&CurrentTargetThreatValues) decltype(CurrentTargetThreatValues);
 	new (&CurrentTargets) decltype(CurrentTargets);
 	new (&AttackedTargets) decltype(AttackedTargets);
+	CounterData = nullptr;
 	Effects.Head = nullptr;
+	Observations = nullptr;
 	// Planning tokens belong to the originating command session. The
 	// image may already be installed when a trailing radio read fails.
 	PlanningToken = nullptr;
@@ -9948,6 +10757,7 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		Swizzle_Pointer(&YR_RAW_LINK(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&YR_RAW_LINK(MobileLight));
+		Swizzle_Pointer(&YR_RAW_LINK(SquadMarker));
 #endif
 		Swizzle_Pointer(&YR_RAW_LINK(SuspendedTarCom));
 		Swizzle_Pointer(&YR_RAW_LINK(CaptureManager));
@@ -9999,10 +10809,13 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (DropCrateOverride < -2 || DropCrateOverride >= CRATE_COUNT ||
 			FAILED(result = Effects.Load(stream)) ||
+			FAILED(result = GameExtensions::Obs::Load(*this,stream)) ||
+			FAILED(result = GameExtensions::Counters::Load(stream, CounterData)) ||
 			FAILED(result = Load_Reference_Vector(stream, CurrentTargets.data, true)) ||
 			FAILED(result = Load_Native_Vector(stream, CurrentTargetThreatValues)) ||
 			CurrentTargets.Count() != CurrentTargetThreatValues.Count() ||
 			FAILED(result = Load_Reference_Vector(stream, AttackedTargets.data, true))) {
+			GameExtensions::Obs::Clear(*this);
 			CurrentTargets.Clear();
 			CurrentTargetThreatValues.Clear();
 			AttackedTargets.Clear();
@@ -10021,6 +10834,8 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Save(IStream * stream, BOOL cleardirty)
 	if (CurrentTargets.Count() != CurrentTargetThreatValues.Count()) return STG_E_INVALIDHEADER;
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (FAILED(result) || FAILED(result = Effects.Save(stream)) ||
+		FAILED(result = GameExtensions::Obs::Save(*this,stream)) ||
+		FAILED(result = GameExtensions::Counters::Save(stream, CounterData)) ||
 		FAILED(result = Save_Reference_Vector(stream, CurrentTargets)) ||
 		FAILED(result = Save_Native_Vector(stream, CurrentTargetThreatValues))) return result;
 	return Save_Reference_Vector(stream, AttackedTargets);
@@ -10036,10 +10851,12 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(BountyAwarded); crc(DestructionSettled); crc(int(DropCrateOverride));
+	crc(ShieldProfile); crc(ShieldPoints); crc(ShieldDue);
 	crc(DriverKilled); crc(SurvivorsDone);
 	crc(OperatorDeactivated); crc(PowerDeactivated);
 	if (TClass && TClass->Gunner) { crc(CurrentWeaponNumber); crc(CurrentTurretNumber); }
 	if (Effects.Head) Effects.CRC(crc);
+	if (Observations) GameExtensions::Obs::CRC(*Observations,crc);
 #endif
 	crc(Group);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -10116,7 +10933,7 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 bool TechnoClass::Is_Allowed_To_Recloak(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (IsCloakable || Effects.Cloak) {
+	if (IsCloakable || Effects.Cloak || GameExtensions::Obs::PAE::Stats(*this).cloak) {
 #else
 	if (IsCloakable) {
 #endif
@@ -10459,6 +11276,14 @@ bool TechnoClass::Is_Radar_Visible(DetectedType & detected) const
 	bool is_shrouded = Map.Is_Shrouded(Get_Coord()) && MainWindow;
 	bool is_fogged = Scen->Special.IsFogOfWar && Map.Is_Fogged(Get_Coord());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::enabled && GameExtensions::Sea::Submerged(*this)) {
+		if (is_fogged || is_shrouded || ability_radar_invisible ||
+			(!YR::View::SharesCloak(*this) && !GameExtensions::Sea::Visible(*this,PlayerPtr))) return false;
+		detected=DETECTED_SUBTERRANEAN;
+		return true;
+	}
+#endif
 	if (!is_fogged && Cloak != CLOAKED && height >= -20 && !ability_radar_invisible && !is_shrouded) {
 		return(true);
 	}
@@ -11007,6 +11832,17 @@ WeaponDataStruct const * TechnoClass::Get_Class_Weapon_Data(int which) const
 {
 	if (which == -1) return(NULL);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Obs::Borrow::Matches(*this,which)) return &GameExtensions::Obs::Borrow::current->slot;
+	if (InOpenToppedTransport && which==0)
+		if (const auto* slot=GameExtensions::Units::PayloadWeapon(*this)) return slot;
+	if (Observations) {
+		auto* type=const_cast<TechnoTypeClass*>(Techno_Type_Class());
+		const auto* slot=Veterancy.Is_Elite() ? type->GetEliteWeapon(which) : nullptr;
+		if (!slot || !slot->Weapon) slot=type->GetWeapon(which);
+		return GameExtensions::Obs::Weapon(*this,which,slot);
+	}
+#endif
 	if (Veterancy.Is_Elite()) {
 		WeaponDataStruct const * weapon = ((TechnoTypeClass *)Techno_Type_Class())->GetEliteWeapon(which);
 		if (weapon != NULL && weapon->Weapon != NULL) return(weapon);
@@ -11405,6 +12241,9 @@ unsigned TechnoClass::GetDisguiseFlags(unsigned flags) const
 // FUNCTION: GAMEMD 0x0070EE30
 bool TechnoClass::IsClearlyVisibleTo(HouseClass * house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::enabled && GameExtensions::Sea::Submerged(*this)) return GameExtensions::Sea::Visible(*this,house);
+#endif
 	if (DisguiseBlinkTimer.Value() != 0 && !House->Is_Player_Control()) {
 		return(true);
 	}
@@ -11463,6 +12302,9 @@ bool TechnoClass::IsUnderEMP(void) const
 // FUNCTION: GAMEMD 0x0070EFE0
 int TechnoClass::Get_Max_Speed(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Obs::Frozen(*this)) return 0;
+#endif
 	TechnoTypeClass const * type = Techno_Type_Class();
 	if (type != NULL) {
 		return(type->MaxSpeed);
@@ -12006,6 +12848,9 @@ void TechnoClass::ImbueLocomotor(FootClass * target, CLSID clsid)
 // FUNCTION: GAMEMD 0x00710410
 void TechnoClass::AnimPointerExpired(AnimClass * anim)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (anim == SquadMarker) SquadMarker = nullptr;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Effects.Head) Effects.Expired(anim);
 #endif

@@ -19,16 +19,33 @@ namespace GameExtensions::AirportExit {
 namespace {
 // Immutable type configuration; no world-object scan or per-frame allocation.
 std::map<const TechnoTypeClass*,Coord> offsets;
+std::map<const TechnoTypeClass*,int> distances;
 const PhobosAirportExitV1* Service() {
     const auto* p=Lookup<PhobosAirportExitV1>(PH_AIRPORT_EXIT_SERVICE,1);
     return p && p->semantics==1 && p->configure ? p : nullptr;
 }
 }
 bool Available() { return Service()!=nullptr; }
-void Clear() { offsets.clear(); }
+void Clear() { offsets.clear(); distances.clear(); }
+bool DistanceFromTarget(const TechnoTypeClass* type,int& leptons) {
+    if (!type || distances.empty() || !RulesActive() || !Service()) return false;
+    const auto it=distances.find(type);
+    if (it==distances.end()) return false;
+    leptons=it->second;
+    return true;
+}
 void Configure(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type,YR_EntryExistsV1 has) {
     offsets.erase(&type);
     const auto* p=Service();
+    if (type.Fetch_RTTI()==RTTI_AIRCRAFTTYPE) {
+        distances.erase(&type);
+        if (p && p->struct_size>=sizeof(PhobosAircraftEntryV1)) {
+            const auto* ext=reinterpret_cast<const PhobosAircraftEntryV1*>(p);
+            int32_t value{};
+            if (ext->distance && ext->distance(&cfg,has,type.Name(),&value) && value>=-262144 && value<=262144)
+                distances.emplace(&type,value);
+        }
+    }
     int32_t xyz[3]{};
     if (p && p->configure(&cfg,has,type.Name(),type.Fetch_RTTI()==RTTI_BUILDINGTYPE,xyz))
         offsets.emplace(&type,Coord(xyz[0],xyz[1],xyz[2]));

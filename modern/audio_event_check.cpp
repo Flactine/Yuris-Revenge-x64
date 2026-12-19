@@ -81,7 +81,7 @@ void AudioIDXData::ClearCurrentSample() { CurrentSampleSize = 0; }
 namespace FrameCost {
 static unsigned frame;
 long long Now() { return ++now; }
-long long Record(Stage, long long) { return Now(); }
+long long Record(Stage, long long, long long) { return Now(); }
 void RecordAudioMiss(int, long long) {}
 SceneSample CaptureScene() { return {2, frame, 0}; }
 }

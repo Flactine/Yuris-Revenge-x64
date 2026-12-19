@@ -18,6 +18,16 @@
 #include "geometry.h"
 #include "bullet.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/weapon_visual.h"
+#include "game/extensions/slot_runtime.h"
+#include "game/extensions/directional_hit.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/sea_coverage.h"
+#include <cmath>
+#include "game/extensions/environment_runtime.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "ionblast.h"
 #include "lightstorm.h"
 #endif
@@ -151,7 +161,7 @@ BulletClass::BulletClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	, Range(100000)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, MissileIndex(-1)
+	, MissileIndex(-1), ReflectedShot(false)
 #endif
 #endif
 {
@@ -432,6 +442,13 @@ void BulletClass::AI(void)
 		Coord target_coord = TarCom != NULL ? TarCom->As_Coord() : COORD_NONE;
 		if (TarCom != NULL && (TarCom->AbstractFlags & 2)) {
 			target_coord = ((ObjectClass *)TarCom)->Target_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Sea::enabled && TarCom->Fetch_RTTI()==RTTI_UNIT &&
+				GameExtensions::Sea::Tracks(WeaponType)) {
+				const auto* boat=static_cast<const UnitClass*>(TarCom);
+				if (boat->DiveDepth && GameExtensions::Sea::Submerged(*boat)) target_coord=boat->PositionCoord;
+			}
+#endif
 		}
 		double & rotvar = Rule->MissileROTVar;
 		double phase = ((Frame + Fetch_ID()) % TICKS_PER_SECOND) * (1.0 / TICKS_PER_SECOND);
@@ -1055,11 +1072,24 @@ void BulletClass::Bullet_Explodes(bool forced)
 }
 
 // FUNCTION: GAMEMD 0x004690B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int GameExtensions::Directional::Bearing(double dx,double dy)
+{
+	if ((!dx && !dy) || !std::isfinite(dx) || !std::isfinite(dy)) return -1;
+	// Y increases southwards. Reverse the flight vector before measuring
+	// clockwise from north. Use a full 65536 step turn at sector boundaries.
+	const double turns=fastmath::atan2(-dx,dy)*(65536.0/(2.*M_PI));
+	return int(std::round(turns)) & 65535;
+}
+#endif
 void BulletClass::Detonate(Coord const & coord)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (WeaponType && WeaponType->Abductor && Payback && TarCom && TarCom->Is_Foot() &&
 		AresTriggers::Abduct(*static_cast<TechnoClass *>(TarCom), *Payback, *WeaponType, false)) return;
+	if (GameExtensions::Environment::bound && Warhead)
+		GameExtensions::Environment::Impact(coord,Warhead->Name(),-1,
+			Strength,int(Warhead->SpreadFactor));
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Warhead->Impact.Cannon || Warhead->Impact.Frames()) {
@@ -1081,6 +1111,18 @@ void BulletClass::Detonate(Coord const & coord)
 		ApplyRadiationToCell(coord.As_Cell(), (int)WeaponType->WarheadPtr->SpreadFactor, WeaponType->RadLevel);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// MindControlTransfer::OnDetonate acts on the projectile's direct
+	// target only. CellSpread does not create additional transfers.
+	if (Payback && TarCom && TarCom->Is_Techno() && Warhead &&
+		GameExtensions::RulesActive()) {
+		const auto* api=GameExtensions::Units::Policy();
+		if (api && api->handoff) {
+			const int mode=api->handoff(WeaponType ? WeaponType->Name() : nullptr,Warhead->Name());
+			if (mode) GameExtensions::Units::Handoff(*Payback,*static_cast<TechnoClass*>(TarCom),mode);
+		}
+	}
+#endif
 	if (Warhead->MindControl) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Payback && (Warhead->PermanentControl || Payback->CaptureManager)) {
@@ -1097,7 +1139,7 @@ void BulletClass::Detonate(Coord const & coord)
 			auto *victim = As_Techno(TarCom);
 			const bool captured = victim && victim == object && victim->IsActive &&
 				(Warhead->PermanentControl ? Warhead->Take_Control(*victim, Payback->House) :
-				 Payback->CaptureManager && Payback->CaptureManager->CaptureUnit(victim));
+				 GameExtensions::Counters::Slots::Link(*Payback,*victim,WeaponType?WeaponType->Name():nullptr));
 			if (captured && Rule->YuriMindControlSound != -1) {
 #else
 			if (Payback->CaptureManager->CaptureUnit(TarCom) && Rule->YuriMindControlSound != -1) {
@@ -1241,9 +1283,28 @@ void BulletClass::Detonate(Coord const & coord)
 			Map[coord].Cell_Building() == TarCom &&
 			AresDefence::HitOccupant(*this, *static_cast<BuildingClass *>(TarCom), damage, Payback, house))
 			result = 1;
-		else
-#endif
+		else {
+			GameExtensions::Directional::Shot shot;
+			if (GameExtensions::Counters::Active(YR_CT_REBATE) && WeaponType && WeaponType->WarheadPtr==Warhead) {
+				shot.weapon=WeaponType;
+				shot.reflected=ReflectedShot;
+				shot.attacker=Payback ? Payback->Fetch_ID() : 0;
+			}
+			const auto* policy=Warhead && GameExtensions::RulesActive() ? GameExtensions::Directional::Service() : nullptr;
+			if (policy && policy->directional(Warhead->Name())) {
+				const bool instant=Class && Class->IsInvisible;
+				const double dx=instant ? double(TargetCoords.X)-SourceCoords.X : Velocity.X;
+				const double dy=instant ? double(TargetCoords.Y)-SourceCoords.Y : Velocity.Y;
+				shot.incoming=GameExtensions::Directional::Bearing(dx,dy);
+				shot.weapon=WeaponType && WeaponType->WarheadPtr==Warhead ? WeaponType : nullptr;
+				shot.reflected=ReflectedShot;
+			}
+			GameExtensions::Directional::Explosion context(shot);
+			result = Explosion_Damage(coord, damage, Payback, Warhead, true, house);
+		}
+#else
 		result = Explosion_Damage(coord, damage, Payback, Warhead, true, house);
+#endif
 		if (!IsActive) return;
 		if (result == 2) {
 			nullified = true;
@@ -1336,7 +1397,9 @@ void BulletClass::Detonate(Coord const & coord)
 		child->Set_Weapon_Type(weapon);
 		const DirType yaw((Dir256)(Random_Pick(0, 31) * 8));
 		const TVelocity3D<double> velocity(yaw, DirType(DIR_S), weapon->MaxSpeed);
+		const Coord endpoint=target ? target->Center_Coord() : aim;
 		if (!child->Unlimbo(origin, velocity)) child->Release();
+		else GameExtensions::Beams::ArcShot(weapon,origin,endpoint);
 	};
 	if (!Class->Splits) {
 		AresFlight::AirburstCells(center, Class->AirburstSpread, [&](Cell cell) {
@@ -1481,7 +1544,12 @@ void BulletClass::Shrapnel(void)
 					velocity.Set_Yaw(::Direction(PositionCoord, object->Center_Coord()));
 					velocity.Set_Pitch(DirType(DIR_NE));
 					velocity.Set_Speed(weapon->MaxSpeed);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const Coord end=object->Center_Coord();
+					if (bullet->Unlimbo(PositionCoord, velocity)) GameExtensions::Beams::ArcShot(weapon,PositionCoord,end);
+#else
 					bullet->Unlimbo(PositionCoord, velocity);
+#endif
 					Coord source;
 					source = PositionCoord;
 					if (weapon->IsLaser && Payback != NULL) {
@@ -1511,7 +1579,11 @@ void BulletClass::Shrapnel(void)
 			velocity.Set_Yaw(::Direction(PositionCoord, destination.Center_Coord()));
 			velocity.Set_Speed(weapon->MaxSpeed);
 			velocity.Set_Pitch(DirType(DIR_NE));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (bullet->Unlimbo(PositionCoord, velocity)) GameExtensions::Beams::ArcShot(weapon,PositionCoord,destination.Center_Coord());
+#else
 			bullet->Unlimbo(PositionCoord, velocity);
+#endif
 			Coord source;
 			source = PositionCoord;
 			if (weapon->IsLaser && Payback != NULL) {

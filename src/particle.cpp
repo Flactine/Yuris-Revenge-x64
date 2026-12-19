@@ -46,6 +46,7 @@
 #include "draw.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/particle_cost.h"
 #include "game/cell_spread.h"
 #include <cmath>
 #endif
@@ -129,6 +130,9 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 	WasSaved(false),
 	IsToDie(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::NewParticle};
+#endif
 	Create_ID();
 	Particles.Add(this);
 
@@ -218,6 +222,9 @@ ParticleClass::ParticleClass(void) :
 // FUNCTION: GAMEMD 0x0062BCC0
 ParticleClass::~ParticleClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::FreeParticle};
+#endif
 	Limbo();
 	Detach_This_From_All(this);
 	Class = NULL;
@@ -487,6 +494,12 @@ void ParticleClass::Behavior_AI(void)
 // FUNCTION: GAMEMD 0x0062CEC0
 void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using FrameCost::Local::ParticleOp;
+	FrameCost::Local::ParticleTimer timing{ParticleOp::DrawShape};
+	if (timing.start && (Class->BehavesLike == BEHAVIOR_SPARK || Class->BehavesLike == BEHAVIOR_RAILGUN))
+		timing.op = ParticleOp::DrawPoint;
+#endif
 	if (FPSCounter::CurrentFrameRate < Detail::GetMinFrameRate() && Class->Damage == 0) {
 		return;
 	}

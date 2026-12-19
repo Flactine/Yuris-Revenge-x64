@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "mission_actions.h"
+#include "rules_session.h"
 #include "mission_api.h"
 #include "house_actions.h"
 #include "map_rules.h"
@@ -28,6 +29,7 @@ bool configured{}, dirty{};
 wchar_t rendered[48]{};
 int lastValue{};
 char pending[32]{};
+bool superSave{};
 // Borrow only within one configured session. MapRules clears this binding
 // before releasing its fixed variable slots. The DLL only sees scalar values.
 const int32_t* watched{};
@@ -49,6 +51,7 @@ bool Available() { return Api() && HouseActions::Available(); }
 
 void Clear()
 {
+    superSave = false;
     timer = {};
     configured = dirty = false;
     watched = nullptr;
@@ -101,11 +104,25 @@ const wchar_t* TimerText(int seconds)
     return rendered;
 }
 
-bool SavePending() { return *pending != 0; }
+bool SavePending() { return superSave || *pending != 0; }
+void CancelSuperSave() { superSave = false; }
+bool RequestSuperSave()
+{
+    if (!Scen || !RulesActive() || !MaySave()) return false;
+    superSave = true;
+    return true;
+}
 
 bool TakeSave(wchar_t (&label)[128])
 {
-    if (!SavePending()) return false;
+    if (superSave) {
+        superSave = false;
+        if (Scen && RulesActive() && MaySave()) {
+            const auto* title = Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description;
+            return swprintf_s(label,L"%.116ls - SaveGame",title) > 0;
+        }
+    }
+    if (!*pending) return false;
     const auto* api = Api();
     const bool allowed = api && MapRules::Active() && MaySave();
     const auto* suffix = allowed ? StringTable::LoadString(pending,nullptr,__FILE__,__LINE__) : nullptr;

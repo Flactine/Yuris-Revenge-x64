@@ -24,6 +24,77 @@
 #include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/weapon_visual.h"
+#include "game/extensions/weapon_policy.h"
+#include <cmath>
+
+namespace {
+// One native lifetime per arc. Only active arcs draw their requested
+// ribbons (at most 5 x 32 segments). Intermediate coordinates live on the
+// stack. Sampling is purely visual and independent of the scenario RNG.
+void DrawArc(const LaserDrawClass& beam,const YR_WeaponBehaviorV1& arc)
+{
+	if (beam.Duration <= 0 || !LogicalSurface || !TacticalMap) return;
+	Point2D from,to;
+	TacticalMap->Coord_To_Pixel(beam.Start,from);
+	TacticalMap->Coord_To_Pixel(beam.End,to);
+	const double dx=double(to.X)-from.X,dy=double(to.Y)-from.Y;
+	const double length=std::hypot(dx,dy);
+	if (!(length>0.) || length>1000000.) return;
+	const int age=beam.Fetch_Stage();
+	const double life=double(age)/beam.Duration;
+	const float light=float(arc.intensity*(arc.start_intensity+life*(arc.end_intensity-arc.start_intensity)));
+	const double amplitude=(std::min)(140.,(std::max)(48.,length*arc.spread*.55));
+	const int startZ=beam.ZAdjust-TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z)-2;
+	const int endZ=-TacticalMap->Z_Lepton_To_Pixel(beam.End.Z)-2;
+	const int segments=1<<arc.generations;
+	uint32_t seed=uint32_t(beam.Start.X)*0x85ebca6bu ^ uint32_t(beam.End.Y)*0xc2b2ae35u ^
+		(arc.jitter_interval>0 ? uint32_t(age/arc.jitter_interval) : 0u);
+	auto sample=[&] { seed=seed*1664525u+1013904223u; return double(seed>>8)/8388608.-1.; };
+	for (uint32_t ribbon=0;ribbon<arc.ribbons;++ribbon) {
+		const uint32_t start=ribbon==1 ? arc.ribbon2_rgb : ribbon==2 ? arc.ribbon3_rgb : arc.intensity_rgb;
+		const double phase=6.283185307179586*ribbon/arc.ribbons+sample()*.25;
+		double noise[33]{};
+		double scale=amplitude*.35;
+		for (int stride=segments;stride>1;stride/=2,scale*=arc.decay) {
+			for (int i=stride/2;i<segments;i+=stride) {
+				const double r=sample();
+				noise[i]=(noise[i-stride/2]+noise[i+stride/2])*.5+
+					std::copysign(std::pow(std::abs(r),1.-.75*arc.sharpness),r)*scale;
+			}
+		}
+		auto tint=[&](unsigned shift) {
+			return (std::max)(0,(std::min)(255,int((arc.outer_rgb>>shift)&255)+
+				int(sample()*((arc.spread_rgb>>shift)&255))));
+		};
+		const int red=tint(16),green=tint(8),blue=tint(0);
+		RGBClass outer((unsigned char)red,(unsigned char)green,(unsigned char)blue);
+		Point2D a=from;
+		int za=startZ;
+		for (int i=1;i<=segments;++i) {
+			const double t=double(i)/segments;
+			const double bend=amplitude*std::sin(3.141592653589793*t)*std::cos(phase+t*4.)+noise[i];
+			Point2D b=i==segments ? to : Point2D(int(from.X+dx*t-dy/length*bend),int(from.Y+dy*t+dx/length*bend));
+			const int zb=int(startZ+(double(endZ)-startZ)*t);
+			auto channel=[&](unsigned shift) {
+				return static_cast<unsigned char>(((start>>shift)&255)*(1.-t)+((arc.end_rgb>>shift)&255)*t);
+			};
+			RGBClass color(channel(16),channel(8),channel(0));
+			for (int j=-1;j<=arc.thickness;++j) {
+				const int offset=j-arc.thickness/2;
+				const Point2D delta=std::abs(dx)>std::abs(dy) ? Point2D(0,offset) : Point2D(offset,0);
+				const bool halo=j<0 || j==arc.thickness;
+				LogicalSurface->Draw_Depth_Antialiased_Line(TacticalRect,a+delta,b+delta,
+					halo ? outer : color,za,zb,false,true,true,true,halo ? light*.5f : light);
+			}
+			a=b;
+			za=zb;
+		}
+	}
+}
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x0054FBB0 SYMBOL
 // _$E2
@@ -94,6 +165,9 @@ LaserDrawClass::LaserDrawClass(Coord start, Coord end, int zadjust, bool unknown
 // FUNCTION: GAMEMD 0x0054FFB0
 LaserDrawClass::~LaserDrawClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Beams::Retire(this);
+#endif
 	LaserDraws.Delete(this);
 }
 
@@ -109,6 +183,9 @@ void LaserDrawClass::All_Clear(void)
 void LaserDrawClass::AI(void)
 {
 	Graphic_Logic();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Beams::Update(this);
+#endif
 	if (Blinks) {
 		BlinkState = BlinkState == false;
 	}
@@ -137,6 +214,9 @@ void LaserDrawClass::Draw_All(void)
 // FUNCTION: GAMEMD 0x00550260
 void LaserDrawClass::Draw_It(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
+#endif
 	if (Duration > 0) {
 		if (IsHouseColor) {
 			FUN_005509F0();

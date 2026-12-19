@@ -1,0 +1,656 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Local spectator UI, included by extension_ui.cpp.
+#include "observer_sidebar.h"
+#include "observer_sight.h"
+#include <array>
+#include "cell.h"
+#include <charconv>
+#include <cmath>
+#include "scenario_display.h"
+#include "site.h"
+#include "building.h"
+#include "game/observer_inventory.h"
+#include "game/production_index.h"
+#include "game/spawn.h"
+#include "game/spawn_playback.h"
+#include "game/common_draw.h"
+#include "game/sidebar_modules.h"
+#include "game/sidebar_scale.h"
+#include "ccfile.h"
+#include "side.h"
+#include "builtype.h"
+#include "session.h"
+#include "houstype.h"
+#include <string>
+
+extern HouseClass* DAT_00AC1198;
+namespace GameExtensions::ObserverCards {
+namespace {
+constexpr int MaxCards = 8, Pitch = 62, RowHeight = 51, Header = 23;
+struct Product {
+    const TechnoTypeClass* type{};
+    std::string alias;
+    std::wstring description;
+    int group{-1};
+    bool hidden{};
+    Clock clock;
+};
+struct State {
+    uint64_t revision{};
+    bool enabled{}, tips{}, expanded{}, tracking{}, multiFix{};
+    bool grey{};
+    int spread{},lastSpread{};
+    struct Fade { uint32_t mask{}; bool queued{}; };
+    std::vector<Fade> fading;
+    std::vector<int> pending;
+    std::vector<std::pair<int,uint32_t>> front;
+    std::vector<Sight> view[32];
+    std::vector<SharedSight> shared;
+    bool allies{};
+    std::unordered_map<const TechnoTypeClass*,int> types;
+    std::unordered_map<std::string,int> names;
+    std::vector<Product> definitions;
+    struct ClockArt {
+        char file[128]{}, palette[128]{};
+        bool attempted{};
+        std::vector<unsigned char> bytes;
+    };
+    std::vector<ClockArt> clocks;
+    int side{-1};
+    Inventory inventory;
+    int player{}, offset[2]{}, capacity{}, totals[2]{};
+    int cells[2][MaxCards]{};
+    int frame{-1}, owner{-1};
+    uint64_t epoch{};
+    std::vector<int> construction;
+    Rect bounds{0,0,0,0};
+    YR_ObserverTipTextV1 tooltip{};
+    const YR_ScenarioObserverV1* format{};
+    std::wstring costLabel, timeLabel, powerLabel;
+} state;
+
+bool Watching()
+{
+    return state.enabled && PlayerPtr && state.revision == ServiceRevision() &&
+        (PlayerPtr == DAT_00AC1198 || (Session.Type == GAME_SKIRMISH && YR::Spawn::Replay::Spectating()) ||
+         RosterObserver());
+}
+
+HouseClass* Current()
+{
+    if (!Watching() || unsigned(state.player) >= unsigned(Map.DiplomacyNumHouses) ||
+        state.player >= 8) return nullptr;
+    return Map.DiplomacyHouses[state.player];
+}
+
+bool ReadFlag(const YR_SidebarConfigV2& cfg,const char* section,const char* key,bool fallback)
+{
+    char value[32]{};
+    if (!cfg.read(cfg.context,YR_INI_MAP,section,key,value,sizeof value) &&
+        !cfg.read(cfg.context,YR_INI_RULES,section,key,value,sizeof value)) return fallback;
+    switch (value[0]) {
+        case 'y': case 'Y': case '1': case 't': case 'T': return true;
+        case 'n': case 'N': case '0': case 'f': case 'F': return false;
+        default: return fallback;
+    }
+}
+
+std::string Fold(const char* key)
+{
+    std::string result(key);
+    for (char& c : result) if (c >= 'a' && c <= 'z') c -= 'a'-'A';
+    return result;
+}
+
+int Group(const TechnoTypeClass* type)
+{
+    auto p = state.types.find(type);
+    if (p == state.types.end()) return -1;
+    auto& entry = state.definitions[p->second];
+    if (entry.hidden) return -1;
+    if (entry.group < 0) {
+        entry.group = p->second;
+        if (!entry.alias.empty()) {
+            auto alias = state.names.find(entry.alias);
+            if (alias != state.names.end()) entry.group = alias->second;
+        }
+    }
+    return entry.group;
+}
+
+void Start()
+{
+    if (state.tracking) return;
+    state.tracking = true;
+    // One rebuild on first expansion after startup/restore. Active counters
+    // exclude unscored units, so they cannot recover the complete active set.
+    for (int i=0; i<Technos.Count(); ++i) {
+        const auto* object = Technos[i];
+        // Match Tracking_Active_Add: unfinished foundations enter only
+        // once their primary order has been paid.
+        if (object && object->Fetch_RTTI()==RTTI_BUILDING &&
+            Site::Order(static_cast<const BuildingClass&>(*object))) continue;
+        if (object && object->House) Placed(*object->House,*object);
+    }
+}
+
+void Update(HouseClass& owner)
+{
+    if (state.owner == owner.HeapID && state.frame == Frame) return;
+    state.owner = owner.HeapID;
+    state.frame = Frame;
+    state.side = owner.Class ? int(owner.Class->Side) : -1;
+    if (unsigned(state.side) < state.clocks.size()) {
+        auto& art = state.clocks[state.side];
+        if (*art.file && !art.attempted) {
+            art.attempted = true;
+            CCFileClass file(art.file);
+            if (file.Is_Available() && file.Open(FileClass::READ)) {
+                const int n = file.Size();
+                if (n >= 32 && n <= 1024 * 1024) {
+                    art.bytes.resize(n);
+                    if (file.Read(art.bytes.data(),n) != n || !YR::Display::ValidSidebarArt(art.bytes) ||
+                        art.bytes[2] != 60 || art.bytes[3] || art.bytes[4] != 48 || art.bytes[5]) art.bytes.clear();
+                }
+            }
+        }
+    }
+    // A group may receive stages from multiple factories or core orders.
+    // Retain only the icon index and highest stage, not the borrowed order.
+    ++state.epoch;
+    state.construction.clear();
+    ProductionIndex::VisitProgress(owner, [](const TechnoTypeClass& type,int stage) {
+        const int index = Group(&type);
+        if (index < 0) return;
+        auto& def = state.definitions[index];
+        if (def.clock.Observe(state.epoch,stage) && def.type->Fetch_RTTI()==RTTI_BUILDINGTYPE &&
+            !state.inventory.houses[state.owner].rows[1].Count(index))
+            state.construction.push_back(index);
+    });
+}
+
+void Card(Surface& dst,int x,int y,Inventory::Stack stack)
+{
+    const auto& type = *state.definitions[stack.type].type;
+    const Rect box(x,y,60,48);
+    YR::Common::LocalCanvas canvas(&dst,box);
+    canvas.Fill(box,0x18e3);
+    if (auto* picture = type.Icon.Image(false)) {
+        dst.Blit_From(box,*picture,picture->Get_Rect(),false,true);
+    } else if (!canvas.Image(AresUI::Palette(type.Icon.palette,CameoDrawer),
+        static_cast<const ShapeSet*>(type.CameoData),0,Point2D(0,0))) {
+        canvas.Text(type.UIName,Point2D(1,14),0xffff,TextPrintType(0x42));
+    }
+    const int stage = state.definitions[stack.type].clock.Read(state.epoch);
+    if (stage >= 0) {
+        auto* clock = SWBar::Effect(true);
+        auto* palette = SidebarDrawer;
+        if (unsigned(state.side) < state.clocks.size()) {
+            const auto& art = state.clocks[state.side];
+            if (!art.bytes.empty()) clock = reinterpret_cast<const ShapeSet*>(art.bytes.data());
+            if (*art.palette) palette = AresUI::Palette(art.palette,SidebarDrawer);
+        }
+        // Observer.cpp uses zero-based stages, clamped for short custom art.
+        if (clock && clock->Get_Count() > 0)
+            canvas.Image(palette,clock,(std::min)(stage,int(clock->Get_Count())-1),
+                Point2D(0,0),ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
+        else if (stage) canvas.Fill({x,y+45,stage*60/54,3},0x47e7);
+    }
+    wchar_t count[16];
+    swprintf_s(count,L"%d",stack.count);
+    canvas.Text(count,Point2D(58,2),0xffff,TextPrintType(0x242));
+}
+}
+
+bool RosterObserver()
+{
+    if (!state.multiFix || !PlayerPtr || Session.Type == GAME_NORMAL ||
+        state.revision != ServiceRevision()) return false;
+    const auto* lobby = YR::Spawn::Current();
+    return lobby && lobby->ViewingObserverSeat(PlayerPtr->HeapID);
+}
+
+Sight* Capture(const HouseClass* owner)
+{
+    if (!owner || !Watching() || unsigned(owner->HeapID)>=32u || !owner->Class ||
+        owner->Class->IsMultiplayPassive) return nullptr;
+    auto& cells=state.view[owner->HeapID];
+    // One dense table per participant actually emitting sight events, only
+    // in opted-in spectator sessions. Direct cell access in the shroud pass.
+    if (cells.empty()) {
+        try {
+            cells.resize(MAP_CELL_TOTAL);
+            if (state.allies && !sharedTiles) {
+                state.shared.resize(MAP_CELL_TOTAL);
+                sharedTiles=state.shared.data();
+            }
+        } catch (...) { trackSight=false; viewed=-1; return nullptr; }
+    }
+    return cells.data();
+}
+void Changed(int index,uint32_t mask,bool removed)
+{
+    if (state.spread) {
+        auto& cell=state.fading[index];
+        if (removed) {
+            if (!cell.queued) {
+                state.pending.push_back(index);
+                cell.queued=true;
+            }
+            cell.mask|=mask;
+            return;
+        }
+        cell.mask&=~mask;
+    }
+    if (sharedTiles) sharedTiles[index].Change(mask,removed);
+    if (viewed>=0 && (participants&mask)) Map.Radar_Cell(Cell(index%MAP_CELL_W,index/MAP_CELL_W));
+}
+static void Spread()
+{
+    if (!state.spread || !trackSight) return;
+    if (Frame<state.lastSpread) state.lastSpread=Frame;
+    if (int64_t(Frame)-state.lastSpread<state.spread) return;
+    state.lastSpread=Frame;
+    // Snapshot one eight-neighbour layer per interval. Only cells losing
+    // their last source are queued, at most once regardless of owner count.
+    state.front.clear();
+    for (int i:state.pending) {
+        const auto mask=state.fading[i].mask;
+        if (!mask) continue;
+        uint32_t surrounded=0;
+        if (i%MAP_CELL_W && i%MAP_CELL_W!=MAP_CELL_W-1 && i>=MAP_CELL_W && i<MAP_CELL_TOTAL-MAP_CELL_W) {
+            const auto* p=state.fading.data()+i;
+            surrounded=p[-1].mask&p[1].mask&p[-MAP_CELL_W].mask&p[MAP_CELL_W].mask&
+                p[-MAP_CELL_W-1].mask&p[-MAP_CELL_W+1].mask&p[MAP_CELL_W-1].mask&p[MAP_CELL_W+1].mask;
+        }
+        if (auto edge=Front(mask,surrounded)) state.front.emplace_back(i,edge);
+    }
+    for (auto [i,m]:state.front) {
+        state.fading[i].mask&=~m;
+        if (sharedTiles) sharedTiles[i].Change(m,true);
+        if (viewed>=0 && (participants&m) && Map.Array[i]) {
+            if (TacticalMap) Map.Array[i]->Register_As_Dirty();
+            Map.Radar_Cell(Cell(i%MAP_CELL_W,i/MAP_CELL_W));
+        }
+    }
+    std::erase_if(state.pending,[](int i) {
+        auto& cell=state.fading[i];
+        cell.queued=cell.mask!=0;
+        return !cell.queued;
+    });
+}
+int Shade(int x,int y)
+{
+    if (unsigned(viewed)>=32u || unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H) return 0;
+    if (sharedTiles) return sharedTiles[x+MAP_CELL_W*y].Shade(participants,state.grey);
+    if (state.spread && (state.fading[x+MAP_CELL_W*y].mask&(1u<<viewed))) return 0;
+    const auto& cells=state.view[viewed];
+    return cells.empty() ? 2 : cells[x+MAP_CELL_W*y].Shade(state.grey);
+}
+namespace {
+struct SavedView {
+    std::vector<Sight> tiles;
+    std::vector<uint32_t> fading;
+    uint32_t age{};
+};
+std::array<SavedView,32> staged;
+static_assert(sizeof(Sight)==2);
+}
+long Save(IStream* stream,int owner) noexcept
+{
+    if (!stream) return E_POINTER;
+    auto write=[&](const void* p,ULONG bytes) {
+        ULONG written{};
+        return stream->Write(p,bytes,&written)==S_OK && written==bytes;
+    };
+    const uint32_t count=trackSight && unsigned(owner)<32 ? uint32_t(state.view[owner].size()) : 0;
+    if (!write(&count,sizeof count)) return STG_E_WRITEFAULT;
+    if (!count) return S_OK;
+    const auto& cells=state.view[owner];
+    if (!write(cells.data(),count*sizeof(Sight))) return STG_E_WRITEFAULT;
+    // Serialize only outstanding fades. Full coverage counts are required
+    // to remove one of several overlapping sources after restoring.
+    try {
+        std::vector<uint32_t> queue;
+        for (int index:state.pending)
+            if (state.fading[index].mask&(1u<<owner)) queue.push_back(index);
+        const uint32_t info[]={uint32_t(queue.size()),uint32_t(std::clamp<int64_t>(int64_t(Frame)-state.lastSpread,0,INT_MAX))};
+        return write(info,sizeof info) && (queue.empty() || write(queue.data(),info[0]*sizeof(uint32_t))) ?
+            S_OK : STG_E_WRITEFAULT;
+    } catch (...) { return E_OUTOFMEMORY; }
+}
+long Load(IStream* stream,int owner) noexcept
+{
+    if (!stream) return E_POINTER;
+    auto read=[&](void* p,ULONG bytes) {
+        ULONG got{};
+        return stream->Read(p,bytes,&got)==S_OK && got==bytes;
+    };
+    auto fail=[]() { staged={}; return STG_E_INVALIDHEADER; };
+    uint32_t count{};
+    if (!read(&count,sizeof count)) return fail();
+    if (!count) { if (unsigned(owner)<32) staged[owner]={}; return S_OK; }
+    if (count!=MAP_CELL_TOTAL || unsigned(owner)>=32) return fail();
+    try {
+        SavedView view;
+        view.tiles.resize(count);
+        uint32_t info[2]{};
+        if (!read(view.tiles.data(),count*sizeof(Sight)) || !read(info,sizeof info) ||
+            info[0]>count || info[1]>INT_MAX) return fail();
+        view.age=info[1];
+        view.fading.resize(info[0]);
+        if (info[0] && !read(view.fading.data(),info[0]*sizeof(uint32_t))) return fail();
+        for (auto i:view.fading) if (i>=count || view.tiles[i].coverage!=1) return fail();
+        staged[owner]=std::move(view);
+        return S_OK;
+    } catch (...) { staged={}; return E_OUTOFMEMORY; }
+}
+bool Configure(const YR_SidebarConfigV2* config)
+{
+    auto restore=std::move(staged);
+    staged={};
+    Hide();
+    trackSight=false;
+    viewed=-1;
+    participants=0;
+    sharedTiles=nullptr;
+    state = {};
+    const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
+    if (!config || !config->read || !hud || !hud->hidden) return false;
+    state.revision = ServiceRevision();
+    // The legacy sidebar still needs the correct spectator even with the
+    // optional card panel disabled. Never redirect PlayerPtr or ownership.
+    const auto* lobby = YR::Spawn::Current();
+    state.multiFix = lobby && lobby->mode == YR::Spawn::Mode::Network &&
+        ReadFlag(*config,"General","ObserverMultiFix.Enable",true);
+    if (!ReadFlag(*config,"General","ObserverEnhancement.Enable",false) ||
+        !ReadFlag(*config,"General","ObserverUnitPanel.Enable",true)) return false;
+    state.tips = ReadFlag(*config,"General","ObserverUnitPanel.ToolTip",true);
+    if (state.tips) {
+        const auto* api = static_cast<const YR_ScenarioObserverV1*>(
+            Service(YR_SCENARIO_DISPLAY_SERVICE,1,sizeof(YR_ScenarioObserverV1)));
+        if (api && api->base.struct_size >= sizeof(*api) && api->base.configure && api->observer_tip) {
+            // Watching validates the service revision before each use.
+            state.format = api;
+            auto label = [&](const char* key,const wchar_t* fallback) {
+                char id[128]{};
+                if (config->localize && config->read(config->context,YR_INI_UI,"ToolTips",key,id,sizeof id)>0) {
+                    if (auto* text = config->localize(config->context,id); text && *text) return text;
+                }
+                return fallback;
+            };
+            state.costLabel = label("CostLabel",L"$");
+            state.timeLabel = label("TimeLabel",L"\u231a");
+            state.powerLabel = label("PowerLabel",L"\u26a1");
+        }
+    }
+    // Capture only names while the map INI is borrowed. Read the SHP at
+    // most once for each side actually selected by a spectator.
+    state.clocks.resize(Sides.Count());
+    for (int i=0; i<Sides.Count(); ++i) if (Sides[i]) {
+        auto read = [&](const char* key, char (&out)[128]) {
+            if (!config->read(config->context,YR_INI_MAP,Sides[i]->Name(),key,out,sizeof out))
+                config->read(config->context,YR_INI_RULES,Sides[i]->Name(),key,out,sizeof out);
+        };
+        read("ObserverBuildingProgress.Image",state.clocks[i].file);
+        read("ObserverBuildingProgress.Palette",state.clocks[i].palette);
+    }
+    state.enabled = true;
+    char setting[32]{};
+    trackSight=!config->read(config->context,YR_INI_PLAYER,"ObserverEnhancement","ObserverFog.Enable",setting,sizeof setting)
+        || !(_stricmp(setting,"no")==0 || _stricmp(setting,"false")==0 || !strcmp(setting,"0"));
+    state.grey=ReadFlag(*config,"General","FogOfWar",false);
+    if (trackSight && state.grey &&
+        (config->read(config->context,YR_INI_MAP,"General","FogSpreadRate",setting,sizeof setting) ||
+         config->read(config->context,YR_INI_RULES,"General","FogSpreadRate",setting,sizeof setting))) {
+        setting[sizeof setting-1]=0;
+        double minutes{};
+        const char* end=setting+std::strlen(setting);
+        auto read=std::from_chars(setting,end,minutes);
+        if (read.ptr==end && read.ec==std::errc{} && std::isfinite(minutes) && minutes>0) {
+            state.fading.resize(MAP_CELL_TOTAL);
+            state.lastSpread=Frame;
+            state.spread=int(std::clamp(minutes*900.,1.,double(INT_MAX)));
+        }
+    }
+    state.allies=ReadFlag(*config,"AudioVisual","AllyReveal",true);
+    // Runs once after reference restoration. The stored per-house counters
+    // are authoritative. Only rebuild a shared tile index if AllyReveal needs it.
+    if (trackSight) for (unsigned h=0;h<restore.size();++h) {
+        auto& saved=restore[h];
+        if (saved.tiles.empty()) continue;
+        auto& view=state.view[h];
+        view=std::move(saved.tiles);
+        const uint32_t bit=1u<<h;
+        if (state.allies) {
+            if (!sharedTiles) {
+                state.shared.resize(MAP_CELL_TOTAL);
+                sharedTiles=state.shared.data();
+            }
+            for (unsigned i=0;i<view.size();++i) {
+                if (view[i].coverage) sharedTiles[i].explored|=bit;
+                if (view[i].coverage>1) sharedTiles[i].live|=bit;
+            }
+        }
+        if (!state.spread) continue;
+        state.lastSpread=Frame-(std::min)(int(saved.age),state.spread);
+        for (auto i:saved.fading) {
+            auto& cell=state.fading[i];
+            if (!cell.queued) state.pending.push_back(i);
+            cell.queued=true;
+            cell.mask|=bit;
+            if (sharedTiles) sharedTiles[i].live|=bit;
+        }
+    }
+    return true;
+}
+
+void Type(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
+{
+    const int index = int(state.definitions.size());
+    state.types.emplace(&type,index);
+    state.names.emplace(Fold(type.Name()),index);
+    auto& entry = state.definitions.emplace_back();
+    entry.type = &type;
+    entry.hidden = !type.IsSelectable || type.IsInsignificant || ReadFlag(cfg,type.Name(),"ObserverPanel.Hidden",false);
+    char value[128]{};
+    auto read = [&](const char* key) {
+        return cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) ||
+            cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value);
+    };
+    if (!entry.hidden && read("ObserverPanel.GroupAs")) entry.alias = Fold(value);
+    if (state.tips && cfg.localize && read("UIDescription")) {
+        if (auto* text = cfg.localize(cfg.context,value)) entry.description = text;
+    }
+}
+
+void Placed(const HouseClass& owner,const TechnoClass& object)
+{
+    if (!state.tracking || !Watching()) return;
+    const int type = object.IsActive && !object.IsInLimbo && object.Strength > 0 ? Group(object.Techno_Type_Class()) : -1;
+    state.inventory.Place(object.Fetch_ID(),owner.HeapID,type,type >= 0 &&
+        state.definitions[type].type->Fetch_RTTI() == RTTI_BUILDINGTYPE);
+}
+void Removed(const TechnoClass& object)
+{
+    if (state.tracking) state.inventory.Remove(object.Fetch_ID());
+}
+void Hide()
+{
+    if (!state.bounds.Is_Valid()) return;
+    LineCards::Dirty(state.bounds);
+    YR::Display::battleHud.mask &= ~(1u<<LineCards::Slot);
+    state.bounds = {0,0,0,0};
+}
+bool Hit(int x,int y)
+{
+    const auto& b = state.bounds;
+    return b.Is_Valid() && x >= b.X && x < b.X+b.Width && y >= b.Y && y < b.Y+b.Height && Current();
+}
+bool Wheel(int x,int y,bool up)
+{
+    if (!Hit(x,y)) return false;
+    if (state.expanded && y >= state.bounds.Y+Header) {
+        const int row = (y-state.bounds.Y-Header)/RowHeight;
+        state.offset[row] = std::clamp(state.offset[row]+(up?-1:1),0,(std::max)(0,state.totals[row]-state.capacity));
+    }
+    return true;
+}
+static void Center(const HouseClass* owner)
+{
+    if (!owner || !TacticalMap) return;
+    const auto base = owner->Get_Base_Center();
+    if (base == CELL_NONE || !Map.In_Radar(base)) return;
+    TacticalMap->Set_Tactical_Position(base.As_Coord());
+    Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
+static void RefreshPerspective()
+{
+    // Only an observer or alliance mask switch invalidates every radar
+    // pixel. Ordinary sight deltas use Radar_Cell for the affected tile.
+    if (MainWindow && Map.RadarSurface) Map.Complete_Radar_Refresh();
+    Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
+static bool ClickPlayer(int x,int y)
+{
+    if (!Watching() || !Map.IsSidebarActive || YR::Display::Floating_Radar() ||
+        unsigned(Map.ActiveTabIndex)>=4u) return false;
+    const auto& strip = Map.Column[Map.ActiveTabIndex];
+    int u,v;
+    YR::Display::Sidebar_Screen_To_Design(x,y,u,v);
+    u -= strip.X;
+    v -= strip.Y + SidebarClass::Cameos_Height(0);
+    // Native player cards occupy 121x96 of each pair of cameo rows.
+    // Derive the row from the live strip; no per-frame house pointer list.
+    const int pitch = SidebarClass::Cameos_Height(2)-SidebarClass::Cameos_Height(0);
+    if (unsigned(u)>=121u || v<0 || pitch<=0 || v%pitch>=96) return false;
+    const int row = v/pitch;
+    const int index = strip.TopIndex+row;
+    if (row >= (Map.Max_Visible()+int(strip.IsScrolling))/2 || unsigned(index)>=8u ||
+        index>=Map.DiplomacyNumHouses || !Map.DiplomacyHouses[index]) return false;
+    Center(Map.DiplomacyHouses[index]);
+    return true;
+}
+bool Mouse(int x,int y,bool left)
+{
+    if (!Hit(x,y)) return left && ClickPlayer(x,y);
+    if (y >= state.bounds.Y+Header) return true;
+    auto* owner = Current();
+    if (!left) {
+        if (trackSight && owner && unsigned(owner->HeapID)<32u) {
+            viewed=viewed==int(owner->HeapID) ? -1 : int(owner->HeapID);
+            participants=viewed<0 ? 0 : state.allies ? owner->Allied_House_Mask() : owner->Spy_Mask();
+            RefreshPerspective();
+        }
+        return true;
+    }
+    const int local = x-state.bounds.X;
+    if (!state.expanded || local < 24) {
+        state.expanded = !state.expanded;
+        if (state.expanded) Start();
+        else if (viewed>=0) { viewed=-1; RefreshPerspective(); }
+    } else if (local < 48 || local >= state.bounds.Width-24) {
+        const int count = (std::min)(8,Map.DiplomacyNumHouses);
+        if (count<=0) return true;
+        state.player = (state.player + (local < 48 ? count-1 : 1)) % count;
+        if (viewed>=0) {
+            auto* selected=Current();
+            viewed=selected && unsigned(selected->HeapID)<32u ? int(selected->HeapID) : -1;
+            participants=viewed<0 ? 0 : state.allies ? selected->Allied_House_Mask() : selected->Spy_Mask();
+            RefreshPerspective();
+        }
+        state.offset[0] = state.offset[1] = 0;
+    } else Center(owner);
+    Hide();
+    return true;
+}
+const wchar_t* Tip(int x,int y)
+{
+    if (!state.tips || !state.expanded || !Hit(x,y)) return nullptr;
+    const int row = y-state.bounds.Y-Header, col = (x-state.bounds.X)/Pitch;
+    if (row < 0 || row >= 2*RowHeight || unsigned(col)>=unsigned(state.capacity) ||
+        row%RowHeight >= 48 || (x-state.bounds.X)%Pitch >= 60) return nullptr;
+    const int index = state.cells[row/RowHeight][col];
+    if (index < 0) return nullptr;
+    const auto& def = state.definitions[index];
+    const auto* type = def.type;
+    auto* owner = Current();
+    int power = 0;
+    if (type->Fetch_RTTI()==RTTI_BUILDINGTYPE) {
+        const auto* b = static_cast<const BuildingTypeClass*>(type);
+        power = b->Power-b->Drain;
+    }
+    const int frames = type->Build_Time_For(*owner);
+    if (state.format) {
+        // Temporary foundations have no live sample. Consult the existing
+        // inventory index, never walk the owner's objects for a tooltip.
+        const bool live = state.inventory.houses[owner->HeapID].rows[row/RowHeight].Count(index) > 0;
+        const YR_ObserverTipV1 in{type->UIName,def.description.c_str(),state.costLabel.c_str(),
+            state.timeLabel.c_str(),state.powerLabel.c_str(),type->Cost_Of(PlayerPtr),
+            live && frames>0 ? frames/15 : -1,power};
+        if (state.format->observer_tip(&in,&state.tooltip)) {
+            state.tooltip.text[std::size(state.tooltip.text)-1] = 0;
+            return state.tooltip.text;
+        }
+    }
+    _snwprintf_s(state.tooltip.text,_TRUNCATE,L"%ls\n$%d   %ds   %+dW%ls%ls",type->UIName,
+        type->Cost_Of(owner),frames/15,power,def.description.empty()?L"":L"\n",def.description.c_str());
+    return state.tooltip.text;
+}
+
+bool Draw()
+{
+    Spread();
+    auto* owner = Current();
+    if (!owner && viewed>=0) { viewed=-1; RefreshPerspective(); }
+    if (owner && viewed>=0 && state.allies && participants!=owner->Allied_House_Mask()) {
+        participants=owner->Allied_House_Mask();
+        RefreshPerspective();
+    }
+    auto* dst = owner ? HudSurface() : nullptr;
+    if (!owner || !dst || HudWidth()<146 || HudHeight()<Header+2*RowHeight+40) { Hide(); return false; }
+    if (LineCards::bounds.Is_Valid()) LineCards::Reset();
+    state.capacity = (std::min)(MaxCards,(HudWidth()-16)/Pitch);
+    const int x = YR::Display::Battlefield_Screen_Left()+8, y = 8;
+    const int width = state.expanded ? state.capacity*Pitch : 124;
+    const Rect next(x,y,width,Header+(state.expanded ? RowHeight*2 : 0));
+    if (next != state.bounds) LineCards::Dirty(state.bounds);
+    state.bounds = next;
+    YR::Common::LocalCanvas canvas(dst,next);
+    canvas.Fill(next,0x1124);
+    canvas.Text(state.expanded ? L"-    <" : L"+  Observer",Point2D(5,3),0xffff,TextPrintType(0x42));
+    if (state.expanded) {
+        Start();
+        Update(*owner);
+        int title = 49;
+        if (owner->Class && owner->Class->FlagFile[0] && width >= 210) {
+            if (auto* picture = AresUI::Picture(owner->Class->FlagFile)) {
+                dst->Blit_From({x+title,y+2,36,18},*picture,picture->Get_Rect(),true,true);
+                title += 40;
+            }
+        }
+        canvas.Text(owner->UIName,Point2D(title,3),0xffff,TextPrintType(0x42));
+        canvas.Text(L">",Point2D(width-17,3),0xffff,TextPrintType(0x42));
+        const auto& house = state.inventory.houses[owner->HeapID];
+        for (int row=0; row<2; ++row) {
+            const auto& list = house.rows[row];
+            const int active = int(list.items.size());
+            const int count = row ? int(state.construction.size()) : 0;
+            state.totals[row] = active+count;
+            auto& start = state.offset[row];
+            start = std::clamp(start,0,(std::max)(0,active+count-state.capacity));
+            // At most two rows of eight actually visible cards per frame.
+            for (int i=0; i<state.capacity; ++i) {
+                const int pos = start+i;
+                state.cells[row][i] = -1;
+                if (pos >= active+count) continue;
+                const auto card = pos < active ? list.items[pos] : Inventory::Stack{state.construction[pos-active],0};
+                state.cells[row][i] = card.type;
+                Card(*dst,x+i*Pitch,y+Header+row*RowHeight,card);
+            }
+        }
+    }
+    PublishHud(x,y,next.Width,next.Height,LineCards::Slot);
+    return true;
+}
+}

@@ -13,7 +13,23 @@ struct Glyph {
 // On the UI thread. Returned pixels are borrowed until cache eviction.
 // The queue and page/menu capture paths snapshot them synchronously.
 bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsigned weight, bool legacyWidths = false);
-void Configure();
+struct LegacyOptions {
+    std::wstring file;
+    int pixels{}, digitTracking{};
+    int creditPixels{11}, creditOffset{};
+    bool menu{}, tipBox{}, brief{};
+    int briefWidth{620}, briefLine{130}, briefTrack{2};
+    bool proportional{true}, mark{true};
+};
+const LegacyOptions* Legacy();
+enum class LayoutRole { Normal, Counter, Brief, Menu, FormattedPanel };
+struct LayoutScope {
+    LayoutRole previous;
+    explicit LayoutScope(LayoutRole role);
+    ~LayoutScope();
+};
+int CounterY(int y);
+void Configure(const LegacyOptions* fallback = nullptr);
 void Close();
 bool Enabled();
 bool HasPrivateFile();

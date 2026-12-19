@@ -7,7 +7,12 @@ namespace SaveFormat {
 // Radar saves the recall ring and growth queues store only live indices.
 // Mandatory versioned simulation rules stream alongside CONTENTS.
 // Version 22 persists the live path graph and mixed-type target selection order.
-inline constexpr int Version = 41;
+// Weapon power reservations are serialized with their owner.
+// Per-owner counters and unit effect records have independent lifetimes.
+// Respawn bars retain their original per-slot duration through a save.
+// Hidden deliveries retain their per-group order across saves.
+// AI placement-first orders retain their unbilled search start or accepted target.
+inline constexpr int Version = 53;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -44,7 +49,16 @@ inline constexpr int Version = 41;
 // Type policy flags record own-position targeting and gattling rate-down resets.
 // Building policy flags record powered-only factory plant and ore purifier bonuses.
 // Building policy flags record an explicit Cloning.Powered=false override.
-inline constexpr unsigned int Layout = 0x64000048;
+// Core delivery orders distinguish manual control, deployment and recovery.
+// Paid core orders retain their original producer ID and blocked-exit retry state.
+// Building timers, transfer state and drain source, plus house drain remainder.
+// Carry, dive, firing pose, cumulative effects, pending rewards and terrain.
+// Attached effects, reflected projectiles, mission and environmental state.
+// Shield timers, independent slot ownership and protocol grants.
+// Directional sorties, capture timers, terrain transitions and extension counters.
+// Spectator sight tables, sonar and lift transitions.
+// Pending hub deadlines and their display durations share the host lifetime.
+inline constexpr unsigned int Layout = 0x64000055;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

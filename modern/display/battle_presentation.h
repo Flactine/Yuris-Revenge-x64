@@ -48,6 +48,7 @@ struct BattleHud {
         UINT opacity = 1000; // Keyed foreground opacity in thousandths.
         float backdropBlur{}; // Tooltip only, in logical pixels (0..64).
         UINT backdropRGB{}; // Tooltip tint in 0xRRGGBB, beneath keyed text.
+        UINT cornerRadius{}, border565{}; // Optional tooltip outline in logical pixels.
     };
     static constexpr unsigned DrawerSlot = 4;
     static constexpr unsigned RadarSlot = 5;
@@ -57,7 +58,12 @@ struct BattleHud {
     static constexpr unsigned CinemaPanelSlot = CinemaBottomSlot + 1;
     static constexpr unsigned SubtitleSlot = CinemaPanelSlot + 1;
     static constexpr unsigned BriefSlot = SubtitleSlot + 1;
-    static constexpr unsigned Capacity = BriefSlot + 1;
+    static constexpr unsigned ProtocolSlot = BriefSlot + 1;
+    static constexpr unsigned MissionSlot = ProtocolSlot + 1;
+    static constexpr unsigned BalanceSlot = MissionSlot + 1;
+    static constexpr unsigned SidebarBalanceSlot = BalanceSlot + 1;
+    static constexpr unsigned UpgradeSlot = SidebarBalanceSlot + 1;
+    static constexpr unsigned Capacity = UpgradeSlot + 1;
     Layer layers[Capacity]{};
     unsigned mask{};
 };

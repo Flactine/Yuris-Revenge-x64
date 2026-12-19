@@ -418,30 +418,37 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     Word(flags);
 }
 
-void ConfigureWarheads(const YR_SidebarConfigV2& config)
+void ConfigureWarheads(const YR_SidebarConfigV2& config,
+    void (__cdecl *visit)(const YR_SidebarConfigV2*,const char*))
 {
-    if (!rules.building || rules.warheadsDone) return;
-    rules.warheadsDone = true;
+    const bool build = rules.building && !rules.warheadsDone;
+    if (!build && !visit) return;
+    if (build) rules.warheadsDone = true;
     if (!config.read) { rules.warheadsValid = false; return; }
     const auto* snapshot = NativeSave::restoringPolicy;
     const auto* api = Api();
     const int count = Warheads.Count();
     const uint32_t saved = snapshot ? snapshot->header.warheads : 0;
-    if (snapshot ? !saved : (!api || !api->configure_warhead)) return;
-    if (snapshot && (uint64_t(count) != saved || snapshot->warheads.size() != size_t(count))) {
+    const bool capture = build && (snapshot ? saved != 0 : api && api->configure_warhead);
+    if (!capture && !visit) return;
+    if (capture && snapshot && (uint64_t(count) != saved || snapshot->warheads.size() != size_t(count))) {
         rules.warheadsValid = false;
         return;
     }
     auto view = config;
     const YR_SidebarConfigV2 input{"",&view,Read,nullptr};
     try {
-        rules.warheads.reserve(size_t(count));
-        if (count) rules.warheadFlags.reserve(size_t(count));
+        if (capture && count) {
+            rules.warheads.reserve(size_t(count));
+            rules.warheadFlags.reserve(size_t(count));
+        }
         for (int i = 0; i < count; ++i) {
             const auto* type = Warheads[i];
             if (!type) { rules.warheadsValid = false; return; }
             const char* name = type->Name();
             if (!name || !*name) { rules.warheadsValid = false; return; }
+            if (visit) visit(&config,name);
+            if (!capture) continue;
             if (snapshot && strncmp(name,snapshot->warheads[i].name,sizeof(NativeSave::PolicyEntry::name))) {
                 rules.warheadsValid = false;
                 return;
@@ -459,6 +466,7 @@ void ConfigureWarheads(const YR_SidebarConfigV2& config)
         rules.warheadsValid = false;
         return;
     }
+    if (!capture) return;
     // Warhead sections are independent, so each type is configured once here.
     // Runtime queries only probe the resulting O(1) index.
     if (!(rules.summary.features & (PH_NO_KILL | PH_ALLOW_DAMAGE_ON_SELF))) {
@@ -467,30 +475,37 @@ void ConfigureWarheads(const YR_SidebarConfigV2& config)
     }
 }
 
-void ConfigureWeapons(const YR_SidebarConfigV2& config)
+void ConfigureWeapons(const YR_SidebarConfigV2& config,
+    void (__cdecl *visit)(const YR_SidebarConfigV2*,const char*,int32_t,int32_t))
 {
-    if (!rules.building || rules.weaponsDone) return;
-    rules.weaponsDone = true;
+    const bool build = rules.building && !rules.weaponsDone;
+    if (!build && !visit) return;
+    if (build) rules.weaponsDone = true;
     if (!config.read) { rules.weaponsValid = false; return; }
     const auto* snapshot = NativeSave::restoringPolicy;
     const auto* api = Api();
     const int count = Weapons.Count();
     const uint32_t saved = snapshot ? snapshot->header.weapons : 0;
-    if (snapshot ? !saved : (!api || !api->configure_weapon)) return;
-    if (snapshot && (uint64_t(count) != saved || snapshot->weapons.size() != size_t(count))) {
+    const bool capture = build && (snapshot ? saved != 0 : api && api->configure_weapon);
+    if (!capture && !visit) return;
+    if (capture && snapshot && (uint64_t(count) != saved || snapshot->weapons.size() != size_t(count))) {
         rules.weaponsValid = false;
         return;
     }
     auto view = config;
     const YR_SidebarConfigV2 input{"",&view,Read,nullptr};
     try {
-        rules.weapons.reserve(size_t(count));
-        if (count) rules.weaponFlags.reserve(size_t(count));
+        if (capture && count) {
+            rules.weapons.reserve(size_t(count));
+            rules.weaponFlags.reserve(size_t(count));
+        }
         for (int i = 0; i < count; ++i) {
             const auto* type = Weapons[i];
             if (!type) { rules.weaponsValid = false; return; }
             const char* name = type->Name();
             if (!name || !*name) { rules.weaponsValid = false; return; }
+            if (visit) visit(&config,name,type->Range,i);
+            if (!capture) continue;
             if (snapshot && strncmp(name,snapshot->weapons[i].name,sizeof(NativeSave::PolicyEntry::name))) {
                 rules.weaponsValid = false;
                 return;
@@ -510,6 +525,7 @@ void ConfigureWeapons(const YR_SidebarConfigV2& config)
         rules.weaponFlags.clear();
         return;
     }
+    if (!capture) return;
     // Weapon sections are independent, so each type is configured once here.
     // The firing path only probes the resulting O(1) set.
     if (!(rules.summary.features & (PH_BURST_NO_DELAY | PH_NO_KICK_OUT_PASSENGERS))) {

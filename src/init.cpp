@@ -9,6 +9,9 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/unit_spawn.h"
+#include "game/extensions/loose_asset_index.h"
+#include "game/load_probe.h"
 #include "game/extensions/sw_sidebar.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -684,6 +687,9 @@ bool Init_Rules(void)
 		RuleINI = Rules[rules_choice];
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::LooseAssets::Configure(*RuleINI,true);
+#endif
 	Rule->Color_Schemes(*RuleINI);
 	Rule->Read_ColorAdd(*RuleINI);
 	Rule->Do_Movies(ArtINI);
@@ -715,6 +721,9 @@ bool Init_Rules(void)
 		if (lang_ini.Load(lang_file, true, false) > 1) {
 			return false;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::LooseAssets::Configure(lang_ini,false);
+#endif
 		Rule->Addition(lang_ini);
 	}
 
@@ -2497,6 +2506,12 @@ void __fastcall FUN_007B2720(int value);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_debug_keys.h"
 #include "game/performance_command.h"
+#if defined(YR_X64_DX11)
+#include "game/zoom_command.h"
+#include "game/extensions/control_session.h"
+#include "game/extensions/companion_ui.h"
+#include "game/extensions/yard_ui.h"
+#endif
 static YR::PerfHud::Command *fpsCommand;
 #endif
 
@@ -3826,6 +3841,47 @@ class CreateTeamCommandClass : public CommandClass
 		int Team;
 };
 
+#if defined(YR_X64_DX11)
+class ToggleOverlaySidebarCommand final : public CommandClass
+{
+public:
+	const char* Get_Unique_Name() const override { return "Toggle Overlay Sidebar"; }
+	const wchar_t* Get_Category() const override {
+		return AresCSF::CommandText("TXT_INTERFACE", L"Interface", L"\u754c\u9762");
+	}
+	const wchar_t* Get_Display_Name() const override {
+		return AresCSF::CommandText("TXT_KALEIDOSCOPE_SIDEBAR_TOGGLE", L"Toggle Overlay Sidebar", L"\u5207\u6362\u8986\u76d6\u5f0f\u4fa7\u680f");
+	}
+	const wchar_t* Get_Description() const override {
+		return AresCSF::CommandText("TXT_KALEIDOSCOPE_SIDEBAR_TOGGLE_DESC", L"Collapse or show the overlay sidebar.",
+			L"\u6298\u53e0\u6216\u5c55\u5f00\u8986\u76d6\u5f0f\u4fa7\u680f");
+	}
+	void Execute(int) const override {
+		if (GameExtensions::Yard::Layout().overlay) YR::Display::Toggle_Floating_Radar();
+	}
+};
+class OverlayCategoryCommand final : public CommandClass
+{
+	int page;
+public:
+	explicit OverlayCategoryCommand(int category) : page(category) {}
+	const char* Get_Unique_Name() const override { return page == 4 ? "Sidebar Ship Tab" : "Sidebar Aircraft Tab"; }
+	const wchar_t* Get_Category() const override {
+		return AresCSF::CommandText("TXT_INTERFACE", L"Interface", L"\u754c\u9762");
+	}
+	const wchar_t* Get_Display_Name() const override {
+		return page == 4 ? AresCSF::CommandText("TXT_KALEIDOSCOPE_SHIP_TAB",L"Ship Tab",L"\u5207\u6362\u8230\u8239\u751f\u4ea7\u9875\u9762") :
+			AresCSF::CommandText("TXT_KALEIDOSCOPE_AIRCRAFT_TAB",L"Aircraft Tab",L"\u5207\u6362\u98de\u673a\u751f\u4ea7\u9875\u9762");
+	}
+	const wchar_t* Get_Description() const override { return Get_Display_Name(); }
+	void Execute(int) const override {
+		if (GameExtensions::Yard::Layout().six) {
+			YR::Display::Show_Overlay_Tab();
+			YR::Display::Select_Overlay_Category(page);
+		}
+	}
+};
+#endif
 class SetStructureTabCommandClass : public CommandClass
 {
 	public:
@@ -3847,6 +3903,9 @@ class SetStructureTabCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_X64_DX11)
+			YR::Display::Show_Overlay_Tab();
+#endif
 			if (Map.Column[0].FUN_006ABAC0()) {
 				Map.SetTab(0);
 				BuildingClass * building = FUN_007342A0();
@@ -3878,6 +3937,9 @@ class SetDefenseTabCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_X64_DX11)
+			YR::Display::Show_Overlay_Tab();
+#endif
 			if (Map.Column[1].FUN_006ABAC0()) {
 				Map.SetTab(1);
 				BuildingClass * building = FUN_007342B0();
@@ -3909,6 +3971,9 @@ class SetInfantryTabCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_X64_DX11)
+			YR::Display::Show_Overlay_Tab();
+#endif
 			if (Map.Column[2].FUN_006ABAC0()) {
 				Map.SetTab(2);
 			}
@@ -3936,6 +4001,10 @@ class SetUnitTabCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_X64_DX11)
+			YR::Display::Show_Overlay_Tab();
+			if (YR::Display::Select_Overlay_Category(3,true)) return;
+#endif
 			if (Map.Column[3].FUN_006ABAC0()) {
 				Map.SetTab(3);
 			}
@@ -4792,6 +4861,9 @@ class OptionsCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (key==KN_ESC && GameExtensions::Units::UndoHub(true)) return;
+#endif
 			Queue_Options();
 		}
 };
@@ -5382,6 +5454,16 @@ void Init_Commands(void)
 	// Keep the binding available even when the current map disables the action.
 	AllCommands.Add(new TogglePowerCommandClass);
 	AresDebug::Register();
+#if defined(YR_X64_DX11)
+	YR::Display::RegisterZoomCommands();
+	GameExtensions::Control::Register();
+	if (auto* hud = GameExtensions::Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
+		hud && hud->hidden && RA2MDINI.Get_Bool("Kaleidoscope", "Sidebar.Modular", false)) {
+		AllCommands.Add(new ToggleOverlaySidebarCommand);
+		AllCommands.Add(new OverlayCategoryCommand(4));
+		AllCommands.Add(new OverlayCategoryCommand(5));
+	}
+#endif
 	fpsCommand = new YR::PerfHud::Command;
 	AllCommands.Add(fpsCommand);
 	GameExtensions::SWBar::RegisterCommands();
@@ -5783,6 +5865,10 @@ void __fastcall Init_Theater(TheaterType theater)
 	Session.Update_Progress(8);
 
 	if (Scen->Theater != LastTheater) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		using FrameCost::Local::LoadProbe;
+		LoadProbe::Scope loadingAssets{LoadProbe::Archives};
+#endif
 		if (DAT_00884E0C != NULL) {
 			delete DAT_00884E0C;
 		}
@@ -5818,6 +5904,9 @@ void __fastcall Init_Theater(TheaterType theater)
 
 		Session.Update_Progress(12);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		loadingAssets.Next(LoadProbe::Palettes);
+#endif
 		wsprintf(n.fullname, "%s.PAL", Theaters[theater].Root);
 
 		unsigned char * ptr = (unsigned char *)FileSystem::LoadFile(n.fullname, false);
@@ -5852,6 +5941,9 @@ void __fastcall Init_Theater(TheaterType theater)
 				(unsigned char)(SchemePalette[index].Get_Blue()<<2));
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		loadingAssets.Next(LoadProbe::Lighting);
+#endif
 		int last_percent = 12;
 		int prog_step = ColorSchemes.Count() / (25 - 12);
 		for (int s = 0; s < ColorSchemes.Count(); s++) {
@@ -5864,6 +5956,9 @@ void __fastcall Init_Theater(TheaterType theater)
 			Call_Back();
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		loadingAssets.Stop();
+#endif
 		Set_Scheme_Table_Theater(theater);
 		TechnoTypeClass::FUN_00717840();
 		Session.Update_Progress(25);

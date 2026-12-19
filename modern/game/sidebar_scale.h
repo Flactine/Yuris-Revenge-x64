@@ -2,6 +2,7 @@
 #pragma once
 
 #include <bit>
+#include <vector>
 
 namespace YR::Display {
 
@@ -16,6 +17,9 @@ constexpr int SidebarScaleNormal = 100;
 // count shrinks each cell so the grid stays inside the same sidebar width.
 constexpr int SidebarColumnsMin = 2;
 constexpr int SidebarColumnsMax = 5;
+// The video option retains its original 2..5 contract. A companion HUD can
+// request a different number of columns for just the active scenario.
+constexpr int ModularColumnsMax = 7;
 // Cameo panel parts the deferred sidebar HUD resolves against each other.
 constexpr int SidebarCameoHudSlots = 60;
 
@@ -73,10 +77,24 @@ inline int Sidebar_Screen_Width() noexcept
 // excluded. Neither the power gauge nor the lower bevel is interactive.
 struct RadarPanelLayout {
 	int left{}, width{}, height{}, gauge{}, bevel{}, sourceHeight{};
+	bool hidden{};
+	int bandY{}, bandHeight{}, bandSource{};
+	bool shell{};
+	bool customGrip{};
 	constexpr int ContentHeight() const noexcept { return height - gauge - bevel; }
-	constexpr bool Contains(int x, int y) const noexcept
+	bool InBand(int y) const noexcept {
+		return bandHeight && y >= gauge + bandY && y < gauge + bandY + bandHeight;
+	}
+	int GripWidth() const noexcept { return Sidebar_To_Screen(customGrip ? 48 : 24); }
+	int GripHeight() const noexcept { return Sidebar_To_Screen(customGrip ? 20 : 24); }
+	bool Grip(int x, int y) const noexcept {
+		return hidden && x >= left + width - GripWidth() && x < left + width && y >= 0 && y < GripHeight();
+	}
+	bool Contains(int x, int y) const noexcept
 	{
-		return x >= left && x < left + width && y >= 0 && y < height;
+		if (hidden || x < left || x >= left + width || y < 0 || y >= height) return false;
+		return shell || !bandHeight || InBand(y) || y < gauge || y >= height - bevel ||
+			x >= left + width - Sidebar_Screen_Width();
 	}
 	bool ToDesign(int x, int y, int anchor, int& dx, int& dy) const noexcept
 	{
@@ -84,8 +102,14 @@ struct RadarPanelLayout {
 			dx = dy = -1;
 			return false;
 		}
-		dx = anchor + (x - left) * SidebarDesignWidth / width;
-		dy = (y - gauge) * sourceHeight / ContentHeight();
+		const bool inside = InBand(y);
+		const int w = bandHeight && !inside ? Sidebar_Screen_Width() : width;
+		dx = anchor + (x - left - width + w) * SidebarDesignWidth / w;
+		if (!bandHeight) dy = (y - gauge) * sourceHeight / ContentHeight();
+		else if (inside) dy = 38 + (y - gauge - bandY) * bandSource / bandHeight;
+		else if (y < gauge + bandY) dy = (y - gauge) * 38 / bandY;
+		else dy = 38 + bandSource + (y - gauge - bandY - bandHeight) * (sourceHeight - 38 - bandSource)
+			/ (ContentHeight() - bandY - bandHeight);
 		return true;
 	}
 };
@@ -95,6 +119,36 @@ inline RadarPanelLayout Floating_Radar_Layout(int screenWidth, int firstTabY) no
 	const int width = Sidebar_Screen_Width(), gauge = Sidebar_To_Screen(6), bevel = Sidebar_To_Screen(3);
 	return {screenWidth - width, width, Sidebar_To_Screen(firstTabY) + gauge + bevel,
 		gauge, bevel, firstTabY};
+}
+
+inline int Modular_Grid_Width(int pitch, int cols) noexcept
+{
+	return cols > 2 ? Sidebar_To_Screen(48 + cols*60) : Sidebar_Screen_Width();
+}
+
+// The credits occupy rows [0,38), the radar art [38,158). Preserve those
+// exact cuts in both directions. Never sacrifice the last usable build row.
+inline RadarPanelLayout Fit_Radar_Layout(RadarPanelLayout r, int screenHeight, int pitch,
+	int columns, bool shell, bool radar) noexcept
+{
+	if ((!shell && !radar) || columns < 3 || columns > 4 || pitch < 1 || r.sourceHeight < 158) return r;
+	const int width = Modular_Grid_Width(pitch,columns);
+	if (width <= r.width || r.left + r.width - width < SidebarMinFieldWidth) return r;
+	const int radarHeight = (120 * width + SidebarDesignWidth/2) / SidebarDesignWidth;
+	const int content = shell ? (r.sourceHeight * width + SidebarDesignWidth/2) / SidebarDesignWidth :
+		Sidebar_To_Screen(38) + radarHeight + Sidebar_To_Screen(r.sourceHeight-158);
+	const int reserve = (shell ? (32*width + 167)/168 : Sidebar_To_Screen(32)) + Sidebar_To_Screen(50);
+	if (content + r.gauge + r.bevel + reserve > screenHeight) return r;
+	r.left += r.width-width;
+	r.width = width;
+	r.height = r.gauge+content+r.bevel;
+	r.shell = shell;
+	if (!shell) {
+		r.bandY = Sidebar_To_Screen(38);
+		r.bandHeight = radarHeight;
+		r.bandSource = 120;
+	}
+	return r;
 }
 
 inline RadarPanelLayout floatingRadar{};
@@ -122,6 +176,66 @@ constexpr int Next_Grid_Tab(unsigned available, int after) noexcept
 struct GridEntry {
 	int tab{-1}, index{-1};
 	bool operator==(const GridEntry&) const = default;
+};
+
+// The six-page HUD is a projection of the same four native strips. Store
+// visible indices, never factory pointers. LineSidebar subsequently maps
+// these through its selected-producer view exactly once.
+struct VehiclePages {
+	std::vector<int> positions[3];
+	int page{3}, visible{};
+	unsigned revision{};
+	bool ready{};
+	static constexpr int Classify(bool aircraft, bool consideredAircraft, bool naval) noexcept {
+		return aircraft || consideredAircraft ? 5 : naval ? 4 : 3;
+	}
+	void Begin() noexcept {
+		positions[0].clear(); positions[1].clear(); positions[2].clear();
+		visible = 0;
+		ready = false;
+		++revision;
+	}
+	void Add(int category) {
+		if (category >= 3 && category <= 5) positions[category-3].push_back(visible++);
+	}
+	int Count(int category) const noexcept {
+		return category >= 3 && category <= 5 ? int(positions[category-3].size()) : 0;
+	}
+	int Source(int category, int index) const noexcept {
+		return ready && unsigned(index) < unsigned(Count(category)) ? positions[category-3][index] : -1;
+	}
+	int Next(int current) const noexcept {
+		const int first = current == 3 ? 4 : current == 4 ? 5 : 3;
+		const int second = first == 5 ? 3 : first + 1;
+		const int third = second == 5 ? 3 : second + 1;
+		return Count(first) ? first : Count(second) ? second : Count(third) ? third : -1;
+	}
+	void Finish(int count) noexcept {
+		ready = count == visible;
+		if (!Count(page)) page = visible ? Next(-1) : 3;
+	}
+};
+inline VehiclePages vehiclePages;
+
+// Per-house aggregate for independent queues. Multiple orders may share
+// the leading stage. A completion/cancellation removes just one of them.
+struct CategoryProgress {
+	struct Slot { int page{-1}, stage{-1}; };
+	unsigned counts[6][55]{};
+	unsigned long long mask[6]{};
+	void Set(Slot& old, int page=-1, int stage=-1) noexcept {
+		if (old.page==page && old.stage==stage) return;
+		if (old.page>=0 && !--counts[old.page][old.stage])
+			mask[old.page] &= ~(1ull<<old.stage);
+		old={};
+		if (unsigned(page)>=6 || unsigned(stage)>54) return;
+		++counts[page][stage];
+		mask[page] |= 1ull<<stage;
+		old={page,stage};
+	}
+	int Highest(int page) const noexcept {
+		return unsigned(page)<6 ? int(std::bit_width(mask[page]))-1 : -1;
+	}
 };
 
 // Match-local references into sorted strips, never pointers into their vectors.
@@ -209,9 +323,26 @@ struct BuildGrid {
 	int columns{}, left{}, top{}, width{}, height{}, pitch{}, sourceY{}, header{}, rowHeight{}, slide{}, footer{};
 	GridPane upper{}, lower{};
 	unsigned revision{};
+	bool support{true};
+	bool nativeCells{};
+	int shellWidth{};
+	bool six{};
+	int category{};
+	unsigned available{}, categoryRevision{};
+	int stages[6]{-1,-1,-1,-1,-1,-1};
+	// Map action 114 must never gain new return values from a local HUD
+	// setting in multiplayer, recordings or playback.
+	bool HandlesTabAction(int page, bool offlineRules) const noexcept {
+		return six && offlineRules && unsigned(page) < 6;
+	}
 	GridEntry Entry(int slot) const noexcept
 	{
 		if (slot < 0 || slot >= lower.first + lower.count) return {};
+		if (six && lower.tab == 3) {
+			if (categoryRevision != vehiclePages.revision || category != vehiclePages.page) return {};
+			const int index = vehiclePages.Source(category,lower.offset + slot - lower.first);
+			return index < 0 ? GridEntry{} : GridEntry{3,index};
+		}
 		if (slot >= lower.first) return {lower.tab, lower.offset + slot - lower.first};
 		const int i = upper.offset + slot;
 		return revision == quickBar.revision && i < quickBar.count ? quickBar.items[i] : GridEntry{};
@@ -219,9 +350,12 @@ struct BuildGrid {
 	bool operator==(const BuildGrid&) const = default;
 	bool Contains(int x, int y) const noexcept
 	{
-		return columns && x >= left + slide && x < left + width && y >= top && y < top + height &&
-			(x >= TabLeft() + slide || (y >= top + (upper.rows ? 0 : header - Sidebar_To_Screen(24)) &&
-				y < top + height - footer + Sidebar_To_Screen(24)));
+		if (!columns || x < left + slide || x >= left + width || y < top || y >= top + height) return false;
+		if (x >= TabLeft() + slide) return true;
+		const int local = y - top;
+		if (upper.rows && local < lower.y) return local < rowHeight || support;
+		const int band = support ? Sidebar_To_Screen(24) : 0;
+		return local >= lower.y + (six ? 0 : header - band) && local < height - footer + band;
 	}
 	const GridPane& Pane(int slot) const noexcept
 	{
@@ -239,23 +373,39 @@ struct BuildGrid {
 		if (cols <= 3) return Sidebar_Screen_Width();
 		return Sidebar_Screen_Width() + (base * (cols - 3) + 2) / 3;
 	}
-	int Span() const noexcept { return width - Sidebar_Screen_Width() + Sidebar_To_Screen(22 + 2 * pitch) - Sidebar_To_Screen(22); }
+	int Span() const noexcept {
+		if (nativeCells) return Sidebar_To_Screen(60*columns);
+		return width - Sidebar_Screen_Width() + Sidebar_To_Screen(22 + 2 * pitch) - Sidebar_To_Screen(22);
+	}
 	int X(int col) const noexcept
 	{
+		if (nativeCells) return (columns == 1 ? (width-Span())/2 : Sidebar_To_Screen(22)) + Span()*col/columns;
 		const int base = Sidebar_To_Screen(22 + 2 * pitch) - Sidebar_To_Screen(22);
 		if (columns == 2) return Sidebar_To_Screen(22) + base * col / 2;
 		return width - Sidebar_Screen_Width() + Sidebar_To_Screen(22 + 2 * pitch)
 			- ((columns - col) * base + 2) / 3;
 	}
 	int CellWidth(int col) const noexcept { return X(col + 1) - X(col); }
-	int IconWidth(int col) const noexcept { return (60 * CellWidth(col) + pitch - 1) / pitch; }
+	int IconWidth(int col) const noexcept { return nativeCells ? CellWidth(col) : (60 * CellWidth(col) + pitch - 1) / pitch; }
 	int IconInset() const noexcept { return (rowHeight + 49) / 50; }
 	int IconHeight() const noexcept { return (49 * rowHeight + 49) / 50 - IconInset(); }
 	int RowHeight() const noexcept
 	{
-		return Sidebar_To_Screen(columns == 2 ? 50 : 33);
+		return Sidebar_To_Screen(nativeCells || columns == 2 ? 50 : 33);
 	}
-	int TabLeft() const noexcept { return left + width - Sidebar_Screen_Width(); }
+	int TabWidth() const noexcept { return shellWidth ? shellWidth : Sidebar_Screen_Width(); }
+	int CategoryAt(int x,int y) const noexcept {
+		if (!six || slide || width <= 0 || unsigned(x-left) >= unsigned(width) ||
+			unsigned(y-top-lower.y) >= unsigned(header)) return -1;
+		return (x-left)*6/width;
+	}
+	int TabLeft() const noexcept { return left + width - TabWidth(); }
+	int ControlX(int x) const noexcept {
+		return shellWidth ? x * SidebarDesignWidth / shellWidth : Sidebar_To_Design(x);
+	}
+	int ControlHeight(int h) const noexcept {
+		return shellWidth ? (h * shellWidth + SidebarDesignWidth/2) / SidebarDesignWidth : Sidebar_To_Screen(h);
+	}
 	int FooterAt(int y) const noexcept
 	{
 		const int local = y - top;
@@ -271,7 +421,8 @@ struct BuildGrid {
 		const int inside = x - left - X(0);
 		if (local < 0 || unsigned(inside) >= unsigned(Span())) return -1;
 		const int base = Sidebar_To_Screen(22 + 2 * pitch) - Sidebar_To_Screen(22);
-		const int col = columns - 1 - (Span() - inside - 1) * (columns == 2 ? 2 : 3) / base;
+		const int col = nativeCells ? ((inside + 1) * columns - 1) / Span() :
+			columns - 1 - (Span() - inside - 1) * (columns == 2 ? 2 : 3) / base;
 		const int n = local / rowHeight * columns + col;
 		return n < pane.count ? pane.first + n : -1;
 	}
@@ -281,8 +432,9 @@ struct BuildGrid {
 		if (slide || !Contains(x, y)) return false;
 		const int local = y - top - lower.y;
 		if (local >= 0 && local < header) {
-			if (unsigned(x - TabLeft()) >= unsigned(Sidebar_Screen_Width())) return false;
-			dx = anchor + Sidebar_To_Design(x - TabLeft());
+			if (six) return false;
+			if (unsigned(x - TabLeft()) >= unsigned(TabWidth())) return false;
+			dx = anchor + ControlX(x - TabLeft());
 			dy = floatingRadar.sourceHeight + local * (sourceY - floatingRadar.sourceHeight) / header;
 			return true;
 		}
@@ -336,8 +488,7 @@ inline void Set_Sidebar_Cameo_Hud_Fits(bool fits) noexcept
 // A shorter row holds fewer cameos vertically; the gap under each cameo stays.
 inline int Sidebar_Grid_Row_Height(int columns) noexcept
 {
-	if (columns < SidebarColumnsMin) columns = SidebarColumnsMin;
-	if (columns > SidebarColumnsMax) columns = SidebarColumnsMax;
+	if (columns < 1 || columns > ModularColumnsMax) columns = SidebarColumnsMin;
 	return SidebarRowHeight * SidebarColumnsMin / columns;
 }
 
@@ -345,8 +496,7 @@ inline int Sidebar_Grid_Row_Height(int columns) noexcept
 // the grid's own origin; the final column ends at baseStep * SidebarColumnsMin.
 inline int Sidebar_Column_Position(int baseStep, int columns, int column) noexcept
 {
-	if (columns < SidebarColumnsMin) columns = SidebarColumnsMin;
-	if (columns > SidebarColumnsMax) columns = SidebarColumnsMax;
+	if (columns < 1 || columns > ModularColumnsMax) columns = SidebarColumnsMin;
 	return baseStep * SidebarColumnsMin * column / columns;
 }
 

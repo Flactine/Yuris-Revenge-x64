@@ -27,6 +27,7 @@
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "game/particle_cost.h"
 #endif
 #include "techno.h"
 #include "tracker.h"
@@ -84,6 +85,9 @@ ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, C
 	IsRandomSparkDirection(false),
 	OwnerHouse(NULL)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::NewSystem};
+#endif
 	Create_ID();
 	_Add_System(this);
 
@@ -151,6 +155,9 @@ ParticleSystemClass::ParticleSystemClass(void) :
 // FUNCTION: GAMEMD 0x0062E070
 ParticleSystemClass::~ParticleSystemClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::FreeSystem};
+#endif
 	Detach_This_From_All(this);
 	Limbo();
 
@@ -187,6 +194,10 @@ ParticleSystemClass::~ParticleSystemClass(void)
 // FUNCTION: GAMEMD 0x0062E280
 void ParticleSystemClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::DrawSystem};
+	if (timing.start) timing.name = Class->Name();
+#endif
 	if (Class->OneFrameLight) {
 		if (Class->LightSize > 0 && SystemParticles.Count() > 0) {
 			float cap = (float)SystemParticles.Count() / (float)Class->ParticleCap;
@@ -725,6 +736,18 @@ void ParticleSystemClass::Fire_AI(void)
 // FUNCTION: GAMEMD 0x0062FD60
 void ParticleSystemClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using FrameCost::Local::ParticleOp;
+	static_assert(PSYS_BEHAVIOR_SMOKE == int(ParticleOp::Smoke) && PSYS_BEHAVIOR_GAS == int(ParticleOp::Gas) &&
+		PSYS_BEHAVIOR_FIRE == int(ParticleOp::Fire) && PSYS_BEHAVIOR_SPARK == int(ParticleOp::Spark) &&
+		PSYS_BEHAVIOR_RAILGUN == int(ParticleOp::Railgun) && PSYS_BEHAVIOR_COUNT == int(ParticleOp::Other));
+	FrameCost::Local::ParticleTimer timing{ParticleOp::Other};
+	if (timing.start) {
+		if (unsigned(Class->BehavesLike) < PSYS_BEHAVIOR_COUNT) timing.op = ParticleOp(Class->BehavesLike);
+		timing.name = Class->Name();
+		timing.count = SystemParticles.Count();
+	}
+#endif
 	switch (Class->BehavesLike) {
 		case PSYS_BEHAVIOR_SMOKE:
 			Smoke_AI();

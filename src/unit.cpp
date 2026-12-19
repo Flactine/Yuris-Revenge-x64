@@ -11,7 +11,19 @@
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/refund.h"
 #include "game/extensions/placing.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/unit_runtime.h"
+#include "game/extensions/transport_geometry.h"
+#include "game/extensions/sea_coverage.h"
+#include "index.h"
+#include "game/extensions/observation_runtime.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/slot_runtime.h"
+#include "_keyboar.h"
+#include "goptions.h"
 #include "game/extensions/core_delivery.h"
+#include "game/extensions/environment_runtime.h"
+#include "game/extensions/weapon_runtime.h"
 #endif
 #include "ftimer.h"
 #include "geometry.h"
@@ -32,6 +44,7 @@
 #include "bomb.h"
 #endif
 #include "_bench.h"
+#include <cfloat>
 #include "_convert.h"
 #include "_map.h"
 #include "_mixfile.h"
@@ -206,6 +219,8 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	IsFollowing(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SeekerIndex(-1), SeekerRetry(0),
+	AutoDeployCell(0), AutoDeployOwner(-1), AutoDeployDeadline(0),
+	LiftRequest(-1), LiftedUnit(-1), DiveDepth(0), SurfaceDelay(0), DiveDirection(0), BoardingRider(-1), VerifiedLanding(false),
 #endif
 	IsDumping(false),
 	IsHarvesting(false),
@@ -266,6 +281,7 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 UnitClass::~UnitClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
 	GameExtensions::Core::Removed(*this);
 	GameExtensions::Placing::EndAuto(*this);
 	const YR::Common::Engine::Removal removal(*this);
@@ -416,9 +432,239 @@ void UnitClass::Tunnel_AI(void)
 }
 
 // FUNCTION: GAMEMD 0x007360C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Coord GameExtensions::Units::SlingPosition(const UnitClass& carrier)
+{
+	const auto opts=Sling(carrier);
+	const auto dir=carrier.PrimaryFacing.Current();
+	auto pos=Move_Coord(carrier.PositionCoord,dir,-opts.forward);
+	pos=Move_Coord(pos,DirType(dir.As_Int()+16384),-opts.lateral);
+	pos.Z-=opts.height;
+	return pos;
+}
+GameExtensions::Units::LiftState GameExtensions::Units::LiftRules(const UnitClass& carrier)
+{
+	if (carrier.LiftedUnit<0 || !RulesActive()) return {};
+	auto* obj=TargetTracker[carrier.LiftedUnit];
+	if (!obj || obj->Fetch_ID()!=carrier.LiftedUnit || obj->Fetch_RTTI()!=RTTI_UNIT) return {};
+	const auto* cargo=static_cast<const UnitClass*>(obj);
+	if (cargo->Transporter!=&carrier || !cargo->Class) return {};
+	const auto* base=Traits(carrier.Class->Name());
+	if (!base || !(base->flags&YR_LIFT_ENABLE)) return {};
+	const auto* own=Traits(cargo->Class->Name());
+	const auto rate=own && own->lift_speed>=0. ? own->lift_speed : base->lift_speed;
+	const auto fire=own && own->lift_fire>=0 ? own->lift_fire : base->lift_fire;
+	return {fire!=0,rate>=0. && rate<=DBL_MAX ? rate : 1.};
+}
+static bool Can_Tote(UnitClass const& carrier, UnitClass const& unit)
+{
+	if (&carrier==&unit || !carrier.House || !unit.House || !carrier.Class || !unit.Class ||
+		!carrier.Class->BalloonHover || !IsEqualCLSID(carrier.Class->Locomotor,CLSID_JumpjetLocomotion) ||
+		!carrier.IsActive || carrier.IsInLimbo || carrier.IsDeactivated() || carrier.LiftedUnit>=0) return false;
+	const auto* p=GameExtensions::Units::Traits(carrier.Class->IniName);
+	if (!p || !(p->flags&YR_LIFT_ENABLE)) return false;
+	const auto* api=GameExtensions::Units::Policy();
+	return api && api->lift && api->lift(p,unit.Class->Size,unit.Class->Can_Be_Lifted(-1,unit.ParasiteEatingMe!=nullptr),
+		carrier.House->Is_Ally(&unit) && unit.House->Is_Ally(&carrier),carrier.LiftedUnit>=0,
+		!unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || unit.IsInTransport || unit.IsTethered ||
+		unit.IsSinking || unit.IsBeingWarpedOut() || unit.IsWarpingIn() || unit.HasAnyLink() ||
+		unit.Deploying || unit.Deployed || unit.Undeploying || unit.LiftedUnit>=0,
+		unit.In_Air() || unit.IsOnBridge);
+}
+
+bool UnitClass::Can_Lift_Unit(const UnitClass& unit) const
+{
+	return Can_Tote(*this,unit);
+}
+bool UnitClass::LowerForCargo() const
+{
+	if (!Class->BalloonHover || IsInLimbo || Strength<=0 || IsDeactivated() || IsCrashing ||
+		(MissionQueue!=MISSION_NONE && MissionQueue!=CurrentMission)) return false;
+	if (CurrentMission==MISSION_UNLOAD) {
+		if (LiftedUnit>=0) return true;
+		if (Cargo.How_Many()<=0) return false;
+		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
+		return cfg && (cfg->flags&YR_LIFT_ENABLE) && !(cfg->flags&YR_LIFT_PARADROP);
+	}
+	if (LiftRequest>=0) {
+		auto* entry=TargetTracker.Find_Index(LiftRequest);
+		auto* target=entry ? entry->Data : nullptr;
+		if (!target || target->Fetch_RTTI()!=RTTI_UNIT || target->Fetch_ID()!=LiftRequest) return false;
+		const auto& unit=*static_cast<UnitClass*>(target);
+		return unit.Get_Cell_Ptr()==Get_Cell_Ptr() && !unit.Locomotion->Is_Moving() && Can_Tote(*this,unit);
+	}
+	if (BoardingRider<0 || NavCom || !House) return false;
+	auto* entry=TargetTracker.Find_Index(BoardingRider);
+	auto* obj=entry ? entry->Data : nullptr;
+	if (!obj || obj->Fetch_ID()!=BoardingRider || (obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_INFANTRY)) return false;
+	auto* rider=static_cast<FootClass*>(obj);
+	return rider->IsActive && !rider->IsInLimbo && rider->Strength>0 && rider->House &&
+		House->Is_Ally(rider) && rider->House->Is_Ally(this) && rider->Get_Mission()==MISSION_ENTER &&
+		rider->MissionQueue==MISSION_NONE && (rider->NavCom==this || rider->ArchiveTarget==this || rider->ContainsLink(this)) &&
+		std::abs(PositionCell.X-rider->PositionCell.X)<=1 && std::abs(PositionCell.Y-rider->PositionCell.Y)<=1;
+}
+
+void UnitClass::Update_Lift()
+{
+	auto* obj=TargetTracker[LiftRequest];
+	if (!obj || obj->Fetch_ID()!=LiftRequest || obj->Fetch_RTTI()!=RTTI_UNIT ||
+		!Can_Tote(*this,*static_cast<UnitClass*>(obj)) ||
+		(CurrentMission!=MISSION_MOVE && MissionQueue!=MISSION_MOVE && CurrentMission!=MISSION_GUARD)) {
+		LiftRequest=-1;
+		return;
+	}
+	auto& unit=*static_cast<UnitClass*>(obj);
+	auto* goal=unit.Get_Cell_Ptr();
+	if (Get_Cell_Ptr()!=goal) {
+		if (NavCom!=goal && (Frame&3)==0) {
+			Assign_Destination(goal,true);
+			QueueMission(MISSION_MOVE,false);
+		}
+		return;
+	}
+	if (unit.Locomotion->Is_Moving() || Locomotion->Is_Moving_Now() || HeightAGL>16) return;
+	LiftRequest=-1;
+	if (!YR::Game::PassengerLimbo::Enter(unit)) return;
+	unit.IsInTransport=true;
+	unit.Transporter=this;
+	LiftedUnit=unit.Fetch_ID();
+	Cargo.Attach(&unit);
+	GameExtensions::Units::ArmPayload(*this,unit);
+	Assign_Destination(nullptr);
+	QueueMission(MISSION_GUARD,false);
+}
+
+bool UnitClass::Drop_Lift()
+{
+	auto* entry=LiftedUnit>=0 ? TargetTracker.Find_Index(LiftedUnit) : nullptr;
+	auto* unit=entry && entry->Data && entry->Data->Fetch_RTTI()==RTTI_UNIT ?
+		static_cast<UnitClass*>(entry->Data) : nullptr;
+	if (!unit || unit->Fetch_ID()!=LiftedUnit || unit->Transporter!=this) {
+		LiftedUnit=-1;
+		GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
+		return false;
+	}
+	auto* tile=Get_Cell_Ptr();
+	if (!tile || tile->IsUnderBridge || tile->Cell_Building() || tile->Cell_Unit(false) ||
+		unit->Can_Enter_Cell(tile,FACING_NONE,-1,nullptr,true)!=MOVE_OK) return false;
+	Coord pos(tile->CellID);
+	pos.Z=Map.Get_Height_GL(pos);
+	const int before=Cargo.How_Many();
+	Cargo.Detach(unit);
+	if (before==Cargo.How_Many()) return false;
+	const YR::Common::Engine::UnloadScope unloading(unit);
+	if (!unit->Unlimbo(pos,SecondaryFacing.Current().As_Dir256())) {
+		Cargo.Attach(unit);
+		return false;
+	}
+	LiftedUnit=-1;
+	GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
+	if (unit->InOpenToppedTransport) ExitedOpenTopped(unit);
+	unit->IsInTransport=false;
+	unit->Transporter=nullptr;
+	unit->Assign_Destination(nullptr,true);
+	const auto* cfg=GameExtensions::Units::Traits(Class->Name());
+	auto mission=cfg && cfg->drop_mission[0] && !cfg->drop_mission[31] ?
+		MissionClass::Mission_From_Name(cfg->drop_mission) : MISSION_NONE;
+	unit->QueueMission(mission==MISSION_NONE ? MISSION_GUARD : mission,false);
+	return true;
+}
+
+void UnitClass::Update_Dive()
+{
+	if (IsSinking || IsInLimbo || Strength<=0 || IsOnBridge || IsBeingWarpedOut() || IsWarpingIn()) return;
+	const auto* p=GameExtensions::Units::Traits(Class->IniName);
+	if (!p || !(p->flags&YR_DIVE_ENABLE) || !p->dive_depth) return;
+	const auto* api=GameExtensions::Units::Policy();
+	if (!api || !api->depth) return;
+	const bool deploy=(p->flags&YR_DIVE_DEPLOY) && (CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD);
+	const auto* tile=Get_Cell_Ptr();
+	const bool platform=GameExtensions::Environment::UnderPlatform(*this,*tile);
+	const bool water=tile->Land_Type()==LAND_WATER || platform;
+	int exposure=0,hold=0;
+	bool firing=false;
+	if (water && TarCom && api->dive && CurrentMission==MISSION_ATTACK) {
+		const int slot=What_Weapon_Should_I_Use(TarCom);
+		auto* data=slot>=0 && Is_Valid_Weapon_Index(slot) ? Get_Class_Weapon_Data(slot) : nullptr;
+		if (data && data->Weapon && In_Range(TarCom,slot))
+			firing=api->dive(p,data->Weapon->Name(),nullptr,0,&exposure,&hold)!=0;
+	}
+	const int next=api->depth(p,DiveDepth,SurfaceDelay,deploy || !water || firing || Deployed);
+	if (next<0 || next>32767) return;
+	if (next<DiveDepth && water) {
+		if (tile->IsUnderBridge || platform) {
+			if (firing && !NavCom && (unsigned(Frame)+unsigned(Fetch_ID()))%15==0) {
+				int x=0,y=0;
+				auto clear=[](int a,int b) {
+					const auto& cell=Map[Cell(a,b)];
+					return !cell.IsUnderBridge && !GameExtensions::Environment::IsPlatform(cell) && !cell.Cell_Unit(false);
+				};
+				auto travel=[this](int a,int b) {
+					const Cell spot(a,b);
+					return Map.In_Radar(spot) && (Map[spot].Land_Type()==LAND_WATER ||
+						GameExtensions::Environment::UnderPlatform(*this,Map[spot])) &&
+						Can_Enter_Cell(&Map[spot],FACING_NONE,-1,nullptr,true)==MOVE_OK;
+				};
+				if (GameExtensions::Sea::FindSurface(PositionCell.X,PositionCell.Y,x,y,clear,travel))
+					Assign_Destination(&Map[Cell(x,y)],true);
+			}
+			return;
+		}
+		auto* surface=tile->Cell_Unit(false);
+		if (surface && surface!=this) return;
+	}
+	const int dir=(next>DiveDepth)-(next<DiveDepth);
+	if (dir && dir!=DiveDirection) GameExtensions::Sea::Sound(*this,dir);
+	DiveDirection=dir;
+	if (!next && deploy && DiveDepth) SurfaceDelay=(std::max)(SurfaceDelay,p->surface_delay);
+	if (!next && firing) SurfaceDelay=(std::max)(SurfaceDelay,hold);
+	else if (!next && !deploy && SurfaceDelay>0) --SurfaceDelay;
+	Coord pos=PositionCoord;
+	const int z=Map.Get_Height_GL(pos)-next;
+	if ((next || DiveDepth) && pos.Z!=z) {
+		pos.Z=z;
+		Set_Coord(pos);
+	}
+	DiveDepth=next;
+}
+
+void UnitClass::Plan_Deploy(Cell dest, unsigned duration)
+{
+	if (!House || !Class || (!Class->DeploysInto && (!Class->IsSimpleDeployer || Class->Max_Passengers() ||
+		Deployed || Deploying || Undeploying)) || !duration || !Map.In_Radar(dest)) return;
+	AutoDeployCell = dest.Y*MAP_CELL_W + dest.X + 1;
+	AutoDeployOwner = House->Fetch_ID();
+	AutoDeployDeadline = unsigned(Frame) + duration;
+}
+
+void UnitClass::Check_Planned_Deploy()
+{
+	const int cell = AutoDeployCell - 1;
+	if (!House || House->Fetch_ID()!=AutoDeployOwner || !Class ||
+		(!Class->DeploysInto && (!Class->IsSimpleDeployer || Class->Max_Passengers() || Deployed || Deploying || Undeploying)) ||
+		!GameExtensions::RulesActive() || int(unsigned(Frame)-AutoDeployDeadline)>=0 ||
+		cell<0 || cell>=Map.Array.Length() || !Map.Array[cell] ||
+		(NavCom && NavCom!=Map.Array[cell]) || (MissionQueue!=MISSION_NONE && MissionQueue!=MISSION_MOVE) ||
+		(CurrentMission!=MISSION_MOVE && MissionQueue!=MISSION_MOVE && CurrentMission!=MISSION_GUARD &&
+		 CurrentMission!=MISSION_GUARD_AREA && CurrentMission!=MISSION_NONE)) {
+		AutoDeployCell=0;
+		return;
+	}
+	if (Get_Cell_Ptr()!=Map.Array[cell] || IsDeactivated() || IsInLimbo || IsSinking || IsBeingWarpedOut()) return;
+	if (!Class->DeploysInto && (!Can_Deploy_Now() || Manual_Unload_Blocked())) return;
+	AutoDeployCell=0;
+	Assign_Destination(nullptr);
+	QueueMission(MISSION_UNLOAD,false);
+}
+#endif
+
 void UnitClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Observations && GameExtensions::PauseForObservation(*this)) return;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AutoDeployCell) Check_Planned_Deploy();
 	if (Class && Class->IsHunterSeeker && AresPowers::SeekerAI(*this)) return;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -488,6 +734,12 @@ void UnitClass::AI(void)
 	}
 
 	FiringSyncDelay = MAX(-1, FiringSyncDelay - 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (VerifiedLanding && (LiftedUnit<0 || (CurrentMission!=MISSION_UNLOAD && MissionQueue!=MISSION_UNLOAD))) VerifiedLanding=false;
+	if (BoardingRider>=0 && (LiftRequest>=0 || CurrentMission==MISSION_UNLOAD || !LowerForCargo())) BoardingRider=-1;
+	if (LiftRequest>=0) Update_Lift();
+	if (LiftedUnit>=0) GameExtensions::Units::UpdatePayload(*this);
+#endif
 
 	if (Class->DeploysInto != NULL && Rule->BuildConst.Is_In_List(Class->DeploysInto)) {
 		if (House->IsBaseBuilding && !House->Is_Human_Player() && Session.Type != GAME_NORMAL && House->ConYards.Count() == 0) {
@@ -506,6 +758,7 @@ void UnitClass::AI(void)
 	BASECLASS::AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	base_cost.Stop();
+	if (Class->Underwater) Update_Dive();
 #endif
 
 	if (Class->CanDisguise && !Class->PermaDisguise) {
@@ -944,21 +1197,34 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 			return(RADIO_ROGER);
 
 		case RADIO_CAN_LOAD:
-			if (Class->MaxPassengers != 0 && from != NULL && House->Is_Ally(from)) {
+			if ((Class->MaxPassengers != 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| GameExtensions::Counters::Slots::Carrier(*this)
+#endif
+				) && from != NULL && House->Is_Ally(from)) {
 				if (IsBeingWarpedOut()) {
 					return(RADIO_STATIC);
 				}
 				if (Get_Cell_Ptr()->Cell_Building()) {
 					return(RADIO_STATIC);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const bool keep=GameExtensions::Units::KeepControl();
+				auto* passenger=static_cast<TechnoClass*>(from);
+				bool loadable = (!passenger->IsMindControlled() || keep)
+					&& !((from->AbstractFlags & 4) && ((FootClass *)from)->ParasiteEatingMe != NULL)
+					&& (!(passenger->CaptureManager && passenger->CaptureManager->IsControllingSomething()) ||
+						(keep && MindControlledBy==passenger));
+#else
 				bool loadable = !((TechnoClass *)from)->IsMindControlled()
 					&& !((from->AbstractFlags & 4) && ((FootClass *)from)->ParasiteEatingMe != NULL)
 					&& !(((TechnoClass *)from)->CaptureManager != NULL && ((TechnoClass *)from)->CaptureManager->IsControllingSomething());
+#endif
 				if (!loadable) {
 					return(RADIO_STATIC);
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (from && Class->Has_Room(Cargo, from->Techno_Type_Class())) {
+				if (from && GameExtensions::Counters::HasRoom(*this,from)) {
 #else
 				if (_Has_Room(Class->MaxPassengers, Cargo, from) && from->Techno_Type_Class()->Size <= Class->SizeLimit) {
 #endif
@@ -1007,7 +1273,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!from || !Class->Has_Room(Cargo, from->Techno_Type_Class())) return RADIO_NEGATIVE;
+			if (!from || !GameExtensions::Counters::HasRoom(*this,from)) return RADIO_NEGATIVE;
 			if (FUN_0065AD30(0) != from && !HasAnyLink()) Transmit_Message(RADIO_HELLO, from);
 #else
 			if (FUN_0065AD30(0) != from) {
@@ -1135,13 +1401,32 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int beforeHit=Strength;
+#endif
 	ResultType res = BASECLASS::Take_Damage(damage, distance, warhead, source, forced, no_crew, source_house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (res!=RESULT_ALREADY_DESTROYED && res!=RESULT_DESTROYED && Strength!=beforeHit && Class->Underwater) {
+		const auto* cfg=GameExtensions::Units::Traits(Class->IniName);
+		const auto* api=GameExtensions::Units::Policy();
+		if (cfg && (cfg->flags&YR_DIVE_ENABLE) && api && api->dive) {
+			int visible=0,hold=0;
+			api->dive(cfg,nullptr,warhead ? warhead->Name() : nullptr,beforeHit-Strength,&visible,&hold);
+			if (visible>0 && Cloak==CLOAKED) Do_Uncloak(true);
+			if (int(CloakDelay)<visible) CloakDelay=visible;
+			if (cfg->dive_depth>0 && hold>SurfaceDelay) SurfaceDelay=hold;
+		}
+	}
+#endif
 
 	if (res == RESULT_ALREADY_DESTROYED) {
 		return(res);
 	}
 
 	if (res == RESULT_DESTROYED) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Units::DetachDeadPayload(*this);
+#endif
 		if (BunkerLinkedItem != NULL) {
 			As_Building(BunkerLinkedItem)->ClearBunker();
 		}
@@ -1398,6 +1683,9 @@ void UnitClass::Explode(void)
 bool UnitClass::Active_Click_With(ActionType action, ObjectClass * object, bool is_waypoint)
 {
 	ActionType what = What_Action(object, is_waypoint);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (what==ACTION_TOTE) return Player_Assign_Mission(MISSION_MOVE,nullptr,object);
+#endif
 	if (action != what) {
 		action = what;
 		switch (action) {
@@ -1541,7 +1829,17 @@ bool UnitClass::Goto_Clear_Spot(void)
 	Mark(MARK_UP);
 
 	if (!(Rule->BuildConst.Is_In_List(Class->DeploysInto) && Owner_HouseClass()->ShipYardConst_1F1)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto canDeploy=[this](Cell center) {
+			auto* type=GameExtensions::Placing::Deployment(*this,center);
+			if (!type || !Map.In_Radar(center)) return false;
+			const Cell origin=type->Width()>2 || type->Height(false)>2 ? Adjacent_Cell(center,FACING_NW) : center;
+			return type->Legal_Placement(origin,nullptr);
+		};
+		if (NavCom == NULL && canDeploy(Center_Coord().As_Cell())) {
+#else
 		if (NavCom == NULL && Class->DeploysInto->Legal_Placement(Adjacent_Cell(Center_Coord().As_Cell(), FACING_NW), NULL)) {
+#endif
 			Mark(MARK_DOWN);
 			return(true);
 		} else if (NavCom == NULL) {
@@ -1581,8 +1879,12 @@ bool UnitClass::Goto_Clear_Spot(void)
 			for (int i = 0; i < ARRAY_SIZE(_offsets); i++) {
 				Cell cell;
 				cell = Get_Cell() + _offsets[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (canDeploy(cell)) {
+#else
 				Cell check_cell = Adjacent_Cell(cell, FACING_NW);
 				if (Class->DeploysInto->Legal_Placement(check_cell, NULL)) {
+#endif
 					Assign_Destination(&Map[cell]);
 					break;
 				}
@@ -1617,21 +1919,26 @@ bool UnitClass::Try_To_Deploy(void)
 	if (Can_Deploy_Now()) {
 		if (NavCom == NULL && !Locomotion->Is_Moving()) {
 			if (Class->DeploysInto != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                auto* deployType=GameExtensions::Placing::Deployment(*this,PositionCell);
+#else
+                auto* deployType=Class->DeploysInto;
+#endif
 				Mark(MARK_UP);
 				Locomotion->Mark_All_Occupation_Bits(MARK_UP);
 				Cell cell;
 				Cell ncell = PositionCell;
-				if (Class->DeploysInto->Width() <= 2 && Class->DeploysInto->Height(false) <= 2) {
+				if (deployType->Width() <= 2 && deployType->Height(false) <= 2) {
 					cell = ncell;
 				} else {
 					cell = Adjacent_Cell(ncell, FACING_NW);
 				}
-				if (!Class->DeploysInto->Legal_Placement(cell, NULL)) {
+				if (!deployType->Legal_Placement(cell, NULL)) {
 					if (House->Is_Player_Control() && !Class->ResourceGatherer) {
 						VoxClass::Play("EVA_CannotDeployHere", -1, -1);
 					}
 					if (!House->Is_Human_Player()) {
-						Class->DeploysInto->Flush_For_Placement(cell, House);
+						deployType->Flush_For_Placement(cell, House);
 					}
 					Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
 					Mark(MARK_DOWN);
@@ -1642,7 +1949,7 @@ bool UnitClass::Try_To_Deploy(void)
 				Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
 				Mark(MARK_DOWN);
 
-				Dir256 dfacing = Class->DeploysInto->Deploy_Facing();
+				Dir256 dfacing = deployType->Deploy_Facing();
 				if (PrimaryFacing.Current().As_Dir256() != dfacing) {
 					if (!Locomotion->Is_Moving_Now()) {
 						Locomotion->Do_Turn((DirStruct &)DirType(dfacing));
@@ -1656,7 +1963,7 @@ bool UnitClass::Try_To_Deploy(void)
 
 				Mark(MARK_UP);
 				Locomotion->Mark_All_Occupation_Bits(MARK_UP);
-				BuildingClass * building = new BuildingClass(Class->DeploysInto, House);
+				BuildingClass * building = new BuildingClass(deployType, House);
 				if (building != NULL) {
 					building->QueueMission(MISSION_CONSTRUCTION, false);
 					if (building->Unlimbo(Coord(cell), DIR_N)) {
@@ -1871,6 +2178,10 @@ void UnitClass::Undeploy(void)
 void UnitClass::Per_Cell_Process(PCPType why)
 {
 	Cell cell = Get_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Environment::iceEnabled && why==PCP_END && !IsOnBridge && !IsInLimbo)
+		GameExtensions::Environment::EnterIce(*this);
+#endif
 
 	if (why == PCP_END || why == PCP_ROTATION) {
 		if (IsDeploying) {
@@ -2054,14 +2365,22 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			techno = Dynamic_Cast<TechnoClass *>(techno->Next);
 		}
 
-		if (Get_Mission() == MISSION_ENTER && techno != NULL && techno != this && Get_Cell() == techno->Get_Cell() && ContainsLink(techno) && techno->Techno_Type_Class()->MaxPassengers > 0) {
+		if (Get_Mission() == MISSION_ENTER && techno != NULL && techno != this && Get_Cell() == techno->Get_Cell() && ContainsLink(techno) && (techno->Techno_Type_Class()->MaxPassengers > 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| GameExtensions::Counters::Slots::Carrier(*techno)
+#endif
+			)) {
 			if (Transmit_Message(RADIO_CAN_LOAD, techno) == RADIO_ROGER) {
 				ArchiveTarget = NULL;
 				IsOnBridge = false;
 				MissionAccumulateTime = 0;
 				sub_70DE00(0);
 				SetCurrentWeaponStage(0);
-				if (MindControlledBy != NULL && MindControlledBy->CaptureManager != NULL) {
+				if (MindControlledBy != NULL && MindControlledBy->CaptureManager != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& !(techno->Fetch_RTTI()==RTTI_UNIT && GameExtensions::Units::KeepControl())
+#endif
+				) {
 					MindControlledBy->CaptureManager->FreeUnit(this);
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2392,6 +2711,17 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 
 	main_matrix = Locomotion->Draw_Matrix(&key);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A suspended vehicle is drawn from its carrier. Preserve the cargo's
+	// heading and use the live carrier pitch/roll for body and turret parts.
+	if (Transporter && Transporter->Fetch_RTTI()==RTTI_UNIT &&
+		static_cast<UnitClass*>(static_cast<TechnoClass*>(Transporter))->LiftedUnit==Fetch_ID() &&
+		(Transporter->AngleRotatedSideways || Transporter->AngleRotatedForwards) && GameExtensions::RulesActive()) {
+		main_matrix.Rotate_X(Transporter->AngleRotatedSideways);
+		main_matrix.Rotate_Y(Transporter->AngleRotatedForwards);
+		key=-1;
+	}
+#endif
 
 	if (key != -1) {
 		key = (key << 5) | (frame & 0x1f);
@@ -2463,7 +2793,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (drawclass == Class && Class->NoSpawnAlt && SpawnManager && drawclass->SpawnAltVoxel.VoxLib &&
+	const auto* stage=drawclass==Class && Observations ? GameExtensions::ChargeModel(*this) : nullptr;
+	if (stage) {
+		const int stageFrame=TotalFramesWalked % stage->MotLib->Get_Frame_Count();
+		// Never alias the native model's pose cache with a different mesh.
+		Draw_A_VXL(*stage,stageFrame,-1,&drawclass->VoxelIndex,rect,drawpoint,Get_Isometric_View_Matrix()*main_matrix,brightness,ShapeFlags_Type(0x2800),0);
+	} else if (drawclass == Class && Class->NoSpawnAlt && SpawnManager && drawclass->SpawnAltVoxel.VoxLib &&
 		drawclass->SpawnAltVoxel.MotLib && SpawnManager->CountDockedSpawns() == 0) {
 		const int altFrame = TotalFramesWalked % drawclass->SpawnAltVoxel.MotLib->Get_Frame_Count();
 		Draw_A_VXL(drawclass->SpawnAltVoxel, altFrame, key, &drawclass->SpawnAltIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
@@ -2722,7 +3057,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	LogicalSurface = old_surface;
 	TerrainPalette = false;
 
-	if (!IsSinking) {
+	if (!IsSinking
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !DiveDepth
+#endif
+	) {
 		Point2D shadow_drawpoint = xdrawpoint;
 #if defined(YR_X64_DX11)
 		main_matrix = shadow_transform(key);
@@ -2783,6 +3122,14 @@ plain:
 #if defined(YR_X64_DX11)
 		YR::Display::UnitShadowScope contour(projected && shadow_surface, composited,
 			clippedBody ? &*clippedBody : nullptr);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (stage) {
+			const int layer=unsigned(drawclass->ShadowIndex)<stage->VoxLib->Get_Layer_Count() ? drawclass->ShadowIndex : 0;
+			Draw_Voxel_Shadow(*stage,layer,-1,&drawclass->ShadowVoxelIndex,xcliprect,shadow_drawpoint,
+				Get_Isometric_View_Matrix()*main_matrix,true,shadow_surface,Locomotion->Shadow_Point().X,
+				Locomotion->Shadow_Point().Y+(Get_Height_AGL()>0));
+		} else
 #endif
 		if (Get_Height_AGL() > 0) {
 			Draw_Voxel_Shadow(drawclass->Voxel, drawclass->ShadowIndex, key, &drawclass->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true, shadow_surface, Locomotion->Shadow_Point().X, Locomotion->Shadow_Point().Y + 1);
@@ -3046,9 +3393,27 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		} else {
 			if (Class->WaterImage) water = Class->Water_Art(cptr->Land_Type(), IsOnBridge);
 			if (water) drawclass = water;
-			else if (Deployed && Class->UnloadingClass) drawclass = Class->UnloadingClass;
+			else if (Deployed && Class->UnloadingClass && !(Observations && GameExtensions::ChargeModel(*this))) drawclass = Class->UnloadingClass;
 		}
 
+		if (LiftedUnit>=0 && !disguise && CurrentTube==TUBE_NONE) {
+			auto* record=TargetTracker.Find_Index(LiftedUnit);
+			auto* cargo=record && record->Data && record->Data->Fetch_RTTI()==RTTI_UNIT ?
+				static_cast<UnitClass*>(record->Data) : nullptr;
+			if (cargo && cargo->Transporter==this && cargo->Fetch_ID()==LiftedUnit && cargo->Class &&
+				cargo->Locomotion && GameExtensions::RulesActive()) {
+				const auto pos=GameExtensions::Units::SlingPosition(*this);
+				Point2D a,b;
+				TacticalMap->Coord_To_Pixel(PositionCoord,a);
+				TacticalMap->Coord_To_Pixel(pos,b);
+				const auto hook=adjusted_point+(b-a);
+				// Render only the payload art. Draw_It would also register a
+				// second selectable object and issue independent HUD updates.
+				if (cargo->Class->IsVoxel) {
+					if (cargo->Class->Voxel.VoxLib) cargo->Unit_Draw_Voxel(hook,cliprect,brightness,0,cargo->Class);
+				} else cargo->Unit_Draw_Shape(hook,cliprect,brightness,0,cargo->Class);
+			}
+		}
 		if (CurrentTube == TUBE_NONE) {
 			auto* unit = const_cast<UnitClass*>(this);
 			if (drawclass->Fetch_RTTI() == RTTI_UNITTYPE && drawclass->IsVoxel) {
@@ -3110,6 +3475,11 @@ bool UnitClass::Harvesting(void)
 		} else {
 			TiberiumType tib = ptr->Tiberium_Type_Here();
 			int reducer = (int)MIN(1.0f, Class->Capacity - Storage.Get_Total_Amount());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto take=GameExtensions::Counters::Gather(*this,int(tib));
+			if (take>=0 && take<=INT_MAX) reducer=int(take);
+			if (reducer<=0) return false;
+#endif
 			reducer = ptr->Reduce_Tiberium(reducer);
 			if (reducer <= 0) {
 				return(false);
@@ -3132,7 +3502,7 @@ bool UnitClass::Harvesting(void)
 // Once unloading has started it must be able to close the door.
 static bool Deploy_Uses_Passengers(const UnitClass& unit, bool executing)
 {
-	if (unit.Class->Max_Passengers() <= 0) return false;
+	if (unit.Class->Max_Passengers() <= 0 && !GameExtensions::Counters::Slots::Carrier(unit)) return false;
 	unsigned skip = PH_NO_MANUAL_EJECT | PH_DEPLOY_SKIP_PASSENGER_UNLOAD;
 	if ((!executing || unit.Status == 0) && unit.Cargo.How_Many() <= 0)
 		skip |= PH_DEPLOY_NO_PASSENGER;
@@ -3143,6 +3513,47 @@ static bool Deploy_Uses_Passengers(const UnitClass& unit, bool executing)
 // FUNCTION: GAMEMD 0x0073D630
 int UnitClass::Do_MISSION_UNLOAD(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LiftedUnit>=0) {
+		if (Locomotion->Is_Moving_Now() || HeightAGL>16) return 1;
+		const bool dropped=Drop_Lift();
+		if (!dropped && LiftedUnit>=0 && VerifiedLanding) return 5;
+		VerifiedLanding=false;
+		QueueMission(MISSION_GUARD,false);
+		return 1;
+	}
+	if (In_Air() && Cargo.How_Many()>0 && Class->BalloonHover) {
+		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
+		if (cfg && (cfg->flags&YR_LIFT_ENABLE) && !(cfg->flags&YR_LIFT_PARADROP) && HeightAGL>16) return 1;
+		if (cfg && (cfg->flags&YR_LIFT_PARADROP)) {
+			auto* rider=Cargo.Attached_Object();
+			auto* tile=Get_Cell_Ptr();
+			if (!rider || !tile || rider->Can_Enter_Cell(tile)!=MOVE_OK) return 15;
+			const auto drop=PositionCoord;
+			rider=RemoveFirstPassenger();
+			const YR::Common::Engine::UnloadScope unloading(rider);
+			if (!rider->Paradrop(drop)) {
+				AddPassenger(rider);
+				return 15;
+			}
+			if (rider->InOpenToppedTransport) ExitedOpenTopped(rider);
+			rider->IsInTransport=false;
+			rider->Transporter=nullptr;
+			rider->LastAdjacencyCell=tile->CellID;
+			VocClass::PlayAt(Rule->ChuteSound,drop);
+			auto mission=cfg->drop_mission[0] && !cfg->drop_mission[31] ?
+				MissionClass::Mission_From_Name(cfg->drop_mission) : MISSION_NONE;
+			rider->QueueMission(mission==MISSION_NONE ? MISSION_GUARD : mission,false);
+			if (!Cargo.How_Many()) QueueMission(MISSION_GUARD,false);
+			return 15;
+		}
+	}
+	if (Cargo.How_Many() && GameExtensions::Counters::Slots::ReleaseOne(*this)) return 15;
+	if (DiveDepth>0) {
+		const auto* cfg=GameExtensions::Units::Traits(Class->IniName);
+		if (cfg && (cfg->flags&YR_DIVE_DEPLOY)) return 1;
+	}
+#endif
 	Cell cell;
 	if (BunkerLinkedItem != NULL) {
 		if (Get_Cell_Ptr()->Cell_Building() != NULL) Get_Cell_Ptr()->Cell_Building()->EmptyBunker();
@@ -3152,6 +3563,16 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 	} else if (Class->Max_Passengers() > 0) {
 #endif
 		enum { INITIAL, MANEUVERING, OPENING_DOOR, UNLOADING, CLOSING_DOOR };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* last=Cargo.Attached_Object();
+		const bool instant=last && !In_Air() && GameExtensions::Counters::Slots::FastTransfer(*this,*last,true);
+		if (Status==INITIAL && instant) {
+			NonPassengerCount=0;
+			Status=UNLOADING;
+		}
+#else
+		constexpr bool instant=false;
+#endif
 		switch (Status) {
 		case INITIAL: {
 			if (Locomotion->Is_Moving()) return(10);
@@ -3196,7 +3617,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					DirType opposite = PrimaryFacing.Current().Right_180();
 					int attempt = 0;
 					int toface = opposite.Round_To_8();
-					bool prefer_far = true;
+					bool prefer_far = !instant;
 					bool placed = false;
 					for (; attempt < FACING_COUNT; ++attempt) {
 						FacingType facing = Facing_Add(toface, attempt);
@@ -3226,9 +3647,14 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							if (Class->OpenTopped) ExitedOpenTopped(passenger);
 							if (Class->OpenTopped && House != passenger->House) passenger->Assign_Target(NULL);
 							passenger->Transporter = NULL;
-							passenger->QueueMission(MISSION_MOVE, false);
-							if (prefer_far) passenger->Assign_Destination(&Map[far_cell], true);
-							else passenger->Assign_Destination(&Map[near_cell], true);
+							if (instant) {
+								passenger->Assign_Destination(NULL,true);
+								passenger->QueueMission(MISSION_GUARD,false);
+							} else {
+								passenger->QueueMission(MISSION_MOVE, false);
+								if (prefer_far) passenger->Assign_Destination(&Map[far_cell], true);
+								else passenger->Assign_Destination(&Map[near_cell], true);
+							}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (Team) YR::Common::Relations::Engine::Join(*Team, *passenger);
 #else
@@ -3249,6 +3675,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 						VocClass::PlayIndexAtPos(Techno_Type_Class()->LeaveTransportSound, PositionCoord, 0);
 					}
 				}
+				if (instant) { Status=INITIAL; return 15; }
 			} else {
 				Status = CLOSING_DOOR;
 			}
@@ -3293,7 +3720,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
                     }
                     const int retry=GameExtensions::Placing::DeployDelay(*this);
                     if (retry>0) {
-                        const auto facing=Class->DeploysInto->Deploy_Facing();
+                        const auto facing=GameExtensions::Placing::Deployment(*this,PositionCell)->Deploy_Facing();
                         if (PrimaryFacing.Current().As_Dir256()!=facing && !PrimaryFacing.Is_Rotating() &&
                             !Locomotion->Is_Moving_Now()) {
                             DirType dir(facing);
@@ -3448,9 +3875,15 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					if (!building->Anim_Active(BANIM_SPECIAL_ONE)) building->PlayNthAnim(BANIM_SPECIAL_ONE, building->HealthRatio <= Rule->ConditionYellow, false, 0);
 					int slot = Storage.First_Used_Slot();
 					HouseClass * owner = building->Owner_HouseClass();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					bool exchanged=false;
+					if (!Class->Weeder && GameExtensions::Counters::Active(YR_CT_HARVEST))
+						slot=GameExtensions::Counters::Unload(Storage,owner,slot,exchanged,building);
+#endif
 					int purifiers = GameExtensions::TechnoPolicy::OrePurifierCount(*owner, owner->NumOrePurifiers);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += owner->AI_Rule_Value(Rule->AIVirtualPurifiers);
+					purifiers = GameExtensions::Counters::VirtualPurifierCount(*owner, purifiers);
+					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers = int((std::min)(int64_t(INT_MAX),int64_t(purifiers)+owner->AI_Rule_Value(Rule->AIVirtualPurifiers)));
 #else
 					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += Rule->AIVirtualPurifiers[owner->Difficulty];
 #endif
@@ -3555,7 +3988,16 @@ int UnitClass::Do_MISSION_HARVEST(void)
 						Assign_Destination(NULL, true);
 					}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					ok = Goto_Tiberium(Class->Harvest.Long(Rule->TiberiumLongScan / CELL_LEPTON_W), hastarget);
+					const int scan=Class->Harvest.Long(Rule->TiberiumLongScan / CELL_LEPTON_W);
+					using GameExtensions::Counters::OreRun;
+					switch (GameExtensions::Counters::LoadFromStation(*this,scan,hastarget)) {
+						case OreRun::Waiting: return 1;
+						case OreRun::Retry: return TICKS_PER_SECOND;
+						case OreRun::Return: Status=FINDHOME; return 1;
+						case OreRun::MineHere: ok=true; break;
+						case OreRun::NoOre: ok=false; break;
+						default: ok=Goto_Tiberium(scan,hastarget); break;
+					}
 #else
 					ok = Goto_Tiberium(Rule->TiberiumLongScan / CELL_LEPTON_W, hastarget);
 #endif
@@ -3746,6 +4188,10 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 	bool vehicle = cellptr->Flag.Occupy.Vehicle;
 	HousesType inftype = cellptr->InfType;
 	TubeClass *tunnel = cellptr->Get_Tunnel();
+	LandType movement_land=cellptr->Land_Type();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Environment::UnderPlatform(*this,*cellptr)) movement_land=LAND_WATER;
+#endif
 
 	if (Class->MovementRestrictedTo != LAND_NONE) {
 		if (cellptr->Land_Type() == LAND_TUNNEL) {
@@ -3758,7 +4204,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 				return (MOVE_NO);
 			}
 		}
-		if (cellptr->Land_Type() != Class->MovementRestrictedTo && cellptr->Land_Type() != LAND_TUNNEL) {
+		if (movement_land != Class->MovementRestrictedTo && movement_land != LAND_TUNNEL) {
 			if (cellptr->Overlay < OVERLAY_BRIDGEHEAD21 || cellptr->Overlay > OVERLAY_BRIDGEHEAD22 ||
 			    cell_height == cellptr->Height)
 				return (MOVE_NO);
@@ -3784,6 +4230,12 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 		if (dist > FACING_90 && dist < FACING_270 && dir != FACING_NONE)
 			return (MOVE_NO);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Underwater && cellptr->IsUnderBridge && !IsOnBridge && cellptr->Land_Type()==LAND_WATER) {
+		const auto* dive=GameExtensions::Units::Traits(Class->Name());
+		if (dive && (dive->flags&YR_DIVE_NO_BRIDGE)) return MOVE_NO;
+	}
+#endif
 	MoveType retval = Can_Reach(cellptr, dir, cell_height, bridge, cellptr2);
 	if (retval == MOVE_NO)
 		return (MOVE_NO);
@@ -3996,7 +4448,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 		}
 		obj = obj->Next;
 	}
-	if (!bridge && Ground[cellptr->Land_Type()].Cost[Class->Speed] == 0)
+	if (!bridge && Ground[movement_land].Cost[Class->Speed] == 0)
 		return (MOVE_NO);
 	if (retval == MOVE_OK && !crushable && (flags & 0x3F)) {
 		if (vehicle) {
@@ -4028,7 +4480,17 @@ bool __fastcall Planning_Allows_Event_Type(int action);
 // FUNCTION: GAMEMD 0x0073FD50
 ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_force) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (House==PlayerPtr && object && !disallow_force && !Keyboard->Down(Options.KeyForceAttack1) &&
+		!Keyboard->Down(Options.KeyForceAttack2) && !Keyboard->Down(Options.KeySelect1) && !Keyboard->Down(Options.KeySelect2)) {
+		if (GameExtensions::Counters::Slots::CanBoard(*this,object)) return ACTION_ENTER;
+	}
+#endif
 	ActionType action = BASECLASS::What_Action(object, disallow_force);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((action==ACTION_SELECT || action==ACTION_NONE) && object && object->Fetch_RTTI()==RTTI_UNIT &&
+		Can_Tote(*this,*static_cast<UnitClass const*>(object))) return ACTION_TOTE;
+#endif
 	if (action == ACTION_TOGGLE_SELECT) {
 		return(ACTION_TOGGLE_SELECT);
 	}
@@ -4063,14 +4525,19 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 		if (Planning_Allows_Event_Type(action)) {
 			if (Class->DeploysInto != NULL) {
 				Cell cell = Center_Coord().As_Cell();
-				if (Class->DeploysInto->Width() > 2 ||
-					Class->DeploysInto->Height(false) > 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                auto* deployType=GameExtensions::Placing::Deployment(*this,cell);
+#else
+                auto* deployType=Class->DeploysInto;
+#endif
+				if (deployType->Width() > 2 ||
+					deployType->Height(false) > 2) {
 					cell = Adjacent_Cell(cell, FACING_NW);
 				}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-                if (!Class->DeploysInto->IsCanPlaceAnywhere &&
-                    !Class->DeploysInto->Legal_Placement_Except(cell, nullptr, this) &&
+                if (!deployType->IsCanPlaceAnywhere &&
+                    !deployType->Legal_Placement_Except(cell, nullptr, this) &&
                     !GameExtensions::Placing::DeployPreview(*this, cell)) {
                     action = ACTION_NO_DEPLOY;
                 }
@@ -4183,7 +4650,11 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 			action != ACTION_ATTACK && action != ACTION_GREPAIR &&
 			action != ACTION_GUARD_AREA) {
 			TechnoTypeClass const * type = object->Techno_Type_Class();
-			if (object != this && type != NULL && type->MaxPassengers > 0) {
+			if (object != this && type != NULL && (type->MaxPassengers > 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| GameExtensions::Counters::Slots::Carrier(*static_cast<const TechnoClass*>(object))
+#endif
+			)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (type->NoManualEnter) return ACTION_SELECT;
 #endif
@@ -4605,6 +5076,16 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which, bool check_
 				turret = PrimaryFacing.Current();
 			}
 			DirType rot = (weapon->Bullet->ROT ? DIR_STEP_16 : DIR_STEP_32);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Class->IsTurretEquipped) {
+				const auto *policy = GameExtensions::WeaponPolicy::ForType(Class->Name());
+				if (policy && policy->moving_half_arc <= 32768u &&
+					policy->moving_half_arc > unsigned(rot.As_Int()) &&
+					const_cast<UnitClass *>(this)->Current_Speed() > 0) {
+					rot = DirType(int(policy->moving_half_arc));
+				}
+			}
+#endif
 			if (rot < (turret - GetTargetDirection(target))) {
 				return(FIRE_FACING);
 			}
@@ -4669,6 +5150,12 @@ ObjectTypeClass const * UnitClass::Class_Of(void) const
 double UnitClass::Tiberium_Load(void) const
 {
 	if (Class->Harvester || Class->Weeder) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Class->Weeder) {
+			const double load=GameExtensions::Counters::Gather(*this,-1);
+			if (load>=0) return load;
+		}
+#endif
 		return(Storage.Get_Total_Amount() / (double)Class->Capacity);
 	}
 	return(0.0);
@@ -4803,6 +5290,15 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 // FUNCTION: GAMEMD 0x00741970
 void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && target->Fetch_RTTI()==RTTI_UNIT && (CurrentMission==MISSION_MOVE || MissionQueue==MISSION_MOVE) &&
+		Can_Tote(*this,*static_cast<UnitClass*>(target))) {
+		LiftRequest=target->Fetch_ID();
+		target=static_cast<UnitClass*>(target)->Get_Cell_Ptr();
+	}
+	if (AutoDeployCell && target && (!Is_Target_Cell(target) ||
+		As_Cell(target)->CellID.Y*MAP_CELL_W+As_Cell(target)->CellID.X+1 != AutoDeployCell)) AutoDeployCell=0;
+#endif
 	if (Class->BalloonHover && target == NULL && NavCom != NULL && TarCom != NULL) {
 		if (NavCom == TarCom
 			|| (Is_Target_Cell(NavCom) && As_Cell(NavCom)->Cell_Occupier() == TarCom)
@@ -5512,6 +6008,11 @@ bool UnitClass::Limbo(void)
 #endif
 	if (BASECLASS::Limbo()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AutoDeployCell=0;
+		LiftRequest=-1;
+		DiveDepth=SurfaceDelay=DiveDirection=0;
+		VerifiedLanding=false;
+		BoardingRider=-1;
         GameExtensions::Placing::EndAuto(*this);
 #endif
 		if (Flagged != HOUSE_NONE) {
@@ -5625,9 +6126,20 @@ HRESULT STDMETHODCALLTYPE UnitClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_UNITTYPE);
 	ElectricBolt = nullptr;
-	if (FAILED(result)) return result;
+	const auto failed=[&](HRESULT error) {
+		GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
+		LiftRequest=LiftedUnit=BoardingRider=-1;
+		VerifiedLanding=false;
+		return error;
+	};
+	if (FAILED(result)) return failed(result);
 	const HRESULT following = NativeSave::RequestReference(YR_RAW_LINK(FollowingMe), RTTI_UNIT);
-	return FAILED(following) ? following : NativeSave::RegisterLoadedTechno(*this);
+	if (unsigned(AutoDeployCell)>MAP_CELL_W*MAP_CELL_H) return failed(Swizzler.Fail(STG_E_INVALIDHEADER));
+	if (!GameExtensions::Transport::ValidLiftReferences(Fetch_ID(),LiftRequest,LiftedUnit) ||
+		unsigned(DiveDepth)>32767 || SurfaceDelay<0 || DiveDirection < -1 || DiveDirection > 1 || BoardingRider < -1) return failed(Swizzler.Fail(STG_E_INVALIDHEADER));
+	if (FAILED(following)) return failed(following);
+	const HRESULT registered=NativeSave::RegisterLoadedTechno(*this);
+	return FAILED(registered) ? failed(registered) : registered;
 #else
 	TargetTracker.Remove_Index(Fetch_ID());
 	HRESULT result = BASECLASS::Load(stream);
@@ -5685,6 +6197,12 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 void UnitClass::Detach(AbstractClass const * target, bool all)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && target->Fetch_ID()==LiftRequest) LiftRequest=-1;
+	if (target && target->Fetch_ID()==BoardingRider) BoardingRider=-1;
+	if (target && target->Fetch_ID()==LiftedUnit) {
+		LiftedUnit=-1; VerifiedLanding=false;
+		GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
+	}
 	const int seats = Cargo.How_Many();
 #endif
 	BASECLASS::Detach(target, all);

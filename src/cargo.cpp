@@ -43,6 +43,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #include "game/extensions/reactor_power.h"
+#include "game/extensions/observation_runtime.h"
+#include "game/extensions/slot_runtime.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/service_lookup.h"
 #include "building.h"
@@ -53,6 +55,10 @@ void CargoClass::RosterChanged(FootClass const* single)
 {
 	InvalidateOperator();
 	auto* host = ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Cargo));
+	if (host && host->Is_Techno()) {
+		GameExtensions::Counters::Slots::Roster(*static_cast<TechnoClass*>(host));
+		GameExtensions::ObservationPassengers(*static_cast<TechnoClass*>(host));
+	}
 	if (!host || !GameExtensions::RulesActive() || host->RTTI != RTTI_BUILDING) return;
 	auto* site = static_cast<BuildingClass*>(host);
 	if (!site->Class || !site->Class->InfantryAbsorb || !site->House || !site->IsAbsorbAllowed()) return;
@@ -166,10 +172,12 @@ FootClass * CargoClass::Detach_Object(void)
 	if (unit != NULL) {
 		CargoHold = (FootClass *)(ObjectClass *)unit->Next;
 		unit->Next = 0;
+		Quantity--;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Publish both the new head and size before passenger effects run.
+		// A callback may transfer another passenger or release this host.
 		RosterChanged(unit);
 #endif
-		Quantity--;
 	}
 	return unit;
 }

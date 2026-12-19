@@ -10,6 +10,8 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/type_select.h"
+#include "game/extensions/core_delivery.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/spawn.h"
 #endif
 
@@ -181,6 +183,12 @@ void FUN_00730AF0(void)
 	ObjectClass * object;
 	bool played = false;
 	if (CurrentObject.Count() <= 0) return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool planningDeploy=Keyboard && Keyboard->Down(KN_D) && Planning_Active() &&
+		GameExtensions::Units::WaypointDuration()>0;
+#else
+	constexpr bool planningDeploy=false;
+#endif
 	if (CurrentObject[0] != NULL) {
 		BuildingClass * first = (BuildingClass *)CurrentObject[0];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -201,20 +209,26 @@ void FUN_00730AF0(void)
 	for (int i = 0; i < count; i++) {
 		object = CurrentObject[i];
 		if (object) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Reuse the mixed-selection classification pass. A deployable
+			// actor anywhere in the group reserves D for the map click.
+			if (planningDeploy && object->Is_Techno() &&
+				GameExtensions::Units::CanPlanDeployment(*static_cast<TechnoClass*>(object))) return;
+#endif
 			if (object->RTTI == RTTI_INFANTRY && ((InfantryClass *)object)->FUN_005224E0()) {
 				if (((InfantryClass *)object)->Is_Deploying()) {
 					deployed = true;
 				} else {
 					undeployed = true;
 				}
-				if (deployed && undeployed) break;
+				if (deployed && undeployed && !planningDeploy) break;
 			} else if (object->RTTI == RTTI_UNIT && ((UnitClass *)object)->Class->IsSimpleDeployer) {
 				if (((UnitClass *)object)->FUN_00746D90()) {
 					deployed = true;
 				} else {
 					undeployed = true;
 				}
-				if (deployed && undeployed) break;
+				if (deployed && undeployed && !planningDeploy) break;
 			}
 		}
 	}
@@ -222,7 +236,11 @@ void FUN_00730AF0(void)
 		object = CurrentObject[j];
 		if (object && (object->Can_Player_Move() || object->Can_Player_Fire()) && (object->AbstractFlags & 1)) {
 			TechnoClass * techno = (TechnoClass *)object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (techno->Can_Attack_Now() && (GameExtensions::Core::CanDeploy(*techno) || techno->Can_Deploy_Now()) && !techno->Berzerk) {
+#else
 			if (techno->Can_Attack_Now() && techno->Can_Deploy_Now() && !techno->Berzerk) {
+#endif
 				InfantryClass * infantry = (object->RTTI == RTTI_INFANTRY) ? (InfantryClass *)object : NULL;
 				UnitClass * unit = (object->RTTI == RTTI_UNIT) ? (UnitClass *)object : NULL;
 				if (infantry && infantry->FUN_005224E0() && deployed && undeployed && infantry->Is_Deploying()) {

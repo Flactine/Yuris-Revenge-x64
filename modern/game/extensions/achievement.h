@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "extension.h"
+#include "ini_keys.h"
+#define YR_ACHIEVEMENT_SERVICE "yr.achievement.record"
+#pragma pack(push,8)
+typedef struct YR_ImmediateRecordV1 {
+    uint32_t match[4], sequence;
+    int32_t parameter, frames, cash;
+} YR_ImmediateRecordV1;
+typedef struct YR_AchievementV1 {
+    uint32_t struct_size;
+    // Read only registered local profile operations. Null clears all data.
+    int32_t (__cdecl *configure)(const YR_SidebarConfigV2*,YR_ListEntriesV1);
+    // No profile I/O. Zero if the immediate operation is not available.
+    int32_t (__cdecl *accept)(const char* id);
+    // Local profile only. Results must never affect simulated outcomes.
+    // One unique sequence per accepted operation. Inputs borrowed for the call.
+    int32_t (__cdecl *record)(const char* id,const YR_ImmediateRecordV1*);
+} YR_AchievementV1;
+typedef struct YR_AchievementStatsV1 {
+    YR_AchievementV1 base;
+    // Optional tail. Signed point total and confirmed native losses at trigger time.
+    int32_t (__cdecl *record_stats)(const char*,const YR_ImmediateRecordV1*,int32_t,int32_t,int32_t);
+} YR_AchievementStatsV1;
+enum { YR_RECORD_IMMEDIATE=1,YR_RECORD_WIN,YR_RECORD_LOSS,YR_RECORD_END };
+typedef struct YR_AchievementTimingV1 {
+    YR_AchievementStatsV1 base;
+    // Returns zero for unsupported IDs. The host keeps delayed requests
+    // through save/load. The caller owns the event for this call only.
+    int32_t (__cdecl *timing)(const char*);
+    int32_t (__cdecl *finish)(const char*,const YR_ImmediateRecordV1*,int32_t,int32_t,int32_t,int32_t won);
+} YR_AchievementTimingV1;
+// Host supplies one animation identity per match and releases it on destruction.
+// Type names are borrowed for the call. Only a counted landing returns one.
+enum { YR_SPAWN_SOURCE=1, YR_SPAWN_LANDED=2, YR_SPAWN_RELEASE=3 };
+typedef struct YR_SpawnObservationV1 {
+    uint32_t struct_size, phase;
+    uint64_t animation;
+    int32_t local_house, owner, source_owner;
+    const char *type, *source_type;
+} YR_SpawnObservationV1;
+typedef struct YR_AchievementSpawnV1 {
+    YR_AchievementTimingV1 base;
+    int32_t (__cdecl *observe_spawn)(const YR_SpawnObservationV1*);
+} YR_AchievementSpawnV1;
+#pragma pack(pop)

@@ -549,8 +549,14 @@ void BuildingTypeClass::Fetch_Z_Data(void)
 }
 
 // FUNCTION: GAMEMD 0x0045E970
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/load_probe.h"
+#endif
 void BuildingTypeClass::Init(TheaterType theater)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Local::LoadProbe::Scope buildingArt{FrameCost::Local::LoadProbe::Buildings};
+#endif
 	Fetch_Z_Data();
 	PowerOffShapes = FileSystem::LoadFile("POWEROFF.SHP", false);
 	WrenchShapes = FileSystem::LoadFile("WRENCH.SHP", false);

@@ -47,6 +47,17 @@ class InfantryClass : public FootClass
 		unsigned char : 8;
 		int unknown_int_6E8;
 		int unused_6EC;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int AutoDeployCell, AutoDeployOwner;
+		unsigned AutoDeployDeadline;
+		// NavCom owns the actual reference and is restored by the native loader.
+		// IDs only validate the two parties during a timed entry.
+		int CaptureFrames, CaptureBegan, CaptureBy, CaptureSite, CaptureFrom;
+		bool Wait_At_Entrance();
+		bool Same_Capture_Order() const;
+		void Plan_Deploy(Cell dest,unsigned duration);
+		void Check_Planned_Deploy();
+#endif
 
 		InfantryClass(InfantryTypeClass const * type = NULL, HouseClass * house = NULL);
 		InfantryClass(NoInitClass const & x) : BASECLASS(x), Comment(x) {};

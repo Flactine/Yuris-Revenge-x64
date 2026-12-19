@@ -13,6 +13,11 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "game/vector_font.h"
+#include "game/extensions/companion_ui.h"
+#include "game/extensions/service_lookup.h"
+#include "ccini.h"
+#include "ccfile.h"
+#include <algorithm>
 #endif
 #include "rgb.h"
 
@@ -362,6 +367,54 @@ BitFont* YR::Spawn::OpenBitmapFont(bool spawned)
 }
 #endif
 
+#if defined(YR_X64_DX11)
+namespace {
+bool Companion_Font(YR::Text::LegacyOptions& options)
+{
+	const auto* hud = GameExtensions::Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
+	if (!hud || !hud->hidden) return false;
+	const GameExtensions::ConfigView config(nullptr,"");
+	char value[32]{};
+	if (!config.read(config.context,YR_INI_PLAYER,"Kaleidoscope","VecText.Enable",value,sizeof(value)) ||
+		(*value!='1' && *value!='y' && *value!='Y' && *value!='t' && *value!='T' && _stricmp(value,"on"))) return false;
+	// UIMDINI is normally loaded only after the first side is selected.
+	// Read the same UI source once when building the font, never on a blit.
+	CCINIClass ui;
+	CCFileClass file("UIMD.INI");
+	if (file.Is_Available() && ui.Load(file,false,false)) ui.Load_Includes("UIMD.INI");
+	if (!ui.Get_Bool("VecText","Render",true)) return false;
+	options.pixels = std::clamp(ui.Get_Int("VecText","FontPx",0),0,40);
+	options.digitTracking = ui.Get_Int("VecText","DigitTrack",0);
+	const int cap = std::clamp(ui.Get_Int("VecText","CreditPx",0),0,40);
+	options.creditPixels = cap ? (std::max)(4,cap) : 11;
+	options.creditOffset = std::clamp(ui.Get_Int("VecText","CreditDY",0),-8,8);
+	options.menu = ui.Get_Bool("VecText","MenuTake",false);
+	options.tipBox = ui.Get_Bool("VecText","TipBox",false);
+	options.brief = ui.Get_Bool("VecText","BriefOwn",false);
+	options.briefWidth = std::clamp(ui.Get_Int("VecText","BriefWidth",620),0,4000);
+	options.briefLine = std::clamp(ui.Get_Int("VecText","BriefLine",130),0,300);
+	options.briefTrack = std::clamp(ui.Get_Int("VecText","BriefTrack",2),0,12);
+	options.proportional = ui.Get_Bool("VecText","BriefAdv",true);
+	options.mark = ui.Get_Bool("VecText","BriefMark",true);
+	char face[128]{};
+	ui.Get_String("VecText","FontFace","simhei.ttf",face,sizeof(face));
+	wchar_t name[128]{};
+	if (*face && !strpbrk(face,"/\\:") && MultiByteToWideChar(CP_ACP,0,face,-1,name,128)) {
+		const auto* ext = wcsrchr(name,L'.');
+		if (ext && (!_wcsicmp(ext,L".ttf") || !_wcsicmp(ext,L".ttc"))) {
+			if (GetFileAttributesW(name)!=INVALID_FILE_ATTRIBUTES) options.file=name;
+			else {
+				wchar_t windows[MAX_PATH]{};
+				const auto n = GetWindowsDirectoryW(windows,MAX_PATH);
+				if (n && n<MAX_PATH) options.file=std::wstring(windows)+L"\\Fonts\\"+name;
+			}
+		}
+	}
+	return true;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004354D0
 void Create_Font(void)
 {
@@ -371,7 +424,8 @@ void Create_Font(void)
 	BitFont::Instance = new BitFont("GAME.FNT");
 #endif
 #if defined(YR_X64_DX11)
-	YR::Text::Configure();
+	YR::Text::LegacyOptions legacy;
+	YR::Text::Configure(Companion_Font(legacy) ? &legacy : nullptr);
 #endif
 }
 

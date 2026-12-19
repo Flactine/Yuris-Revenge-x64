@@ -34,12 +34,17 @@
 #include <charconv>
 #include <cstring>
 #include <string_view>
+#include <map>
+#include <string>
 
 namespace GameExtensions::MapRules {
 namespace {
 using Entry = NativeSave::VariableEntry;
 using List = std::vector<Entry>;
 NativeSave::VariableState state;
+// The native flag array stores neither sparse IDs nor long names. Preserve
+// names while decoding declarations, never by scanning on a HUD refresh.
+std::map<std::string,int,std::less<>> names[2];
 const PhobosMapVariablesV1* service{};
 uint64_t digest{};
 uint32_t liveWord{}, raidFlags{};
@@ -103,7 +108,9 @@ void ReadList(List& list, const CCINIClass* ini)
     if (!ini) return;
     list.reserve(ini->Entry_Count("VariableNames"));
     bool ordered = true;
-    Declarations(*ini,[&](int index, std::string_view, int value) {
+    auto& symbols=names[&list==&state.scope[1]];
+    Declarations(*ini,[&](int index, std::string_view name, int value) {
+        symbols.insert_or_assign(std::string(name),index);
         if (!list.empty() && index <= list.back().index) ordered = false;
         list.push_back({index,value});
     });
@@ -207,6 +214,8 @@ void Clear()
     ScriptLists::Clear();
     digest = 0;
     liveWord = 0;
+    names[0].clear();
+    names[1].clear();
     state.scope[0] = List{};
     state.scope[1] = List{};
 }
@@ -230,8 +239,18 @@ void Configure(CCINIClass* map)
     const auto* provider = Api();
     const auto version = NativeSave::VariableVersion();
     if (!version || (snapshot && snapshot->header.mapVersion != version)) return;
+    names[0].clear();
+    names[1].clear();
     if (snapshot) {
         state = std::move(snapshot->variables);
+        // Restore only names. Values always come from the loaded ledger.
+        const auto restore=[](const CCINIClass* ini,bool global) {
+            if (ini) Declarations(*ini,[&](int id,std::string_view name,int) {
+                if (Find(global,id)) names[global].insert_or_assign(std::string(name),id);
+            });
+        };
+        restore(map,false);
+        restore(RuleINI,true);
     } else {
         ReadList(state.scope[0],map);
         ReadList(state.scope[1],RuleINI);
@@ -298,7 +317,22 @@ const int32_t* TimerVariable(bool global, int index)
     const auto* entry = Find(global,index);
     return entry ? &entry->value : nullptr;
 }
+int NamedIndex(bool global,const char* key)
+{
+    if (!Active() || !key || !*key) return -1;
+    const auto& list=names[global];
+    const auto it=list.find(key);
+    return it==list.end() ? -1 : it->second;
+}
 bool Get(bool global,int index,int& value) { return Active() && Read(nullptr,global,index,&value); }
+bool Set(bool global,int index,int value)
+{
+    if (!Active()) return false;
+    auto* entry=Find(global,index);
+    if (!entry) return false;
+    Change(global,*entry,value);
+    return true;
+}
 bool SetFlag(bool global,int index,bool value,bool& previous)
 {
     if (!Active()) return false;

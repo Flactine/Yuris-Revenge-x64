@@ -8,6 +8,7 @@
 #include "game/shroud_changes.h"
 namespace Game { extern int ObserverMode; }
 #include "game/spawn_playback.h"
+#include "game/extensions/observer_sight.h"
 #include "game/spysat_cells.h"
 #include "game/map_pack.h"
 #include "game/extensions/techno_policy.h"
@@ -890,6 +891,19 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			count -= RadiusCount[sightrange - 3];
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* observer=GameExtensions::ObserverCards::trackSight && !unfog ?
+		GameExtensions::ObserverCards::Capture(house) : nullptr;
+	const int nativeCount=count;
+	const int viewer=observer ? int(house->HeapID) : -1;
+	// A spectator tracks complete disks, including the inner cells skipped
+	// by incremental native reveals. Keep native writes on the original rim.
+	if (observer) {
+		count=RadiusCount[sightrange];
+		ptr=&Unsorted::CellSpreadTable[0];
+		ptr2=&OcclusionOffset[0];
+	}
+#endif
 	ptr2--;
 
 	if (house != NULL && PlayerPtr != NULL) {
@@ -909,9 +923,13 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!observer && house!=PlayerPtr) return;
+#else
 	if (house != PlayerPtr) {
 		return;
 	}
+#endif
 
 	while (count--) {
 		Cell newcell;
@@ -930,6 +948,19 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			if (Map[*ptr2 + offcell].Height > cell_height + 3) continue;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (observer) {
+			const int offset=newcell.X+MAP_CELL_W*newcell.Y;
+			if (unsigned(newcell.X)<MAP_CELL_W && unsigned(newcell.Y)<MAP_CELL_H &&
+				observer[offset].Change(increase)) {
+				using namespace GameExtensions::ObserverCards;
+				const unsigned mask=1u<<viewer;
+				Changed(offset,mask,increase);
+				if (viewed>=0 && (participants&mask) && TacticalMap) cellptr->Register_As_Dirty();
+			}
+			if (house!=PlayerPtr || count>=nativeCount) continue;
+		}
+#endif
 		int cx = cellptr->CellID.X;
 		int cy = cellptr->CellID.Y;
 		cellptr->IsToFog = false;

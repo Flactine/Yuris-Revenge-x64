@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "placing.h"
+#include "rule_views.h"
 #include "placing_api.h"
 #include "service_lookup.h"
 #include "rules_session.h"
@@ -19,6 +20,9 @@
 #include "builtype.h"
 #include "foot.h"
 #include "unit.h"
+#include "animtype.h"
+#include "infatype.h"
+#include <charconv>
 #include "unittype.h"
 #include <unordered_map>
 #include "cell.h"
@@ -40,6 +44,7 @@ struct Request {
     uint32_t started;
 };
 std::vector<Request> pending;
+std::unordered_map<const TechnoTypeClass*,Visual> visuals;
 bool enabled{},autoEnabled{};
 int replaying=-1;
 
@@ -265,13 +270,20 @@ BuildingClass* Resolve(HouseClass& h,const Request& r) {
 bool EndAuto(const MissionClass& actor) {
     return !automatic.empty() && automatic.erase(&actor)!=0;
 }
-bool DeployPreview(const UnitClass& u,const Cell& origin) {
+BuildingTypeClass* Deployment(const UnitClass& u,const Cell& center) {
     auto* t=u.Class ? u.Class->DeploysInto : nullptr;
+    const auto* view=t ? RuleViews::Type(t) : nullptr;
+    if (!view || (!view->deploy_water && !view->deploy_land) || !Map.In_Radar(center)) return t;
+    auto* selected=Map[center].Land_Type()==LAND_WATER ? view->deploy_water : view->deploy_land;
+    return selected ? selected : t;
+}
+bool DeployPreview(const UnitClass& u,const Cell& origin) {
+    auto* t=Deployment(u,u.PositionCell);
     return t && u.House && Eligible(*t,*u.House) && AutoApi() &&
         Scan(*u.House,*t,origin,nullptr,&u)==State::Waiting;
 }
 int DeployDelay(UnitClass& u) {
-    auto* t=u.Class ? u.Class->DeploysInto : nullptr;
+    auto* t=Deployment(u,u.PositionCell);
     const auto* api=t && Ordinary(*t) ? AutoApi() : nullptr;
     if (!api || !u.House || u.CurrentMission!=MISSION_UNLOAD) {
         EndAuto(u);
@@ -301,7 +313,62 @@ int AIDelay(const MissionClass& actor) {
     return it==automatic.end() ? 0 : int(it->second.delay);
 }
 
+void BindVisual(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
+{
+    if (!cfg.read || !RulesActive()) return;
+    const bool unit=type.Fetch_RTTI()==RTTI_UNITTYPE;
+    if (unit) {
+        if (!static_cast<const UnitTypeClass&>(type).DeploysInto) return;
+    } else if (type.Fetch_RTTI()!=RTTI_INFANTRYTYPE || !static_cast<const InfantryTypeClass&>(type).IsEngineer) return;
+    Visual style{};
+    auto read=[&](const char* section,const char* key,char (&field)[128]) {
+        char text[128]{};
+        if (!cfg.read(cfg.context,YR_INI_MAP,section,key,text,sizeof text) &&
+            !cfg.read(cfg.context,YR_INI_RULES,section,key,text,sizeof text)) return;
+        text[sizeof text-1]=0;
+        if (_stricmp(text,"none")==0) *text=0;
+        strcpy_s(field,text);
+    };
+    if (unit) {
+        char animation[128]{};
+        read("General","DeployPlanning.Anim",animation);
+        read(type.Name(),"DeployPlanning.Anim",animation);
+        if (*animation) style.anim=int(AnimTypeClass::From_Name(animation));
+        auto apply=[&](const char* section) {
+            read(section,"DeployPreview.PlaceImage",style.shape);
+            read(section,"DeployPreview.PlacePalette",style.palette);
+            char text[128]{};
+            read(section,"DeployPreview.Offset",text);
+            const char* p=text;
+            const char* end=p+strlen(p);
+            // Each of the three authored components can inherit independently.
+            for (int* component:{&style.x,&style.y,&style.z}) {
+                while (p!=end && (*p==' ' || *p=='\t' || *p=='+')) ++p;
+                int value{};
+                auto parsed=std::from_chars(p,end,value);
+                if (parsed.ec==std::errc{}) *component=std::clamp(value,-8192,8192);
+                p=std::find(p,end,',');
+                if (p==end) break;
+                ++p;
+            }
+        };
+        apply("AudioVisual");
+        apply(type.Name());
+    } else {
+        read(type.Name(),"Engineer.CaptureProgress.SHP",style.shape);
+        read(type.Name(),"Engineer.CaptureProgress.Palette",style.palette);
+    }
+    if (*style.shape || *style.palette || style.anim>=0 || style.x || style.y || style.z)
+        visuals.insert_or_assign(&type,style);
+}
+const Visual* Style(const TechnoTypeClass* type)
+{
+    if (visuals.empty() || !RulesActive()) return nullptr;
+    const auto it=visuals.find(type);
+    return it==visuals.end() ? nullptr : &it->second;
+}
 void Clear() {
+    visuals.clear();
     automatic.clear();
     for (const auto& job:pending) ClearCopy(job.product);
     pending.clear();

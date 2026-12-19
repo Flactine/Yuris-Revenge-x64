@@ -1,0 +1,35 @@
+# 编号	建议	操作	清单编号	先查的服务	源码锚点 (引擎扩展目录，文件@函数)	验收问题
+G01	新增时机候选	护盾从有值变为破盾	K2.6 N005 A074	yr.shield.policy Phobos.MapEvents	shields.inc@Damage map_events.cpp@Evaluate	伤害结算有旧值和新值，核查能否在非零降到零时只通知一次。显示只读盾值，不应承担触发。
+G02	新增时机候选	效果从旧对象转交新对象	K7.5 K10.1 I004 N001	phobos.attach_effect yr.unit.policy	attach_runtime.inc@Apply unit_spawn.cpp@GiftTick	核查旧对象移除前能否按来源移交实例、层数和剩余时间，生成失败须保留原实例。
+G03	新增时机候选	乘员换乘、落地与失败恢复	K4.1 K7.5 K10.13 X089 N094 N073 F113	yr.counter.policy yr.unit.policy Phobos.TeamLoad	counter_slots.inc@Roster observation_runtime.inc@Lift	已有槽位和吊运逻辑。核查移出原容器、落地和转属失败的恢复时点，快速进出规则单独处理。
+G04	新增时机候选	限时建造许可和撤销	K12.1 K13.3 N076	yr.production.gate Phobos.BuildLimits yr.counter.policy	counter_runtime.cpp@effect counter_runtime.cpp@MissionPage	检查能否按玩家、类型、授权来源登记及撤销，并让侧栏和实际下单一致。建造限额只是一条独立限制。
+G05	新增时机候选	地格承重失效与通行更新	K14.1 N017	yr.environment.effects	terrain_layers.h@Damage environment_runtime.inc@change	区分地格覆写和实际通行变化。核实承重触发后能否同步寻路、占位与受影响对象。可摧毁障碍只有寻路更新可能共用。
+E01	扩展现有契约候选	计数器读取对象状态及上限	K10.2 K10.12 U003 U005 X112	yr.techno.reader yr.counter.policy yr.health_bar	counter_runtime.cpp@sample shields.inc@Read	已有属性采样、生命和盾值。先列缺失的字段、上限和引用对象，区分显示快照与模拟查询。
+E02	扩展现有契约候选	武器槽的弹药和装填状态	K10.10 N109 N114 N150 U034 X118	yr.counter.policy yr.weapon.policy	counter_runtime.cpp@sample counter_runtime.cpp@Run	核实原生弹药与共享弹匣谁负责扣除，机场中断、手动装填、命中变更各自何时生效。
+E03	扩展现有契约候选	连发序号与挂载武器冷却	K8.11 K9.2 K10.9 N110 N171 F192	yr.observation.policy yr.weapon.policy yr.counter.policy	observation_runtime.inc@BurstTick observation_runtime.inc@FireExtras	核实能否区分本轮、当前发、挂载层和击杀来源。随机延迟不能再次扣同一个冷却。
+E04	扩展现有契约候选	部署预览复用实际地基和落点	K4.2 K5.4 U009 N016 N024 X044	yr.construction.core Phobos.ExtendedBuildingPlacing	unit_spawn.cpp@CanPlanDeployment core_delivery.cpp@CanDeploy	已有放置决策。核实悬停时能否只读取得最终形态、地基、阻挡原因，提交时重验。
+E05	扩展现有契约候选	插件订单绑定宿主和出口	K5.3 K5.4 K5.5 N019 X027 X171	yr.production.dispatch yr.construction.core yr.unit.policy	core_delivery.cpp@Producer core_delivery.cpp@Launch	核实独立订单能否保存目标建筑、出口和取消状态，建筑易主后由原付款方收退款。
+E06	扩展现有契约候选	心控关系移交与释放	K7.6 K10.14 N112 N135 X070	yr.counter.policy yr.unit.policy	counter_slots.inc@CanLink counter_slots.inc@Transfer	已完成控制可移交。核实未完成贡献、换型和解除是否需要同一份来源记录。不要合并为直接改所属。
+E07	扩展现有契约候选	观战视野历史恢复和雷达显示	K3.4 X138 X110 F108	yr.scenario.display yr.control.policy	observer_sidebar.inc@Shade	检查观察对象切换和读档后能否复用探索状态，雷达与战场取同一视角，不能写回模拟。
+E08	扩展现有契约候选	超武授予期限与隐藏建筑交付	K13.2 K13.5 K13.6 X130	yr.counter.policy yr.super.action	counter_runtime.cpp@effect protocol_panel.inc@DispatchChoice	实体投放与临时授予已有实现。核查永久授权、隐藏建筑的注册和撤销。X130 只依赖资格展示，不能据此推断两边都需要交付能力。
+E09	扩展现有契约候选	精确落点和持续来源	K10.11 K10.12 N001	yr.counter.policy yr.observation.policy	counter_runtime.cpp@source_live observation_runtime.inc@Hit	核查爆心与受击者位置的区别，来源失效逐个清理，避免一个来源覆盖其他来源。
+R01	复用优先	协议面板与选中栏联动	K13.2 K13.3 X130 X103	Kaleidoscope.HUD Phobos.SelectedDisplay yr.counter.policy	protocol_panel.inc@DispatchChoice	已有协议状态、打开回调和购买重验。先核实提供端是否填充回调，避免再造一套结算。
+R02	复用优先	共享资源提示和费用预览	K10.3 K10.6 K10.7 U019 U057	yr.counter.policy yr.production.cash Phobos.Tooltips	counter_runtime.cpp@noticeAt	复用只读报价与到账后的显示位置。先验证归属、语言和可见性，不能由绘制触发入账。
+R03	复用优先	航空增援的起点和航向	K12.3 F038	Phobos.AirportExit yr.aircraft.heading	-	先验已有距离和方向字段。交叉队形与贴地制导另查飞行任务，不沿用订单出口作为飞行控制。
+R04	复用优先	侧栏资源查找与缺图回退	K3.5 K3.7 U047 U056 X105	yr.loose.assets yr.sidebar.yard_skin yr.loadscreen	-	先验资源作用域、素材类型、优先级与失效。不能仅因同为图片就共用载入生命周期。
+R05	复用优先	协议与阈值触发附加效果	K10.1 K13.3 I001 I002 N001	phobos.attach_effect yr.counter.policy	observation_runtime.inc@ApplyPhobosEffect observation_runtime.inc@RemovePhobosEffect	先复用按来源挂摘，再核实触发目标和持续性。相同名称的不同来源不能互删。
+R06	复用优先	光照混合和恢复	K14.2 X069 F174	yr.environment.effects	environment_runtime.inc@OverrideTint environment_runtime.inc@Fired	检查已有叠加、失效和读档。有真实调用方再决定是否提供对外开始和结束。
+R07	复用优先	空闲生产与自动放置	K5.4 K5.5 N025 X146 X170	yr.construction.ai yr.production.dispatch Phobos.ExtendedBuildingPlacing	core_delivery.cpp@LaunchAI	核对现有派单、选址与重试。优先级和目标选择先留在扩展内。
+R08	复用优先	任务进度与简报	K2.8 K12.1 K10.8 U016	yr.mission.display yr.brief Phobos.Mission	counter_runtime.cpp@MissionPage	复用只读任务快照，未知私有变量保留待核。奖惩和预付操作与显示分开。
+D01	分开核对	观察遮罩与模拟揭图	K3.4 N155 N158	yr.scenario.display	observer_sidebar.inc@Shade	前者只决定画面，后者改变阵营模拟状态。
+D02	分开核对	水下目标与钻地移动	K7.2 N100 X047 X048 F134	yr.unit.policy yr.weapon.policy	-	潜深、桥下通行和钻地高度属于不同移动条件。只共享基础坐标。
+D03	分开核对	盘旋待命与机场朝向	K7.3 F021 F037 F051	yr.aircraft.heading Phobos.AirportExit	-	盘旋中心与半径按飞行任务更新。机场朝向只在出厂或停靠时取值。
+D04	分开核对	资源到账与伤害飘字	K10.7 M003 U024 X113	yr.production.cash yr.counter.policy	counter_runtime.cpp@noticeAt	可以共用绘制，入账与实际受伤的来源、过滤和合并窗口不同。
+D05	分开核对	心控槽与索敌、动画	K10.14 F014 F111 N140	yr.counter.policy yr.observation.policy	counter_slots.inc@CanLink	槽位占用是模拟状态，选目标与动画只能消费各自需要的部分。
+D06	分开核对	拖动列队和框选优先级	K4.3 U008 N098	yr.selection.filter yr.unit.policy	-	一次是选中谁，另一次是向已选单位分配位置，不能用同一个回调决定。
+E10	扩展现有契约候选	驻军按乘员指挥和退出	K6.3 A004	yr.unit.policy yr.counter.policy	garrison_runtime.inc@Independent	核查混驻单位能否各自选择目标和按所属方撤出。预约诊断只能读结果，不能代替操作。
+R09	复用优先	矿种采集与卸矿结算	K10.4 F152 X149 F160	yr.counter.policy yr.cargo.display	counter_runtime.cpp@Gather counter_runtime.cpp@Unload	按矿种读取余量和接收上限，矿源更新、步兵指令及重选矿点另核时机。
+R10	复用优先	小队成员移除与继任	K7.1	yr.unit.policy yr.selection.filter	unit_spawn.cpp@MemberRemoved	先在现有移除和选中路径核实能否交接，不能把 AI 小队脚本当作同一成员关系。
+R11	复用优先	控制方切换后的界面恢复	K1.3	yr.control.policy yr.sidebar.yard_skin	-	验证换肤和切换后重新绑定，完整重载先做实机验证。
+R12	复用优先	冻结和转属后的效果恢复	K9.1 N001	yr.observation.policy phobos.attach_effect	observation_runtime.inc@Frozen	检查原有冻结和所有权变化是否已能维护对应效果。
+R13	复用优先	探照灯可见区域裁剪	K14.3	yr.environment.effects	environment_runtime.inc@Draw	逐像素精度属于绘制实现，补实机对照后再决定是否需要公开数据。

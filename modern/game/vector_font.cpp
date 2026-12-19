@@ -50,8 +50,11 @@ struct RunChar {
 };
 struct Layout {
     String text;
+    LayoutRole role{};
     int wrap{}, tab{}, spacing{}, line{}, base{}, width{}, height{};
     std::vector<RunChar> chars;
+    // Dynamic text must never consume permanent CSF style IDs.
+    std::vector<Style> inlineStyles;
     std::vector<Line> lines;
     struct Gradient { unsigned length{}, next{}; };
     std::vector<Gradient> gradients;
@@ -78,6 +81,8 @@ struct Font {
     Style active;
     int fallback = -1, chinese = -1, latin = -1, digits = -1, punctuation = -1;
     bool sized{}, legacyWidths{};
+    LegacyOptions legacy{};
+    bool useLegacy{};
     Layout layouts[16];
 
     int Select(wchar_t ch) const
@@ -235,9 +240,7 @@ bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsign
             reinterpret_cast<IUnknown**>(fresh->factory.GetAddressOf())))) return false;
     fresh->legacyWidths = legacyWidths;
     if (file && *file && !fresh->LoadFile(file, faceIndex, fresh->primary.file)) {
-        OutputDebugStringW(L"YR-Font.ini: failed to load font file: ");
-        OutputDebugStringW(file);
-        OutputDebugStringW(L"\n");
+        OutputDebugStringW(L"Vector font file unavailable. Trying the configured family.\n");
     }
     if (family && *family) fresh->LoadFamily(family, weight >= 1 && weight <= 999 ? weight : 400, fresh->primary.system);
     if (!fresh->primary.file && !fresh->primary.system) return false;
@@ -306,11 +309,22 @@ Sections Settings()
 }
 }
 
-void Configure()
+void Configure(const LegacyOptions* fallback)
 {
     Close();
     auto ini = Settings();
     auto& main = ini[L"Font"];
+    // An explicit native setting (including Enabled=no) always wins.
+    if (fallback && !main.contains(L"Enabled")) {
+        if (Open(L"Microsoft YaHei UI",fallback->file.c_str(),0,400)) {
+            font->primary.size = fallback->pixels ? std::clamp(fallback->pixels,4,40) : 0;
+            font->sized = true;
+            font->useLegacy = true;
+            font->legacy = *fallback;
+            font->legacy.digitTracking = std::clamp(fallback->digitTracking,-8,8);
+        }
+        return;
+    }
     if (!Yes(main[L"Enabled"])) return;
     main.try_emplace(L"Family", L"Microsoft YaHei UI");
     if (!Open(main[L"Family"].c_str(), main[L"File"].c_str(), Number(main[L"FaceIndex"],0,65535),
@@ -356,6 +370,16 @@ void Configure()
 }
 
 bool Enabled() { return font != nullptr; }
+const LegacyOptions* Legacy() { return font && font->useLegacy ? &font->legacy : nullptr; }
+static thread_local LayoutRole currentRole{};
+LayoutScope::LayoutScope(LayoutRole role) : previous(currentRole) { currentRole = Legacy() ? role : LayoutRole::Normal; }
+LayoutScope::~LayoutScope() { currentRole = previous; }
+int CounterY(int y)
+{
+    const auto* settings = Legacy();
+    return settings && y >= 0 && y < 16 ?
+        std::clamp(y + settings->creditOffset,0,std::max(0,16-settings->creditPixels)) : y;
+}
 bool HasPrivateFile() { return font && font->primary.file.Get(); }
 
 const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
@@ -368,6 +392,7 @@ const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
     if (f->active.size) height = f->active.size;
     else if (face.size) height = face.size;
     else if (f->primary.size) height = f->primary.size;
+    if (currentRole == LayoutRole::Counter) height = std::min(height,f->legacy.creditPixels);
     uint64_t key = ch | (uint64_t(height)<<16) | (uint64_t(id+1)<<24) |
         (uint64_t(f->active.italic)<<32) | (uint64_t(f->legacyWidths ? legacyWidth : 0)<<33);
     const auto bucket = [](uint64_t value) { return (value * 0x9e3779b97f4a7c15ULL) >> 48; };
@@ -584,6 +609,53 @@ struct Scope {
     ~Scope() { f.active = saved; }
 };
 
+// Returns the number of hidden UTF-16 units. Keep malformed codes and
+// unresolved variables visible. Caller already checked the introducer.
+int InlineCode(std::wstring_view s, Style& style)
+{
+    if (s.size() < 2) return 0;
+    const auto hex = [](wchar_t c) {
+        if (c >= '0' && c <= '9') return int(c-'0');
+        const int lower = c | 32;
+        return lower >= 'a' && lower <= 'f' ? lower-'a'+10 : -1;
+    };
+    const bool section = s[0] == L'\xa7';
+    if (section) {
+        constexpr int palette[] = {
+            0x0000,0x0015,0x0540,0x0555,0xA800,0xA815,0xFD40,0xAD55,
+            0x52AA,0x52BF,0x57EA,0x57FF,0xFAAA,0xFABF,0xFFEA,0xFFFF};
+        if (const int color = hex(s[1]); color >= 0) {
+            style = {};
+            style.color = palette[color];
+            return 2;
+        }
+        switch (s[1] | 32) {
+        case 'r': style = {}; return 2;
+        case 'l': style.bold = true; return 2;
+        case 'm': style.strike = true; return 2;
+        case 'n': style.underline = true; return 2;
+        case 'k': return 2;
+        case 'y':
+            if (s.size() < 4 || unsigned(s[2]-'0') > 9 || unsigned(s[3]-'0') > 9) return 0;
+            style = {}; // Outside the map panel VecText restores the caller's ink.
+            return 4;
+        case 'x': break;
+        default: return 0;
+        }
+    }
+    const int end = section ? 6 : 7;
+    if (s.size() < size_t(end)) return 0;
+    int rgb = 0;
+    for (int i = section ? 2 : 1; i < end; ++i) {
+        const int digit = hex(s[i]);
+        if (digit < 0) return 0;
+        rgb = (rgb << 4) | digit;
+    }
+    style = {};
+    style.color = section ? rgb : ((rgb>>8)&0xf800) | ((rgb>>5)&0x7e0) | ((rgb>>3)&31);
+    return end;
+}
+
 Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
 {
     if (!font || &face != BitFont::Instance || !face.InternalPTR || !text || !*text) return nullptr;
@@ -594,12 +666,14 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
     auto& out = f.layouts[hash % std::size(f.layouts)];
     const int base = face.InternalPTR->FontHeight;
     const int spacing = face.State_2C;
-    const int line = face.field_1C;
+    const bool brief = currentRole == LayoutRole::Brief;
+    const int line = brief ? std::max(face.field_1C,(base*f.legacy.briefLine+50)/100) : face.field_1C;
     const int tab = std::max(1,face.Unknown_28);
-    if (out.wrap == wrap && out.base == base && out.line == line && out.tab == tab &&
+    if (out.role == currentRole && out.wrap == wrap && out.base == base && out.line == line && out.tab == tab &&
         out.spacing == spacing && out.text == value) return &out;
     Scope restore(f);
     out.text = value;
+    out.role = currentRole;
     out.wrap = wrap;
     out.line = line;
     out.spacing = spacing;
@@ -608,12 +682,30 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
     out.width = out.height = 0;
     out.lines.clear();
     out.chars.clear();
+    out.inlineStyles.clear();
     out.gradients.clear();
     int gradient = -1;
     f.active = {};
     unsigned style = 0;
+    const bool legacyCodes = f.useLegacy && currentRole != LayoutRole::FormattedPanel;
     for (int i = 0; text[i]; ++i) {
         wchar_t ch = text[i];
+        if (legacyCodes && (ch == L'\xa7' || ch == '#')) {
+            if (text[i+1] == ch) ++i;
+            else {
+                auto next = f.active;
+                if (const int n = InlineCode(value.substr(i),next)) {
+                    i += n-1;
+                    if (next != f.active && out.inlineStyles.size() < 64) {
+                        if (next.gradientEnd < 0) gradient = -1;
+                        style = MaxStyles + unsigned(out.inlineStyles.size());
+                        out.inlineStyles.push_back(next);
+                        f.active = next;
+                    }
+                    continue;
+                }
+            }
+        }
         if (ch == Marker && unsigned(text[i+1]-Base) < f.styles.size()) {
             style = text[++i]-Base;
             const auto& next = f.styles[style];
@@ -641,6 +733,10 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
             } else if (data) width = *data;
             else if (face.Pointer_8) width = *static_cast<unsigned char*>(face.Pointer_8);
             if (width) width += spacing + int(f.active.bold);
+            if (width && brief)
+                width = (f.legacy.proportional ? width : height) + f.legacy.briefTrack;
+            else if (width && ch >= '0' && ch <= '9' && f.legacy.digitTracking)
+                width = std::max(1,width+f.legacy.digitTracking);
         }
         if (gradient >= 0 && ch > 32) {
             ++out.gradients[gradient].length;
@@ -690,14 +786,14 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
         out.chars[run].runEnd = i+1;
         // Wrapping may rewind a word. Assign each glyph its color just once.
         if (item.gradient >= 0 && item.gradientInk < 0) {
-            const auto& s = f.styles[item.style];
+            const auto& s = item.style >= MaxStyles ? out.inlineStyles[item.style-MaxStyles] : f.styles[item.style];
             auto& span = out.gradients[item.gradient];
             out.chars[i].gradientInk = span.length <= 1 ? s.color :
                 Blend565(s.color,s.gradientEnd,255u * span.next++ / (span.length-1));
         }
         out.chars[i].right = next;
         x = next;
-        h = std::max(h,line+item.height-base);
+        h = std::max(h,brief ? std::max(item.height,(item.height*f.legacy.briefLine+50)/100) : line+item.height-base);
     }
     finish(total,x,h);
     return &out;
@@ -762,7 +858,8 @@ int Paint(BitFont& face, const wchar_t* text, int x, int y, int width, int heigh
             if (count < 0 || (count > 0 && drawn >= count)) return origin+line.width;
             const auto ch = text[item.offset];
             if (i == line.first || item.runEnd) {
-                f.active = item.style ? f.styles[item.style] : Style{};
+                f.active = item.style >= MaxStyles ? layout->inlineStyles[item.style-MaxStyles] :
+                    item.style ? f.styles[item.style] : Style{};
                 if (!shadowPass && f.active.Decorated()) {
                     runStart = pos;
                     runEnd = std::min(item.runEnd,line.last);

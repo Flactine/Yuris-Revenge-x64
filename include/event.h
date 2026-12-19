@@ -162,6 +162,11 @@ class EventClass
 			struct {
 				int			ID;
 				xCell			Where;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Local offline aiming only. Network and replay still use
+				// the original ID/Where payload and ignore this union tail.
+				xCell Direction;
+#endif
 			} Special;
 			struct {
 				signed char	Value;

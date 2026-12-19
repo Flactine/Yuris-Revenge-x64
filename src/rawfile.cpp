@@ -13,6 +13,7 @@
 #include <share.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "unicode_text.h"
+#include "game/extensions/loose_asset_index.h"
 static constexpr auto OpenGamePath = YR::Unicode::Open;
 #else
 #define OpenGamePath CreateFile
@@ -88,6 +89,9 @@ int RawFileClass::Open(int rights)
 	}
 
 	Rights = rights;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (rights==READ && GameExtensions::LooseAssets::Blocked(Filename)) return false;
+#endif
 
 	for (;;) {
 		switch (rights) {
@@ -128,6 +132,9 @@ bool RawFileClass::Is_Available(int forced)
 	if (Filename == NULL) return(false);
 
 	if (Is_Open()) return(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::LooseAssets::Blocked(Filename)) return false;
+#endif
 
 	if (forced) {
 		RawFileClass::Open(READ);

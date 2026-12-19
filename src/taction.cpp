@@ -7,6 +7,9 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/sidebar_scale.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/extensions/tactical_zoom.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -22,6 +25,7 @@
 #include "game/extensions/banners.h"
 #include "game/extensions/cinema.h"
 #include "game/extensions/yard_ui.h"
+#include "game/extensions/control_session.h"
 #include "game/extensions/service_lookup.h"
 #endif
 #include "globals.h"
@@ -343,7 +347,7 @@ void TActionClass::Read_INI(void)
 					if (*src) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						// Never resolve a truncated save label, scenario name or banner type.
-						if ((Action == 500 || Action == 611 || Action == 800 || Action == 801) && strlen(src) >= sizeof(Text)) break;
+						if ((Action == 500 || Action == 18020 || Action == 18030 || Action == 611 || Action == 800 || Action == 801) && strlen(src) >= sizeof(Text)) break;
 #endif
 						strncpy(Text, src, 0x1f);
 						Text[0x1f] = 0;
@@ -564,6 +568,9 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		case 600:
 			GameExtensions::DropCrate::Execute(*this, trig);
 			return true;
+		case 18020:
+			GameExtensions::Counters::Action(Text,house,TriggerRect.X,TriggerRect.Y,TriggerRect.Width);
+			return true;
 		case 500: case 513:
 			GameExtensions::MissionActions::Execute(*this);
 			return true;
@@ -575,6 +582,13 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 			return true; // Invalid targets must not interrupt later actions.
 		case 510: case 511: case 512: case 611:
 			return GameExtensions::MapActions::Execute(*this, trig);
+		case YR_TAKE_ACTION:
+		case YR_RETURN_ACTION:
+			GameExtensions::Control::Execute(int(Action),TriggerRect.X);
+			return true;
+		case 18030:
+			GameExtensions::Control::Record(Text,TriggerRect.X,TriggerRect.Width);
+			return true; // Profile failures must never interrupt simulation.
 		case YR_YARD_MAP_ACTION:
 			GameExtensions::Yard::MapAction(TriggerRect.X);
 			return true; // Local UI availability must never affect trigger completion.
@@ -2219,7 +2233,7 @@ int TActionClass::GetMode(TActionType action)
 		case 606: case 607: case 608: case 609: case 610:
 		case 505: case 506: case 510: case 512: case 513: case 600: case 802: return NEED_NUMBER;
 		case 511: return 0x2d;
-		case 500: case 611: case 800: case 801: return 0x27;
+		case 500: case 611: case 800: case 801: case 18030: return 0x27;
 		case 146: return 0x2e;
 		case 147: return 0xd;
 		case 148: case 149: return 0xa;
@@ -2381,7 +2395,7 @@ void TActionClass::Compute_CRC(CRCEngine & crc) const
 		crc(static_cast<const char*>(TechnoID));
 		crc(EffectLocation);
 	}
-	if (Action == 500 || Action == 611 || Action == 800 || Action == 801) crc(Text);
+	if (Action == 500 || Action == 18020 || Action == 18030 || Action == 611 || Action == 800 || Action == 801) crc(Text);
 	if (Action == 600) crc(TriggerRect.X);
 	if (Action == 800 || Action == 801 || Action == 513 || (Action >= 501 && Action <= 506) || (Action >= 606 && Action <= 610)) {
 		crc(TriggerRect.X);
@@ -2494,6 +2508,14 @@ bool TActionClass::TAction_EJECT_OCCUPANTS(HouseClass * , ObjectClass * , Trigge
 bool TActionClass::TAction_SWITCH_TAB(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
 	int tab = Data.Value;
+#if defined(YR_X64_DX11)
+	if (YR::Display::buildGrid.HandlesTabAction(tab,GameExtensions::RulesActive())) {
+		// Missing/empty categories leave selection alone. An unavailable
+		// visual target must not keep retrying the trigger.
+		YR::Display::Select_Overlay_Category(tab);
+		return true;
+	}
+#endif
 	if (tab >= 4 || tab < 0) {
 		return(false);
 	}

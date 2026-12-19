@@ -2,16 +2,33 @@
 #include "always.h"
 #include "geometry.h"
 #include "extension_sidebar.h"
+#if defined(YR_X64_DX11)
+#include "game/vector_font.h"
+#endif
 #include "extension_ui.h"
 #include "game/extensions/yard_ui.h"
+#include "observer_sidebar.h"
+#include "sea_coverage.h"
+#include "heading.h"
+#include "control_session.h"
 #include "cameo_order.h"
 #include "tooltip_ui.h"
 #include "extension_host.h"
 #include "service_lookup.h"
 #include "rules_session.h"
 #include "scenario_display.h"
+#include "techno_policy_api.h"
+#include "../performance_options.h"
 #include "factory_overlay.h"
 #include "health_bar.h"
+#include "engineer_alert.h"
+#include "engineer_rules.h"
+#include "infantry.h"
+#include "infatype.h"
+#include "builtype.h"
+#include "vox.h"
+#include "session.h"
+#include <cstdlib>
 #include "globals.h"
 #include "ccfile.h"
 #include "game/common_house.h"
@@ -38,6 +55,7 @@
 
 extern RGBClass DAT_00B0FA1C;
 extern CCINIClass RA2MDINI, UIMDINI, ArtINI;
+VoxType __fastcall Vox_From_Name(char const * name);
 
 namespace GameExtensions {
 namespace {
@@ -48,7 +66,7 @@ int32_t __cdecl Read(void* context, uint32_t source, const char* section, const 
     buffer[0] = 0;
     auto* ini = source == YR_INI_UI ? &UIMDINI : source == YR_INI_PLAYER ? &RA2MDINI :
         source == YR_INI_RULES ? RuleINI : source == YR_INI_ART ? &ArtINI :
-        source == YR_INI_MAP ? static_cast<CCINIClass*>(context) : nullptr;
+        source == YR_INI_MAP ? ConfigView::Map(context) : nullptr;
     if (!ini) return 0;
     // Find_Entry keys its one-section cache by caller address. Neither
     // pooled type names nor strings in an unloadable DLL are permanent.
@@ -85,7 +103,10 @@ void Draw(const YR_SidebarLabelV2& label)
         DSurface::Build_Hicolor_Pixel((label.rgb >> 16) & 255, (label.rgb >> 8) & 255, label.rgb & 255);
     const int align = label.alignment == YR_ALIGN_CENTER ? TPF_CENTER : label.alignment == YR_ALIGN_RIGHT ? TPF_RIGHT : 0;
     const Rect bounds = SidebarSurface->Get_Rect();
-    const Point2D position(SidebarSurface->Get_Width() / 2 + label.x, label.y);
+    Point2D position(SidebarSurface->Get_Width() / 2 + label.x, label.y);
+#if defined(YR_X64_DX11)
+    position.Y = YR::Text::CounterY(position.Y);
+#endif
     Fancy_Text_Print_Wide(L"%ls", SidebarSurface, &bounds, &position, color, TBLACK,
         TextPrintType(TPF_USE_GRAD_PAL | TPF_METAL12 | align), label.text);
 }
@@ -111,6 +132,68 @@ struct LocalDisplay {
     bool tabsHidden{};
 };
 LocalDisplay ui;
+
+// Local-only observation. The simulation and Phobos engineer repairs do not
+// consume this state. Never share it between viewers, restores or DLL epochs.
+struct EngineerSight {
+    uint64_t revision{};
+    int voice = -1;
+    unsigned interval{}, last{};
+    const HouseClass* viewer{};
+    std::unordered_set<const TechnoClass*> sources, seen;
+
+    void configure(const YR_SidebarConfigV2& config) {
+        *this = {};
+        const auto* api = Lookup<YR_EngineerRulesV1>(YR_ENGINEER_RULES_SERVICE, 1);
+        if (!api || !api->configure_type || !api->resolve) return;
+        constexpr auto section = "AudioVisual";
+        constexpr auto key = "EngineerDetected.EVA";
+        auto* map = ConfigView::Map(config.context);
+        // An empty map value disables the inherited voice.
+        if (map) map->Reset();
+        const bool overrideVoice = map && map->Is_Present(section, key);
+        char text[128]{};
+        if (!config.read(config.context, overrideVoice ? YR_INI_MAP : YR_INI_RULES,
+            section, key, text, sizeof(text))) return;
+        voice = Vox_From_Name(text);
+        if (voice < 0) return;
+        constexpr auto delay = "EngineerDetected.Interval";
+        if (config.read(config.context, YR_INI_MAP, section, delay, text, sizeof(text)) ||
+            config.read(config.context, YR_INI_RULES, section, delay, text, sizeof(text)))
+            interval = unsigned((std::max)(0L, std::strtol(text, nullptr, 10)));
+        revision = GameModule().ServiceRevision();
+    }
+
+    void place(const HouseClass& owner, const TechnoClass& object) {
+        if (&owner != viewer) return;
+        const auto* type = object.Techno_Type_Class();
+        if (type && type->SightRange > 0) sources.insert(&object);
+    }
+
+    void remove(const TechnoClass& object) {
+        if (!viewer) return;
+        sources.erase(&object);
+        seen.erase(&object);
+    }
+
+    bool visible(Coord position) const {
+        // The shroud also includes allies, previously explored cells and
+        // scripted reveals. Only the viewer's own active sight sources count.
+        // Their coordinates move continuously, sample on hostile engineer
+        // cadence instead of updating a second world grid on every move.
+        for (const auto* source : sources) {
+            if (source->House != viewer || !source->IsActive || source->Strength <= 0 || source->IsInLimbo) continue;
+            const auto* type = source->Techno_Type_Class();
+            if (!type || type->SightRange <= 0) continue;
+            const auto point = source->Get_Coord();
+            const double dx = double(point.X) - position.X, dy = double(point.Y) - position.Y;
+            const double range = double(type->SightRange) * CELL_LEPTON_W;
+            if (dx * dx + dy * dy <= range * range) return true;
+        }
+        return false;
+    }
+};
+EngineerSight sightings;
 
 void Sync(const HouseClass& player, Module& module)
 {
@@ -176,9 +259,43 @@ bool Working(const TechnoClass& t)
 }
 } // namespace
 
-YR_SidebarConfigV2 ConfigView(CCINIClass* map, const char* side)
+int EngineerAlert(const InfantryClass& infantry)
 {
-    return {side ? side : "", map, Read, Localize};
+    auto& s = sightings;
+    if (s.voice < 0 || Frame % 15 || !PlayerPtr || Session.MultiplayerObserver ||
+        s.revision != GameModule().ServiceRevision() || !infantry.Class || !infantry.Class->IsEngineer) return -1;
+    if (!infantry.House || !infantry.IsActive || infantry.Strength <= 0 || infantry.IsInLimbo ||
+        infantry.House->Is_Ally(PlayerPtr)) {
+        s.seen.erase(&infantry);
+        return -1;
+    }
+    if (s.viewer != PlayerPtr) {
+        s.sources.clear();
+        s.seen.clear();
+        s.viewer = PlayerPtr;
+        s.last = 0;
+        // Once on first eligible contact after activation, restore or viewer
+        // change. Earlier placements have no event to replay. Later changes
+        // use the same placement, transfer and removal events as harvesters.
+        for (int i = 0; i < Technos.Count(); ++i) {
+            const auto* t = Technos[i];
+            if (t && t->House == PlayerPtr && !t->IsInLimbo) s.place(*PlayerPtr, *t);
+        }
+    }
+    if (!s.visible(infantry.Get_Coord())) {
+        s.seen.erase(&infantry);
+        return -1;
+    }
+    const unsigned now = unsigned(Frame);
+    if (!s.seen.insert(&infantry).second || now == s.last || now - s.last < s.interval) return -1;
+    s.last = now;
+    return s.voice;
+}
+
+ConfigView::ConfigView(CCINIClass* map, const char* sideName)
+    : YR_SidebarConfigV2{sideName ? sideName : "", nullptr, Read, Localize}, source{map}
+{
+    if (map) context=&source;
 }
 
 void ConfigureScenarioDisplay(CCINIClass* map)
@@ -188,12 +305,21 @@ void ConfigureScenarioDisplay(CCINIClass* map)
     const auto* health = Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
     if ((!service || !service->configure) && (!selection || !selection->configure_type) &&
         (!health || !health->configure_type) && !CameoOrder::Available() && !Tips::Available() &&
-        !Yard::Available() && !FactoryOverlay::Available() && !HaveRulesServices()) return;
+        !Yard::Available() && !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices()) return;
     const auto* defaults = PlayerPtr && PlayerPtr->Class ? PlayerPtr->Side_Defaults() : nullptr;
     const auto config = ConfigView(map, defaults ? defaults->Name() : "");
+    const auto diagnostics=FrameCost::Local::Read(service && service->configure ? &config : nullptr);
+    const auto* policy=diagnostics.detail ? Lookup<PhobosTechnoPolicyV1>(PH_TECHNO_POLICY_SERVICE,1) : nullptr;
+    FrameCost::Local::Configure(diagnostics,nullptr,
+        diagnostics.detail ? reinterpret_cast<const void*>(service->configure) : nullptr,
+        policy ? reinterpret_cast<const void*>(policy->configure_type) : nullptr);
+    sightings.configure(config);
     if (service && service->configure) service->configure(service->state, &config);
     const bool rules = BeginRules(config);
+    Control::ConfigureRecords(&config);
     Yard::Configure(&config);
+    const bool factoryTabs = Yard::BeginFactoryTabs(map);
+    const bool observerCards = ObserverCards::Configure(&config);
     FactoryOverlay::Configure(&config);
     const bool ordering = CameoOrder::Begin(config);
     const bool tips = Tips::Begin(config);
@@ -204,11 +330,14 @@ void ConfigureScenarioDisplay(CCINIClass* map)
         if (ordering) CameoOrder::Apply(config, type);
         if (tips) Tips::Apply(config, type.Name());
     };
-    if (rules || ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
+    if (factoryTabs || observerCards || rules || ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
         for (int i = 0; i < TechnoTypes.Count(); ++i) {
             const auto* type = TechnoTypes[i];
             if (!type) continue;
             display(*type);
+            if (factoryTabs && type->Fetch_RTTI() == RTTI_BUILDINGTYPE)
+                Yard::ConfigureFactoryTab(map, static_cast<const BuildingTypeClass&>(*type));
+            if (observerCards) ObserverCards::Type(config,*type);
             if (rules) ConfigureRuleType(config, *type);
             if (selection && selection->configure_type)
                 selection->configure_type(selection->state, &config, type->Name());
@@ -218,16 +347,28 @@ void ConfigureScenarioDisplay(CCINIClass* map)
         }
     }
     if (rules) FinalizeRules(config);
-    if (ordering || tips) {
+    const bool actions = HaveSuperActions();
+    const bool heading=Heading::Begin();
+    if (heading) Heading::ConfigureFormation(config);
+    if (ordering || tips || actions || heading) {
         for (int i = 0; i < SuperWeaponTypes.Count(); ++i)
-            if (const auto* type = SuperWeaponTypes[i]) display(*type);
+            if (const auto* type = SuperWeaponTypes[i]) {
+                if (ordering || tips) display(*type);
+                if (actions) ConfigureSuperAction(config,*type);
+                if (heading) Heading::Type(config,*type);
+            }
     }
 }
 
 void ClearScenarioDisplay()
 {
+    FrameCost::Local::Configure({});
+    sightings = {};
     EndRules();
+    Control::ConfigureRecords(nullptr);
+    Heading::Begin();
     Yard::Configure(nullptr);
+    ObserverCards::Configure(nullptr);
     FactoryOverlay::Configure(nullptr);
     CameoOrder::Clear();
     Tips::Clear();
@@ -239,7 +380,7 @@ void RestoreScenarioDisplay(const char* name)
 {
     if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1) &&
         !CameoOrder::Available() && !Tips::Available() && !Yard::Available() &&
-        !FactoryOverlay::Available() && !HaveRulesServices()) return;
+        !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices()) return;
     // Rebuild derived configuration after object fixups. Open the map only once.
     if (name && *name) {
         CCFileClass file(name);
@@ -256,6 +397,12 @@ void ResetDisplay() { ResetUI(); ui = {}; GameModule().InvalidateSidebar(); }
 
 void Placed(const HouseClass& owner, const TechnoClass& object)
 {
+    ObserverCards::Placed(owner,object);
+    if (Sea::enabled && object.House==&owner && object.TClass && object.TClass->SeaSensorRadius>0) Sea::Update(object);
+    // A hostile engineer coming back from a transport is a new contact.
+    if (sightings.viewer && &owner != sightings.viewer && object.Fetch_RTTI() == RTTI_INFANTRY)
+        sightings.seen.erase(&object);
+    sightings.place(owner, object);
     if (ui.viewer != &owner) return;
     auto& module = GameModule();
     if (!(module.Inputs() & YR_UI_HARVEST) || ui.revision != module.DisplayRevision()) return;
@@ -273,11 +420,16 @@ void Placed(const HouseClass& owner, const TechnoClass& object)
 
 void Removed(const HouseClass& owner, const TechnoClass& object)
 {
+    Sea::Remove(object);
+    ObserverCards::Removed(object);
     if (ui.viewer == &owner) Forget(object);
+    else sightings.remove(object);
 }
 
 void Forget(const TechnoClass& object)
 {
+    ObserverCards::Removed(object);
+    sightings.remove(object);
     if (!ui.miners.empty() && ui.miners.erase(&object)) ui.frame = -1;
 }
 

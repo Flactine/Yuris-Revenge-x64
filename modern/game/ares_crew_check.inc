@@ -187,6 +187,23 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         passenger.Veterancy.Experience == .75f, "controller receives its own share before the controlled spawn split");
     bus.MindControlledBy = nullptr;
     passenger.SpawnOwner = nullptr;
+    const auto score = owner.PointTotal;
+    target.House = &owner;
+    target.Credit_Kill_Experience(passenger, 100);
+    target.House = &enemy;
+    target.Credit_Kill_Experience(passenger, 0);
+    Check(passenger.Veterancy.Experience == .75f && owner.PointTotal == score,
+        "allied victims and zero points give no native XP or extra score");
+    // Match the fixed and scaled outputs of the extension's policy vectors.
+    passenger.Veterancy.Experience = 0;
+    target.Credit_Kill_Experience(passenger, 60);
+    Check(passenger.Veterancy.Experience == .6f && owner.PointTotal == score && weapon.Cost == 100,
+        "60 XP is applied once without changing price or score");
+    passenger.Veterancy.Experience = 0;
+    target.Credit_Kill_Experience(passenger, 150);
+    Check(passenger.Veterancy.Experience == 1.5f && owner.PointTotal == score && weapon.Cost == 100,
+        "150 XP is already weighted when it reaches the native distributor");
+    passenger.Veterancy.Experience = .75f;
     weapon.IsTrainable = false;
     target.Credit_Kill_Experience(passenger, 100);
     Check(passenger.Veterancy.Experience == .75f, "untrainable attackers gain no XP");
@@ -214,7 +231,7 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         }
         const auto random = Scen->RandomNumber;
         bus.Position = Coord(cells[4].CellID) + Coord(30, 40, 0);
-        auto eject = [&](int chance, Cell open) {
+        auto eject = [&](int chance, Cell open, bool forced = false) {
             transport.PassengerChance[1] = chance;
             passenger.open = open;
             passenger.placements = 0;
@@ -223,11 +240,22 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
             passenger.Transporter = &bus;
             bus.Cargo.Attach(&passenger);
             bus.SurvivorsDone = false;
-            bus.Spawn_Survivors(&target, false, false, false);
+            bus.Spawn_Survivors(&target, forced, false, false);
         };
         transport.Crashable = transport.JumpJet = bus.IsToExplode = false;
+        eject(100, cells[4].CellID, true);
+        Check(!passenger.placements && passenger.credit == &target && !bus.Cargo.How_Many() &&
+            Scen->RandomNumber.Diagnostic_State_Hash() == random.Diagnostic_State_Hash(),
+            "forced passenger death consumes no survival or placement draw");
+        eject(0, cells[4].CellID);
+        Check(!passenger.placements && passenger.credit == &target &&
+            Scen->RandomNumber.Diagnostic_State_Hash() == random.Diagnostic_State_Hash(),
+            "zero passenger chance consumes no random draw");
+        auto stockRandom = random;
+        stockRandom(0, 7);
         eject(-1, cells[4].CellID);
-        Check(passenger.placements == 1 && passenger.Position == Coord(cells[4].CellID) && !passenger.Transporter,
+        Check(passenger.placements == 1 && passenger.Position == Coord(cells[4].CellID) && !passenger.Transporter &&
+            Scen->RandomNumber.Diagnostic_State_Hash() == stockRandom.Diagnostic_State_Hash(),
             "a vehicle survivor from a moving transport uses the destination cell center");
         auto expected = Scen->RandomNumber;
         expected(1, 100);
@@ -238,6 +266,16 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         Check(passenger.placements == 1 && passenger.Position == Coord(free) && !passenger.Transporter &&
             !passenger.credit && Scen->RandomNumber.Diagnostic_State_Hash() == expected.Diagnostic_State_Hash(),
             "a blocked first direction finds the only legal neighbour with one placement and no reroll");
+        auto quarter = Scen->RandomNumber;
+        const bool survives = quarter(1, 100) <= 25;
+        if (survives) {
+            quarter(0, 7); // direction
+            quarter(0, 7); // facing
+        }
+        eject(25, free);
+        Check(passenger.placements == int(survives) && passenger.credit == (survives ? nullptr : &target) &&
+            Scen->RandomNumber.Diagnostic_State_Hash() == quarter.Diagnostic_State_Hash(),
+            "25 percent escape uses exactly one decision draw and only successful placement rolls");
         eject(100, CELL_NONE);
         Check(!passenger.placements && !passenger.IsActive && passenger.credit == &target && !bus.Cargo.How_Many(),
             "a fully blocked survivor is credited to the killer without a placement attempt");

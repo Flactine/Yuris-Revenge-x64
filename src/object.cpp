@@ -20,6 +20,12 @@
 #include "game/ares_drop.h"
 #include "game/engine_combat.h"
 #include "game/extensions/techno_policy.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/environment_runtime.h"
+#include "game/extensions/shields.h"
+#include "game/extensions/map_events.h"
+#include "game/extensions/unit_runtime.h"
+#include "unit.h"
 #endif
 #include "object.h"
 #include "_logic.h"
@@ -626,7 +632,11 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (FrameCost::active) {
+			if (GameExtensions::Environment::cones && !extras_only &&
+				(RTTI==RTTI_UNIT || RTTI==RTTI_INFANTRY || RTTI==RTTI_AIRCRAFT || RTTI==RTTI_BUILDING))
+				GameExtensions::Environment::Draw(*static_cast<const TechnoClass*>(this),cliprect);
+			if (FrameCost::active || FrameCost::Local::level >= 3 ||
+				(FrameCost::Local::level == 2 && (RTTI == RTTI_PARTICLE || RTTI == RTTI_PARTICLESYSTEM))) {
 				using namespace FrameCost;
 				Stage stage;
 				switch (RTTI) {
@@ -899,11 +909,21 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		if (!forced) {
 			// Technos convert earlier so country and veterancy armor scale the share.
 			if (relative && !Is_Techno()) damage = warhead->Relative_Damage(*this, damage);
+			const int unscaled=damage;
 			if (relative && damage < 0) {
 				// Use the normal healing radius, but apply Verses to the magnitude.
 				damage = distance < 8 ? -Modify_Damage(-damage, warhead, Class_Of()->Armor, distance) : 0;
 			} else {
 				damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
+			}
+			if (unscaled>0 && damage>=0 && GameExtensions::Shield::enabled && Is_Techno() &&
+				GameExtensions::Shield::Damage(*static_cast<TechnoClass*>(this),damage,unscaled,distance,warhead) && Tag) {
+				// Notify after scheduling recovery, even when no hull damage
+				// gets through. Trigger actions may remove either endpoint.
+				const YR::Common::Combat::Engine::Identity subject(this), attacker(source);
+				Tag->Spring(TEventType(GameExtensions::MapEvents::ShieldBroken),this);
+				if (!subject.Matches(this) || !IsActive || Strength<=0) return RESULT_ALREADY_DESTROYED;
+				if (source && !attacker.Matches(source)) source=nullptr;
 			}
 			if (!damage) return RESULT_NONE;
 		}
@@ -933,6 +953,7 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const auto change = YR::Common::Combat::Engine::Heal(*this, 0u - unsigned(damage), maxstrength);
 			if (!change.Delta()) return RESULT_NONE;
+			GameExtensions::CreditHealthChange(source,*this,oldstrength);
 #else
 			Strength -= damage;
 			if (Strength > maxstrength) {
@@ -1006,6 +1027,8 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 
 		int pretag_strength = Strength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Settle before a trigger can change ownership, heal or remove either endpoint.
+		GameExtensions::CreditHealthChange(source,*this,oldstrength);
 		const YR::Common::Combat::Engine::Identity subject(Tag || !Strength ? this : nullptr);
 		const YR::Common::Combat::Engine::Identity attacker(Tag ? source : nullptr);
 		auto valid = [&]() {
@@ -1668,6 +1691,12 @@ ObjectClass * Vector_Closest_Object(DynamicVectorClass<ObjectClass *> const & li
 void ObjectClass::Set_Coord(Coord const & coord)
 {
 	Position = coord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Fetch_RTTI()==RTTI_UNIT) {
+		const auto& carrier=*static_cast<const UnitClass*>(this);
+		if (carrier.LiftedUnit>=0) GameExtensions::Units::RefreshPayloadIndex(carrier);
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F6960

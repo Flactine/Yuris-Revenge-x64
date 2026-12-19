@@ -7,11 +7,18 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/observer_sidebar.h"
 #include "game/extensions/rules_session.h"
+#include "game/extensions/control_session.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/observer_sight.h"
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/unit_policy.h"
 #include "game/extensions/site.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/production_lines.h"
 #include "game/extensions/build_range.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/extensions/line_placement.h"
 #include "game/extensions/airport.h"
 #include "game/extensions/tech_routes.h"
@@ -327,7 +334,9 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PermanentPlans(AresRequirements::NativePlans(type)),
 	StolenTechs(0),
 	SpyVeterancy(0), PermanentRadar(0), RadarSources{},
-	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), TogglePowerCountdown(-1), DebugControl{}, Degrades(-1),
+	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), CounterData(nullptr), DrainCredit(0),
+	ShotPower(0), ShotDrain(0), AppliedShotPower(0), AppliedShotDrain(0),
+	TogglePowerCountdown(-1), DebugControl{}, LocalControl{}, LocalRecords{}, Degrades(-1),
 #endif
 	BarracksInfiltrated(false),
 	WarFactoryInfiltrated(false),
@@ -387,7 +396,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	Primary_Unused3(NULL),
 	Primary_ForDefenses(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AIProduction{},
+	AIProduction{}, DefensePluginHost(-1),
 #endif
 	AircraftType_53D0(0),
 	InfantryType_53D1(0),
@@ -909,6 +918,7 @@ HouseClass * DAT_0089C374;
 HouseClass::~HouseClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Counters::Clear(CounterData);
 	BuildingIndex::Forget(this);
 	ProductionIndex::Forget(*this);
 	AresRadarJam::Forget(this);
@@ -987,12 +997,24 @@ static std::int64_t Count_Deployment_Forms(HouseClass const & house, TechnoTypeC
 {
 	if (type->Fetch_RTTI() == RTTI_UNITTYPE) {
 		std::int64_t count = house.UQuantity.Peek(type->Fetch_Heap_ID());
-		if (type->DeploysInto != NULL) count += house.BQuantity.Peek(type->DeploysInto->Fetch_Heap_ID());
+		if (type->DeploysInto != NULL) {
+			const int id=type->DeploysInto->Fetch_Heap_ID();
+			count += house.BQuantity.Peek(id);
+			count += GameExtensions::Counters::VirtualCount(house,id);
+		}
 		return count;
 	}
 	std::int64_t count = house.BQuantity.Peek(type->Fetch_Heap_ID());
+	count += GameExtensions::Counters::VirtualCount(house,type->Fetch_Heap_ID());
 	if (type->UndeploysInto != NULL) count += house.UQuantity.Peek(type->UndeploysInto->Fetch_Heap_ID());
 	return count;
+}
+
+// Protocol deliveries share the positive live build limit. Like the original
+// provider, a saturated grant is consumed without creating a second building.
+bool GameExtensions::Counters::VirtualLimitReached(const HouseClass& owner,const TechnoTypeClass& type)
+{
+	return type.BuildLimit>0 && Count_Deployment_Forms(owner,&type)>=type.BuildLimit;
 }
 
 FactoryClass ** HouseClass::AI_Production_Slot(RTTIType type, bool naval)
@@ -1081,7 +1103,8 @@ static bool Can_Produce_Team_Member(HouseClass const & house, TechnoTypeClass co
 bool HouseClass::Has_Building_Prerequisite(int type) const
 {
 	if (type < 0 || type >= BuildingTypes.Count() || BuildingTypes[type] == NULL) return false;
-	return BuildingTypes[type]->PowersUpBuilding[0] != '\0'
+	if (GameExtensions::Counters::VirtualCount(*this,type)>0) return true;
+	return BuildingTypes[type]->PowersUpBuilding[0] != '\0' || GameExtensions::Units::Universal(BuildingTypes[type]->Name())
 		? BuildingIndex::HasUpgrade(this, type) : ABQuantity.Peek(type) > 0;
 }
 #endif
@@ -1117,7 +1140,7 @@ BuildingTypeClass const *HouseClass::Choose_Power_Plant() const
 }
 
 int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai,
-	bool waivePrerequisites, bool waiveHouses) const
+	bool waivePrerequisites, bool waiveHouses, bool waiveLevel) const
 {
 #endif
 	TechnoTypeClass const * ttype = (TechnoTypeClass const *)type;
@@ -1128,6 +1151,15 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (ttype->Fetch_RTTI()==RTTI_BUILDINGTYPE &&
 		    !GameExtensions::TechRoutes::Allows(*this,*static_cast<const BuildingTypeClass*>(ttype))) return 0;
+		const int permission=GameExtensions::Counters::Permission(*this,*ttype);
+		if (permission<0) return 0;
+		if (permission>0) {
+			// Same native factory requirement and limit path as reverse engineering.
+			// No mutation of a type shared by other players.
+			if (!AresRequirements::FactoryAllowed(*this,*ttype) ||
+			    !FUN_00500910(GameExtensions::Airport::Kind(*ttype),ttype->Naval)) return 0;
+			goto classify;
+		}
 		if (!waivePrerequisites && !GameExtensions::ProductionAllowed(*this, *ttype)) return 0;
 		if (!AresRequirements::Allowed(*this, *ttype)) return 0;
 		if (AresRequirements::Reversed(*this, *ttype)) {
@@ -1154,7 +1186,11 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!waiveLevel && ttype->Level == -1) return 0;
+#else
 		if (ttype->Level == -1) return(0);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!AresRequirements::FactoryAllowed(*this, *ttype)) return 0;
@@ -1190,7 +1226,11 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!waiveLevel && ttype->Level > level) return 0;
+#else
 		if (ttype->Level > level) return(0);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!check_ai && !Is_Human_Player()) return(1);
@@ -1451,10 +1491,125 @@ FactoryClass * HouseClass::Factory_Producing_This(ObjectTypeClass const * object
 
 int DAT_00A8F040;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace { bool Can_Manage_Power(HouseClass const& house); }
+namespace ShotPowerSchedule {
+using Period = HouseClass::WeaponPowerPeriod;
+// Deadlines are at most INT_MAX frames away. Use modular subtraction across
+// the frame rollover. A heap avoids polling every live lease every frame.
+static bool Later(const Period& a, const Period& b)
+{
+	return static_cast<int>(a.next - b.next) > 0;
+}
+static unsigned Next(const Period& p, unsigned age)
+{
+	if (!p.gradual) return p.start + unsigned(p.duration);
+	const long long magnitude = p.amount > 0 ? p.amount : -(long long)p.amount;
+	const long long released = magnitude * age / p.duration;
+	// Earliest age whose integer release differs from the current value.
+	return p.start + unsigned(((released + 1) * p.duration + magnitude - 1) / magnitude);
+}
+static void Apply(HouseClass& house, bool fresh)
+{
+	const double before = fresh ? 1.0 : house.Power_Fraction();
+	auto apply = [fresh](int& value, long long& previous, long long total) {
+		const long long base = (long long)value - (fresh ? 0LL : previous);
+		value = int((std::clamp)(base + total, -2147483648LL, 2147483647LL));
+		previous = (long long)value - base;
+	};
+	apply(house.Power, house.AppliedShotPower, house.ShotPower);
+	apply(house.Drain, house.AppliedShotDrain, house.ShotDrain);
+	if (fresh) return;
+	const double after = house.Power_Fraction();
+	// A change to unused surplus cannot affect production. Reuse the native
+	// coalesced grid update only for changes to production speed or an AI
+	// that may have to switch consumers. The grid update reads the new values,
+	// so it cannot itself observe a threshold crossed here.
+	if (before != after || Can_Manage_Power(house)) house.RecalcPower = true;
+	if ((before < 1.0) != (after < 1.0)) house.Update_Present_Super_Weapons();
+}
+static bool Valid(const HouseClass& h)
+{
+	auto power=h.ShotPower, load=h.ShotDrain;
+	if (power<0 || load<0 || power>INT64_MAX/2 || load>INT64_MAX/2 || h.DrainCredit<0 ||
+		h.DrainCredit>INT64_MAX/2 || h.AppliedShotPower<0 || h.AppliedShotPower>power ||
+		h.AppliedShotDrain<0 || h.AppliedShotDrain>load) return false;
+	const auto& entries=h.WeaponPowerPeriods;
+	// Once per load. Every saved lease must be checked before the restored
+	// heap is used. A valid total can also include permanent contributions.
+	for (int i=0;i<entries.Count();++i) {
+		const auto& p=entries[i];
+		if (!p.amount || p.duration<=0 || unsigned(p.gradual)>1 ||
+			!p.remaining || !unsigned(p.next-p.start) || p.next-p.start>unsigned(p.duration) ||
+			(i && Later(entries[(i-1)/2],p))) return false;
+		const auto before=p.next-p.start-1;
+		if (Next(p,before)!=p.next || p.remaining!=p.amount-
+				(p.gradual ? (long long)p.amount*before/p.duration : 0LL)) return false;
+		if (p.amount>0) power-=p.remaining; else load+=p.remaining;
+	}
+	return power>=0 && load>=0;
+}
+}
+
+void HouseClass::Update_Shot_Power()
+{
+	using namespace ShotPowerSchedule;
+	auto& heap=WeaponPowerPeriods;
+	const auto now=unsigned(Frame);
+	bool changed=false;
+	// Only due contributions can change the total. Coalesce every skipped
+	// step for a given shot into one delta, then reconcile the house once.
+	while (heap.Count() && static_cast<int>(now - heap[0].next)>=0) {
+		const int last=heap.Count()-1;
+		std::pop_heap(&heap[0], &heap[0]+last+1, Later);
+		auto& p=heap[last];
+		const unsigned age=now-p.start;
+		const int current=age>=unsigned(p.duration) ? 0 :
+			int(p.amount - (long long)p.amount*age/p.duration);
+		if (p.amount>0) ShotPower+=(long long)current-p.remaining;
+		else ShotDrain+=(long long)p.remaining-current;
+		changed=true;
+		if (!current) heap.Set_Active(last);
+		else {
+			p.remaining=current;
+			p.next=Next(p,age);
+			std::push_heap(&heap[0], &heap[0]+last+1, Later);
+		}
+	}
+	if (changed) Apply(*this,false);
+}
+
+void HouseClass::Commit_Shot_Power(const char* weapon)
+{
+	using namespace ShotPowerSchedule;
+	const auto* policy=GameExtensions::Units::Policy();
+	if (!policy || !policy->shot || !GameExtensions::RulesActive()) return;
+	int duration=0, gradual=0;
+	const int amount=policy->shot(weapon,&duration,&gradual);
+	if (!amount || duration<0 || unsigned(gradual)>1) return;
+	if (WeaponPowerPeriods.Count()) Update_Shot_Power();
+	auto& tally=amount>0 ? ShotPower : ShotDrain;
+	const long long magnitude=amount>0 ? amount : -(long long)amount;
+	if (tally>INT64_MAX/2-magnitude) return;
+	if (duration) {
+		auto& heap=WeaponPowerPeriods;
+		Period p{amount,duration,amount,gradual,unsigned(Frame),0};
+		p.next=Next(p,0);
+		if (heap.Count()>=1048576 || !heap.Add(p)) return;
+		std::push_heap(&heap[0], &heap[0]+heap.Count(), Later);
+	}
+	tally+=magnitude;
+	Apply(*this,false);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004F8440
 void HouseClass::AI()
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (WeaponPowerPeriods.Count() && GameExtensions::RulesActive()) Update_Shot_Power();
+	if (GameExtensions::Counters::Active(YR_CT_TICK)) GameExtensions::Counters::Run(YR_CT_TICK,this);
+	if (GameExtensions::Counters::Active(YR_CT_PICK)) GameExtensions::Counters::DispatchChoice(*this);
 	GameExtensions::Core::Tick(*this);
 	GameExtensions::Lines::Tick(*this);
 	GameExtensions::Placing::Tick(*this);
@@ -1928,6 +2083,8 @@ void HouseClass::Spend_Money(int money)
 #endif
 	CreditsSpent += spent;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (money>0 && spent>0 && GameExtensions::Counters::Active(YR_CT_MONEY))
+		GameExtensions::Counters::Run(YR_CT_MONEY,this,"",nullptr,nullptr,-double(spent));
 	return spent;
 #endif
 }
@@ -1936,7 +2093,9 @@ void HouseClass::Spend_Money(int money)
 void HouseClass::Refund_Money(int money)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	YR::Common::Economy::Engine::SettleCredits(*this, money);
+	const auto paid=YR::Common::Economy::Engine::SettleCredits(*this, money).actual;
+	if (paid<0 && GameExtensions::Counters::Active(YR_CT_MONEY))
+		GameExtensions::Counters::Run(YR_CT_MONEY,this,"",nullptr,nullptr,0.);
 #else
 	Credits += money;
 #endif
@@ -2370,7 +2529,7 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 	// slot outright. Neither may be tested as a brand new click.
 	if (!resume && !(fptr && fptr->IsSuspended && fptr->Get_Object() &&
 		fptr->Get_Object()->TClass == tech) && (GameExtensions::BuildLimits::Blocked(*this,*tech,true) ||
-		GameExtensions::Core::Full(*this,*tech)))
+		GameExtensions::Core::Full(*this,*tech,true)))
 		return PROD_CANT;
 #endif
 
@@ -2409,6 +2568,10 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 
 	if (!has_suspended) {
 		result = fptr->Set(*tech, *this, resume);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (result && (!fptr->QueuedObjects.Count() || resume) && GameExtensions::Core::Fabricating(*fptr))
+			GameExtensions::Core::Producer(*fptr,*who);
+#endif
 	}
 
 	if (result) {
@@ -2578,7 +2741,7 @@ abandon:
 
 		if ((type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			&& !GameExtensions::Placing::PreserveCursor()
+			&& !GameExtensions::Placing::PreserveCursor() && !GameExtensions::Core::AwaitingExit(*fptr)
 #endif
 		) {
 			Map.PendingObjectPtr = 0;
@@ -2706,8 +2869,15 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 	if (id < 0) {
 		buildcat = 0;
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Positive placement IDs index types. Independent product IDs use the negative encoding.
+		if ((type == RTTI_BUILDING || type == RTTI_BUILDINGTYPE) && id >= BuildingTypes.Count()) return false;
+#endif
 		TechnoTypeClass const * ttype = Fetch_Techno_Type(type, id);
 		if (type == RTTI_BUILDING || type == RTTI_BUILDINGTYPE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!ttype) return false;
+#endif
 			buildcat = ((BuildingTypeClass const *)ttype)->BuildCat;
 		} else {
 			buildcat = 0;
@@ -2730,6 +2900,7 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* site=GameExtensions::Site::Waiting(factory);
+	if (factory && GameExtensions::Core::AwaitingExit(*factory)) return false;
 	if (site && ((!independentPlacement && site->Class->HeapID!=id) || factory->Is_Suspended() ||
 		(type!=RTTI_BUILDING && type!=RTTI_BUILDINGTYPE) || cell==CELL_NONE || cell==Cell(-1,-1))) return false;
 	if (factory && (site || factory->Has_Completed())) {
@@ -2785,6 +2956,24 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 			Cell pos = cell;
 			if (tech) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GameExtensions::Core::Fabricating(*factory)) {
+					if (tech->Fetch_RTTI()!=RTTI_BUILDING ||
+						(!independentPlacement && tech->Techno_Type_Class()->Fetch_Heap_ID()!=id) ||
+						(independentPlacement && placement.producer->Fetch_RTTI()!=RTTI_BUILDING) ||
+						GameExtensions::Placing::Wait(*this,*static_cast<BuildingClass*>(tech),id,pos)) return false;
+					auto* yard=independentPlacement ? static_cast<BuildingClass*>(placement.producer) : nullptr;
+					if (!GameExtensions::Core::Launch(*factory,yard,pos)) return false;
+					if (!factory->Get_Object()) {
+						if (independentPlacement) GameExtensions::Lines::Placed(*this,productObjectId);
+						else Abandon_Production(type,id,naval,false);
+					}
+					if (PlayerPtr==this && !Debug_Map && !GameExtensions::Placing::PreserveCursor()) {
+						Map.FUN_004A8D50(0);
+						Map.CurrentBuildingCopy=0;
+						Map.CurrentBuildingTypeCopy=0;
+					}
+					return true; // Just_Built runs only after deployment finishes.
+				}
 				TechnoClass * builder = independentPlacement ? placement.producer : tech->Who_Can_Build_Me(false, false);
 #else
 				TechnoClass * builder = tech->Who_Can_Build_Me(false, false);
@@ -2794,17 +2983,6 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 					if (!site && tech->Fetch_RTTI()==RTTI_BUILDING &&
 					GameExtensions::Placing::Wait(*this,*static_cast<BuildingClass*>(tech),id,pos))
 						return false;
-					if (!independentPlacement && GameExtensions::Core::Fabricating(*factory)) {
-						if (builder->Fetch_RTTI()!=RTTI_BUILDING ||
-							!GameExtensions::Core::Launch(*factory,*static_cast<BuildingClass*>(builder),pos)) return false;
-						Abandon_Production(type,id,naval,false);
-						if (PlayerPtr==this && !Debug_Map && !GameExtensions::Placing::PreserveCursor()) {
-							Map.FUN_004A8D50(0);
-							Map.CurrentBuildingCopy=0;
-							Map.CurrentBuildingTypeCopy=0;
-						}
-						return true; // Just_Built runs only after deployment finishes.
-					}
 #endif
 					builder->Transmit_Message(RADIO_HELLO, tech);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2986,6 +3164,10 @@ bool HouseClass::Manual_Place(BuildingClass * builder, BuildingClass * object)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (object && GameExtensions::Site::Order(*object)) return false;
+	if (object) {
+		auto* order=ProductionIndex::ProductFactory(*object);
+		if (order && (GameExtensions::Core::AwaitingExit(*order) || GameExtensions::Core::Delivery(*order))) return false;
+	}
 #endif
 	if (this == PlayerPtr && !Map.PendingObject && builder && object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3233,6 +3415,9 @@ void __cdecl FUN_004068E0(char const * format, ...);
 // FUNCTION: GAMEMD 0x004FC0B0
 void HouseClass::MPlayer_Defeated(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Control::Defeated(*this);
+#endif
 	wchar_t txt[80];
 	int i,j;
 	HouseClass * hptr;
@@ -3331,8 +3516,12 @@ void HouseClass::MPlayer_Defeated(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (lobby && lobby->Observer(hptr->HeapID)) continue;
 			if (watchingAI) survivors.Include(*lobby, hptr->HeapID);
-#endif
+			// Test/control modes temporarily mark the AI as human. Count
+			// the original roster when deciding who is still in the game.
+			if (hptr->LocalControl.Saved ? (hptr->LocalControl.Saved & 1u) != 0 : hptr->Is_Human_Player()) {
+#else
 			if (hptr->Is_Human_Player()) {
+#endif
 				num_humans++;
 			}
 			num_alive++;
@@ -3391,6 +3580,9 @@ void HouseClass::MPlayer_Defeated(void)
 	} else if (num_alive > 1 && Session.Type == GAME_SKIRMISH && PlayerPtr == DAT_00AC1198) return;
 #endif
 	if (num_alive == 1 || num_humans == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (PlayerPtr && PlayerPtr->LocalControl.Mode) GameExtensions::Control::Defeated(*PlayerPtr);
+#endif
 		if (DAT_00824410) {
 			Map.Open_Thumb();
 		}
@@ -5681,6 +5873,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::FindConnectionPoint(REFIID riid, IConnecti
 void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::ObserverCards::Removed(*techno);
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) GameExtensions::Lines::Remove(*static_cast<BuildingClass *>(techno));
 	else {
 		GameExtensions::BuildRange::Remove(*techno);
@@ -5896,6 +6089,7 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(static_cast<int>(PermanentPlans));
+	if (DefensePluginHost>=0) crc(DefensePluginHost);
 	crc(FirestormDefenseActivated);
 	crc(ActiveFirestormIndex); crc(ChronoSourceIndex); crc(ActiveBatteryCount); crc(LastSWAttack);
 	crc(static_cast<int>(StolenTechs));
@@ -5903,6 +6097,9 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings); crc(int(Degrades));
 	crc(TogglePowerCountdown);
 	crc(DebugControl.Active);
+	if (LocalControl.Mode || LocalControl.Saved) {
+		crc(LocalControl.Mode); crc(LocalControl.Home); crc(LocalControl.Side); crc(int(LocalControl.Saved));
+	}
 	if (DebugControl.Active) {
 		crc(DebugControl.Human); crc(DebugControl.Player); crc(DebugControl.Started);
 		crc(DebugControl.Alerted); crc(DebugControl.Triggers); crc(DebugControl.BaseBuilding);
@@ -5978,7 +6175,7 @@ static HRESULT Transfer_House_State(HouseClass &house, Transfer transfer)
 	auto fields = [&](auto &...field) { return (SUCCEEDED(result = transfer(field)) && ...); };
 	fields(house.Base, house.BQuantity, house.UQuantity, house.IQuantity, house.AQuantity,
 		house.ABQuantity, house.AUQuantity, house.AIQuantity, house.AAQuantity,
-		house.ReversedTypes, house.UnscoredTypes,
+		house.ReversedTypes, house.UnscoredTypes, house.WeaponPowerPeriods,
 		house.PBQuantity, house.PUQuantity, house.PIQuantity, house.PAQuantity);
 	return result;
 }
@@ -6021,6 +6218,8 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 	PAQuantity.ReleaseStorage();
 	ReversedTypes.Clear();
 	UnscoredTypes.Clear();
+	WeaponPowerPeriods.Clear();
+	GameExtensions::Counters::Clear(CounterData);
 #endif
 
 	for (index = StartingUnits.Count() - 1; index >= 0; index--) {
@@ -6042,6 +6241,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 	}
 
 	HRESULT result = BASECLASS::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CounterData = nullptr;
+#endif
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ObjectLinks::Restoring(this);
@@ -6100,6 +6302,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		result = Transfer_House_State(*this, [stream](auto &field) { return field.Load(stream); });
 		if (FAILED(result)) return Swizzler.Fail(result);
+		if (FAILED(result = GameExtensions::Counters::Load(stream, CounterData))) return Swizzler.Fail(result);
+		if (FAILED(result = GameExtensions::ObserverCards::Load(stream,HeapID))) return Swizzler.Fail(result);
+		if (!ShotPowerSchedule::Valid(*this)) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		// Anger and scout records each contain a house reference, so queue
 		// those slots only once the final storage addresses are known.
 		auto records = [&](auto &nodes) {
@@ -6468,6 +6673,8 @@ HRESULT STDMETHODCALLTYPE HouseClass::Save(IStream * stream, BOOL cleardirty)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		result = Transfer_House_State(*this, [stream](auto &field) { return field.Save(stream); });
+		if (SUCCEEDED(result)) result = GameExtensions::Counters::Save(stream, CounterData);
+		if (SUCCEEDED(result)) result = GameExtensions::ObserverCards::Save(stream,HeapID);
 		auto vectors = [&](auto &...list) {
 			return (SUCCEEDED(result = Save_Native_Vector(stream, list)) && ...);
 		};
@@ -8151,6 +8358,33 @@ void HouseClass::Update_Power_AI()
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The native plant pass already resolves damage, power toggles and captured
+// owners. Reconcile only the changed source. Stop_Drain also removes the
+// contribution when the building disappears before its next power update.
+void BuildingClass::Set_Drain_Credit(HouseClass * receiver, int amount)
+{
+	if (!receiver || amount <= 0) { receiver = nullptr; amount = 0; }
+	const int index = receiver ? int(receiver->HeapID) : -1;
+	const int identity = receiver ? receiver->Fetch_ID() : 0;
+	if (TransferReceiver == index && TransferReceiverID == identity && TransferCredit == amount) return;
+	if (TransferCredit > 0 && unsigned(TransferReceiver) < unsigned(Houses.Count())) {
+		auto* old = Houses[TransferReceiver];
+		if (old && old->Fetch_ID() == TransferReceiverID) {
+			old->DrainCredit = (std::max)(0LL, old->DrainCredit - TransferCredit);
+			old->RecalcPower = true;
+		}
+	}
+	TransferReceiver = index;
+	TransferReceiverID = identity;
+	TransferCredit = amount;
+	if (receiver) {
+		receiver->DrainCredit += amount;
+		receiver->RecalcPower = true;
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00508C30
 void HouseClass::Recalc_Power_Drain(void)
 {
@@ -8158,6 +8392,9 @@ void HouseClass::Recalc_Power_Drain(void)
 	bool drained = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	long long output = 0;
+	long long additionalLoad = 0;
+	const auto* policy = GameExtensions::RulesActive() ?
+		GameExtensions::Units::Policy() : nullptr;
 	bool managePower = Can_Manage_Power(*this);
 	bool canReduce = false;
 	long long cheapest = 2147483648LL;
@@ -8184,6 +8421,18 @@ void HouseClass::Recalc_Power_Drain(void)
 					if (cost > 0 && cost < cheapest) cheapest = cost;
 				}
 			}
+			int cut=0, extra=0, transferred=0;
+			if (b->DrainingMe && b->DrainWeaponName[0] && policy && policy->drain &&
+				policy->drain(b->DrainingMe->Techno_Type_Class()->Name(),b->DrainWeaponName,generated,
+					&cut,&extra,&transferred) == 1 && cut >= 0 && cut <= (std::max)(0,generated) &&
+					extra >= 0 && transferred >= 0) {
+				managePower = false;
+				output -= cut;
+				additionalLoad += extra;
+				b->Set_Drain_Credit(b->DrainingMe->House,transferred);
+				continue;
+			}
+			if (b->TransferCredit) b->Set_Drain_Credit(nullptr,0);
 			if (generated > 0 && b->DrainingMe) {
 				managePower = false; // Also exclude Ares local drain without forcing the grid off.
 				auto const *source = b->DrainingMe->Techno_Type_Class();
@@ -8207,6 +8456,9 @@ void HouseClass::Recalc_Power_Drain(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Clamp once after all plants. An excessive minimum can consume other plants' output.
 	if (AuxiliaryPower > 0) output += AuxiliaryPower;
+	if (policy && policy->drain) output += DrainCredit;
+	GameExtensions::Counters::GridAdjustment(*this,output,additionalLoad);
+	Drain = int((std::min)(2147483647LL, (long long)Drain + additionalLoad));
 	Power = int((std::clamp)(output, 0LL, 2147483647LL));
 	if (AuxiliaryPower < 0) Drain = int((std::min)(2147483647LL, (long long)Drain - AuxiliaryPower));
 #endif
@@ -8216,6 +8468,8 @@ void HouseClass::Recalc_Power_Drain(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AppliedShotPower=AppliedShotDrain=0;
+	if ((ShotPower || ShotDrain) && policy && policy->shot) ShotPowerSchedule::Apply(*this,true);
 	// Preserve the current deadline across frequent power updates. No retry
 	// until a grid change if no building can be switched or restored.
 	if (!managePower || !(Power < Drain ? canReduce : (long long)Power - Drain >= cheapest)) {
@@ -8276,6 +8530,7 @@ void HouseClass::Recalc_Radar_Availability(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			} else if (Power_Fraction() >= 1.0 || ActiveBatteryCount) {
 				const bool lowPower = Power_Fraction() < 1.0;
+				radar_on=GameExtensions::Counters::HiddenRadar(*this,false);
 #else
 			} else if (Power_Fraction() >= 1.0) {
 #endif
@@ -8309,6 +8564,16 @@ void HouseClass::Recalc_Radar_Availability(void)
 void HouseClass::Recalc_Spy_Satellite(void)
 {
 	RecalcRadar = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Counters::HiddenRadar(*this,true)) {
+		if (!SpySatActive) {
+			Map.Reveal(this);
+			SpySatActive=true;
+			if (this==PlayerPtr) VocClass::PlayGlobal(Rule->SpySatActivationSound,1.0f,0x2000);
+		}
+		return;
+	}
+#endif
 
 	int count = Buildings.Count();
 	for (int i = 0; i < count; i++) {
@@ -9135,6 +9400,7 @@ static std::vector<unsigned char> SuperProviders(HouseClass &owner)
 {
 	std::vector<unsigned char> result(owner.SuperWeapon.Count());
 	if (owner.IsDefeated) return result;
+	GameExtensions::Counters::VirtualProviders(owner,result.data(),int(result.size()));
 	for (int i = 0; i < owner.Buildings.Count(); ++i) {
 		auto site = owner.Buildings[i];
 		if (!site || !site->IsActive || site->IsInLimbo || site->House != &owner) continue;
@@ -9419,6 +9685,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 		case RTTI_BUILDINGTYPE:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			queued += GameExtensions::Lines::Reserved(*this,*type);
+			if (GameExtensions::UpgradeWork::DefenseProduct(*this)==type) ++queued;
 #endif
 			if (type->BuildLimit <= 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -9489,6 +9756,9 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 // FUNCTION: GAMEMD 0x0050B6F0
 bool HouseClass::Is_Player_Control(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (PlayerPtr && PlayerPtr->LocalControl.Mode) return this == PlayerPtr;
+#endif
 	if (Session.Type == GAME_NORMAL) {
 		return(IsHuman || IsPlayerControl);
 	}
@@ -9498,6 +9768,11 @@ bool HouseClass::Is_Player_Control(void) const
 // FUNCTION: GAMEMD 0x0050B730
 bool HouseClass::Is_Human_Player(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LocalControl.Saved) return true;
+	if (Session.Type == GAME_NORMAL && PlayerPtr && PlayerPtr->LocalControl.Mode &&
+		PlayerPtr->LocalControl.Home == HeapID) return IsHuman || IsPlayerControl;
+#endif
 	if (Session.Type == GAME_NORMAL) {
 		return(Is_Player_Control());
 	}
@@ -9671,7 +9946,12 @@ float HouseClass::FUN_0050BEB0(TechnoTypeClass const * type) const
 		multiplier = DAT_007E2AC8;
 		break;
 	}
-	return GameExtensions::TechnoPolicy::FactoryPlantCostMultiplier(*this, *type, multiplier);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::Counters::HiddenCost(*this,*type,
+		GameExtensions::TechnoPolicy::FactoryPlantCostMultiplier(*this,*type,multiplier));
+#else
+	return GameExtensions::TechnoPolicy::FactoryPlantCostMultiplier(*this,*type,multiplier);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0050BF60
@@ -10260,25 +10540,41 @@ void HouseClass::FUN_0050D6D0(Cell cell)
 // FUNCTION: GAMEMD 0x0050D9C0
 bool HouseClass::FUN_0050D9C0(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::Counters::HealingSources(*this,true,InfantrySelfHeal)>0;
+#else
 	return InfantrySelfHeal > 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0050D9D0
 bool HouseClass::FUN_0050D9D0(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::Counters::HealingSources(*this,false,UnitsSelfHeal)>0;
+#else
 	return UnitsSelfHeal > 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0050D9E0
 int HouseClass::GetInfSelfHealStep(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return int(std::clamp<int64_t>(int64_t(Rule->SelfHealInfantryAmount)*GameExtensions::Counters::HealingSources(*this,true,InfantrySelfHeal),INT_MIN,INT_MAX));
+#else
 	return Rule->SelfHealInfantryAmount * InfantrySelfHeal;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0050D9F0
 int HouseClass::GetUnitSelfHealStep(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return int(std::clamp<int64_t>(int64_t(Rule->SelfHealUnitAmount)*GameExtensions::Counters::HealingSources(*this,false,UnitsSelfHeal),INT_MIN,INT_MAX));
+#else
 	return Rule->SelfHealUnitAmount * UnitsSelfHeal;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0050DA00

@@ -37,6 +37,14 @@ struct BattleCamera {
     }
 
     constexpr int Pitch() const noexcept { return (std::max)(width, screenWidth); }
+    // Same playable bounds as Map_Margins, including the vertical margin.
+    constexpr int FitMapPercent(int columns, int rows) const noexcept
+    {
+        if (columns <= 0 || rows <= 0 || screenWidth <= 0 || screenHeight <= 0) return 0;
+        const auto fit = (std::min)(100LL * screenWidth / (60LL * columns),
+            100LL * screenHeight / (30LL * rows + 135));
+        return int(std::clamp(fit, 1LL, 200LL));
+    }
     constexpr int Rows() const noexcept { return (std::max)(height, screenHeight) + Bar; }
     constexpr bool Fits(int sidebar) const noexcept
     {
@@ -155,15 +163,27 @@ struct BattleSlide {
     }
 };
 
+struct PanelReveal {
+    int radar, grid;
+    static constexpr PanelReveal Crop(int radarHeight, int gridHeight, int progress) noexcept {
+        const int visible = int(std::int64_t(radarHeight + gridHeight) *
+            std::clamp(progress, 0, 1000) / 1000);
+        return {(std::min)(visible, radarHeight), (std::max)(0, visible - radarHeight)};
+    }
+};
+
 bool Battlefield_Edge_Scroll(bool east, bool apply) noexcept;
 BattleView Battlefield_Visible_View() noexcept;
 BattleView Battlefield_View() noexcept;
 bool Battlefield_Active() noexcept;
 bool Battlefield_Fixed() noexcept;
 void Toggle_Floating_Radar() noexcept;
+void Show_Overlay_Tab() noexcept;
+bool Select_Overlay_Category(int page, bool cycle = false) noexcept;
 void Change_Build_Grid(bool toggleQuick) noexcept;
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept;
 bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept;
+void Cancel_Grid_Control() noexcept;
 bool Draw_Floating_Radar(bool changed, int output, int drain);
 int Battlefield_Screen_Left() noexcept;
 int Battlefield_Screen_Width() noexcept;
@@ -171,6 +191,8 @@ int Battlefield_Screen_Height() noexcept;
 bool Battlefield_Contains(int x, int y) noexcept;
 void Battlefield_To_Render(int& x, int& y) noexcept;
 bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool control = false) noexcept;
+enum class ZoomKey { In, Out, Reset, Fit };
+void Battlefield_Zoom_Command(ZoomKey key) noexcept;
 void Apply_Battlefield_Zoom();
 void Set_Full_Width_Presentation(bool wide);
 void Reset_Battlefield_Zoom(bool resume = false);

@@ -7,6 +7,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
+#include "game/extensions/heading.h"
 #endif
 
 #include "_map.h"
@@ -557,9 +558,11 @@ bool AresDrop::Send(HouseClass &owner, AbstractClass &target, AircraftTypeClass 
 	obj->IsALoaner = true;
 	int edge = owner.Control.Edge;
 	if (edge < 0 || edge > 3) edge = owner.FUN_0050DA80();
-	const Cell entry = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+	Cell entry = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+	AbstractClass* destination=&target;
+	GameExtensions::Heading::Route(*obj,0,1,entry,destination);
 	obj->QueueMission(MISSION_PARADROP_APPROACH, false);
-	obj->Assign_Target(&target);
+	obj->Assign_Target(destination);
 	if (!_Place_Reinforcement(obj, entry) || !manifest.LoadCargo(owner, obj->Cargo)) {
 		delete obj;
 		return false;
@@ -587,6 +590,10 @@ int __fastcall Create_Paradrop_Planes(HouseClass * house, int air, int number, M
 		if (edge < 0 || edge > 3) edge = house->FUN_0050DA80();
 		Cell newcell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (mission==MISSION_PARADROP_APPROACH)
+			GameExtensions::Heading::Route(*static_cast<AircraftClass*>(obj),sub,number,newcell,tarcom);
+#endif
 		obj->QueueMission(mission, false);
 		if (navcom != NULL) {
 			obj->Assign_Destination(navcom, true);
@@ -697,12 +704,31 @@ int __fastcall Create_Spy_Planes(HouseClass * house, int air, int number, Missio
 		if (edge < 0 || edge > 3) edge = house->FUN_0050DA80();
 		Cell newcell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
 
+		auto* destination=tarcom;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto order=mission;
+		if (mission==MISSION_SPYPLANE_APPROACH || mission==MISSION_ATTACK) {
+			auto& plane=*static_cast<AircraftClass*>(obj);
+			auto* cell=destination;
+			if (mission==MISSION_ATTACK && destination && destination->Is_Techno())
+				cell=&Map[destination->Center_Coord()];
+			if (GameExtensions::Heading::Route(plane,sub,number,newcell,cell)) {
+				destination=cell;
+				if (plane.DirectionalRounds<0) {
+					order=MISSION_ATTACK;
+					plane.DirectionalRounds=0;
+				}
+			}
+		}
+		obj->QueueMission(order,false);
+#else
 		obj->QueueMission(mission, false);
+#endif
 		if (navcom != NULL) {
 			obj->Assign_Destination(navcom, true);
 		}
-		if (tarcom != NULL) {
-			obj->Assign_Target(tarcom);
+		if (destination != NULL) {
+			obj->Assign_Target(destination);
 		}
 
 		int placed = _Place_Reinforcement(obj, newcell);

@@ -290,6 +290,8 @@ static void CheckCommonCombat(HouseClass& owner)
     // Same zero-world native image fixture as PhobosLightSaveChecks.
     auto* site = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
     site->Class = &tower;
+    site->PluginOrder = GameExtensions::UpgradeWork::fresh;
+    site->SiegeHit = site->SiegeReview = -1;
     site->IsGoingToBlow = true;
     site->Strength = 1;
     site->DestructionSettled = site->BountyAwarded = true;

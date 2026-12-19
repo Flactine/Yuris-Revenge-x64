@@ -36,6 +36,10 @@ class RocketLocomotionClass : public LocomotionClass
 		virtual Matrix3DStruct STDMETHODCALLTYPE Draw_Matrix(int * key) override;
 		virtual boolean STDMETHODCALLTYPE Process(void) override;
 		virtual void STDMETHODCALLTYPE Move_To(CoordStruct to) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Preserve the launch state and timers initialized by Move_To.
+		void Set_Spawn_Impact(Coord point) { MovingDestination = point; }
+#endif
 		virtual void STDMETHODCALLTYPE Stop_Moving(void) override;
 		virtual LayerType STDMETHODCALLTYPE In_Which_Layer(void) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving_Now(void) override;

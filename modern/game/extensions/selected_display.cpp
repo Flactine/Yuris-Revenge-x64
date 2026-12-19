@@ -9,6 +9,7 @@
 #include "service_lookup.h"
 #include "rules_session.h"
 #include "line_job.h"
+#include "core_delivery.h"
 #include "production_lines.h"
 #include "game/common_house.h"
 #include "game/ares_ui.h"
@@ -440,7 +441,17 @@ Gauge Measure(TechnoClass& t, const TechnoTypeClass& type, int kind, int index)
         case PH_VALUE_FACTORY:
             {
                 auto* factory = b ? Production(*b,index) : LineJob::Progress(t,index);
-                if (factory && factory->Get_Object()) return {factory->Completion(),FactoryClass::STEP_COUNT};
+                // Keep the manufacturing and deployment phases on the original
+                // yard, even if the primary factory changed during transit.
+                int step=-1;
+                if (factory && factory->Get_Object() && !Core::Fabricating(*factory) && !Core::Delivery(*factory))
+                    step=factory->Completion();
+                if (b && index<=2) {
+                    int first=-1,second=-1;
+                    Core::ProducerProgress(*b,Lines::Independent(*b),first,second);
+                    step=(std::max)(step,index==2 ? second : (index==1 || first>=0 ? first : second));
+                }
+                if (step>=0) return {step,FactoryClass::STEP_COUNT};
             }
             break;
         case PH_VALUE_SUPER:

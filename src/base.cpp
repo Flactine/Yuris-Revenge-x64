@@ -21,6 +21,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "game/extensions/tech_routes.h"
+#include "game/extensions/core_delivery.h"
 #endif
 #include "vector.h"
 
@@ -235,6 +236,10 @@ int BaseClass::Next_Buildable_Index(StructType type)
 		// Skip disallowed scripted or pre-existing nodes without deleting
 		// their placements or excluding the negative control markers.
 		const auto id=Nodes[i].Type;
+		// A dispatched carrier holds precisely this node until insertion.
+		// Do not clear its coordinates or block a second node of the same type.
+		if (House && Nodes[i].Placed && id>=0 &&
+		    GameExtensions::Core::ReservedNode(*House,id,Nodes[i].CellID)) continue;
 		if (House && unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] &&
 		    !GameExtensions::TechRoutes::Allows(*House,*BuildingTypes[id])) continue;
 #endif

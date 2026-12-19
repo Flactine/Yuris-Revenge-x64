@@ -2,8 +2,21 @@
 #include "always.h"
 #include "geometry.h"
 #include "tooltip_ui.h"
+#include <cmath>
+#include "counter_runtime.h"
+#include "stringtable.h"
+#include "observer_sidebar.h"
 #include "tooltip_api.h"
+#include "companion_ui.h"
+#include "game/vector_font.h"
+#include "_surface.h"
+#include "_tactica.h"
+#include "tactical.h"
+#include "bsurface.h"
+#include <cstdlib>
+#include <vector>
 #include "production_lines.h"
+#include "core_delivery.h"
 #include "extension_ui.h"
 #include "service_lookup.h"
 #include "sw_sidebar.h"
@@ -33,12 +46,140 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#undef LoadString
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
 extern RGBClass DAT_00B0FA1C;
 
 namespace GameExtensions::Tips {
 namespace {
+// A single retained tooltip, shared by the native and Phobos draw paths.
+// Never retain a source surface, a borrowed string or a DLL callback.
+struct Appearance {
+    uint64_t service{};
+    int radius{}, fadeIn{}, fadeOut{}, tick{}, absent{}, cameraX{}, cameraY{};
+    bool drawn{}, sidebar{}, overlay{};
+    Rect box{0,0,0,0};
+    std::wstring text;
+    std::vector<unsigned short> pixels;
+    unsigned tint{}, border{}, opacity{};
+    float blur{};
+    const void* face{};
+
+    bool Active() const {
+        return (radius || fadeIn || fadeOut) && service == ServiceRevision();
+    }
+    void Configure(const YR_SidebarConfigV2& cfg) {
+        const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
+        if (!hud || !hud->hidden || !cfg.read) return;
+        service = ServiceRevision();
+        auto option = [&](const char* key,int fallback,int limit) {
+            char value[32]{};
+            cfg.read(cfg.context,YR_INI_PLAYER,"Kaleidoscope",key,value,sizeof(value));
+            char* end{};
+            const long n = std::strtol(value,&end,10);
+            return end == value || *end ? fallback : std::clamp(int(n),0,limit);
+        };
+        radius = option("ToolTip.CornerRadius",0,24);
+        fadeIn = option("ToolTip.FadeIn",6,60);
+        fadeOut = option("ToolTip.FadeOut",8,60);
+    }
+
+    bool Present(Surface& dst, unsigned alpha, const PhobosTooltipV1* api) {
+        using namespace YR::Display;
+        const int w = box.Width, h = box.Height;
+        if (box.X < 0 || box.Y < 0 || w > dst.Get_Width()-box.X || h > dst.Get_Height()-box.Y) return false;
+        const int r = std::min(radius,std::min(w,h)/2);
+        if (overlay) {
+            constexpr auto slot = BattleHud::TooltipSlot;
+            Set_Battle_Hud(pixels.data(),w*2,{box.X,box.Y,box.X+w,box.Y+h},slot,opacity*alpha/1000);
+            if (!(battleHud.mask & (1u<<slot))) return false;
+            auto& layer = battleHud.layers[slot];
+            layer.backdropRGB = tint;
+            layer.opacity = alpha;
+            layer.cornerRadius = r;
+            layer.border565 = border;
+            // The native backdrop filter only supports rectangular coverage.
+            layer.backdropBlur = r || alpha != 1000 ? 0 : blur;
+            return true;
+        }
+        if (dst.Bytes_Per_Pixel()!=2 || DSurface::Build_Hicolor_Pixel(0,255,0)!=0x07e0) return false;
+        auto* canvas = static_cast<unsigned short*>(dst.Lock(box.Top_Left()));
+        if (!canvas) return false;
+        const int stride = dst.Stride()/2;
+        if (stride < box.X+w) { dst.Unlock(); return false; }
+        if (!r && alpha == 1000 && blur > 0 && api && api->blur_rgb565)
+            api->blur_rgb565(canvas,w,h,stride,blur);
+        const unsigned bg = DSurface::Build_Hicolor_Pixel((tint>>16)&255,(tint>>8)&255,tint&255);
+        const unsigned inkAlpha = (255*alpha+500)/1000;
+        const unsigned bgAlpha = (inkAlpha*opacity+50)/100;
+        // Native surfaces need one clipped blend per pixel of this tooltip
+        // only. The zoomed renderer does the same job in the HUD shader.
+        for (int y=0; y<h; ++y) {
+            auto* row = canvas + y*stride;
+            const int dy = std::max(0,2*(r-std::min(y,h-1-y))-1);
+            for (int x=0; x<w; ++x) {
+                unsigned src = pixels[y*w+x];
+                if (dy && (x<r || x>=w-r)) {
+                    const int dx = 2*(r-std::min(x,w-1-x))-1;
+                    const int d = dx*dx+dy*dy;
+                    if (d>4*r*r) continue;
+                    if (d>4*(r-1)*(r-1)) src=border;
+                }
+                row[x] = src == 0xf81f ? YR::Text::Blend565(row[x],bg,bgAlpha) :
+                    YR::Text::Blend565(row[x],src,inkAlpha);
+            }
+        }
+        dst.Unlock();
+        if (sidebar) Map.IsToBlitSidebar=true;
+        else PublishHud(box.X,box.Y,w,h,BattleHud::TooltipSlot);
+        return true;
+    }
+
+    bool Paint(Surface& dst, const Rect& area, const wchar_t* value, unsigned rgb, int opacityPercent,
+        float blurSize, const PhobosTooltipV1* api) {
+        if (!Active() || !value || !*value || !BitFont::Instance || !BitText::Instance) return false;
+        const int w=area.Width, h=area.Height;
+        if (w<=8 || h<=4 || w>dst.Get_Width() || h>dst.Get_Height()) return false;
+        auto& font = *BitFont::Instance;
+        const auto ink = unsigned(DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C));
+        const bool same = text == value;
+        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink) {
+            text=value;
+            border=ink;
+            face=font.InternalPTR;
+            pixels.resize(size_t(w)*h);
+            BSurface image(w,h,2,pixels.data());
+            image.Fill(0xf81f);
+            image.Draw_Rect(image.Get_Rect(),ink);
+            auto saved=font.Bounds;
+            const auto clip=font.SetClipMode(true);
+            const auto color=font.Color;
+            const int origin=font.field_20;
+            LTRBStruct bounds{1,1,w-2,h-2};
+            font.SetBounds(&bounds);
+            font.SetColor(ink);
+            BitText::Instance->DrawText(&font,&image,text.c_str(),4,2,w-8,h-4,0,0,0);
+            font.Set_Tab_Origin(origin);
+            font.SetColor(color);
+            font.SetBounds(&saved);
+            font.SetClipMode(clip);
+        }
+        if (!same || absent) tick=0;
+        if (!drawn && tick<fadeIn) ++tick;
+        absent=0;
+        tint=rgb;
+        opacity=std::clamp(opacityPercent,0,100);
+        blur=opacity<100 ? blurSize : 0;
+        box=area;
+        sidebar=&dst==SidebarSurface;
+        overlay=!sidebar && SeparateHud();
+        if (TacticalMap) { cameraX=TacticalMap->TacPixelX; cameraY=TacticalMap->TacPixelY; }
+        drawn=Present(dst,fadeIn ? 1000*tick/fadeIn : 1000,api);
+        return drawn;
+    }
+} effect;
+
 const PhobosTooltipV1* ServiceTable()
 {
     // Older DLLs end at format. Keep the original configuration buffer and
@@ -232,6 +373,7 @@ bool Paint(const PhobosTooltipV1* api, Surface& target, Point2D mouse, bool prod
     x = std::clamp(x,left,right-w);
     y = std::clamp(y,0,bottom-h);
     const Rect box(x,y,w,h);
+    if (effect.Paint(target,box,text,o.rgb,o.opacity,api ? ui.blurSize : 0,api)) return true;
     const RGBClass bg((o.rgb>>16)&255,(o.rgb>>8)&255,o.rgb&255);
     const bool overlay = SeparateHud();
     if (overlay) target.Fill_Rect(box,0xf81f); // Tooltip shader tints only keyed pixels.
@@ -277,15 +419,44 @@ bool Paint(const PhobosTooltipV1* api, Surface& target, Point2D mouse, bool prod
 }
 
 bool Available() { return ServiceTable() != nullptr; }
-void Clear() { ui = {}; }
+bool DrawNative(Surface& dst,int x,int y,int w,int h,const wchar_t* text) {
+    return effect.Paint(dst,Rect(x,y,w,h),text,0,100,0,nullptr);
+}
+void FinishFrame(bool showing) {
+    if (effect.drawn || showing) { effect.drawn=false; return; }
+    if (effect.text.empty()) return;
+    auto* dst = effect.sidebar ? SidebarSurface : HudSurface();
+    if (!effect.Active() || !dst || !TacticalMap || (!effect.sidebar && effect.overlay!=SeparateHud()) ||
+        effect.cameraX!=TacticalMap->TacPixelX || effect.cameraY!=TacticalMap->TacPixelY ||
+        ++effect.absent>=effect.fadeOut ||
+        !effect.Present(*dst,1000*(effect.fadeOut-effect.absent)/effect.fadeOut,nullptr)) {
+        effect.text.clear();
+        effect.tick=effect.absent=0;
+    }
+}
+void Clear() {
+    using namespace YR::Display;
+    if (effect.overlay) Set_Battle_Hud(nullptr,0,{},BattleHud::TooltipSlot);
+    effect = {};
+    ui = {};
+}
 bool Begin(const YR_SidebarConfigV2& cfg)
 {
     Clear();
+    effect.Configure(cfg);
     const auto* api = ServiceTable();
     if (!api || !cfg.context) return false;
-    PhobosTipOptions options{};
-    api->configure(&cfg,&options);
-    return options.enabled && options.descriptions;
+    api->configure(&cfg,&ui.options);
+    return ui.options.enabled && ui.options.descriptions;
+}
+int TimerRate()
+{
+    // Read the same RealTimeTimers and Adaptive options used for tooltips.
+    // Never feed local display speed back into simulation deadlines.
+    if (!ui.options.realtime || !ServiceTable()) return 15;
+    const int speed=Options.GameSpeed;
+    if (!ui.options.adaptive && speed>0) return (std::max)(1,60/speed);
+    return int(FPSCounter::CurrentFrameRate);
 }
 void Apply(const YR_SidebarConfigV2& cfg, const char* name)
 {
@@ -297,6 +468,16 @@ void Apply(const YR_SidebarConfigV2& cfg, const char* name)
 }
 bool Draw(bool sidebar, int id)
 {
+    if (!sidebar && MouseCursor) {
+        const auto p = MouseCursor->Get_Mouse_Point();
+        if (ObserverCards::Hit(p.X,p.Y)) {
+            if (auto* dst = HudSurface(); dst && UIInteractive()) {
+                if (const auto* tip = ObserverCards::Tip(p.X,p.Y))
+                    Paint(nullptr,*dst,p,false,false,L"",tip);
+            }
+            return true;
+        }
+    }
     const auto* api = ServiceTable();
     const bool production = id >= 1000;
     if (!production && (sidebar || !api)) return false;
@@ -308,16 +489,50 @@ bool Draw(bool sidebar, int id)
             Configure(*api,side);
     }
     const bool phobos = api && (!production || ui.options.enabled);
-    if (!phobos && CurrentObject.Count()<2) return false;
+    if (!production && !phobos && CurrentObject.Count()<2) return false;
     auto mouse = MouseCursor->Get_Mouse_Point();
     const TechnoTypeClass* type = nullptr;
     int special = -1;
     bool selected = false;
     std::wstring_view details;
+    std::wstring costs;
     if (production) {
         if (!Cameo(id-1000,type,special)) return false;
         if (sidebar && phobos) return true; // paint only once after the rest of the HUD
         if (type && CurrentObject.Count()>=2) details = Lines::GroupDetails(*PlayerPtr,*type);
+        if (type) {
+            const auto slots=Core::Slots(*PlayerPtr,*type);
+            if (slots.limit) {
+                // Keep the shared queue detail and the Phobos base untouched.
+                static std::wstring combined;
+                wchar_t row[80]{};
+                swprintf_s(row,L"\n\u6838\u5fc3\u5efa\u9020\u540d\u989d\uff1a%d/%d%s",slots.used,slots.limit,
+                    slots.full()?L"\uff08\u5df2\u8fbe\u4e0a\u9650\uff09":L"");
+                combined.assign(details).append(row);
+                details=combined;
+            }
+        }
+        if (type && Counters::Active(YR_CT_QUOTE)) {
+            YR_CounterQuoteV1 query{sizeof(query),&costs,[](void* raw,const char* id,const char* key,double price,double balance) {
+                auto& out=*static_cast<std::wstring*>(raw);
+                if (!id || !*id || out.size()>=1024 || !std::isfinite(price) || !std::isfinite(balance)) return;
+                const auto* label=key && strchr(key,':') ? StringTable::LoadString(key,nullptr,__FILE__,__LINE__) : nullptr;
+                wchar_t name[65]{},row[192]{};
+                if (!label || !*label || !wcsncmp(label,L"MISSING:",8)) {
+                    swprintf_s(name,L"%.60hs",id);
+                    label=name;
+                }
+                swprintf_s(row,L"\n%.64ls  %.8g  (\u4f59\u989d %.8g)",label,price,balance);
+                out.append(row);
+            }};
+            const auto flags=Counters::Run(YR_CT_QUOTE,PlayerPtr,type->Name(),nullptr,nullptr,0,nullptr,nullptr,
+                -1,-1,nullptr,nullptr,nullptr,nullptr,nullptr,1.,&query);
+            if (!costs.empty()) {
+                if (flags&YR_CT_HANDLED) costs+=L"\n\u4e0d\u6263\u539f\u7248\u8d44\u91d1";
+                costs.insert(0,details);
+                details=costs;
+            }
+        }
         if (!phobos && details.empty()) return false;
         if (sidebar) return true;
     } else {

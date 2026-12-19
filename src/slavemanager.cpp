@@ -11,6 +11,10 @@
 #include "rules.h"
 #include "coord.h"
 #include "slavemgr.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/slave_mining_policy.h"
+#endif
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persistence/load_reference.h"
@@ -130,9 +134,21 @@ SlaveManagerClass::~SlaveManagerClass(void)
 // FUNCTION: GAMEMD 0x006AF580
 void SlaveManagerClass::SetOwner(TechnoClass * owner)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!owner || Owner==owner) return;
+	if (Owner && owner) GameExtensions::Counters::MoveDock(*Owner,*owner);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Owner) Owner->SlaveManager = NULL;
+#else
 	Owner->SlaveManager = NULL;
+#endif
 	Owner = owner;
-	if (owner->SlaveManager != NULL) {
+	if (owner->SlaveManager != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& owner->SlaveManager != this
+#endif
+	) {
 		owner->SlaveManager->Killed(NULL, NULL);
 		delete owner->SlaveManager;
 	}
@@ -177,6 +193,16 @@ void SlaveManagerClass::FUN_006AF6C0(void)
 		if (slave == NULL && node->State != 6) {
 			FUN_006B0A90(index);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Reuse the ten-frame, manager-local node pass; no second unit scan.
+		// The harvest mission alone owns enabled workers' movement and delivery.
+		if (slave) {
+			YR_CounterValueV1 wait{};
+			if (GameExtensions::Counters::OwnsSlaveMining(node->State,
+				GameExtensions::Counters::Gather(*slave,-1)>=0,
+				GameExtensions::Counters::Inspect(*slave,"$MineWait",wait) && wait.extra>0)) continue;
+		}
+#endif
 		switch (node->State) {
 			case 1: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -437,6 +463,10 @@ void SlaveManagerClass::FUN_006B04C0(void)
 		SlaveControl * node = SlaveNodes[index];
 		InfantryClass * slave = node->Slave;
 		if (node->State == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR_CounterValueV1 wait{};
+			if (slave && GameExtensions::Counters::Inspect(*slave,"$MineWait",wait) && wait.extra>0) continue;
+#endif
 			Cell cell;
 			if (Owner != NULL && Owner->Fetch_RTTI() == RTTI_BUILDING) {
 				BuildingClass * building = As_Building(Owner);
@@ -453,6 +483,11 @@ void SlaveManagerClass::FUN_006B04C0(void)
 				if (coord != COORD_NONE && coord != CELL_CENTER_COORD && slave->Unlimbo(coord, DIR_N)) {
 					slave->Scatter(Owner->Center_Coord(), true, true);
 					node->State = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (GameExtensions::Counters::Gather(*slave,-1)>=0) {
+						slave->QueueMission(MISSION_HARVEST,false);
+					}
+#endif
 				}
 			}
 		}
@@ -549,6 +584,15 @@ void SlaveManagerClass::Killed(TechnoClass * killer, HouseClass * owner)
 	TechnoClass * first = NULL;
 	for (int index = SlaveNodes.Count() - 1; index >= 0; index--) {
 		InfantryClass * slave = SlaveNodes[index]->Slave;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Detach before destruction/capture callbacks; repeated Killed is safe.
+		SlaveNodes[index]->Slave = NULL;
+		SlaveNodes[index]->State = 6;
+		if (slave) {
+			slave->SlaveOwner = NULL;
+			SlaveNodes[index]->RespawnTimer = CDTimerClass<FrameTimerClass>(RegenRate);
+		}
+#endif
 		if (slave != NULL && GameActive) {
 			bool limbo = slave->IsInLimbo;
 			slave->SlaveOwner = NULL;

@@ -40,7 +40,7 @@ inline void Message(wchar_t const *text)
 }
 inline bool ToggleControl(HouseClass &h)
 {
-    if (!Rule || !AllowControl || !Rule->DebugKeysEnabled || h.IsDefeated || Session.MultiplayerObserver ||
+    if (!Rule || !AllowControl || !Rule->DebugKeysEnabled || h.IsDefeated || h.LocalControl.Mode || Session.MultiplayerObserver ||
         Session.Play || (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)) return false;
     auto &s = h.DebugControl;
     if (!s.Active) {
