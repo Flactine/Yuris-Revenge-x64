@@ -441,7 +441,7 @@ bool Check_Battle_Presentation()
             CHECK(framePending.load());
         }
         frame.Present();
-        CHECK(!framePending.load());
+        CHECK(!allowBattleBorrowRetry && !framePending.load());
         CHECK(Handle_Game_Present_Timer(MainWindow, presentTimer) && !framePending.load());
     }
     {

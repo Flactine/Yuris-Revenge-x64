@@ -20,6 +20,10 @@ CursorView Get_Game_Cursor() noexcept;
 void Present_Game_Window(HWND window);
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer);
 
+// Consumed by the first synchronous frame borrow only. Timer, nested and
+// unrelated paints must never wait for the polling thread.
+inline thread_local bool allowBattleBorrowRetry = false;
+
 // The main window thread owns both the input message pump and presentation.
 class BattlePresentScope {
     HWND window{};

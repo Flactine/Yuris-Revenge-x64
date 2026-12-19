@@ -22,6 +22,8 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <thread>
+#include "game/frame_cost.h"
 
 extern HWND MainWindow;
 extern HANDLE DAT_00B78168;
@@ -148,6 +150,28 @@ struct Fixture {
     bool Run()
     {
         if (!Replace(24, 18)) return false;
+        // Hold the lock on a different thread across a timer paint and a
+        // battle paint. Neither may sample pixels or leave the permit set.
+        if (WaitForSingleObject(DAT_00B78168, 0) != WAIT_OBJECT_0) return false;
+        bool refused = false;
+        std::thread borrower([&] {
+            FrameCost::Begin(1);
+            bool touched = false;
+            const auto consume = [&](const auto&) { touched = true; };
+            const bool timer = Read_Window_Frame(consume);
+            const bool immediate = FrameCost::metrics[FrameCost::BorrowTimeout] == 0;
+            allowBattleBorrowRetry = true;
+            const bool battle = Read_Window_Frame(consume);
+            refused = !timer && !battle && immediate && !touched && !allowBattleBorrowRetry &&
+                FrameCost::metrics[FrameCost::BorrowBusy] == 2 &&
+                FrameCost::metrics[FrameCost::BorrowTimeout] == 1;
+            FrameCost::Finish();
+        });
+        borrower.join();
+        ReleaseMutex(DAT_00B78168);
+        if (!refused) return false;
+        allowBattleBorrowRetry = true;
+        if (!Read_Window_Frame([](const auto&) {}) || allowBattleBorrowRetry) return false;
         PaletteClass palette(RGBClass(0, 0, 0));
         palette[1] = RGBClass(220, 70, 30);
         palette[2] = RGBClass(20, 190, 110);
@@ -243,6 +267,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    if (!SetEnvironmentVariableW(L"YR_X64_FRAME_COST", L"NUL")) return 1;
     Fixture test;
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
             nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, test.device.GetAddressOf(), nullptr, test.context.GetAddressOf())))

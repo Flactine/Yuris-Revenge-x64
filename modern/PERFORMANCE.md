@@ -158,7 +158,7 @@ FrameCost=1
 10:13 启动的 Wheel of Torture 七 AI 观战样本中，最慢一帧为 254.55 ms。旧版的 `work_us` 扣除输入、渲染、逻辑后仍有 247.36 ms 未细分。以下字段用于新样本，无法从旧数据反推具体函数。汇总文件里的阶段名不带 `_us`。
 
 - 当 `cycle_time_valid=1` 时，`work_thread_kcycles` 是本帧工作区间内主线程累计周期数除以 1,000，首尾各采一次 QueryThreadCycleTime。它可辅助分析短帧，比较时应尽量保持处理器、镜头与负载相同。周期数不能直接换算为阻塞时长。
-- `mouse_wait_us` 统计主线程在鼠标操作和 DX11 精灵帧采集、发布等路径调用同一鼠标互斥量等待函数的累计墙钟时间。`mouse_timeouts` 只计返回 WAIT_TIMEOUT 的次数。该时间包含系统调用及期间的调度延迟，与渲染、输入等父阶段重叠。窗口只尝试借用画面时的即时试锁、后台鼠标轮询和更换主画面不计入这一项。
+- `mouse_wait_us` 统计主线程在鼠标操作和 DX11 精灵帧采集、发布等路径调用同一鼠标互斥量等待函数的累计墙钟时间。`mouse_timeouts` 只计返回 WAIT_TIMEOUT 的次数。该时间包含系统调用及期间的调度延迟，与渲染、输入等父阶段重叠。战场主循环绘制结束后的首次同步借用若遇到鼠标锁竞争，仅重试一次，等待参数为 1 毫秒（实际耗时取决于调度），计入鼠标等待，失败单列在 `borrow_timeout`。窗口即时试锁、后台鼠标轮询和更换主画面不计入这一项。
 - 先对照 `work_us` 和 `work_thread_cpu_us`。后者仅统计同一工作区间主线程的用户态和内核态时间，每个工作帧起止各调用一次 GetThreadTimes。仅在 `cpu_time_valid=1` 时比较。计时粒度可能造成短帧为零或超过墙钟时间，两者差值也可能来自线程被抢占，不能直接认定为某种锁等待。
 - `input` 下分 `input_map`、`input_keys`、`input_fog`、`input_hud`。主循环另外记录 `playback`、`layer_sort`、`auto_save`、`after_logic`、`map_scroll`、`planning_messages`、`queue_ai`、`planning_cleanup`、`callback`。比对总耗时时只扣同级计时，保留少量调度与计时误差。
 - `queue_ai` 包含事件队列处理，`execute_list` 和 `execute_event` 分别记录执行列表和事件处理函数。`events_executed` 为调用次数，`peak_event_type` 和 `peak_event_us` 记录最慢一次的 [事件编号](../include/event.h)与耗时。

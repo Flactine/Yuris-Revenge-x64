@@ -12,6 +12,7 @@
 #include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/frame_cost.h"
 
 #include <atomic>
 #include <cstdio>
@@ -318,7 +319,11 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 game.lastCursorFailure = overlay;
             }
         });
-        if (read) return result;
+        if (read) {
+            if (result != S_OK) FrameCost::Add(FrameCost::DrawSkipped);
+            return result;
+        }
+        FrameCost::Add(FrameCost::SourceFailed);
         // A busy mouse mutex or locked primary refused the borrow before
         // Take_For_Paint. Retry without overwriting queued writes or closing
         // a covering page. A failed release after consumption is different.
@@ -1012,8 +1017,11 @@ BattlePresentScope::~BattlePresentScope()
 
 void BattlePresentScope::Present() const
 {
-    if (window && window == display.window && BattleOwnsPresent())
+    if (window && window == display.window && BattleOwnsPresent()) {
+        allowBattleBorrowRetry = true;
         Present_Game_Window(window);
+        allowBattleBorrowRetry = false;
+    }
 }
 
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer)

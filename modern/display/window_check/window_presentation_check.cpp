@@ -308,8 +308,15 @@ void Check_Window()
     });
     held.wait();
     SendMessageW(window, WM_PAINT, 0, 0);
-    release.count_down();
-    polling.join();
+    {
+        FrameMutex borrow(fixture.mouse);
+        const bool busy = borrow.Busy();
+        release.count_down();
+        polling.join();
+        Require(busy && borrow.Retry(1) && !borrow.Busy() && !Mouse_Can_Lock(fixture.mouse),
+            "retry after the worker releases owns the mouse");
+    }
+    Require(Mouse_Can_Lock(fixture.mouse), "successful retry releases the mouse");
     Require(fixture.presents == 2 && surface.lock_attempts == old_attempts, "contended paint skips borrowing");
 
     surface.can_unlock = false;
