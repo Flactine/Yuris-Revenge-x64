@@ -75,6 +75,8 @@ float FactoryPlantCostMultiplier(const HouseClass& house, const TechnoTypeClass&
     float nativeMultiplier) noexcept;
 int OrePurifierCount(const HouseClass& house, int nativeCount) noexcept;
 bool CloningPowerRequired(const TechnoTypeClass* type) noexcept;
+bool PowerPlantDamageFactor(const TechnoTypeClass* type, uint32_t& bits) noexcept;
+int PowerPlantDamageOutput(int power, double healthRatio, uint32_t bits) noexcept;
 void FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which);
 void FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept;
 bool EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept;

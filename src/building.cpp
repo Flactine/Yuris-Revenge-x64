@@ -7127,6 +7127,11 @@ int BuildingClass::Power_Output(void) const
 			power = ReactorOutput(Cargo, (std::max)(0, Class->ExtraPower), power);
 #endif
 		if (power > 0 && IsOn) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			uint32_t damageFactor{};
+			if (GameExtensions::TechnoPolicy::PowerPlantDamageFactor(Class,damageFactor))
+				return GameExtensions::TechnoPolicy::PowerPlantDamageOutput(power,HealthRatio,damageFactor);
+#endif
 			return(int(power * HealthRatio));
 		}
 	}

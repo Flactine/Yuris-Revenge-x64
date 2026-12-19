@@ -49,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 28, semantics{}, counts[4]{};
+    uint32_t schema = 29, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -64,15 +64,17 @@ struct PolicyHeader {
     uint32_t warheads{};
     uint32_t weapons{};
     uint32_t unitCrateRerolls{};
+    uint32_t powerPlantDamageFactors{};
     uint32_t checksum{};
 };
-static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 148 && sizeof(PolicyEntry) == 32);
+static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 152 && sizeof(PolicyEntry) == 32);
 struct PolicyBlock {
     PolicyHeader header{};
     std::vector<PolicyEntry> data;
     std::vector<PolicyEntry> warheads;
     std::vector<PolicyEntry> weapons;
     std::vector<uint32_t> unitCrateRerollValues;
+    std::vector<uint32_t> powerPlantDamageFactors;
     VariableState variables;
     ScriptListState scripts, targets;
     std::vector<PH_AIConditionNodeV1> nodes;
@@ -85,7 +87,8 @@ struct PolicyBlock {
     uint64_t Bytes() const {
         const auto* sizes = header.variables;
         return (Count()+uint64_t(header.warheads)+header.weapons)*sizeof(PolicyEntry) +
-            uint64_t(header.unitCrateRerolls)*sizeof(uint32_t) + (uint64_t(sizes[0])+sizes[1]+sizes[2])*sizeof(VariableEntry) +
+            (uint64_t(header.unitCrateRerolls)+header.powerPlantDamageFactors)*sizeof(uint32_t) +
+            (uint64_t(sizes[0])+sizes[1]+sizes[2])*sizeof(VariableEntry) +
             (uint64_t(header.scriptGroups)+header.targetGroups)*sizeof(uint32_t) +
             (uint64_t(header.scriptSlots)+header.targetSlots)*sizeof(int32_t) +
             uint64_t(header.conditionNodes)*sizeof(PH_AIConditionNodeV1) +
@@ -135,6 +138,8 @@ struct PolicyBlock {
         if (header.warheads && !(available & 2u)) return false;
         if (header.weapons && !(available & 8u)) return false;
         if (header.unitCrateRerolls && (!(available & 32u) || header.unitCrateRerolls != header.counts[1])) return false;
+        if (header.powerPlantDamageFactors && (!(available & 32768u) ||
+            header.powerPlantDamageFactors != header.counts[3])) return false;
         if (header.mapVersion) {
             if ((header.mapVersion < 10 || header.mapVersion > 25) || !header.semantics || mapAvailable != header.mapVersion ||
                 (!header.conditionNodes && header.conditionEdges) || header.raidFlags > 3 || header.chronoSphere < -1 || header.chronoWarp < -1 || (!header.scriptGroups && header.scriptSlots) ||
@@ -144,7 +149,8 @@ struct PolicyBlock {
             header.chronoSphere != -1 || header.chronoWarp != -1) return false;
         return header.magic == PolicyHeader{}.magic && header.schema == PolicyHeader{}.schema && Bytes() <= (64u << 20) &&
             (header.semantics ? header.semantics == 1 && (available & 1u) :
-                Count() == 0 && !header.warheads && !header.weapons && !header.unitCrateRerolls && !header.globalFeatures);
+                Count() == 0 && !header.warheads && !header.weapons && !header.unitCrateRerolls &&
+                !header.powerPlantDamageFactors && !header.globalFeatures);
     }
     uint32_t Checksum() const {
         // Guard the category boundaries too. Both structs are padding-free.
@@ -158,6 +164,7 @@ struct PolicyBlock {
         add(warheads.data(),warheads.size()*sizeof(PolicyEntry));
         add(weapons.data(),weapons.size()*sizeof(PolicyEntry));
         add(unitCrateRerollValues.data(),unitCrateRerollValues.size()*sizeof(uint32_t));
+        add(powerPlantDamageFactors.data(),powerPlantDamageFactors.size()*sizeof(uint32_t));
         for (const auto& list : variables.scope) add(list.data(),list.size()*sizeof(VariableEntry));
         auto groups = [&](const ScriptListState& list) {
             add(list.ends.data(),list.ends.size()*sizeof(uint32_t));
@@ -201,6 +208,20 @@ struct PolicyBlock {
             reroll |= bits != 0;
         }
         if (!unitCrateRerollValues.empty() && !reroll) return false;
+        if (powerPlantDamageFactors.size() != header.powerPlantDamageFactors) return false;
+        bool powerPlantDamage = false;
+        if (!powerPlantDamageFactors.empty()) {
+            if (powerPlantDamageFactors.size() != header.counts[3] || !(available & 32768u)) return false;
+            for (size_t i = 0; i < powerPlantDamageFactors.size(); ++i) {
+                const auto bits = powerPlantDamageFactors[i];
+                const auto exponent = (bits >> 23) & 0xffu;
+                if (data[Offset(3) + i].flags & PH_POWER_PLANT_DAMAGE_FACTOR) {
+                    if (exponent == 0xffu || bits == 0x3f800000u || bits == 0x80000000u) return false;
+                    powerPlantDamage = true;
+                } else if (bits != 0x3f800000u) return false;
+            }
+            if (!powerPlantDamage) return false;
+        }
         const auto known = [&](int key){ return key>=0 && uint32_t(key/4)<header.counts[key%4]; };
         size_t nextTerm=0;
         int previousProduct=-1;
@@ -271,7 +292,7 @@ struct PolicyBlock {
             const bool building = i >= buildings;
             if (e.flags & ~(mask | DropMask | timerFlags | uint32_t(PH_IGNORE_FOR_BASE_CENTER) |
                     combatTargeting | (aircraft ? aircraftLoaner : 0u) |
-                    (building ? (facilityPower | PH_CLONING_POWERED_OFF) : 0u)) || !e.name[0] ||
+                    (building ? (facilityPower | PH_CLONING_POWERED_OFF | PH_POWER_PLANT_DAMAGE_FACTOR) : 0u)) || !e.name[0] ||
                 ((e.flags & aircraftLoaner) && !aircraft) ||
                 ((e.flags & PH_AIRCRAFT_IS_A_LOANER) && !(e.flags & PH_AIRCRAFT_IS_A_LOANER_SET)) ||
                 ((e.flags & aircraftLoaner) && !(available & 2048u)) ||
@@ -279,6 +300,8 @@ struct PolicyBlock {
                 ((e.flags & combatTargeting) && !(available & 4096u)) ||
                 ((e.flags & facilityPower) && !(available & 8192u)) ||
                 ((e.flags & PH_CLONING_POWERED_OFF) && !(available & 16384u)) ||
+                ((e.flags & PH_POWER_PLANT_DAMAGE_FACTOR) &&
+                    (!(available & 32768u) || header.powerPlantDamageFactors != header.counts[3])) ||
                 ((e.flags & PH_APPROACH_STOP_IN_RANGE) && !(e.flags & PH_APPROACH_STOP_IN_RANGE_SET)) ||
                 ((e.flags & PH_NO_REARM_UNDER_EMP) && !(e.flags & PH_NO_REARM_UNDER_EMP_SET)) ||
                 ((e.flags & PH_NO_REARM_TEMPORAL) && !(e.flags & PH_NO_REARM_TEMPORAL_SET)) ||
@@ -293,7 +316,7 @@ struct PolicyBlock {
     }
     bool Write(IStorage* storage) {
         if (!storage || !ValidHeader(1u | (header.warheads ? 2u : 0u) |
-            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u | 256u | 512u | 1024u | 2048u | 4096u | 8192u,header.mapVersion) ||
+            (header.globalFeatures & PH_CRATE_OPTIONS ? 4u : 0u) | (header.weapons ? 8u : 0u) | 16u | 32u | 64u | 128u | 256u | 512u | 1024u | 2048u | 4096u | 8192u | 32768u,header.mapVersion) ||
             Count() != data.size() || !ValidEntries()) return false;
         IStreamPtr stream;
         header.checksum = Checksum();
@@ -303,7 +326,9 @@ struct PolicyBlock {
             (!warheads.empty() && FAILED(Write_Exact(stream,warheads.data(),ULONG(warheads.size()*sizeof(PolicyEntry))))) ||
             (!weapons.empty() && FAILED(Write_Exact(stream,weapons.data(),ULONG(weapons.size()*sizeof(PolicyEntry))))) ||
             (!unitCrateRerollValues.empty() && FAILED(Write_Exact(stream,unitCrateRerollValues.data(),
-                ULONG(unitCrateRerollValues.size()*sizeof(uint32_t)))))) return false;
+                ULONG(unitCrateRerollValues.size()*sizeof(uint32_t))))) ||
+            (!powerPlantDamageFactors.empty() && FAILED(Write_Exact(stream,powerPlantDamageFactors.data(),
+                ULONG(powerPlantDamageFactors.size()*sizeof(uint32_t)))))) return false;
         for (const auto& list : variables.scope)
             if (!list.empty() && FAILED(Write_Exact(stream,list.data(),ULONG(list.size()*sizeof(VariableEntry))))) return false;
         const auto write = [&](const ScriptListState& list) {
@@ -327,6 +352,7 @@ struct PolicyBlock {
             warheads.resize(header.warheads);
             weapons.resize(header.weapons);
             unitCrateRerollValues.resize(header.unitCrateRerolls);
+            powerPlantDamageFactors.resize(header.powerPlantDamageFactors);
             for (unsigned n = 0; n != 3; ++n) variables.scope[n].resize(header.variables[n]);
             scripts.ends.resize(header.scriptGroups);
             scripts.slots.resize(header.scriptSlots);
@@ -347,6 +373,8 @@ struct PolicyBlock {
             FAILED(Read_Exact(stream,weapons.data(),ULONG(weapons.size()*sizeof(PolicyEntry))))) return false;
         if (!unitCrateRerollValues.empty() &&
             FAILED(Read_Exact(stream,unitCrateRerollValues.data(),ULONG(unitCrateRerollValues.size()*sizeof(uint32_t))))) return false;
+        if (!powerPlantDamageFactors.empty() &&
+            FAILED(Read_Exact(stream,powerPlantDamageFactors.data(),ULONG(powerPlantDamageFactors.size()*sizeof(uint32_t))))) return false;
         for (auto& list : variables.scope)
             if (!list.empty() && FAILED(Read_Exact(stream,list.data(),ULONG(list.size()*sizeof(VariableEntry))))) return false;
         const auto read = [&](ScriptListState& list) {

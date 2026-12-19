@@ -43,6 +43,7 @@ struct Entry {
     uint32_t crateRerollBits;
     int32_t engineerRepairAmount;
     int32_t repairedSound;
+    uint32_t powerPlantDamageBits;
 };
 struct Catalog {
     std::vector<Entry> types[4];
@@ -67,6 +68,7 @@ struct Catalog {
     bool warheadsDone{}, warheadsValid{true}, weaponsDone{}, weaponsValid{true}, typesValid{true};
     bool engineerSimulation{}, engineerRepair{};
     bool factoryPlantPower{}, orePurifierPower{};
+    bool powerPlantDamage{};
 };
 constexpr uint32_t policyPrefix = offsetof(PhobosTechnoPolicyV1, configure_global);
 constexpr uint32_t globalPrefix = offsetof(PhobosTechnoPolicyV1, configure_warhead);
@@ -77,7 +79,8 @@ constexpr uint32_t timerPrefix = offsetof(PhobosTechnoPolicyV1, configure_crate_
 constexpr uint32_t rerollPrefix = offsetof(PhobosTechnoPolicyV1, configure_wall_damage);
 constexpr uint32_t wallDamagePrefix = offsetof(PhobosTechnoPolicyV1, configure_engineer_repair);
 constexpr uint32_t engineerRepairPrefix = offsetof(PhobosTechnoPolicyV1, capabilities);
-constexpr uint32_t capabilitiesPrefix = sizeof(PhobosTechnoPolicyV1);
+constexpr uint32_t capabilitiesPrefix = offsetof(PhobosTechnoPolicyV1, configure_power_plant_damage);
+constexpr uint32_t powerPlantDamagePrefix = sizeof(PhobosTechnoPolicyV1);
 constexpr uint32_t timerValues = PH_NO_REARM_UNDER_EMP | PH_NO_REARM_TEMPORAL |
     PH_NO_RELOAD_UNDER_EMP | PH_NO_RELOAD_TEMPORAL;
 constexpr uint32_t timerFlags = timerValues | PH_NO_REARM_UNDER_EMP_SET | PH_NO_REARM_TEMPORAL_SET |
@@ -85,7 +88,7 @@ constexpr uint32_t timerFlags = timerValues | PH_NO_REARM_UNDER_EMP_SET | PH_NO_
 static_assert(policyPrefix == 16 && globalPrefix == 24 && warheadPrefix == 32 &&
     cratesPrefix == 40 && weaponPrefix == 48 && timerPrefix == 56 &&
     rerollPrefix == 64 && wallDamagePrefix == 72 && engineerRepairPrefix == 80 &&
-    capabilitiesPrefix == 88);
+    capabilitiesPrefix == 88 && powerPlantDamagePrefix == 96);
 Catalog rules;
 bool Current() noexcept
 {
@@ -106,7 +109,8 @@ constexpr uint32_t supported = PH_NO_MANUAL_MOVE | PH_NO_MANUAL_EJECT | PH_NO_AU
 constexpr uint32_t aircraftLoaner = PH_AIRCRAFT_IS_A_LOANER_SET | PH_AIRCRAFT_IS_A_LOANER;
 constexpr uint32_t autoTargetOwnPosition = PH_AUTO_TARGET_OWN_POSITION | PH_AUTO_TARGET_OWN_POSITION_SELF;
 constexpr uint32_t facilityPowerFlags = PH_FACTORY_PLANT_POWERED | PH_ORE_PURIFIER_POWERED;
-constexpr uint32_t buildingPolicyFlags = facilityPowerFlags | PH_CLONING_POWERED_OFF;
+constexpr uint32_t buildingPolicyFlags = facilityPowerFlags | PH_CLONING_POWERED_OFF |
+    PH_POWER_PLANT_DAMAGE_FACTOR;
 constexpr uint32_t acceptedTypeFlags = supported | PH_IGNORE_FOR_BASE_CENTER | aircraftLoaner |
     autoTargetOwnPosition | PH_RATE_DOWN_RESET | buildingPolicyFlags;
 constexpr uint32_t globalFeatures = PH_ALLOW_DEPLOY_CONTROLLED_MCV |
@@ -126,6 +130,13 @@ uint32_t CanonicalGlobal(uint32_t flags) noexcept
     if (((flags & PH_BERZERK_TARGETING_MASK) >> PH_BERZERK_TARGETING_SHIFT) == 15u)
         flags &= ~uint32_t(PH_BERZERK_TARGETING | PH_BERZERK_TARGETING_MASK);
     return flags;
+}
+
+bool CanonicalPowerPlantDamage(uint32_t bits) noexcept
+{
+    float factor{};
+    memcpy(&factor,&bits,sizeof(factor));
+    return std::isfinite(factor) && factor != 1.0f && !(factor == 0.0f && std::signbit(factor));
 }
 
 const PhobosTechnoPolicyV1* Api()
@@ -188,6 +199,11 @@ const PhobosTechnoPolicyV1* Api()
                 table.struct_size = capabilitiesPrefix;
                 table.capabilities = api->capabilities;
             }
+            if (table.configure_engineer_repair && api->struct_size >= powerPlantDamagePrefix &&
+                module.FindService(PH_TECHNO_POLICY_SERVICE,1,powerPlantDamagePrefix) == api) {
+                table.struct_size = powerPlantDamagePrefix;
+                table.configure_power_plant_damage = api->configure_power_plant_damage;
+            }
         }
     }
     return table.configure_type ? &table : nullptr;
@@ -229,10 +245,12 @@ bool Available()
 uint32_t CapabilityMask(uint32_t tableSize, uint32_t advertised) noexcept
 {
     if (tableSize < capabilitiesPrefix) return 0;
-    return advertised & (PH_TECHNO_CAP_ENGINEER_REPAIR | PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS |
+    uint32_t known = PH_TECHNO_CAP_ENGINEER_REPAIR | PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS |
         PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF | PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER |
         PH_TECHNO_CAP_TARGETING_OPTIONS | PH_TECHNO_CAP_COMBAT_TARGETING |
-        PH_TECHNO_CAP_FACILITY_POWER | PH_TECHNO_CAP_CLONING_POWER);
+        PH_TECHNO_CAP_FACILITY_POWER | PH_TECHNO_CAP_CLONING_POWER;
+    if (tableSize >= powerPlantDamagePrefix) known |= PH_TECHNO_CAP_POWER_PLANT_DAMAGE;
+    return advertised & known;
 }
 uint32_t Capabilities()
 {
@@ -241,7 +259,9 @@ uint32_t Capabilities()
     uint32_t capabilities = 1u | (api->configure_warhead ? 2u : 0u) | (api->configure_crates ? 4u : 0u) |
         (api->configure_weapon ? 8u : 0u) | (api->configure_timers ? 16u : 0u) |
         (api->configure_crate_reroll ? 32u : 0u) | (api->configure_wall_damage ? 64u : 0u);
-    return capabilities | CapabilityMask(api->struct_size, api->capabilities);
+    capabilities |= CapabilityMask(api->struct_size,api->capabilities);
+    if (!api->configure_power_plant_damage) capabilities &= ~uint32_t(PH_TECHNO_CAP_POWER_PLANT_DAMAGE);
+    return capabilities;
 }
 bool Authorized() noexcept { return Enabled(); }
 void Clear() { MapRules::Clear(); rules = {}; }
@@ -272,6 +292,7 @@ bool Begin()
     rules.engineerRepair = false;
     rules.factoryPlantPower = false;
     rules.orePurifierPower = false;
+    rules.powerPlantDamage = false;
     rules.crates = NativeSave::VariableVersion() >= 20;
     rules.warheads.clear();
     rules.warheadFlags.clear();
@@ -379,6 +400,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     }
     int32_t engineerRepairAmount = 0;
     int32_t repairedSound = -2;
+    uint32_t powerPlantDamageBits = 0;
     if (kind == YR_TECHNO_INFANTRY || kind == YR_TECHNO_BUILDING) {
         if (snapshot) engineerRepairAmount = snapshot->data[snapshot->Offset(kind) + key.id].engineerRepairAmount;
         if (const auto* repairApi = Api(); repairApi->configure_engineer_repair) {
@@ -402,9 +424,44 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     if (kind == YR_TECHNO_BUILDING) {
         if (flags & PH_FACTORY_PLANT_POWERED) rules.factoryPlantPower = true;
         if (flags & PH_ORE_PURIFIER_POWERED) rules.orePurifierPower = true;
+        if (snapshot) {
+            if (snapshot->header.powerPlantDamageFactors) {
+                if (snapshot->powerPlantDamageFactors.size() != list.size() ||
+                    snapshot->header.powerPlantDamageFactors != list.size()) {
+                    rules.typesValid = false;
+                    return;
+                }
+                powerPlantDamageBits = snapshot->powerPlantDamageFactors[key.id];
+                if (flags & PH_POWER_PLANT_DAMAGE_FACTOR) {
+                    if (!CanonicalPowerPlantDamage(powerPlantDamageBits)) {
+                        rules.typesValid = false;
+                        return;
+                    }
+                } else if (powerPlantDamageBits != 0x3f800000u) {
+                    rules.typesValid = false;
+                    return;
+                }
+            } else if (flags & PH_POWER_PLANT_DAMAGE_FACTOR) {
+                rules.typesValid = false;
+                return;
+            }
+        } else if (flags & PH_POWER_PLANT_DAMAGE_FACTOR) {
+            const auto* api = Api();
+            PhobosPowerPlantDamageV1 damage{};
+            if (api->configure_power_plant_damage &&
+                (api->configure_power_plant_damage(&input,type.Name(),&damage) &
+                    PH_POWER_PLANT_DAMAGE_FACTOR) &&
+                CanonicalPowerPlantDamage(damage.factorBits)) {
+                powerPlantDamageBits = damage.factorBits;
+            } else {
+                flags &= ~uint32_t(PH_POWER_PLANT_DAMAGE_FACTOR);
+            }
+        }
+        if (flags & PH_POWER_PLANT_DAMAGE_FACTOR) rules.powerPlantDamage = true;
     }
     BuildLimits::Register(type,slot);
-    list[key.id] = {type.Fetch_ID(),flags,crateRerollBits,engineerRepairAmount,repairedSound};
+    list[key.id] = {type.Fetch_ID(),flags,crateRerollBits,engineerRepairAmount,repairedSound,
+        powerPlantDamageBits};
     ++rules.summary.types;
     rules.summary.features |= flags & supported;
     if (flags & PH_IGNORE_FOR_BASE_CENTER) rules.summary.features |= PH_HAS_IGNORE_FOR_BASE_CENTER;
@@ -561,6 +618,11 @@ void Finalize()
             Word(uint32_t(rules.types[kind].size()));
             for (const auto& entry : rules.types[kind]) Word(uint32_t(entry.engineerRepairAmount));
         }
+    }
+    if (rules.powerPlantDamage) {
+        Word(uint32_t(rules.types[YR_TECHNO_BUILDING].size()));
+        for (const auto& entry : rules.types[YR_TECHNO_BUILDING])
+            Word((entry.flags & PH_POWER_PLANT_DAMAGE_FACTOR) ? entry.powerPlantDamageBits : 0x3f800000u);
     }
     const uint64_t digest = MapRules::Digest();
     Word(uint32_t(digest));
@@ -804,6 +866,29 @@ int TechnoPolicy::OrePurifierCount(const HouseClass& house, int nativeCount) noe
     return count;
 }
 
+bool TechnoPolicy::PowerPlantDamageFactor(const TechnoTypeClass* type, uint32_t& bits) noexcept
+{
+    if (!rules.ready || !rules.powerPlantDamage || !Enabled()) return false;
+    const auto* entry = FindEntry(type,YR_TECHNO_BUILDING);
+    if (!entry || !(entry->flags & PH_POWER_PLANT_DAMAGE_FACTOR)) return false;
+    bits = entry->powerPlantDamageBits;
+    return true;
+}
+
+int TechnoPolicy::PowerPlantDamageOutput(int power, double healthRatio, uint32_t bits) noexcept
+{
+    float factor{};
+    memcpy(&factor,&bits,sizeof(factor));
+    if (factor == 1.0f) return static_cast<int>(power * healthRatio);
+    if (factor == 0.0f) return power;
+    const double scale = 1.0 - double(factor) + double(factor) * healthRatio;
+    if (!std::isfinite(scale) || !(scale > 0.0)) return 0;
+    const double output = double(power) * scale;
+    if (!(output > 0.0)) return 0;
+    constexpr int maximum = 2147483647;
+    return output >= double(maximum) ? maximum : static_cast<int>(output);
+}
+
 bool TechnoPolicy::CloningPowerRequired(const TechnoTypeClass* type) noexcept
 {
     return !(TypeFlags(type,PH_CLONING_POWERED_OFF) & PH_CLONING_POWERED_OFF);
@@ -937,6 +1022,8 @@ bool CapturePolicy(PolicyBlock& block)
     for (unsigned i = 0; i < 4; ++i) block.header.counts[i] = uint32_t(catalog.types[i].size());
     if (catalog.summary.features & PH_CRATE_REROLL)
         block.header.unitCrateRerolls = block.header.counts[YR_TECHNO_UNIT];
+    if (catalog.powerPlantDamage)
+        block.header.powerPlantDamageFactors = block.header.counts[YR_TECHNO_BUILDING];
     if (!block.ValidHeader(PolicyVersion()) || block.Count() != catalog.summary.types) return false;
     try {
         GameExtensions::MapRules::Capture(block);
@@ -945,6 +1032,7 @@ bool CapturePolicy(PolicyBlock& block)
         block.warheads.resize(size_t(block.header.warheads));
         block.weapons.resize(size_t(block.header.weapons));
         block.unitCrateRerollValues.resize(size_t(block.header.unitCrateRerolls));
+        block.powerPlantDamageFactors.resize(size_t(block.header.powerPlantDamageFactors));
     }
     catch (const std::bad_alloc&) { return false; }
     if (!VisitPolicyTypes([&](unsigned kind, const auto& list) {
@@ -961,6 +1049,9 @@ bool CapturePolicy(PolicyBlock& block)
             saved.engineerRepairAmount = entry.engineerRepairAmount;
             if (kind == YR_TECHNO_UNIT && block.header.unitCrateRerolls)
                 block.unitCrateRerollValues[size_t(i)] = entry.crateRerollBits;
+            if (kind == YR_TECHNO_BUILDING && block.header.powerPlantDamageFactors)
+                block.powerPlantDamageFactors[size_t(i)] =
+                    (entry.flags & PH_POWER_PLANT_DAMAGE_FACTOR) ? entry.powerPlantDamageBits : 0x3f800000u;
         }
         return true;
     })) return false;
