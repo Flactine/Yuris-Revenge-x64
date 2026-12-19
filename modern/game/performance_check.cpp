@@ -167,8 +167,8 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,hud_interval_us,present_interval_us,capture_close_us,raster_prepare_us,raster_projection_us,raster_planes_us,raster_upload_us,raster_dispatch_us,save_capture_us,save_policy_us,save_objects_us,save_checkpoint_us,dirty_rects,") != std::string::npos);
-    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,peak_ai_anim_name,peak_draw_anim_name"));
+    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,hud_interval_us,present_interval_us,capture_close_us,raster_prepare_us,raster_projection_us,raster_planes_us,raster_upload_us,raster_dispatch_us,save_capture_us,save_policy_us,save_objects_us,save_checkpoint_us,effect_disks_us,effect_spotlights_us,effect_lasers_us,effect_nuke_us,effect_dominator_us,effect_chrono_us,effect_storm_us,effect_radiation_us,tint_sources_us,tint_tiles_us,tint_schemes_us,tint_hash_us,tint_cells_us,dirty_rects,") != std::string::npos);
+    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,peak_ai_anim_name,peak_draw_anim_name"));
     CHECK(std::count(line.begin(), line.end(), ',') == 3 + Count + MetricCount + 1);
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
@@ -258,6 +258,9 @@ static int LocalCapture() {
     Record(Present, base);
     Begin(2601);
     RecordHud(31567);
+    Add(BorrowBusy);
+    Add(BorrowRecovered);
+    Add(ShakeFrames);
     RecordHud(99999);
     Begin(2602);
     RecordHud(15500);
@@ -277,7 +280,8 @@ static int LocalCapture() {
         std::string field;
         std::vector<unsigned> values;
         while (std::getline(record, field, ',')) values.push_back(std::stoul(field));
-        CHECK(values.size() == 17 && values[2] == 2600 + i);
+        CHECK(values.size() == 24 && values[2] == 2600 + i);
+        CHECK(values[17] == (i == 1) && values[18] == (i == 1) && values[23] == (i == 1));
         CHECK(values[3] == (i == 1 ? 31567u : i == 2 ? 15500u : 0u));
         CHECK(i == 2 ? values[12] >= 39999 && values[12] <= 40000 : !values[12]);
     }
@@ -422,17 +426,24 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v10.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v11.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
     std::ofstream(legacy) << "pid,match,frame,work_us,redraw_reasons,peak_ai_anim_name,peak_draw_anim_name\n";
     const auto oldSize = std::filesystem::file_size(legacy);
+    const std::filesystem::path oldCadence(std::wstring(file) + L".cadence.csv");
+    const std::filesystem::path newCadence(std::wstring(file) + L".cadence-v2.csv");
+    std::ofstream(oldCadence) << "pid,match,frame,auto_save_us\n";
+    const auto oldCadenceSize = std::filesystem::file_size(oldCadence);
     LARGE_INTEGER freq{};
     CHECK(QueryPerformanceFrequency(&freq));
     for (int n = 0; n < 2; ++n) {
         for (unsigned f = 0; f < 120; ++f) {
             Begin(f);
             { Timer logic(Logic); }
-            if (!n && !f) Record(FrameSpan, Now() - freq.QuadPart / 20);
+            if (!n && !f) {
+                RecordHud(0);
+                Record(FrameSpan, Now() - freq.QuadPart / 20);
+            }
             Finish();
         }
         Flush();
@@ -450,6 +461,10 @@ int main(int argc, char** argv) {
     CHECK(report.find(",1,ordinary,work_thread_cpu,105,") != std::string::npos);
     CHECK(std::filesystem::file_size(legacy) == oldSize);
     CHECK(std::filesystem::file_size(expanded) > oldSize);
+    CHECK(std::filesystem::file_size(oldCadence) == oldCadenceSize);
+    CHECK(std::filesystem::file_size(newCadence) > oldCadenceSize);
+    std::filesystem::remove(oldCadence);
+    std::filesystem::remove(newCadence);
     std::filesystem::remove(legacy);
     std::filesystem::remove(expanded);
     CHECK(report.find(",1,ordinary,work,105,") != std::string::npos);

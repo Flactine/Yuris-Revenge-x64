@@ -33,7 +33,9 @@ constexpr const char* names[] = {
     "command_bins", "split_bins", "path_search", "threat_scan", "unit_base", "unit_techno", "unit_mission", "unit_move", "unit_fire",
     "cell_walk", "approach_target", "mouse_wait", "trace_capture", "trace_publish",
     "hud_interval", "present_interval", "capture_close", "raster_prepare", "raster_projection", "raster_planes",
-    "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint"
+    "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint",
+    "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
+    "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -51,7 +53,8 @@ constexpr const char* counters[] = {
     "threat_calls", "threat_cells", "threat_candidates", "peak_threat_us", "peak_unit_type_plus_one", "peak_unit_mission_plus_one",
     "walk_calls", "walk_failures", "peak_walk_us", "approach_calls", "approach_target_checks", "approach_dest_checks",
     "approach_target_repeats", "approach_dest_repeats", "approach_walk_mismatches", "approach_walk_untracked",
-    "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts"
+    "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts",
+    "borrow_busy", "borrow_recovered", "borrow_timeout", "primary_busy", "source_failed", "draw_skipped", "shake_frames"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -88,7 +91,7 @@ struct Report {
     wchar_t cadence[MAX_PATH + 16]{};
     // Keep individual HUD intervals, including those below the slow-frame cutoff.
     // Encode a fixed number of fields at frame close, then issue one block write.
-    static constexpr unsigned RowBytes = 17 * 11;
+    static constexpr unsigned RowBytes = 24 * 11;
     char intervals[1800 * RowBytes];
     size_t intervalBytes{};
     long long lastPresent{};
@@ -106,7 +109,8 @@ struct Report {
             std::fseek(out, 0, SEEK_END);
             if (std::ftell(out) == 0)
                 std::fputs("pid,match,frame,hud_interval_us,frame_us,capture_close_us,input_us,render_us,logic_us,"
-                    "work_us,sync_us,presents,present_interval_us,present_us,submit_us,scene_raster_us,auto_save_us\n", out);
+                    "work_us,sync_us,presents,present_interval_us,present_us,submit_us,scene_raster_us,auto_save_us,"
+                    "borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames\n", out);
             const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
             if (std::fclose(out) == 0 && wrote) {
                 intervalBytes = 0;
@@ -140,6 +144,13 @@ struct Report {
         append(Micros(Submit));
         append(Micros(SceneRaster));
         append(Micros(AutoSave));
+        append(metrics[BorrowBusy]);
+        append(metrics[BorrowRecovered]);
+        append(metrics[BorrowTimeout]);
+        append(metrics[PrimaryBusy]);
+        append(metrics[SourceFailed]);
+        append(metrics[DrawSkipped]);
+        append(metrics[ShakeFrames]);
         next[-1] = '\n';
         intervalBytes = size_t(next - intervals);
     }
@@ -195,8 +206,14 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",save_checkpoint_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v10.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",tint_cells_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v11.csv", path);
+                std::fclose(old);
+            }
+            if (_wfopen_s(&old, cadence, L"r") == 0) {
+                char header[512];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",draw_skipped,shake_frames"))
+                    swprintf_s(cadence, L"%ls.cadence-v2.csv", path);
                 std::fclose(old);
             }
         }
