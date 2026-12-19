@@ -2193,7 +2193,8 @@ void UnitClass::Per_Cell_Process(PCPType why)
 		LandType land = cellptr->Land_Type();
 		if (!Locomotion->Is_Moving() && Can_Enter_Cell(cellptr) == MOVE_NO && (!IsOnBridge || !cellptr->IsUnderBridge) && !IsSinking) {
 			if (CurrentMission != MISSION_ENTER) {
-				new AnimClass(Combat_Anim(Strength, Rule->C4Warhead, land, PositionCoord), PositionCoord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(PositionCoord));
+				Mark_Bright_Anim(new AnimClass(Combat_Anim(Strength, Rule->C4Warhead, land, PositionCoord), PositionCoord, 0, 1,
+					ShapeFlags_Type(0x2600), Get_Explosion_Z(PositionCoord)), Rule->C4Warhead);
 				int damage = Strength;
 				Combat_Lighting(Center_Coord(), damage, Rule->C4Warhead, false);
 				Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);

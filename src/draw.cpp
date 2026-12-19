@@ -14,6 +14,7 @@
 #include "shapeset.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
+#include "display/bloom_settings.h"
 #endif
 
 #include "zgrad.hh"
@@ -45,6 +46,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 #if defined(YR_X64_DX11)
 	if (YR::Display::SidebarPanelScope::current && !remap && !z_shapefile && !tint_color &&
 		YR::Display::Try_Queue_Panel_Art(surface, convert, shapefile, shapenum, point, window, flags)) return;
+	YR::Display::BloomPaletteScope palette(YR::Display::bloomEmission > 0 ? convert.Get_Bloom_Table() : nullptr);
 #endif
 	int x = point.X;
 	int y = point.Y;

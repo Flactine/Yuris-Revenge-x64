@@ -35,7 +35,7 @@ function Add-CostProbe([string]$source, [string]$anchor, [string]$probe) {
 }
 $batch = Add-CostProbe $batch 'auto selected = range.count;' '::ReplayCost::initialHits = range.count;'
 $batch = Add-CostProbe $batch 'const auto& earlier = batch.pending[i - 1];' '++::ReplayCost::visited;'
-$batch = Add-CostProbe $batch 'const auto dest = Coverage_On(draw, draw.dest).bounds;' '++::ReplayCost::visited;'
+$batch = Add-CostProbe $batch 'if (!Is_Warp(c.mode) && !index.box.Hits' '++::ReplayCost::visited;'
 $batch = Add-CostProbe $batch 'if (Needs_Earlier_Draw(tail, area, earlier))' '++::ReplayCost::compared;'
 $batch = Add-CostProbe $batch 'const auto& later = batch.pending[next];' '++::ReplayCost::compared;'
 $counterDecl = 'namespace ReplayCost { extern unsigned long long initialHits, visited, compared; }'

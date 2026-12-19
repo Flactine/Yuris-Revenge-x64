@@ -475,7 +475,8 @@ bool Replay(Pair& pair, const char* path)
 {
     CHECK(pair.Enabled());
     std::ifstream file(path, std::ios::binary);
-    static_assert(sizeof(SpriteRasterCommand) == 56);
+    constexpr unsigned capturedCommandBytes = offsetof(SpriteRasterCommand, emission);
+    static_assert(capturedCommandBytes == 56);
     constexpr unsigned width = 1600, height = 900;
     Grid grid(width, height);
     std::vector<Commands> scenes(60);
@@ -486,7 +487,8 @@ bool Replay(Pair& pair, const char* path)
         CHECK(index == k * 300 + 1 && w == width && h == height && n > 1 && n <= 10000 && slots == voxels);
         auto& batch = scenes[k];
         batch.resize(n);
-        CHECK(file.read(reinterpret_cast<char*>(batch.data()), n * sizeof(SpriteRasterCommand)));
+        for (auto& command : batch)
+            CHECK(file.read(reinterpret_cast<char*>(&command), capturedCommandBytes));
         std::size_t refs = 0;
         for (const auto& c : batch) {
             CHECK(unsigned(c.x) < width && unsigned(c.y) < height && c.width > 0 && c.height > 0 &&

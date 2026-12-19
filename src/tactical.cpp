@@ -1095,6 +1095,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 			}
 
 			if (drawpass == DRAW_PASS_PAN) {
+#if defined(YR_X64_DX11)
+				// The subsequent draw pass only sees scrolled_off_screen.
+				if (FrameCost::active) FrameCost::metrics[FrameCost::RedrawReasons] |= redrawReasons;
+#endif
 				return;
 			}
 
@@ -2935,8 +2939,9 @@ void Tactical::Draw_Objects(bool forced)
 						obj->IsVisible = true;
 						obj->Draw_Pre_Render(pixel, TacticalRect);
 #if defined(YR_X64_DX11)
-						const bool isGroundUnit = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT;
-						YR::Display::SpriteBatchScope sprites(isGroundUnit ? LogicalSurface : nullptr);
+						// Keep cached aircraft blits in the same ordered stream as direct projections.
+						const bool sprite = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT || obj->RTTI == RTTI_AIRCRAFT;
+						YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
 #endif
 						obj->Render(TacticalRect, forced, false);
 					}
@@ -2985,7 +2990,9 @@ void Tactical::Draw_Objects(bool forced)
 							obj->IsVisible = true;
 							obj->Draw_Pre_Render(pixel, TacticalRect);
 #if defined(YR_X64_DX11)
-							YR::Display::SpriteBatchScope sprites(rtti == RTTI_BULLET ? LogicalSurface : nullptr);
+							// Voxel debris reuses its scratch surface between the shadow and body.
+							const bool sprite = rtti == RTTI_BULLET || rtti == RTTI_VOXELANIM;
+							YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
 #endif
 							obj->Render(TacticalRect, forced, false);
 						}

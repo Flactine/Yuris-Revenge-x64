@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/anim_attachment.h"
+#include "display/bloom_settings.h"
 #endif
 #include "anim.h"
 #include "_bench.h"
@@ -182,6 +183,9 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	PowerOff(false)
 {
 	PaletteName[0] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BloomFromBright = false;
+#endif
 	Create_ID();
 	StartSoundAudioController.Init();
 	StopSoundAudioController.Init();
@@ -324,6 +328,9 @@ AnimClass::AnimClass(void) :
 	Invisible(false),
 	PowerOff(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BloomFromBright = false;
+#endif
 	Anims.Add(this);
 	StartSoundAudioController.Init();
 	StopSoundAudioController.Init();
@@ -616,10 +623,14 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 					}
 				}
 			}
-			if (Map[Cell(Center_Coord())].Is_Shrouded()) {
+			const bool shrouded = Map[Cell(Center_Coord())].Is_Shrouded();
+			if (shrouded) {
 				tint = 0;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Display::BloomEmissionScope emission(YR::Display::Animation_Bloom_Emission(Type->BloomEmission, BloomFromBright, !shrouded));
+#endif
 			if (Type->Tiled) {
 				int frameheight = ((SHPStruct const *)shapefile)->GetFrameBounds(0).Height;
 				Point2D origin = point;

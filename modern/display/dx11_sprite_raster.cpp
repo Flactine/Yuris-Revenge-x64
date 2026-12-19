@@ -11,6 +11,7 @@
 #include "dx11_scene_effect_shader.h"
 #include "dx11_chrono_shader.h"
 #include "dx11_radar.h"
+#include "bloom_settings.h"
 #include "../terrain/dx11_tile_shader.h"
 
 #include <bit>
@@ -61,6 +62,8 @@ struct Command {
     uint voxelSlot;
     uint voxelX;
     uint voxelY;
+    float emission;
+    uint emissionPaletteOffset;
 };
 
 static const uint ShadowMode = 1u;
@@ -111,6 +114,7 @@ cbuffer Batch : register(b0) {
     uint initializeScene;
     uint voxelBase;
     uint4 keepColor;
+    float bloomMaximum; float3 bloomPadding;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -130,10 +134,31 @@ StructuredBuffer<uint> radarGround : register(t13);
 StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
+RWStructuredBuffer<float4> emissionPlane : register(u2);
+)"
+#include "dx11_bloom_color_shader.inc"
+R"(
+float3 Emission565(uint color, float strength) {
+    float3 rgb = float3((color >> 11) & 31u, (color >> 5) & 63u, color & 31u) / float3(31, 63, 31);
+    return BloomLimit(BloomDecode(rgb) * strength, bloomMaximum);
+}
+void Emission(uint offset, uint color, float strength, float transmission) {
+    if (nativePlanes & 8u) {
+        float3 energy = emissionPlane[offset].rgb * transmission;
+        [branch] if (strength > 0) energy += Emission565(color, strength);
+        emissionPlane[offset] = float4(energy, 0);
+    }
+}
+void BlockBloom(uint offset, float transmission) {
+    if (nativePlanes & 8u) {
+        float4 previous = emissionPlane[offset];
+        emissionPlane[offset] = float4(previous.rgb * transmission, 1 - (1 - previous.a) * transmission);
+    }
+}
 
 uint SceneAlpha(uint offset) {
     if (nativePlanes & 4u) return 127u;
-    if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
+    if (nativePlanes & 1u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
     return alphas[offset];
 }
 
@@ -164,6 +189,7 @@ void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanlin
         if (diff.x + ((lo - halfStep) >> 10) < 0 && diff.x + ((lo + halfStep) >> 10) >= 0) {
             const uint offset = scanline + column;
             colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+            BlockBloom(offset, 0);
         }
     }
 }
@@ -209,6 +235,7 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
                 precise float3 rgb = a * (1.0f - phase) + b * phase;
                 const uint offset = scanline + left + i - skip;
                 colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | PackLine565(int3(clamp(rgb, 0.0f, 255.0f)));
+                BlockBloom(offset, 0);
             }
             phase += rate;
             if ((phase < 0.0f && rate < 0.0f) || (phase > 1.0f && rate > 0.0f)) {
@@ -237,6 +264,7 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
         }
         const uint offset = scanline + column;
         colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | ink;
+        BlockBloom(offset, 0);
     }
 }
 
@@ -260,12 +288,17 @@ uint Brighten565(uint pixel, uint mask, uint flags) {
 
 bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIndex, bool ordered,
     uint reload, bool hidden, uint edgeAlpha) {
+    if (index == 0u) return true;
     uint packed;
     [branch] if (hidden) packed = warpSnapshot[offset];
     else packed = colorDepth[offset];
     if (z >= int(packed >> 16)) return true;
 
     uint color;
+    uint emissionColor = 0;
+    float emissionVisibility = 1;
+    [branch] if (command.emission > 0 && (nativePlanes & 1u))
+        emissionVisibility = SceneAlpha(offset) > 0u ? 1 : 0;
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
     } else {
@@ -276,9 +309,12 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             else alpha = SceneAlpha(offset);
             if (alpha >= 256u) return command.mode >= Warp25Mode;
             tableIndex |= tables[command.shadeOffset + alpha];
+            emissionVisibility *= alpha > 0u ? 1 : 0;
         }
         if (tableIndex >= tableCount - command.paletteOffset) return false;
         uint source = tables[command.paletteOffset + tableIndex];
+        emissionColor = command.emissionPaletteOffset == 0xffffffffu ? source :
+            tables[command.emissionPaletteOffset + index];
         uint blendMode = command.mode;
         uint background = packed & 65535u;
         if (command.mode >= Warp25Mode) {
@@ -295,6 +331,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             if (blendMode == Blend75Mode) color += 2u * dst;
         } else {
             color = source | command.tint;
+            emissionColor |= command.tint;
         }
     }
 
@@ -306,7 +343,14 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     }
     uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
     if (hidden) warpSnapshot[offset] = color;
-    else colorDepth[offset] = nextDepth | (color & 65535u);
+    else {
+        colorDepth[offset] = nextDepth | (color & 65535u);
+        float transmission = command.mode == ShadowMode ? 0.5 :
+            command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
+        Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission);
+        if (command.shadeOffset == 0xffffffffu && command.baseZ == -1 && command.depthWrite == 0u)
+            BlockBloom(offset, 0);
+    }
     return true;
 }
 
@@ -339,6 +383,72 @@ void CaptureWarp(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) 
     uint distance = rows[command.firstRow + thread.y].firstColumn;
     uint offset = (uint(command.y) + thread.y) * width + uint(command.x) + thread.x + distance;
     warpSnapshot[thread.y * columns + thread.x] = sceneForWarp[offset];
+}
+
+void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint scanline) {
+    const uint x = uint(command.x);
+    for (uint column = max(x, firstX); column < end; ++column) {
+        uint offset = scanline + column;
+        uint packed = colorDepth[offset];
+        uint color;
+        if (command.mode == SparkMode) {
+            uint alpha = SceneAlpha(offset);
+            if (alpha == 0u || command.baseZ >= int(packed >> 16)) continue;
+            uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
+            if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
+            color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
+        } else if (command.mode == WhiteBlendMode) {
+            uint3 limits = uint3(31, 63, 31);
+            uint3 rgb = (packed >> uint3(11, 5, 0)) & limits;
+            rgb += ((limits - rgb) * command.tint) >> 8;
+            color = (rgb.r << 11) | (rgb.g << 5) | rgb.b;
+        } else if (command.mode == SolidMode) {
+            color = command.tint;
+            if (command.shadeOffset != 0u) {
+                // The original RGB565 blend weights sum to 255, then divide by 256.
+                uint weight = command.shadeOffset - 1u;
+                uint3 mask = uint3(0xf800u, 0x07e0u, 0x001fu);
+                uint3 channels = ((color & mask) * weight + (packed & mask) * (255u - weight)) >> 8u;
+                channels &= mask;
+                color = channels.x | channels.y | channels.z;
+            }
+        } else if (command.mode == HudShadeMode) {
+            uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
+            uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
+            color = result.x | result.y | result.z;
+        } else if (command.mode == HudImageMode) {
+            uint sourceX = column - x;
+            if (command.paletteOffset != 0u)
+                sourceX = (sourceX * command.shadeOffset + uint(command.baseZ)) / command.paletteOffset;
+            uint address = data.rleOffset + sourceX * 2u;
+            color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
+            if (command.tint != 0u && color == 0u) continue;
+        } else if (command.mode == GlyphAlphaMode) {
+            uint a = ReadByte(data.rleOffset + column - x);
+            if (!a) continue;
+            uint3 shift = uint3(11, 5, 0), mask = uint3(31, 63, 31);
+            uint3 ink = (command.tint >> shift) & mask;
+            uint3 under = (packed >> shift) & mask;
+            uint3 rgb = (ink * a + under * (255u - a) + 127u) / 255u;
+            color = (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
+        } else if (command.mode == GlyphMode) {
+            uint bit = uint(data.leadSkip) + (column - x);
+            if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
+            color = command.tint;
+        } else {
+            uint mask = ReadByte(data.rleOffset + (column - x));
+            if (mask == 0u) continue;
+            color = Brighten565(packed, mask, command.tint);
+        }
+        if (command.mode == SparkMode) Emission(offset, color, command.emission, 0);
+        else if (command.mode == SolidMode || command.mode == HudImageMode || command.mode == GlyphMode)
+            BlockBloom(offset, command.mode == SolidMode && command.shadeOffset ? (256.0 - command.shadeOffset) / 256.0 : 0);
+        else if (command.mode == HudShadeMode) BlockBloom(offset, command.tint / 256.0);
+        else if (command.mode == GlyphAlphaMode) BlockBloom(offset, 1.0 - ReadByte(data.rleOffset + column - x) / 255.0);
+        else if (command.mode == WhiteBlendMode) BlockBloom(offset, (256.0 - command.tint) / 256.0);
+        colorDepth[offset] = (packed & 0xffff0000u) | color;
+    }
+
 }
 
 void RasterSpan(uint3 thread, uint spanWidth) {
@@ -383,17 +493,22 @@ void RasterSpan(uint3 thread, uint spanWidth) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        // Keep these span loops on one continue edge. With separate early
-        // continues, FXC removes the radar and non-depth primitive UAV stores.
+        // Every drawing branch reaches the same command-loop edge so all
+        // UAV stores remain live when the next draw advances.
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
             command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode;
-        if (IsSceneEffect(command.mode) || command.mode == 0x403u ||
+        const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
+        const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
+            command.mode == GlyphAlphaMode || constantRect || command.mode == HudImageMode;
+        if (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
             command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == RadarAlarmMode || command.mode == MidpointEllipseMode ||
             command.mode == PingPongGradientMode || depthLine) {
             if (IsSceneEffect(command.mode)) {
-                for (uint col = max(firstX, x); col < end; ++col)
+                for (uint col = max(firstX, x); col < end; ++col) {
                     colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
+                    BlockBloom(scanline + col, 0);
+                }
             } else if (command.mode == 0x403u) {
                 for (uint column = max(x, firstX); column < end; ++column) {
                     uint index = row * uint(command.width) + column - x;
@@ -409,180 +524,122 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                     if (kind == 5u) color = state & 65535u;
                     colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
                 }
+            } else if (direct) {
+                const Row directRow = rows[command.firstRow + (constantRect ? 0u : row)];
+                if (directRow.rleOffset > byteCount || directRow.rleSize > byteCount - directRow.rleOffset) return;
+                DrawDirect(command, directRow, row, firstX, end, scanline);
             } else if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
             else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
-            continue;
-        }
-        const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode ||
-            command.mode == WhiteBlendMode;
-        const Row data = rows[command.firstRow + (constantRect ? 0u : row)];
-        if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
+        } else {
+            const Row data = rows[command.firstRow + row];
+            if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
-        // Direct RGB565 effects and text preserve depth. A point owns one
-        // column, while the light and glyph supply masks at 8 and 1 bpp.
-        if (command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode || command.mode == GlyphAlphaMode
-            || constantRect || command.mode == HudImageMode) {
-            for (uint column = max(x, firstX); column < end; ++column) {
-                uint offset = scanline + column;
-                uint packed = colorDepth[offset];
-                uint color;
-                if (command.mode == SparkMode) {
-                    uint alpha = SceneAlpha(offset);
-                    if (alpha == 0u || command.baseZ >= int(packed >> 16)) continue;
-                    uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
-                    if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
-                    color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
-                } else if (command.mode == WhiteBlendMode) {
-                    uint3 limits = uint3(31, 63, 31);
-                    uint3 rgb = (packed >> uint3(11, 5, 0)) & limits;
-                    rgb += ((limits - rgb) * command.tint) >> 8;
-                    color = (rgb.r << 11) | (rgb.g << 5) | rgb.b;
-                } else if (command.mode == SolidMode) {
-                    color = command.tint;
-                    if (command.shadeOffset != 0u) {
-                        // The original RGB565 blend weights sum to 255, then divide by 256.
-                        uint weight = command.shadeOffset - 1u;
-                        uint3 mask = uint3(0xf800u, 0x07e0u, 0x001fu);
-                        uint3 channels = ((color & mask) * weight + (packed & mask) * (255u - weight)) >> 8u;
-                        channels &= mask;
-                        color = channels.x | channels.y | channels.z;
-                    }
-                } else if (command.mode == HudShadeMode) {
-                    uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
-                    uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
-                    color = result.x | result.y | result.z;
-                } else if (command.mode == HudImageMode) {
-                    uint sourceX = column - x;
-                    if (command.paletteOffset != 0u)
-                        sourceX = (sourceX * command.shadeOffset + uint(command.baseZ)) / command.paletteOffset;
-                    uint address = data.rleOffset + sourceX * 2u;
-                    color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
-                    if (command.tint != 0u && color == 0u) continue;
-                } else if (command.mode == GlyphAlphaMode) {
-                    uint a = ReadByte(data.rleOffset + column - x);
-                    if (!a) continue;
-                    uint3 shift = uint3(11, 5, 0), mask = uint3(31, 63, 31);
-                    uint3 ink = (command.tint >> shift) & mask;
-                    uint3 under = (packed >> shift) & mask;
-                    uint3 rgb = (ink * a + under * (255u - a) + 127u) / 255u;
-                    color = (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
-                } else if (command.mode == GlyphMode) {
-                    uint bit = uint(data.leadSkip) + (column - x);
-                    if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
-                    color = command.tint;
-                } else {
-                    uint mask = ReadByte(data.rleOffset + (column - x));
-                    if (mask == 0u) continue;
-                    color = Brighten565(packed, mask, command.tint);
+            const bool isTerrainExtra = command.mode == TerrainExtraMode || command.mode == TerrainExtraDepthMode;
+            const bool writesTerrainZ = command.mode == TerrainDepthMode || command.mode == TerrainExtraDepthMode;
+            if (command.mode == TerrainMode || writesTerrainZ || isTerrainExtra) {
+                const uint left = x + data.firstColumn;
+                const uint right = min(left + data.pixelCount, lastX);
+                for (uint column = max(firstX, left); column < right; ++column) {
+                    const uint pixel = column - left;
+                    const uint index = ReadByte(data.rleOffset + pixel);
+                    if (isTerrainExtra && index == 0u) continue;
+                    const uint offset = scanline + column;
+                    const uint alpha = SceneAlpha(offset);
+                    if (alpha >= 256u) return;
+                    const uint tableIndex = index | tables[command.shadeOffset + alpha];
+                    if (tableIndex >= tableCount - command.paletteOffset) return;
+                    const uint depth = writesTerrainZ ? ReadByte(data.depthOffset + pixel) : 0u;
+                    colorDepth[offset] = Terrain_Apply_Pixel(colorDepth[offset],
+                        tables[command.paletteOffset + tableIndex], uint(command.baseZ), depth, writesTerrainZ);
+                    Emission(offset, 0, 0, 0);
                 }
-                colorDepth[offset] = (packed & 0xffff0000u) | color;
-            }
-            continue;
-        }
-        const bool isTerrainExtra = command.mode == TerrainExtraMode || command.mode == TerrainExtraDepthMode;
-        const bool writesTerrainZ = command.mode == TerrainDepthMode || command.mode == TerrainExtraDepthMode;
-        if (command.mode == TerrainMode || writesTerrainZ || isTerrainExtra) {
-            const uint left = x + data.firstColumn;
-            const uint right = min(left + data.pixelCount, lastX);
-            for (uint column = max(firstX, left); column < right; ++column) {
-                const uint pixel = column - left;
-                const uint index = ReadByte(data.rleOffset + pixel);
-                if (isTerrainExtra && index == 0u) continue;
-                const uint offset = scanline + column;
-                const uint alpha = SceneAlpha(offset);
-                if (alpha >= 256u) return;
-                const uint tableIndex = index | tables[command.shadeOffset + alpha];
-                if (tableIndex >= tableCount - command.paletteOffset) return;
-                const uint depth = writesTerrainZ ? ReadByte(data.depthOffset + pixel) : 0u;
-                colorDepth[offset] = Terrain_Apply_Pixel(colorDepth[offset],
-                    tables[command.paletteOffset + tableIndex], uint(command.baseZ), depth, writesTerrainZ);
-            }
-            continue;
-        }
-        const bool rawEffect = data.pixelCount != 0u && (command.mode == ShadowMode ||
-            (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
-        const bool projectedVoxel = command.voxelSlot != 0xffffffffu;
-        if (projectedVoxel || command.mode == IndexedMode || rawEffect) {
-            for (uint column = max(x, firstX); column < end; ++column) {
-                uint index;
-                if (!projectedVoxel) {
-                    index = ReadByte(data.rleOffset + (column - x));
-                } else {
-                    uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
-                    index = projected[source + column - x] & 255u;
-                }
-                if (index == 0u) continue;
-                if (!Composite(command, scanline + column, index, data.baseZ,
-                    row * uint(command.width) + column - x, false, 2u)) return;
-            }
-            continue;
-        }
-
-        bool hasDepthShape = data.depthOffset != 0xffffffffu;
-        // Panning cuts the previously drawn sprite. Decode in its original
-        // coordinates to preserve Z across a transparent run at either edge.
-        uint cut = hasDepthShape && command.mode < Warp25Mode ? data.firstColumn : 0u;
-        if (hasDepthShape && (data.depthOffset > byteCount || end - x + cut > byteCount - data.depthOffset)) {
-            return;
-        }
-
-        uint cursor = data.rleOffset;
-        uint rleEnd = cursor + data.rleSize;
-        int remaining = data.leadSkip;
-        while (remaining > 0) {
-            if (cursor == rleEnd) return;
-            if (ReadByte(cursor++) != 0u) {
-                --remaining;
             } else {
-                if (cursor == rleEnd) return;
-                remaining -= int(ReadByte(cursor++));
-            }
-        }
+                const bool rawEffect = data.pixelCount != 0u && (command.mode == ShadowMode ||
+                    (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
+                const bool projectedVoxel = command.voxelSlot != 0xffffffffu;
+                if (projectedVoxel || command.mode == IndexedMode || rawEffect) {
+                    for (uint column = max(x, firstX); column < end; ++column) {
+                        uint index;
+                        if (!projectedVoxel) {
+                            index = ReadByte(data.rleOffset + (column - x));
+                        } else {
+                            uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+                            index = projected[source + column - x] & 255u;
+                        }
+                        if (index == 0u) continue;
+                        if (!Composite(command, scanline + column, index, data.baseZ,
+                            row * uint(command.width) + column - x, false, 2u)) return;
+                    }
+                } else {
 
-        // Match Skip_Leading_Pixels: leftover transparency advances the target
-        // planes. The signed Z shape still begins at its clipped origin.
-        uint decodedX = x + uint(-remaining);
-        uint keptBegin = max(firstX, x) + cut;
-        uint column = decodedX;
-        // Skip opaque prefixes in aligned blocks. A zero byte starts a run:
-        // resume token decoding there, including runs crossing the clip edge.
-        [loop] while (column + 16u <= keptBegin && rleEnd - cursor >= 16u) {
-            if ((cursor & 3u) == 0u) {
-                uint4 chunk = spriteBytes.Load4(cursor);
-                if (!any((chunk - 0x01010101u) & ~chunk & 0x80808080u)) {
-                    column += 16u;
-                    cursor += 16u;
-                    continue;
+                    bool hasDepthShape = data.depthOffset != 0xffffffffu;
+                    // Panning cuts the previously drawn sprite. Decode in its original
+                    // coordinates to preserve Z across a transparent run at either edge.
+                    uint cut = hasDepthShape && command.mode < Warp25Mode ? data.firstColumn : 0u;
+                    if (hasDepthShape && (data.depthOffset > byteCount || end - x + cut > byteCount - data.depthOffset)) {
+                        return;
+                    }
+
+                    uint cursor = data.rleOffset;
+                    uint rleEnd = cursor + data.rleSize;
+                    int remaining = data.leadSkip;
+                    while (remaining > 0) {
+                        if (cursor == rleEnd) return;
+                        if (ReadByte(cursor++) != 0u) {
+                            --remaining;
+                        } else {
+                            if (cursor == rleEnd) return;
+                            remaining -= int(ReadByte(cursor++));
+                        }
+                    }
+
+                    // Match Skip_Leading_Pixels: leftover transparency advances the target
+                    // planes. The signed Z shape still begins at its clipped origin.
+                    uint decodedX = x + uint(-remaining);
+                    uint keptBegin = max(firstX, x) + cut;
+                    uint column = decodedX;
+                    // Skip opaque prefixes in aligned blocks. A zero byte starts a run:
+                    // resume token decoding there, including runs crossing the clip edge.
+                    [loop] while (column + 16u <= keptBegin && rleEnd - cursor >= 16u) {
+                        if ((cursor & 3u) == 0u) {
+                            uint4 chunk = spriteBytes.Load4(cursor);
+                            if (!any((chunk - 0x01010101u) & ~chunk & 0x80808080u)) {
+                                column += 16u;
+                                cursor += 16u;
+                                continue;
+                            }
+                        }
+                        if (ReadByte(cursor++) == 0u) column += ReadByte(cursor++);
+                        else ++column;
+                    }
+                    for (; column < end + cut;) {
+                        if (cursor == rleEnd) {
+                            return;
+                        }
+                        uint index = ReadByte(cursor++);
+                        if (index == 0u) {
+                            if (cursor == rleEnd) {
+                                return;
+                            }
+                            column += ReadByte(cursor++);
+                            continue;
+                        }
+                        if (column >= keptBegin) {
+                            int z = data.baseZ;
+                            if (hasDepthShape) {
+                                int depth = int(ReadByte(data.depthOffset + column - decodedX));
+                                if (depth >= 128) depth -= 256;
+                                z = command.baseZ - depth;
+                            }
+                            uint dest = column - cut;
+                            if (!Composite(command, scanline + dest, index, z,
+                                row * uint(command.width) + dest - x, false, 2u)) return;
+                        }
+                        ++column;
+                    }
                 }
             }
-            if (ReadByte(cursor++) == 0u) column += ReadByte(cursor++);
-            else ++column;
-        }
-        for (; column < end + cut;) {
-            if (cursor == rleEnd) {
-                return;
-            }
-            uint index = ReadByte(cursor++);
-            if (index == 0u) {
-                if (cursor == rleEnd) {
-                    return;
-                }
-                column += ReadByte(cursor++);
-                continue;
-            }
-            if (column >= keptBegin) {
-                int z = data.baseZ;
-                if (hasDepthShape) {
-                    int depth = int(ReadByte(data.depthOffset + column - decodedX));
-                    if (depth >= 128) depth -= 256;
-                    z = command.baseZ - depth;
-                }
-                uint dest = column - cut;
-                if (!Composite(command, scanline + dest, index, z,
-                    row * uint(command.width) + dest - x, false, 2u)) return;
-            }
-            ++column;
         }
     }
 }
@@ -709,10 +766,12 @@ struct BatchConstants {
     unsigned initializeScene;
     unsigned voxelBase;
     ScenePlaneRect keepColor;
+    float bloomMaximum, bloomPadding[3];
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
-static_assert(sizeof(SpriteRasterCommand) == 56);
+static_assert(sizeof(SpriteRasterCommand) == 64);
+static_assert(offsetof(SpriteRasterCommand, emissionPaletteOffset) == 60);
 static_assert(offsetof(SpriteRasterCommand, x) == 0);
 static_assert(offsetof(SpriteRasterCommand, y) == 4);
 static_assert(offsetof(SpriteRasterCommand, width) == 8);
@@ -774,7 +833,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(static_cast<unsigned>(SceneRasterMode::RadarAlarm) == 0x404);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
-static_assert(sizeof(BatchConstants) == 64);
+static_assert(sizeof(BatchConstants) == 80);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
 {
@@ -1309,7 +1368,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const bool ellipse = command.mode == SceneRasterMode::MidpointEllipse;
         const bool gradient = command.mode == SceneRasterMode::PingPongGradient;
         const bool line = gradient || command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
-        if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
+        if (!std::isfinite(command.emission) || command.emission < 0 || command.emission > 16 ||
+            command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
             || static_cast<unsigned>(command.x) >= input.width
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
@@ -1408,12 +1468,15 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const unsigned imageBytes = isImage ? Hud_Image_Row_Bytes(command) : 0;
         if (isImage && (!imageBytes || command.depthWrite || command.tint > 1)) return false;
         const bool warp = Is_Warp(command.mode);
-        if ((isSpotlight || isGlyph || gray || isIndexed || warp) && command.depthWrite != 0) return false;
+        if ((isSpotlight || isGlyph || gray || warp) && command.depthWrite != 0) return false;
         if ((isGlyph || gray) && command.tint > 0xffffu) return false;
         if (command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode)
             || Is_Terrain(command.mode) || warp || command.mode == SceneRasterMode::Voxel) {
             if (command.paletteOffset >= input.tables.size()
                 || input.tables.size() - command.paletteOffset < 256) return false;
+            if (command.emissionPaletteOffset != SpriteRasterCommand::NoShade &&
+                (command.emissionPaletteOffset >= input.tables.size() ||
+                 input.tables.size() - command.emissionPaletteOffset < 256)) return false;
             if (!command.Unlit() && !Is_Hud_Art(command) && ((!planes.color && input.alpha.empty())
                 || command.shadeOffset >= input.tables.size()
                 || input.tables.size() - command.shadeOffset < 256)) return false;
@@ -1602,6 +1665,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
+    ComPtr<ID3D11ShaderResourceView> bloomVisibility;
     ComPtr<ID3D11Texture2D> scrollScratch;
     bool farDepth = false;
     bool neutralAlpha = false;
@@ -1627,6 +1691,32 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11UnorderedAccessView> colorDepthView;
     ComPtr<ID3D11ShaderResourceView> sceneView;
     UINT colorCapacity = 0;
+    ComPtr<ID3D11Buffer> emissionBuffer;
+    ComPtr<ID3D11ShaderResourceView> emissionView;
+    ComPtr<ID3D11UnorderedAccessView> emissionOutput;
+    UINT emissionCapacity = 0;
+    bool emitted = false;
+
+    bool EnsureEmission(UINT elements)
+    {
+        if (emissionCapacity >= elements) return true;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = elements * 16;
+        desc.StructureByteStride = 16;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        ComPtr<ID3D11Buffer> buffer;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &buffer)) ||
+            FAILED(device->CreateShaderResourceView(buffer.Get(), nullptr, &view)) ||
+            FAILED(device->CreateUnorderedAccessView(buffer.Get(), nullptr, &output))) return false;
+        emissionBuffer = std::move(buffer);
+        emissionView = std::move(view);
+        emissionOutput = std::move(output);
+        emissionCapacity = elements;
+        return true;
+    }
 
     bool Initialize(ID3D11Device& owner, ID3D11DeviceContext& context)
     {
@@ -1899,6 +1989,16 @@ struct Dx11SpriteRaster::State {
 Dx11SpriteRaster::Dx11SpriteRaster() = default;
 Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 
+ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept
+{
+    return state && state->emitted ? state->emissionView.Get() : nullptr;
+}
+
+ID3D11ShaderResourceView* Dx11SpriteRaster::Bloom_Visibility_View() const noexcept
+{
+    return state && state->emitted ? state->bloomVisibility.Get() : nullptr;
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput& input)
 {
@@ -1909,6 +2009,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput& input, RasterFailure& failure)
 {
+    if (state) {
+        state->emitted = false;
+        state->bloomVisibility.Reset();
+    }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     FrameCost::Timer phase(FrameCost::RasterPrepare);
 #endif
@@ -1937,6 +2041,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         state = std::move(next);
     }
     auto& batch = *state;
+    batch.emitted = false;
     // A failed dispatch may already have modified the output. The revision
     // of the uploaded input planes is not evidence of a completed render.
     if (input.planes.keepColor.Area() &&
@@ -2001,7 +2106,15 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         RoundUpGroups(input.width, BinWidth), static_cast<UINT>(input.bytes.size_bytes()),
         static_cast<UINT>(input.tables.size()),
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
-        input.planes.color ? 1u : 0u, 0, input.planes.keepColor};
+        input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
+        bloomSettings.maxBrightness.load(std::memory_order_relaxed), {}};
+    const bool emission = bloomSettings.enabled && batch.EnsureEmission(input.width * input.height);
+    if (emission) {
+        constants.nativePlanes |= 8u;
+        constexpr UINT zero[4]{};
+        context.ClearUnorderedAccessViewUint(batch.emissionOutput.Get(), zero);
+        context.CSSetUnorderedAccessViews(2, 1, batch.emissionOutput.GetAddressOf(), nullptr);
+    }
 
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
@@ -2015,6 +2128,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,
         chrono ? input.chrono.source : nullptr, chrono ? batch.chronoSine.srv.Get() : nullptr,
     };
+    if (emission) batch.bloomVisibility = views[10];
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
     context.CSSetShaderResources(0, ARRAYSIZE(views), views);
     context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
@@ -2157,12 +2271,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};
     ID3D11Buffer* nullBuffer = nullptr;
     context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    context.CSSetUnorderedAccessViews(2, 1, &nullUav, nullptr);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
     if (FAILED(device.GetDeviceRemovedReason())) return fail(RasterFailure::DeviceRemoved);
     if (!complete) return fail(RasterFailure::Projection);
+    batch.emitted = emission;
     if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
     return batch.sceneView.Get();
 }

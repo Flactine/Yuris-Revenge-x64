@@ -105,6 +105,7 @@ class AnimTypeClass : public ObjectTypeClass
 		bool UseNormalLight;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresUI::Name CustomPalette;
+		float BloomEmission;
 #endif
 		bool DemandLoad;
 		bool FreeLoad;

@@ -643,6 +643,10 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 					FrameCost::ReplayScope scope(AnimReplay);
 					FrameCost::CallTimer draw_cost(stage, RTTI_ANIM, type ? unsigned(type->HeapID) + 1 : 0);
 					Draw_It(point, cliprect);
+				} else if (stage == DrawOther) {
+					FrameCost::ReplayScope scope(OtherReplay);
+					FrameCost::CallTimer draw_cost(stage, unsigned(RTTI));
+					Draw_It(point, cliprect);
 				} else {
 					FrameCost::Timer draw_cost(stage);
 					Draw_It(point, cliprect);

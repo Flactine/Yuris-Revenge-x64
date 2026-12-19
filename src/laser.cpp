@@ -24,6 +24,9 @@
 #include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/bloom_settings.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0054FBB0 SYMBOL
 // _$E2
@@ -137,6 +140,9 @@ void LaserDrawClass::Draw_All(void)
 // FUNCTION: GAMEMD 0x00550260
 void LaserDrawClass::Draw_It(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.laser);
+#endif
 	if (Duration > 0) {
 		if (IsHouseColor) {
 			FUN_005509F0();

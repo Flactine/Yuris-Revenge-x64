@@ -86,6 +86,15 @@ instead of the same-named WAV; the other audio paths keep their WAV handling.
 Without `FFmpeg_ROOT` the OGG lookup is disabled and themes play their WAV
 files.
 
+## Local archive checks
+
+Without `-CD`, an existing local game archive selects local installation mode
+without requiring optional map or movie archives. `RA2.MIX`, `RA2MD.MIX` and the
+configured multi-player archive must be present and nonempty; a missing one is
+reported before the game exits instead of entering the disc lookup path.
+Matching map and movie archives are mounted when available, and missing media
+is skipped without preventing startup.
+
 ## Native x64 extension host
 
 Select a trusted primary DLL with YR_X64_EXTENSION. YR_X64_EXTENSIONS

@@ -957,6 +957,12 @@ int CheckFlatRows(Device& owner)
             scene.command.depthWrite = 2;
             if (!reject()) return Fail("flat rows", "invalid depth flag");
             scene.command.depthWrite = 0;
+        } else if (mode == M::IndexedSprite) {
+            scene.command.depthWrite = 1;
+            if (!valid(true)) return Fail("flat rows", "indexed depth write");
+            scene.command.depthWrite = 2;
+            if (!reject()) return Fail("flat rows", "invalid indexed depth flag");
+            scene.command.depthWrite = 0;
         }
         input.bytes = input.bytes.first(1);
         if (!valid(false)) return Fail("flat rows", "short byte stream");

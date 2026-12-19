@@ -1588,7 +1588,8 @@ bool TActionClass::TAction_DO_EXPLOSION(HouseClass * , ObjectClass * , TriggerCl
 	AnimTypeClass const * aptr = Combat_Anim(damage, ww->WarheadPtr, Map[coord].Land_Type(), coord);
 
 	if (aptr) {
-		new AnimClass(aptr, coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(coord));
+		Mark_Bright_Anim(new AnimClass(aptr, coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(coord)),
+			ww->WarheadPtr, ww->IsBright);
 	}
 
 	Combat_Lighting(coord, damage, Weapons[weapon]->WarheadPtr, false, 0);

@@ -101,6 +101,7 @@ void Chrono(uint3 thread : SV_DispatchThreadID) {
     rgb += ((limit - rgb) * cmd.tint) >> 8u;
     uint offset = (uint(cmd.y) + thread.y) * width + uint(cmd.x) + thread.x;
     colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
+    BlockBloom(offset, 0);
 }
 )";
 

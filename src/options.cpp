@@ -75,6 +75,7 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_movies.h"
 #include "game/sidebar_scale.h"
+#include "display/bloom_settings.h"
 #include "diskid.hh"
 #include "ccini.h"
 #include "_rect.h"
@@ -323,6 +324,20 @@ void OptionsClass::Load_Settings(void)
 	YR::Display::Set_Sidebar_Columns(RA2MDINI.Get_Int("Video", "SidebarColumns", SidebarColumns));
 	SidebarColumns = YR::Display::Sidebar_Columns_Configured();
 	DebugString("Sidebar Columns is %d\n", SidebarColumns);
+	YR::Display::BloomSettings bloom;
+	bloom.enabled = RA2MDINI.Get_Bool("Video", "Bloom", false);
+	bloom.intensity = float(RA2MDINI.Get_Float("Video", "Bloom.Intensity", bloom.intensity));
+	bloom.threshold = float(RA2MDINI.Get_Float("Video", "Bloom.Threshold", bloom.threshold));
+	bloom.knee = float(RA2MDINI.Get_Float("Video", "Bloom.Knee", bloom.knee));
+	bloom.levels = unsigned(std::clamp(RA2MDINI.Get_Int("Video", "Bloom.Levels", int(bloom.levels)), 1, 6));
+	bloom.laser = float(RA2MDINI.Get_Float("Video", "Bloom.Laser", bloom.laser));
+	bloom.electric = float(RA2MDINI.Get_Float("Video", "Bloom.Electric", bloom.electric));
+	bloom.bright = float(RA2MDINI.Get_Float("Video", "Bloom.Bright", bloom.bright));
+	bloom.animation = float(RA2MDINI.Get_Float("Video", "Bloom.Animation", bloom.animation));
+	bloom.maxBrightness = float(RA2MDINI.Get_Float("Video", "Bloom.MaxBrightness", bloom.maxBrightness));
+	bloom.exposure = float(RA2MDINI.Get_Float("Video", "Bloom.Exposure", bloom.exposure));
+	bloom.debug = unsigned(std::clamp(RA2MDINI.Get_Int("Video", "Bloom.Debug", 0), 0, 2));
+	YR::Display::Set_Bloom_Settings(bloom);
 #endif
 
 	Set_Sound_Volume(RA2MDINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);

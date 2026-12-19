@@ -158,9 +158,16 @@ ConvertClass::ConvertClass(PaletteClass const & artpalette, PaletteClass const &
 			}
 		}
 	} else {
+#if defined(YR_X64_DX11)
+		IntensityTranslator = new unsigned short [256 * (IntensityLevels + 1)];
+#else
 		IntensityTranslator = new unsigned short [256 * IntensityLevels];
+#endif
 		unsigned short * trans = (unsigned short *)IntensityTranslator;
 		Translator = &trans[256 * ((IntensityLevels - 1) >> 1)];
+#if defined(YR_X64_DX11)
+		((DSurface &)surface).Build_Remap_Table(trans + 256 * IntensityLevels, 1, artpalette);
+#endif
 
 		if (!quick_init) {
 			((DSurface &)surface).Build_Remap_Table((unsigned short *)trans, IntensityLevels, artpalette);

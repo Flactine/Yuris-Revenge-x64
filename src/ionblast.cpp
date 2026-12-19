@@ -133,8 +133,8 @@ void IonBlastClass::Launch(Coord coord, WarheadTypeClass const &warhead)
 	auto const *beam = impact.HasBeam ? impact.Beam : Rule->IonBeam;
 	const auto flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL);
 	const Coord site = coord + Coord(0, 0, 5);
-	if (blast) new AnimClass(blast, site, 0, 1, flags, 0);
-	if (beam) new AnimClass(beam, site, 0, 1, flags, 0);
+	if (blast) Mark_Bright_Anim(new AnimClass(blast, site, 0, 1, flags, 0), &warhead);
+	if (beam) Mark_Bright_Anim(new AnimClass(beam, site, 0, 1, flags, 0), &warhead);
 
 	auto const *secondary = impact.HasSecondary ? impact.Secondary : Rule->IonCannonWarhead;
 	if (!secondary) return;
@@ -185,19 +185,19 @@ void IonBlastClass::AI()
 		if (Lifetime == 0) {
 #endif
 			if (Map[Position].Land_Type() == 2) {
-				new AnimClass(
+				Mark_Bright_Anim(new AnimClass(
 					Rule->SplashList[Rule->SplashList.Count() - 1],
 					Position + Coord(0, 0, 5), 0, 1,
-					ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0);
+					ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0), Rule->IonCannonWarhead);
 			} else {
-				new AnimClass(
+				Mark_Bright_Anim(new AnimClass(
 					Rule->IonBlast, Position + Coord(0, 0, 5), 0, 1,
-					ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0);
+					ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0), Rule->IonCannonWarhead);
 			}
 
-			new AnimClass(
+			Mark_Bright_Anim(new AnimClass(
 				Rule->IonBeam, Position + Coord(0, 0, 5), 0, 1,
-				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0);
+				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0), Rule->IonCannonWarhead);
 
 			if (Map[Position].IsUnderBridge) {
 				Coord coord = Coord(

@@ -21,6 +21,7 @@
 #include "techno.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "weapon.h"
+#include "display/bloom_settings.h"
 #endif
 #include "unit.h"
 #include "xsurface.h"
@@ -224,6 +225,9 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 // FUNCTION: GAMEMD 0x004C2790
 void EBolt::Draw(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.electric);
+#endif
 	if (Lifetime != 0) {
 		Point2D p1;
 		Point2D p2;
