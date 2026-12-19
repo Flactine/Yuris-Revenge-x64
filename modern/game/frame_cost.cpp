@@ -35,7 +35,7 @@ constexpr const char* names[] = {
     "hud_interval", "present_interval", "capture_close", "raster_prepare", "raster_projection", "raster_planes",
     "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint",
     "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
-    "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells"
+    "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -54,7 +54,9 @@ constexpr const char* counters[] = {
     "walk_calls", "walk_failures", "peak_walk_us", "approach_calls", "approach_target_checks", "approach_dest_checks",
     "approach_target_repeats", "approach_dest_repeats", "approach_walk_mismatches", "approach_walk_untracked",
     "work_thread_kcycles", "cycle_time_valid", "mouse_timeouts",
-    "borrow_busy", "borrow_recovered", "borrow_timeout", "primary_busy", "source_failed", "draw_skipped", "shake_frames"
+    "borrow_busy", "borrow_recovered", "borrow_timeout", "primary_busy", "source_failed", "draw_skipped", "shake_frames",
+    "terrain_pressure", "terrain_compactions", "terrain_commands", "terrain_growth", "terrain_rows", "terrain_words",
+    "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 constexpr const char* groups[] = {"ordinary", "interval8", "interval120"};
@@ -91,7 +93,7 @@ struct Report {
     wchar_t cadence[MAX_PATH + 16]{};
     // Keep individual HUD intervals, including those below the slow-frame cutoff.
     // Encode a fixed number of fields at frame close, then issue one block write.
-    static constexpr unsigned RowBytes = 24 * 11;
+    static constexpr unsigned RowBytes = 38 * 11;
     char intervals[1800 * RowBytes];
     size_t intervalBytes{};
     long long lastPresent{};
@@ -110,7 +112,10 @@ struct Report {
             if (std::ftell(out) == 0)
                 std::fputs("pid,match,frame,hud_interval_us,frame_us,capture_close_us,input_us,render_us,logic_us,"
                     "work_us,sync_us,presents,present_interval_us,present_us,submit_us,scene_raster_us,auto_save_us,"
-                    "borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames\n", out);
+                    "borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,"
+                    "full_redraws,redraw_reasons,terrain_budget_drops,terrain_compact_us,terrain_pressure,terrain_compactions,"
+                    "terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,"
+                    "terrain_reclaimed_rows,terrain_reclaimed_words\n", out);
             const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
             if (std::fclose(out) == 0 && wrote) {
                 intervalBytes = 0;
@@ -151,6 +156,12 @@ struct Report {
         append(metrics[SourceFailed]);
         append(metrics[DrawSkipped]);
         append(metrics[ShakeFrames]);
+        append(metrics[FullRedraws]);
+        append(metrics[RedrawReasons]);
+        append(metrics[TerrainBudgetDrops]);
+        append(Micros(TerrainCompact));
+        for (unsigned i = TerrainPressure; i <= TerrainReclaimedWords; ++i) append(metrics[i]);
+        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 == RowBytes / 11);
         next[-1] = '\n';
         intervalBytes = size_t(next - intervals);
     }
@@ -205,15 +216,15 @@ struct Report {
             // a previous build's header. Local captures already have unique names.
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
-                char header[4096];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",tint_cells_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v11.csv", path);
+                char header[8192];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",terrain_compact_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v12.csv", path);
                 std::fclose(old);
             }
             if (_wfopen_s(&old, cadence, L"r") == 0) {
-                char header[512];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",draw_skipped,shake_frames"))
-                    swprintf_s(cadence, L"%ls.cadence-v2.csv", path);
+                char header[1024];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",terrain_reclaimed_words"))
+                    swprintf_s(cadence, L"%ls.cadence-v3.csv", path);
                 std::fclose(old);
             }
         }

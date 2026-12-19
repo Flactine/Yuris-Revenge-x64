@@ -1095,6 +1095,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 			}
 
 			if (drawpass == DRAW_PASS_PAN) {
+#if defined(YR_X64_DX11)
+				// The subsequent draw pass only sees scrolled_off_screen.
+				if (FrameCost::active) FrameCost::metrics[FrameCost::RedrawReasons] |= redrawReasons;
+#endif
 				return;
 			}
 
