@@ -26,6 +26,7 @@ struct ThemeControl {
 	bool Repeat;
 	bool Available;
 	int Owner;
+	bool Ogg;
 };
 
 class ThemeClass

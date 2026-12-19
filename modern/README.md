@@ -80,6 +80,12 @@ same SDK version. Windows loads them from the executable's directory.
 To return to a default build in the same build tree, reconfigure with
 `-DFFmpeg_ROOT=`. The Win32 build uses its original Bink DLL imports.
 
+With the FFmpeg SDK configured, theme music also accepts Ogg Vorbis. For each
+theme, `<Sound>.ogg` found through the normal game and MIX search is used
+instead of the same-named WAV; the other audio paths keep their WAV handling.
+Without `FFmpeg_ROOT` the OGG lookup is disabled and themes play their WAV
+files.
+
 ## Native x64 extension host
 
 Select a trusted primary DLL with YR_X64_EXTENSION. YR_X64_EXTENSIONS

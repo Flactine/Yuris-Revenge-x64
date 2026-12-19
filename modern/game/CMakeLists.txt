@@ -161,6 +161,9 @@ endif()
 target_compile_features(yr_game_x64 PRIVATE cxx_std_20)
 target_compile_definitions(yr_game_x64 PRIVATE
     WIN32 YR_MODERN_BUILD YR_X64_DX11 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+if(FFmpeg_ROOT)
+    target_compile_definitions(yr_game_x64 PRIVATE YR_HAVE_AUDIO_OGG)
+endif()
 target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
 target_include_directories(yr_game_x64 PRIVATE
     "${legacy_headers}" "${legacy_headers}/vqalib" "${PROJECT_SOURCE_DIR}/src/resources")
@@ -287,4 +290,16 @@ if(BUILD_TESTING)
     target_link_libraries(yr_pkey_check PRIVATE yr_modern_core)
     add_test(NAME yr_pkey_check COMMAND yr_pkey_check)
     set_tests_properties(yr_pkey_check PROPERTIES TIMEOUT 90)
+
+    if(FFmpeg_ROOT)
+        add_executable(yr_ogg_stream_check ../audio/ogg_stream_check.cpp)
+        target_compile_features(yr_ogg_stream_check PRIVATE cxx_std_20)
+        target_compile_definitions(yr_ogg_stream_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG)
+        target_include_directories(yr_ogg_stream_check PRIVATE "${legacy_headers}")
+        target_link_libraries(yr_ogg_stream_check PRIVATE yr_modern_core)
+        add_test(NAME yr_ogg_stream_check COMMAND yr_ogg_stream_check
+            "${CMAKE_CURRENT_SOURCE_DIR}/../audio/ogg_stream_fixture.ogg")
+        set_tests_properties(yr_ogg_stream_check PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
+    endif()
 endif()

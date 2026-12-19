@@ -32,6 +32,11 @@ namespace Game { bool IsReadingAudioFile; }
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <new>
 #include "audchan.h"
+#if defined(YR_HAVE_AUDIO_OGG)
+#include <limits.h>
+#include "audio/ogg_stream.h"
+#define YR_AUDIO_OGG
+#endif
 #else
 struct AudioChannel
 {
@@ -84,6 +89,9 @@ struct AudioStreamer
 	int bytes_left;
 	int frame_size;
 	char stream_name[80];
+#if defined(YR_AUDIO_OGG)
+	AudioOggStream * ogg;
+#endif
 };
 
 struct StreamThread
@@ -163,6 +171,35 @@ static int streamFill(AudioStreamer * as, TimeStamp amount)
 		bytes = as->bytes_left;
 	}
 	Game::IsReadingAudioFile = true;
+#if defined(YR_AUDIO_OGG)
+	if (as->ogg) {
+		unsigned char buffer[8192];
+		transfered = 0;
+		result = STM_OK;
+		while (transfered < bytes) {
+			const unsigned free = STM_AccessTotalBytes(as->in);
+			if (!free) break;
+			int want = bytes - transfered;
+			if (want > static_cast<int>(sizeof(buffer))) want = static_cast<int>(sizeof(buffer));
+			if (static_cast<unsigned>(want) > free) want = static_cast<int>(free);
+			const int decoded = AudioOggRead(as->ogg, buffer, want);
+			if (decoded < 0) {
+				result = STM_FAIL;
+				break;
+			}
+			if (!decoded) {
+				result = STM_EOF;
+				break;
+			}
+			const int written = STM_AccessTransfer(as->in, buffer, decoded);
+			transfered += written;
+			if (written != decoded) {
+				result = STM_FAIL;
+				break;
+			}
+		}
+	} else
+#endif
 	result = STM_AccessFileTransfer(as->in, as->file, bytes, &transfered);
 	Game::IsReadingAudioFile = false;
 	as->bytes_left -= transfered;
@@ -403,6 +440,12 @@ void __fastcall AudioStreamerDestroy(AudioStreamer * as)
 	if (as->channel) {
 		AudioChannelRelease(as->channel);
 	}
+#if defined(YR_AUDIO_OGG)
+	if (as->ogg) {
+		AudioOggClose(as->ogg);
+		as->ogg = NULL;
+	}
+#endif
 	if (as->file) {
 		delete as->file;
 	}
@@ -426,11 +469,20 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 {
 	TimeStamp time;
 	TimeStamp buf;
+#if defined(YR_AUDIO_OGG)
+	const char * extension = strrchr(filename, '.');
+#endif
 
 	if (Locked(&as->lock)) {
 		return 0;
 	}
 	streamStopChannel(as);
+#if defined(YR_AUDIO_OGG)
+	if (as->ogg) {
+		AudioOggClose(as->ogg);
+		as->ogg = NULL;
+	}
+#endif
 	if (as->file) {
 		delete as->file;
 		as->file = NULL;
@@ -454,8 +506,34 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 		goto error;
 	}
 	as->file->SkipCDCheck = true;
-	if (!AudioFormatReadWaveFile(as->file, &as->format, &as->total_bytes)) {
-		goto error;
+#if defined(YR_AUDIO_OGG)
+	if (extension && _stricmp(extension, ".ogg") == 0) {
+		int rate = 0;
+		int channels = 0;
+		long long frames = 0;
+		AudioOggStream * ogg = AudioOggOpen(as->file, &rate, &channels, &frames);
+		if (!ogg) {
+			goto error;
+		}
+		if (frames <= 0 || frames > (static_cast<long long>(INT_MAX) - 3) / (channels * 2)) {
+			AudioOggClose(ogg);
+			goto error;
+		}
+		as->ogg = ogg;
+		AudioFormatInit(&as->format);
+		as->format.Flags = mAUDIO_FORMAT_PCM;
+		as->format.Compression = AUDIO_COMPRESS_NONE;
+		as->format.Rate = rate;
+		as->format.Channels = channels;
+		as->format.SampleWidth = 2;
+		AudioFormatUpdate(&as->format);
+		as->total_bytes = static_cast<int>(frames * channels * 2);
+	} else
+#endif
+	{
+		if (!AudioFormatReadWaveFile(as->file, &as->format, &as->total_bytes)) {
+			goto error;
+		}
 	}
 	as->bytes_left = as->total_bytes;
 	as->data_start = as->file->Seek(0, SEEK_CUR);
@@ -507,6 +585,12 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 	return 1;
 cleanup:
 error:
+#if defined(YR_AUDIO_OGG)
+	if (as->ogg) {
+		AudioOggClose(as->ogg);
+		as->ogg = NULL;
+	}
+#endif
 	if (as->in) {
 		STM_AccessRelease(as->in);
 		as->in = NULL;

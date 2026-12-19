@@ -191,14 +191,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     if(FFmpeg_ROOT)
         find_path(bink_ffmpeg_include NAMES libavformat/avformat.h
             PATHS "${FFmpeg_ROOT}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
-        foreach(component IN ITEMS avformat avcodec avutil swscale)
+        foreach(component IN ITEMS avformat avcodec avutil swresample swscale)
             find_library(bink_${component} NAMES ${component}
                 PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH NO_CACHE REQUIRED)
         endforeach()
-        target_sources(yr_modern_core PRIVATE modern/bink/audio.cpp modern/bink/client.cpp)
+        target_sources(yr_modern_core PRIVATE modern/bink/audio.cpp modern/bink/client.cpp modern/audio/ogg_stream.cpp)
         target_include_directories(yr_modern_core SYSTEM PRIVATE "${bink_ffmpeg_include}")
         target_link_libraries(yr_modern_core PRIVATE xaudio2
-            "${bink_avformat}" "${bink_avcodec}" "${bink_avutil}" "${bink_swscale}")
+            "${bink_avformat}" "${bink_avcodec}" "${bink_avutil}" "${bink_swresample}" "${bink_swscale}")
     else()
         message(STATUS "Native Bink disabled. Set FFmpeg_ROOT to enable it.")
         target_sources(yr_modern_core PRIVATE modern/bink/unavailable.cpp)
