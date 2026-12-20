@@ -1984,6 +1984,7 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.height = height;
     published.uploaded = false;
     published.worldCopy = destRect;
+    published.water = waterCamera;
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     const auto area = static_cast<std::size_t>(width) * height;
 
@@ -2834,6 +2835,8 @@ bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
     if (pending.depth) pending.depth = Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, top) + left);
     pending.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, top) + left);
     draw.x = kept.X;
+    if (draw.Can_Reflect() && (draw.tint & 0x80000000u))
+        draw.Set_Water_Line(int((draw.tint >> 16) & 0x7fff) - top);
     draw.y = kept.Y;
     draw.width = kept.Width;
     draw.height = kept.Height;
@@ -3857,7 +3860,7 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
                 depthContent, World_Rect(), prefix, Kept_Color(),
                 hasPause ? pause.spare.get() : nullptr, hasPause ? Color_Box(pause.remaining) : ScenePlaneRect{}},
             commands.size() > hudStart ? sidebar.Radar() : nullptr,
-            chrono ? chrono->Resolve(presenter) : ChronoView{}};
+            chrono ? chrono->Resolve(presenter) : ChronoView{}, water};
         return presenter.Submit_Sprite_Scene(input);
     };
     Prepare_Bar(presenter.Retains_Sprite_Scene());
@@ -4344,7 +4347,8 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
         const auto mode = diamond ? (draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain)
             : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
         const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
-            first, shade, palette, draw.baseZ, 0, mode, draw.zShape ? 1u : 0u};
+            first, shade, palette, draw.baseZ, SpriteRasterCommand::Tile_Material(draw.tileType),
+            mode, draw.zShape ? 1u : 0u};
         batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
             draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;

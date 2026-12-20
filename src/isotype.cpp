@@ -1726,7 +1726,8 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 							*AlphaBuffer, origin, 1, 1, true)),
 						static_cast<int>(AlphaBuffer->Get_Buffer_Width()),
 						z_shape ? static_cast<unsigned short>(IsoDrawData.BaseDepth) : 0,
-						IsoDrawData.LightRemap, IsoDrawData.PixelTranslate, drawer->IntensityLevels * 256};
+						IsoDrawData.LightRemap, IsoDrawData.PixelTranslate, drawer->IntensityLevels * 256,
+						unsigned(record->TileType)};
 				};
 #endif
 				bool skip_extra = false;

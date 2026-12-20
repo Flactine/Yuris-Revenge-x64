@@ -108,6 +108,7 @@
 #include "game/battlefield_camera.h"
 #include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
+#include "display/water_settings.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #include <vector>
@@ -1246,6 +1247,8 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	SelectableCount = 0;
 #if defined(YR_X64_DX11)
 	unsigned redrawReasons = fullredraw ? FrameCost::Requested : 0u;
+	YR::Display::waterCamera = YR::Display::waterSettings.Camera(
+		TacPixelX - TacticalRect.X, TacPixelY - TacticalRect.Y, unsigned(Frame));
 	selectableGrowthFailed = false;
 #else
 	bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);
@@ -3242,6 +3245,9 @@ void Tactical::Draw_Objects(bool forced)
 #if defined(YR_X64_DX11)
 						// Keep cached aircraft blits in the same ordered stream as direct projections.
 						const bool sprite = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT || obj->RTTI == RTTI_AIRCRAFT;
+						YR::Display::WaterReflectionScope reflection(
+							YR::Display::waterCamera.reflection > 0 && sprite && !obj->IsOnBridge && !obj->In_Air()
+								? pixel.Y + TacticalRect.Y + (obj->RTTI == RTTI_INFANTRY ? 2 : 6) : -1);
 						YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
 #endif
 						obj->Render(TacticalRect, forced, false);

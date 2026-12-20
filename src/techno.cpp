@@ -227,6 +227,7 @@ bool GameExtensions::Counters::ReturnShot(TechnoClass& unit,TechnoClass& attacke
 #endif
 #if defined(YR_X64_DX11)
 #include "display/bloom_settings.h"
+#include "display/water_settings.h"
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/world_voxel_projection.h"
@@ -8271,6 +8272,8 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 
 #if defined(YR_X64_DX11)
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
+		YR::Display::WaterReflectionScope visibleBody(!shrouded && visual == VISUAL_NORMAL &&
+			(RTTI != RTTI_BUILDING || body) ? YR::Display::waterLine : -1);
 		YR::Display::BloomEmissionScope emission(YR::Display::Building_Bloom_Emission(body, !shrouded && visual == VISUAL_NORMAL), body);
 #endif
 		switch (visual) {

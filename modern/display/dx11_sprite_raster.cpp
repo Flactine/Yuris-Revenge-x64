@@ -135,6 +135,9 @@ StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 RWStructuredBuffer<float4> emissionPlane : register(u2);
+// First half is owned by the ordinary raster thread (water or mirror target
+// row + 1). Second half resolves competing reflections to the frontmost row.
+RWStructuredBuffer<uint> waterPlane : register(u3);
 )"
 #include "dx11_bloom_color_shader.inc"
 R"(
@@ -152,6 +155,7 @@ void Emission(uint offset, uint color, float strength, float transmission, bool 
     }
 }
 void BlockBloom(uint offset, float transmission) {
+    if (nativePlanes & 16u) waterPlane[offset] = 0;
     if (nativePlanes & 8u) {
         float4 previous = emissionPlane[offset];
         emissionPlane[offset] = float4(previous.rgb * transmission, 1 - (1 - previous.a) * transmission);
@@ -332,8 +336,8 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             if (blendMode == Blend25Mode) color += 2u * src;
             if (blendMode == Blend75Mode) color += 2u * dst;
         } else {
-            color = source | command.tint;
-            emissionColor |= command.tint;
+            color = source | (command.tint & 65535u);
+            emissionColor |= command.tint & 65535u;
         }
     }
 
@@ -347,6 +351,20 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     if (hidden) warpSnapshot[offset] = color;
     else {
         colorDepth[offset] = nextDepth | (color & 65535u);
+        [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode) {
+            uint tag = 0;
+            [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) &&
+                    (command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode)) {
+                int y = int(offset / width);
+                int distance = command.y + int((command.tint >> 16) & 32767u) - y;
+                int mirror = y + 2 * distance + 1;
+                if (distance >= 0 && distance < 128 && mirror < int(height) && SceneAlpha(offset) > 0) {
+                    tag = uint(mirror) + 1u;
+                    InterlockedMax(waterPlane[width * height + offset + uint(mirror - y) * width], uint(y) + 1u);
+                }
+            }
+            waterPlane[offset] = tag;
+        }
         float transmission = command.mode == ShadowMode ? 0.5 :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
@@ -443,7 +461,10 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             if (mask == 0u) continue;
             color = Brighten565(packed, mask, command.tint);
         }
-        if (command.mode == SparkMode) Emission(offset, color, command.emission, 0);
+        if (command.mode == SparkMode) {
+            if (nativePlanes & 16u) waterPlane[offset] = 0;
+            Emission(offset, color, command.emission, 0);
+        }
         else if (command.mode == SolidMode || command.mode == HudImageMode || command.mode == GlyphMode)
             BlockBloom(offset, command.mode == SolidMode && command.shadeOffset ? (256.0 - command.shadeOffset) / 256.0 : 0);
         else if (command.mode == HudShadeMode) BlockBloom(offset, command.tint / 256.0);
@@ -553,8 +574,19 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                     const uint tableIndex = index | tables[command.shadeOffset + alpha];
                     if (tableIndex >= tableCount - command.paletteOffset) return;
                     const uint depth = writesTerrainZ ? ReadByte(data.depthOffset + pixel) : 0u;
-                    colorDepth[offset] = Terrain_Apply_Pixel(colorDepth[offset],
-                        tables[command.paletteOffset + tableIndex], uint(command.baseZ), depth, writesTerrainZ);
+                    uint before = colorDepth[offset];
+                    uint tile = tables[command.paletteOffset + tableIndex];
+                    colorDepth[offset] = Terrain_Apply_Pixel(before, tile, uint(command.baseZ), depth, writesTerrainZ);
+                    [branch] if ((nativePlanes & 16u) &&
+                            (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))) {
+                        // TMP land type, not a screen-wide colour key. Only mixed
+                        // beach/cliff tiles need the additional shoreline test.
+                        uint r = (tile >> 11) & 31u, g = (tile >> 6) & 31u, b = tile & 31u;
+                        uint material = command.tint >> 16;
+                        bool shore = (material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u))
+                            && b > r + 2u && g > r && b + 3u >= g;
+                        waterPlane[offset] = alpha && ((!isTerrainExtra && material == 9u) || shore) ? 0xffffffffu : 0u;
+                    }
                     Emission(offset, 0, 0, 0);
                 }
             } else {
@@ -1694,18 +1726,20 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11UnorderedAccessView> colorDepthView;
     ComPtr<ID3D11ShaderResourceView> sceneView;
     UINT colorCapacity = 0;
-    ComPtr<ID3D11Buffer> emissionBuffer;
-    ComPtr<ID3D11ShaderResourceView> emissionView;
-    ComPtr<ID3D11UnorderedAccessView> emissionOutput;
-    UINT emissionCapacity = 0;
-    bool emitted = false;
+    struct AuxiliaryPlane {
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        UINT capacity = 0;
+        bool ready = false;
+    } light, water;
 
-    bool EnsureEmission(UINT elements)
+    bool EnsurePlane(AuxiliaryPlane& plane, UINT elements, UINT stride)
     {
-        if (emissionCapacity >= elements) return true;
+        if (plane.capacity >= elements) return true;
+        if (elements > UINT_MAX / stride) return false;
         D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = elements * 16;
-        desc.StructureByteStride = 16;
+        desc.ByteWidth = elements * stride;
+        desc.StructureByteStride = stride;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         ComPtr<ID3D11Buffer> buffer;
@@ -1714,10 +1748,9 @@ struct Dx11SpriteRaster::State {
         if (FAILED(device->CreateBuffer(&desc, nullptr, &buffer)) ||
             FAILED(device->CreateShaderResourceView(buffer.Get(), nullptr, &view)) ||
             FAILED(device->CreateUnorderedAccessView(buffer.Get(), nullptr, &output))) return false;
-        emissionBuffer = std::move(buffer);
-        emissionView = std::move(view);
-        emissionOutput = std::move(output);
-        emissionCapacity = elements;
+        plane.view = std::move(view);
+        plane.output = std::move(output);
+        plane.capacity = elements;
         return true;
     }
 
@@ -1994,12 +2027,17 @@ Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 
 ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept
 {
-    return state && state->emitted ? state->emissionView.Get() : nullptr;
+    return state && state->light.ready ? state->light.view.Get() : nullptr;
+}
+
+ID3D11ShaderResourceView* Dx11SpriteRaster::Water_View() const noexcept
+{
+    return state && state->water.ready ? state->water.view.Get() : nullptr;
 }
 
 ID3D11ShaderResourceView* Dx11SpriteRaster::Bloom_Visibility_View() const noexcept
 {
-    return state && state->emitted ? state->bloomVisibility.Get() : nullptr;
+    return state && state->light.ready ? state->bloomVisibility.Get() : nullptr;
 }
 
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11DeviceContext& context,
@@ -2013,7 +2051,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const SpriteRasterInput& input, RasterFailure& failure)
 {
     if (state) {
-        state->emitted = false;
+        state->light.ready = state->water.ready = false;
         state->bloomVisibility.Reset();
     }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -2044,7 +2082,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         state = std::move(next);
     }
     auto& batch = *state;
-    batch.emitted = false;
     // A failed dispatch may already have modified the output. The revision
     // of the uploaded input planes is not evidence of a completed render.
     if (input.planes.keepColor.Area() &&
@@ -2111,12 +2148,20 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
         bloomSettings.maxBrightness.load(std::memory_order_relaxed), {}};
-    const bool emission = bloomSettings.enabled && batch.EnsureEmission(input.width * input.height);
+    const bool water = input.water.enabled && batch.EnsurePlane(batch.water,
+        input.width * input.height * (input.water.reflection > 0 ? 2u : 1u), 4);
+    if (water) {
+        constants.nativePlanes |= input.water.reflection > 0 ? 48u : 16u;
+        constexpr UINT zero[4]{};
+        context.ClearUnorderedAccessViewUint(batch.water.output.Get(), zero);
+        context.CSSetUnorderedAccessViews(3, 1, batch.water.output.GetAddressOf(), nullptr);
+    }
+    const bool emission = bloomSettings.enabled && batch.EnsurePlane(batch.light, input.width * input.height, 16);
     if (emission) {
         constants.nativePlanes |= 8u;
         constexpr UINT zero[4]{};
-        context.ClearUnorderedAccessViewUint(batch.emissionOutput.Get(), zero);
-        context.CSSetUnorderedAccessViews(2, 1, batch.emissionOutput.GetAddressOf(), nullptr);
+        context.ClearUnorderedAccessViewUint(batch.light.output.Get(), zero);
+        context.CSSetUnorderedAccessViews(2, 1, batch.light.output.GetAddressOf(), nullptr);
     }
 
     ID3D11ShaderResourceView* views[] = {
@@ -2275,13 +2320,15 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     ID3D11Buffer* nullBuffer = nullptr;
     context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
     context.CSSetUnorderedAccessViews(2, 1, &nullUav, nullptr);
+    if (water) context.CSSetUnorderedAccessViews(3, 1, &nullUav, nullptr);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
     if (FAILED(device.GetDeviceRemovedReason())) return fail(RasterFailure::DeviceRemoved);
     if (!complete) return fail(RasterFailure::Projection);
-    batch.emitted = emission;
+    batch.light.ready = emission;
+    batch.water.ready = water;
     if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
     return batch.sceneView.Get();
 }

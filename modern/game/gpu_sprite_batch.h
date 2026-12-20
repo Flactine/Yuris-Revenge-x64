@@ -201,6 +201,7 @@ struct TerrainDraw {
     const unsigned short* shadeTable;
     const unsigned short* palette;
     int paletteSize;
+    unsigned tileType = 0;
 };
 
 bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond);

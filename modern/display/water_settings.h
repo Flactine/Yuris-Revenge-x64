@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+
+namespace YR::Display {
+
+// Published with the scene so a retained frame cannot pick up a newer camera.
+struct WaterView {
+    int x{}, y{};
+    float time{}, waves{}, reflection{};
+    bool enabled{};
+};
+
+struct WaterSettings {
+    std::atomic<bool> enabled{false};
+    std::atomic<float> waves{1}, speed{1}, reflection{0.55f};
+
+    void Configure(bool active, float amplitude, float rate, float strength) noexcept
+    {
+        waves = std::isfinite(amplitude) ? std::clamp(amplitude, 0.f, 2.f) : 1.f;
+        speed = std::isfinite(rate) ? std::clamp(rate, 0.f, 4.f) : 1.f;
+        reflection = std::isfinite(strength) ? std::clamp(strength, 0.f, 1.f) : 0.55f;
+        enabled = active;
+    }
+
+    WaterView Camera(int x, int y, unsigned tick) const noexcept
+    {
+        if (!enabled.load(std::memory_order_relaxed)) return {};
+        return {x, y, float(tick) * speed / 60.f, waves, reflection, true};
+    }
+};
+
+inline WaterSettings waterSettings;
+inline thread_local WaterView waterCamera;
+inline thread_local int waterLine = -1;
+
+struct WaterReflectionScope {
+    const int previous = waterLine;
+    explicit WaterReflectionScope(int line) noexcept { waterLine = line; }
+    ~WaterReflectionScope() { waterLine = previous; }
+    WaterReflectionScope(const WaterReflectionScope&) = delete;
+    WaterReflectionScope& operator=(const WaterReflectionScope&) = delete;
+};
+
+} // namespace YR::Display

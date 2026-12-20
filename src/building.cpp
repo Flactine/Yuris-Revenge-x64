@@ -967,6 +967,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #endif
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "display/water_settings.h"
 #endif
 // FUNCTION: GAMEMD 0x0043CEA0
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
@@ -1020,6 +1021,12 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 #endif
 				}
 			} else {
+#if defined(YR_X64_DX11)
+				// Render_Coord is the rear corner. Reflect near the front of the foundation.
+				YR::Display::WaterReflectionScope reflection(
+					YR::Display::waterCamera.reflection > 0 && !IsFogged
+						? point.Y + rect.Y + 12 * (Class->Width() + Class->Height(false)) : -1);
+#endif
 				Draw_It(point, rect);
 			}
 			return(true);

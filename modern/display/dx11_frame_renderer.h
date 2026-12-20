@@ -3,6 +3,7 @@
 
 #include "dx11_presenter.h"
 #include "battle_presentation.h"
+#include "water_settings.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -22,7 +23,8 @@ public:
         UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout = {},
         ID3D11ShaderResourceView* bloom = nullptr, RECT bloomWorld = {}, float bloomIntensity = 0,
         ID3D11ShaderResourceView* emissionMask = nullptr, float exposure = 1, unsigned debug = 0,
-        ID3D11ShaderResourceView* visibility = nullptr) const;
+        ID3D11ShaderResourceView* visibility = nullptr,
+        ID3D11ShaderResourceView* water = nullptr, WaterView camera = {}) const;
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight);
 

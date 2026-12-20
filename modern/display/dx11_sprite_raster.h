@@ -9,6 +9,7 @@
 
 #include "dx11_voxel_raster.h"
 #include "scene_plane_damage.h"
+#include "water_settings.h"
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -122,6 +123,23 @@ struct SpriteRasterCommand {
     float emission = 0; // Linear-light energy multiplier; zero never emits.
     unsigned emissionPaletteOffset = NoShade;
     unsigned Emission_Table() const { return emissionPaletteOffset & ~BuildingEmission; }
+
+    // Keep the low RGB565 tint zero for CPU replay of terrain.
+    static constexpr unsigned Tile_Material(unsigned type) { return (type & 255u) << 16; }
+
+    // These modes only consume RGB565. Keep the mirror line relative to the
+    // clipped sprite so translated/retained commands need no side table.
+    bool Can_Reflect() const
+    {
+        return mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite ||
+            mode == SceneRasterMode::Voxel;
+    }
+
+    void Set_Water_Line(int relative)
+    {
+        tint &= 0xffffu;
+        if (unsigned(relative) < 32768u) tint |= 0x80000000u | (unsigned(relative) << 16);
+    }
 
     static constexpr SpriteRasterCommand Base_Update(int x, int y, unsigned row)
     {
@@ -312,6 +330,7 @@ struct SpriteRasterInput {
     NativeScenePlanes planes{}; // Alternative to packed pixels and 32-bit alpha.
     const RadarMap* radar{}; // Borrowed from the immutable sidebar placement.
     ChronoView chrono{};
+    WaterView water{};
 };
 
 enum class RasterFailure : unsigned {
@@ -332,6 +351,7 @@ public:
     ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input, RasterFailure& failure);
     ID3D11ShaderResourceView* Emission_View() const noexcept;
+    ID3D11ShaderResourceView* Water_View() const noexcept;
     ID3D11ShaderResourceView* Bloom_Visibility_View() const noexcept;
 
 private:

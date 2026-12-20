@@ -76,6 +76,7 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 #include "game/ares_movies.h"
 #include "game/sidebar_scale.h"
 #include "display/bloom_settings.h"
+#include "display/water_settings.h"
 #include "diskid.hh"
 #include "ccini.h"
 #include "_rect.h"
@@ -341,6 +342,11 @@ void OptionsClass::Load_Settings(void)
 	bloom.exposure = float(RA2MDINI.Get_Float("Video", "Bloom.Exposure", bloom.exposure));
 	bloom.debug = unsigned(std::clamp(RA2MDINI.Get_Int("Video", "Bloom.Debug", 0), 0, 2));
 	YR::Display::Set_Bloom_Settings(bloom);
+	YR::Display::waterSettings.Configure(RA2MDINI.Get_Bool("Video", "DynamicWater", false),
+		float(RA2MDINI.Get_Float("Video", "Water.WaveStrength", 1.0)),
+		float(RA2MDINI.Get_Float("Video", "Water.Speed", 1.0)),
+		RA2MDINI.Get_Bool("Video", "Water.Reflections", true)
+			? float(RA2MDINI.Get_Float("Video", "Water.ReflectionStrength", 0.55)) : 0.f);
 #endif
 
 	Set_Sound_Volume(RA2MDINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);

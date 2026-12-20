@@ -51,6 +51,29 @@ Ares 3.0p1 的 `uimd.ini` 在 `[UISettings]` 下默认使用 `Color.Button.Disab
 
 Ares 3.0p1 说明书对 `TurretCount` 标明 127 的上限，未给 `WeaponCount` 标明同一上限。x64 版对 `Gunner=yes` 的 `WeaponCount` 也限制为最多 127。若原配置超出范围，请将实际使用的模式重新编号为 `IFVMode=0` 至 `126`，同步调整 `Weapon1` 至 `Weapon127` 及对应的炮塔索引和显示名称。仍超过 127 个模式时请拆分载具类型。
 
+## 原生动态水面与倒影
+
+x64 独有，写入游戏使用的 `RA2MD.ini` 的 `[Video]` 节，重启生效。无需 ReShade、插件或波纹贴图。以下示例启用水面和倒影。
+
+```ini
+[Video]
+DynamicWater=yes
+Water.WaveStrength=1.0
+Water.Speed=1.0
+Water.Reflections=yes
+Water.ReflectionStrength=0.55
+```
+
+| 标签 | 默认值 | 作用 |
+| --- | --- | --- |
+| `DynamicWater` | `no` | 启用 DX11 战场水面合成，可独立于 Bloom 使用。 |
+| `Water.WaveStrength` | `1.0` | 波纹、高光与倒影扰动强度，范围 0–2，设为 0 可保留平静倒影。 |
+| `Water.Speed` | `1.0` | 随模拟帧推进的波速倍率，范围 0–4，设为 0 冻结波形。 |
+| `Water.Reflections` | `yes` | 关闭后只绘制波纹，减少显存占用。 |
+| `Water.ReflectionStrength` | `0.55` | 倒影混合强度，范围 0–1，0 等效于关闭倒影。 |
+
+倒影使用画面内可见的建筑本体、舰船和地面单位，超出屏幕的部分没有倒影。独立播放的动画、空中单位和桥上的单位不作为倒影来源。仅作用于原生 GPU 地形和精灵批次，软件回退保留原画。
+
 ## 原生选择性 Bloom
 
 Ares 3.0p1 没有这里的原生 Bloom 标签，`Bright` 的原局部照明行为仍保留。x64 启用 Bloom 后，战场 SHP 动画和建筑 SHP 本体默认提供独立自发光输入；亮部参与扩散、曝光及色调映射，暗部受阈值抑制。地形、雪地、单位本体、建筑地基 Bib、阴影和普通界面不会仅因颜色亮而成为光源。单位或建筑播放的 SHP 动画使用动画来源，不重复叠加建筑本体倍率；体素炮塔不属于建筑 SHP 本体。

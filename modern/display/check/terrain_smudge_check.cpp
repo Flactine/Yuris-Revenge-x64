@@ -337,8 +337,9 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         art.front() = 0;
         auto* a = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({40, 0}));
         const TerrainDraw flat{&tile, pixels + 40, tile.Stride(), art.data(), nullptr, nullptr, 0,
-            a, view.Width, 0, light, colors, 256};
+            a, view.Width, 0, light, colors, 256, 9};
         CHECK(Try_Queue_Terrain(flat, diamond));
+        CHECK(batch.pending.back().command.tint == SpriteRasterCommand::Tile_Material(9));
         art.front() = 1;
         const TerrainDraw edge{&tile, pixels + 68, tile.Stride(), extra, nullptr, nullptr, 0,
             a + 28, view.Width, 0, light, colors, 256};

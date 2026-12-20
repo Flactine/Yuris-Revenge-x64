@@ -1305,6 +1305,7 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             SpriteBatchScope capture(&target);
                             PrimitiveBatchScope primitives(&target);
                             BloomEmissionScope emission(body ? Animation_Bloom_Emission(-1, true) : strength);
+                            WaterReflectionScope mirror(body ? 160 : -1);
                             ConvertClass& converter = body ? (brightness == 500 ? bodyTinted : bodyColors) :
                                 (brightness == 500 ? tinted : colors);
                             if (body) {
@@ -1341,6 +1342,11 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             }
                         }
                         if (batch.pending.empty()) { std::fprintf(stderr, "FAIL: animation not captured %s frame %d\n", name, frame); return false; }
+                        const auto& first = batch.pending.front().command;
+                        if (body && (!(first.tint & 0x80000000u) || first.y + int((first.tint >> 16) & 32767u) != 160)) {
+                            std::fprintf(stderr, "FAIL: clipped reflection axis %s frame %d\n", name, frame);
+                            return false;
+                        }
                         std::vector<SpriteRasterCommand> commands;
                         for (const auto& pending : batch.pending) {
                             if (pending.command.emission != strength || pending.command.emissionPaletteOffset == SpriteRasterCommand::NoShade) {
@@ -1350,7 +1356,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             commands.push_back(pending.command);
                         }
                         SpriteRasterInput input{w, h, base, lighting, commands, batch.rows, batch.bytes, batch.tables};
-                        if (!raster.Render(device, context, input) || !raster.Emission_View()) return false;
+                        input.water = {0, 0, 1, 1, 0.55f, true};
+                        if (!raster.Render(device, context, input) || !raster.Emission_View() || !raster.Water_View()) return false;
                         ComPtr<ID3D11Resource> resource; raster.Emission_View()->GetResource(&resource);
                         ComPtr<ID3D11Buffer> buffer, staging;
                         if (FAILED(resource.As(&buffer))) return false;

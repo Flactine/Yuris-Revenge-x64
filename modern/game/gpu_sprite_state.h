@@ -531,6 +531,8 @@ struct Batch {
     void Queue(PendingDraw&& draw)
     {
         const auto mode = draw.command.mode;
+        if (waterLine >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
+            draw.command.Set_Water_Line(waterLine - draw.command.y);
         if (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite || Is_Blend(mode) ||
             mode == SceneRasterMode::Spark || mode == SceneRasterMode::DepthShadedLine ||
             mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::RgbMultiplyingLine)
@@ -610,6 +612,7 @@ struct PublishedScene {
     std::size_t hudStart = 0;
     std::optional<CommandBar> bar;
     Rect worldCopy{0, 0, 0, 0};
+    WaterView water{};
     // The base was copied but neither publication nor software repair completed.
     // Access resumes after a covering replacement. Never retain the live source.
     Rect incomplete{0, 0, 0, 0};

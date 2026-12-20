@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../dx11_frame_renderer.h"
+#include "../dx11_sprite_raster.h"
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "Failed line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+int main(int argc, char** argv)
+{
+    bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return hardware ? 77 : 1;
+    Dx11FrameRenderer renderer;
+    Dx11SpriteRaster raster;
+    CHECK(SUCCEEDED(renderer.Initialize(*device.Get())));
+    constexpr unsigned w = 320, h = 192;
+    constexpr RECT world{0, 0, w - 16, h};
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = w; desc.Height = h;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> output, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &output)));
+    CHECK(SUCCEEDED(device->CreateRenderTargetView(output.Get(), nullptr, &view)));
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)));
+
+    std::vector<unsigned short> background(w*h), alpha(w*h, 127);
+    std::vector<unsigned> bytes(w/4 + 16, 0x01010101), tables(1024);
+    tables[257] = 0x2210; // Same blue in the water and the control strip on land.
+    tables[513] = 0xff80;
+    tables[769] = 0xaff0;
+    std::vector<SpriteRasterRow> rows;
+    std::vector<SpriteRasterCommand> draws;
+    const auto rect = [&](int x, int y, unsigned width, int height, SceneRasterMode mode, unsigned tint, unsigned palette) {
+        draws.push_back({x, y, int(width), height, unsigned(rows.size()), 0, palette, 10, tint, mode, 0});
+        rows.insert(rows.end(), height, {0, width, SpriteRasterRow::FlatDepth, 10, 0, 0, width});
+    };
+    rect(0, 0, w, h, SceneRasterMode::Terrain, SpriteRasterCommand::Tile_Material(9), 256);
+    rect(0, 0, 32, h, SceneRasterMode::Terrain, 0, 256);
+    rect(32, 0, 16, h, SceneRasterMode::Terrain, SpriteRasterCommand::Tile_Material(10), 768);
+    rect(48, 0, 16, h, SceneRasterMode::Terrain, SpriteRasterCommand::Tile_Material(10), 256);
+    rect(112, 40, 64, 40, SceneRasterMode::IndexedSprite, 0, 512);
+    draws.back().Set_Water_Line(39);
+    rect(152, 40, 24, 40, SceneRasterMode::IndexedSprite, 0, 768); // occluder
+    rect(212, 48, 48, 40, SceneRasterMode::ShadowSprite, 0x7bef, 0);
+    rect(96, 110, 96, 4, SceneRasterMode::Solid, 0x07e0, 0);
+    rows[draws.back().firstRow] = {};
+    for (unsigned y = 0; y < h; ++y) alpha[y*w + 288] = 0;
+    SpriteRasterInput input{w, h, {}, {}, draws, rows, bytes, tables};
+    input.planes.color = background.data();
+    input.planes.pitch = w * 2;
+    input.planes.alpha = alpha;
+    input.planes.world = {0, 0, unsigned(world.right), h};
+    auto capture = [&](WaterView camera, std::vector<unsigned>& pixels) {
+        input.water = camera;
+        RasterFailure error{};
+        auto* scene = raster.Render_Checked(*device.Get(), *context.Get(), input, error);
+        if (!scene) { std::fprintf(stderr, "raster error %u\n", unsigned(error)); return false; }
+        if (bool(raster.Water_View()) != camera.enabled) return false;
+        if (!renderer.Draw_Sprite_Scene(*context.Get(), *view.Get(), w, h, *scene, w, h, {}, nullptr, world,
+                0, nullptr, 1, 0, nullptr, raster.Water_View(), camera)) return false;
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->CopyResource(staging.Get(), output.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        pixels.resize(w*h);
+        for (unsigned y = 0; y < h; ++y)
+            std::memcpy(pixels.data()+w*y, static_cast<const char*>(m.pData)+m.RowPitch*y, w*4);
+        context->Unmap(staging.Get(), 0);
+        return true;
+    };
+    std::vector<unsigned> original, waves, animated, pan, reflected, off;
+    CHECK(capture({}, original));
+    waterSettings.Configure(true, 1, 1, 0);
+    CHECK(capture(waterSettings.Camera(0,0,60), waves));
+    CHECK(capture(waterSettings.Camera(0,0,90), animated));
+    CHECK(capture(waterSettings.Camera(7,4,60), pan));
+    waterSettings.Configure(true, 1, 1, 0.7f);
+    CHECK(capture(waterSettings.Camera(0,0,60), reflected));
+    CHECK(capture({}, off));
+    CHECK(off == original);
+    unsigned moving = 0, mirror = 0, shadow = 0, coast = 0;
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+        unsigned i = w*y+x;
+        if (x < 48 || x >= world.right || x == 288 ||
+                (x >= 112 && x < 176 && y >= 40 && y < 80) ||
+                (x >= 96 && x < 192 && y >= 110 && y < 114)) CHECK(reflected[i] == original[i]);
+        // Both samples must stay in open water, left of the HUD at x=96.
+        if (x >= 64 && x + 7 < 96 && y < h-4) CHECK(pan[i] == waves[i+4*w+7]);
+        if (x >= 48 && x < 64) coast += waves[i] != animated[i];
+        if (x >= 212 && x < 260 && y >= 48 && y < 88) shadow += waves[i] != animated[i];
+        moving += waves[i] != animated[i];
+        if (reflected[i] != waves[i]) {
+            CHECK(x >= 107 && x < 157 && y >= 75 && y < 125);
+            ++mirror;
+        }
+    }
+    std::printf("animated %u, shadow %u, coast %u, reflected %u\n", moving, shadow, coast, mirror);
+    CHECK(moving > 30000 && shadow > 1000 && coast > 1500 && mirror > 1000);
+    return 0;
+}

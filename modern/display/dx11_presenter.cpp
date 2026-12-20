@@ -54,6 +54,7 @@ struct Dx11Presenter::State {
     Dx11Bloom bloomProcessor;
     ID3D11ShaderResourceView* bloom = nullptr;
     RECT bloomWorld{};
+    WaterView water{};
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     // Profile one scene in 17 (coprime with the 8/120 tick groups). One
     // outstanding triplet per device. Never flush or wait for the GPU.
@@ -259,6 +260,7 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     }
     state->sceneWidth = scene.width;
     state->sceneHeight = scene.height;
+    state->water = scene.water;
     const auto world = scene.planes.world;
     state->bloomWorld = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
     auto* emission = state->spriteRaster.Emission_View();
@@ -370,7 +372,7 @@ HRESULT Dx11Presenter::Redraw()
                 state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight,
                 Frame_Layout(), bloomSettings.enabled ? state->bloom : nullptr, state->bloomWorld, bloomSettings.intensity,
                 state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
-                state->spriteRaster.Bloom_Visibility_View())) {
+                state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water)) {
             return E_FAIL;
         }
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
