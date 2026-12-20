@@ -318,6 +318,12 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         emissionVisibility = SceneAlpha(offset) > 0u ? 1 : 0;
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
+        if (command.tint >> 16) {
+            const uint weight = 256u - min(256u,command.tint >> 16);
+            const uint3 masks = uint3(0xf800u,0x07e0u,31u);
+            uint3 result = (((packed & masks) * weight) >> 8u) & masks;
+            color = result.x | result.y | result.z;
+        }
     } else {
         uint tableIndex = index;
         if (command.mode < Warp25UnlitMode && command.shadeOffset != 0xffffffffu) {
@@ -405,7 +411,8 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             }
             waterPlane[offset] = tag;
         }
-        float transmission = command.mode == ShadowMode ? 0.5 :
+        float transmission = command.mode == ShadowMode ?
+            ((command.tint >> 16) ? 1.0 - min(256u,command.tint >> 16) / 256.0 : 0.5) :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
         Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission, building);

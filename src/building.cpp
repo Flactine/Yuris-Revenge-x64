@@ -970,6 +970,106 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "display/water_settings.h"
 #include "game/water_animation.h"
 #include "msanim.h"
+#include "blit.h"
+#include "display/building_shadow.h"
+#include "display/lighting_controls.h"
+#include "game/building_shadow.h"
+#include <map>
+#include <tuple>
+
+namespace YR::Display {
+namespace {
+using ShadowKey = std::tuple<std::uintptr_t,int,int,int>;
+struct ShadowEntry {
+	BuildingSilhouette body;
+	BuildingProjection projection;
+	int minutes = -1;
+	bool valid = false;
+};
+struct ShadowCache {
+	std::map<ShadowKey,ShadowEntry> entries;
+	std::array<ShadowKey,128> fifo{};
+	size_t next{};
+};
+thread_local ShadowCache shadows;
+} // namespace
+
+bool Read_Building_Silhouette(BuildingSilhouette& body, SHPStruct* art, int frame, int w, int h)
+{
+	art->Load();
+	const auto* data = static_cast<const SHPFile*>(art->GetData());
+	if (!data || frame < 0 || frame >= data->Get_Count()/2) return false;
+	const auto& header = data->Frames[frame];
+	if (header.Offset < int(sizeof(SHPStruct)+sizeof(SHPFrame)*data->Get_Count())) return false;
+	// Bound the decoder by the following nonempty SHP frame. If an art
+	// set has no following data, leave its original shadow alone.
+	int end=0;
+	for (int i=frame+1; i<data->Get_Count(); ++i) {
+		if (data->Frames[i].Offset>header.Offset) { end=data->Frames[i].Offset; break; }
+	}
+	if (end<=header.Offset || end-header.Offset>1024*1024) return false;
+	return body.Read(header.Width,header.Height,header.Left-data->Get_Width()/2,
+		header.Top-data->Get_Height()/2,w,h,
+		{reinterpret_cast<const unsigned char*>(data)+header.Offset,size_t(end-header.Offset)},
+		(header.Flags & 2)!=0);
+}
+
+namespace {
+BuildingProjection* Projection_For(const BuildingClass& b, int frame)
+{
+	const auto& type = *b.Class;
+	auto* art = const_cast<SHPStruct*>(static_cast<const SHPStruct*>(type.ImageData));
+	if (!art || type.IsVoxel || type.NoShadow || type.IsGate || type.IsLaserFence || type.IsFirestormWall ||
+		b.BState==BSTATE_CONSTRUCTION || !b.ActuallyPlacedOnMap || b.IsFogged || b.IsInLimbo ||
+		(b.Mission==MISSION_UNLOAD && (type.RoofDeployingAnim || type.DeployingAnim)) ||
+		frame<0 || frame>=art->Get_Count()/2) return nullptr;
+	const int w=type.Width(), h=type.Height(false);
+	const ShadowKey key{reinterpret_cast<std::uintptr_t>(art),frame,w,h};
+	auto it=shadows.entries.find(key);
+	if (it==shadows.entries.end()) {
+		if (shadows.entries.size()==shadows.fifo.size()) shadows.entries.erase(shadows.fifo[shadows.next]);
+		it=shadows.entries.try_emplace(key).first;
+		shadows.fifo[shadows.next]=key;
+		shadows.next=(shadows.next+1)%shadows.fifo.size();
+		it->second.valid=Read_Building_Silhouette(it->second.body,art,frame,w,h);
+	}
+	auto& entry=it->second;
+	if (!entry.valid) return nullptr;
+	if (entry.minutes!=sunLight.minutes) {
+		if (!entry.projection.Project(entry.body,sunLight.minutes)) return nullptr;
+		entry.minutes=sunLight.minutes;
+	}
+	return &entry.projection;
+}
+} // namespace
+
+void Clear_Building_Shadows() { shadows.entries.clear(); shadows.next=0; }
+
+bool Replaces_Building_Shadow(const BuildingClass& b, const void* image, int frame)
+{
+	return sunLight.shadows && NormalDrawer && image==b.Class->ImageData && Projection_For(b,frame);
+}
+
+void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
+{
+	if (sunLight.opacity<=0 || !NormalDrawer || b.IsFogged || b.IsInLimbo ||
+		Map[b.Center_Coord().As_Cell()].Is_Shrouded() || b.Visual_Character()!=VISUAL_NORMAL) return;
+	auto* p=Projection_For(b,b.Shape_Number());
+	if (!p) return;
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(b.Render_Coord(),point);
+	const Rect dest(point.X+p->x,point.Y+p->y,p->width,p->height);
+	if (dest.X>=TacticalRect.Width || dest.Y>=TacticalRect.Height ||
+		dest.X+dest.Width<=0 || dest.Y+dest.Height<=0) return;
+	const auto* blitter=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD|SHAPE_ALPHA));
+	if (!blitter) return;
+	BSurface mask(p->width,p->height,1,p->mask.data());
+	buildingShadowOpacity=unsigned(sunLight.opacity*256+0.5f);
+	Bit_Blit(surface,TacticalRect,dest,mask,mask.Get_Rect(),mask.Get_Rect(),*blitter,
+		-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),ZGRAD_GROUND,1000,0,0);
+	buildingShadowOpacity=0;
+}
+} // namespace YR::Display
 
 YR::Display::WaterProfile YR::Display::Building_Profile(const BuildingTypeClass& type)
 {

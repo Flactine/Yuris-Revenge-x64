@@ -2,6 +2,7 @@
 #include "../dx11_frame_renderer.h"
 #include "../dx11_sprite_raster.h"
 #include "../lighting_controls.h"
+#include "../building_shadow.h"
 #include "../../game/water_animation.h"
 #include "../../game/water_impacts.h"
 #include <cstdio>
@@ -18,6 +19,23 @@ class AnimClass {};
 
 int main(int argc, char** argv)
 {
+    BuildingSilhouette raw, rle;
+    constexpr unsigned char pixels[] = {0,4,3,0,1,1,1,1};
+    constexpr unsigned char encoded[] = {8,0,0,1,4,3,0,2,6,0,1,1,1,1};
+    CHECK(raw.Read(4,2,-2,-104,2,1,pixels,false));
+    CHECK(rle.Read(4,2,-2,-104,2,1,encoded,true));
+    CHECK(raw.tops == rle.tops && raw.tops[0]==-103 && raw.tops[1]==-104);
+    CHECK(!rle.Read(4,2,-2,-104,2,1,std::span(encoded).first(11),true));
+    BuildingProjection mask;
+    CHECK(mask.Project(raw,360) && mask.x+mask.width>80);
+    for (int j=0;j<mask.height;++j) for (int i=0;i<mask.width;++i) {
+        const int col=mask.x+i-raw.left;
+        if (mask.mask[j*mask.width+i] && col>=0 && col<raw.width)
+            CHECK(j+mask.y<raw.tops[col] || j+mask.y>raw.bottoms[col]);
+    }
+    CHECK(mask.Project(raw,1080) && mask.x < -80);
+    CHECK(mask.Project(raw,720) && mask.width == 4 && mask.y+mask.height>30);
+    CHECK(Shadow565(0xffff,0x7bef)==0x7bef && Shadow565(0xffff,256u<<16)==0);
     bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -89,6 +107,12 @@ int main(int argc, char** argv)
     };
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
+    auto& shadowTint = draws[draws.size()-2].tint;
+    shadowTint |= 128u<<16;
+    CHECK(capture({}, off) && off == original);
+    shadowTint = 256u<<16;
+    CHECK(capture({}, off) && (off[60*w+220]&0xffffffu)==0 && off[60*w+220]!=original[60*w+220]);
+    shadowTint = 0x7bef;
     LightingPanel panel;
     panel.Toggle();
     panel.Layout(0,0,640,480,14);
@@ -104,6 +128,11 @@ int main(int argc, char** argv)
     panel.dragging = false;
     panel.Adjust(-47);
     CHECK(sunLight.minutes == 720 && !sunLight.Tint());
+    panel.Press(panel.Track(),panel.Top()+4*panel.step);
+    CHECK(sunLight.shadows);
+    panel.Press(panel.End(),panel.Top()+5*panel.step);
+    CHECK(sunLight.opacity==1);
+    panel.dragging = false;
     panel.Press(panel.x+panel.width/2,panel.y+panel.step);
     panel.Press(panel.x+5,panel.Top()+panel.step,1);
     CHECK(panel.page == 1 && bloomSettings.enabled && panel.Position(1) == 8);
@@ -111,7 +140,7 @@ int main(int argc, char** argv)
     panel.Press(panel.End(),panel.Top()+3*panel.step);
     CHECK(panel.page == 2 && waterSettings.enabled && waterSettings.reflection == 1.f);
     panel.Press(panel.End(),panel.y);
-    CHECK(!waterSettings.enabled && !sunLight.enabled && !bloomSettings.enabled);
+    CHECK(!waterSettings.enabled && !sunLight.enabled && !sunLight.shadows && !bloomSettings.enabled);
     panel.Toggle();
     CHECK(!panel.Contains(panel.x,panel.y));
     waterSettings.Configure(true, 1, 1, 0);

@@ -3,6 +3,7 @@
 #include "game/water_impacts.h"
 #include "display/local_light_commands.h"
 #include "display/lighting_controls.h"
+#include "display/building_shadow.h"
 #include "game/vector_font.h"
 #include <bit>
 
@@ -817,7 +818,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
     unsigned index, unsigned alpha, unsigned short before)
 {
     if (command.mode == SceneRasterMode::ShadowSprite) {
-        return static_cast<unsigned short>((before >> 1) & command.tint);
+        return Shadow565(before, command.tint);
     }
     if (command.mode == SceneRasterMode::Spark) {
         if (!alpha) return before;
@@ -1004,7 +1005,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
             } else if (shadow) {
                 Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned, int incoming) {
                     if (incoming >= depth[x]) return;
-                    dest[x] = static_cast<unsigned short>((dest[x] >> 1) & command.tint);
+                    dest[x] = Shadow565(dest[x], command.tint);
                     if (mirror) mirror[x] = dest[x];
                     if (writeDepth) depth[x] = static_cast<unsigned short>(incoming);
                 });
@@ -4713,6 +4714,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
+        if (draw.mode == SceneRasterMode::ShadowSprite && draw.indexStride)
+            command.tint |= buildingShadowOpacity << 16;
         if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
             command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :

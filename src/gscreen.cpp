@@ -940,6 +940,14 @@ void GScreenClass::Render(void)
 	// A frozen chrono frame consumes no terrain, depth or sidebar redraws.
 	// Keep requests from campaign actions until a live pass handles them.
 	if (drawTactical) {
+		// Invalidate both depth in the pan pass and retained terrain in the
+		// background pass when switching between baked and dynamic shadows.
+		static thread_local unsigned previousEffects = 0;
+		const unsigned effects = (YR::Display::bloomSettings.enabled ? 1u : 0u)
+			| (YR::Display::waterSettings.enabled ? 2u : 0u)
+			| (YR::Display::sunLight.shadows ? 4u : 0u);
+		if (effects != previousEffects) redraw = true;
+		previousEffects = effects;
 		DrawFlags = GS_REDRAW_DIRTY;
 #else
 	DrawFlags = GS_REDRAW_DIRTY;

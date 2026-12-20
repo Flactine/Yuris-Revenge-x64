@@ -27,6 +27,8 @@
 #include "game/menu_blit.h"
 #include "game/water_impacts.h"
 #include "display/local_lights.h"
+#include "display/building_shadow.h"
+#include "game/building_shadow.h"
 
 #include <string>
 
@@ -1825,6 +1827,26 @@ struct Fixture {
         const auto key = ini.Get_PKey(true);
         MixFileClass base((dir + "/RA2.MIX").c_str(), &key);
         MixFileClass cache("CACHE.MIX", &key), temperate("TEMPERAT.MIX", &key);
+        MixFileClass generic("GENERIC.MIX", &key), tem("TEM.MIX", &key);
+        const char* allied = CCFileClass("GTPOWR.SHP").Is_Available() ? "GTPOWR.SHP" : "GGPOWR.SHP";
+        const char* soviet = CCFileClass("NTPOWR.SHP").Is_Available() ? "NTPOWR.SHP" : "NGPOWR.SHP";
+        for (const char* name : {allied,soviet}) {
+            SHPReference shape(name);
+            YR::Display::BuildingSilhouette silhouette;
+            YR::Display::BuildingProjection mask;
+            std::printf("Building %s has %d frames\n",name,shape.Get_Count());
+            CHECK(shape.Get_Count() >= 4);
+            for (int frame : {0,1}) {
+                CHECK(YR::Display::Read_Building_Silhouette(silhouette,&shape,frame,2,2));
+                CHECK(mask.Project(silhouette,720));
+                CHECK(std::find(mask.mask.begin(),mask.mask.end(),255)!=mask.mask.end());
+                CHECK(mask.Project(silhouette,420));
+                const int morning = mask.x;
+                CHECK(mask.Project(silhouette,1020) && mask.x < morning);
+                CHECK(std::find(mask.mask.begin(),mask.mask.end(),255)!=mask.mask.end());
+                std::printf("PASS %s frame %d projected %dx%d\n",name,frame,mask.width,mask.height);
+            }
+        }
         CCFileClass pal("ISOTEM.PAL");
         unsigned char values[768];
         CHECK(pal.Is_Available() && pal.Read(values, sizeof(values)) == sizeof(values));

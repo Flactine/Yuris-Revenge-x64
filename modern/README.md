@@ -153,6 +153,19 @@ existing world composite even with water and bloom disabled. Changes to
 the enabled material channels invalidate the terrain cache once. A change
 in hour alone does not force a terrain rebuild.
 
+Dynamic building shadows reuse the foreground selectable-building pass.
+Only candidates near the viewport need visibility checks and a projection.
+The pass runs before units and waypoints so long shadows can leave the
+building's cached damage rectangle without leaving stale pixels. A shared
+128-entry FIFO keyed by SHP, body frame and foundation dimensions bounds
+storage. On a miss, finding the next populated frame bounds the compressed
+rows. Reading each row once (up to 512 × 512) gives the visible top and
+bottom of every column. The projector sweeps at most 221 steps per column
+and emits at most 256 KiB of mask data per entry. Only a new angle or a
+cache miss needs that sweep. Opacity uses the existing depth-tested raw
+shadow command, independent of the projected pixels. The software reference
+blitter outside sprite capture uses its original half-bright blend.
+
 See [video settings](MOD-MIGRATION.md#战场动态光照). Tactical rendering
 collects transient lights from existing animation and laser draws. At
 publication, the renderer visits up to 160 sources once to emit commands

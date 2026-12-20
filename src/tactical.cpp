@@ -110,6 +110,7 @@
 #include "game/gpu_sprite_batch.h"
 #include "display/water_settings.h"
 #include "display/lighting_controls.h"
+#include "game/building_shadow.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #include <vector>
@@ -1248,15 +1249,6 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	SelectableCount = 0;
 #if defined(YR_X64_DX11)
 	unsigned redrawReasons = fullredraw ? FrameCost::Requested : 0u;
-	// Refresh retained terrain only when the kinds of data baked into it change.
-	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
-		static thread_local unsigned previousEffects = 0;
-		const unsigned effects = (YR::Display::bloomSettings.enabled ? 1u : 0u)
-			| (YR::Display::waterSettings.enabled ? 2u : 0u)
-			| (YR::Display::sunLight.shadows ? 4u : 0u);
-		if (effects != previousEffects) fullredraw = true;
-		previousEffects = effects;
-	}
 	YR::Display::localLights.Begin(unsigned(Frame));
 	YR::Display::waterCamera = YR::Display::waterSettings.Camera(
 		TacPixelX - TacticalRect.X, TacPixelY - TacticalRect.Y, unsigned(Frame));
@@ -1531,13 +1523,13 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	if (drawpass == DRAW_PASS_FOREGROUND || drawpass == DRAW_PASS_FULL) {
 		int i;
 
-		Add_Buildings_To_Selectable(TacticalRect);
 #if defined(YR_X64_DX11)
 		{
 			YR::Display::SpriteLockScope lock(surface);
 			surface->Lock();
 		}
 #else
+		Add_Buildings_To_Selectable(TacticalRect);
 		surface->Lock();
 #endif
 		Surface * savedlogical = LogicalSurface;
@@ -1545,6 +1537,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #if defined(YR_X64_DX11)
 		// The foreground pass holds a lock but has not borrowed any pixel rows.
 		YR::Display::PrimitiveBatchScope primitives(surface);
+		{
+			YR::Display::SpriteBatchScope sprites(surface);
+			Add_Buildings_To_Selectable(TacticalRect);
+		}
 #endif
 		Draw_Waypoints(false);
 		Draw_Rally_Points(false);
@@ -3474,6 +3470,12 @@ void Tactical::Add_Buildings_To_Selectable(Rect rect)
 		BuildingClass *bptr = Buildings[i];
 		if (bptr->IsActive  && bptr->IsDown && !bptr->Class->IsInvisibleInGame) {
 			Point2D point = Coord_To_Pixel_Absolute(bptr->PositionCoord);
+#if defined(YR_X64_DX11)
+			if (YR::Display::sunLight.shadows && DrawShapeShadows &&
+				point.X >= top_left.X-544 && point.X <= bottom_right.X+544 &&
+				point.Y >= top_left.Y-400 && point.Y <= bottom_right.Y+400)
+				YR::Display::Draw_Building_Shadow(*bptr,*LogicalSurface);
+#endif
 			if (point.X >= top_left.X && point.X <= bottom_right.X && point.Y >= top_left.Y && point.Y <= bottom_right.Y) {
 				Add_To_Selectables(bptr, point - Point2D(TacPixelX, TacPixelY));
 			}

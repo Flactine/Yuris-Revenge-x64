@@ -61,6 +61,8 @@ DynamicLighting=yes
 DynamicLighting.Intensity=1.0
 Daylight=no
 Daylight.Hour=12.0
+DynamicBuildingShadows=no
+DynamicBuildingShadows.Opacity=0.45
 ```
 
 `DynamicLighting` 默认关闭。`DynamicLighting.Intensity` 默认值为 `1.0`，范围为 `0` 到 `3`，设为 `0` 时关闭光照。可独立于 Bloom 和动态水面使用。
@@ -70,6 +72,10 @@ Daylight.Hour=12.0
 `Daylight` 控制战场色调，默认关闭。`Daylight.Hour` 是本机预览时间，按 15 分钟一档，范围为 0 到 23.75。例如 17.5 表示 17 点 30 分。正午保留原色，早晚偏暖，夜间偏冷。时间不自动推进，不改战役时钟或联机状态。
 
 对局中按 **Home** 打开或关闭调节面板。录像播放时用 **Ctrl+Home**，保留 Home 跳回开头的功能。点击 Scene、Bloom 或 Water 切页，拖动滑块或用滚轮微调，也可用上下键选行、左右键调整。调整数值会开启对应效果。Reset 恢复本次打开面板前的设置，关闭面板保留预览，不写回 INI。
+
+在 Scene 页开启 Shadows，拖动 Time 查看投影方向，Opacity 调节浓度。也可以用 `DynamicBuildingShadows=yes` 默认开启。`DynamicBuildingShadows.Opacity` 取值为 0 到 1，默认 0.45。关闭 Daylight 可以保留当前投影方向和地图原色。
+
+这版按建筑主体 SHP 当前帧的轮廓和地基估算高度，支持受损帧。施工、闸门、特殊围墙及无法取得轮廓的建筑沿用原处理。独立动画暂不参与投影。使用原版关闭阴影的设置时仍不投影。
 
 开启后，带法线的普通不透明 VXL 模型会按光源方向受光。车身、炮塔、炮管按各自的朝向计算，沿用原有 VPL。无须增加标签。没有法线的模型仍可获得战场补光。
 

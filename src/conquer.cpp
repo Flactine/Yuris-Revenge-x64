@@ -81,6 +81,7 @@
 #include "game/performance_hud.h"
 #if defined(YR_X64_DX11)
 #include "display/lighting_controls.h"
+#include "game/building_shadow.h"
 #endif
 #include "game/frame_cost.h"
 #include "game/autosave.h"
@@ -407,6 +408,7 @@ ret_addr:
 		YR::PerfHud::Reset();
 #if defined(YR_X64_DX11)
 		if (YR::Display::lightingPanel.open) YR::Display::lightingPanel.Toggle();
+		YR::Display::Clear_Building_Shadows();
 #endif
 		YR::Spawn::Replay::Begin();
 		YR::Spawn::BeginStatistics();
