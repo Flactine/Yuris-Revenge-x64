@@ -147,7 +147,7 @@ int main(int argc, char** argv)
     CHECK(capture(plain, withCrane));
     CHECK(withCrane[177*w+200] != reflected[177*w+200]);
     CHECK(withCrane[305*w+200] == reflected[305*w+200]);
-    CHECK(withCrane[240*w+200] == reflected[240*w+200]);
+    CHECK(withCrane[248*w+200] == reflected[248*w+200]);
 
     SpriteRasterCommand foam{101, 95, 8, 8, 0, 0, 0, 0, 0x7bef, SceneRasterMode::Blend50, 0};
     foam.Set_Wake(Water_Wake_Phase(2, 9));
@@ -290,36 +290,38 @@ int main(int argc, char** argv)
     // A flat elevated layer stays level from end to end. The near stripe
     // remains sharp, the middle softens and the distant rows are water only.
     draws.resize(beforeCrane);
-    rect(100, 10, 128, 121, SceneRasterMode::IndexedSprite, 0, 512);
-    draws.back().Set_Water_Profile(profile);
-    rect(160, 10, 1, 121, SceneRasterMode::IndexedSprite, 0, 768);
-    draws.back().Set_Water_Profile(profile);
+    const auto high = profile.At(0, 20);
+    rect(100, 10, 128, 141, SceneRasterMode::IndexedSprite, 0, 512);
+    draws.back().Set_Water_Profile(high);
+    rect(160, 10, 1, 141, SceneRasterMode::IndexedSprite, 0, 768);
+    draws.back().Set_Water_Profile(high);
     input.commands = draws;
     input.rows = rows;
     CHECK(capture(still, reflected));
-    const auto red = [&](unsigned x, unsigned d) { return reflected[(131+d)*w+x] & 255u; };
+    const auto red = [&](unsigned x, unsigned d) { return reflected[(151+d)*w+x] & 255u; };
     CHECK(red(120, 3) > red(120, 48) && red(120, 48) > red(120, 80));
     CHECK(red(120, 48) == red(213, 48));
     CHECK(red(159, 3) == red(120, 3) && red(159, 48) < red(120, 48));
     CHECK(red(160, 48) > red(160, 3));
-    for (int d = 96; d <= 120; ++d)
-        CHECK(reflected[(131+d)*w+120] == removed[(131+d)*w+120]);
+    CHECK(red(120, 80) > 100);
+    for (int d = 132; d <= 140; ++d)
+        CHECK(reflected[(151+d)*w+120] == removed[(151+d)*w+120]);
     auto rough = still;
     rough.waves = 2;
     CHECK(capture(rough, disturbed));
     // A later object covering the green source stripe must also remove
     // its contribution to the adjacent red reflection's blur.
-    rect(160, 10, 1, 121, SceneRasterMode::IndexedSprite, 0, 768);
+    rect(160, 10, 1, 141, SceneRasterMode::IndexedSprite, 0, 768);
     input.commands = draws;
     input.rows = rows;
     CHECK(capture(still, off));
-    CHECK(off[179*w+159] == reflected[179*w+120] && off[179*w+160] == removed[179*w+160]);
+    CHECK(off[199*w+159] == reflected[199*w+120] && off[199*w+160] == removed[199*w+160]);
     draws.resize(beforeCrane);
     input.commands = draws;
     CHECK(capture(rough, waves));
     for (unsigned x = 106; x < 220; ++x)
-        for (unsigned d = 79; d <= 120; ++d)
-            CHECK(disturbed[(131+d)*w+x] == waves[(131+d)*w+x]);
+        for (unsigned d = 97; d <= 140; ++d)
+            CHECK(disturbed[(151+d)*w+x] == waves[(151+d)*w+x]);
 
     // A tall wall retains the same contact line, but the high central
     // columns no longer produce a long spear beneath the front corner.
@@ -329,6 +331,7 @@ int main(int argc, char** argv)
     input.rows = rows;
     CHECK(capture(still, reflected));
     for (int y = 200; y < 240; ++y) CHECK(reflected[y*w+160] != removed[y*w+160]);
-    CHECK(reflected[270*w+160] == removed[270*w+160]);
+    CHECK(reflected[270*w+160] != removed[270*w+160]);
+    CHECK(reflected[310*w+160] == removed[310*w+160]);
     return 0;
 }

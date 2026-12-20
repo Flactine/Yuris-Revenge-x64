@@ -71,22 +71,24 @@ float3 ApplyWater(float3 base, float2 pixel) {
                 // Reject occluded sources, including later HUD and shroud draws.
                 uint source = waterPlane[src.y * frameSize.x + src.x];
                 if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xc0000000u)) {
-                    float fade = saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
+                    float fade = light * saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
                     float3 reflected = Unpack565(LoadPixel(src));
                     [branch] if (source >> 16) {
                         float d = float(source >> 16) - 1.0;
                         // Fade before the silhouette breaks up. Strong waves
                         // shorten the tail without erasing the contact edge.
-                        float limit = 96.0 - 22.0 * saturate(waveStrength);
-                        float bend = dot(distortion, distortion) * smoothstep(10.0, 48.0, d);
-                        fade *= (1 - smoothstep(10.0, limit, d)) * (1 - smoothstep(4.0, 20.0, bend));
+                        float limit = 132.0 - 20.0 * waveStrength;
+                        float bend = dot(distortion, distortion) * smoothstep(20.0, 64.0, d);
+                        // Replace the unit fade rather than attenuating the
+                        // same reflection twice, particularly in dark water.
+                        fade = max(light, 0.8) * (1 - smoothstep(28.0, limit, d)) * (1 - smoothstep(4.0, 20.0, bend));
                         [branch] if (d > 16 && fade > 0) {
                             float3 sides = WallNeighbor(sampleAt - int2(1,0), reflected)
                                          + WallNeighbor(sampleAt + int2(1,0), reflected);
                             reflected = lerp(reflected, sides * 0.5, 0.5 * smoothstep(16.0, 48.0, d));
                         }
                     }
-                    color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * fade * light);
+                    color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * fade);
                 }
             }
         }

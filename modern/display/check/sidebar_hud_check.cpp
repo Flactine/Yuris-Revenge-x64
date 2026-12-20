@@ -26,6 +26,7 @@
 #include "building.h"
 #include "builtype.h"
 #include "game/water_animation.h"
+#include "display/dx11_frame_renderer.h"
 #include "house.h"
 #include "scheme.h"
 #include "map.h"
@@ -1207,6 +1208,79 @@ bool Check_Power_Meter(ID3D11Device& device, ID3D11DeviceContext& context,
     return ok;
 }
 
+// Capture the full composite, including water hidden by the deck. Command
+// metadata alone cannot tell whether a reflection survives the final fade.
+bool Check_Yard_Water(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, int corner)
+{
+    constexpr unsigned w = 320, h = 384;
+    auto rows = batch.rows;
+    auto tables = batch.tables;
+    auto bytes = batch.bytes;
+    const unsigned shade = unsigned(tables.size());
+    tables.resize(shade + 512);
+    tables[shade + 257] = 0x18ec;
+    const auto start = unsigned(bytes.size()) * 4;
+    bytes.insert(bytes.end(), w/4, 0x01010101u);
+    std::vector<SpriteRasterCommand> commands{{0,0,int(w),int(h),unsigned(rows.size()),shade,
+        shade+256,10,SpriteRasterCommand::Tile_Material(9),SceneRasterMode::Terrain,0}};
+    rows.insert(rows.end(), h, {start, w, SpriteRasterRow::FlatDepth, 10, 0, 0, w});
+    for (const auto& pending : batch.pending) commands.push_back(pending.command);
+    std::vector<unsigned> base(w*h, 0xffff0000u), alpha(w*h, 127);
+    SpriteRasterInput input{w, h, base, alpha, commands, rows, bytes, tables};
+    Dx11FrameRenderer renderer;
+    if (FAILED(renderer.Initialize(device))) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = w; desc.Height = h;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> output, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, &output)) ||
+        FAILED(device.CreateRenderTargetView(output.Get(), nullptr, &view))) return false;
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, &staging))) return false;
+    auto capture = [&](float strength, std::vector<unsigned>& pixels) {
+        input.water = {0,0,1,1,strength,true};
+        auto* scene = raster.Render(device, context, input);
+        if (!scene || !raster.Water_View() ||
+            !renderer.Draw_Sprite_Scene(context, *view.Get(), w, h, *scene, w, h, {}, nullptr,
+                {0,0,w,h}, 0, nullptr, 1, 0, nullptr, raster.Water_View(), input.water)) return false;
+        context.OMSetRenderTargets(0, nullptr, nullptr);
+        context.CopyResource(staging.Get(), output.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        pixels.resize(w*h);
+        for (unsigned y = 0; y < h; ++y)
+            std::memcpy(pixels.data()+y*w, static_cast<const char*>(mapped.pData)+y*mapped.RowPitch,w*4);
+        context.Unmap(staging.Get(), 0);
+        return true;
+    };
+    std::vector<unsigned> off, on;
+    if (!capture(0, off) || !capture(0.55f, on)) return false;
+    // Count pixels with a visible change in any RGB channel, grouped
+    // into 20 px bands below each column's contact with the water.
+    unsigned counts[7]{};
+    for (int x = 90; x < 230; ++x) {
+        const int edge = corner - std::abs(2*(x-160)+1)/4;
+        for (int d = 0; d < 140; ++d) {
+            const auto i = (edge+1+d)*w+x;
+            int delta = 0;
+            for (int s : {0,8,16})
+                delta = (std::max)(delta,std::abs(int(on[i]>>s & 255u)-int(off[i]>>s & 255u)));
+            if (delta >= 8) ++counts[d/20];
+        }
+    }
+    std::printf("yard visible pixels: %u %u %u %u %u %u %u\n",
+        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6]);
+    // Allow palette and GPU variation, but require a legible middle
+    // (at least 10% of the 60-79 px band) and a fully faded tail.
+    return counts[0] > 280 && counts[2] > 280 && counts[3] > 280 && counts[6] == 0;
+}
+
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, const std::string& dir)
 {
@@ -1351,6 +1425,28 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
             if (!checkWaterArt("WAKE1.SHP", true)) return false;
             const char* yard = CCFileClass("NTYARD_A.SHP").Is_Available() ? "NTYARD_A.SHP" : "NGYARD_A.SHP";
             if (CCFileClass(yard).Is_Available() && !checkWaterArt(yard, false)) return false;
+            if (CCFileClass(yard).Is_Available()) {
+                const auto crane = load(yard);
+                if (crane.empty()) return false;
+                Clear_Batch();
+                batch.frameActive = false;
+                if (!target.Fill(0)) return false;
+                depth.Fill(65535); alpha.Fill(127); batch.frameActive = true;
+                {
+                    SpriteLockScope lock(&target);
+                    SpriteBatchScope capture(&target);
+                    auto draw = [&](const void* art, WaterProfile profile) {
+                        WaterReflectionScope mirror(profile);
+                        Draw_Shape(target, bodyColors, static_cast<const ShapeSet*>(art), 0, {160,120}, bounds,
+                            ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD),
+                            nullptr, -20, ZGRAD_90DEG, 1000);
+                    };
+                    draw(&reference, afterDraw);
+                    draw(crane.data(), craneProfile);
+                }
+                if (batch.pending.size() < 2 || !Check_Yard_Water(device, context, raster, afterDraw.y))
+                    return false;
+            }
             const char* construction = CCFileClass("GTCNST.SHP").Is_Available() ? "GTCNST.SHP" : "GGCNST.SHP";
             const char* power = CCFileClass("NTPOWR.SHP").Is_Available() ? "NTPOWR.SHP" : "NGPOWR.SHP";
             for (const char* name : {"FIRE01.SHP", "FIRE02.SHP", "FIRE03.SHP", "S_BANG24.SHP", "S_CLSN30.SHP", "S_TUMU30.SHP", construction, power}) {

@@ -138,7 +138,7 @@ RWStructuredBuffer<uint> warpSnapshot : register(u1);
 RWStructuredBuffer<float4> emissionPlane : register(u2);
 // First half is owned by the ordinary raster thread. Bits 31/30 indicate
 // water/coast, low bytes hold biased wave slopes or the mirror target row + 1.
-// For mirrored buildings bits 16..23 hold the original wall distance + 1.
+// For mirrored buildings bits 16..23 hold the projected reach + 1.
 // Second half resolves competing reflections to the frontmost row.
 RWStructuredBuffer<uint> waterPlane : register(u3);
 )"
@@ -388,8 +388,10 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
                     // Never advance the target by more than one row (holes).
                     if (cells && distance > 30)
                         shift = min((distance - 30) * 2 / 3, 2 * max(0, 15 - rise));
-                    wall = min(96, int(command.voxelY >> 24));
-                    buildingHeight = uint(distance + 1) << 16;
+                    // Compression shortens the projection, not its visible
+                    // range. Measure the fade on the water, after the shift.
+                    wall = min(132 + shift, int(command.voxelY >> 24));
+                    buildingHeight = uint(distance - shift + 1) << 16;
                 }
                 int mirror = y + 2 * distance + 1 - shift;
                 if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
