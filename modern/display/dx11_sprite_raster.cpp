@@ -712,12 +712,14 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                         bool coast = material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u);
                         bool wet = b > r + 2u && g > r && b + 3u >= g;
                         uint tag = coast ? (wet ? 0xc0008080u : 0x40000000u) : (material == 9u ? 0x80008080u : 0u);
-                        // Dry ground carries a relief weight. Zero low bits never
-                        // match a reflected row. Keep shore and water tags intact.
-                        if (!tag && !isTerrainExtra && (nativePlanes & 64u)) {
-                            uint weight = (material == 0u || material == 13u) ? 255u :
-                                (material == 14u ? 190u : 0u);
-                            if (weight) tag = 0x20000000u | (weight << 16);
+                        // Distinguish flat TMP from an occluding sprite (zero).
+                        // The low word must never match a reflected row.
+                        if (!tag && (nativePlanes & 64u)) {
+                            bool soil = !isTerrainExtra && (material == 0u || material == 13u || material == 14u);
+                            // A TMP edge advances two columns per scanline. Only
+                            // its outer eight columns can meet the filter below.
+                            bool edge = min(pixel, data.pixelCount-1u-pixel) < 8u;
+                            tag = 0x20000000u | (soil ? 0x00010000u : 0u) | (edge ? 0x00020000u : 0u);
                         }
                         waterPlane[offset] = alpha ? tag : 0u;
                     }

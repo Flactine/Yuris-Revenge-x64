@@ -39,8 +39,11 @@ struct GroundDetail {
         std::unique_ptr<unsigned[]> pixels(new(std::nothrow) unsigned[Size*Size]);
         if (!h || !pixels) return false;
         for (int y=0;y<Size;++y) for (int x=0;x<Size;++x) {
-            h[Index(x,y)] = 15*Noise(x,y,64,107) + 6*Noise(x,y,32,271) +
-                3*Noise(x,y,16,331) + 1.1f*Noise(x,y,8,41) + 0.38f*Noise(x,y,4,179);
+            // Rotate the octaves independently so their zero slopes don't
+            // line up on a square grid. Integer transforms preserve wrapping.
+            h[Index(x,y)] = 15*Noise(2*x-y,x+2*y,128,107) + 6*Noise(x+y,y-x,64,271) +
+                2.5f*Noise(3*x+y,3*y-x,64,331) + 0.8f*Noise(x,y,8,41) +
+                0.24f*Noise(2*x+y,2*y-x,8,179);
         }
         const auto byte=[](float a){ return unsigned(std::clamp(a,0.f,1.f)*255.f+0.5f); };
         for (int y=0;y<Size;++y) for (int x=0;x<Size;++x) {

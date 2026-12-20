@@ -111,6 +111,16 @@ float3 Unpack565(uint color) {
 #include "dx11_water_shader.inc"
 R"(
 #ifdef SPRITE_SCENE
+// Count material boundaries only. Cleared tags (sprites, shroud) and
+// reflection sources must not create a light halo around moving objects.
+float FlatNeighbours(uint2 at, uint2 radius) {
+    uint2 lo = max(at, bloomWorld.xy + radius) - radius;
+    uint2 hi = min(at + radius, bloomWorld.zw - 1u);
+    uint4 i = uint4(lo.x,hi.x,at.x,at.x) + frameSize.x * uint4(at.y,at.y,lo.y,hi.y);
+    uint4 tags = uint4(waterPlane[i.x],waterPlane[i.y],waterPlane[i.z],waterPlane[i.w]);
+    bool4 flat = ((tags & 0xe0010000u) == 0x20000000u) | ((tags & 0xc0000000u) != 0u);
+    return dot(float4(flat),float4(1,1,1,1));
+}
 float3 SurfaceDetail(float3 color, float2 pixel) {
     // Undo the 30 degree projection. Camera movement and zoom cannot
     // slide the relief under the map. Apply before emissive light.
@@ -118,21 +128,29 @@ float3 SurfaceDetail(float3 color, float2 pixel) {
     [branch] if (relief > 0 || occlusion > 0) {
         uint2 at = min(uint2(pixel+0.5), frameSize-1);
         uint tag = waterPlane[at.y*frameSize.x+at.x];
-        [branch] if ((tag & 0xe0000000u) == 0x20000000u) {
-            float weight = float((tag>>16)&255u)/255;
+        [branch] if ((tag & 0xe0010000u) == 0x20010000u) {
+            float weight = 1;
+            [branch] if (tag & 0x00020000u) {
+                // With the 2:1 diamond these straddle an edge at distances
+                // 1, 2, 5 and 8. Feather inward without shading roads or ice.
+                float nearFlat = FlatNeighbours(at,uint2(1,1));
+                float farFlat = FlatNeighbours(at,uint2(5,4));
+                weight = saturate(1 - nearFlat*0.32 - farFlat*0.18);
+            }
             float3 field = groundField.SampleLevel(groundWrap, world/2048, 0).rgb;
             float2 slope = (field.xy*255-128)/140;
             float3 n = normalize(float3(-slope,1));
             float3 l = normalize(float3(-sunRay,1));
-            float light = clamp(dot(n,l)-l.z,-0.60,0.45);
-            color *= (1 + weight*relief*light*lerp(0.22,0.92,sunlight))
-                * (1 - weight*occlusion*field.z*0.83);
+            // Keep steep slopes from crushing the same hollow twice.
+            float light = (dot(n,l)-l.z)*relief*lerp(0.16,0.68,sunlight);
+            float shade = light - occlusion*field.z*0.42;
+            color *= 1 + weight*shade/(1 + 4*abs(shade));
         }
     }
     [branch] if (cloudStrength > 0) {
         float2 uv = (world + float2(12,-6)*cloudTime)/4096;
         float cloud = groundField.SampleLevel(groundWrap,uv,0).a;
-        color *= 1 - cloudStrength * smoothstep(0.39,0.78,cloud)*float3(0.30,0.27,0.22);
+        color *= 1 - cloudStrength * smoothstep(0.34,0.82,cloud)*float3(0.20,0.18,0.15);
     }
     return color;
 }

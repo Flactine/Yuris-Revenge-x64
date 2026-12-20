@@ -161,7 +161,18 @@ int main(int argc, char** argv)
     CHECK(capture(detail,waves) && waves != original);
     CHECK(waves[85*w+88]==original[85*w+88] && waves[120*w+35]==original[120*w+35]); // water and coast
     detail.x=5; detail.y=4;
+    // Pan both adjoining TMP spans with the camera, including the bank.
+    const auto landWidth=[&](unsigned width) {
+        for (unsigned y=0;y<h;++y) {
+            auto& row=rows[draws[1].firstRow+y];
+            row.pixelCount=row.rleSize=width;
+        }
+    };
+    landWidth(27);
+    draws[2].x-=5;
     CHECK(capture(detail,pan));
+    draws[2].x+=5;
+    landWidth(32);
     for (unsigned y=0;y<100;++y) for (unsigned x=0;x<27;++x)
         CHECK(pan[y*w+x]==waves[(y+4)*w+x+5]);
     // A road and a snow tile can have identical palette colours.
@@ -181,10 +192,45 @@ int main(int argc, char** argv)
     CHECK(capture(detail,off) && off==original);
     detail.sunStrength=1;
     detail.surface={};
-    detail.surface.smaa=true;
-    // A stepped high-contrast diagonal should blend, the sidebar should not.
     const auto savedRows=rows;
     const auto savedDraws=draws;
+    // An inclined snow/road seam with exactly the same colour on both sides.
+    // Compare full-strength shading against a continuous patch of snow.
+    WaterView snow{};
+    snow.surface.relief=snow.surface.ao=1;
+    snow.rayX=0.55f;
+    snow.rayY=0.75f;
+    tables[513]=0xbdd7;
+    rect(64,128,80,112,SceneRasterMode::Terrain,0,512);
+    rect(80,128,64,112,SceneRasterMode::Terrain,0,512);
+    for (unsigned y=0;y<112;++y) {
+        auto& row=rows[draws.back().firstRow+y];
+        row.firstColumn=2*(y%30);
+        row.pixelCount=row.rleSize=64-row.firstColumn;
+        auto& left=rows[draws[draws.size()-2].firstRow+y];
+        left.pixelCount=left.rleSize=16+row.firstColumn;
+    }
+    input.rows=rows;
+    input.commands=draws;
+    CHECK(capture({},off) && capture(snow,waves));
+    draws.back().tint=SpriteRasterCommand::Tile_Material(14);
+    CHECK(capture(snow,pan) && pan==waves); // No seam between clear and rough.
+    draws.back().tint=SpriteRasterCommand::Tile_Material(11);
+    CHECK(capture(snow,pan));
+    unsigned softened=0;
+    for (unsigned y=5;y<105;++y) {
+        if (y%30<5 || y%30>24) continue;
+        unsigned edge=(128+y)*w+80+2*(y%30);
+        CHECK(pan[edge]==off[edge] && pan[edge-1]==off[edge-1]);
+        CHECK(pan[edge-10]==waves[edge-10]);
+        softened+=waves[edge-1]!=off[edge-1];
+    }
+    CHECK(softened>30);
+    tables[513]=0xff80;
+    rows=savedRows;
+    draws=savedDraws;
+    // A stepped high-contrast diagonal should blend, the sidebar should not.
+    detail.surface.smaa=true;
     for (int j=0;j<40;++j) rect(70+j/2,240+j,40,1,SceneRasterMode::IndexedSprite,0,512);
     input.rows=rows;
     input.commands=draws;
