@@ -4,6 +4,8 @@
 #include "dx11_presenter.h"
 #include "battle_presentation.h"
 #include "water_settings.h"
+#include "ground_detail.h"
+#include "dx11_smaa.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -29,6 +31,8 @@ public:
         UINT clientWidth, UINT clientHeight);
 
 private:
+    mutable GroundDetail ground;
+    mutable Smaa smaa;
     struct HudTexture {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;

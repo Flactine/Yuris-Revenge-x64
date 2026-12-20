@@ -354,6 +354,15 @@ void OptionsClass::Load_Settings(void)
 	sun.shadows = RA2MDINI.Get_Bool("Video", "DynamicBuildingShadows", false);
 	const float opacity = float(RA2MDINI.Get_Float("Video", "DynamicBuildingShadows.Opacity", 0.45));
 	sun.opacity = std::isfinite(opacity) ? std::clamp(opacity,0.f,1.f) : 0.45f;
+	auto& detail = YR::Display::surfaceSettings;
+	const auto strength = [](const char* key) {
+		return YR::Display::SurfaceSettings::Strength(float(RA2MDINI.Get_Float("Video", key, 0.0)));
+	};
+	detail.relief = strength("Terrain.Relief");
+	detail.ao = strength("Terrain.AO");
+	detail.clouds = strength("CloudShadow");
+	detail.metal = strength("Voxel.Gloss");
+	detail.smaa = RA2MDINI.Get_Bool("Video", "SMAA", false);
 	YR::Display::waterSettings.Configure(RA2MDINI.Get_Bool("Video", "DynamicWater", false),
 		float(RA2MDINI.Get_Float("Video", "Water.WaveStrength", 1.0)),
 		float(RA2MDINI.Get_Float("Video", "Water.Speed", 1.0)),

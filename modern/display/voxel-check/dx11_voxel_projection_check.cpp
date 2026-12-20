@@ -768,6 +768,12 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
     layer.depth = {0x5500,0,0,0,true};
     if (!verify({},11,11) || !verify(right,12,11) || !verify(left,11,12) ||
         !verify({},11,11) || raster.Get_Residency_Stats().depthHits != 1) return false;
+    layer.gloss={1,0,0,1};
+    if (!verify({},12,11) || !verify({},12,11) || raster.Get_Residency_Stats().depthHits != 2) return false;
+    layer.gloss={-1,0,0,1};
+    if (!verify({},11,12)) return false;
+    layer.gloss={};
+    if (!verify({},11,11)) return false;
     layer.normalType = 0;
     return verify(right,11,11);
 }

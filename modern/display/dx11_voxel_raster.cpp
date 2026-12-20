@@ -56,6 +56,7 @@ cbuffer Projection : register(b0) {
     uint4 crop;
     float3 incident;
     uint normalOffset;
+    float4 gloss;
 };
 
 ByteAddressBuffer packed : register(t0);
@@ -71,7 +72,11 @@ uint LitIndex(uint color, uint normal) {
     uint base = Byte(lightingTables, 256u + shade * 256u + color);
     [branch] if (normalOffset != 0u && base != 0u) {
         float3 n = asfloat(lightingTables.Load3(normalOffset + normal * 12u));
-        uint extra = uint(clamp(dot(n, incident) + 0.5, 0.0, 8.0));
+        float spec = saturate(dot(n, gloss.xyz));
+        spec *= spec;
+        spec *= spec;
+        spec *= spec;
+        uint extra = uint(clamp(min(dot(n, incident), 8.0) + spec*spec*gloss.w*9.0 + 0.5, 0.0, 12.0));
         uint lit = Byte(lightingTables, 256u + min(31u, shade + extra) * 256u + color);
         // The original palette controls silhouette coverage and shadow exclusion.
         if (lit != 0u) return lit;
@@ -276,26 +281,30 @@ struct Constants {
     std::uint32_t sourceX, sourceY, width, height;
     VoxelIncidentLight incident;
     unsigned normalOffset;
+    VoxelGloss gloss;
 };
-static_assert(sizeof(Constants) == 96);
+static_assert(sizeof(Constants) == 112);
 
 // VXL transforms follow the painter's traversal, which can reverse any
 // model axis. Undo that sign and remove per-axis voxel scaling before
 // taking the dot product with the original model-space normals.
 template<class Layer>
-void SetIncident(Constants& params, const Layer& layer, VoxelIncidentLight light)
+void SetIncident(Constants& params, const Layer& layer, VoxelIncidentLight light, VoxelGloss gloss)
 {
     if (!layer.normalType || layer.normalType > 4 || layer.colorOnly) return;
     const auto component = [&](unsigned xy, unsigned depth, bool reversed) {
         const float x = float(std::int16_t(xy)), y = float(std::int16_t(xy >> 16));
         const float z = float(std::int16_t(depth));
         const float length = std::sqrt(x*x + y*y + z*z);
-        const float dot = light.x*x + light.y*y + light.z*z;
-        return length > 0 ? (reversed ? -dot : dot) / length : 0.f;
+        const auto project = [&](float dot) { return length > 0 ? (reversed ? -dot : dot) / length : 0.f; };
+        return std::pair{project(light.x*x + light.y*y + light.z*z),
+                         project(gloss.x*x + gloss.y*y + gloss.z*z)};
     };
-    params.incident = {component(layer.stepX, layer.depth.stepX, layer.strideX < 0),
-        component(layer.stepY, layer.depth.stepY, layer.strideY < 0),
-        component(layer.stepZ, layer.depth.stepZ, layer.reverse)};
+    const auto x = component(layer.stepX, layer.depth.stepX, layer.strideX < 0);
+    const auto y = component(layer.stepY, layer.depth.stepY, layer.strideY < 0);
+    const auto z = component(layer.stepZ, layer.depth.stepZ, layer.reverse);
+    params.incident = {x.first, y.first, z.first};
+    params.gloss = {x.second, y.second, z.second, gloss.strength};
     params.normalOffset = lightingBytes + (layer.normalType - 1u) * 256u * 12u;
 }
 
@@ -592,6 +601,7 @@ struct Dx11VoxelRaster::State {
     // crop. Save their Z and color together, before remap and composition.
     struct Pose {
         std::uint64_t model{}, lighting{};
+        VoxelGloss gloss{};
         VoxelLayerTransform first{};
         std::array<VoxelLayerTransform, 2> extra{};
         unsigned count{};
@@ -777,7 +787,7 @@ struct Dx11VoxelRaster::State {
         return true;
     }
 
-    Pose* FindPose(const VoxelProjectionInput& input, std::span<const VoxelLayerTransform> extra, bool& hit)
+    Pose* FindPose(const VoxelProjectionInput& input, std::span<const VoxelLayerTransform> extra, VoxelGloss gloss, bool& hit)
     {
         if (extra.size() > poses.front().extra.size()) return nullptr;
         if (!triedPoseBuffer) {
@@ -795,9 +805,10 @@ struct Dx11VoxelRaster::State {
         const auto first = VoxelLayerTransform::From(input);
         const unsigned hash = unsigned(model) ^ input.origin ^ (input.stepX * 31u + input.stepY);
         auto& pose = poses[(hash * 2654435769u) >> 27];
-        hit = pose.model == model && pose.lighting == light && pose.first == first
+        hit = pose.model == model && pose.lighting == light && pose.gloss == gloss && pose.first == first
             && pose.count == extra.size() && std::ranges::equal(extra, std::span(pose.extra).first(pose.count));
         if (!hit) {
+            pose.gloss = gloss;
             pose.first = first;
             pose.model = model;
             pose.lighting = light;
@@ -824,7 +835,7 @@ struct Dx11VoxelRaster::State {
     }
 
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        VoxelIncidentLight incident, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
+        VoxelIncidentLight incident, VoxelGloss gloss, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
     {
         if (input.depth.enabled && !depthKernel) {
             if (!CreateRasterProgram<true>(*device.Get(), "ProjectDepth", depthKernel.GetAddressOf())) return false;
@@ -832,7 +843,7 @@ struct Dx11VoxelRaster::State {
         auto* model = ModelView(input.bytes);
         if (!model) return false;
         if (input.lighting) UpdateLighting(context, input);
-        const bool directional = input.lighting && incident.Active();
+        const bool directional = input.lighting && (incident.Active() || gloss.strength > 0);
         if (directional && !atlasUploaded) {
             const D3D11_BOX box{lightingBytes, 0, 0, atlasEnd, 1, 1};
             context.UpdateSubresource(lightingBuffer.Get(), 0, &box, voxelLightNormals, 0, 0);
@@ -840,7 +851,7 @@ struct Dx11VoxelRaster::State {
         }
         bool hit = false;
         // Transient highlights cannot replace or reuse a static buffered pose.
-        auto* pose = input.depth.enabled && !directional ? FindPose(input, extra, hit) : nullptr;
+        auto* pose = input.depth.enabled && !incident.Active() ? FindPose(input, extra, gloss, hit) : nullptr;
         if (hit) {
             CopyPose(context, *pose, slot, crop != nullptr, true);
 #ifdef YR_DX11_VOXEL_CHECK
@@ -856,7 +867,7 @@ struct Dx11VoxelRaster::State {
                 layer.startIndex, layer.strideX, layer.strideY,
                 (orderBase << 8) | static_cast<unsigned>(layer.reverse)
                     | (layer.colorOnly ? 128u : (static_cast<unsigned>(input.lighting) << 1))};
-            if (directional) SetIncident(params, layer, incident);
+            if (directional) SetIncident(params, layer, incident, gloss);
             if (layer.depth.enabled) {
                 // Reuse the crop constants for the four 8.8 Z components.
                 // Cropping before the neighbor writes would change later tests.
@@ -1014,7 +1025,7 @@ struct Dx11VoxelRaster::State {
         unsigned right = 0;
         unsigned bottom = 0;
         for (const auto& part : input.parts) {
-            if (!ProjectLayer(context, part.layer, params.count, input.incident, part.extra.View(), &part)) return false;
+            if (!ProjectLayer(context, part.layer, params.count, input.incident, input.gloss, part.extra.View(), &part)) return false;
             // The buffered kernel must project outside the crop. Clear those
             // possible writes before scratch is reused by another vehicle.
             if (part.layer.depth.enabled) scratchCleared = false;
@@ -1105,12 +1116,12 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
             if (!state->ProjectShadow(context, input.shadow, slot, spare,
                     slot ? &projections[slot - 1] : nullptr, scratchCleared, spareDirty)) break;
         } else if (input.parts.empty()) {
-            if (!state->ProjectLayer(context, input, slot, input.incident)) break;
+            if (!state->ProjectLayer(context, input, slot, input.incident, input.gloss)) break;
         } else if (input.indexTranslation.empty()) {
             // One shared VXL and lighting table. Order all layers directly in
             // the final slot, without allocating scratch or dispatching Compose.
             const auto& part = input.parts.front();
-            if (!state->ProjectLayer(context, part.layer, slot, input.incident, part.extra.View())) break;
+            if (!state->ProjectLayer(context, part.layer, slot, input.incident, input.gloss, part.extra.View())) break;
         } else if (!state->ProjectComposite(context, input, slot, scratchCleared)) break;
         ++slot;
     }

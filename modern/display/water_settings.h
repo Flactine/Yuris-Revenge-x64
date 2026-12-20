@@ -9,6 +9,17 @@ namespace YR::Display {
 
 inline constexpr int WaterImpactMaxRadius = 96;
 
+// World-space shading travels with the retained scene, including frames without water.
+struct SurfaceSettings {
+    float relief{}, ao{}, clouds{}, metal{};
+    bool smaa{};
+    bool Ground() const noexcept { return relief > 0 || ao > 0; }
+    static float Strength(float value) noexcept {
+        return std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 0.f;
+    }
+};
+inline thread_local SurfaceSettings surfaceSettings;
+
 // Published with the scene so a retained frame cannot pick up a newer camera.
 struct WaterView {
     int x{}, y{};
@@ -16,6 +27,9 @@ struct WaterView {
     bool enabled{};
     unsigned tick{}; // Simulation clock, independent of ambient wave speed.
     unsigned daylight{}; // RGB multiplier shared by this retained world view.
+    SurfaceSettings surface{};
+    float rayX{}, rayY{}, sunStrength{1};
+    bool NeedsPlane() const noexcept { return enabled || surface.Ground(); }
 };
 
 struct WaterSettings {
@@ -37,7 +51,7 @@ struct WaterSettings {
 
     WaterView Camera(int x, int y, unsigned tick) const noexcept
     {
-        if (!enabled.load(std::memory_order_relaxed)) return {};
+        if (!enabled.load(std::memory_order_relaxed)) return {x, y, 0, 0, 0, false, tick};
         return {x, y, float(tick) * speed / 60.f, waves, reflection, true, tick};
     }
 };

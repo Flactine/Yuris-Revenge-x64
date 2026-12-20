@@ -284,12 +284,15 @@ std::int64_t Tick(double target)
             const auto& load = sampler.result;
             DebugLog::Write("process: fps=%.2f avg_fps=%.2f low_1pct=%.2f target=%.2f cpu_pct=%.2f "
                 "working_set_mib=%.2f gpu_pct=%.2f cpu=\"%s\" gpu=\"%s\" "
-                "bloom=%d water=%d reflections=%.2f local_lights=%d daylight=%d shadows=%d time_min=%d",
+                "bloom=%d water=%d reflections=%.2f local_lights=%d daylight=%d shadows=%d time_min=%d "
+                "relief=%.2f terrain_ao=%.2f clouds=%.2f voxel_gloss=%.2f smaa=%d",
                 frames.fps, frames.Average(), frames.Low(), target, load.cpu,
                 load.workingSet / 1048576.0, load.gpu, Get_CPU_Type_Name(), gpu,
                 int(Display::bloomSettings.enabled.load()), int(Display::waterSettings.enabled.load()),
                 Display::waterSettings.reflection.load(), int(Display::lightingPanel.local),
-                int(Display::sunLight.enabled), int(Display::sunLight.shadows), Display::sunLight.minutes);
+                int(Display::sunLight.enabled), int(Display::sunLight.shadows), Display::sunLight.minutes,
+                Display::surfaceSettings.relief, Display::surfaceSettings.ao, Display::surfaceSettings.clouds,
+                Display::surfaceSettings.metal, int(Display::surfaceSettings.smaa));
         }
         if (!sampler.pending && frames.elapsed >= nextSample) {
             sampler.Submit();

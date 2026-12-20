@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "raster_program.h"
+#include "smaa_shader.h"
 
 #include <filesystem>
 #include <fstream>
@@ -32,6 +33,8 @@ int wmain(int argc, wchar_t** argv)
         if (!emit(name, CompileSpriteProgram)) return 1;
     for (const auto* name : {"Project", "ProjectDepth", "Compose"})
         if (!emit(name, CompileVoxelProgram)) return 1;
+    for (const auto* name : {"Detect", "Search", "Blend"})
+        if (!emit(name, CompileSmaaProgram)) return 1;
     out << "return {};\n}\n}\n";
     out.close();
     if (!out) return 1;

@@ -74,9 +74,10 @@ struct LightingPanel {
          {L"Shadows",1,1},{L"Opacity",20,20},{L"Auto time",1,1},{L"Time speed",SunLight::maxSpeed-1,4}},
         {{L"Bloom",1,1},{L"Intensity",80,20},{L"Threshold",320,20},{L"Knee",160,20},
          {L"Exposure",160,20},{L"Levels",5,1}},
-        {{L"Water",1,1},{L"Waves",40,20},{L"Speed",80,20},{L"Reflection",20,20}}
+        {{L"Water",1,1},{L"Waves",40,20},{L"Speed",80,20},{L"Reflection",20,20}},
+        {{L"Relief",20,20},{L"Terrain AO",20,20},{L"Clouds",20,20},{L"VXL gloss",20,20},{L"SMAA",1,1}}
     };
-    static constexpr int tabs = 3;
+    static constexpr int tabs = 4;
     bool open{}, held{}, dragging{};
     int x{}, y{}, width{}, height{}, step{}, page{}, row{};
     bool local{};
@@ -88,9 +89,10 @@ struct LightingPanel {
         BloomSettings bloom;
         bool water;
         float waves, rate, reflection;
+        SurfaceSettings surface;
     } before{};
 
-    int Count() const { return page == 0 ? rows : page == 1 ? 6 : 4; }
+    int Count() const { return page == 0 ? rows : page == 1 ? 6 : page == 2 ? 4 : 5; }
     int Track() const { return x + 114; }
     int End() const { return x + width - 74; }
     int Top() const { return y + step * 2; }
@@ -119,7 +121,7 @@ struct LightingPanel {
         width = height = 0;
         dragging = false;
         if (open) before = {local,strength,sunLight,Get_Bloom_Settings(),waterSettings.enabled.load(),
-            waterSettings.waves.load(),waterSettings.speed.load(),waterSettings.reflection.load()};
+            waterSettings.waves.load(),waterSettings.speed.load(),waterSettings.reflection.load(),surfaceSettings};
     }
     void Reset()
     {
@@ -127,6 +129,7 @@ struct LightingPanel {
         const int frame = sunLight.lastFrame;
         sunLight = before.sun;
         sunLight.lastFrame = frame;
+        surfaceSettings = before.surface;
         Set_Bloom_Settings(before.bloom);
         waterSettings.Configure(before.water,before.waves,before.rate,before.reflection);
     }
@@ -150,6 +153,11 @@ struct LightingPanel {
         case 16: return float(waterSettings.enabled.load());
         case 17: return waterSettings.waves;
         case 18: return waterSettings.speed;
+        case 24: return surfaceSettings.relief;
+        case 25: return surfaceSettings.ao;
+        case 26: return surfaceSettings.clouds;
+        case 27: return surfaceSettings.metal;
+        case 28: return float(surfaceSettings.smaa);
         default: return waterSettings.reflection;
         }
     }
@@ -183,6 +191,11 @@ struct LightingPanel {
         case 17: waterSettings.waves = v; break;
         case 18: waterSettings.speed = v; break;
         case 19: waterSettings.reflection = v; break;
+        case 24: surfaceSettings.relief = v; break;
+        case 25: surfaceSettings.ao = v; break;
+        case 26: surfaceSettings.clouds = v; break;
+        case 27: surfaceSettings.metal = v; break;
+        case 28: surfaceSettings.smaa = index != 0; break;
         }
         if (page == 0 && row >= 6 && sunLight.automatic && !sunLight.shadows)
             sunLight.enabled = true;

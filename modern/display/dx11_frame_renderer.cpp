@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+#include "dx11_smaa.inc"
 
 namespace YR::Display {
 namespace {
@@ -24,11 +25,15 @@ Texture2D<float4> bloomImage : register(t1);
 StructuredBuffer<float4> emissionMask : register(t2);
 Texture2D<uint> bloomVisibility : register(t3);
 StructuredBuffer<uint> waterPlane : register(t4);
+Texture2D<float4> groundField : register(t5);
+SamplerState groundWrap : register(s0);
 cbuffer BloomParameters : register(b1) {
     uint4 bloomWorld;
     float bloomIntensity; float bloomExposure; uint bloomDebug; uint bloomEnabled;
     uint hasBloomVisibility; uint waterEnabled; int2 waterOrigin;
     float waterTime; float waveStrength; float reflectionStrength; uint daylight;
+    float relief; float occlusion; float cloudStrength; float cloudTime;
+    float2 sunRay; float sunlight; float pad;
 };
 #else
 Texture2D<float> frame : register(t0);
@@ -105,10 +110,40 @@ float3 Unpack565(uint color) {
 )"
 #include "dx11_water_shader.inc"
 R"(
+#ifdef SPRITE_SCENE
+float3 SurfaceDetail(float3 color, float2 pixel) {
+    // Undo the 30 degree projection. Camera movement and zoom cannot
+    // slide the relief under the map. Apply before emissive light.
+    float2 world = (pixel + float2(waterOrigin)) * float2(1,2);
+    [branch] if (relief > 0 || occlusion > 0) {
+        uint2 at = min(uint2(pixel+0.5), frameSize-1);
+        uint tag = waterPlane[at.y*frameSize.x+at.x];
+        [branch] if ((tag & 0xe0000000u) == 0x20000000u) {
+            float weight = float((tag>>16)&255u)/255;
+            float3 field = groundField.SampleLevel(groundWrap, world/2048, 0).rgb;
+            float2 slope = (field.xy*255-128)/140;
+            float3 n = normalize(float3(-slope,1));
+            float3 l = normalize(float3(-sunRay,1));
+            float light = clamp(dot(n,l)-l.z,-0.60,0.45);
+            color *= (1 + weight*relief*light*lerp(0.22,0.92,sunlight))
+                * (1 - weight*occlusion*field.z*0.83);
+        }
+    }
+    [branch] if (cloudStrength > 0) {
+        float2 uv = (world + float2(12,-6)*cloudTime)/4096;
+        float cloud = groundField.SampleLevel(groundWrap,uv,0).a;
+        color *= 1 - cloudStrength * smoothstep(0.39,0.78,cloud)*float3(0.30,0.27,0.22);
+    }
+    return color;
+}
+#endif
 float3 CompositeBloom(float3 color, float2 pixel) {
 #ifdef SPRITE_SCENE
     [branch] if (waterEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw))
         color = ApplyWater(color, pixel);
+    [branch] if ((relief > 0 || occlusion > 0 || cloudStrength > 0) &&
+        all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw))
+        color = SurfaceDetail(color,pixel);
     if (daylight != 0u && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw))
         color *= float3(daylight >> 16, (daylight >> 8) & 255u, daylight & 255u) / 255.0;
     [branch] if (bloomEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw)) {
@@ -289,7 +324,7 @@ D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourc
         float(scaledWidth), float(scaledHeight), 0.0f, 1.0f};
 }
 
-void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
+SceneViewportConstants PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     UINT clientWidth, UINT clientHeight, UINT width, UINT height, const BattlePresentation& layout,
     ID3D11Buffer* dimensions, ID3D11VertexShader* vertex)
 {
@@ -342,6 +377,7 @@ void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     context.RSSetViewports(1, &viewport);
     context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context.VSSetShader(vertex, nullptr, 0);
+    return constants;
 }
 
 } // namespace
@@ -390,7 +426,7 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     result = device.CreateBuffer(&viewportDesc, nullptr, spriteDimensions.GetAddressOf());
     if (FAILED(result)) return result;
-    viewportDesc.ByteWidth = 64;
+    viewportDesc.ByteWidth = 96;
     device.CreateBuffer(&viewportDesc, nullptr, bloomDimensions.GetAddressOf());
     tooltipBlur.Initialize(device); // Optional. A tint still works without this shader.
 
@@ -533,7 +569,10 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
         || !sceneWidth || !sceneHeight) return false;
 
-    PrepareDraw(context, target, clientWidth, clientHeight, sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get());
+    const bool aa = camera.surface.smaa && bloomWorld.right > bloomWorld.left && bloomWorld.bottom > bloomWorld.top
+        && smaa.Prepare(context,clientWidth,clientHeight);
+    const auto viewport = PrepareDraw(context, aa ? *smaa.scene.target.Get() : target, clientWidth, clientHeight,
+        sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get());
     context.PSSetShader(spritePixelShader.Get(), nullptr, 0);
     context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
     auto* input = &pixels;
@@ -541,19 +580,36 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     struct SceneEffects {
         UINT world[4]; float intensity, exposure; UINT debug, enabled, visibility, waterEnabled;
         int x, y; float time, waves, reflection; UINT daylight;
+        float relief, ao, clouds, clock, rayX, rayY, sunlight, pad;
     };
-    static_assert(sizeof(SceneEffects) == 64);
+    static_assert(sizeof(SceneEffects) == 96);
+    bool detail = (water && camera.surface.Ground()) || camera.surface.clouds > 0;
+    if (detail) {
+        if (!ground.attempted) {
+            ComPtr<ID3D11Device> device;
+            context.GetDevice(&device);
+            ground.Prepare(*device.Get());
+        }
+        detail = ground.field.Get()!=nullptr;
+    }
     const SceneEffects parameters{{UINT(bloomWorld.left), UINT(bloomWorld.top), UINT(bloomWorld.right), UINT(bloomWorld.bottom)},
         std::isfinite(bloomIntensity) ? std::clamp(bloomIntensity, 0.0f, 4.0f) : 0,
         std::isfinite(exposure) ? std::clamp(exposure, 0.0f, 8.0f) : 1,
         (std::min)(debug, 2u), bloom && emissionMask ? 1u : 0u, visibility ? 1u : 0u,
-        water && camera.enabled ? 1u : 0u, camera.x, camera.y, camera.time, camera.waves, camera.reflection, camera.daylight};
+        water && camera.enabled ? 1u : 0u, camera.x, camera.y, camera.time, camera.waves, camera.reflection, camera.daylight,
+        detail && water ? camera.surface.relief : 0.f, detail && water ? camera.surface.ao : 0.f,
+        detail ? camera.surface.clouds*camera.sunStrength : 0.f, float(camera.tick % 122880u)/60.f,
+        camera.rayX, camera.rayY, camera.sunStrength, 0};
     if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
     context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());
     context.PSSetShaderResources(1, 1, &bloom);
     context.PSSetShaderResources(2, 1, &emissionMask);
     context.PSSetShaderResources(3, 1, &visibility);
     context.PSSetShaderResources(4, 1, &water);
+    if (detail) {
+        context.PSSetShaderResources(5, 1, ground.field.GetAddressOf());
+        context.PSSetSamplers(0, 1, ground.wrap.GetAddressOf());
+    }
     context.Draw(3, 0);
 
     // A subsequent sprite batch writes the same buffer as a compute UAV.
@@ -563,9 +619,25 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     context.PSSetShaderResources(2, 1, &nullView);
     context.PSSetShaderResources(3, 1, &nullView);
     context.PSSetShaderResources(4, 1, &nullView);
+    if (detail) {
+        context.PSSetShaderResources(5, 1, &nullView);
+        ID3D11SamplerState* empty = nullptr;
+        context.PSSetSamplers(0, 1, &empty);
+    }
     ID3D11Buffer* nullBuffer = nullptr;
     context.PSSetConstantBuffers(0, 1, &nullBuffer);
     context.PSSetConstantBuffers(1, 1, &nullBuffer);
+    if (aa) {
+        RECT area = bloomWorld;
+        if (viewport.worldWidth) {
+            area = {LONG(viewport.worldX), LONG(viewport.worldY),
+                LONG(viewport.worldX+viewport.worldWidth-viewport.shift),LONG(viewport.worldY+viewport.worldHeight)};
+        }
+        const auto x = [&](LONG v){return LONG(viewport.left + UINT(v)*viewport.width/viewport.logicalWidth);};
+        const auto y = [&](LONG v){return LONG(viewport.top + UINT(v)*viewport.height/viewport.logicalHeight);};
+        smaa.Apply(context,target,{x(area.left),y(area.top),x(area.right),y(area.bottom)});
+        context.PSSetConstantBuffers(0, 1, &nullBuffer);
+    }
     return true;
 }
 

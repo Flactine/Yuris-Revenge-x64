@@ -399,7 +399,7 @@ void Draw_Lighting_Panel(Surface& hud, const Rect& view)
 	label(L"LIGHTING",p.x+12,p.y,130,white);
 	label(L"Reset",end-96,p.y,60,gold);
 	label(L"X",end-23,p.y,18,dim);
-	const wchar_t* tabs[] = {L"Scene",L"Bloom",L"Water"};
+	const wchar_t* tabs[] = {L"Scene",L"Bloom",L"Water",L"Detail"};
 	for (int i=0;i<p.tabs;++i) {
 		const int x = p.x + i*p.width/p.tabs;
 		const int w = p.width/p.tabs;
@@ -947,7 +947,9 @@ void GScreenClass::Render(void)
 		static thread_local unsigned previousEffects = 0;
 		const unsigned effects = (YR::Display::bloomSettings.enabled ? 1u : 0u)
 			| (YR::Display::waterSettings.enabled ? 2u : 0u)
-			| (YR::Display::sunLight.shadows ? 4u : 0u);
+			| (YR::Display::sunLight.shadows ? 4u : 0u)
+			| (YR::Display::surfaceSettings.Ground() ? 8u : 0u)
+			| (YR::Display::surfaceSettings.metal > 0 ? 16u : 0u);
 		if (effects != previousEffects) redraw = true;
 		previousEffects = effects;
 		DrawFlags = GS_REDRAW_DIRTY;

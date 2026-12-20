@@ -2011,6 +2011,15 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.worldCopy = destRect;
     published.water = waterCamera;
     published.water.daylight = sunLight.Tint();
+    published.water.surface = surfaceSettings;
+    if (surfaceSettings.Ground() || surfaceSettings.clouds > 0 || surfaceSettings.metal > 0) {
+        const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
+        const auto ray = SunRay::At(minutes);
+        const float daylight = std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
+        published.water.rayX = ray.x;
+        published.water.rayY = ray.y * 2.f;
+        published.water.sunStrength = daylight;
+    }
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     const auto area = static_cast<std::size_t>(width) * height;
 
@@ -2118,6 +2127,15 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
     // Lights are collected through the end of tactical rendering (including
     // lasers), but must shade the world before markers, text and the HUD.
+    VoxelGloss gloss{};
+    const auto& view = published.water;
+    if (view.surface.metal > 0 && view.sunStrength > 0) {
+        // Rotate the ground-space sun into the 30-degree camera basis.
+        const float x = -view.rayX, y = -0.5f*view.rayY - 0.8660254f, z = 0.5f - 0.8660254f*view.rayY;
+        const float hz = z + std::sqrt(x*x+y*y+z*z);
+        const float inv = 1.f/std::sqrt(x*x+y*y+hz*hz);
+        gloss = {x*inv,y*inv,hz*inv,view.surface.metal*view.sunStrength};
+    }
     bool lightsPending = localLights.count != 0 && DepthBuffer;
     const auto publishLights = [&] {
         lightsPending = false;
@@ -2137,6 +2155,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             command.Bind_Voxel(unsigned(published.voxels.size()), pending.voxel->x, pending.voxel->y);
             published.voxels.push_back(pending.voxel);
             published.projections.push_back(pending.voxel->projection);
+            if (command.mode == SceneRasterMode::Voxel) published.projections.back().gloss = gloss;
             // Sample once for the complete pose, before any GPU projection
             // splits. Never alter the cached body or its shadow contour.
             if (lightsPending && command.mode == SceneRasterMode::Voxel) {

@@ -139,7 +139,7 @@ int main(int argc, char** argv)
         RasterFailure error{};
         auto* scene = raster.Render_Checked(*device.Get(), *context.Get(), input, error);
         if (!scene) { std::fprintf(stderr, "raster error %u\n", unsigned(error)); return false; }
-        if (bool(raster.Water_View()) != camera.enabled) return false;
+        if (bool(raster.Water_View()) != camera.NeedsPlane()) return false;
         if (!renderer.Draw_Sprite_Scene(*context.Get(), *view.Get(), w, h, *scene, w, h, {}, nullptr, world,
                 0, nullptr, 1, 0, nullptr, raster.Water_View(), camera)) return false;
         context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -154,6 +154,52 @@ int main(int argc, char** argv)
     };
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
+    WaterView detail{};
+    detail.surface.relief = 0.85f;
+    detail.rayX = 0.55f;
+    detail.rayY = 0.75f;
+    CHECK(capture(detail,waves) && waves != original);
+    CHECK(waves[85*w+88]==original[85*w+88] && waves[120*w+35]==original[120*w+35]); // water and coast
+    detail.x=5; detail.y=4;
+    CHECK(capture(detail,pan));
+    for (unsigned y=0;y<100;++y) for (unsigned x=0;x<27;++x)
+        CHECK(pan[y*w+x]==waves[(y+4)*w+x+5]);
+    // A road and a snow tile can have identical palette colours.
+    draws[1].tint=SpriteRasterCommand::Tile_Material(11);
+    CHECK(capture(detail,off) && off==original);
+    draws[1].tint=0;
+    detail.surface.relief=0;
+    detail.surface.ao=1;
+    CHECK(capture(detail,off) && off!=original);
+    detail.surface.ao=0;
+    detail.surface.clouds=1;
+    CHECK(capture(detail,waves));
+    detail.tick=600;
+    CHECK(capture(detail,pan) && pan!=waves);
+    CHECK(pan[w-1]==original[w-1]);
+    detail.sunStrength=0;
+    CHECK(capture(detail,off) && off==original);
+    detail.sunStrength=1;
+    detail.surface={};
+    detail.surface.smaa=true;
+    // A stepped high-contrast diagonal should blend, the sidebar should not.
+    const auto savedRows=rows;
+    const auto savedDraws=draws;
+    for (int j=0;j<40;++j) rect(70+j/2,240+j,40,1,SceneRasterMode::IndexedSprite,0,512);
+    input.rows=rows;
+    input.commands=draws;
+    CHECK(capture({},off) && capture(detail,pan));
+    bool blended=false;
+    for (unsigned j=240;j<280;++j) {
+        for (unsigned i=65;i<135;++i) blended |= pan[j*w+i]!=off[j*w+i];
+        CHECK(pan[j*w+w-1]==off[j*w+w-1]);
+    }
+    CHECK(blended);
+    rows=savedRows;
+    draws=savedDraws;
+    input.rows=rows;
+    input.commands=draws;
+    CHECK(capture({},off) && off==original);
     auto& shadowTint = draws[draws.size()-2].tint;
     // Give the raw shadow a private coverage row, independent of terrain art.
     const unsigned coverage = unsigned(bytes.size()*4);
@@ -234,13 +280,18 @@ int main(int argc, char** argv)
     panel.Press(panel.End(),panel.Top()+5*panel.step);
     CHECK(sunLight.opacity==1);
     panel.dragging = false;
-    panel.Press(panel.x+panel.width/2,panel.y+panel.step);
+    panel.Press(panel.x+panel.width*3/8,panel.y+panel.step);
     panel.Press(panel.x+5,panel.Top()+panel.step,1);
     CHECK(panel.page == 1 && bloomSettings.enabled && panel.Position(1) == 8);
-    panel.Press(panel.End(),panel.y+panel.step);
+    panel.Press(panel.x+panel.width*5/8,panel.y+panel.step);
     panel.Press(panel.End(),panel.Top()+3*panel.step);
     CHECK(panel.page == 2 && waterSettings.enabled && waterSettings.reflection == 1.f);
+    panel.Press(panel.x+panel.width*7/8,panel.y+panel.step);
+    panel.Press(panel.End(),panel.Top());
+    panel.Press(panel.Track(),panel.Top()+4*panel.step);
+    CHECK(panel.page==3 && surfaceSettings.relief==1 && surfaceSettings.smaa);
     panel.Press(panel.End(),panel.y);
+    CHECK(!surfaceSettings.Ground() && !surfaceSettings.smaa);
     CHECK(!waterSettings.enabled && !sunLight.enabled && !sunLight.shadows && !bloomSettings.enabled);
     panel.Toggle();
     CHECK(!panel.Contains(panel.x,panel.y));
@@ -250,6 +301,14 @@ int main(int argc, char** argv)
     CHECK(capture(waterSettings.Camera(7,4,60), pan));
     waterSettings.Configure(true, 1, 1, 0.7f);
     CHECK(capture(waterSettings.Camera(0,0,60), reflected));
+    auto mixed=waterSettings.Camera(0,0,60);
+    mixed.surface.ao=1;
+    mixed.surface.relief=1;
+    mixed.rayX=0.55f;
+    mixed.rayY=0.75f;
+    CHECK(capture(mixed,off) && off!=reflected);
+    for (unsigned y=0;y<h;++y)
+        CHECK(std::equal(off.begin()+y*w+32,off.begin()+(y+1)*w,reflected.begin()+y*w+32));
     CHECK(capture({}, off));
     CHECK(off == original);
     unsigned moving = 0, mirror = 0, shadow = 0, coast = 0;

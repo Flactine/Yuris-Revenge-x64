@@ -712,6 +712,13 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                         bool coast = material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u);
                         bool wet = b > r + 2u && g > r && b + 3u >= g;
                         uint tag = coast ? (wet ? 0xc0008080u : 0x40000000u) : (material == 9u ? 0x80008080u : 0u);
+                        // Dry ground carries a relief weight. Zero low bits never
+                        // match a reflected row. Keep shore and water tags intact.
+                        if (!tag && !isTerrainExtra && (nativePlanes & 64u)) {
+                            uint weight = (material == 0u || material == 13u) ? 255u :
+                                (material == 14u ? 190u : 0u);
+                            if (weight) tag = 0x20000000u | (weight << 16);
+                        }
                         waterPlane[offset] = alpha ? tag : 0u;
                     }
                     Emission(offset, 0, 0, 0);
@@ -2296,10 +2303,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
         bloomSettings.maxBrightness.load(std::memory_order_relaxed), {}};
-    const bool water = input.water.enabled && batch.EnsurePlane(batch.water,
+    const bool water = input.water.NeedsPlane() && batch.EnsurePlane(batch.water,
         input.width * input.height * (input.water.reflection > 0 ? 2u : 1u), 4);
     if (water) {
         constants.nativePlanes |= input.water.reflection > 0 ? 48u : 16u;
+        if (input.water.surface.Ground()) constants.nativePlanes |= 64u;
         constexpr UINT zero[4]{};
         context.ClearUnorderedAccessViewUint(batch.water.output.Get(), zero);
         context.CSSetUnorderedAccessViews(3, 1, batch.water.output.GetAddressOf(), nullptr);

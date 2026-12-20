@@ -20,6 +20,11 @@ namespace YR::Display {
 // including the reserved neutral entries, are zero vectors.
 inline float voxelLightNormals[4][256][3]{};
 
+// Blinn half vector in the same view space as the VXL projection basis.
+struct VoxelGloss {
+    float x{}, y{}, z{}, strength{};
+    bool operator==(const VoxelGloss&) const = default;
+};
 struct VoxelProjectionPart;
 struct VoxelShadowProjection;
 
@@ -52,6 +57,7 @@ struct VoxelProjectionInput {
     bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
     std::uint8_t normalType{};
     VoxelIncidentLight incident{}; // Publication only, independent of cached poses.
+    VoxelGloss gloss{};
 };
 
 // A first shadow owns its original mask inputs, including the pose that
