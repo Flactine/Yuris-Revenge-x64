@@ -142,9 +142,9 @@ float3 SurfaceDetail(float3 color, float2 pixel) {
             float3 n = normalize(float3(-slope,1));
             float3 l = normalize(float3(-sunRay,1));
             // Keep steep slopes from crushing the same hollow twice.
-            float light = (dot(n,l)-l.z)*relief*lerp(0.16,0.68,sunlight);
-            float shade = light - occlusion*field.z*0.42;
-            color *= 1 + weight*shade/(1 + 4*abs(shade));
+            float light = (dot(n,l)-l.z)*relief*lerp(0.45,1.24,sunlight);
+            float shade = light - occlusion*field.z*0.62;
+            color *= 1 + weight*shade/(1 + 2.35*abs(shade));
         }
     }
     [branch] if (cloudStrength > 0) {
