@@ -1291,6 +1291,14 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             for (auto rest = i; rest < count; ++rest) batch.pending[rest].replay = false;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
+        } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed) &&
+            TileSurface && (pending.dest == TileSurface || pending.copy == TileSurface)) {
+            const bool firstLoss = !batch.bloomBackgroundLost;
+            batch.bloomBackgroundLost = true;
+            if (!batch.frameActive && firstLoss) {
+                Map.IsForceCompleteRedraw = true;
+                Map.Flag_To_Redraw(GS_REDRAW_ALL);
+            }
         }
     }
     batch.pending.resize(kept);
@@ -2615,6 +2623,10 @@ SpriteFrameScope::~SpriteFrameScope()
     if (pauseBase.remaining.Is_Valid() && (published.surface != pauseBase.owner || published.commands.empty()))
         pauseBase.Resolve();
     if (sidebarCopy.pending) Materialize_Sidebar_Copy();
+    if (batch.bloomBackgroundLost) {
+        Map.IsForceCompleteRedraw = true;
+        Map.Flag_To_Redraw(GS_REDRAW_ALL);
+    }
     batch.frameActive = false;
     if (mutex) ReleaseMutex(mutex);
     if (surfaceWork) {
@@ -2959,6 +2971,8 @@ void Set_Scene_Pan(int dx, int dy) noexcept
 bool Begin_Terrain_Frame(const Rect& view, bool full)
 {
     if (!batch.frameActive) return full;
+    full |= batch.bloomBackgroundLost;
+    batch.bloomBackgroundLost = false;
     // A skipped visible copy leaves a pending translation, unlike a missed
     // GPU submit. Do not apply that mapping to another pair of surfaces.
     if (batch.visible.pan.X || batch.visible.pan.Y) {
@@ -3007,6 +3021,7 @@ void Discard_Battlefield_Frame() noexcept
     // destinations. Do not replay them into planes which are about to retire.
     // Sidebar art and radar are independent of these planes.
     Clear_Batch();
+    batch.bloomBackgroundLost = false;
 }
 
 void Invalidate_Terrain_Frame() noexcept
@@ -3599,7 +3614,7 @@ struct TerrainPacking {
                 unsigned(c.height) > b.rows.size() - c.firstRow) return false;
             if (tables && c.mode != SceneRasterMode::ShadowSprite &&
                 (!Mark_Table(b, c.paletteOffset) ||
-                 (c.emissionPaletteOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.emissionPaletteOffset)) ||
+                 (c.emissionPaletteOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.Emission_Table())) ||
                  (c.shadeOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.shadeOffset)))) return false;
             if (!spans) continue;
             for (unsigned i = c.firstRow; i < c.firstRow + unsigned(c.height); ++i) {
@@ -3661,7 +3676,8 @@ struct TerrainPacking {
             if (spans) c.firstRow = rows[c.firstRow];
             if (tables && c.mode != SceneRasterMode::ShadowSprite) {
                 if (c.emissionPaletteOffset != SpriteRasterCommand::NoShade)
-                    c.emissionPaletteOffset = palettes[Index(b, c.emissionPaletteOffset)] - 1;
+                    c.emissionPaletteOffset = (palettes[Index(b, c.Emission_Table())] - 1) |
+                        (c.emissionPaletteOffset & SpriteRasterCommand::BuildingEmission);
                 c.paletteOffset = palettes[Index(b, c.paletteOffset)] - 1;
                 if (c.shadeOffset != SpriteRasterCommand::NoShade)
                     c.shadeOffset = palettes[Index(b, c.shadeOffset)] - 1;
@@ -4629,7 +4645,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
             command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :
-                draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256);
+                draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256) |
+                (bloomBuilding ? SpriteRasterCommand::BuildingEmission : 0u);
         if constexpr (shared) {
             if (ordered) {
                 command.Bind_Ordered_RLE(unsigned(draw.pitch), depthOrigin);

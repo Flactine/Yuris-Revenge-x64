@@ -234,6 +234,11 @@ int main(int argc, char** argv)
     const float srgb = 30.0f / 31;
     const float linear = std::pow((srgb + 0.055f) / 1.055f, 2.4f);
     if (!check(4 * linear, "Adjacent RGB565 highlight retains linear source units")) return 1;
+    commands[0].emissionPaletteOffset = 256 | SpriteRasterCommand::BuildingEmission;
+    palette[257] = 0x8410;
+    if (!check(0, "Building midtones never turn into a diffuse light source")) return 1;
+    palette[257] = 0xf800;
+    if (!check(4, "Building full highlight preserves colored emission")) return 1;
     std::array<unsigned, 1024> ambientPalette{};
     ambientPalette[127] = 512;
     ambientPalette[257] = 0xf800;

@@ -104,7 +104,8 @@ float3 CompositeBloom(float3 color, float2 pixel) {
 #ifdef SPRITE_SCENE
     [branch] if (bloomEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw)) {
         uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
-        float visibility = 1 - emissionMask[at.y * frameSize.x + at.x].a;
+        float4 source = emissionMask[at.y * frameSize.x + at.x];
+        float visibility = 1 - source.a;
         [branch] if (visibility <= 0) return color;
         [branch] if (hasBloomVisibility) {
             [branch] if (bloomVisibility.Load(int3(at, 0)) == 0u)
@@ -117,15 +118,18 @@ float3 CompositeBloom(float3 color, float2 pixel) {
         float2 f = frac(pos);
         float3 top = lerp(bloomImage.Load(int3(a,0)).rgb, bloomImage.Load(int3(b.x,a.y,0)).rgb, f.x);
         float3 bottom = lerp(bloomImage.Load(int3(a.x,b.y,0)).rgb, bloomImage.Load(int3(b,0)).rgb, f.x);
-        float3 glow = max(0, lerp(top,bottom,f.y) * bloomIntensity);
+        float3 halo = max(0, lerp(top,bottom,f.y));
+        float3 core = min(max(source.rgb, 0) * 0.15, halo * 0.5);
+        float3 glow = (halo + core) * bloomIntensity;
         float3 sceneLinear = BloomDecode(color);
         if (bloomDebug) {
-            float3 energy = bloomDebug == 1 ? emissionMask[at.y * frameSize.x + at.x].rgb : glow;
+            float3 energy = bloomDebug == 1 ? source.rgb : glow;
             return lerp(color, BloomEncode(BloomTone(max(energy, 0) * bloomExposure)), visibility);
         }
         [branch] if (!any(glow > 0) && bloomExposure == 1) return color;
         float3 hdr = sceneLinear / max(1 - sceneLinear, 1.0 / 65504.0);
-        float3 mapped = BloomTone((hdr + glow) * bloomExposure);
+        float3 base = BloomTone(hdr * bloomExposure);
+        float3 mapped = base + (1 - base) * BloomTone(glow * bloomExposure);
         return lerp(color, BloomEncode(mapped), visibility);
     }
 #endif

@@ -98,6 +98,7 @@ constexpr bool Is_Terrain(SceneRasterMode mode)
 struct SpriteRasterCommand {
     static constexpr unsigned NoVoxel = 0xffffffffu;
     static constexpr unsigned NoShade = 0xffffffffu; // Unlit RLE blends and HUD art use raw palette indices.
+    static constexpr unsigned BuildingEmission = 0x80000000u;
 
     int x;
     int y;
@@ -120,6 +121,7 @@ struct SpriteRasterCommand {
     unsigned voxelY = 0;
     float emission = 0; // Linear-light energy multiplier; zero never emits.
     unsigned emissionPaletteOffset = NoShade;
+    unsigned Emission_Table() const { return emissionPaletteOffset & ~BuildingEmission; }
 
     static constexpr SpriteRasterCommand Base_Update(int x, int y, unsigned row)
     {

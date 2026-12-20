@@ -226,6 +226,7 @@ bool GameExtensions::Counters::ReturnShot(TechnoClass& unit,TechnoClass& attacke
 }
 #endif
 #if defined(YR_X64_DX11)
+#include "display/bloom_settings.h"
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/world_voxel_projection.h"
@@ -8263,10 +8264,15 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 			brightness = GetEffectTintIntensity(brightness);
 		}
 
-		if (Map[Center_Coord().As_Cell()].Is_Shrouded()) {
+		const bool shrouded = Map[Center_Coord().As_Cell()].Is_Shrouded();
+		if (shrouded) {
 			tint = 0;
 		}
 
+#if defined(YR_X64_DX11)
+		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
+		YR::Display::BloomEmissionScope emission(YR::Display::Building_Bloom_Emission(body, !shrouded && visual == VISUAL_NORMAL), body);
+#endif
 		switch (visual) {
 			case VISUAL_NORMAL:
 				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, tint, zshapefile, zshapenum, zoff);

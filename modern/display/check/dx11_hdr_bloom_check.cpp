@@ -4,6 +4,7 @@
 #include "../dx11_sprite_raster.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,10 @@ int main(int argc, char** argv)
 {
     const bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
     const bool benchmark = argc > 2 && std::strcmp(argv[2], "bench") == 0;
+    const char* kind = argc > 5 ? argv[5] : argc > 2 ? argv[2] : "animation";
+    const bool combat = std::strcmp(kind, "combat") == 0;
+    const bool bright = std::strcmp(kind, "bright") == 0;
+    const bool building = std::strcmp(kind, "building") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
@@ -43,7 +48,12 @@ int main(int argc, char** argv)
     std::vector<SpriteRasterRow> rows(spriteSize + 1);
     for (unsigned y = 0; y < spriteSize; ++y) rows[y] = {y * spriteSize, spriteSize, SpriteRasterRow::FlatDepth, 0};
     BloomSettings settings{true};
+    if (argc > 4) {
+        settings.threshold = std::strtof(argv[4], nullptr);
+        settings.knee = settings.threshold * 0.5f;
+    }
     Set_Bloom_Settings(settings);
+    settings = Get_Bloom_Settings();
     std::vector<SpriteRasterCommand> commands;
     const unsigned count = benchmark ? 1024 : 2;
     for (unsigned i = 0; i < count; ++i) {
@@ -55,7 +65,8 @@ int main(int argc, char** argv)
         c.paletteOffset = 256;
         c.baseZ = 20;
         c.depthWrite = 0;
-        c.emission = Animation_Bloom_Emission(-1, false);
+        c.emission = building ? Building_Bloom_Emission(true, true) : Animation_Bloom_Emission(-1, bright, true, combat || bright);
+        if (building) c.emissionPaletteOffset = c.paletteOffset | SpriteRasterCommand::BuildingEmission;
         commands.push_back(c);
     }
     SpriteRasterCommand hud{};
@@ -90,7 +101,8 @@ int main(int argc, char** argv)
         auto* glow = emission ? bloom.Build(*device.Get(), *context.Get(), *emission, width, height, world, settings) : nullptr;
         if (enabled && !glow) { std::fputs("FAIL: HDR fixture bloom\n", stderr); return false; }
         const bool ok = renderer.Draw_Sprite_Scene(*context.Get(), *targetView.Get(), width, height,
-            *scene, width, height, {}, glow, world, settings.intensity, emission, settings.exposure, debug);
+            *scene, width, height, {}, glow, world, settings.intensity, emission, settings.exposure, debug,
+            raster.Bloom_Visibility_View());
         context->OMSetRenderTargets(0, nullptr, nullptr);
         return ok;
     };
@@ -147,7 +159,15 @@ int main(int argc, char** argv)
     };
     const std::vector<unsigned> panels[]{capture(false, 0), capture(true, 1), capture(true, 2), capture(true, 0)};
     for (const auto& panel : panels) if (panel.size() != width * height) return 1;
-    unsigned haloOutside = 0;
+    std::vector<unsigned> ordinary;
+    if (combat || bright || building) {
+        commands[0].emission = commands[1].emission = Animation_Bloom_Emission(-1, false);
+        commands[0].emissionPaletteOffset = commands[1].emissionPaletteOffset = SpriteRasterCommand::NoShade;
+        ordinary = capture(true, 0);
+        if (ordinary.size() != width * height) return 1;
+    }
+    unsigned haloOutside = 0, visibleOutside = 0, peakOutside = 0;
+    unsigned long long selectedContrast = 0, ordinaryContrast = 0;
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = 0; x < unsigned(world.right); ++x) {
             const bool inside = y >= unsigned(commands[0].y) && y < unsigned(commands[0].y) + spriteSize &&
@@ -159,6 +179,20 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "FAIL: source outside animation at %u,%u\n", x, y); return 1;
             }
             if (!inside && !ui && (panels[2][at] & 255) > 2 && panels[3][at] != panels[0][at]) ++haloOutside;
+            if (!inside && !ui) {
+                const auto a = panels[0][at], b = panels[3][at];
+                const auto delta = [](unsigned a, unsigned b) { return a > b ? a - b : b - a; };
+                const unsigned contrast = (std::max)(delta(a & 255, b & 255), (std::max)(
+                    delta((a >> 8) & 255, (b >> 8) & 255), delta((a >> 16) & 255, (b >> 16) & 255)));
+                peakOutside = (std::max)(peakOutside, contrast);
+                visibleOutside += contrast >= 4;
+                selectedContrast += contrast;
+                if (!ordinary.empty()) {
+                    const auto c = ordinary[at];
+                    ordinaryContrast += (std::max)(delta(a & 255, c & 255), (std::max)(
+                        delta((a >> 8) & 255, (c >> 8) & 255), delta((a >> 16) & 255, (c >> 16) & 255)));
+                }
+            }
             if (ui && panels[0][at] != panels[3][at]) { std::fputs("FAIL: HUD changed\n", stderr); return 1; }
         }
     }
@@ -179,5 +213,16 @@ int main(int argc, char** argv)
     }
     std::printf("HDR pipeline: non-Bright indexed animations, isolated source, %u halo pixels outside sprite rectangles, exact HUD (%s)\n",
         haloOutside, hardware ? "hardware" : "WARP");
+    std::printf("Outside-source RGB8 contrast: %u pixels >= 4, peak %u, threshold %.3f, knee %.3f\n",
+        visibleOutside, peakOutside, settings.threshold, settings.knee);
+    if (!ordinary.empty()) {
+        std::printf("Source RGB8 contrast sum: selected %llu, ordinary %llu\n", selectedContrast, ordinaryContrast);
+        if (building ? selectedContrast >= ordinaryContrast : selectedContrast <= ordinaryContrast) {
+            std::fputs("FAIL: building/combat source contrast ordering\n", stderr); return 1;
+        }
+    }
+    if (argc <= 4 && (visibleOutside < 1000 || peakOutside < (building ? 8u : 12u))) {
+        std::fputs("FAIL: default halo has insufficient RGB8 contrast\n", stderr); return 1;
+    }
     return 0;
 }

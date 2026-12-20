@@ -138,14 +138,16 @@ RWStructuredBuffer<float4> emissionPlane : register(u2);
 )"
 #include "dx11_bloom_color_shader.inc"
 R"(
-float3 Emission565(uint color, float strength) {
+float3 Emission565(uint color, float strength, bool building) {
     float3 rgb = float3((color >> 11) & 31u, (color >> 5) & 63u, color & 31u) / float3(31, 63, 31);
-    return BloomLimit(BloomDecode(rgb) * strength, bloomMaximum);
+    float3 radiance = BloomDecode(rgb);
+    if (building) strength *= smoothstep(0.55, 0.85, max(radiance.r, max(radiance.g, radiance.b)));
+    return BloomLimit(radiance * strength, bloomMaximum);
 }
-void Emission(uint offset, uint color, float strength, float transmission) {
+void Emission(uint offset, uint color, float strength, float transmission, bool building = false) {
     if (nativePlanes & 8u) {
         float3 energy = emissionPlane[offset].rgb * transmission;
-        [branch] if (strength > 0) energy += Emission565(color, strength);
+        [branch] if (strength > 0) energy += Emission565(color, strength, building);
         emissionPlane[offset] = float4(energy, 0);
     }
 }
@@ -314,7 +316,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         if (tableIndex >= tableCount - command.paletteOffset) return false;
         uint source = tables[command.paletteOffset + tableIndex];
         emissionColor = command.emissionPaletteOffset == 0xffffffffu ? source :
-            tables[command.emissionPaletteOffset + index];
+            tables[(command.emissionPaletteOffset & 0x7fffffffu) + index];
         uint blendMode = command.mode;
         uint background = packed & 65535u;
         if (command.mode >= Warp25Mode) {
@@ -347,7 +349,8 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         colorDepth[offset] = nextDepth | (color & 65535u);
         float transmission = command.mode == ShadowMode ? 0.5 :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
-        Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission);
+        bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
+        Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission, building);
         if (command.shadeOffset == 0xffffffffu && command.baseZ == -1 && command.depthWrite == 0u)
             BlockBloom(offset, 0);
     }
@@ -1475,8 +1478,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             if (command.paletteOffset >= input.tables.size()
                 || input.tables.size() - command.paletteOffset < 256) return false;
             if (command.emissionPaletteOffset != SpriteRasterCommand::NoShade &&
-                (command.emissionPaletteOffset >= input.tables.size() ||
-                 input.tables.size() - command.emissionPaletteOffset < 256)) return false;
+                (command.Emission_Table() >= input.tables.size() ||
+                 input.tables.size() - command.Emission_Table() < 256)) return false;
             if (!command.Unlit() && !Is_Hud_Art(command) && ((!planes.color && input.alpha.empty())
                 || command.shadeOffset >= input.tables.size()
                 || input.tables.size() - command.shadeOffset < 256)) return false;

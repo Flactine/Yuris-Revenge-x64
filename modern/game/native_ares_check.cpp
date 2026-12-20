@@ -249,21 +249,24 @@ void CheckBrightBloom() {
  auto& anim=Make<AnimClass>();auto& other=Make<AnimClass>();auto& wh=Make<WarheadTypeClass>();
  Check(Mark_Bright_Anim(nullptr,&wh,true)==nullptr,"Bright marker accepts absent animation");
  Mark_Bright_Anim(&anim,&wh,false);
- Check(!anim.BloomFromBright&&YR::Display::Animation_Bloom_Emission(-1,false)==1,
-  "non-Bright impact inherits ordinary animation emission");
+  Check(!anim.BloomFromBright&&anim.BloomFromCombat&&!other.BloomFromCombat&&
+   YR::Display::Animation_Bloom_Emission(-1,false,true,anim.BloomFromCombat)==4,
+   "non-Bright impact uses combat strength without changing ordinary animations");
  wh.IsBright=true;Mark_Bright_Anim(&anim,&wh,false);
  Check(anim.BloomFromBright&&!other.BloomFromBright,"warhead Bright marks only its animation instance");
  wh.IsBright=false;Mark_Bright_Anim(&other,&wh,true);
  Check(other.BloomFromBright,"weapon Bright marks its animation even with non-Bright warhead");
- for(bool bright:{false,true}) {
-  anim.BloomFromBright=bright;anim.LightConvert=nullptr;anim.LightConvertIndex=-1;
+  for(unsigned source=0;source<4;++source) {
+   anim.BloomFromBright=(source&1)!=0;anim.BloomFromCombat=(source&2)!=0;
+   anim.LightConvert=nullptr;anim.LightConvertIndex=-1;
   IStream* stream=nullptr;HRESULT result=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
   if(SUCCEEDED(result)) result=anim.Save(stream,FALSE);
   if(SUCCEEDED(result)) {LARGE_INTEGER zero{};result=stream->Seek(zero,STREAM_SEEK_SET,nullptr);}
-  anim.BloomFromBright=!bright;
+   anim.BloomFromBright=!anim.BloomFromBright;anim.BloomFromCombat=!anim.BloomFromCombat;
   if(SUCCEEDED(result)) result=anim.Load(stream);
   if(SUCCEEDED(result)) result=Swizzler.Reset();
-  Check(SUCCEEDED(result)&&anim.BloomFromBright==bright,"animation Bright source survives actual native Save/Load");
+   Check(SUCCEEDED(result)&&anim.BloomFromBright==((source&1)!=0)&&anim.BloomFromCombat==((source&2)!=0),
+    "animation Bright and combat source survive actual native Save/Load");
   Swizzler.Discard();if(stream) stream->Release();
  }
  Check(YR::Display::Animation_Bloom_Emission(0,true)==0&&

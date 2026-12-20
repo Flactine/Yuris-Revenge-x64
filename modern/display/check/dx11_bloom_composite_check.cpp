@@ -128,8 +128,23 @@ int main(int argc, char** argv)
     if (FAILED(device->CreateTexture2D(&constantDesc, &hdrData, &hdrTexture)) ||
         FAILED(device->CreateShaderResourceView(hdrTexture.Get(), nullptr, &hdrView))) return 1;
     glow = hdrView.Get();
+    colors[width + 1] = 0xbdf7;
+    if (!makeBuffer(colors.data(), 4, scene)) return 1;
+    const auto dayOff = draw(false), dayOn = draw(true, {}, 1, 0, 0.05f);
+    if (!require(dayOff.size() == on.size() && dayOn.size() == on.size(), "Daylight color-spill readbacks")) return 1;
+    const int redGain = int(dayOn[width + 1] & 255u) - int(dayOff[width + 1] & 255u);
+    const int greenGain = int((dayOn[width + 1] >> 8) & 255u) - int((dayOff[width + 1] >> 8) & 255u);
+    if (!require(redGain >= 12 && greenGain > 0 && greenGain < redGain &&
+        (dayOn[width + 1] & 0xff0000u) == (dayOff[width + 1] & 0xff0000u),
+        "Daylight retains visible colored spill without whitening unaffected channels")) return 1;
+    std::printf("Daylight spill RGB8 delta: red %d green %d\n", redGain, greenGain);
+    colors[width + 1] = 0x8410;
+    if (!makeBuffer(colors.data(), 4, scene)) return 1;
     const auto mapped = draw(true), sourceOnly = draw(true, {}, 1, 1), haloOnly = draw(true, {}, 1, 2);
     if (!require(mapped.size() == on.size() && sourceOnly.size() == on.size() && haloOnly.size() == on.size(), "HDR diagnostic readbacks")) return 1;
+    if (!require((mapped[3 * width + 4] & 255u) > (mapped[3 * width + 5] & 255u) &&
+        (mapped[3 * width + 4] & 0xff00u) == (mapped[3 * width + 5] & 0xff00u),
+        "Compact source core adds local detail without coloring unrelated channels")) return 1;
     if (!require((mapped[width + 1] & 255) > (gray[width + 1] & 255) && (mapped[width + 1] & 255) < 255,
         "Tone mapping keeps HDR highlight shoulder instead of clipping")) return 1;
     if (!require((sourceOnly[width + 1] & 0xffffffu) == 0 && (haloOnly[width + 1] & 255) > 0 &&

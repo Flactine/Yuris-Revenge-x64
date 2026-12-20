@@ -68,6 +68,7 @@ class AnimClass : public ObjectClass
 		unsigned char unused_19F;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BloomFromBright;
+		bool BloomFromCombat;
 #endif
 
 		AudioController StartSoundAudioController;

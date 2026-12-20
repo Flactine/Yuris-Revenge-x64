@@ -12,7 +12,7 @@ namespace SaveFormat {
 // Respawn bars retain their original per-slot duration through a save.
 // Hidden deliveries retain their per-group order across saves.
 // AI placement-first orders retain their unbilled search start or accepted target.
-inline constexpr int Version = 54;
+inline constexpr int Version = 55;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -53,6 +53,7 @@ inline constexpr int Version = 54;
 // Animation type images include the selective Bloom emission strength.
 // Animation images retain per-instance Bright inheritance and authored emission overrides.
 // Named repair cursor defaults distinguish the sidebar wrench from the engineer reticle.
+// Animation images distinguish combat effects from ordinary animation sources.
 // Core delivery orders distinguish manual control, deployment and recovery.
 // Paid core orders retain their original producer ID and blocked-exit retry state.
 // Building timers, transfer state and drain source, plus house drain remainder.
@@ -62,7 +63,7 @@ inline constexpr int Version = 54;
 // Directional sorties, capture timers, terrain transitions and extension counters.
 // Spectator sight tables, sonar and lift transitions.
 // Pending hub deadlines and their display durations share the host lifetime.
-inline constexpr unsigned int Layout = 0x64000056;
+inline constexpr unsigned int Layout = 0x64000057;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;
