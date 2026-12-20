@@ -254,6 +254,16 @@ images. The converter verifies their digests and recovers world height
 using the 30° camera and calibrated ground. Relative depth predictions
 require scale and ground calibration before they can serve as inputs.
 
+See the [offline GLB and AI exporters](tools/README.md) for drag-and-drop
+conversion and custom registration. A single offline pass reads each
+input and, when merging, the remaining reference entries. GLB alignment
+scores candidate views against a 112-pixel silhouette, then rasterizes
+the indexed mesh once in batches of at most 32,768 triangles and 262,144
+candidate pixels. AI conversion fits two coefficients from corresponding
+foreground samples with up to three outlier rejection passes. This work
+requires the source geometry or prediction and stays outside the game.
+Run `python modern/tools/test_shadow_depth.py` for asset-free checks.
+
 Place the result beside the game executable or in a loaded MIX. The first
 eligible caster reads the atlas once per scenario (64 MiB limit). The
 sorted YRD1 index maps building IDs to aligned byte planes by binary search.
