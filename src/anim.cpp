@@ -13,6 +13,7 @@
 #include "display/water_settings.h"
 #include "display/local_lights.h"
 #include "game/water_animation.h"
+#include "game/building_shadow.h"
 #include "game/water_impacts.h"
 #endif
 #endif
@@ -102,6 +103,7 @@ void Clear_Anim_Attachments()
 	AnimAttachments.Clear();
 #if defined(YR_X64_DX11)
 	YR::Display::buildingWaterLines.Clear();
+	YR::Display::Clear_Building_Shadows();
 	YR::Display::waterImpacts.Clear();
 	YR::Display::localLights.Begin(0);
 #endif
@@ -362,7 +364,10 @@ AnimClass::AnimClass(void) :
 AnimClass::~AnimClass(void)
 {
 #if defined(YR_X64_DX11)
-	if (IsBuildingAnim) YR::Display::buildingWaterLines.Forget(this);
+	if (IsBuildingAnim) {
+		YR::Display::buildingWaterLines.Forget(this);
+		YR::Display::Forget_Animation_Shadow(this);
+	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Custom short animations may expire between storm AI ticks.
@@ -478,6 +483,23 @@ bool AnimClass::Render(Rect & rect, bool forced, bool extras_only) const
 	}
 	return(BASECLASS::Render(rect, forced, extras_only));
 }
+
+#if defined(YR_X64_DX11)
+bool YR::Display::Animated_Shadow_Caster(const AnimClass& a)
+{
+	if (!a.Type || !a.IsBuildingAnim || !a.IsActive || a.IsInLimbo || a.Invisible ||
+		a.IsFogged || a.LoopDelay || a.HasExtras || a.UnderTemporal || a.TranslucencyLevel ||
+		a.BloomFromBright || a.BloomFromCombat || (a.AnimFlags & SHAPE_DARKEN)) return false;
+	const auto& t=*a.Type;
+	if (t.DetailLevel>Options.DetailLevel ||
+		(t.DetailLevel>1 && FPSCounter::CurrentFrameRate<Detail::GetMinFrameRate())) return false;
+	// Original building slots also contain glows and smoke. Explicit
+	// shadows identify physical parts even when rendered at full brightness.
+	return !t.Flat && !t.Tiled && !t.Translucent && !t.Translucency && !t.Flamer &&
+		!t.Scorch && !t.IsMeteor && !t.IsFlamingGuy && !t.IsVeins &&
+		(t.Shadow || (!t.UseNormalLight && t.BloomEmission<=0));
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00422CA0
 void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
@@ -706,7 +728,11 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, point + Point2D(0, Type->YDrawOffset), cliprect, ShapeFlags_Type(flags | SHAPE_ZGRAD), 0, ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3, ZGRAD_GROUND, brightness, tint, 0, 0, Point2D(0, 0));
 			} else {
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, point + Point2D(0, Type->YDrawOffset), cliprect, ShapeFlags_Type(flags | SHAPE_ZGRAD), 0, ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_90DEG, brightness, tint, 0, 0, Point2D(0, 0));
+#if defined(YR_X64_DX11)
+				if (Type->Shadow && !(IsBuildingAnim && YR::Display::Replaces_Animation_Shadow(this))) {
+#else
 				if (Type->Shadow) {
+#endif
 					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum + shapefile->Get_Count() / 2, point, cliprect, ShapeFlags_Type((flags & ~SHAPE_TRANSLUCENT75) | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), 0, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, 1000, 0, 0, 0, Point2D(0, 0));
 				}
 			}

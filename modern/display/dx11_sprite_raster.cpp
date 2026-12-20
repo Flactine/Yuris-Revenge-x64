@@ -316,10 +316,12 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     float emissionVisibility = 1;
     [branch] if (command.emission > 0 && (nativePlanes & 1u))
         emissionVisibility = SceneAlpha(offset) > 0u ? 1 : 0;
+    float shadowTransmission = 0.5;
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
         if (command.tint >> 16) {
-            const uint weight = 256u - min(256u,command.tint >> 16);
+            const uint weight = 256u - (min(256u,command.tint >> 16)*index+127u)/255u;
+            shadowTransmission = weight/256.0;
             const uint3 masks = uint3(0xf800u,0x07e0u,31u);
             uint3 result = (((packed & masks) * weight) >> 8u) & masks;
             color = result.x | result.y | result.z;
@@ -411,8 +413,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             }
             waterPlane[offset] = tag;
         }
-        float transmission = command.mode == ShadowMode ?
-            ((command.tint >> 16) ? 1.0 - min(256u,command.tint >> 16) / 256.0 : 0.5) :
+        float transmission = command.mode == ShadowMode ? shadowTransmission :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
         Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission, building);

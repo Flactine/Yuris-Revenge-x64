@@ -34,8 +34,27 @@ int main(int argc, char** argv)
             CHECK(j+mask.y<raw.tops[col] || j+mask.y>raw.bottoms[col]);
     }
     CHECK(mask.Project(raw,1080) && mask.x < -80);
-    CHECK(mask.Project(raw,720) && mask.width == 4 && mask.y+mask.height>30);
+    CHECK(mask.Project(raw,720) && mask.width>40 && mask.y+mask.height>25);
+    CHECK(mask.y>=-4); // no fixed rear extrusion at noon
+    const auto noon=mask.mask;
+    const BuildingPart duplicate{&raw,0,0};
+    CHECK(mask.Project(raw,720,{&duplicate,1}) && mask.mask==noon);
+    const BuildingPart boom{&raw,110,-48};
+    CHECK(mask.Project(raw,720,{&boom,1}) && mask.width>110);
+    for (int row=0;row<mask.height;++row) CHECK(!mask.mask[row*mask.width+80]);
+    CHECK(mask.Project(raw,720) && mask.mask==noon);
+    CHECK(Shadow565(0xffff,256u<<16,0)==0xffff && Shadow565(0xffff,256u<<16,128)==0x7bef);
     CHECK(Shadow565(0xffff,0x7bef)==0x7bef && Shadow565(0xffff,256u<<16)==0);
+    std::array<unsigned char,40> atlas{'Y','R','D','1',1,0,0,0,'M','C','V'};
+    atlas[24]=254; atlas[25]=255;
+    atlas[26]=152; atlas[27]=255;
+    atlas[28]=4; atlas[30]=1; atlas[32]=36;
+    atlas[37]=41; atlas[38]=41;
+    const auto depth=BuildingDepth::Find(atlas,"mcv");
+    CHECK(depth.Height(-1,-104)==40 && depth.Height(-2,-104)==-1);
+    CHECK(!BuildingDepth::Find(atlas,"bad").pixels);
+    CHECK(!BuildingDepth::Find(std::span(atlas).first(39),"MCV").pixels);
+    CHECK(mask.Project(raw,720,{},depth) && mask.y<-50);
     bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -108,10 +127,18 @@ int main(int argc, char** argv)
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
     auto& shadowTint = draws[draws.size()-2].tint;
+    // Give the raw shadow a private coverage row, independent of terrain art.
+    const unsigned coverage = unsigned(bytes.size()*4);
+    bytes.resize(bytes.size()+12,0xffffffffu);
+    input.bytes = bytes;
+    for (unsigned i=0;i<40;++i) rows[draws[draws.size()-2].firstRow+i].rleOffset=coverage;
     shadowTint |= 128u<<16;
     CHECK(capture({}, off) && off == original);
     shadowTint = 256u<<16;
     CHECK(capture({}, off) && (off[60*w+220]&0xffffffu)==0 && off[60*w+220]!=original[60*w+220]);
+    bytes[coverage/4+2] = 0x80808080u;
+    CHECK(capture({}, off) && (off[60*w+220]&0xffffffu)!=0 && off[60*w+220]!=original[60*w+220]);
+    bytes[coverage/4+2] = 0xffffffffu;
     shadowTint = 0x7bef;
     LightingPanel panel;
     panel.Toggle();

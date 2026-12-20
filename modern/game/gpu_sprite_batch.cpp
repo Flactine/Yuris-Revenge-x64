@@ -818,7 +818,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
     unsigned index, unsigned alpha, unsigned short before)
 {
     if (command.mode == SceneRasterMode::ShadowSprite) {
-        return Shadow565(before, command.tint);
+        return Shadow565(before, command.tint, index);
     }
     if (command.mode == SceneRasterMode::Spark) {
         if (!alpha) return before;
@@ -1003,9 +1003,9 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
                     if (mirror) mirror[x] = dest[x];
                 });
             } else if (shadow) {
-                Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned, int incoming) {
+                Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
                     if (incoming >= depth[x]) return;
-                    dest[x] = Shadow565(dest[x], command.tint);
+                    dest[x] = Shadow565(dest[x], command.tint, index);
                     if (mirror) mirror[x] = dest[x];
                     if (writeDepth) depth[x] = static_cast<unsigned short>(incoming);
                 });

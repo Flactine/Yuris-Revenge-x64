@@ -1847,6 +1847,56 @@ struct Fixture {
                 std::printf("PASS %s frame %d projected %dx%d\n",name,frame,mask.width,mask.height);
             }
         }
+        const auto* atlasName = _wgetenv(L"YR_TEST_BUILDING_DEPTH");
+        if (atlasName) {
+            FILE* source=_wfopen(atlasName,L"rb");
+            CHECK(source);
+            std::fseek(source,0,SEEK_END);
+            const long length=std::ftell(source);
+            CHECK(length>0 && length<64*1024*1024);
+            std::rewind(source);
+            std::vector<unsigned char> atlas(length);
+            CHECK(std::fread(atlas.data(),1,atlas.size(),source)==atlas.size());
+            std::fclose(source);
+            const auto depth=BuildingDepth::Find(atlas,"NACNST");
+            CHECK(depth.pixels && depth.width>150);
+            SHPReference yard("NGCNST.SHP"), idle("NGCNST_C.SHP"), work("NGCNST_B.SHP");
+            BuildingSilhouette base,claw,arm;
+            CHECK(Read_Building_Silhouette(base,&yard,0,4,4));
+            unsigned mapped=0, bodyPixels=0;
+            for (const auto& run:base.runs) for (int u=run.x;u<run.end;++u) {
+                ++bodyPixels;
+                if (depth.Height(u,run.y)>=0) ++mapped;
+            }
+            std::printf("Building NACNST atlas coverage %u/%u, SHP x=%d w=%d y=%d..%d\n",
+                mapped,bodyPixels,base.left,base.width,base.runs.front().y,base.runs.back().y);
+            CHECK(mapped*10>bodyPixels*9);
+            CHECK(Read_Building_Silhouette(claw,&idle,0,1,1));
+            CHECK(Read_Building_Silhouette(arm,&work,10,1,1));
+            BuildingProjection projected;
+            const BuildingPart attachment{&claw,0,0}, production{&arm,0,0};
+            CHECK(projected.Project(base,660,{&attachment,1},depth));
+            const auto day=projected;
+            CHECK(projected.Project(base,660,{&production,1},depth) && projected.mask!=day.mask);
+            CHECK(projected.Project(base,660,{&attachment,1},depth) && projected.mask==day.mask);
+            CHECK(projected.Project(base,0,{&attachment,1},depth));
+            CHECK(projected.mask!=day.mask);
+            const auto coverage=[](const BuildingProjection& p,int u,int v) {
+                if (u<p.x || u>=p.x+p.width || v<p.y || v>=p.y+p.height) return 0;
+                return int(p.mask[(v-p.y)*p.width+u-p.x]);
+            };
+            // The former filled bounds cast a stationary rectangle behind
+            // the Soviet yard even with the sun behind the structure.
+            unsigned sharedRear=0, opaqueDay=0, edge=0;
+            for (int v=-60;v<180;++v) for (int u=-140;u<170;++u) {
+                const int a=coverage(day,u,v);
+                if (a==255) ++opaqueDay;
+                if (a && a<255) ++edge;
+                if (v<-10 && a && coverage(projected,u,v)) ++sharedRear;
+            }
+            std::printf("Building NACNST at 11h opaque=%u feathered=%u sharedRear=%u\n",opaqueDay,edge,sharedRear);
+            CHECK(opaqueDay>100 && edge>50 && sharedRear<100);
+        }
         CCFileClass pal("ISOTEM.PAL");
         unsigned char values[768];
         CHECK(pal.Is_Available() && pal.Read(values, sizeof(values)) == sizeof(values));

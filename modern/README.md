@@ -154,16 +154,20 @@ the enabled material channels invalidate the terrain cache once. A change
 in hour alone does not force a terrain rebuild.
 
 Dynamic building shadows reuse the foreground selectable-building pass.
-Only candidates near the viewport need visibility checks and a projection.
-The pass runs before units and waypoints so long shadows can leave the
-building's cached damage rectangle without leaving stale pixels. A shared
-128-entry FIFO keyed by SHP, body frame and foundation dimensions bounds
-storage. On a miss, finding the next populated frame bounds the compressed
-rows. Reading each row once (up to 512 × 512) gives the visible top and
-bottom of every column. The projector sweeps at most 221 steps per column
-and emits at most 256 KiB of mask data per entry. Only a new angle or a
-cache miss needs that sweep. Opacity uses the existing depth-tested raw
-shadow command, independent of the projected pixels. The software reference
+Each visible candidate checks its 21 fixed animation slots to identify the
+current pose without walking the global animation list. Frame changes,
+placement offsets, damage, construction and the sun angle affect the mask.
+A 256-entry FIFO caches SHP runs. On a miss, the next populated frame
+bounds the compressed rows. Each SHP costs at most 512 × 512 input pixels
+and 8192 opaque runs. A separate 128-entry FIFO stores projections keyed
+by type, foundation, body and attachment frames and offsets.
+
+Only a new pose or angle needs projection. At most 512 Ki opaque samples
+contribute to a mask of up to 256 KiB. Only the highest sample at a ground
+contact needs a sweep (up to 128 steps). The union receives a separable
+filter and one silhouette cut to prevent fixed fringes or double shading.
+Opacity uses the existing depth-tested raw shadow command, independent
+of the projected pixels. The software reference
 blitter outside sprite capture uses its original half-bright blend.
 
 See [video settings](MOD-MIGRATION.md#战场动态光照). Tactical rendering
@@ -209,19 +213,22 @@ The voxel projection tests cover opposing normals, signed traversal,
 transparency and buffered cache recovery. The unit fixture also checks a
 real three-part HTNK against its unlit colour and depth baseline.
 
-### Proposed building shadow input
+### Optional building depth atlas
 
-For future dynamic shadows, keep the original SHP and MIX untouched. Start
-with an offline estimate of relative camera depth for the opaque building,
-excluding the shadow frames and ground bib. Fit depth scale and offset to
-foundation contacts and known height anchors in the game's isometric
-projection. Back-project pixels to obtain height above the local ground.
-Use a shared calibration across damage frames to limit temporal jitter.
-Check the projected contact edges under several light directions before
-accepting a cached proxy. A single view cannot recover hidden surfaces.
-Fall back to the original shadow for missing or unreliable proxies and
-avoid applying both shadows. No depth model or proxy files ship with this
-lighting implementation.
+Run `python modern/tools/build_shadow_depth.py input.zip YRDepth.bin`
+with NumPy and Pillow. The input is the original-building depth archive
+with `index.json`, per-building camera metadata, front depth and confidence
+images. The converter verifies their digests and recovers world height
+using the 30° camera and calibrated ground. Relative depth predictions
+require scale and ground calibration before they can serve as inputs.
+
+Place the result beside the game executable or in a loaded MIX. The first
+eligible caster reads the atlas once per scenario (64 MiB limit). The
+sorted YRD1 index maps building IDs to aligned byte planes by binary search.
+Zero means missing, 1–255 encode 0–254 height units. The current SHP pose
+controls coverage. Missing samples and construction frames use a contour
+estimate. The intact reference cannot describe every moving part or damaged
+surface. No inference or extra game dependency is required.
 
 ## Sidebar scale
 

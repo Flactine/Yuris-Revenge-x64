@@ -974,31 +974,68 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "display/building_shadow.h"
 #include "display/lighting_controls.h"
 #include "game/building_shadow.h"
+#include "ccfile.h"
 #include <map>
+#include <memory>
 #include <tuple>
+#include <unordered_map>
 
 namespace YR::Display {
 namespace {
 using ShadowKey = std::tuple<std::uintptr_t,int,int,int>;
-struct ShadowEntry {
-	BuildingSilhouette body;
+using PoseKey = std::vector<ShadowKey>;
+struct Pose {
 	BuildingProjection projection;
 	int minutes = -1;
-	bool valid = false;
 };
+template<typename K,typename V,size_t N>
 struct ShadowCache {
-	std::map<ShadowKey,ShadowEntry> entries;
-	std::array<ShadowKey,128> fifo{};
+	std::map<K,V> entries;
+	std::array<const K*,N> fifo{};
 	size_t next{};
+	V& Insert(const K& key) {
+		if (entries.size()==N) {
+			const auto oldest=entries.find(*fifo[next]);
+			entries.erase(oldest);
+		}
+		auto it=entries.try_emplace(key).first;
+		fifo[next]=&it->first;
+		next=(next+1)%N;
+		return it->second;
+	}
+	void Clear() { entries.clear(); next=0; }
 };
-thread_local ShadowCache shadows;
+using ShapePtr=std::shared_ptr<BuildingSilhouette>;
+thread_local ShadowCache<ShadowKey,ShapePtr,256> shapes;
+thread_local ShadowCache<PoseKey,Pose,128> poses;
+thread_local std::unordered_map<const AnimClass*,uint64_t> shadowPass;
+thread_local uint64_t passId;
+thread_local std::vector<unsigned char> atlas;
+thread_local bool triedAtlas;
+
+BuildingDepth Depth_For(const BuildingTypeClass& type)
+{
+	if (!triedAtlas) {
+		triedAtlas=true;
+		CCFileClass file("YRDepth.bin");
+		if (file.Is_Available() && file.Open(FileClass::READ)) {
+			const int size=file.Size();
+			if (size>=8 && size<=64*1024*1024) {
+				atlas.resize(size);
+				if (file.Read(atlas.data(),size)!=size) atlas.clear();
+			}
+			file.Close();
+		}
+	}
+	return BuildingDepth::Find(atlas,type.Name());
+}
 } // namespace
 
 bool Read_Building_Silhouette(BuildingSilhouette& body, SHPStruct* art, int frame, int w, int h)
 {
 	art->Load();
 	const auto* data = static_cast<const SHPFile*>(art->GetData());
-	if (!data || frame < 0 || frame >= data->Get_Count()/2) return false;
+	if (!data || frame < 0 || frame >= data->Get_Count()) return false;
 	const auto& header = data->Frames[frame];
 	if (header.Offset < int(sizeof(SHPStruct)+sizeof(SHPFrame)*data->Get_Count())) return false;
 	// Bound the decoder by the following nonempty SHP frame. If an art
@@ -1015,56 +1052,112 @@ bool Read_Building_Silhouette(BuildingSilhouette& body, SHPStruct* art, int fram
 }
 
 namespace {
-BuildingProjection* Projection_For(const BuildingClass& b, int frame)
+ShapePtr Shape_For(const void* image,int frame,int w,int h)
 {
-	const auto& type = *b.Class;
-	auto* art = const_cast<SHPStruct*>(static_cast<const SHPStruct*>(type.ImageData));
-	if (!art || type.IsVoxel || type.NoShadow || type.IsGate || type.IsLaserFence || type.IsFirestormWall ||
-		b.BState==BSTATE_CONSTRUCTION || !b.ActuallyPlacedOnMap || b.IsFogged || b.IsInLimbo ||
+	if (!image || frame<0) return {};
+	const ShadowKey key{reinterpret_cast<std::uintptr_t>(image),frame,w,h};
+	const auto it=shapes.entries.find(key);
+	if (it!=shapes.entries.end()) return it->second;
+	auto& result=shapes.Insert(key);
+	auto* art=static_cast<SHPStruct*>(const_cast<void*>(image));
+	auto shape=std::make_shared<BuildingSilhouette>();
+	if (Read_Building_Silhouette(*shape,art,frame,w,h)) result=std::move(shape);
+	return result;
+}
+
+ShapePtr Body_For(const BuildingClass& b,const void* image,int frame)
+{
+	const auto& type=*b.Class;
+	const bool buildup=b.BState==BSTATE_CONSTRUCTION;
+	if (!image || type.IsVoxel || type.NoShadow || type.IsGate || type.IsLaserFence || type.IsFirestormWall ||
+		(!buildup && !b.ActuallyPlacedOnMap) || b.IsFogged || b.IsInLimbo ||
 		(b.Mission==MISSION_UNLOAD && (type.RoofDeployingAnim || type.DeployingAnim)) ||
-		frame<0 || frame>=art->Get_Count()/2) return nullptr;
-	const int w=type.Width(), h=type.Height(false);
-	const ShadowKey key{reinterpret_cast<std::uintptr_t>(art),frame,w,h};
-	auto it=shadows.entries.find(key);
-	if (it==shadows.entries.end()) {
-		if (shadows.entries.size()==shadows.fifo.size()) shadows.entries.erase(shadows.fifo[shadows.next]);
-		it=shadows.entries.try_emplace(key).first;
-		shadows.fifo[shadows.next]=key;
-		shadows.next=(shadows.next+1)%shadows.fifo.size();
-		it->second.valid=Read_Building_Silhouette(it->second.body,art,frame,w,h);
-	}
-	auto& entry=it->second;
-	if (!entry.valid) return nullptr;
-	if (entry.minutes!=sunLight.minutes) {
-		if (!entry.projection.Project(entry.body,sunLight.minutes)) return nullptr;
-		entry.minutes=sunLight.minutes;
-	}
-	return &entry.projection;
+		image!=(buildup ? type.BuildupData : type.ImageData) ||
+		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return {};
+	return Shape_For(image,frame,type.Width(),type.Height(false));
 }
 } // namespace
 
-void Clear_Building_Shadows() { shadows.entries.clear(); shadows.next=0; }
+void Begin_Building_Shadows() { ++passId; }
+void Forget_Animation_Shadow(const AnimClass* anim) { shadowPass.erase(anim); }
+bool Replaces_Animation_Shadow(const AnimClass* anim)
+{
+	if (!sunLight.shadows) return false;
+	auto it=shadowPass.find(anim);
+	return it!=shadowPass.end() && it->second==passId;
+}
+void Clear_Building_Shadows()
+{
+	shapes.Clear();
+	poses.Clear();
+	shadowPass.clear();
+	std::vector<unsigned char>().swap(atlas);
+	triedAtlas=false;
+}
 
 bool Replaces_Building_Shadow(const BuildingClass& b, const void* image, int frame)
 {
-	return sunLight.shadows && NormalDrawer && image==b.Class->ImageData && Projection_For(b,frame);
+	return sunLight.shadows && NormalDrawer && Body_For(b,image,frame);
 }
 
 void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 {
-	if (sunLight.opacity<=0 || !NormalDrawer || b.IsFogged || b.IsInLimbo ||
+	if (!NormalDrawer || b.IsFogged || b.IsInLimbo ||
 		Map[b.Center_Coord().As_Cell()].Is_Shrouded() || b.Visual_Character()!=VISUAL_NORMAL) return;
-	auto* p=Projection_For(b,b.Shape_Number());
-	if (!p) return;
+	const bool buildup=b.BState==BSTATE_CONSTRUCTION;
+	const void* image=buildup ? b.Class->BuildupData : b.Class->ImageData;
+	const int frame=b.Shape_Number();
+	const auto body=Body_For(b,image,frame);
+	if (!body) return;
 	Point2D point;
 	TacticalMap->Coord_To_Pixel(b.Render_Coord(),point);
-	const Rect dest(point.X+p->x,point.Y+p->y,p->width,p->height);
+	static thread_local PoseKey key;
+	key.clear();
+	key.emplace_back(reinterpret_cast<std::uintptr_t>(image),frame,body->half,body->tip);
+	key.emplace_back(reinterpret_cast<std::uintptr_t>(b.Class),buildup,0,0);
+	std::array<BuildingPart,BANIM_COUNT> parts;
+	std::array<ShapePtr,BANIM_COUNT> held;
+	size_t count=0;
+	if (!buildup) {
+		// The 21 fixed attachment slots are authoritative after load, capture,
+		// replay seeks and replacement. Never scan the global animation list.
+		for (auto* anim:b.Anims) {
+			if (!anim || !Animated_Shadow_Caster(*anim)) continue;
+			const void* art=anim->Get_Image_Data();
+			const int stage=anim->Type->Start+anim->Animation.Fetch_Stage();
+			if (!art || stage<0 || stage>=static_cast<const SHPStruct*>(art)->Get_Count()/(anim->Type->Shadow ? 2 : 1)) continue;
+			Point2D at;
+			TacticalMap->Coord_To_Pixel(anim->Render_Coord(),at);
+			const int x=at.X-point.X, y=at.Y-point.Y+anim->Type->YDrawOffset;
+			if (std::abs(x)>512 || std::abs(y)>512) continue;
+			auto shape=Shape_For(art,stage,1,1);
+			if (!shape || shape->left+x < -512 || shape->left+x+shape->width > 512) continue;
+			key.emplace_back(reinterpret_cast<std::uintptr_t>(art),stage,x,y);
+			parts[count]={shape.get(),x,y};
+			held[count++]=std::move(shape);
+			if (anim->Type->Shadow) shadowPass[anim]=passId;
+		}
+	}
+	if (sunLight.opacity<=0) return;
+	const auto found=poses.entries.find(key);
+	auto& cached=found==poses.entries.end() ? poses.Insert(key) : found->second;
+	auto& p=cached.projection;
+	if (cached.minutes!=sunLight.minutes) {
+		cached.minutes=-1;
+		// An intact idle atlas can only supply depths for occupied pixels.
+		// Construction and sale frames use their own changing silhouettes.
+		const auto depth=buildup ? BuildingDepth{} : Depth_For(*b.Class);
+		if (!p.Project(*body,sunLight.minutes,{parts.data(),count},depth) &&
+			!p.Project(*body,sunLight.minutes)) return;
+		cached.minutes=sunLight.minutes;
+	}
+	const Rect dest(point.X+p.x,point.Y+p.y,p.width,p.height);
 	if (dest.X>=TacticalRect.Width || dest.Y>=TacticalRect.Height ||
 		dest.X+dest.Width<=0 || dest.Y+dest.Height<=0) return;
 	const auto* blitter=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD|SHAPE_ALPHA));
 	if (!blitter) return;
-	BSurface mask(p->width,p->height,1,p->mask.data());
-	buildingShadowOpacity=unsigned(sunLight.opacity*256+0.5f);
+	BSurface mask(p.width,p.height,1,p.mask.data());
+	buildingShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f));
 	Bit_Blit(surface,TacticalRect,dest,mask,mask.Get_Rect(),mask.Get_Rect(),*blitter,
 		-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),ZGRAD_GROUND,1000,0,0);
 	buildingShadowOpacity=0;

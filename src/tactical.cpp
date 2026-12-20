@@ -1539,6 +1539,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		YR::Display::PrimitiveBatchScope primitives(surface);
 		{
 			YR::Display::SpriteBatchScope sprites(surface);
+			YR::Display::Begin_Building_Shadows();
 			Add_Buildings_To_Selectable(TacticalRect);
 		}
 #endif
