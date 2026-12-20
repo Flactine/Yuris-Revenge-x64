@@ -81,8 +81,7 @@ ThemeControl::ThemeControl(void) :
 	Normal(true),
 	Repeat(false),
 	Available(false),
-	Owner(-1),
-	Ogg(false)
+	Owner(-1)
 {
 	Name[0] = '\0';
 	Sound[0] = '\0';
@@ -182,8 +181,8 @@ void ThemeClass::Scan(void)
 
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64) {
 		for (ThemeType theme = THEME_FIRST; theme < Themes.Count(); theme++) {
-			Themes[theme]->Ogg = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
+			Themes[theme]->Ogg = false;
 			_makepath(name, NULL, NULL, Themes[theme]->Sound, ".ogg");
 			{
 				CCFileClass ogg(name);
@@ -196,7 +195,7 @@ void ThemeClass::Scan(void)
 						AudioOggClose(stream);
 						Themes[theme]->Available = true;
 						Themes[theme]->Ogg = true;
-						Themes[theme]->Duration = (float)(frames / rate);
+						Themes[theme]->Duration = static_cast<float>(frames) / rate;
 						found = true;
 					}
 				}

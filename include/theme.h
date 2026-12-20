@@ -25,8 +25,10 @@ struct ThemeControl {
 	bool Normal;
 	bool Repeat;
 	bool Available;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool Ogg = false;
+#endif
 	int Owner;
-	bool Ogg;
 };
 
 class ThemeClass

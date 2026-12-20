@@ -33,7 +33,6 @@ namespace Game { bool IsReadingAudioFile; }
 #include <new>
 #include "audchan.h"
 #if defined(YR_HAVE_AUDIO_OGG)
-#include <limits.h>
 #include "audio/ogg_stream.h"
 #define YR_AUDIO_OGG
 #endif
@@ -173,16 +172,15 @@ static int streamFill(AudioStreamer * as, TimeStamp amount)
 	Game::IsReadingAudioFile = true;
 #if defined(YR_AUDIO_OGG)
 	if (as->ogg) {
-		unsigned char buffer[8192];
 		transfered = 0;
 		result = STM_OK;
 		while (transfered < bytes) {
-			const unsigned free = STM_AccessTotalBytes(as->in);
-			if (!free) break;
+			// Decode straight into the contiguous span, just like the WAV reader.
+			const int available = STM_AccessGetBlock(as->in);
+			if (available <= 0) break;
 			int want = bytes - transfered;
-			if (want > static_cast<int>(sizeof(buffer))) want = static_cast<int>(sizeof(buffer));
-			if (static_cast<unsigned>(want) > free) want = static_cast<int>(free);
-			const int decoded = AudioOggRead(as->ogg, buffer, want);
+			if (want > available) want = available;
+			const int decoded = AudioOggRead(as->ogg, as->in->Block.Data, want);
 			if (decoded < 0) {
 				result = STM_FAIL;
 				break;
@@ -191,7 +189,7 @@ static int streamFill(AudioStreamer * as, TimeStamp amount)
 				result = STM_EOF;
 				break;
 			}
-			const int written = STM_AccessTransfer(as->in, buffer, decoded);
+			const int written = STM_AccessAdvance(as->in, decoded);
 			transfered += written;
 			if (written != decoded) {
 				result = STM_FAIL;
@@ -513,10 +511,6 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 		long long frames = 0;
 		AudioOggStream * ogg = AudioOggOpen(as->file, &rate, &channels, &frames);
 		if (!ogg) {
-			goto error;
-		}
-		if (frames <= 0 || frames > (static_cast<long long>(INT_MAX) - 3) / (channels * 2)) {
-			AudioOggClose(ogg);
 			goto error;
 		}
 		as->ogg = ogg;

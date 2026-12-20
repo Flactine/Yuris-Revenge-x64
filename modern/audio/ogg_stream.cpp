@@ -34,7 +34,6 @@ struct AudioOggStream {
 	int stream_index = -1;
 	int rate = 0;
 	int channels = 0;
-	long long frames = 0;
 	unsigned char * pending = nullptr;
 	int pending_capacity = 0;
 	int pending_bytes = 0;
@@ -69,9 +68,10 @@ int64_t SeekCallback(void * opaque, int64_t offset, int whence)
 // Convert the decoded frame to interleaved S16 and keep the remainder for the next read.
 bool EnqueueFrame(AudioOggStream * stream, SwrContext * resample, AVFrame * frame, int channels)
 {
-	int samples = swr_get_out_samples(resample, frame->nb_samples);
-	if (samples <= 0) samples = frame->nb_samples;
-	if (samples <= 0) samples = 1;
+	if (frame->ch_layout.nb_channels != channels || frame->sample_rate != stream->rate ||
+		frame->format != stream->codec->sample_fmt) return false;
+	const int samples = swr_get_out_samples(resample, frame->nb_samples);
+	if (samples <= 0 || samples > INT_MAX / (channels * 2)) return false;
 	const int need = samples * channels * 2;
 	if (need > stream->pending_capacity) {
 		void * grown = av_realloc(stream->pending, static_cast<size_t>(need));
@@ -133,7 +133,8 @@ AudioOggStream * AudioOggOpen(FileClass * file, int * rate, int * channels, long
 	if (!stream->format) return Fail(stream);
 	stream->format->pb = stream->io;
 	stream->format->flags |= AVFMT_FLAG_CUSTOM_IO;
-	if (avformat_open_input(&stream->format, nullptr, nullptr, nullptr) < 0) return Fail(stream);
+	const AVInputFormat * ogg = av_find_input_format("ogg");
+	if (!ogg || avformat_open_input(&stream->format, nullptr, ogg, nullptr) < 0) return Fail(stream);
 	if (avformat_find_stream_info(stream->format, nullptr) < 0) return Fail(stream);
 
 	const AVCodec * decoder = nullptr;
@@ -152,7 +153,9 @@ AudioOggStream * AudioOggOpen(FileClass * file, int * rate, int * channels, long
 		duration = av_rescale_q(stream->format->duration, AV_TIME_BASE_Q, audio->time_base);
 	}
 	const int64_t frame_count = av_rescale_q(duration, audio->time_base, AVRational{1, sample_rate});
-	if (frame_count <= 0) return Fail(stream);
+	// The playback API uses signed byte counts. Reject unplayable overrides
+	// here so theme discovery can still select the original WAV.
+	if (frame_count <= 0 || frame_count > (INT_MAX - 3) / (channel_count * 2)) return Fail(stream);
 
 	stream->codec = avcodec_alloc_context3(decoder);
 	if (!stream->codec) return Fail(stream);
@@ -174,7 +177,6 @@ AudioOggStream * AudioOggOpen(FileClass * file, int * rate, int * channels, long
 	stream->stream_index = index;
 	stream->rate = sample_rate;
 	stream->channels = channel_count;
-	stream->frames = frame_count;
 	*rate = sample_rate;
 	*channels = channel_count;
 	*frames = frame_count;

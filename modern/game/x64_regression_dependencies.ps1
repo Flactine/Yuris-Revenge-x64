@@ -100,7 +100,7 @@ function Get-X64RegressionDependencies(
                 $ffmpeg = $rootEntry.Matches[0].Groups[1].Value
                 $runtimeDirectory = Join-Path $ffmpeg 'bin'
                 $libraries += 'xaudio2.lib'
-                foreach ($component in 'avformat', 'avcodec', 'avutil', 'swscale') {
+                foreach ($component in 'avformat', 'avcodec', 'avutil', 'swresample', 'swscale') {
                     $path = Join-Path $ffmpeg "lib/$component.lib"
                     $libraries += '"' + (Resolve-Path -LiteralPath $path).Path + '"'
                 }
