@@ -577,6 +577,26 @@ int main(int argc, char** argv)
     direct.Set_Water_Profile(box);
     CHECK(direct.tint == cut.tint && direct.voxelY == cut.voxelY);
 
+    // A CPU-resolved wall still reflects at the sloping water line. Use
+    // water only below the wall so it cannot overwrite the CPU base.
+    {
+        const auto first = draws.size();
+        rect(0,210,w,h-210,SceneRasterMode::Terrain,SpriteRasterCommand::Tile_Material(9),256);
+        rect(152,180,8,27,SceneRasterMode::IndexedSprite,0,512);
+        auto& wall = draws.back();
+        wall.Set_Water_Profile(box);
+        input.commands = std::span(draws).subspan(first);
+        input.rows = rows;
+        std::vector<unsigned> directWall, cachedWall;
+        CHECK(capture(still,directWall));
+        for (int y=180;y<207;++y) std::fill_n(background.data()+y*w+152,8,tables[513]);
+        wall.voxelX = SpriteRasterCommand::MaterializedLight;
+        CHECK(wall.Light_Only() && !wall.Ordered_RLE() && capture(still,cachedWall) && cachedWall==directWall);
+        wall.tint=0;
+        CHECK(capture(still,cachedWall) && cachedWall!=directWall);
+        std::fill(background.begin(),background.end(),0);
+    }
+
     // Like NGYARD_A, a single attachment contains a sloping deck stripe
     // and a level beam. Its right-hand stripe must not flip away from
     // the hull, even in columns beyond the beam's horizontal pivot.

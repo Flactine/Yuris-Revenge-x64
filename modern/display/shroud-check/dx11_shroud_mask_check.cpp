@@ -13,6 +13,10 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef YR_DX11_SHROUD_CHECK
+namespace YR::Display { extern unsigned shroudCompiles; }
+#endif
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -239,5 +243,12 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "creating %s device failed with %08lx\n", hardware ? "hardware" : "WARP", hr);
         return hardware ? 77 : 1;
     }
-    return Check(*device.Get(), *context.Get()) && Check_Dispatch_Rows(*device.Get(), *context.Get()) ? 0 : 1;
+    if (!Check(*device.Get(), *context.Get()) || !Check_Dispatch_Rows(*device.Get(), *context.Get())) return 1;
+#ifdef YR_DX11_SHROUD_CHECK
+    if (YR::Display::shroudCompiles != 1) {
+        std::fprintf(stderr, "Expected one shroud compilation across mask replacements, got %u\n", YR::Display::shroudCompiles);
+        return 1;
+    }
+#endif
+    return 0;
 }

@@ -122,13 +122,15 @@ struct SpriteRasterCommand {
     static constexpr unsigned OrderedByteLimit = 65536; // Bound the dependent walk in one dispatch.
     unsigned voxelX = 0;
     unsigned voxelY = 0;
-    // CPU replay already painted the building or TMP. Recover only its
-    // emission or material tags, never replay color or depth a second time.
+    // A CPU-resolved SHP keeps its water profile in Y. X cannot be
+    // 0xffffffff for a valid pitch or a crop header in a D3D11 buffer.
+    // TMPs continue using the spare Y word.
     static constexpr unsigned MaterializedLight = 0xffffffffu;
     bool Light_Only() const
     {
-        return voxelY == MaterializedLight && voxelSlot == NoVoxel && !voxelX &&
-            (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite || Is_Terrain(mode));
+        return voxelSlot == NoVoxel && ((voxelX == MaterializedLight &&
+            (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite)) ||
+            (!voxelX && voxelY == MaterializedLight && Is_Terrain(mode)));
     }
     float emission = 0; // Linear-light energy multiplier; zero never emits.
     unsigned emissionPaletteOffset = NoShade;
@@ -233,7 +235,7 @@ struct SpriteRasterCommand {
     constexpr void Bind_Crop(unsigned word) { voxelX = AliasOrigin | word; }
     constexpr unsigned Ordered_Pitch() const { return voxelX; } // After resolving a crop.
     constexpr unsigned Depth_Origin() const { return voxelY; }
-    bool Ordered_RLE() const { return voxelSlot == NoVoxel && voxelX != 0; }
+    bool Ordered_RLE() const { return voxelSlot == NoVoxel && voxelX != 0 && !Light_Only(); }
     bool Cropped_RLE() const { return Ordered_RLE() && (voxelX & AliasOrigin); }
     unsigned Crop_Word() const { return voxelX & ~AliasOrigin; }
     bool Unlit() const { return Is_Unlit_Warp(mode) || (Is_Blend(mode) && shadeOffset == NoShade); }

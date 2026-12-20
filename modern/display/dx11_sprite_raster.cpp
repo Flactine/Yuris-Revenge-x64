@@ -307,7 +307,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     else packed = colorDepth[offset];
     // CPU surface access has already resolved this opaque SHP into the
     // base. Respect subsequent CPU edits, occlusion and the original Z mode.
-    bool lightOnly = !ordered && command.voxelY == 0xffffffffu && command.voxelSlot == 0xffffffffu &&
+    bool lightOnly = !ordered && command.voxelX == 0xffffffffu && command.voxelSlot == 0xffffffffu &&
         (command.mode == 0u || command.mode == IndexedMode);
     if (lightOnly && command.depthWrite != 0u) {
         if (z != int(packed >> 16)) return true;
@@ -372,11 +372,9 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         }
     }
 
-    if (lightOnly) {
-        if ((color & 65535u) == (packed & 65535u))
-            Emission(offset, emissionColor, command.emission * emissionVisibility, 0, true);
-        return true;
-    }
+    // The matching CPU pixel still owns its reflection and bloom, including
+    // on subsequent retained frames. Never cover a newer CPU edit.
+    if (lightOnly && (color & 65535u) != (packed & 65535u)) return true;
 
     // For an in-place Z byte, the test saw the old color but the depth
     // store uses the signed byte of the newly written color.
@@ -387,7 +385,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
     if (hidden) warpSnapshot[offset] = color;
     else {
-        colorDepth[offset] = nextDepth | (color & 65535u);
+        if (!lightOnly) colorDepth[offset] = nextDepth | (color & 65535u);
         [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode) {
             uint tag = 0;
             [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) &&
@@ -2303,6 +2301,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
 #endif
     ID3D11ShaderResourceView* externalAlpha = nullptr;
     if (input.planes.alphaSource) {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        FrameCost::Timer shroudCost(FrameCost::RasterShroud);
+#endif
         externalAlpha = input.planes.alphaSource->Resolve(device, context, input.width, input.height);
         if (!externalAlpha) return fail(RasterFailure::Alpha);
     }

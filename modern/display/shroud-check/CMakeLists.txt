@@ -26,6 +26,7 @@ foreach(target IN ITEMS yr_dx11_shroud_mask_check yr_shroud_blit_check)
     target_compile_options(${target} PRIVATE /Zc:strictStrings-)
     target_link_libraries(${target} PRIVATE "${core}")
 endforeach()
+target_compile_definitions(yr_dx11_shroud_mask_check PRIVATE YR_DX11_SHROUD_CHECK)
 target_link_libraries(yr_dx11_shroud_mask_check PRIVATE d3d11 d3dcompiler)
 
 add_library(yr_dx11_shroud_call_sites OBJECT EXCLUDE_FROM_ALL

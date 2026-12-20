@@ -1345,7 +1345,15 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             ++kept;
         } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed)) {
             const bool background = TileSurface && (pending.dest == TileSurface || pending.copy == TileSurface);
-            if (background) {
+            auto& cmd = pending.command;
+            const bool recover = (background || pending.dest == CompositeSurface) && pending.depth && pending.alpha &&
+                (cmd.mode == SceneRasterMode::LitSprite || cmd.mode == SceneRasterMode::IndexedSprite) &&
+                !cmd.Ordered_RLE() && cmd.voxelSlot == SpriteRasterCommand::NoVoxel &&
+                cmd.emissionPaletteOffset != SpriteRasterCommand::NoShade &&
+                (cmd.emissionPaletteOffset & SpriteRasterCommand::BuildingEmission);
+            // A surviving tile command stays in the retained prefix. Save
+            // and Matches already reject invalid mappings and budget loss.
+            if (background && (!recover || pending.dest != TileSurface)) {
                 const bool firstLoss = !batch.bloomBackgroundLost;
                 batch.bloomBackgroundLost = true;
                 if (!batch.frameActive && firstLoss) {
@@ -1353,15 +1361,8 @@ bool Replay_Selected(ReplayRange range, const char* reason)
                     Map.Flag_To_Redraw(GS_REDRAW_ALL);
                 }
             }
-            // A redraw repairs the next frame only. Keep the existing rows
-            // in order for this frame, without replaying color or Z twice.
-            auto& cmd = pending.command;
-            if ((background || pending.dest == CompositeSurface) && pending.depth && pending.alpha &&
-                (cmd.mode == SceneRasterMode::LitSprite || cmd.mode == SceneRasterMode::IndexedSprite) &&
-                !cmd.Ordered_RLE() && cmd.voxelSlot == SpriteRasterCommand::NoVoxel &&
-                cmd.emissionPaletteOffset != SpriteRasterCommand::NoShade &&
-                (cmd.emissionPaletteOffset & SpriteRasterCommand::BuildingEmission)) {
-                cmd.voxelY = SpriteRasterCommand::MaterializedLight;
+            if (recover) {
+                cmd.voxelX = SpriteRasterCommand::MaterializedLight;
                 pending.replay = false;
                 if (kept != i) batch.pending[kept] = std::move(pending);
                 ++kept;

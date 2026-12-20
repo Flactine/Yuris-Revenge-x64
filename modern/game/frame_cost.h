@@ -25,7 +25,7 @@ enum Stage {
     SaveCapture, SavePolicy, SaveObjects, SaveCheckpoint,
     EffectDisks, EffectSpotlights, EffectLasers, EffectNuke, EffectDominator, EffectChrono, EffectStorm,
     EffectRadiation, TintSources, TintTiles, TintSchemes, TintHash, TintCells, TerrainCompact,
-    BuildingReplay, OtherReplay, Count
+    BuildingReplay, OtherReplay, RasterShroud, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,

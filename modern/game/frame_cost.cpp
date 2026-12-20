@@ -45,7 +45,7 @@ constexpr const char* names[] = {
     "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint",
     "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
     "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact",
-    "building_replay", "other_replay"
+    "building_replay", "other_replay", "raster_shroud"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -346,8 +346,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[8192];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",other_replay_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v13.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",raster_shroud_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v14.csv", path);
                 std::fclose(old);
             }
             if (_wfopen_s(&old, cadence, L"r") == 0) {

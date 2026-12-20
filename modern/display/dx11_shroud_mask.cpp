@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <mutex>
 #include <new>
 #include <vector>
 
 namespace YR::Display {
 #ifdef YR_DX11_SHROUD_CHECK
 thread_local std::size_t shroudUploadBytes = 0;
+unsigned shroudCompiles = 0;
 #endif
 namespace {
 
@@ -99,6 +101,27 @@ void Main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     if (changed) mask[position] = alpha;
 }
 )";
+
+// Recreating a mask after a lost surface must not recompile the shader
+// on the presentation path. Only the bytecode is device independent.
+HRESULT MaskBytecode(ComPtr<ID3DBlob>& code)
+{
+    static std::mutex mutex;
+    static ComPtr<ID3DBlob> cached;
+    std::lock_guard guard(mutex);
+    if (!cached) {
+#ifdef YR_DX11_SHROUD_CHECK
+        ++shroudCompiles;
+#endif
+        const auto hr = D3DCompile(MaskShader, sizeof(MaskShader) - 1, "shroud mask", nullptr, nullptr,
+            "Main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr);
+        if (FAILED(hr)) return hr;
+        cached = code;
+    } else {
+        code = cached;
+    }
+    return S_OK;
+}
 
 struct InputBuffer {
     ComPtr<ID3D11Buffer> data;
@@ -201,8 +224,7 @@ struct Dx11ShroudMask::State {
     HRESULT Initialize(unsigned short value)
     {
         ComPtr<ID3DBlob> code;
-        HRESULT hr = D3DCompile(MaskShader, sizeof(MaskShader) - 1, "shroud mask", nullptr, nullptr,
-            "Main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr);
+        HRESULT hr = MaskBytecode(code);
         if (FAILED(hr)) return hr;
         hr = device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
             shader.GetAddressOf());

@@ -1502,12 +1502,12 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             TileSurface = &target;
                             CompositeSurface = &visible;
                             const bool materialized = Flush_Before_Surface_Access(&target);
-                            const bool invalidated = batch.bloomBackgroundLost && batch.pending.size() == 1 &&
+                            const bool recovered = !batch.bloomBackgroundLost && batch.pending.size() == 1 &&
                                 batch.pending.front().command.Light_Only();
                             const bool reread = Flush_Before_Surface_Access(&target);
                             TileSurface = oldTile;
                             CompositeSurface = oldComposite;
-                            if (!materialized || !invalidated || !reread || batch.pending.size() != 1 || !Read(target, base)) {
+                            if (!materialized || !recovered || !reread || batch.pending.size() != 1 || !Read(target, base)) {
                                 std::fprintf(stderr, "FAIL: materialized building light missing: %s\n", name);
                                 return false;
                             }
@@ -1565,6 +1565,17 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             auto* oldComposite = CompositeSurface;
                             TileSurface = &target;
                             CompositeSurface = &visible;
+                            batch.terrain.Save(batch, &target, &visible, bounds);
+                            const bool reuse = !Begin_Terrain_Frame(bounds, false) && batch.pending.size() == 1 &&
+                                batch.pending.front().command.Light_Only();
+                            // An emission without a recoverable building palette
+                            // must still invalidate this otherwise valid prefix.
+                            Clear_Batch();
+                            drawFrame();
+                            if (batch.pending.size() != 1) return false;
+                            batch.pending.front().command.emissionPaletteOffset &= ~SpriteRasterCommand::BuildingEmission;
+                            if (!Flush_Before_Surface_Access(&target) || !batch.bloomBackgroundLost) return false;
+                            batch.terrain.Save(batch, &target, &visible, bounds);
                             const bool full = Begin_Terrain_Frame(bounds, false);
                             const bool consumed = !batch.bloomBackgroundLost;
                             depth.Fill(65535); alpha.Fill(127);
@@ -1573,7 +1584,7 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             const bool retained = !Begin_Terrain_Frame(bounds, false);
                             TileSurface = oldTile;
                             CompositeSurface = oldComposite;
-                            if (!full || !consumed || !retained || batch.pending.empty() || batch.pending.front().command.Light_Only()) {
+                            if (!reuse || !full || !consumed || !retained || batch.pending.empty() || batch.pending.front().command.Light_Only()) {
                                 std::fprintf(stderr, "FAIL: building materialization recovery: %s\n", name);
                                 return false;
                             }

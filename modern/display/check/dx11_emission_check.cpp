@@ -306,7 +306,7 @@ int main(int argc, char** argv)
     palette[257] = 0xf800;
     if (!check(4, "Building full highlight preserves colored emission")) return 1;
     const auto original = commands[0];
-    commands[0].voxelY = SpriteRasterCommand::MaterializedLight;
+    commands[0].voxelX = SpriteRasterCommand::MaterializedLight;
     commands[0].depthWrite = 1;
     pixels[center] = 0xf800;
     if (!check(4, "Materialized building recovers light at equal Z")) return 1;
