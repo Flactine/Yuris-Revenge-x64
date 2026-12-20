@@ -1142,14 +1142,15 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 	const auto found=poses.entries.find(key);
 	auto& cached=found==poses.entries.end() ? poses.Insert(key) : found->second;
 	auto& p=cached.projection;
-	if (cached.minutes!=sunLight.minutes) {
+	const int minutes=sunLight.ShadowMinutes();
+	if (cached.minutes!=minutes) {
 		cached.minutes=-1;
 		// An intact idle atlas can only supply depths for occupied pixels.
 		// Construction and sale frames use their own changing silhouettes.
 		const auto depth=buildup ? BuildingDepth{} : Depth_For(*b.Class);
-		if (!p.Project(*body,sunLight.minutes,{parts.data(),count},depth) &&
-			!p.Project(*body,sunLight.minutes)) return;
-		cached.minutes=sunLight.minutes;
+		if (!p.Project(*body,minutes,{parts.data(),count},depth) &&
+			!p.Project(*body,minutes)) return;
+		cached.minutes=minutes;
 	}
 	const Rect dest(point.X+p.x,point.Y+p.y,p.width,p.height);
 	if (dest.X>=TacticalRect.Width || dest.Y>=TacticalRect.Height ||

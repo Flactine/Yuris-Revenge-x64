@@ -13,7 +13,45 @@ struct SunLight {
     bool shadows{};
     float opacity = 0.45f;
 
-    // A manual art direction clock. White at noon, warm at dawn and dusk.
+    bool automatic{};
+    static constexpr int maxSpeed = 96; // quarter steps, 0.25x .. 24x
+    int speed = 4;
+    int startMinutes = 720;
+    int lastFrame{}, fraction{};
+
+    void SetTime(int value) noexcept
+    {
+        startMinutes = minutes = value;
+        fraction = 0;
+    }
+    void SetSpeed(float value) noexcept
+    {
+        speed = std::isfinite(value) ? int(std::clamp(value,0.25f,maxSpeed/4.f)*4.f+0.5f) : 4;
+    }
+    void Begin(int frame) noexcept
+    {
+        lastFrame = frame;
+        SetTime(startMinutes);
+    }
+    void Update(int frame) noexcept
+    {
+        // One local minute per 60 simulation ticks at 1x. A repeated frame
+        // costs nothing and skipped frames (including replay seeks) catch up
+        // in one operation. No wall clock, simulation writes or save state.
+        if (frame == lastFrame) return;
+        const auto delta = static_cast<long long>(frame) - lastFrame;
+        lastFrame = frame;
+        if (!automatic) return;
+        constexpr int units = 4*60, day = 1440*units;
+        int phase = int((minutes*units + fraction + delta*speed) % day);
+        if (phase < 0) phase += day;
+        minutes = phase / units;
+        fraction = phase % units;
+    }
+    // Share a direction across five clock minutes to bound projection churn.
+    int ShadowMinutes() const noexcept { return minutes - minutes%5; }
+
+    // White at noon, warm at dawn and dusk.
     unsigned Tint() const noexcept
     {
         if (!enabled || minutes == 720) return 0;
@@ -30,9 +68,10 @@ inline thread_local SunLight sunLight;
 
 struct LightingPanel {
     struct Item { const wchar_t* name; int maximum; int scale; };
-    static constexpr Item pages[][6] = {
+    static constexpr int rows = 8;
+    static constexpr Item pages[][rows] = {
         {{L"Local lights",1,1},{L"Strength",60,20},{L"Daylight",1,1},{L"Time",95,4},
-         {L"Shadows",1,1},{L"Opacity",20,20}},
+         {L"Shadows",1,1},{L"Opacity",20,20},{L"Auto time",1,1},{L"Time speed",SunLight::maxSpeed-1,4}},
         {{L"Bloom",1,1},{L"Intensity",80,20},{L"Threshold",320,20},{L"Knee",160,20},
          {L"Exposure",160,20},{L"Levels",5,1}},
         {{L"Water",1,1},{L"Waves",40,20},{L"Speed",80,20},{L"Reflection",20,20}}
@@ -51,7 +90,7 @@ struct LightingPanel {
         float waves, rate, reflection;
     } before{};
 
-    int Count() const { return page == 2 ? 4 : 6; }
+    int Count() const { return page == 0 ? rows : page == 1 ? 6 : 4; }
     int Track() const { return x + 114; }
     int End() const { return x + width - 74; }
     int Top() const { return y + step * 2; }
@@ -63,7 +102,7 @@ struct LightingPanel {
     {
         step = std::clamp(font + 9, 23, 38);
         width = (std::min)(344,w - 20);
-        height = 9 * step + 4;
+        height = (rows+3)*step + 4;
         if (width < 252 || height > h-16) { width = height = 0; return; }
         x = left + 10;
         y = top + (h-height)/2;
@@ -85,55 +124,68 @@ struct LightingPanel {
     void Reset()
     {
         Configure(before.local,before.strength);
+        const int frame = sunLight.lastFrame;
         sunLight = before.sun;
+        sunLight.lastFrame = frame;
         Set_Bloom_Settings(before.bloom);
         waterSettings.Configure(before.water,before.waves,before.rate,before.reflection);
     }
     float Value(int i) const
     {
-        switch (page*6+i) {
+        switch (page*rows+i) {
         case 0: return float(local);
         case 1: return strength;
         case 2: return float(sunLight.enabled);
         case 3: return sunLight.minutes / 60.f;
         case 4: return float(sunLight.shadows);
         case 5: return sunLight.opacity;
-        case 6: return float(bloomSettings.enabled.load());
-        case 7: return bloomSettings.intensity;
-        case 8: return bloomSettings.threshold;
-        case 9: return bloomSettings.knee;
-        case 10: return bloomSettings.exposure;
-        case 11: return float(bloomSettings.levels.load()-1);
-        case 12: return float(waterSettings.enabled.load());
-        case 13: return waterSettings.waves;
-        case 14: return waterSettings.speed;
+        case 6: return float(sunLight.automatic);
+        case 7: return sunLight.speed / 4.f;
+        case 8: return float(bloomSettings.enabled.load());
+        case 9: return bloomSettings.intensity;
+        case 10: return bloomSettings.threshold;
+        case 11: return bloomSettings.knee;
+        case 12: return bloomSettings.exposure;
+        case 13: return float(bloomSettings.levels.load()-1);
+        case 16: return float(waterSettings.enabled.load());
+        case 17: return waterSettings.waves;
+        case 18: return waterSettings.speed;
         default: return waterSettings.reflection;
         }
     }
-    int Position(int i) const { return int(Value(i)*pages[page][i].scale + 0.5f); }
+    int Position(int i) const
+    {
+        if (page == 0 && i == 3) return sunLight.minutes/15;
+        if (page == 0 && i == 7) return sunLight.speed-1;
+        return int(Value(i)*pages[page][i].scale + 0.5f);
+    }
     void Set(int index)
     {
         const auto& spec = pages[page][row];
         index = std::clamp(index,0,spec.maximum);
         const float v = float(index)/spec.scale;
-        switch (page*6+row) {
+        switch (page*rows+row) {
         case 0: Configure(index != 0,strength); break;
         case 1: Configure(true,v); break;
         case 2: sunLight.enabled = index != 0; break;
-        case 3: sunLight.enabled = true; sunLight.minutes = index*15; break;
+        case 3: sunLight.enabled = true; sunLight.SetTime(index*15); break;
         case 4: sunLight.shadows = index != 0; break;
         case 5: sunLight.shadows = true; sunLight.opacity = v; break;
-        case 6: bloomSettings.enabled = index != 0; break;
-        case 7: bloomSettings.intensity = v; break;
-        case 8: bloomSettings.threshold = v; break;
-        case 9: bloomSettings.knee = v; break;
-        case 10: bloomSettings.exposure = v; break;
-        case 11: bloomSettings.levels = unsigned(index+1); break;
-        case 12: waterSettings.enabled = index != 0; break;
-        case 13: waterSettings.waves = v; break;
-        case 14: waterSettings.speed = v; break;
-        case 15: waterSettings.reflection = v; break;
+        case 6: sunLight.automatic = index != 0; break;
+        case 7: sunLight.automatic = true; sunLight.speed = index+1; break;
+        case 8: bloomSettings.enabled = index != 0; break;
+        case 9: bloomSettings.intensity = v; break;
+        case 10: bloomSettings.threshold = v; break;
+        case 11: bloomSettings.knee = v; break;
+        case 12: bloomSettings.exposure = v; break;
+        case 13: bloomSettings.levels = unsigned(index+1); break;
+        case 16: waterSettings.enabled = index != 0; break;
+        case 17: waterSettings.waves = v; break;
+        case 18: waterSettings.speed = v; break;
+        case 19: waterSettings.reflection = v; break;
         }
+        if (page == 0 && row >= 6 && sunLight.automatic && !sunLight.shadows)
+            sunLight.enabled = true;
         if (page == 1 && row) bloomSettings.enabled = true;
         if (page == 2 && row) waterSettings.enabled = true;
     }

@@ -427,14 +427,15 @@ void Draw_Lighting_Panel(Surface& hud, const Rect& view)
 			hud.Fill_Rect(Rect(p.Track(),mid-2,span,4),line);
 			if (level) hud.Fill_Rect(Rect(p.Track(),mid-2,level,4),ice);
 			hud.Fill_Rect(Rect(p.Track()+level-3,mid-6,6,12),i == p.row ? gold : white);
-			if (p.page == 0 && i == 3) swprintf_s(number,L"%02d:%02d",value/4,(value%4)*15);
+			if (p.page == 0 && i == 3) swprintf_s(number,L"%02d:%02d",sunLight.minutes/60,sunLight.minutes%60);
+			else if (p.page == 0 && i == 7) swprintf_s(number,L"%.2fx",double(p.Value(i)));
 			else if (p.page == 1 && i == 5) swprintf_s(number,L"%d",value+1);
 			else swprintf_s(number,L"%.2f",double(p.Value(i)));
 		}
 		label(number,end-61,y,58,i == p.row ? gold : ice);
 	}
 	label(YR::Spawn::Replay::Playing() ? L"Ctrl+Home   /   Drag or scroll" : L"Home   /   Drag or scroll",
-		p.x+12,p.y+p.step*8,p.width-24,dim);
+		p.x+12,p.y+p.step*(p.rows+2),p.width-24,dim);
 	font->Set_Tab_Origin(origin);
 	font->SetColor(color);
 	font->SetShadowColor(shadow);
@@ -940,6 +941,7 @@ void GScreenClass::Render(void)
 	// A frozen chrono frame consumes no terrain, depth or sidebar redraws.
 	// Keep requests from campaign actions until a live pass handles them.
 	if (drawTactical) {
+		YR::Display::sunLight.Update(::Frame);
 		// Invalidate both depth in the pan pass and retained terrain in the
 		// background pass when switching between baked and dynamic shadows.
 		static thread_local unsigned previousEffects = 0;

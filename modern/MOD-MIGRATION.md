@@ -61,6 +61,8 @@ DynamicLighting=yes
 DynamicLighting.Intensity=1.0
 Daylight=no
 Daylight.Hour=12.0
+Daylight.Auto=no
+Daylight.Speed=1.0
 DynamicBuildingShadows=no
 DynamicBuildingShadows.Opacity=0.45
 ```
@@ -69,11 +71,15 @@ DynamicBuildingShadows.Opacity=0.45
 
 战斗标记的爆炸和炮口动画会短暂照亮周围，常规火焰和建筑受损火焰随动画明暗变化，激光沿光束按内层颜色补光。光照只影响本机画面。
 
-`Daylight` 控制战场色调，默认关闭。`Daylight.Hour` 是本机预览时间，按 15 分钟一档，范围为 0 到 23.75。例如 17.5 表示 17 点 30 分。正午保留原色，早晚偏暖，夜间偏冷。时间不自动推进，不改战役时钟或联机状态。
+`Daylight` 控制战场色调。正午保留原色，早晚偏暖，夜间偏冷。`Daylight.Hour` 指定每局的起始时间，按 15 分钟一档，范围为 0 到 23.75。例如 17.5 表示 17 点 30 分。
+
+`Daylight.Auto` 默认关闭，开启后时间循环推进，跨过午夜回到零点。省略 `Daylight` 时它跟随 `Daylight.Auto`，显式设置 `Daylight=no` 并打开建筑动态阴影可以只让影子移动。
+
+`Daylight.Speed` 默认 1.0，范围 0.25 到 24，按 0.25 倍一档。1 倍时每 60 个游戏逻辑帧经过 1 分钟。每秒运行 60 个逻辑帧时，1 倍走完一昼夜需 24 分钟，4 倍需 6 分钟，24 倍需 1 分钟。暂停游戏时走时也暂停。此设置仅影响本机显示，不修改任务计时或联机状态。
 
 对局中按 **Home** 打开或关闭调节面板。录像播放时用 **Ctrl+Home**，保留 Home 跳回开头的功能。点击 Scene、Bloom 或 Water 切页，拖动滑块或用滚轮微调，也可用上下键选行、左右键调整。调整数值会开启对应效果。Reset 恢复本次打开面板前的设置，关闭面板保留预览，不写回 INI。
 
-在 Scene 页开启 Shadows，拖动 Time 查看投影方向，Opacity 调节浓度。也可以用 `DynamicBuildingShadows=yes` 默认开启。`DynamicBuildingShadows.Opacity` 取值为 0 到 1，默认 0.45。关闭 Daylight 可以保留当前投影方向和地图原色。
+在 Scene 页用 Auto time 开关自动走时，Time speed 调节速度。拖动 Time 指定时间，自动走时会从新时间继续。关闭 Auto time 会停在当前时刻。开启 Shadows，拖动 Time 查看投影方向，Opacity 调节浓度。也可以用 `DynamicBuildingShadows=yes` 默认开启。`DynamicBuildingShadows.Opacity` 取值为 0 到 1，默认 0.45。关闭 Daylight 可以保留当前投影方向和地图原色。
 
 可选的 `YRDepth.bin` 放在游戏根目录或已加载的 MIX 中，按建筑注册名匹配。原版建筑深度图包可用 `python modern/tools/build_shadow_depth.py 原版建筑深度图包.zip YRDepth.bin` 转换，需要 NumPy 和 Pillow。替换过同名建筑素材的 MOD 应使用与素材匹配的深度数据。
 

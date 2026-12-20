@@ -346,9 +346,11 @@ void OptionsClass::Load_Settings(void)
 	YR::Display::lightingPanel.Configure(RA2MDINI.Get_Bool("Video", "DynamicLighting", false),
 		float(RA2MDINI.Get_Float("Video", "DynamicLighting.Intensity", 1.0)));
 	auto& sun = YR::Display::sunLight;
-	sun.enabled = RA2MDINI.Get_Bool("Video", "Daylight", false);
+	sun.automatic = RA2MDINI.Get_Bool("Video", "Daylight.Auto", false);
+	sun.SetSpeed(float(RA2MDINI.Get_Float("Video", "Daylight.Speed", 1.0)));
+	sun.enabled = RA2MDINI.Get_Bool("Video", "Daylight", sun.automatic);
 	const float hour = float(RA2MDINI.Get_Float("Video", "Daylight.Hour", 12.0));
-	sun.minutes = std::isfinite(hour) ? 15 * int(std::clamp(hour,0.f,23.75f)*4.f + 0.5f) : 720;
+	sun.SetTime(std::isfinite(hour) ? 15 * int(std::clamp(hour,0.f,23.75f)*4.f + 0.5f) : 720);
 	sun.shadows = RA2MDINI.Get_Bool("Video", "DynamicBuildingShadows", false);
 	const float opacity = float(RA2MDINI.Get_Float("Video", "DynamicBuildingShadows.Opacity", 0.45));
 	sun.opacity = std::isfinite(opacity) ? std::clamp(opacity,0.f,1.f) : 0.45f;

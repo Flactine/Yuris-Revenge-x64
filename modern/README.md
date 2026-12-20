@@ -147,11 +147,18 @@ your installed Yuri's Revenge game directory to run it.
 ## Local battlefield lighting (x64 DX11)
 
 Home toggles the local Scene, Bloom and Water panel during play. Replay
-uses Ctrl+Home. The panel draws at most six rows into one HUD region.
-The manual daylight tint travels with the retained scene and uses the
+uses Ctrl+Home. The panel draws at most eight rows into one HUD region.
+The daylight tint travels with the retained scene and uses the
 existing world composite even with water and bloom disabled. Changes to
 the enabled material channels invalidate the terrain cache once. A change
 in hour alone does not force a terrain rebuild.
+
+The optional daylight clock uses the signed simulation frame delta on
+live tactical draws. Integer quarter-speed units preserve fractional time
+through skipped draws, repeated frames and reverse seeks. A new match
+starts at the selected hour. Tint follows whole minutes and shadow poses
+share a five-minute direction to limit cache churn. The clock is local
+to the renderer and never enters saves or synchronization checks.
 
 Dynamic building shadows reuse the foreground selectable-building pass.
 Each visible candidate checks its 21 fixed animation slots to identify the
