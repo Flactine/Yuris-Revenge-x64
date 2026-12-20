@@ -69,21 +69,104 @@ struct BuildingPart {
     int x, y;
 };
 
+struct SunRay {
+    float x, y;
+    static SunRay At(int minutes) noexcept
+    {
+        const float phase = (minutes-720)*(3.14159265f/720.f);
+        const float cosine = std::cos(phase);
+        return {-1.06f*std::sin(phase) + 0.55f*cosine, 0.5f*0.75f*cosine};
+    }
+    // Small mobile sprites need a longer cast to clear their own footprint.
+    static SunRay Mobile(int minutes) noexcept
+    {
+        const auto ray = At(minutes);
+        return {ray.x*1.75f,ray.y*1.75f};
+    }
+};
+
 struct BuildingProjection {
     int x{}, y{}, width{}, height{};
     std::vector<unsigned char> mask;
+
+    void Feather()
+    {
+        // A separable tent filter on the union, once per cached pose.
+        for (int j=0; j<height; ++j) {
+            auto* row=mask.data()+j*width;
+            int prev=0;
+            for (int i=0; i<width-1; ++i) {
+                const int value=row[i];
+                row[i]=static_cast<unsigned char>((prev+2*value+row[i+1]+2)/4);
+                prev=value;
+            }
+        }
+        for (int i=0; i<width; ++i) {
+            int prev=0;
+            for (int j=i; j<int(mask.size())-width; j+=width) {
+                const int value=mask[j];
+                mask[j]=static_cast<unsigned char>((prev+2*value+mask[j+width]+2)/4);
+                prev=value;
+            }
+        }
+    }
+
+    bool ProjectMobile(const BuildingSilhouette& body, const BuildingSilhouette* turret,
+                       int minutes, bool infantry)
+    {
+        if (body.runs.empty()) return false;
+        const auto ray=SunRay::Mobile(minutes);
+        const int floor=body.runs.back().y;
+        const int thickness=infantry ? 0 : (floor-body.runs.front().y)/3;
+        // Project each occupied pixel once on a pose miss. The lower edge
+        // follows the tracks, but a soldier pivots around the lowest boot.
+        struct Point { short u,v; };
+        static thread_local std::vector<Point> points;
+        points.clear();
+        int right=-2048, bottom=-2048;
+        x=y=2048;
+        auto stamp=[&](const BuildingSilhouette& shape) {
+            for (const auto& run:shape.runs) {
+                for (int col=run.x;col<run.end;++col) {
+                    if (points.size()>=65536) return false;
+                    const int i=col-body.left;
+                    const int foot=i>=0 && i<body.width ? body.bottoms[i] : floor-thickness/2;
+                    const int ground=(std::max)(floor-thickness,foot);
+                    const float rise=float((std::max)(0,ground-run.y))*(infantry ? 1.f : 0.84f);
+                    const float height=rise/0.8660254f;
+                    const int u=col+int(std::round(height*ray.x));
+                    const int v=run.y+int(std::round(rise+height*ray.y));
+                    points.push_back({short(u),short(v)});
+                    x=(std::min)(x,u);
+                    y=(std::min)(y,v);
+                    right=(std::max)(right,u);
+                    bottom=(std::max)(bottom,v);
+                }
+            }
+            return true;
+        };
+        if (!stamp(body) || (turret && !stamp(*turret))) return false;
+        x-=2;
+        y-=2;
+        width=right-x+4;
+        height=bottom-y+4;
+        if (width*height>65536) return false;
+        mask.assign(width*height,0);
+        for (auto p:points) {
+            const int at=(p.v-y)*width+p.u-x;
+            mask[at]=mask[at+1]=mask[at+width]=mask[at+width+1]=255;
+        }
+        Feather();
+        return true;
+    }
 
     bool Project(const BuildingSilhouette& body, int minutes, std::span<const BuildingPart> parts = {},
                  BuildingDepth depth = {})
     {
         // Project the actual opaque pixels. Never extend a base column
         // backwards or fill a gap between two unrelated pieces of art.
-        const float phase = (minutes-720)*(3.14159265f/720.f);
-        // Orthographic camera pitched down 30 degrees. The vertical
-        // screen displacement is z*cos(30), ground depth uses sin(30).
-        constexpr float cos30 = 0.8660254f, sin30 = 0.5f;
-        const float dx = -1.06f*std::sin(phase) + 0.55f*std::cos(phase);
-        const float dy = sin30*0.75f*std::cos(phase);
+        constexpr float cos30 = 0.8660254f;
+        const auto [dx,dy] = SunRay::At(minutes);
         constexpr int range = BuildingSilhouette::limit;
         std::array<int,2*range> ground;
         int left=body.left, right=left+body.width;
@@ -187,24 +270,7 @@ struct BuildingProjection {
                 mask[at]=mask[at+1]=mask[at+width]=mask[at+width+1]=255;
             }
         }
-        // A separable tent filter on the union, once per cached pose.
-        for (int j=0; j<height; ++j) {
-            auto* row=mask.data()+j*width;
-            int prev=0;
-            for (int i=0; i<width-1; ++i) {
-                const int value=row[i];
-                row[i]=static_cast<unsigned char>((prev+2*value+row[i+1]+2)/4);
-                prev=value;
-            }
-        }
-        for (int i=0; i<width; ++i) {
-            int prev=0;
-            for (int j=i; j<int(mask.size())-width; j+=width) {
-                const int value=mask[j];
-                mask[j]=static_cast<unsigned char>((prev+2*value+mask[j+width]+2)/4);
-                prev=value;
-            }
-        }
+        Feather();
         // Exclude the visible silhouettes after the filter, including
         // opaque moving pieces. Otherwise the near side grows a stationary
         // dark fringe at the base of the building.
@@ -224,7 +290,7 @@ struct BuildingProjection {
 };
 // Projected raw masks use the upper tint word. Original SHP and VXL
 // shadows keep the low-word half-bright RGB565 mask.
-inline thread_local unsigned buildingShadowOpacity{};
+inline thread_local unsigned dynamicShadowOpacity{};
 inline unsigned short Shadow565(unsigned short pixel, unsigned tint, unsigned coverage = 255)
 {
     if (!(tint >> 16)) return static_cast<unsigned short>((pixel>>1)&tint);

@@ -4715,7 +4715,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
         if (draw.mode == SceneRasterMode::ShadowSprite && draw.indexStride)
-            command.tint |= buildingShadowOpacity << 16;
+            command.tint |= dynamicShadowOpacity << 16;
         if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
             command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :
@@ -5229,7 +5229,11 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
     if (draw.unlitBlend) return false;
     unsigned newLayers;
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
-    if (shadow != bool(projection.shadow)) return false;
+    // Dynamic vehicle shadows project actual VXL layers with a flat
+    // coverage translation. The original footprint has a separate encoding.
+    const bool directional = shadow && dynamicShadowOpacity && !projection.parts.empty()
+        && projection.indexTranslation.size()==256;
+    if (shadow != (directional || bool(projection.shadow))) return false;
     if (draw.zShape || (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
         && (!Is_Warp(draw.mode) || Is_Unlit_Warp(draw.mode))) || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
@@ -5271,7 +5275,8 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         const auto shade = shadow ? 0 : Store_Table(draw.shadeTable, 256);
         const auto palette = shadow ? 0 : Store_Table(draw.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
-            append.firstRow, shade, palette, draw.baseZ, draw.tint,
+            append.firstRow, shade, palette, draw.baseZ,
+            draw.tint | (directional ? dynamicShadowOpacity << 16 : 0u),
             draw.mode == SceneRasterMode::LitSprite ? SceneRasterMode::Voxel : draw.mode, 0};
         PendingDraw pending{command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};

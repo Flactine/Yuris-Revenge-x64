@@ -1008,6 +1008,7 @@ struct ShadowCache {
 using ShapePtr=std::shared_ptr<BuildingSilhouette>;
 thread_local ShadowCache<ShadowKey,ShapePtr,256> shapes;
 thread_local ShadowCache<PoseKey,Pose,128> poses;
+thread_local ShadowCache<ShadowKey,Pose,512> mobilePoses;
 thread_local std::unordered_map<const AnimClass*,uint64_t> shadowPass;
 thread_local uint64_t passId;
 thread_local std::vector<unsigned char> atlas;
@@ -1090,6 +1091,7 @@ void Clear_Building_Shadows()
 {
 	shapes.Clear();
 	poses.Clear();
+	mobilePoses.Clear();
 	shadowPass.clear();
 	std::vector<unsigned char>().swap(atlas);
 	triedAtlas=false;
@@ -1098,6 +1100,41 @@ void Clear_Building_Shadows()
 bool Replaces_Building_Shadow(const BuildingClass& b, const void* image, int frame)
 {
 	return sunLight.shadows && NormalDrawer && Body_For(b,image,frame);
+}
+
+static bool Blit_Shadow(Surface& surface,const Rect& clip,const Point2D& point,int adjust,BuildingProjection& p)
+{
+	const Rect dest(point.X+p.x,point.Y+p.y,p.width,p.height);
+	if (dest.X>=clip.Width || dest.Y>=clip.Height ||
+		dest.X+dest.Width<=0 || dest.Y+dest.Height<=0) return true;
+	const auto* blitter=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD|SHAPE_ALPHA));
+	if (!blitter) return false;
+	BSurface mask(p.width,p.height,1,p.mask.data());
+	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f));
+	Bit_Blit(surface,clip,dest,mask,mask.Get_Rect(),mask.Get_Rect(),*blitter,adjust,ZGRAD_GROUND,1000,0,0);
+	dynamicShadowOpacity=0;
+	return true;
+}
+
+bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,int adjust,
+	const void* image,int frame,bool infantry,int turret)
+{
+	if (!sunLight.shadows || !NormalDrawer || &surface!=CompositeSurface || !image ||
+		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return false;
+	if (sunLight.opacity<=0) return true;
+	const ShadowKey key{reinterpret_cast<std::uintptr_t>(image),frame,turret,infantry};
+	const auto found=mobilePoses.entries.find(key);
+	auto& cached=found==mobilePoses.entries.end() ? mobilePoses.Insert(key) : found->second;
+	const int minutes=sunLight.ShadowMinutes();
+	if (cached.minutes!=minutes) {
+		const auto body=Shape_For(image,frame,1,1);
+		if (!body) return false;
+		const auto top=turret>=0 ? Shape_For(image,turret,1,1) : ShapePtr{};
+		cached.minutes=-1;
+		if (!cached.projection.ProjectMobile(*body,top.get(),minutes,infantry)) return false;
+		cached.minutes=minutes;
+	}
+	return Blit_Shadow(surface,clip,point,adjust,cached.projection);
 }
 
 void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
@@ -1152,16 +1189,7 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 			!p.Project(*body,minutes)) return;
 		cached.minutes=minutes;
 	}
-	const Rect dest(point.X+p.x,point.Y+p.y,p.width,p.height);
-	if (dest.X>=TacticalRect.Width || dest.Y>=TacticalRect.Height ||
-		dest.X+dest.Width<=0 || dest.Y+dest.Height<=0) return;
-	const auto* blitter=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD|SHAPE_ALPHA));
-	if (!blitter) return;
-	BSurface mask(p.width,p.height,1,p.mask.data());
-	buildingShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f));
-	Bit_Blit(surface,TacticalRect,dest,mask,mask.Get_Rect(),mask.Get_Rect(),*blitter,
-		-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),ZGRAD_GROUND,1000,0,0);
-	buildingShadowOpacity=0;
+	Blit_Shadow(surface,TacticalRect,point,-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),p);
 }
 } // namespace YR::Display
 

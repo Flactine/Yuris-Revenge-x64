@@ -231,6 +231,7 @@ bool GameExtensions::Counters::ReturnShot(TechnoClass& unit,TechnoClass& attacke
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/building_shadow.h"
+#include "display/lighting_controls.h"
 #include "game/world_voxel_projection.h"
 #include "game/voxel_shadow.h"
 #include "motlib.h"
@@ -8272,6 +8273,12 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		}
 
 #if defined(YR_X64_DX11)
+		if (shadow && YR::Display::sunLight.shadows && (RTTI==RTTI_INFANTRY || RTTI==RTTI_UNIT) &&
+			visual==VISUAL_NORMAL && !shrouded && Cloak==UNCLOAKED && !IsInTransport && !HeightAGL &&
+			!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
+			YR::Display::Draw_Mobile_Shadow(*LogicalSurface,rect,drawpoint,-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height()),
+				shapefile,shapenum,RTTI==RTTI_INFANTRY))
+			shadow=false;
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
 		if (body && shadow && !shrouded && visual == VISUAL_NORMAL &&
 			YR::Display::Replaces_Building_Shadow(*static_cast<const BuildingClass*>(this),shapefile,shapenum))

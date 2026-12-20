@@ -68,6 +68,21 @@ int main(int argc, char** argv)
     CHECK(mask.x==intact.x && mask.y==intact.y && mask.width==intact.width && mask.mask==intact.mask);
     heights[1]=1; // A measured ground sample stays on the ground.
     CHECK(mask.Project(raw,480,{},roof) && mask.mask!=intact.mask);
+    BuildingSilhouette soldier, tracks, turret;
+    std::array<unsigned char,120> opaque{};
+    opaque.fill(1);
+    CHECK(soldier.Read(5,24,-2,-23,1,1,opaque,false));
+    CHECK(mask.ProjectMobile(soldier,nullptr,360,true) && mask.x+mask.width>45);
+    const auto contact = [&] { return mask.x<=0 && mask.y<=0 && mask.x+mask.width>0 &&
+        mask.y+mask.height>0 && mask.mask[-mask.y*mask.width-mask.x]>0; };
+    CHECK(contact());
+    CHECK(mask.ProjectMobile(soldier,nullptr,1080,true) && mask.x < -45 && contact());
+    CHECK(tracks.Read(15,8,-7,-7,1,1,opaque,false));
+    CHECK(turret.Read(5,6,-2,-17,1,1,opaque,false));
+    CHECK(mask.ProjectMobile(tracks,nullptr,360,false) && contact());
+    const int hullEnd = mask.x+mask.width;
+    CHECK(mask.ProjectMobile(tracks,&turret,360,false) && mask.x+mask.width>hullEnd && contact());
+    CHECK(mask.ProjectMobile(tracks,&turret,1080,false) && mask.x < -hullEnd && contact());
     bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

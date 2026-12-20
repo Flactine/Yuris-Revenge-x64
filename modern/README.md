@@ -160,6 +160,22 @@ starts at the selected hour. Tint follows whole minutes and shadow poses
 share a five-minute direction to limit cache churn. The clock is local
 to the renderer and never enters saves or synchronization checks.
 
+Ground units use the same Shadows, Opacity and five-minute sun direction as
+buildings. A 1.75 scale on the projected height makes short units readable
+at tactical zoom. The DX11 vehicle pass projects the current body, turret
+and barrel geometry onto the ground before drawing the vehicle. A 512-slot
+direct cache reuses transforms for matching model, motion, frame, matrix
+and angle. Model disposal and pose resets invalidate borrowed data by
+generation. Each visible caster adds one GPU projection of up to three
+parts, with no readback or search through other units.
+
+For SHP infantry and vehicles the ground contact is estimated from the
+boots or the lower track contour. A 512-entry FIFO caches the combined
+frame and turret mask. A miss projects at most 65,536 occupied pixels
+and filters at most 65,536 mask pixels to soften the silhouette. Airborne
+units, unsupported art and unavailable projection paths retain the normal
+shadow rules. No depth pack is required for mobile shadows.
+
 Dynamic building shadows reuse the foreground selectable-building pass.
 Each visible candidate checks its 21 fixed animation slots to identify the
 current pose without walking the global animation list. Frame changes,

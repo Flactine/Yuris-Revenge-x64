@@ -130,12 +130,88 @@ namespace Unsorted { }
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_blit.h"
 #include "game/voxel_shadow.h"
+#include "game/building_shadow.h"
+#include "display/lighting_controls.h"
+#include "display/building_shadow.h"
 #include <optional>
 #include "xsurface.h"
 
 namespace YR::Display {
 UnitVoxelPoseCache UnitVoxelPoses{};
 ShadowPoseCache ShadowPoses{};
+
+// Cache only transformed layer descriptors, never a unit pointer or surface.
+// One generation change retires all borrowed VXL spans without a sweep.
+static unsigned long long sunGeneration=1;
+static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& model,int frame,
+	const Matrix3D& matrix,const Point2D& anchor,const Rect& atlas,int minutes,int key)
+{
+	struct Slot {
+		unsigned long long generation{};
+		const VoxelLibrary* model{};
+		const MotionLibrary* motion{};
+		int frame{}, minutes{};
+		Matrix3D matrix;
+		CachedUnitVoxelPart part{};
+	};
+	static thread_local std::array<Slot,512> slots;
+	auto* vox=model.VoxLib;
+	if (!vox || !model.MotLib) return false;
+	const auto index=(reinterpret_cast<std::uintptr_t>(vox)>>4) ^ (unsigned(key)*2654435761u) ^ unsigned(frame);
+	auto& slot=slots[index%slots.size()];
+	if (slot.generation!=sunGeneration || slot.model!=vox || slot.motion!=model.MotLib ||
+		slot.frame!=frame || slot.minutes!=minutes || std::memcmp(&matrix,&slot.matrix,sizeof(matrix))) {
+		const auto ray=SunRay::Mobile(minutes);
+		const auto view=Get_Isometric_View_Matrix();
+		// The draw matrices already include the isometric camera. Replace
+		// its world-Z column only, retaining HVA motion, heading and pitch.
+		Matrix3D flat=view;
+		flat[0].Z=ray.x;
+		flat[1].Z=-ray.y;
+		const auto transform=flat*(Matrix3D::Orthogonal_Inverse(view)*matrix);
+		if (!Begin_Voxel_Part(*vox,*model.MotLib,frame,transform)) return false;
+		SurfaceRegion region;
+		VoxelProjectionInput layer{};
+		VoxelExtraLayers extra{};
+		if (!Prepare_Unit_Voxel_Part(*vox,layer,extra,region,false)) return false;
+		layer.lighting=false;
+		layer.normalShades={};
+		layer.palette={};
+		slot.part={layer,region.Point.X,region.Point.Y,region.Bounds.X,region.Bounds.Y,
+			region.Bounds.Width,region.Bounds.Height,extra};
+		slot.model=vox;
+		slot.motion=model.MotLib;
+		slot.frame=frame;
+		slot.minutes=minutes;
+		slot.matrix=matrix;
+		slot.generation=sunGeneration;
+	}
+	return projection.Add(slot.part,anchor,atlas);
+}
+
+static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,const Rect& clip,
+	const Point2D& point,int adjust)
+{
+	if (!NormalDrawer) return false;
+	static constexpr auto coverage=[] {
+		std::array<unsigned char,256> values{};
+		values.fill(255);
+		values[0]=0;
+		return values;
+	}();
+	const Rect atlas(0,0,256,256);
+	Rect source=projection.Bounds();
+	if (!source.Is_Valid()) return false;
+	Rect dest(point.X+source.X-128,point.Y+source.Y-128,source.Width,source.Height);
+	if (!XSurface::Clip_Software_Copy(dest,clip,surface.Get_Rect(),source,atlas,atlas)) return true;
+	const auto area=dest+clip.Top_Left();
+	const auto* blitter=NormalDrawer->RLEBlitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
+	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f));
+	const bool queued=Queue_Voxel_Area(surface,area,area.Y+area.Height,source,projection.View(coverage.data()),
+		blitter,adjust,ZGRAD_GROUND,1000,0);
+	dynamicShadowOpacity=0;
+	return queued;
+}
 
 // Overflow transforms have shared ownership. Asset destructors in other
 // translation units can outlive the cache during process teardown.
@@ -148,6 +224,7 @@ static struct UnitVoxelLifetime {
 void Invalidate_Unit_Voxel_Poses()
 {
 	if (posesLive) {
+		++sunGeneration;
 		UnitVoxelPoses.Invalidate();
 		ShadowPoses.Reset();
 	}
@@ -156,6 +233,7 @@ void Invalidate_Unit_Voxel_Poses()
 void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model)
 {
 	if (posesLive) {
+		++sunGeneration;
 		UnitVoxelPoses.Invalidate_Model(model);
 		ShadowPoses.Forget(model);
 	}
@@ -2735,9 +2813,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #if defined(YR_X64_DX11)
 	// A keyed part can only use the pose captured for its original RLE entry.
 	const bool useCachedParts = key != -1 && !Class->DisableVoxelCache;
-	const bool canCapture = old_surface && old_surface == CompositeSurface
+	const auto visual = old_surface && old_surface == CompositeSurface
 		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
-		&& !VoxelDrawSystem::EnableZBuffer && Visual_Character() != VISUAL_HIDDEN;
+		&& !VoxelDrawSystem::EnableZBuffer ? Visual_Character() : VISUAL_HIDDEN;
+	const bool canCapture = visual != VISUAL_HIDDEN;
 	unsigned partFlags = 0;
 	if (canCapture) {
 		if (IsBeingWarpedOut() || IsWarpingIn()) partFlags |= SHAPE_TRANSLUCENT50;
@@ -2753,6 +2832,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (!plainShadow) return shadowKey;
 		return height <= 0 ? shadowKey | static_cast<int>(0x80000000u) : -1;
 	};
+	const bool sunCaster = YR::Display::sunLight.shadows && visual == VISUAL_NORMAL && DrawShapeShadows &&
+		!drawclass->NoShadow && !Class->NoShadow && !IsSinking && !DiveDepth && !HeightAGL &&
+		!IsInTransport && !In_Air() && Cloak==UNCLOAKED && !partFlags &&
+		Locomotion->Is_To_Have_Shadow() && !IsDisguised() &&
+		!Map[Center_Coord().As_Cell()].Is_Shrouded();
 	bool canProject = canCapture;
 	bool composited = false;
 
@@ -2856,7 +2940,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 		Matrix3D turret_matrix;
 		Matrix3D barrel_matrix;
-		if (turret_cached && (!has_barrel || barrel_cached)) {
+		if (turret_cached && (!has_barrel || barrel_cached)
+#if defined(YR_X64_DX11)
+			&& !sunCaster
+#endif
+		) {
 #if defined(YR_X64_DX11)
 			cachedMatrices = true;
 #endif
@@ -2965,6 +3053,22 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_X64_DX11)
 	bool projected = false;
+	bool sunDrawn=false;
+	if (sunCaster && partCount) {
+		using namespace YR::Display;
+		sunDrawn=sunLight.opacity<=0;
+		if (!sunDrawn) {
+			UnitVoxelProjection shade(false);
+			bool ready=true;
+			for (const auto& part:std::span(parts).first(partCount)) {
+				if (!Add_Sun_Part(shade,*part.voxel,part.frame,part.matrix,anchor,cliprect,sunLight.ShadowMinutes(),part.key)) {
+					ready=false;
+					break;
+				}
+			}
+			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,xdrawpoint,Get_Z_Adjust());
+		}
+	}
 	// A clipped body has no scene command. Keep its input alive through the
 	// independent shadow pass, including the optional first-pose remap.
 	std::array<unsigned char, 512> tables;
@@ -3059,6 +3163,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	TerrainPalette = false;
 
 	if (!IsSinking
+#if defined(YR_X64_DX11)
+		&& !sunDrawn
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		&& !DiveDepth
 #endif
@@ -3218,8 +3325,16 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto turretFrame = ((SecondaryFacing.Current().As_Dir32() + 4) % 32U) + 8 * art->WalkFrames;
 		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
+#if defined(YR_X64_DX11)
+			if (!(YR::Display::sunLight.shadows && !IsInTransport && !HeightAGL && Cloak==UNCLOAKED &&
+				Visual_Character()==VISUAL_NORMAL && !Map[Center_Coord().As_Cell()].Is_Shrouded() &&
+				!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
+				YR::Display::Draw_Mobile_Shadow(*LogicalSurface,xcliprect,drawpoint,Get_Z_Adjust()-2,
+					shapefile,shapenum,false,turretFrame<unsigned(shapefile->Get_Count()/2) ? int(turretFrame) : -1)))
+#endif
 			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
 		}
 #else
@@ -3287,10 +3402,11 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Draw_A_VXL(art->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_ALPHA), 0);
 		}
 
-		Dir32 d = SecondaryFacing.Current().As_Dir32();
-		const auto turretFrame = ((d + 4) % 32U) + 8 * art->WalkFrames;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (turretFrame < unsigned(shapefile->Get_Count()))
+#else
+		Dir32 d = SecondaryFacing.Current().As_Dir32();
+		const auto turretFrame = ((d + 4) % 32U) + 8 * art->WalkFrames;
 #endif
 			Draw_Object(shapefile, turretFrame, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
 

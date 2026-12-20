@@ -38,6 +38,9 @@
 #include "game/gpu_sprite_test.h"
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
+#include "game/building_shadow.h"
+#include "msanim.h"
+#include "display/lighting_controls.h"
 
 #include <cstddef>
 #include <float.h>
@@ -434,6 +437,99 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
     return Check_Submission(device, context, raster, blank, expected, 1 + unsigned(gpuShadow));
+}
+
+bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    const auto saved = sunLight;
+    auto& cell = Map[unit.Get_Cell()];
+    const bool mapped = cell.IsMapped;
+    cell.IsMapped = true;
+    sunLight.shadows = true;
+    Pixels bare, expected, blank;
+    auto draw = [&] {
+        LogicalSurface->Fill_Rect(Area, Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(255);
+        if (!Read(*LogicalSurface, blank)) return false;
+        batch.frameActive = true;
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel({48, 40}, Area, 1200, 0, unit.Class);
+        return true;
+    };
+    for (const int hour : {0, 6, 12, 18}) {
+        sunLight.SetTime(hour*60);
+        sunLight.opacity = hour ? 0.45f : 0.f;
+        if (!draw()) return false;
+        if (batch.pending.size() != (hour ? 2 : 1) || !batch.pending.back().voxel ||
+            (hour && (!batch.pending.front().voxel ||
+             batch.pending.front().command.mode != SceneRasterMode::ShadowSprite ||
+             batch.pending.front().voxel->projection.parts.size() != 3))) {
+            std::fprintf(stderr, "Sun shadow failed at %d h, pending=%zu\n", hour, batch.pending.size());
+            return false;
+        }
+        Flush_Sprite_Batch();
+        batch.frameActive = false;
+        Clear_Batch();
+        if (!Read(*LogicalSurface, expected) || !draw() ||
+            !Check_Submission(device, context, raster, blank, expected, hour ? 2 : 1)) return false;
+        if (!hour) { bare = expected; continue; }
+        int exposed = 0, offset = 0;
+        for (int i = 0; i < Width*Height; ++i) {
+            if (bare[i] == expected[i]) continue;
+            if ((bare[i] & 65535) != Background || (bare[i] >> 16) != (expected[i] >> 16)) return false;
+            ++exposed;
+            offset += i%Width - 48;
+        }
+        std::printf("VXL sun %02d:00 exposed %d pixels, mean x offset %.1f\n",
+            hour, exposed, double(offset)/(exposed ? exposed : 1));
+        if (exposed < 50 || (hour != 12 && (hour == 6 ? offset : -offset) < 5*exposed)) return false;
+    }
+    sunLight = saved;
+    cell.IsMapped = mapped;
+    return true;
+}
+
+bool Check_Sprite_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    const char* file, bool infantry)
+{
+    SHPReference art(file);
+    const auto saved = sunLight;
+    sunLight.shadows = true;
+    Pixels blank, expected, standing;
+    auto draw = [&](int frame) {
+        LogicalSurface->Fill_Rect(Area, Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(255);
+        if (!Read(*LogicalSurface, blank)) return false;
+        batch.frameActive = true;
+        SpriteBatchScope sprites(LogicalSurface);
+        return Draw_Mobile_Shadow(*LogicalSurface, Area, {48,40}, -4, &art, frame, infantry)
+            && batch.pending.size() == 1 && batch.pending.front().command.mode == SceneRasterMode::ShadowSprite;
+    };
+    for (int frame : {0, 10}) {
+        for (int hour : {6, 18}) {
+            sunLight.SetTime(hour*60);
+            if (!draw(frame)) return false;
+            Flush_Sprite_Batch();
+            batch.frameActive = false;
+            Clear_Batch();
+            if (!Read(*LogicalSurface, expected) || expected == blank || !draw(frame) ||
+                !Check_Submission(device, context, raster, blank, expected, 0)) return false;
+            int offset = 0;
+            for (int i = 0; i < Width*Height; ++i)
+                if (expected[i] != blank[i]) offset += i%Width - 48;
+            std::printf("%s sun frame %d at %02d:00, horizontal moment %d\n", file, frame, hour, offset);
+            if ((hour == 6 ? offset : -offset) <= 0) return false;
+            if (hour == 6) {
+                if (frame && expected == standing) return false;
+                standing = expected;
+            }
+        }
+    }
+    sunLight = saved;
+    Clear_Building_Shadows();
+    return true;
 }
 
 bool Check_Shadow_Z_State(HouseClass& owner)
@@ -1362,6 +1458,16 @@ int main(int argc, char** argv)
     Vehicle grizzly(grizzlyType, owner);
     const DirType north(DIR_N << 8), east(DIR_E << 8);
     grizzly.PrimaryFacing.Set(north);
+    grizzly.SecondaryFacing.Set(north);
+    if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, grizzly)) return 1;
+    type.NoShadow = false;
+    if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, unit)) return 1;
+    type.NoShadow = true;
+    if (!Check_Sprite_Shadow(*device.Get(), *context.Get(), raster, "GI.SHP", true) ||
+        !Check_Sprite_Shadow(*device.Get(), *context.Get(), raster, "SQD.SHP", false)) {
+        std::fputs("SHP sun shadow failed\n", stderr);
+        return 1;
+    }
 
     // Warm every default key without a frame batch, then draw with a new pitch
     // that shares the same key. The projected parameters must come from the cache.

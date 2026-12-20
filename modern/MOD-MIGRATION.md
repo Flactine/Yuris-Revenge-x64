@@ -81,6 +81,8 @@ DynamicBuildingShadows.Opacity=0.45
 
 在 Scene 页用 Auto time 开关自动走时，Time speed 调节速度。拖动 Time 指定时间，自动走时会从新时间继续。关闭 Auto time 会停在当前时刻。开启 Shadows，拖动 Time 查看投影方向，Opacity 调节浓度。也可以用 `DynamicBuildingShadows=yes` 默认开启。`DynamicBuildingShadows.Opacity` 取值为 0 到 1，默认 0.45。关闭 Daylight 可以保留当前投影方向和地图原色。
 
+这两个阴影设置同时控制建筑、地面 VXL 载具、SHP 步兵和 SHP 载具。移动单位直接使用现有模型或动作帧，无需制作深度图。设置 `NoShadow=yes` 的单位仍不投影。
+
 可选的 `YRDepth.bin` 放在游戏根目录或已加载的 MIX 中，按建筑注册名匹配。原版建筑深度图包可用 `python modern/tools/build_shadow_depth.py 原版建筑深度图包.zip YRDepth.bin` 转换，需要 NumPy 和 Pillow。替换过同名建筑素材的 MOD 应使用与素材匹配的深度数据。
 
 建筑主体和附属动画按当前 SHP 帧合成投影，包括符合条件的生产、工作和闲置动画。深度包提供完好状态参考，损坏、驻军及动画变化以当前素材轮廓为准。没有匹配深度的区域及施工帧用轮廓和地基估算。闸门、特殊围墙及无法解析的主体沿用原处理。使用原版关闭阴影的设置时仍不投影。
