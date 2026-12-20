@@ -65,6 +65,8 @@ struct Command {
     uint voxelY;
     float emission;
     uint emissionPaletteOffset;
+    uint lightOffset;
+    uint lightStride;
 };
 
 static const uint ShadowMode = 1u;
@@ -340,6 +342,16 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         uint source = tables[command.paletteOffset + tableIndex];
         emissionColor = command.emissionPaletteOffset == 0xffffffffu ? source :
             tables[(command.emissionPaletteOffset & 0x7fffffffu) + index];
+        // Only opaque samples that survived Z testing receive directional
+        // light. Keep the authored emission and selection tint independent.
+        [branch] if (command.lightStride) {
+            uint y = warpIndex/uint(command.width);
+            uint gain = ReadByte(command.lightOffset + warpIndex + y*(command.lightStride-uint(command.width)));
+            uint3 limit = uint3(31,63,31);
+            uint3 rgb = (source >> uint3(11,5,0)) & limit;
+            rgb = min(limit, (rgb*gain+64u)>>7u);
+            source = (rgb.x<<11u) | (rgb.y<<5u) | rgb.z;
+        }
         uint blendMode = command.mode;
         uint background = packed & 65535u;
         if (command.mode >= Warp25Mode) {
@@ -941,7 +953,8 @@ struct BatchConstants {
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
-static_assert(sizeof(SpriteRasterCommand) == 64);
+static_assert(sizeof(SpriteRasterCommand) == 72);
+static_assert(offsetof(SpriteRasterCommand, lightOffset) == 64);
 static_assert(offsetof(SpriteRasterCommand, emissionPaletteOffset) == 60);
 static_assert(offsetof(SpriteRasterCommand, x) == 0);
 static_assert(offsetof(SpriteRasterCommand, y) == 4);
@@ -1545,6 +1558,11 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y) return false;
+        if (command.lightStride && (ordered || command.voxelSlot!=SpriteRasterCommand::NoVoxel ||
+            (command.mode!=SceneRasterMode::LitSprite && command.mode!=SceneRasterMode::IndexedSprite) ||
+            command.lightStride<unsigned(command.width) ||
+            command.lightOffset + std::uint64_t(command.height-1)*command.lightStride + command.width > byteCount))
+            return false;
         const auto& kept = planes.keepColor;
         if (unsigned(command.y) < kept.bottom && unsigned(command.y + command.height) > kept.top &&
             unsigned(command.x) < kept.right && unsigned(command.x + command.width) > kept.left) return false;

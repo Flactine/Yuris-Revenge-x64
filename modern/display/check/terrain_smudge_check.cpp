@@ -1871,6 +1871,24 @@ struct Fixture {
             std::printf("Building NACNST atlas coverage %u/%u, SHP x=%d w=%d y=%d..%d\n",
                 mapped,bodyPixels,base.left,base.width,base.runs.front().y,base.runs.back().y);
             CHECK(mapped*10>bodyPixels*9);
+            for (const char* id : {"NACNST","GAWEAP"}) {
+                const auto field=BuildingDepth::Find(atlas,id);
+                if (!field.pixels) continue;
+                FacadeLight morning, evening;
+                morning.Bake(field,420);
+                evening.Bake(field,1020);
+                unsigned changed=0, lit=0, dark=0;
+                CHECK(morning.minutes==420 && evening.minutes==1020);
+                for (size_t i=0;i<morning.gain.size();++i) {
+                    const int a=morning.gain[i], b=evening.gain[i];
+                    if (!field.pixels[i]) { CHECK(a==128 && b==128); continue; }
+                    changed+=std::abs(a-b)>12;
+                    lit+=a>134 || b>134;
+                    dark+=a<112 || b<112;
+                }
+                std::printf("%s directional surface changed=%u lit=%u dark=%u\n",id,changed,lit,dark);
+                CHECK(changed>500 && lit>500 && dark>500);
+            }
             CHECK(Read_Building_Silhouette(claw,&idle,0,1,1));
             CHECK(Read_Building_Silhouette(arm,&work,10,1,1));
             BuildingProjection projected;

@@ -4,6 +4,7 @@
 #include "display/local_light_commands.h"
 #include "display/lighting_controls.h"
 #include "display/building_shadow.h"
+#include "game/building_shadow.h"
 #include "game/vector_font.h"
 #include <bit>
 
@@ -361,6 +362,37 @@ unsigned Store_Bytes(const void* pixels, unsigned size)
     batch.bytes.resize(offset + (size + 3u) / 4u);
     std::memcpy(batch.bytes.data() + offset, pixels, size);
     return static_cast<unsigned>(offset * sizeof(unsigned));
+}
+
+// Copy each cached type's light field once per batch when possible. Compare
+// the bytes as well as the offset because the stream can rewind or compact.
+static void Bind_Facade(SpriteRasterCommand& c)
+{
+    const auto& map=*facade.map;
+    const int u=c.x-facade.left, v=c.y-facade.top;
+    const int left=(std::max)(0,-u), top=(std::max)(0,-v);
+    const int right=(std::min)(c.width,map.width-u), bottom=(std::min)(c.height,map.height-v);
+    if (right<=left || bottom<=top || c.width>512 || c.height>512) return;
+    if (left==0 && top==0 && right==c.width && bottom==c.height) {
+        static thread_local unsigned hints[256]{};
+        auto& hint=hints[(reinterpret_cast<std::uintptr_t>(&map)>>5)&255u];
+        const unsigned size=unsigned(map.gain.size());
+        if (size_t(hint)+size>batch.bytes.size()*4 ||
+            std::memcmp(batch.bytes.data()+hint/4,map.gain.data(),size))
+            hint=Store_Bytes(map.gain.data(),size);
+        c.lightOffset=hint+v*map.width+u;
+        c.lightStride=map.width;
+    } else {
+        // Cropped SHP borders and moving attachments may exceed the atlas.
+        // Copy just their overlap, with unity gain for unmeasured pixels.
+        const auto first=batch.bytes.size();
+        batch.bytes.resize(first+(c.width*c.height+3)/4,0x80808080u);
+        auto* dst=reinterpret_cast<unsigned char*>(batch.bytes.data()+first);
+        for (int j=top;j<bottom;++j)
+            std::memcpy(dst+j*c.width+left,map.gain.data()+(v+j)*map.width+(u+left),right-left);
+        c.lightOffset=unsigned(first*4);
+        c.lightStride=c.width;
+    }
 }
 
 // TMP diamonds often share both art and depth. Keep only a word offset into
@@ -977,7 +1009,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     const bool shadow = direct && command.mode == SceneRasterMode::ShadowSprite;
     const bool flat = !pending.depth && !writeDepth &&
         (command.mode == SceneRasterMode::Terrain || command.mode == SceneRasterMode::TerrainExtra);
-    const bool opaque = (direct || flat) && pending.alpha && !Is_Hud_Art(command) &&
+    const bool opaque = (direct || flat) && !command.lightStride && pending.alpha && !Is_Hud_Art(command) &&
         (command.mode == SceneRasterMode::LitSprite || command.mode == SceneRasterMode::IndexedSprite ||
          command.mode == SceneRasterMode::Voxel || Is_Terrain(command.mode));
     const auto* palette = opaque ? batch.tables.data() + command.paletteOffset : nullptr;
@@ -1034,7 +1066,11 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
             if (z && !Passes_Depth(command.mode, incoming, *z)) return;
             const unsigned a = readsAlpha ? *Blit_Wrap_A_Buffer(alpha + x) : 0;
             if (warp && a >= 256) return;
-            dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
+            if (command.lightStride) {
+                const auto source=batch.tables[command.paletteOffset+(batch.tables[command.shadeOffset+a]|index)];
+                dest[x]=command.Relight(static_cast<unsigned short>(source),
+                    bytes[command.lightOffset+y*command.lightStride+x]) | static_cast<unsigned short>(command.tint);
+            } else dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
             // The blitter reads the signed sample again AFTER the color store.
             if (command.depthWrite) *z = static_cast<unsigned short>(
@@ -1435,7 +1471,10 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                 } else {
                     Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
                         if (!flat && (equal ? z > depth[x] : z >= depth[x])) return;
-                        dest[x] = static_cast<unsigned short>(palette[shades[alpha[x]] | index] | command.tint);
+                        const auto source=static_cast<unsigned short>(palette[shades[alpha[x]] | index]);
+                        const auto lit=command.lightStride ? command.Relight(source,
+                            bytes[command.lightOffset+y*command.lightStride+x]) : source;
+                        dest[x] = static_cast<unsigned short>(lit | command.tint);
                         if (command.depthWrite) depth[x] = static_cast<unsigned short>(z);
                     });
                 }
@@ -2924,6 +2963,7 @@ bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
     pending.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, top) + left);
     draw.x = kept.X;
     draw.Clip_Water_Profile(int(left), int(top));
+    if (draw.lightStride) draw.lightOffset+=top*draw.lightStride+left;
     draw.y = kept.Y;
     draw.width = kept.Width;
     draw.height = kept.Height;
@@ -3707,6 +3747,7 @@ struct TerrainPacking {
                  (c.emissionPaletteOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.Emission_Table())) ||
                  (c.shadeOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.shadeOffset)))) return false;
             if (!spans) continue;
+            if (c.lightStride && !Mark(c.lightOffset,(c.height-1)*c.lightStride+c.width,size)) return false;
             for (unsigned i = c.firstRow; i < c.firstRow + unsigned(c.height); ++i) {
                 if (rows[i]) continue; // Shared diamond rows have the same source ranges.
                 if (++live > H::MaxRows) return false;
@@ -3764,6 +3805,7 @@ struct TerrainPacking {
         for (auto& draw : b.pending) {
             auto& c = draw.command;
             if (spans) c.firstRow = rows[c.firstRow];
+            if (spans && c.lightStride) c.lightOffset=remap(c.lightOffset);
             if (tables && c.mode != SceneRasterMode::ShadowSprite) {
                 if (c.emissionPaletteOffset != SpriteRasterCommand::NoShade)
                     c.emissionPaletteOffset = (palettes[Index(b, c.Emission_Table())] - 1) |
@@ -4733,6 +4775,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
+        if (facade.map && !ordered && (draw.mode==SceneRasterMode::LitSprite ||
+            draw.mode==SceneRasterMode::IndexedSprite)) Bind_Facade(command);
         if (draw.mode == SceneRasterMode::ShadowSprite && draw.indexStride)
             command.tint |= dynamicShadowOpacity << 16;
         if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||

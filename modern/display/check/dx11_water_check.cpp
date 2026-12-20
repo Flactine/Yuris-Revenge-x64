@@ -154,6 +154,21 @@ int main(int argc, char** argv)
     };
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
+    // Offset into a padded light atlas. Only the second row has a shadow.
+    const auto start=bytes.size();
+    draws[4].lightOffset=unsigned(start*4);
+    draws[4].lightStride=68;
+    bytes.resize(start+17*40,0x80808080u);
+    input.bytes=bytes;
+    CHECK(capture({},off) && off==original);
+    bytes[start+17]=0x40404040u;
+    CHECK(capture({},off));
+    CHECK((off[41*w+112]&255)<(original[41*w+112]&255));
+    CHECK(off[41*w+116]==original[41*w+116] && off[40*w+112]==original[40*w+112]);
+    CHECK(draws[4].Relight(0xff80,64)==0x83c0 && draws[4].Relight(0xffff,255)==0xffff);
+    draws[4].lightOffset=draws[4].lightStride=0;
+    bytes.resize(start);
+    input.bytes=bytes;
     WaterView detail{};
     detail.surface.relief = 0.85f;
     detail.rayX = 0.55f;

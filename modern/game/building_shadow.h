@@ -9,6 +9,20 @@ template<class T> class TRect;
 typedef TRect<int> Rect;
 class SHPStruct;
 namespace YR::Display {
+struct FacadeLight;
+struct FacadeView {
+    const FacadeLight* map{};
+    int left{}, top{};
+};
+inline thread_local FacadeView facade;
+struct FacadeScope {
+    FacadeView saved=facade;
+    explicit FacadeScope(FacadeView next) { facade=next; }
+    FacadeScope(const FacadeScope&) = delete;
+    FacadeScope& operator=(const FacadeScope&) = delete;
+    ~FacadeScope() { facade=saved; }
+};
+FacadeView Animation_Facade(const AnimClass*);
 struct BuildingSilhouette;
 bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int width, int height);
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);

@@ -132,6 +132,16 @@ struct SpriteRasterCommand {
     }
     float emission = 0; // Linear-light energy multiplier; zero never emits.
     unsigned emissionPaletteOffset = NoShade;
+    // Optional YRD1 gain plane in the immutable sprite byte snapshot.
+    unsigned lightOffset{}, lightStride{};
+    unsigned short Relight(unsigned short color, unsigned gain) const
+    {
+        const auto channel=[&](unsigned shift,unsigned limit) {
+            const unsigned value=(((color>>shift)&limit)*gain+64u)>>7;
+            return (value>limit ? limit : value)<<shift;
+        };
+        return static_cast<unsigned short>(channel(11,31)|channel(5,63)|channel(0,31));
+    }
     unsigned Emission_Table() const { return emissionPaletteOffset & ~BuildingEmission; }
 
     // Keep the low RGB565 tint zero for CPU replay of terrain.

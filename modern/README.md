@@ -161,8 +161,9 @@ share a five-minute direction to limit cache churn. The clock is local
 to the renderer and never enters saves or synchronization checks.
 
 Ground units use the same Shadows, Opacity and five-minute sun direction as
-buildings. A 1.75 scale on the projected height makes short units readable
-at tactical zoom. The DX11 vehicle pass projects the current body, turret
+buildings. SHP casters scale projected height by 1.75. VXL casters extend
+the ground ray before the 30-degree camera foreshortening to keep the
+shadow visible beyond low chassis. The DX11 vehicle pass projects the current body, turret
 and barrel geometry onto the ground before drawing the vehicle. A 512-slot
 direct cache reuses transforms for matching model, motion, frame, matrix
 and angle. Model disposal and pose resets invalidate borrowed data by
@@ -184,6 +185,14 @@ A 256-entry FIFO caches SHP runs. On a miss, the next populated frame
 bounds the compressed rows. Each SHP costs at most 512 × 512 input pixels
 and 8192 opaque runs. A separate 128-entry FIFO stores projections keyed
 by type, foundation, body and attachment frames and offsets.
+
+When YRDepth.bin contains a matching height field, Shadows also shades the
+visible building itself. A 64-entry cache stores one byte per height sample
+and refreshes it on sun angle or opacity changes. Normals use the projected
+height gradients and five samples toward the light estimate self-occlusion.
+Qualifying attachments sample the same field at their drawing position.
+Separate moving parts have no independent surface reconstruction. Missing
+height fields and construction frames retain their original surface colors.
 
 Only a new pose or angle needs projection. While finding ground contacts,
 check one roof sample per body column at least a cell (30 pixels) tall.

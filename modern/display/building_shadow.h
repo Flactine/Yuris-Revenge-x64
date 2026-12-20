@@ -83,6 +83,76 @@ struct SunRay {
         const auto ray = At(minutes);
         return {ray.x*1.75f,ray.y*1.75f};
     }
+    static SunRay Vehicle(int minutes) noexcept
+    {
+        // Low chassis otherwise project almost entirely inside their tracks.
+        // Preserve the azimuth and the vertical 30-degree foreshortening.
+        const auto ray=At(minutes);
+        const float length=std::sqrt(ray.x*ray.x+4*ray.y*ray.y);
+        const float scale=1.35f+1.25f/length;
+        return {ray.x*scale,ray.y*scale};
+    }
+};
+
+// Single-channel directional gain. Height is world Z, indexed by projected
+// SHP pixels (u = X, v = Y/2 - cos(30)*Z). Neutral outside the measured art.
+struct FacadeLight {
+    int minutes=-1, x{}, y{}, width{}, height{};
+    float opacity{};
+    std::vector<unsigned char> gain;
+
+    void Bake(BuildingDepth d, int clock, float strength=0.45f)
+    {
+        minutes=-1;
+        opacity=strength;
+        if (!d.pixels || d.width<1 || d.height<1 || d.width>512 || d.height>512) {
+            gain.clear();
+            minutes=clock;
+            return;
+        }
+        x=d.x; y=d.y; width=d.width; height=d.height;
+        gain.resize(width*height);
+        const auto ray=SunRay::At(clock);
+        const float lx=-ray.x, ly=-2*ray.y;
+        const float inv=1/std::sqrt(1+lx*lx+ly*ly);
+        const float daylight=std::clamp((450.f-std::abs(clock-720))/120.f,0.f,1.f);
+        const float power=(0.32f+0.68f*daylight)*std::clamp(strength/0.45f,0.f,1.25f);
+        struct Step { int du, dv, dz; float weight; };
+        Step steps[5]{};
+        int step=0;
+        for (const int dz:{3,7,14,26,44}) {
+            steps[step++]={int(std::round(lx*dz)),-int(std::round((0.8660254f+ray.y)*dz)),
+                dz,1.f/(4.f+0.22f*dz)};
+        }
+        // Fixed work per occupied atlas texel, only when the cached sun angle
+        // changes. No dependence on the number of objects using this type.
+        for (int j=0;j<height;++j) for (int i=0;i<width;++i) {
+            const int u=x+i,v=y+j,z=d.Height(u,v);
+            auto& out=gain[j*width+i];
+            out=128;
+            if (z<0) continue;
+            const auto diff=[&](int du,int dv) {
+                const int h=d.Height(u+du,v+dv);
+                return h<0 ? 0 : std::clamp(h-z,-4,4);
+            };
+            const float a=0.25f*(diff(2,0)-diff(-2,0));
+            const float b=0.25f*(diff(0,2)-diff(0,-2));
+            const float nx=-0.5f*a, ny=-b, nz=(std::max)(0.f,0.5f+0.8660254f*b);
+            const float direct=(std::max)(0.f,(nx*lx+ny*ly+nz)*inv /
+                std::sqrt(nx*nx+ny*ny+nz*nz));
+            // A higher sample in front of the light ray can shade this roof
+            // or wall. Use a bias for quantization and a soft penumbra.
+            float block=0;
+            for (const auto& s:steps) {
+                const int h=d.Height(u+s.du,v+s.dv);
+                block=(std::max)(block,(h-z-s.dz-1)*s.weight);
+            }
+            const float exposure=direct*(1-0.78f*(std::min)(block,1.f));
+            const float gainFactor=1+power*(0.80f*exposure-0.34f);
+            out=static_cast<unsigned char>(std::round(128*gainFactor));
+        }
+        minutes=clock;
+    }
 };
 
 struct BuildingProjection {

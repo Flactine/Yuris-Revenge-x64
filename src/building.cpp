@@ -1009,7 +1009,13 @@ using ShapePtr=std::shared_ptr<BuildingSilhouette>;
 thread_local ShadowCache<ShadowKey,ShapePtr,256> shapes;
 thread_local ShadowCache<PoseKey,Pose,128> poses;
 thread_local ShadowCache<ShadowKey,Pose,512> mobilePoses;
-thread_local std::unordered_map<const AnimClass*,uint64_t> shadowPass;
+struct AnimationPass {
+	uint64_t pass;
+	const BuildingTypeClass* type;
+	int x,y;
+};
+thread_local std::unordered_map<const AnimClass*,AnimationPass> shadowPass;
+thread_local ShadowCache<const BuildingTypeClass*,FacadeLight,64> facades;
 thread_local uint64_t passId;
 thread_local std::vector<unsigned char> atlas;
 thread_local bool triedAtlas;
@@ -1079,13 +1085,34 @@ ShapePtr Body_For(const BuildingClass& b,const void* image,int frame)
 }
 } // namespace
 
+static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
+{
+	if (!sunLight.shadows || sunLight.opacity<=0) return {};
+	const int clock=sunLight.ShadowMinutes();
+	try {
+		const auto found=facades.entries.find(&type);
+		auto& map=found==facades.entries.end() ? facades.Insert(&type) : found->second;
+		if (map.minutes!=clock || map.opacity!=sunLight.opacity) map.Bake(Depth_For(type),clock,sunLight.opacity);
+		if (!map.gain.empty()) return {&map,x+map.x,y+map.y};
+	} catch (const std::bad_alloc&) {}
+	return {};
+}
+
+FacadeView Animation_Facade(const AnimClass* anim)
+{
+	if (!sunLight.shadows) return {};
+	const auto it=shadowPass.find(anim);
+	if (it==shadowPass.end() || it->second.pass!=passId) return {};
+	const auto& a=it->second;
+	return Facade_For(*a.type,a.x,a.y);
+}
 void Begin_Building_Shadows() { ++passId; }
 void Forget_Animation_Shadow(const AnimClass* anim) { shadowPass.erase(anim); }
 bool Replaces_Animation_Shadow(const AnimClass* anim)
 {
 	if (!sunLight.shadows) return false;
 	auto it=shadowPass.find(anim);
-	return it!=shadowPass.end() && it->second==passId;
+	return it!=shadowPass.end() && it->second.pass==passId;
 }
 void Clear_Building_Shadows()
 {
@@ -1093,6 +1120,7 @@ void Clear_Building_Shadows()
 	poses.Clear();
 	mobilePoses.Clear();
 	shadowPass.clear();
+	facades.Clear();
 	std::vector<unsigned char>().swap(atlas);
 	triedAtlas=false;
 }
@@ -1172,7 +1200,7 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 			key.emplace_back(reinterpret_cast<std::uintptr_t>(art),stage,x,y);
 			parts[count]={shape.get(),x,y};
 			held[count++]=std::move(shape);
-			if (anim->Type->Shadow) shadowPass[anim]=passId;
+			shadowPass[anim]={passId,b.Class,point.X+TacticalRect.X,point.Y+TacticalRect.Y};
 		}
 	}
 	if (sunLight.opacity<=0) return;
@@ -1438,6 +1466,12 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 
 	if (cliprect.Height > 0) {
 		int shapenum = Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2;
+#if defined(YR_X64_DX11)
+		YR::Display::FacadeScope light(YR::Display::sunLight.shadows && DrawShapeShadows &&
+			shapefile==Class->ImageData && !Class->NoShadow && !IsFogged && !Map[cell].Is_Shrouded() &&
+			Visual_Character()==VISUAL_NORMAL && BState!=BSTATE_CONSTRUCTION ?
+			YR::Display::Facade_For(*Class,drawpoint.X+cliprect.X,drawpoint.Y+cliprect.Y) : YR::Display::FacadeView{});
+#endif
 		Techno_Draw_Object(shapefile, shapenum, drawpoint, cliprect, DIR_N, 256,
 		                   zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true,
 		                   Map[cell].Brightness + Class->ExtraLight, tint, zshapefile, 0, zdrawpoint);

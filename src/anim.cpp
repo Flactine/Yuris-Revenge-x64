@@ -698,6 +698,7 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				}
 			}
 			const bool visible = waterCamera.enabled && !shrouded && !IsFogged && !Type->Tiled;
+			FacadeScope light(IsBuildingAnim && !shrouded && !IsFogged ? Animation_Facade(this) : FacadeView{});
 			WaterReflectionScope reflection(visible && IsBuildingAnim && waterCamera.reflection > 0
 				? buildingWaterLines.Profile(this, point.X + cliprect.X, point.Y + cliprect.Y) : WaterProfile{});
 			WaterWakeScope wake(visible && waterCamera.waves > 0 && Type == Rule->Wake

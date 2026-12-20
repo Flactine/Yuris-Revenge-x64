@@ -156,12 +156,12 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 	};
 	static thread_local std::array<Slot,512> slots;
 	auto* vox=model.VoxLib;
-	if (!vox || !model.MotLib) return false;
+	if (!vox || !model.MotLib) return true; // Optional turret/barrel, as in the body pass.
 	const auto index=(reinterpret_cast<std::uintptr_t>(vox)>>4) ^ (unsigned(key)*2654435761u) ^ unsigned(frame);
 	auto& slot=slots[index%slots.size()];
 	if (slot.generation!=sunGeneration || slot.model!=vox || slot.motion!=model.MotLib ||
 		slot.frame!=frame || slot.minutes!=minutes || std::memcmp(&matrix,&slot.matrix,sizeof(matrix))) {
-		const auto ray=SunRay::Mobile(minutes);
+		const auto ray=SunRay::Vehicle(minutes);
 		const auto view=Get_Isometric_View_Matrix();
 		// The draw matrices already include the isometric camera. Replace
 		// its world-Z column only, retaining HVA motion, heading and pitch.
@@ -3066,7 +3066,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					break;
 				}
 			}
-			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,xdrawpoint,Get_Z_Adjust());
+			// Ground Z is independent of the body gradient and its column /
+			// cliff fudge. Match the bias used by projected SHP casters.
+			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,xdrawpoint,
+				-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height()));
 		}
 	}
 	// A clipped body has no scene command. Keep its input alive through the

@@ -39,6 +39,8 @@
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
 #include "game/building_shadow.h"
+#include "display/building_shadow.h"
+#include "draw.h"
 #include "msanim.h"
 #include "display/lighting_controls.h"
 
@@ -185,9 +187,13 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
         published.rows, published.bytes, published.tables, published.projections,
         {pixels, static_cast<std::size_t>(surface.Stride()), published.depth, published.alpha}};
-    auto* scene = raster.Render(device, context, input);
+    RasterFailure failure{};
+    auto* scene = raster.Render_Checked(device, context, input, failure);
     surface.Unlock();
-    if (!scene) return false;
+    if (!scene) {
+        std::fprintf(stderr,"Raster failed %u, commands=%zu\n",unsigned(failure),published.commands.size());
+        return false;
+    }
 
     ComPtr<ID3D11Resource> resource;
     scene->GetResource(resource.GetAddressOf());
@@ -293,7 +299,7 @@ bool Check_Bands(const Vehicle& unit, Bands bands)
 }
 
 bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    const Pixels& blank, const Pixels& expected, unsigned draws)
+    const Pixels& blank, const Pixels& expected, unsigned draws, bool writesDepth=false)
 {
     // The draw must own both the shared VPL and the mutable normals of each part.
     std::array<std::uint8_t, sizeof(VoxelPaletteTranslateTable)> vpl;
@@ -311,9 +317,21 @@ bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     }
     const bool gpu = copied && published.voxels.size() == draws
         && Compare_GPU(device, context, raster, *VisibleSurface, expected);
-    const bool publishedReplay = gpu && Read(*VisibleSurface, actual) && expected == actual;
+    // VisibleSurface is a colour copy. The live depth ring still belongs
+    // to LogicalSurface until Flush_Sprite_Batch replays the pending draw.
+    bool publishedReplay = gpu && Read(*VisibleSurface, actual);
+    if (publishedReplay && writesDepth) {
+        for (size_t i=0;i<actual.size();++i)
+            if ((actual[i]&65535)!=(expected[i]&65535) || (actual[i]>>16)!=(blank[i]>>16)) {
+                publishedReplay=false;
+                break;
+            }
+    } else if (publishedReplay) publishedReplay=expected==actual;
     Flush_Sprite_Batch();
     const bool pendingReplay = Read(*LogicalSurface, actual) && expected == actual;
+    if (!gpu || !publishedReplay || !pendingReplay)
+        std::fprintf(stderr,"Submission failed: copied=%d gpu=%d published=%d pending=%d draws=%zu\n",
+            copied,gpu,publishedReplay,pendingReplay,published.commands.size());
     std::memcpy(VoxelPaletteTranslateTable, vpl.data(), vpl.size());
     batch.frameActive = false;
     Clear_Batch();
@@ -449,7 +467,13 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     Pixels bare, expected, blank;
     auto draw = [&] {
         LogicalSurface->Fill_Rect(Area, Background);
-        DepthBuffer->Fill(0xffff);
+        // A snow tile already occupies the ground plane. A clear depth
+        // buffer alone would also pass a projection buried under the tile.
+        for (int y=0;y<Height;++y) {
+            const auto z=static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y));
+            for (int x=0;x<Width;++x)
+                DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({x,y}),1,x==32 ? 0 : z);
+        }
         AlphaBuffer->Fill(255);
         if (!Read(*LogicalSurface, blank)) return false;
         batch.frameActive = true;
@@ -478,6 +502,7 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
         for (int i = 0; i < Width*Height; ++i) {
             if (bare[i] == expected[i]) continue;
             if ((bare[i] & 65535) != Background || (bare[i] >> 16) != (expected[i] >> 16)) return false;
+            if (i%Width==32) return false;
             ++exposed;
             offset += i%Width - 48;
         }
@@ -488,6 +513,61 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     sunLight = saved;
     cell.IsMapped = mapped;
     return true;
+}
+
+bool Check_Facade(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    const auto* path=_wgetenv(L"YR_TEST_BUILDING_DEPTH");
+    if (!path) return true;
+    auto* file=_wfopen(path,L"rb");
+    if (!file) return false;
+    std::fseek(file,0,SEEK_END);
+    const auto size=std::ftell(file);
+    std::rewind(file);
+    std::vector<unsigned char> atlas(size>0 && size<=64*1024*1024 ? size : 0);
+    const auto read=std::fread(atlas.data(),1,atlas.size(),file);
+    std::fclose(file);
+    const auto field=BuildingDepth::Find(atlas,"NACNST");
+    if (read!=atlas.size() || !field.pixels) return false;
+    SHPReference art("NGCNST.SHP");
+    FacadeLight map;
+    Pixels blank, expected, morning;
+    auto draw=[&] {
+        LogicalSurface->Fill_Rect(Area, Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(255);
+        if (!Read(*LogicalSurface,blank)) return false;
+        batch.frameActive=true;
+        SpriteBatchScope sprites(LogicalSurface);
+        FacadeScope light({&map,48+map.x,40+map.y});
+        Draw_Shape(*LogicalSurface,*NormalDrawer,reinterpret_cast<ShapeSet*>(&art),0,{48,40},Area,
+            ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_ZGRAD|SHAPE_ZWRITE|SHAPE_ALPHA),
+            nullptr,-4,ZGRAD_90DEG);
+        if (batch.pending.size()==1 && batch.pending.front().command.lightStride) return true;
+        std::fprintf(stderr,"facade capture failed, loaded=%d commands=%zu mode=%d\n",
+            art.Data!=nullptr,batch.pending.size(),batch.pending.empty() ? -1 : int(batch.pending.front().command.mode));
+        return false;
+    };
+    for (int hour:{7,17}) {
+        map.Bake(field,hour*60);
+        if (!draw()) return false;
+        Flush_Sprite_Batch();
+        batch.frameActive=false;
+        Clear_Batch();
+        if (!Read(*LogicalSurface,expected) || !draw()) return false;
+        if (!Check_Submission(device,context,raster,blank,expected,0,true)) {
+            std::fprintf(stderr,"facade replay failed at %d\n",hour);
+            return false;
+        }
+        if (hour==7) morning=expected;
+    }
+    unsigned changed=0;
+    for (size_t i=0;i<expected.size();++i) {
+        if ((expected[i]>>16)!=(morning[i]>>16)) return false;
+        changed+=expected[i]!=morning[i];
+    }
+    std::printf("NACNST facade: %u changed pixels in clipped SHP, identical Z\n",changed);
+    return changed>100;
 }
 
 bool Check_Sprite_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
@@ -1225,6 +1305,7 @@ int main(int argc, char** argv)
     MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
     MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
     MixFileClass conqmd("CONQMD.MIX", &key), conquer("CONQUER.MIX", &key);
+    MixFileClass generic("GENERIC.MIX", &key);
     RulesClass rules;
     Rule = &rules;
     static ScenarioClass scenario;
@@ -1462,6 +1543,10 @@ int main(int argc, char** argv)
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, grizzly)) return 1;
     type.NoShadow = false;
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, unit)) return 1;
+    if (!Check_Facade(*device.Get(), *context.Get(), raster)) {
+        std::fputs("NACNST facade failed\n",stderr);
+        return 1;
+    }
     type.NoShadow = true;
     if (!Check_Sprite_Shadow(*device.Get(), *context.Get(), raster, "GI.SHP", true) ||
         !Check_Sprite_Shadow(*device.Get(), *context.Get(), raster, "SQD.SHP", false)) {
