@@ -1334,6 +1334,15 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             for (auto rest = i; rest < count; ++rest) batch.pending[rest].replay = false;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
+        } else if (Is_Terrain(pending.command.mode) && pending.dest==TileSurface && TileSurface &&
+                   surfaceSettings.Ground()) {
+            // Wipe_Depth resolves whole intersecting diamonds before it
+            // redraws only a subrectangle. Keep the original TMP samples
+            // for the untouched fringe, with the normal history budget.
+            pending.command.voxelY=SpriteRasterCommand::MaterializedLight;
+            pending.replay=false;
+            if (kept!=i) batch.pending[kept]=std::move(pending);
+            ++kept;
         } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed)) {
             const bool background = TileSurface && (pending.dest == TileSurface || pending.copy == TileSurface);
             if (background) {

@@ -122,13 +122,13 @@ struct SpriteRasterCommand {
     static constexpr unsigned OrderedByteLimit = 65536; // Bound the dependent walk in one dispatch.
     unsigned voxelX = 0;
     unsigned voxelY = 0;
-    // In ordinary (non-voxel, non-aliasing) SHPs the Y slot is unused.
-    // The CPU already painted this building. Only recover its light.
+    // CPU replay already painted the building or TMP. Recover only its
+    // emission or material tags, never replay color or depth a second time.
     static constexpr unsigned MaterializedLight = 0xffffffffu;
     bool Light_Only() const
     {
         return voxelY == MaterializedLight && voxelSlot == NoVoxel && !voxelX &&
-            (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite);
+            (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite || Is_Terrain(mode));
     }
     float emission = 0; // Linear-light energy multiplier; zero never emits.
     unsigned emissionPaletteOffset = NoShade;

@@ -27,6 +27,7 @@
 #include "game/menu_blit.h"
 #include "game/water_impacts.h"
 #include "display/local_lights.h"
+#include "display/water_settings.h"
 #include "display/building_shadow.h"
 #include "game/building_shadow.h"
 
@@ -328,6 +329,17 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         light[127] = light[255] = 0;
         CHECK(captureTile(pixels, 40, 2) && tile.Unlock());
     }
+    // A placement clears Z in only part of a retained diamond. Keep its
+    // material for the untouched fringe, but never repeat a CPU write.
+    surfaceSettings.relief=1;
+    {
+        SpriteAccessScope cut(&tile,{68,view.Y,2,1});
+    }
+    CHECK(batch.pending.size()==2 && batch.pending[0].command.Light_Only() &&
+          batch.pending[1].command.Light_Only());
+    CHECK(tile.Put_Pixel({68,view.Y},0x5678));
+    CHECK(tile.Get_Pixel({68,view.Y})==0x5678 && batch.pending.size()==2);
+    surfaceSettings.relief=0;
     // A flat diamond paints index zero. The overlapping extra skips
     // zero, then a read-only shadow fails at equal Z on both surfaces.
     CHECK(start());

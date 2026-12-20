@@ -173,6 +173,20 @@ int main(int argc, char** argv)
     detail.surface.relief = 0.85f;
     detail.rayX = 0.55f;
     detail.rayY = 0.75f;
+    // Resolve a strip on the CPU before a placement redraw. Its unedited
+    // fringe must look identical, while new CPU pixels remain untouched.
+    input.commands=std::span(&draws[1],1);
+    CHECK(capture(detail,waves));
+    for (unsigned y=0;y<h;++y) std::fill_n(background.data()+y*w,32,0x2210);
+    draws[1].voxelY=SpriteRasterCommand::MaterializedLight;
+    CHECK(draws[1].Light_Only() && capture(detail,pan) && pan==waves);
+    background[80*w+15]=0xffff;
+    CHECK(capture(detail,pan) && capture({},off));
+    CHECK(pan[80*w+15]==off[80*w+15] && (pan[80*w+15]&0xffffff)==0xffffff);
+    CHECK(pan[80*w+16]==waves[80*w+16]);
+    std::fill(background.begin(),background.end(),0);
+    draws[1].voxelY=0;
+    input.commands=draws;
     CHECK(capture(detail,waves) && waves != original);
     CHECK(waves[85*w+88]==original[85*w+88] && waves[120*w+35]==original[120*w+35]); // water and coast
     detail.x=5; detail.y=4;

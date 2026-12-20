@@ -714,7 +714,16 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                     const uint depth = writesTerrainZ ? ReadByte(data.depthOffset + pixel) : 0u;
                     uint before = colorDepth[offset];
                     uint tile = tables[command.paletteOffset + tableIndex];
-                    colorDepth[offset] = Terrain_Apply_Pixel(before, tile, uint(command.baseZ), depth, writesTerrainZ);
+                    // A dirty rectangle can consume a larger TMP dependency
+                    // on the CPU. Its unedited pixels still need terrain
+                    // detail. Reject later edits and never repaint the base.
+                    bool materialOnly = command.voxelY == 0xffffffffu;
+                    if (materialOnly) {
+                        if ((before & 65535u) != tile ||
+                            (writesTerrainZ && ((uint(command.baseZ) + depth) & 65535u) != (before >> 16))) continue;
+                    } else {
+                        colorDepth[offset] = Terrain_Apply_Pixel(before, tile, uint(command.baseZ), depth, writesTerrainZ);
+                    }
                     [branch] if ((nativePlanes & 16u) &&
                             (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))) {
                         // TMP land type, not a screen-wide colour key. Only mixed
@@ -735,7 +744,7 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                         }
                         waterPlane[offset] = alpha ? tag : 0u;
                     }
-                    Emission(offset, 0, 0, 0);
+                    if (!materialOnly) Emission(offset, 0, 0, 0);
                 }
             } else {
                 const bool rawEffect = data.pixelCount != 0u && (command.mode == ShadowMode ||
