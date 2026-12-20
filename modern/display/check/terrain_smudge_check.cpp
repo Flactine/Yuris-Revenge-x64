@@ -1896,6 +1896,25 @@ struct Fixture {
             }
             std::printf("Building NACNST at 11h opaque=%u feathered=%u sharedRear=%u\n",opaqueDay,edge,sharedRear);
             CHECK(opaqueDay>100 && edge>50 && sharedRear<100);
+            // Inspect the exposed front of the yard. Long parallel streaks
+            // produce many crossings even when total shaded area looks right.
+            for (int minute : {480,660,720}) {
+                CHECK(projected.Project(base,minute,{&attachment,1},depth));
+                unsigned solid=0, most=0;
+                for (int v=55;v<130;++v) {
+                    unsigned crossings=0;
+                    bool previous=false;
+                    for (int u=15;u<150;++u) {
+                        const bool shaded=coverage(projected,u,v)>100;
+                        if (shaded) ++solid;
+                        if (shaded!=previous) ++crossings;
+                        previous=shaded;
+                    }
+                    most=(std::max)(most,crossings);
+                }
+                std::printf("Building NACNST at %d min solid=%u max crossings=%u\n",minute,solid,most);
+                CHECK(solid>500 && most<=4);
+            }
         }
         CCFileClass pal("ISOTEM.PAL");
         unsigned char values[768];

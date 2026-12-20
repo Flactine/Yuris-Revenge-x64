@@ -34,8 +34,10 @@ int main(int argc, char** argv)
             CHECK(j+mask.y<raw.tops[col] || j+mask.y>raw.bottoms[col]);
     }
     CHECK(mask.Project(raw,1080) && mask.x < -80);
-    CHECK(mask.Project(raw,720) && mask.width>40 && mask.y+mask.height>25);
-    CHECK(mask.y>=-4); // no fixed rear extrusion at noon
+    CHECK(mask.Project(raw,720) && mask.width>40);
+    // Even the contour fallback must start at row + height*cos(30),
+    // not at the front of the foundation. This strip ends above y=0.
+    CHECK(mask.y>=-40 && mask.y<=-32 && mask.y+mask.height<=1);
     const auto noon=mask.mask;
     const BuildingPart duplicate{&raw,0,0};
     CHECK(mask.Project(raw,720,{&duplicate,1}) && mask.mask==noon);
@@ -55,6 +57,17 @@ int main(int argc, char** argv)
     CHECK(!BuildingDepth::Find(atlas,"bad").pixels);
     CHECK(!BuildingDepth::Find(std::span(atlas).first(39),"MCV").pixels);
     CHECK(mask.Project(raw,720,{},depth) && mask.y<-50);
+    // One absent texel in a level roof must not cast a long ray of its own.
+    std::array<unsigned char,8> heights;
+    heights.fill(41);
+    const BuildingDepth roof{-2,-104,4,2,heights.data()};
+    CHECK(mask.Project(raw,480,{},roof));
+    const auto intact=mask;
+    heights[1]=0;
+    CHECK(mask.Project(raw,480,{},roof));
+    CHECK(mask.x==intact.x && mask.y==intact.y && mask.width==intact.width && mask.mask==intact.mask);
+    heights[1]=1; // A measured ground sample stays on the ground.
+    CHECK(mask.Project(raw,480,{},roof) && mask.mask!=intact.mask);
     bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

@@ -162,7 +162,16 @@ bounds the compressed rows. Each SHP costs at most 512 × 512 input pixels
 and 8192 opaque runs. A separate 128-entry FIFO stores projections keyed
 by type, foundation, body and attachment frames and offsets.
 
-Only a new pose or angle needs projection. At most 512 Ki opaque samples
+Only a new pose or angle needs projection. While finding ground contacts,
+check one roof sample per body column at least a cell (30 pixels) tall.
+If half or more of at least eight valid roof samples are effectively at
+ground level, use a continuous contour lower bound, retaining higher
+measured details. Otherwise a missing sample can borrow height from its
+four immediate neighbours. This avoids sending isolated missing samples
+to the front of the foundation. Measured and estimated heights share
+the same 30° back-projection. Neither step scans unrelated buildings.
+
+At most 512 Ki opaque samples
 contribute to a mask of up to 256 KiB. Only the highest sample at a ground
 contact needs a sweep (up to 128 steps). The union receives a separable
 filter and one silhouette cut to prevent fixed fringes or double shading.

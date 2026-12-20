@@ -92,6 +92,9 @@ struct BuildingProjection {
             right=(std::max)(right,part.x+part.shape->left+part.shape->width);
         }
         if (left < -range || right>range) return false;
+        // Sample the roof line while computing the footprint. Coverage alone
+        // does not imply usable depth: a broad roof may decode as floor.
+        int tall=0, flat=0;
         for (int u=left; u<right; ++u) {
             const int g=std::clamp(u,1-2*body.half,2*body.half-1);
             const int front=body.Front(g);
@@ -99,7 +102,15 @@ struct BuildingProjection {
             const int c=u-body.left;
             const int foot=c>=0 && c<body.width ? body.bottoms[c] : middle;
             ground[u+range]=std::clamp(foot,middle,front);
+            if (depth.pixels && c>=0 && c<body.width && foot-body.tops[c]>=30) {
+                const int z=depth.Height(u,body.tops[c]);
+                if (z>=0) {
+                    ++tall;
+                    if (z<3) ++flat;
+                }
+            }
         }
+        const bool weakRoof=tall>=8 && 2*flat>=tall;
         std::array<int,255> sx, sy, drop;
         for (int z=0; z<=254; ++z) {
             sx[z]=int(std::round(z*dx));
@@ -117,14 +128,26 @@ struct BuildingProjection {
             for (const auto& run:shape.runs) {
                 const int row=run.y+oy;
                 for (int u=run.x+ox; u<run.end+ox; ++u) {
-                    int base=ground[u+range];
                     int z=depth.Height(u,row);
-                    if (z<0) {
-                        // Part of a 2D column's apparent height is ground depth.
-                        z=std::clamp(int((base-row)*(0.70f/cos30)),0,192);
-                    } else {
-                        base=row+drop[z];
+                    if (z<0 && depth.pixels && !weakRoof) {
+                        // Use the same local surface across a one-pixel hole.
+                        // Zero height is a valid sample, not a missing value.
+                        int sum=0, count=0;
+                        auto add=[&](int h) { if (h>=0) { sum+=h; ++count; } };
+                        add(depth.Height(u-1,row));
+                        add(depth.Height(u+1,row));
+                        add(depth.Height(u,row-1));
+                        add(depth.Height(u,row+1));
+                        if (count) z=(sum+count/2)/count;
                     }
+                    if (z<0 || weakRoof) {
+                        // Reserve a third of apparent height for ground depth.
+                        // Apply the same lower bound across an unreliable roof
+                        // instead of extruding isolated holes to the front edge.
+                        const int rise=ground[u+range]-row;
+                        z=(std::max)(z,std::clamp(int(rise*(0.67f/cos30)),0,192));
+                    }
+                    const int base=row+drop[z];
                     if (z<3) continue; // Ignore floor quantization and flat concrete.
                     const int px=u+sx[z], py=base+sy[z];
                     if (samples.size()>=512*1024) return false;
