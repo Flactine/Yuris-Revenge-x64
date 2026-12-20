@@ -977,10 +977,18 @@ YR::Display::WaterProfile YR::Display::Building_Profile(const BuildingTypeClass&
 	// Some yards leave a water apron inside the footprint. Bound the tip by
 	// the normal body, never by the clipped draw or an animated crane.
 	const auto* art = static_cast<const SHPStruct*>(type.ImageData);
-	if (!type.IsVoxel && art && art->Flags != -1 && art->Get_Count() > 0) {
+	// MIX-backed SHPs are references even after Draw_Shape loads them.
+	// GetFrameBounds resolves both forms, including before the first draw.
+	if (!type.IsVoxel && art && art->Get_Count() > 0) {
 		const Rect bounds = art->GetFrameBounds(0);
 		const int bottom = bounds.Y + bounds.Height - art->Get_Height() / 2 - 1;
-		if (bounds.Is_Valid() && bottom > 0) profile.y = (std::min)(profile.y, bottom);
+		if (bounds.Is_Valid() && bottom > 0 && bottom < profile.y) {
+			profile.y = bottom;
+			// Dock pilings can extend below the deck. Snap inward by at
+			// most half a projected grid step, never out into open water.
+			if (type.Naval && bottom >= 15)
+				profile.y = (std::min)(bottom, (bottom + 7) / 15 * 15);
+		}
 	}
 	return profile;
 }

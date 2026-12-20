@@ -1280,16 +1280,48 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
             std::vector<unsigned> base(w*h, 0xffff0000u), lighting(w*h, 127), contour(w*h);
             // Use the yard body's real lower bound for both the base and its
             // separately cropped crane. The wake must retain its own phase.
-            const auto bodyArt = load(CCFileClass("NTYARD.SHP").Is_Available() ? "NTYARD.SHP" : "NGYARD.SHP");
+            const char* bodyName = CCFileClass("NTYARD.SHP").Is_Available() ? "NTYARD.SHP" : "NGYARD.SHP";
+            const auto bodyArt = load(bodyName);
             if (bodyArt.empty()) return false;
             buildingType->Size = BSIZE_44;
             buildingType->ZHeight = 10;
+            buildingType->Naval = true;
             buildingType->ImageData = bodyArt.data();
             const auto yardProfile = Building_Profile(*buildingType).At(160, 120);
+            // FileSystem::LoadFile returns SHPReference for .SHP even when
+            // as_shape is false. Animation binding can precede the first draw.
+            SHPReference reference(bodyName);
+            buildingType->ImageData = &reference;
+            const auto beforeDraw = Building_Profile(*buildingType).At(160, 120);
+            reference.Load();
+            const auto afterDraw = Building_Profile(*buildingType).At(160, 120);
             buildingType->ImageData = nullptr;
-            if (yardProfile.x != 160 || yardProfile.y <= 120 || yardProfile.y > 239 || yardProfile.wall != 150)
+            buildingType->Naval = false;
+            if (!reference.Loaded || beforeDraw.y != yardProfile.y || afterDraw.y != yardProfile.y ||
+                yardProfile.x != 160 || yardProfile.y <= 120 || yardProfile.y >= 239 || yardProfile.wall != 150) {
+                std::fprintf(stderr, "FAIL yard waterline raw %d, reference %d, loaded %d\n",
+                    yardProfile.y, beforeDraw.y, afterDraw.y);
                 return false;
-            std::printf("PASS yard corner %d,%d, wall %d\n", yardProfile.x, yardProfile.y, yardProfile.wall);
+            }
+            // Compare against actual deck pixels away from the protruding
+            // pilings. A reference matching the raw frame alone is insufficient.
+            if (!mask.Fill(0)) return false;
+            Draw_Shape(mask, outline, reinterpret_cast<const ShapeSet*>(&reference), 0, {160, 120}, bounds,
+                ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER));
+            if (!Read(mask, contour)) return false;
+            int maxGap = 0;
+            for (int dx : {-42, -28, 28, 42}) {
+                const int edge = afterDraw.y - std::abs(2 * dx + 1) / 4;
+                int deck = h - 1;
+                while (deck >= 0 && !(contour[deck * w + afterDraw.x + dx] & 65535u)) --deck;
+                if (deck < 0 || std::abs(edge - deck) > 2) {
+                    std::fprintf(stderr, "FAIL yard column %d: expected deck %d, waterline %d\n", dx, deck, edge);
+                    return false;
+                }
+                maxGap = (std::max)(maxGap, 2 * (edge - deck));
+            }
+            std::printf("PASS yard corner %d,%d, wall %d, sampled gap <= %d px\n",
+                yardProfile.x, yardProfile.y, yardProfile.wall, maxGap);
             const auto checkWaterArt = [&](const char* name, bool wake) {
                 const auto data = load(name);
                 if (data.empty()) return false;
