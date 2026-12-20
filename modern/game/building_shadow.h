@@ -8,7 +8,14 @@ class Point2D;
 template<class T> class TRect;
 typedef TRect<int> Rect;
 class SHPStruct;
+class ShapeSet;
 namespace YR::Display {
+struct FactoryArt {
+    const ShapeSet* body{};
+    const ShapeSet* under{};
+    bool roof{};
+};
+FactoryArt Factory_Art(const BuildingClass&);
 struct FacadeLight;
 struct FacadeView {
     const FacadeLight* map{};
@@ -23,6 +30,7 @@ struct FacadeScope {
     ~FacadeScope() { facade=saved; }
 };
 FacadeView Animation_Facade(const AnimClass*);
+FacadeView Building_Facade(const BuildingClass&, const void* image, int x, int y);
 struct BuildingSilhouette;
 bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int width, int height);
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);

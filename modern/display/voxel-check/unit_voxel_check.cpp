@@ -515,6 +515,66 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     return true;
 }
 
+bool Check_Factory_Exit(HouseClass& owner, Vehicle& product)
+{
+    const auto saved=sunLight;
+    sunLight.shadows=true;
+    sunLight.opacity=0.45f;
+    const bool checkDepth=_wgetenv(L"YR_TEST_BUILDING_DEPTH") && CCFileClass("YRDepth.bin").Is_Available();
+    SHPReference idle("GGWEAP.SHP"), ground("GGWEAP_2.SHP"), floor("GGWEAP_1.SHP"),
+        roof("GGWEAP_3.SHP"), rear("GGWEAP_4.SHP");
+    BuildingTypeClass type("GAWEAP");
+    type.IsVoxel=type.NoShadow=false;
+    type.MaxStrength=1000;
+    type.ImageData=&idle;
+    type.ImageAllocated=false;
+    type.DeployingAnim=reinterpret_cast<ShapeSet*>(&ground);
+    type.UnderDoorAnim=reinterpret_cast<ShapeSet*>(&floor);
+    type.RoofDeployingAnim=reinterpret_cast<ShapeSet*>(&roof);
+    type.UnderRoofDoorAnim=reinterpret_cast<ShapeSet*>(&rear);
+    BuildingClass b;
+    b.Class=&type;
+    b.House=&owner;
+    b.ActuallyPlacedOnMap=true;
+    b.IsInLimbo=b.IsFogged=false;
+    b.BState=BSTATE_IDLE;
+    b.Strength=1000;
+    b.CurrentMission=MISSION_GUARD;
+    b.Animation.Set_Stage(0);
+    if (!Replaces_Building_Shadow(b,&idle,0) || Factory_Art(b).body) return false;
+    const auto light=Building_Facade(b,&idle,48,40);
+    if (checkDepth && !light.map) return false;
+    b.CurrentMission=MISSION_UNLOAD;
+    b.link_RadioLinks.Resize(1);
+    b.link_RadioLinks[0]=&product;
+    auto& unitType=*product.Class;
+    const bool oldJump=unitType.JumpJet, oldHover=unitType.BalloonHover;
+    for (int mode:{0,1,2}) {
+        unitType.JumpJet=mode==1;
+        unitType.BalloonHover=mode==2;
+        const auto a=Factory_Art(b);
+        if (a.roof!=(mode!=0) || a.body!=(mode ? type.RoofDeployingAnim : type.DeployingAnim) ||
+            a.under!=(mode ? type.UnderRoofDoorAnim : type.UnderDoorAnim)) return false;
+        for (const auto* layer:{a.body,a.under}) {
+            const auto view=Building_Facade(b,layer,48,40);
+            if (view.map!=light.map || view.left!=light.left || view.top!=light.top ||
+                !Replaces_Building_Shadow(b,layer,0) || !Replaces_Building_Shadow(b,layer,1)) return false;
+        }
+    }
+    unitType.JumpJet=oldJump;
+    unitType.BalloonHover=oldHover;
+    b.link_RadioLinks[0]=nullptr;
+    b.CurrentMission=MISSION_GUARD;
+    if (Building_Facade(b,&ground,48,40).map || Replaces_Building_Shadow(b,&ground,0) ||
+        !Replaces_Building_Shadow(b,&idle,0)) return false;
+    b.IsInLimbo=true;
+    type.ImageData=nullptr;
+    Clear_Building_Shadows();
+    sunLight=saved;
+    std::puts("Factory exit: ground and roof shadows, shared facade, return to idle");
+    return true;
+}
+
 bool Check_Facade(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
 {
     const auto* path=_wgetenv(L"YR_TEST_BUILDING_DEPTH");
@@ -1543,6 +1603,10 @@ int main(int argc, char** argv)
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, grizzly)) return 1;
     type.NoShadow = false;
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, unit)) return 1;
+    if (!Check_Factory_Exit(owner,grizzly)) {
+        std::fputs("Factory exit failed\n",stderr);
+        return 1;
+    }
     if (!Check_Facade(*device.Get(), *context.Get(), raster)) {
         std::fputs("NACNST facade failed\n",stderr);
         return 1;

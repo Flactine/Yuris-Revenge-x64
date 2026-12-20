@@ -8280,6 +8280,10 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				shapefile,shapenum,RTTI==RTTI_INFANTRY))
 			shadow=false;
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
+		YR::Display::FacadeScope light(body && shadow && YR::Display::sunLight.shadows &&
+			!shrouded && visual==VISUAL_NORMAL ?
+			YR::Display::Building_Facade(*static_cast<const BuildingClass*>(this),shapefile,
+				drawpoint.X+rect.X,drawpoint.Y+rect.Y) : YR::Display::FacadeView{});
 		if (body && shadow && !shrouded && visual == VISUAL_NORMAL &&
 			YR::Display::Replaces_Building_Shadow(*static_cast<const BuildingClass*>(this),shapefile,shapenum))
 			shadow = false;

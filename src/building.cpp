@@ -1072,18 +1072,49 @@ ShapePtr Shape_For(const void* image,int frame,int w,int h)
 	return result;
 }
 
+// The factory swaps the whole sprite when unloading. Both replacement
+// layers use the idle canvas origin, including the separate roof exit.
+bool Factory_Layer(const BuildingClass& b,const void* image)
+{
+	const auto& t=*b.Class;
+	return b.Mission==MISSION_UNLOAD && image && (image==t.DeployingAnim ||
+		image==t.RoofDeployingAnim || image==t.UnderDoorAnim ||
+		image==t.UnderRoofDoorAnim || image==t.DoorAnim);
+}
+
 ShapePtr Body_For(const BuildingClass& b,const void* image,int frame)
 {
 	const auto& type=*b.Class;
 	const bool buildup=b.BState==BSTATE_CONSTRUCTION;
 	if (!image || type.IsVoxel || type.NoShadow || type.IsGate || type.IsLaserFence || type.IsFirestormWall ||
 		(!buildup && !b.ActuallyPlacedOnMap) || b.IsFogged || b.IsInLimbo ||
-		(b.Mission==MISSION_UNLOAD && (type.RoofDeployingAnim || type.DeployingAnim)) ||
-		image!=(buildup ? type.BuildupData : type.ImageData) ||
+		(image!=(buildup ? type.BuildupData : type.ImageData) && (buildup || !Factory_Layer(b,image))) ||
 		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return {};
 	return Shape_For(image,frame,type.Width(),type.Height(false));
 }
 } // namespace
+
+FactoryArt Factory_Art(const BuildingClass& b)
+{
+	if (b.Mission!=MISSION_UNLOAD) return {};
+	const auto* product=b.RadioLinkCount() ? b.FUN_0065AD40(0) : nullptr;
+	const auto* type=product ? product->Techno_Type_Class() : nullptr;
+	const bool roof=type && (type->JumpJet || type->BalloonHover);
+	const auto& t=*b.Class;
+	return {roof ? t.RoofDeployingAnim : t.DeployingAnim,
+		roof ? t.UnderRoofDoorAnim : t.UnderDoorAnim,roof};
+}
+
+static int Factory_Door_Frame(const BuildingClass& b)
+{
+	const int stages=b.Class->DoorStages;
+	if (stages<=0) return 0;
+	int frame=int(b.Door.Percent_Complete()*stages);
+	if (b.Door.Is_Door_Closing()) frame=stages-frame;
+	if (b.Door.Is_Door_Closed()) frame=0;
+	return std::clamp(frame,0,stages-1) +
+		(b.Class->IsDamagedDoor && b.HealthRatio<=Rule->ConditionYellow ? stages : 0);
+}
 
 static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 {
@@ -1096,6 +1127,13 @@ static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 		if (!map.gain.empty()) return {&map,x+map.x,y+map.y};
 	} catch (const std::bad_alloc&) {}
 	return {};
+}
+
+FacadeView Building_Facade(const BuildingClass& b,const void* image,int x,int y)
+{
+	if (!image || b.IsFogged || b.BState==BSTATE_CONSTRUCTION || b.Class->NoShadow ||
+		(image!=b.Class->ImageData && !Factory_Layer(b,image))) return {};
+	return Facade_For(*b.Class,x,y);
 }
 
 FacadeView Animation_Facade(const AnimClass* anim)
@@ -1127,6 +1165,13 @@ void Clear_Building_Shadows()
 
 bool Replaces_Building_Shadow(const BuildingClass& b, const void* image, int frame)
 {
+	// Door layers are included in the factory's single projected mask.
+	if (Factory_Layer(b,image) && (image==b.Class->UnderDoorAnim ||
+		image==b.Class->UnderRoofDoorAnim || image==b.Class->DoorAnim)) {
+		const auto art=Factory_Art(b);
+		image=art.body ? art.body : b.Class->ImageData;
+		frame=b.Shape_Number();
+	}
 	return sunLight.shadows && NormalDrawer && Body_For(b,image,frame);
 }
 
@@ -1170,7 +1215,8 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 	if (!NormalDrawer || b.IsFogged || b.IsInLimbo ||
 		Map[b.Center_Coord().As_Cell()].Is_Shrouded() || b.Visual_Character()!=VISUAL_NORMAL) return;
 	const bool buildup=b.BState==BSTATE_CONSTRUCTION;
-	const void* image=buildup ? b.Class->BuildupData : b.Class->ImageData;
+	const auto factory=buildup ? FactoryArt{} : Factory_Art(b);
+	const void* image=buildup ? b.Class->BuildupData : factory.body ? factory.body : b.Class->ImageData;
 	const int frame=b.Shape_Number();
 	const auto body=Body_For(b,image,frame);
 	if (!body) return;
@@ -1180,10 +1226,22 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 	key.clear();
 	key.emplace_back(reinterpret_cast<std::uintptr_t>(image),frame,body->half,body->tip);
 	key.emplace_back(reinterpret_cast<std::uintptr_t>(b.Class),buildup,0,0);
-	std::array<BuildingPart,BANIM_COUNT> parts;
-	std::array<ShapePtr,BANIM_COUNT> held;
+	std::array<BuildingPart,BANIM_COUNT+2> parts;
+	std::array<ShapePtr,BANIM_COUNT+2> held;
 	size_t count=0;
 	if (!buildup) {
+		if (b.Mission==MISSION_UNLOAD) {
+			const auto attach=[&](const ShapeSet* layer,int stage) {
+				if (!layer || stage<0 || stage>=layer->Get_Count()/2) return;
+				auto shape=Shape_For(layer,stage,1,1);
+				if (!shape) return;
+				key.emplace_back(reinterpret_cast<std::uintptr_t>(layer),stage,0,0);
+				parts[count]={shape.get(),0,0};
+				held[count++]=std::move(shape);
+			};
+			if (factory.under) attach(factory.under,b.HealthRatio<=Rule->ConditionYellow);
+			if (b.Class->DoorAnim) attach(b.Class->DoorAnim,Factory_Door_Frame(b));
+		}
 		// The 21 fixed attachment slots are authoritative after load, capture,
 		// replay seeks and replacement. Never scan the global animation list.
 		for (auto* anim:b.Anims) {
@@ -1386,6 +1444,10 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 
 	Point2D zdrawpoint(198, 446);
 	int zadjust = Class->NormalZAdjust;
+#if defined(YR_X64_DX11)
+	const auto factory=YR::Display::Factory_Art(*this);
+	const bool air_product=factory.roof;
+#else
 	bool air_product = false;
 	if (Mission == MISSION_UNLOAD) {
 		TechnoClass *product = FUN_0065AD40(0);
@@ -1394,6 +1456,7 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 		}
 	}
 
+#endif
 	WORD tint = 0;
 	if (Airstrike != NULL) {
 		BYTE red = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
@@ -1443,6 +1506,12 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 		return;
 	}
 
+#if defined(YR_X64_DX11)
+	if (factory.body) {
+		shapefile=factory.body;
+		zadjust=air_product ? -40 : -20;
+	}
+#else
 	if (Mission == MISSION_UNLOAD &&
 	    ((air_product && Class->RoofDeployingAnim != NULL) || (!air_product && Class->DeployingAnim != NULL))) {
 		if (air_product) {
@@ -1454,6 +1523,7 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 		}
 	}
 
+#endif
 	MissionType mission = Mission;
 	if (mission != MISSION_CONSTRUCTION && mission != MISSION_DECONSTRUCTION) {
 		zdrawpoint += Class->ZShapePointMove;
@@ -1466,12 +1536,6 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 
 	if (cliprect.Height > 0) {
 		int shapenum = Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2;
-#if defined(YR_X64_DX11)
-		YR::Display::FacadeScope light(YR::Display::sunLight.shadows && DrawShapeShadows &&
-			shapefile==Class->ImageData && !Class->NoShadow && !IsFogged && !Map[cell].Is_Shrouded() &&
-			Visual_Character()==VISUAL_NORMAL && BState!=BSTATE_CONSTRUCTION ?
-			YR::Display::Facade_For(*Class,drawpoint.X+cliprect.X,drawpoint.Y+cliprect.Y) : YR::Display::FacadeView{});
-#endif
 		Techno_Draw_Object(shapefile, shapenum, drawpoint, cliprect, DIR_N, 256,
 		                   zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true,
 		                   Map[cell].Brightness + Class->ExtraLight, tint, zshapefile, 0, zdrawpoint);
@@ -1559,6 +1623,9 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 		if (Door.Is_Door_Closed() || Door.Is_Door_Opening()
 			|| Door.Is_Door_Closing() || Door.Is_Door_Open()) {
 
+#if defined(YR_X64_DX11)
+			const int shapenum=YR::Display::Factory_Door_Frame(*this);
+#else
 			int shapenum = (int)(Door.Percent_Complete() * Class->DoorStages);
 			if (Door.Is_Door_Closing()) {
 				shapenum = Class->DoorStages - shapenum;
@@ -1577,6 +1644,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				shapenum += Class->DoorStages;
 			}
 
+#endif
 			int zadjust = -5 - Tactical::Z_Lepton_To_Pixel(Height);
 			Techno_Draw_Object(Class->DoorAnim, shapenum, xy, rect, DIR_N,
 				256, zadjust, ZGRAD_GROUND, false, Map[cell].Brightness);
