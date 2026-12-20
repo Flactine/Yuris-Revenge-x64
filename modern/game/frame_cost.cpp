@@ -11,6 +11,7 @@
 #include <vector>
 #include "save_cost.h"
 #include <windows.h>
+#include "debug_log.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -90,7 +91,12 @@ struct DiagnosticWindow {
     unsigned long long session{}, since{};
     long long threshold{}, frequency{};
     Local::Options options{};
-    FILE* output{};
+    FILE* external{};
+    bool unified{};
+    bool Enabled() const { return external || unified; }
+    FILE* Stream(YR::DebugLog::Section& block) const {
+        return unified ? block.Open("diagnostics") : external;
+    }
     bool owned{};
 
     void Add(Stage stage, long long ticks,long long before) {
@@ -106,7 +112,10 @@ struct DiagnosticWindow {
         e.slow += ticks >= threshold;
     }
     void Emit(unsigned long long now) {
-        if (!output || !frames) return;
+        if (!Enabled() || !frames) return;
+        YR::DebugLog::Section block;
+        auto* output=Stream(block);
+        if (!output) return;
         std::fprintf(output,"performance: revision=1 pid=%u start_tick=%llu state=active window_ms=%llu sampled_frames=%u scopes=%u\n",
             pid,session,now-since,frames,used);
         for (unsigned i=0; i<used; ++i) {
@@ -142,14 +151,15 @@ struct DiagnosticWindow {
         Local::audioDue=false;
         audioReports=0;
         audioTick=0;
-        if (!output) return;
+        if (!Enabled()) return;
         Emit(GetTickCount64());
         Local::sampleDraw=false;
         sampler.Stop();
         sampledTypes.clear();
         types.clear();
-        if (owned) std::fclose(output);
-        output=nullptr;
+        if (owned) std::fclose(external);
+        external=nullptr;
+        unified=false;
         owned=false;
     }
     void Begin(unsigned frame) {
@@ -215,9 +225,10 @@ struct Report {
     void WriteCadence() {
         if (!intervalBytes) return;
         FILE* out = nullptr;
-        if (_wfopen_s(&out, cadence, L"ab") == 0) {
+        YR::DebugLog::Section block;
+        if (unified ? (out=block.Open("cadence"))!=nullptr : _wfopen_s(&out, cadence, L"ab") == 0) {
             std::fseek(out, 0, SEEK_END);
-            if (std::ftell(out) == 0)
+            if (unified || std::ftell(out) == 0)
                 std::fputs("pid,match,frame,hud_interval_us,frame_us,capture_close_us,input_us,render_us,logic_us,"
                     "work_us,sync_us,presents,present_interval_us,present_us,submit_us,scene_raster_us,auto_save_us,"
                     "borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,"
@@ -225,7 +236,7 @@ struct Report {
                     "terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,"
                     "terrain_reclaimed_rows,terrain_reclaimed_words\n", out);
             const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
-            if (std::fclose(out) == 0 && wrote) {
+            if ((unified ? block.Close() : std::fclose(out) == 0) && wrote) {
                 intervalBytes = 0;
                 return;
             }
@@ -286,7 +297,17 @@ struct Report {
     wchar_t path[MAX_PATH]{};
     unsigned untilFlush{};
 
+    bool unified{};
     Report() {
+        if (YR::DebugLog::enabled) {
+            LARGE_INTEGER hz{};
+            if (QueryPerformanceFrequency(&hz)) {
+                frequency=hz.QuadPart;
+                unified=true;
+                untilFlush=600;
+            }
+            return;
+        }
         DWORD length = GetEnvironmentVariableW(L"YR_X64_FRAME_COST", path, MAX_PATH);
         LARGE_INTEGER f{};
         if (length >= MAX_PATH || !QueryPerformanceFrequency(&f)) return;
@@ -341,12 +362,13 @@ struct Report {
     void WriteFiles() {
         if (!fileCount) return;
         FILE* out = nullptr;
-        if (_wfopen_s(&out, files, L"a") != 0) {
+        YR::DebugLog::Section block;
+        if (unified ? !(out=block.Open("save-cost")) : _wfopen_s(&out, files, L"a") != 0) {
             OutputDebugStringA("YR_X64_FRAME_COST: cannot append save timings\n");
             return;
         }
         fseek(out, 0, SEEK_END);
-        if (ftell(out) == 0) {
+        if (unified || ftell(out) == 0) {
             std::fputs("pid,match,frame,in_frame,operation,success,total_us", out);
             for (const char* name : fileStages) fprintf(out, ",%s_us", name);
             std::fputs(",writes,full_blocks,multi_writes,multi_blocks,max_blocks,compressed,checked,decoded\n", out);
@@ -381,18 +403,19 @@ struct Report {
             next[-1] = '\n';
             std::fwrite(row, 1, size_t(next - row), out);
         }
-        std::fclose(out);
+        if (!unified) std::fclose(out);
         fileCount = 0;
     }
     void WriteDetails() {
         if (!used) return;
         FILE* out = nullptr;
-        if (_wfopen_s(&out, details, L"a") != 0) {
+        YR::DebugLog::Section block;
+        if (unified ? !(out=block.Open("long-frames")) : _wfopen_s(&out, details, L"a") != 0) {
             OutputDebugStringA("YR_X64_FRAME_COST: cannot append long frames\n");
             return;
         }
         fseek(out, 0, SEEK_END);
-        if (ftell(out) == 0) {
+        if (unified || ftell(out) == 0) {
             std::fputs("pid,match,frame", out);
             for (auto name : names) fprintf(out, ",%s_us", name);
             for (auto name : counters) fprintf(out, ",%s", name);
@@ -418,7 +441,7 @@ struct Report {
             next[-1] = '\n';
             std::fwrite(row, 1, next - row, out);
         }
-        std::fclose(out);
+        if (!unified) std::fclose(out);
         used = 0;
     }
     ~Report() { Flush(); }
@@ -442,27 +465,33 @@ long long ThreadTime() {
 }
 void Local::LoadProbe::Publish() const {
     const auto& d=diagnostics;
-    if (current!=this || !d.output) return;
+    if (current!=this || !d.Enabled()) return;
     constexpr const char* labels[]={"mix","palette","light-converters","building-art","tiles","building-tile-fixup","resources","tint"};
     static_assert(std::size(labels)==Size);
-    std::fprintf(d.output,"performance-load: revision=1 pid=%u start_tick=%llu state=ready tint-writes=%u\n",
+    YR::DebugLog::Section block;
+    auto* output=d.Stream(block);
+    if (!output) return;
+    std::fprintf(output,"performance-load: revision=1 pid=%u start_tick=%llu state=ready tint-writes=%u\n",
         d.pid,d.session,phases[Tint].calls);
     for (unsigned i=0;i<Size;++i) if (phases[i].calls)
-        std::fprintf(d.output,"load-stage name=%s calls=%u total_ms=%.4f\n",labels[i],phases[i].calls,
+        std::fprintf(output,"load-stage name=%s calls=%u total_ms=%.4f\n",labels[i],phases[i].calls,
             1000.0*phases[i].ticks/d.frequency);
-    std::fflush(d.output);
+    std::fflush(output);
 }
 void Local::Audio(const AudioSnapshot& sample) {
     auto& d=diagnostics;
-    if (!audioDue || !d.output) return;
+    if (!audioDue || !d.Enabled()) return;
     audioDue=false;
     if (d.audioReports && sample==d.audio) return;
     d.audio=sample;
     ++d.audioReports;
-    std::fprintf(d.output,"performance-audio: revision=1 pid=%u start_tick=%llu tick=%llu state=%s settings-sfx=%d theme=%d theme-volume=%d sfx-current=%d sfx-target=%d score-current=%d score-target=%d voice-current=%d voice-target=%d available=%u output-level=unmeasured\n",
+    YR::DebugLog::Section block;
+    auto* output=d.Stream(block);
+    if (!output) return;
+    std::fprintf(output,"performance-audio: revision=1 pid=%u start_tick=%llu tick=%llu state=%s settings-sfx=%d theme=%d theme-volume=%d sfx-current=%d sfx-target=%d score-current=%d score-target=%d voice-current=%d voice-target=%d available=%u output-level=unmeasured\n",
         d.pid,d.session,d.audioTick,sample.available==7 ? "ready" : "partial",sample.setting,sample.track,sample.volume,
         sample.gain[0],sample.gain[1],sample.gain[2],sample.gain[3],sample.gain[4],sample.gain[5],sample.available);
-    if (d.options.standalone) std::fflush(d.output);
+    if (d.options.standalone) std::fflush(output);
 }
 void Local::RecordParticle(ParticleOp op, long long elapsed, const char* name, unsigned count,long long before) {
     auto& d=diagnostics;
@@ -499,6 +528,12 @@ void Local::Configure(Local::Options options, FILE* stream,const void* displayEn
     if (!options.enabled || !options.sampleFrames) return;
     LARGE_INTEGER hz{};
     if (!QueryPerformanceFrequency(&hz) || hz.QuadPart<=0) return;
+    YR::DebugLog::Section block;
+    if (!stream && YR::DebugLog::enabled) {
+        stream=block.Open("diagnostics");
+        if (!stream) return;
+        d.unified=true;
+    }
     if (!stream) {
         wchar_t path[MAX_PATH]{};
         const auto n=GetModuleFileNameW(nullptr,path,MAX_PATH);
@@ -514,7 +549,7 @@ void Local::Configure(Local::Options options, FILE* stream,const void* displayEn
         }
         d.owned=true;
     }
-    d.output=stream;
+    d.external=d.unified ? nullptr : stream;
     d.options=options;
     d.frequency=hz.QuadPart;
     d.threshold=(std::max)(1LL,static_cast<long long>(options.slowMs*d.frequency/1000.0));
@@ -564,7 +599,7 @@ void Begin(unsigned frame, AnimLookup lookup) {
     if (active) Finish();
     else stats.lastPresent = 0; // Pause, menu or a new match.
     stats.hudTick = false;
-    if (diagnostics.output) diagnostics.Begin(frame);
+    if (diagnostics.Enabled()) diagnostics.Begin(frame);
     if (!stats.frequency) return;
     report = &stats;
     active = true;
@@ -745,9 +780,11 @@ void Finish() {
     }
 }
 void Flush() {
-    if (diagnostics.output) diagnostics.Emit(GetTickCount64());
+    if (diagnostics.Enabled()) diagnostics.Emit(GetTickCount64());
     if (!report || !report->frequency) return;
     if (active) Finish();
+    if (YR::DebugLog::flushAudio) YR::DebugLog::flushAudio();
+    YR::DebugLog::Section block;
     report->WriteDetails();
     report->WriteFiles();
     report->WriteCadence();
@@ -757,12 +794,12 @@ void Flush() {
             auto& d = report->data[g][i];
             if (!d.samples) continue;
             if (!file) {
-                if (_wfopen_s(&file, report->path, L"a") != 0) {
+                if (report->unified ? !(file=block.Open("frame-cost")) : _wfopen_s(&file, report->path, L"a") != 0) {
                     OutputDebugStringA("YR_X64_FRAME_COST: cannot append report\n");
                     return;
                 }
                 fseek(file, 0, SEEK_END);
-                if (ftell(file) == 0) std::fputs(Header, file);
+                if (report->unified || ftell(file) == 0) std::fputs(Header, file);
                 ++report->match;
             }
             fprintf(file, "%lu,%u,%s,%s,%u,%llu,%u,%u,%u\n", GetCurrentProcessId(), report->match, groups[g], names[i], d.samples,
@@ -770,6 +807,6 @@ void Flush() {
             d = {};
         }
     }
-    if (file) fclose(file);
+    if (file && !report->unified) fclose(file);
 }
 }

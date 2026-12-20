@@ -13,6 +13,7 @@
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/frame_cost.h"
+#include "game/debug_log.h"
 
 #include <atomic>
 #include <cstdio>
@@ -120,7 +121,8 @@ HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
     const bool lowPower = length && length < sizeof preference && std::strcmp(preference, "power-saving") == 0;
     const HRESULT result = presenter.Initialize(window, Dx11Driver::HardwareThenWarp,
         lowPower ? GpuPreference::MinimumPower : GpuPreference::HighPerformance);
-    if (FAILED(result) || !GetEnvironmentVariableW(L"YR_X64_STARTUP_TRACE", nullptr, 0)) return result;
+    if (FAILED(result) || (!DebugLog::enabled &&
+        !GetEnvironmentVariableW(L"YR_X64_STARTUP_TRACE", nullptr, 0))) return result;
 
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;

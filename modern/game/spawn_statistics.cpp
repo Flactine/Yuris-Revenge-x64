@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "debug_log.h"
 #include "game/spawn_statistics.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_playback.h"
@@ -198,7 +199,7 @@ void FinishStatistics(bool sawResult)
     if (cfg.writeStatistics || Replay::Active()) {
         auto packet = StatisticsPacket(cfg, completed, ticks / 60, averageFPS, startTime);
         if (cfg.writeStatistics && !SaveStatisticsPacket(packet))
-            OutputDebugStringA("CnCNet: unable to publish stats.dmp (packet size or file error).\n");
+            YR::DebugLog::Message("CnCNet: unable to publish stats.dmp (packet size or file error).\n");
         if (Replay::Active()) Replay::Statistics(std::move(packet));
     }
 }

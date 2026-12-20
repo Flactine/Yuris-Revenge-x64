@@ -349,7 +349,7 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 | 战役载入界面 | 已接入。src/scenario.cpp 在进度界面前读取 MISSIONMD.INI 的 LoadScreenText.Color，src/progress.cpp 处理阵营回退，保留 LoadingTheme。 |
 | 随机地图生成器 | 部分。src/mapgen.cpp 和 game/ares_rmg.h 读取 Urban 的建筑、载具和步兵列表，本地遭遇战可选，默认关闭。群岛、沙漠、桥梁与预览尚待实机比对。 |
 | 自定义菜单 | 已接入。game/ares_ui.cpp 和 src/init.cpp 处理九项菜单动作。 |
-| 命令行参数 | 部分。已有 -CD，3.10 接入 -AI-CONTROL 和调试导出使用的 -LOG。全局日志、-NOLOGO、-LOG-CSF、-STRICT 和 -AFFINITY:N 的完整行为仍待确认。 |
+| 命令行参数 | 部分。已有 -CD，3.10 接入 -AI-CONTROL，-LOG 启用[统一调试日志](PERFORMANCE.md#统一调试日志)。-NOLOGO、-LOG-CSF、-STRICT 和 -AFFINITY:N 的完整行为仍待确认。 |
 | 自定义战役按钮 | 已接入。src/campaign.cpp 和 init.cpp 按最多四个图片槽处理战役、图像、色盘、副标题和提示。第三、四槽不再强制转为列表。 |
 | 可定制的玩家颜色 | 已接入。玩家颜色、观察者与随机分配见 3.10。 |
 | 用户界面颜色 | 已接入。game/ares_ui_colors.h 和 src/ownrdraw.cpp 处理控件及观察者颜色，DX11 和回退路径共用编辑框文字色。禁用按钮默认色见迁移指南。 |
@@ -402,7 +402,7 @@ VS 2026 v145 x64 RelWithDebInfo 构建通过，合并 DX11 至 6024f412 后通�
 - `Gunner=yes` 支持 `WeaponTurretIndexX` 和 `WeaponUINameX`。配置编号从 1 起，`IFVMode` 从 0 起。覆盖旧映射、精英模式、界面名称和扩展表读写。上限见 [MOD 迁移指南](MOD-MIGRATION.md)。
 - `RadarJamRadius` 按格计算三维距离，针对敌方雷达和间谍卫星。维护多个干扰源的重叠关系，处理所属方、联盟、断电和位置变化。
 - `uimd.ini` 的 `[Colors]` 支持 8 至 16 个玩家色位和观察者。接入 `SlotX.DisplayColor`、`SlotX.ColorScheme`、`SlotX.Tooltip`，包括大厅选择、随机分配和对局颜色映射。
-- `[GlobalControls]DebugKeysEnabled` 默认开启，控制地图快照、类型及 AI 触发权重导出、AI 基地计划导出和 AI 接管。两个导出命令用 `-LOG` 或日志热键开启 debug.log 输出。只有带 `-AI-CONTROL` 启动才注册接管命令，限制为非观察、非回放的离线战役或遭遇战。
+- `[GlobalControls]DebugKeysEnabled` 默认开启，控制地图快照、类型及 AI 触发权重导出、AI 基地计划导出和 AI 接管。两个导出命令用 `-LOG` 或日志热键开启 `Debug\debug.log` 输出。热键只控制导出，性能采样随启动参数开启。只有带 `-AI-CONTROL` 启动才注册接管命令，限制为非观察、非回放的离线战役或遭遇战。
 
 性能与生命周期
 

@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "debug_log.h"
 #include <dwrite_2.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -240,7 +241,7 @@ bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsign
             reinterpret_cast<IUnknown**>(fresh->factory.GetAddressOf())))) return false;
     fresh->legacyWidths = legacyWidths;
     if (file && *file && !fresh->LoadFile(file, faceIndex, fresh->primary.file)) {
-        OutputDebugStringW(L"Vector font file unavailable. Trying the configured family.\n");
+        YR::DebugLog::Message(L"Vector font file unavailable. Trying the configured family.\n");
     }
     if (family && *family) fresh->LoadFamily(family, weight >= 1 && weight <= 999 ? weight : 400, fresh->primary.system);
     if (!fresh->primary.file && !fresh->primary.system) return false;
@@ -329,7 +330,7 @@ void Configure(const LegacyOptions* fallback)
     main.try_emplace(L"Family", L"Microsoft YaHei UI");
     if (!Open(main[L"Family"].c_str(), main[L"File"].c_str(), Number(main[L"FaceIndex"],0,65535),
               Number(main[L"Weight"],1,999,400), Yes(main[L"LegacyWidths"]))) {
-        OutputDebugStringW(L"YR-Font.ini: no usable DirectWrite face, retaining GAME.FNT.\n");
+        YR::DebugLog::Message(L"YR-Font.ini: no usable DirectWrite face, retaining GAME.FNT.\n");
         return;
     }
     Font& f = *font;
@@ -345,7 +346,7 @@ void Configure(const LegacyOptions* fallback)
         const auto& family = path ? config[L"Family"] : value;
         if (!family.empty()) f.LoadFamily(family.c_str(), Number(config[L"Weight"],1,999,400),face.system);
         if (!face.file && !face.system) {
-            OutputDebugStringW((L"YR-Font.ini: unavailable font " + value + L"\n").c_str());
+            YR::DebugLog::Message((L"YR-Font.ini: unavailable font " + value + L"\n").c_str());
             continue;
         }
         face.size = Number(config[L"Size"],4,64);

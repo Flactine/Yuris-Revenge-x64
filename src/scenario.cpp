@@ -20,6 +20,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
+#include "game/debug_log.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_playback.h"
 #endif
@@ -408,6 +409,14 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::DebugLog::enabled) {
+		NativeSave::WaitForAutoSave(false);
+		FrameCost::Flush();
+		YR::DebugLog::BeginMatch(Session.Type == GAME_NORMAL ? "campaign" :
+			Session.Type == GAME_SKIRMISH ? "skirmish" : "multiplayer", name);
+	}
+#endif
 	Scen->Campaign = campaign;
 
 	DebugString("\n----- Starting scnenario: %s -----\n", name);

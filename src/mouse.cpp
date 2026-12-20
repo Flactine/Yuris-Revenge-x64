@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/debug_log.h"
 #endif
 #include "geometry.h"
 #include "mouse.h"
@@ -289,7 +290,7 @@ void MouseClass::One_Time(void)
 				cursorSheet = std::move(image);
 				return;
 			}
-			OutputDebugStringA("Cursor artwork missing or invalid, using stock sheet.\n");
+			YR::DebugLog::Message("Cursor artwork missing or invalid, using stock sheet.\n");
 		}
 	}
 #endif

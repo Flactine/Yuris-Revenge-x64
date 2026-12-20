@@ -92,6 +92,7 @@ void __cdecl FUN_004068E0(char const * format, ...);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/llf.h"
+#include "game/debug_log.h"
 #include "game/spawn.h"
 #include "rawfile.h"
 const wchar_t *AresReleaseNote = nullptr;
@@ -124,7 +125,7 @@ void Load_LLF_Tables(AresCSF::Table &table)
 		sprintf_s(name, "stringtable%02d.llf", index);
 		CCFileClass input(name);
 		if (!input.Is_Available()) continue;
-		if (!attempted) {
+		if (!attempted && !YR::DebugLog::enabled) {
 			attempted = true;
 			FILE *file = nullptr;
 			if (!fopen_s(&file, "YR-LLF.log", "w")) log.reset(file);
@@ -136,7 +137,7 @@ void Load_LLF_Tables(AresCSF::Table &table)
 			sprintf_s(message, "%s(%d) [%.*s] %s\n", name, line, int(label.size()),
 				label.empty() ? "" : label.data(), reason);
 			if (log) fputs(message, log.get());
-			else OutputDebugStringA(message);
+			else YR::DebugLog::Message(message);
 		};
 		if (!input.Open()) {
 			report(0, {}, "cannot open file");
@@ -151,6 +152,7 @@ void Load_LLF_Tables(AresCSF::Table &table)
 				continue;
 			}
 			const int applied = YR::LLF::Read(table, bytes, index, report);
+			if (YR::DebugLog::enabled) YR::DebugLog::Write("LLF: %s records=%d warnings=%d",name,applied,warnings);
 			if (log) fprintf(log.get(), "%s: %d records, %d warnings (first 100 shown)\n", name, applied, warnings);
 		} catch (const std::bad_alloc &) {
 			report(0, {}, "out of memory, remaining records skipped");

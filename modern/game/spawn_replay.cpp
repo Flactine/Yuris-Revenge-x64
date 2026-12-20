@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
+#include "debug_log.h"
 #include "_rand.h"
 #include "persistence/load_scenario.h"
 #include "game/spawn_archive.h"
@@ -224,7 +225,7 @@ void StopOnError()
 {
     recording = false;
     writer.reset();
-    OutputDebugStringA("CnCNet: replay recording stopped. Check the output path, frame limits and free space.\n");
+    YR::DebugLog::Message("CnCNet: replay recording stopped. Check the output path, frame limits and free space.\n");
 }
 }
 

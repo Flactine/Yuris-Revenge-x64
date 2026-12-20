@@ -14,6 +14,7 @@
 #include <vector>
 #include <algorithm>
 #include <windows.h>
+#include "debug_log.h"
 #include <string>
 #include <sstream>
 
@@ -23,6 +24,66 @@ struct Edges : std::vector<unsigned> {
     void Insert(int index, unsigned edge) { insert(begin() + index, edge); }
 };
 struct XY { int X, Y; };
+static int LogCapture() {
+    using namespace FrameCost;
+    namespace fs = std::filesystem;
+    namespace log = YR::DebugLog;
+    const auto cwd = fs::current_path();
+    const auto root = fs::temp_directory_path() / ("yr-log-" + std::to_string(GetCurrentProcessId()));
+    CHECK(fs::create_directory(root));
+    fs::current_path(root);
+    auto read = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    log::Write("disabled");
+    CHECK(!fs::exists("Debug"));
+    CHECK(fs::create_directory("Debug"));
+    const auto file = root / "Debug/debug.log";
+    const auto archive = root / "Debug/debug-20260102-030405.log";
+    const std::string old = "[YR x64 2026-01-02 03:04:05] pid=1\nfirst\n";
+    std::ofstream(file,std::ios::binary) << old;
+    std::ofstream(archive) << "existing";
+    SetEnvironmentVariableW(L"YR_X64_FRAME_COST",L"unwanted.csv");
+    const auto busy=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    CHECK(busy!=INVALID_HANDLE_VALUE);
+    CHECK(!log::Start() && !log::enabled);
+    CloseHandle(busy);
+    CHECK(read(file)==old);
+    CHECK(log::Start());
+    CHECK(read(archive)=="existing");
+    CHECK(read("Debug/debug-20260102-030405-001.log")==old);
+    log::Write("started");
+    log::BeginMatch("skirmish","one.map");
+    Local::Options options;
+    options.enabled=true;
+    Local::Configure(options);
+    { FileOperation load(true); CHECK(fileSample); }
+    Begin(1);
+    CHECK(active);
+    RecordHud(45000);
+    Finish();
+    Flush();
+    Flush();
+    Local::Configure({});
+    const auto first=read(file);
+    CHECK(first.find("[diagnostics]")!=std::string::npos);
+    CHECK(first.find("state=active")!=std::string::npos);
+    for (auto key : {"started","one.map","[save-cost]","[frame-cost]","[cadence]","[long-frames]"})
+        CHECK(first.find(key)!=std::string::npos);
+    CHECK(!fs::exists("unwanted.csv"));
+    fs::current_path(cwd);
+    log::BeginMatch("campaign","two.map");
+    CHECK(read(file).find("two.map")!=std::string::npos);
+    CHECK(read(file).find("one.map")==std::string::npos);
+    unsigned copies=0;
+    for (const auto& entry : fs::directory_iterator(root/"Debug"))
+        copies += read(entry.path())==first;
+    CHECK(copies==1);
+    fs::remove_all(root);
+    return 0;
+}
+
 static int LocalCapture() {
     using namespace FrameCost;
     namespace fs = std::filesystem;
@@ -465,6 +526,7 @@ static int CheckDiagnostics() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--log") return LogCapture();
     if (argc == 2 && std::string(argv[1]) == "--local") return LocalCapture();
     using namespace FrameCost;
     if (argc == 2 && std::string(argv[1]) == "--disabled") {

@@ -21,6 +21,7 @@ static bool prefetchSamples;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <windows.h>
+#include "game/debug_log.h"
 namespace AudioEventCost {
 // Opt in separately from the frame report. Retain the most recent slow
 // services and do all file I/O outside the event and driver paths.
@@ -36,6 +37,11 @@ static void Configure()
 	LARGE_INTEGER hz;
 	frequency = 0;
 	next = used = 0;
+	if (YR::DebugLog::enabled) {
+		if (QueryPerformanceFrequency(&hz)) frequency = hz.QuadPart;
+		YR::DebugLog::flushAudio = &Flush;
+		return;
+	}
 	const DWORD length = GetEnvironmentVariableW(L"YR_X64_AUDIO_COST", requested, MAX_PATH);
 	if (!length || length >= MAX_PATH) return;
 	const DWORD size = GetFullPathNameW(requested, MAX_PATH, path, nullptr);
@@ -92,10 +98,13 @@ void Flush()
 	if (frequency && prefetchSamples) {
 		const auto c = AudioPrefetch::Drain(AudioIDXData::Instance);
 		if (c.submitted) {
-			swprintf_s(alternate, L"%ls.prefetch.csv", path);
-			if (auto* stats = AppendReport(alternate, "pid,submitted,completed,bytes\n")) {
+			static constexpr char columns[] = "pid,submitted,completed,bytes\n";
+			YR::DebugLog::Section block;
+			if (!YR::DebugLog::enabled) swprintf_s(alternate, L"%ls.prefetch.csv", path);
+			if (auto* stats = YR::DebugLog::enabled ? block.Open("audio-prefetch") : AppendReport(alternate, columns)) {
+				if (YR::DebugLog::enabled) fputs(columns, stats);
 				fprintf(stats, "%lu,%llu,%llu,%llu\n", GetCurrentProcessId(), c.submitted, c.completed, c.bytes);
-				fclose(stats);
+				if (!YR::DebugLog::enabled) fclose(stats);
 			}
 		}
 	}
@@ -104,7 +113,12 @@ void Flush()
 		"pid,match,frame,requests,locks,starts,creates,ima_starts,prefill_bytes,total_us,"
 		"select_us,enter_us,stop_us,buffer_us,position_us,prefill_us,buffer_lock_us,adpcm_transfer_us,controls_us,play_us,"
 		"sample_open_us,sample_cache_us,sample_read_us\n";
-	FILE* out = AppendReport(path, header);
+	YR::DebugLog::Section block;
+	FILE* out = YR::DebugLog::enabled ? block.Open("audio-cost") : AppendReport(path, header);
+	if (YR::DebugLog::enabled) {
+		if (!out) return;
+		fputs(header, out);
+	}
 	if (!out) {
 		// Existing legacy rows have fewer columns. Do not mix the schemas.
 		swprintf_s(alternate, L"%ls.v2.csv", path);
@@ -123,7 +137,7 @@ void Flush()
 		for (auto ticks : s.ticks) fprintf(out, ",%lld", ticks * 1000000 / frequency);
 		fputc('\n', out);
 	}
-	fclose(out);
+	if (!YR::DebugLog::enabled) fclose(out);
 	next = used = 0;
 }
 }
@@ -319,6 +333,7 @@ void AudioEventCloseDown(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!initialized) return;
 	AudioEventCost::Flush();
+	YR::DebugLog::flushAudio = nullptr;
 	prefetchSamples = false;
 #endif
 	AudioKillAllEvents();

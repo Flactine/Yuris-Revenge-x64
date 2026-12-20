@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by stats.cpp in the native x64 build.
 #include "unicode_text.h"
+#include "debug_log.h"
 #include <cstdio>
 
 namespace YR::Spawn {
@@ -88,6 +89,7 @@ bool ClientResultsRequested()
     else if (!_wcsicmp(name, L"TI.LOG")) path = L"TI.LOG";
     else if (!_wcsicmp(name, L"DTA.LOG")) path = L"DTA.LOG";
     if (!path) return false;
+    YR::DebugLog::Guard guard;
     ResultsHandle file;
     if (!OpenResults(path, file) || !RetireResults(file.value)) return false;
     resultsPath = path;
@@ -157,6 +159,7 @@ void WriteClientResults(const Config& cfg, int averageFPS)
     if (!resultsPath) return;
     const auto* path = resultsPath;
     resultsPath = nullptr;
+    YR::DebugLog::Guard guard;
     ResultsHandle file;
     if (!OpenResults(path, file)) return;
     std::string block(ResultsBegin);

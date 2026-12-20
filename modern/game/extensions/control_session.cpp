@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "../debug_log.h"
 #include "geometry.h"
 #include "control_session.h"
 #include "loose_assets.h"
@@ -259,7 +260,7 @@ void FinishRecords(bool won)
         snapshot.sequence=op.sequence;
         snapshot.parameter=op.parameter;
         if (!api->finish(op.id,&snapshot,h->PointTotal,h->UnitsLost,h->BuildingsLost,won))
-            OutputDebugStringA("Achievement result was not saved.\n");
+            YR::DebugLog::Message("Achievement result was not saved.\n");
     }
 }
 static bool spawnRecords;
@@ -343,7 +344,7 @@ void Record(const char* id,int owner,int parameter)
         reinterpret_cast<const YR_AchievementStatsV1*>(api) : nullptr;
     const auto ok=extended && extended->record_stats ?
         extended->record_stats(id,&event,h->PointTotal,h->UnitsLost,h->BuildingsLost) : api->record(id,&event);
-    if (!ok) OutputDebugStringA("Achievement record was not saved.\n");
+    if (!ok) YR::DebugLog::Message("Achievement record was not saved.\n");
 }
 void Register()
 {

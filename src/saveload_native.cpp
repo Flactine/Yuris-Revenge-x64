@@ -6,6 +6,8 @@
 #include "saveload.h"
 #include "game/engine_scenario.h"
 #include "game/save_cost.h"
+#include "game/frame_cost.h"
+#include "game/debug_log.h"
 #include "game/autosave.h"
 #include "game/cpu_policy.h"
 #include "ilinkstm.h"
@@ -99,6 +101,10 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		if (!transition.Begin(type)) {
 			link->Unlink_Stream(nullptr);
 			return false;
+		}
+		if (!memory && YR::DebugLog::enabled) {
+			FrameCost::Flush();
+			YR::DebugLog::BeginMatch("load",file_name);
 		}
 		pending.emplace();
 		file_cost.Next(FrameCost::FileStage::Restore);

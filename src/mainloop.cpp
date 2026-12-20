@@ -69,6 +69,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "game/debug_log.h"
 #include "audattr.h"
 extern AudioAttribs * AudioVoiceAttribs;
 extern AudioAttribs * AudioScoreAttribs;
@@ -305,6 +306,8 @@ bool __fastcall Main_Loop_End(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		NativeSave::WaitForAutoSave(false);
 		FrameCost::Flush();
+		YR::DebugLog::Write("match end: frame=%d result=%s",int(Frame),
+			PlayerWins ? "win" : PlayerLoses ? "loss" : PlayerRestarts ? "restart" : "abort");
 #endif
 		++Session.Suspended;
 		Lock_Scenario_Input();

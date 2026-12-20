@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "../debug_log.h"
 #include "geometry.h"
 #include "production_lines.h"
 #include "yard_ui.h"
@@ -652,7 +653,7 @@ void Remove(TechnoClass& b) {
                 std::snprintf(msg,sizeof(msg),
                     "Production: return failed house=%d manager=%d lane=%d rejected=%zu\n",
                     int(h->HeapID),m,s.lane,lost);
-                OutputDebugStringA(msg);
+                YR::DebugLog::Message(msg);
             }
         } else player.cores-=s.waitingCores+int(s.activeCore);
     }

@@ -4,6 +4,7 @@
 
 #include "dsurface.h"
 #include "cpu_policy.h"
+#include "debug_log.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -124,7 +125,7 @@ class Writer {
     {
         auto &self = *static_cast<Writer *>(context);
         if (!self.output(self.pending, self.path))
-            OutputDebugStringA("Screen capture failed.\n");
+            YR::DebugLog::Message("Screen capture failed.\n");
         self.pending.pixels.reset();
         self.busy.store(false, std::memory_order_release);
     }

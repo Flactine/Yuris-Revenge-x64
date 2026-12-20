@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
+#include "debug_log.h"
 #include "_rand.h"
 #include "saveload.h"
 #include "persistence/load_scenario.h"
@@ -176,7 +177,7 @@ bool CaptureAutoKeyframe(int x, int y, int fps, bool camera, bool selection, std
     if (navigation.Seeking() || navigation.restarting || Frame == CheckpointFrame() ||
         keyframes.Contains(navigation.seat, Frame)) return false;
     if (!SaveCheckpoint(x, y, fps, camera, selection, ids, true))
-        OutputDebugStringW(L"Replay keyframe skipped (save failed or exceeds cache budget).\n");
+        YR::DebugLog::Message(L"Replay keyframe skipped (save failed or exceeds cache budget).\n");
     return true; // Rebase the playback deadline after a serialization attempt.
 }
 
@@ -189,7 +190,7 @@ bool TryRestoreCheckpoint(bool& loaded)
     const int embedded = ArchiveFrame(navigation.target);
     if (embedded > 0 && (!best || embedded > best->cursor.NextFrame())) {
         if (Import(embedded)) best = &*imported;
-        else OutputDebugStringW(L"Embedded checkpoint unavailable. Using local replay history.\n");
+        else YR::DebugLog::Message(L"Embedded checkpoint unavailable. Using local replay history.\n");
     }
     if (!best || !navigation.CanResume(best->cursor.NextFrame(), best->seat)) return true;
     const auto& saved = *best;
@@ -204,7 +205,7 @@ bool TryRestoreCheckpoint(bool& loaded)
         if (imported && best == &*imported) imported.reset();
         else if (checkpoint && best == &*checkpoint) checkpoint.reset();
         else keyframes.Erase(saved.seat, saved.cursor.NextFrame());
-        OutputDebugStringW(L"Replay checkpoint rejected. Replaying from frame zero.\n");
+        YR::DebugLog::Message(L"Replay checkpoint rejected. Replaying from frame zero.\n");
         // A native load can fail after clearing the session. Reapply the
         // embedded lobby before starting the map, still on the locked file.
         return Prepare();
@@ -333,7 +334,7 @@ bool PreparePlayback(Config& request, std::wstring& error)
     recorded.replayViewPlayer = request.replayViewPlayer;
     recorded.replayViewPlayer = recorded.ViewIndex();
     if (!recorded.replaySpectator && !recorded.replayViewPlayer && request.replayViewPlayer != -1 && request.replayViewPlayer != 0)
-        OutputDebugStringW(L"ReplayViewPlayer does not identify a recorded human. Using the recorder.\n");
+        YR::DebugLog::Message(L"ReplayViewPlayer does not identify a recorded human. Using the recorder.\n");
     const bool detached = recorded.replaySpectator || recorded.replayViewPlayer != 0;
     recorded.replayFreeCamera = detached || request.replayFreeCamera;
     recorded.replayShowSelections = !detached && request.replayShowSelections;

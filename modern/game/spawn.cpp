@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "debug_log.h"
 #include "game/spawn_save.h"
 #include "simulation_fp.h"
 #include "game/spawn_playback.h"
@@ -160,7 +161,7 @@ bool Fail(const wchar_t* reason)
 {
     if (!failed) {
         failed = true;
-        OutputDebugStringW(reason);
+        YR::DebugLog::Message(reason);
         MessageBoxW(nullptr, reason, L"Yuri's Revenge x64 - CnCNet", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     }
     return false;

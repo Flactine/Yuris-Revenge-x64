@@ -12,6 +12,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
+#include "game/debug_log.h"
 #include "simulation_fp.h"
 #include "game/client_assets.h"
 #include "game/client_options.h"
@@ -378,6 +379,7 @@ void DirectDrawWrap::DisposeOfStuff(void)
 void Trace_Startup(char const *stage, HRESULT result = S_OK)
 {
 	DWORD saved_error = GetLastError();
+	if (YR::DebugLog::enabled) YR::DebugLog::Write("engine: %s (0x%08lX)",stage,static_cast<unsigned long>(result));
 	char path[MAX_PATH];
 	DWORD length = GetEnvironmentVariableA("YR_X64_STARTUP_TRACE", path, sizeof(path));
 	if (length != 0 && length < sizeof(path)) {
@@ -745,7 +747,7 @@ static int Finish_Startup(int exit_status)
 	GameExtensions::LooseAssets::Publish();
 	Game_Extension.Stop();
 	if (!Stop_Mouse_Polling()) {
-		OutputDebugStringA("Mouse polling did not stop during shutdown.\n");
+		YR::DebugLog::Message("Mouse polling did not stop during shutdown.\n");
 		GameExit::Terminate(ERROR_TIMEOUT);
 	}
 	if (MouseCursor) MouseCursor->Release_Mouse();
@@ -950,6 +952,16 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 			Trace_Startup("Cannot create application mutex", E_FAIL);
 			return EXIT_FAILURE;
+		}
+		if (AresDebug::Logging) {
+			if (YR::DebugLog::Start()) {
+				YR::DebugLog::Write("startup: build=%s %s spawn=%d resolution=%dx%d frame_cost=on",
+					__DATE__, __TIME__, int(YR::Spawn::Enabled()), Options.ScreenWidth, Options.ScreenHeight);
+			} else {
+				AresDebug::Logging = false;
+				MessageBoxW(nullptr,L"Cannot create or archive Debug\\debug.log. Logging disabled.",
+					L"Yuri's Revenge x64", MB_ICONWARNING);
+			}
 		}
 		if (!YR::Spawn::ApplyAffinity(preferences.singleProcAffinity))
 			Trace_Startup("SingleProcAffinity unavailable; keeping the current CPU mask", E_FAIL);

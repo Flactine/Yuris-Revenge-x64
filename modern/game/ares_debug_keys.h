@@ -5,6 +5,7 @@
 #include "abstype.h"
 #include "aitrig.h"
 #include "ares_csf.h"
+#include "debug_log.h"
 #include "command.h"
 #include "globals.h"
 #include "house.h"
@@ -17,7 +18,7 @@
 
 // Ares 3.0p1 ui-features/keyboardcommandshotkeys and commandlinearguments.
 namespace AresDebug {
-inline bool AllowControl = false, Logging = false;
+inline bool AllowControl = false;
 inline bool Parse(char const *arg)
 {
     if (!_stricmp(arg, "-AI-CONTROL")) AllowControl = true;
@@ -150,11 +151,12 @@ public:
             Message(GetFileAttributesA(name) == INVALID_FILE_ATTRIBUTES ? L"Map snapshot failed." : status);
         } else if (Action == Types || Action == Plans) {
             if (!Logging) { Message(L"debug.log OFF"); return; }
-            FILE *file = nullptr;
-            if (fopen_s(&file, "debug.log", "a")) { Message(L"Cannot open debug.log."); return; }
+            YR::DebugLog::Section block;
+            FILE* file = block.Open(Action == Plans ? "AI plans" : "types",true);
+            if (!file) { Message(L"Cannot open debug.log."); return; }
             const bool ok = Dump(file, Action == Plans);
-            const int closed = fclose(file);
-            Message(ok && !closed ? L"Saved to debug.log." : L"Cannot write debug.log.");
+            const bool closed = block.Close();
+            Message(ok && closed ? L"Saved to debug.log." : L"Cannot write debug.log.");
         }
     }
 };

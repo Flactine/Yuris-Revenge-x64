@@ -7,11 +7,13 @@
 #include <functional>
 #define NOMINMAX
 #include <windows.h>
+#include "debug_log.h"
 #include <psapi.h>
 #include <d3d11.h>
 #include <d3dkmthk.h>
 #include <wrl/client.h>
 #include "display/game_display.h"
+#include "display/lighting_controls.h"
 
 const char* Get_CPU_Type_Name();
 
@@ -271,19 +273,30 @@ std::int64_t Tick(double target)
     const auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
     const auto interval = frames.last >= 0 && now > frames.last ? now - frames.last : 0;
     const bool refresh = frames.Sample(now);
-    if (mode == Mode::Hidden) return interval;
-    if (mode == Mode::Hardware) {
+    if (mode == Mode::Hardware || DebugLog::enabled) {
         if (changed) {
             nextSample = frames.elapsed;
             panel.UpdateLoad({});
         }
-        sampler.Poll(panel);
+        if (sampler.Poll(panel) && DebugLog::enabled) {
+            char gpu[512]{};
+            WideCharToMultiByte(CP_UTF8,0,sampler.adapter.Description,-1,gpu,sizeof gpu,nullptr,nullptr);
+            const auto& load = sampler.result;
+            DebugLog::Write("process: fps=%.2f avg_fps=%.2f low_1pct=%.2f target=%.2f cpu_pct=%.2f "
+                "working_set_mib=%.2f gpu_pct=%.2f cpu=\"%s\" gpu=\"%s\" "
+                "bloom=%d water=%d reflections=%.2f local_lights=%d daylight=%d shadows=%d time_min=%d",
+                frames.fps, frames.Average(), frames.Low(), target, load.cpu,
+                load.workingSet / 1048576.0, load.gpu, Get_CPU_Type_Name(), gpu,
+                int(Display::bloomSettings.enabled.load()), int(Display::waterSettings.enabled.load()),
+                Display::waterSettings.reflection.load(), int(Display::lightingPanel.local),
+                int(Display::sunLight.enabled), int(Display::sunLight.shadows), Display::sunLight.minutes);
+        }
         if (!sampler.pending && frames.elapsed >= nextSample) {
             sampler.Submit();
             nextSample = frames.elapsed + 1000000;
         }
     }
-    if (refresh || changed || frames.count == 100) panel.Format(mode, target, frames);
+    if (mode != Mode::Hidden && (refresh || changed || frames.count == 100)) panel.Format(mode, target, frames);
     changed = false;
     return interval;
 }
