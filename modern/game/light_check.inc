@@ -1,6 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
-static void LooseWaveChecks()
+static void LooseOggChecks(AudioIDXData *bank, const char *fixture, const char *wave)
+{
+    const auto key = std::string("yr-ogg-") + std::to_string(GetCurrentProcessId());
+    const auto ogg = key + ".ogg", wav = key + ".wav";
+    const bool copied = CopyFileA(fixture, ogg.c_str(), TRUE);
+    Check(copied, "create isolated Ogg Vorbis sample");
+    if (!copied) return;
+    CCINIClass sounds;
+    VocEntry event("TestVorbis");
+    sounds.Put_String(event.Name(), "Sounds", ("$" + key + " #" + key + ".OGG stock").c_str());
+    const int id = bank->FindSampleIndex(key.c_str());
+    Check(id > 1 && event.Read_INI(sounds) && event.Voc->NumSamples == 3 &&
+        event.Voc->SampleIndex[0] == id && event.Voc->SampleIndex[1] == id &&
+        event.Voc->SampleIndex[2] == 0, "soundmd resolves OGG-only, prefixes, explicit suffix and packed samples");
+    const bool fallback = CopyFileA(wave, wav.c_str(), TRUE);
+    Check(fallback, "create same-name WAV fallback");
+    auto *cache = AudioCacheCreate(bank, 128 * 1024, 4, 1024);
+    auto *item = AudioCacheLoadItem(cache, id);
+    Check(item && item->format.Rate == 22050 && item->format.Channels == 1 &&
+        item->format.SampleWidth == 2 && item->format.Compression == AUDIO_COMPRESS_NONE &&
+        item->sample.Bytes == 44100, "loose Ogg wins over WAV and fills multiple PCM cache pages");
+    const bool removed = DeleteFileA(ogg.c_str());
+    Check(removed && item && AudioCacheLoadItem(cache, id) == item, "OGG cache hit after source removal");
+    AudioCacheInvalidate(cache);
+    const bool invalid = removed && CopyFileA(wave, ogg.c_str(), TRUE);
+    item = AudioCacheLoadItem(cache, id);
+    Check(invalid && item && item->format.Rate == 8000 && item->sample.Bytes == 4,
+        "invalid Ogg falls back to the same sample's WAV on reload");
+    AudioCacheDestroy(cache);
+    if (invalid) Check(DeleteFileA(ogg.c_str()), "release malformed Ogg");
+    if (fallback) Check(DeleteFileA(wav.c_str()), "release fallback WAV");
+}
+
+static void LooseWaveChecks(const char *oggFixture)
 {
     char name[64], path[72];
     std::snprintf(name, sizeof(name), "yr-audio-check-%lu", GetCurrentProcessId());
@@ -61,6 +94,7 @@ static void LooseWaveChecks()
     }
     auto *savedBank = AudioIDXData::Instance;
     Check(AudioEventSetUp(&device, bank) != 0, "initialize event pool without live sound");
+    if (oggFixture) LooseOggChecks(bank, oggFixture, path);
     auto *type = Audio_Event_Type_Find("TestAudioCapacity");
     int added = 0;
     while (added < 129 && type->Audio_Event_Type_Add_Sample(name)) ++added;
@@ -81,9 +115,9 @@ static void LooseWaveChecks()
     bank->Destroy();
 }
 
-static void SensorDelayChecks()
+static void SensorDelayChecks(const char *oggFixture)
 {
-    LooseWaveChecks();
+    LooseWaveChecks(oggFixture);
     const int savedFrame = Frame;
     const int stealth = Rule->StealthSpeakFrames;
     const int underground = Rule->SubterraneanSpeakFrames;

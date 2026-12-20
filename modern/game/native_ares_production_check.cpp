@@ -1339,7 +1339,7 @@ int main(int argc, char** argv)
     OperatorCheck(owner, country);
     AttachmentChecks(owner);
     LayerChecks();
-    SensorDelayChecks();
+    SensorDelayChecks(argc == 3 && !strcmp(argv[1], "--ogg-fixture") ? argv[2] : nullptr);
     InterfaceChecks();
     CounterReads();
     PreviewChanges();

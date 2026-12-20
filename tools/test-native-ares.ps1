@@ -121,7 +121,11 @@ foreach ($fixture in $fixtures) {
     # PowerShell quotes a path containing spaces, such as Program Files.
     & $batchFile $devCmd
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture build failed (exit $LASTEXITCODE)." }
-    $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $fixtureArgs
+    $runArgs = $fixtureArgs
+    if ($fixture -eq 'native_ares_production_check' -and $dependencies.RuntimeDirectory) {
+        $runArgs = @('--ogg-fixture', (Join-Path $modern 'audio/ogg_stream_fixture.ogg'))
+    }
+    $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $runArgs
     $result
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
     if ($fixture -eq 'ai_team_selection_check') {

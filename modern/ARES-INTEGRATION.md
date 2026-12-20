@@ -331,7 +331,7 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 | x64 原生 LLF 文本 | `game/llf.h` 在二进制表和客户端补缺处理结束后读入 UTF-8 文本。每次语言表初始化或重载只检查 100 个可能的编号，MIX 和散装文件允许跳号，无法按首个缺号提前结束。按行读取和解码每份文件一次，只在含转义井号的行内原地解转义。每次提交通过原有哈希索引覆盖，条目记录来源编号以识别文件内重复。无需扫描旧表或在运行时同时查询两张表。`llf_check.inc` 覆盖原生文件加载、MIX、卸载重载、容量和错误隔离。 |
 | 标签长度 | 部分。include/ini.h 的行缓冲和 CCINI 中阵营、建筑类型列表按 512 字节处理，需给终止符留空间。仍要逐个核对有私有缓冲的列表调用。 |
 | MIX 载入规则 | 已接入。src/startup.cpp 先挂载扩展包，再挂载 LANGMD.MIX，同名文件先挂载者优先。 |
-| 分散音频文件 | 已接入。src/wpaudio/audbag.cpp 可从游戏目录和 MIX 读取独立 WAV。 |
+| 分散音频文件 | 已接入。src/wpaudio/audbag.cpp 可从游戏目录和 MIX 读取独立 WAV，启用 FFmpeg 的构建还支持 [Ogg Vorbis 音效](README.md#ogg-vorbis-music-and-sound-effects)。 |
 | Mouse.sha 鼠标指针 | 未实现压缩帧。src/wwmous.cpp 仍跳过 HasCompression 帧，3.0p1 的 mousesha 页也标为未成功实现。 |
 | 可避免的内部错误 | 已接入。src/isotype.cpp 使用 Medians 缺省值 71。 |
 | 新增 BAG 文件 | 已接入。src/wpaudio/audbag.cpp 允许 audio01 至 99 间断编号和覆盖，检查过两种 IDX、坏索引及重开。 |

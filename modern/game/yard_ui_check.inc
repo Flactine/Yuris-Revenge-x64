@@ -494,6 +494,7 @@ static void CheckControlAndResources(HouseClass& player)
         using YR::ArchiveAssets::Classify;
         using YR::ArchiveAssets::Kind;
         Verify(Classify("strings.CSF")==Kind::Data && Classify("movie.BIK")==Kind::Data &&
+            Classify("sound.OGG")==Kind::Data &&
             Classify("rules.ini")==Kind::NativeOnly && Classify("code.lua")==Kind::NativeOnly &&
             Classify("game.exe")==Kind::NativeOnly,"passive file tier excludes configuration and code");
         LooseAssets::resolve=previousResolver;

@@ -11,6 +11,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "audio_prefetch.h"
 #include "game/cpu_policy.h"
+#if defined(YR_HAVE_AUDIO_OGG)
+#include "audcache.h"
+#include "audio/ogg_stream.h"
+#endif
 #include <algorithm>
 #include <memory>
 #include <map>
@@ -22,6 +26,7 @@ struct LooseAudioTable {
 	struct Sample {
 		int id;
 		AudioIDXEntry entry;
+		bool ogg;
 	};
 	struct Less {
 		bool operator()(std::string const& a, std::string const& b) const {
@@ -40,18 +45,61 @@ struct LooseAudioTable {
 	bool prefetch = false;
 	AudioPrefetch::Warmer warmer; // destroyed before bags
 
+#if defined(YR_HAVE_AUDIO_OGG)
+	// Only the current cache miss owns scratch PCM. Vorbis end trimming can
+	// yield fewer frames than the granule duration, especially for short SFX.
+	std::unique_ptr<unsigned char[]> pcm;
+	int cursor = 0;
+
+	bool OpenOgg(std::string const& key, AudioIDXEntry& entry)
+	{
+		const std::string path = key + ".ogg";
+		CCFileClass file(path.c_str());
+		if (!file.Is_Available(0) || !file.Open(FileClass::READ)) return false;
+		int rate, channels;
+		long long frames;
+		std::unique_ptr<AudioOggStream, decltype(&AudioOggClose)> stream(
+			AudioOggOpen(&file, &rate, &channels, &frames), AudioOggClose);
+		if (!stream) return false;
+		constexpr int pages = AudioEventCacheBytes / (sizeof(AudioFrame) + AudioEventPageBytes);
+		constexpr int capacity = pages * AudioEventPageBytes;
+		const int stride = channels * 2;
+		if (frames > capacity / stride) return false;
+		const int bytes = static_cast<int>(frames) * stride;
+		std::unique_ptr<unsigned char[]> decoded(new (std::nothrow) unsigned char[bytes]);
+		if (!decoded) return false;
+		const int got = AudioOggRead(stream.get(), decoded.get(), bytes);
+		if (got <= 0 || got % stride) return false;
+		unsigned char tail;
+		if (got < bytes && AudioOggRead(stream.get(), &tail, 1) != 0) return false;
+		entry.Size = got;
+		entry.SampleRate = rate;
+		entry.Flags = 4 | (channels == 2 ? 1 : 0);
+		entry.ChunkSize = 0;
+		pcm = std::move(decoded);
+		cursor = 0;
+		return true;
+	}
+#endif
+
 	int Register(char const *name, int base)
 	{
-		if (!name[0] || strlen(name) > MAX_PATH - 5 || strpbrk(name, "\\/:")) return -1;
+		if (!name[0] || strlen(name) >= MAX_PATH || strpbrk(name, "\\/:")) return -1;
 		std::string key(name);
+		if (key.size() >= 4 && !_stricmp(key.c_str() + key.size() - 4, ".ogg"))
+			key.resize(key.size() - 4);
+		if (key.empty() || key.size() > MAX_PATH - 5) return -1;
 		auto found = names.find(key);
 		if (found != names.end()) return found->second.id;
 		if (slots.size() >= static_cast<size_t>(INT_MAX - base)) return -1;
-		const std::string path = key + ".wav";
-		if (!CCFileClass(path.c_str()).Is_Available(0)) return -1;
+		bool ogg = false;
+#if defined(YR_HAVE_AUDIO_OGG)
+		ogg = CCFileClass((key + ".ogg").c_str()).Is_Available(0);
+#endif
+		if (!ogg && !CCFileClass((key + ".wav").c_str()).Is_Available(0)) return -1;
 		const int id = base + static_cast<int>(slots.size());
-		auto pos = names.emplace(key, Sample{id, {}}).first;
-		strncpy_s(pos->second.entry.Name, name, _TRUNCATE);
+		auto pos = names.emplace(key, Sample{id, {}, ogg}).first;
+		strncpy_s(pos->second.entry.Name, key.c_str(), _TRUNCATE);
 		slots.push_back(&*pos);
 		return id;
 	}
@@ -431,7 +479,14 @@ int __fastcall AudioIDXData::OpenSample(int index)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (index >= SampleCount) {
-		const std::string path = Loose->slots[index - SampleCount]->first + ".wav";
+		const auto& slot = *Loose->slots[index - SampleCount];
+#if defined(YR_HAVE_AUDIO_OGG)
+		if (slot.second.ogg && Loose->OpenOgg(slot.first, *entry)) {
+			CurrentSampleSize = entry->Size;
+			return 1;
+		}
+#endif
+		const std::string path = slot.first + ".wav";
 		auto *wave = new CCFileClass(path.c_str());
 		AudioFormatInit(&format);
 		if (!wave->Is_Available(0) || !wave->Open(FileClass::READ) ||
@@ -506,6 +561,16 @@ int __fastcall AudioIDXData::ReadSample(void * buffer, int bytes)
 {
 	int done;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
+	if (!CurrentSampleFile && Loose && Loose->pcm) {
+		if (!buffer || bytes <= 0) return 0;
+		done = (std::min)(bytes, CurrentSampleSize);
+		memcpy(buffer, Loose->pcm.get() + Loose->cursor, done);
+		Loose->cursor += done;
+		CurrentSampleSize -= done;
+		return done;
+	}
+#endif
 	if (!CurrentSampleFile) {
 		return 0;
 	}
@@ -524,6 +589,9 @@ int __fastcall AudioIDXData::ReadSample(void * buffer, int bytes)
 void AudioIDXData::ClearCurrentSample(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_HAVE_AUDIO_OGG)
+	if (Loose) Loose->pcm.reset();
+#endif
 	CurrentSampleSize = 0;
 #endif
 	CurrentSampleFile = 0;

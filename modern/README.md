@@ -80,11 +80,26 @@ same SDK version. Windows loads them from the executable's directory.
 To return to a default build in the same build tree, reconfigure with
 `-DFFmpeg_ROOT=`. The Win32 build uses its original Bink DLL imports.
 
-With the FFmpeg SDK configured, theme music also accepts Ogg Vorbis. For each
-theme, `<Sound>.ogg` found through the normal game and MIX search is used
-instead of the same-named WAV; the other audio paths keep their WAV handling.
-Without `FFmpeg_ROOT` the OGG lookup is disabled and themes play their WAV
-files.
+### Ogg Vorbis music and sound effects
+
+The FFmpeg build reads mono and stereo Ogg Vorbis from the game directory
+and loaded MIX files. Themes stream `<Sound>.ogg` in preference to the
+same-named WAV. For sound effects, use the usual `soundmd.ini` syntax.
+
+```ini
+[CannonFire]
+Sounds=cannon1 cannon2.ogg
+```
+
+- A bare name such as `cannon1` keeps the existing BAG/IDX lookup first.
+  If the name is absent from the index, the engine tries `cannon1.ogg`
+  before `cannon1.wav`.
+- Write `cannon2.ogg` to select a loose or MIX sample even if the BAG has
+  a `cannon2` entry. The usual `$` and `#` prefixes still work.
+- Effects decode to 16-bit PCM on a cache miss and share the existing
+  sound cache. Use themes for long music tracks. A missing or undecodable
+  OGG falls back to the same-named WAV. Builds without `FFmpeg_ROOT`
+  skip OGG lookup. Ogg Opus is unsupported.
 
 ## Local archive checks
 

@@ -24,7 +24,7 @@ constexpr Kind Classify(std::string_view path) noexcept
         Extension(ext,".ubn") || Extension(ext,".lun")) return Kind::Art;
     // Passive native data only; configuration, scripts and containers stay native.
     if (Extension(ext,".csf") || Extension(ext,".fnt") || Extension(ext,".wav") ||
-        Extension(ext,".aud") || Extension(ext,".vqa") || Extension(ext,".bik")) return Kind::Data;
+        Extension(ext,".ogg") || Extension(ext,".aud") || Extension(ext,".vqa") || Extension(ext,".bik")) return Kind::Data;
     return Kind::NativeOnly;
 }
 }

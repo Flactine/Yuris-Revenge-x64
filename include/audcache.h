@@ -12,6 +12,11 @@
 
 struct AudioCache;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+inline constexpr int AudioEventCacheBytes = 16 * 1024 * 1024;
+inline constexpr int AudioEventPageBytes = 0x2000;
+#endif
+
 struct AudioCacheItem
 {
 	ListNode nd;

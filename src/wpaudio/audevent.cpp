@@ -287,7 +287,7 @@ int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 	if (AudioIDXData::Instance) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A bounded sound working set shared by packed and loose samples.
-		audioCache = AudioCacheCreate(AudioIDXData::Instance, 16 * 1024 * 1024, 768, 0x2000);
+		audioCache = AudioCacheCreate(AudioIDXData::Instance, AudioEventCacheBytes, 768, AudioEventPageBytes);
 #else
 		audioCache = AudioCacheCreate(AudioIDXData::Instance, 0x100000, 200, 0x2000);
 #endif
