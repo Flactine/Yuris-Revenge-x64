@@ -15,6 +15,7 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
+#include <cstring>
 #endif
 
 // SYNTHETIC: GAMEMD 0x00755C90 SYMBOL
@@ -459,7 +460,7 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
         || !offset(layer.DataOffset, data)) return false;
 
     VoxelFuncArgumentStruct args;
-    Prepare_Voxel_Arguments(args, layer, voxel, center, useDepth);
+    Prepare_Voxel_Arguments(args, layer, voxel, center, useDepth || VoxelDrawSystem::EnableLighting);
     const auto* palette = reinterpret_cast<const std::uint8_t*>(&VoxelPaletteTranslateTable);
     projection = {{Data, bytes}, VoxelNormalTranslateTable, {palette, sizeof(VoxelPaletteTranslateTable)},
         start, end, data, Pack_Voxel_Position(args.TransformMatrix[0]), Pack_Voxel_Position(args.TransformMatrix[1]),
@@ -468,10 +469,11 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
         VoxelRenderOrientations[voxel.AnchorCornerIndex].Reversed != 0, VoxelDrawSystem::EnableLighting != 0};
     projection.colorOnly = !layer.NormalType;
     if (projection.colorOnly && LayerCount == 1) projection.lighting = false;
-    if (useDepth) {
+    projection.normalType = layer.NormalType;
+    if (useDepth || projection.lighting) {
         const auto& m = args.TransformMatrix;
         projection.depth = {std::uint16_t(m[0].K), std::uint16_t(m[1].K),
-            std::uint16_t(m[2].K), std::uint16_t(m[3].K), true};
+            std::uint16_t(m[2].K), std::uint16_t(m[3].K), useDepth};
     }
     return true;
 }
@@ -2009,3 +2011,16 @@ int VoxelNormalTableEntryCount[] =
 	ARRAY_SIZE(VoxelNormals3),
 	ARRAY_SIZE(VoxelNormals4),
 };
+
+#if defined(YR_X64_DX11)
+namespace {
+const bool registeredLightNormals = [] {
+	auto& normals = YR::Display::voxelLightNormals;
+	std::memcpy(normals[0], VoxelNormals1, sizeof(VoxelNormals1));
+	std::memcpy(normals[1], VoxelNormals2, sizeof(VoxelNormals2));
+	std::memcpy(normals[2], VoxelNormals3, sizeof(VoxelNormals3));
+	std::memcpy(normals[3], VoxelNormals4, sizeof(VoxelNormals4));
+	return true;
+}();
+}
+#endif

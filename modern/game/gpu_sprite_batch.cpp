@@ -2134,6 +2134,21 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             command.Bind_Voxel(unsigned(published.voxels.size()), pending.voxel->x, pending.voxel->y);
             published.voxels.push_back(pending.voxel);
             published.projections.push_back(pending.voxel->projection);
+            // Sample once for the complete pose, before any GPU projection
+            // splits. Never alter the cached body or its shadow contour.
+            if (lightsPending && command.mode == SceneRasterMode::Voxel) {
+                const int row = command.height / 2;
+                const int x = bounds.X + command.width / 2;
+                const int y = bounds.Y + row;
+                const int depth = published.rows[command.firstRow + row].baseZ;
+                const auto rise = std::int16_t(DepthBuffer->Get_Scroll_Delta(y - zBounds.Y) - depth);
+                const auto light = localLights.Incident(x, y, rise);
+                // Three unit basis rows can amplify length by at most sqrt(3).
+                // Sub-half-step signals cannot change a VPL lookup. Leave
+                // these poses eligible for the static UseBuffer cache.
+                if (light.x*light.x + light.y*light.y + light.z*light.z >= 0.08f)
+                    published.projections.back().incident = light;
+            }
         }
         published.commands.push_back(command);
         if (command.Has_Wake() && published.water.enabled) {

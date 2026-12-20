@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <list>
 #include <new>
@@ -21,6 +22,8 @@ using Microsoft::WRL::ComPtr;
 constexpr unsigned paletteSize = 32 * 256;
 constexpr unsigned normalsSize = 256;
 constexpr unsigned lightingBytes = normalsSize + paletteSize;
+constexpr unsigned atlasEnd = lightingBytes + sizeof(voxelLightNormals);
+static_assert(lightingBytes == 8448);
 constexpr unsigned maxRawBytes = 32 * 1024 * 1024;
 static_assert(maxRawBytes <= Dx11VoxelRaster::MaxResidentModelBytes);
 
@@ -51,6 +54,8 @@ cbuffer Projection : register(b0) {
     int startIndex, strideX, strideY;
     uint flags;
     uint4 crop;
+    float3 incident;
+    uint normalOffset;
 };
 
 ByteAddressBuffer packed : register(t0);
@@ -59,6 +64,19 @@ RWStructuredBuffer<uint> projected : register(u0);
 
 uint Byte(ByteAddressBuffer data, uint offset) {
     return (data.Load(offset & ~3u) >> ((offset & 3u) * 8)) & 255u;
+}
+
+uint LitIndex(uint color, uint normal) {
+    uint shade = min(Byte(lightingTables, normal), 31u);
+    uint base = Byte(lightingTables, 256u + shade * 256u + color);
+    [branch] if (normalOffset != 0u && base != 0u) {
+        float3 n = asfloat(lightingTables.Load3(normalOffset + normal * 12u));
+        uint extra = uint(clamp(dot(n, incident) + 0.5, 0.0, 8.0));
+        uint lit = Byte(lightingTables, 256u + min(31u, shade + extra) * 256u + color);
+        // The original palette controls silhouette coverage and shadow exclusion.
+        if (lit != 0u) return lit;
+    }
+    return base;
 }
 
 uint Word(uint offset) {
@@ -123,8 +141,7 @@ void DecodeDepth(uint lane, uint firstWord, uint worker) {
             uint source = reverse ? cursor - (i + 1) * voxelBytes : cursor + 2 + i * voxelBytes;
             uint color = Byte(packed, source);
             if ((flags & 2u) != 0) {
-                uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
-                color = Byte(lightingTables, 256u + shade * 256u + color);
+                color = LitIndex(color, Byte(packed, source + 1));
             }
             events[firstWord * 32u + stored] = (pixel << 16) | (xyz.z << 8) | color;
             uint word = firstWord + (stored >> 5);
@@ -230,8 +247,7 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
             uint source = reverse ? cursor - (index + 1) * voxelBytes : cursor + 2 + index * voxelBytes;
             uint color = Byte(packed, source);
             if ((flags & 2u) != 0) {
-                uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
-                color = Byte(lightingTables, 256u + shade * 256u + color);
+                color = LitIndex(color, Byte(packed, source + 1));
             }
             uint2 xy = uint2((position >> 8) & 255u, position >> 24);
             uint orderedColor = (order++ << 8) | color;
@@ -258,8 +274,30 @@ struct Constants {
     std::int32_t startIndex, strideX, strideY;
     std::uint32_t flags;
     std::uint32_t sourceX, sourceY, width, height;
+    VoxelIncidentLight incident;
+    unsigned normalOffset;
 };
-static_assert(sizeof(Constants) == 80);
+static_assert(sizeof(Constants) == 96);
+
+// VXL transforms follow the painter's traversal, which can reverse any
+// model axis. Undo that sign and remove per-axis voxel scaling before
+// taking the dot product with the original model-space normals.
+template<class Layer>
+void SetIncident(Constants& params, const Layer& layer, VoxelIncidentLight light)
+{
+    if (!layer.normalType || layer.normalType > 4 || layer.colorOnly) return;
+    const auto component = [&](unsigned xy, unsigned depth, bool reversed) {
+        const float x = float(std::int16_t(xy)), y = float(std::int16_t(xy >> 16));
+        const float z = float(std::int16_t(depth));
+        const float length = std::sqrt(x*x + y*y + z*z);
+        const float dot = light.x*x + light.y*y + light.z*z;
+        return length > 0 ? (reversed ? -dot : dot) / length : 0.f;
+    };
+    params.incident = {component(layer.stepX, layer.depth.stepX, layer.strideX < 0),
+        component(layer.stepY, layer.depth.stepY, layer.strideY < 0),
+        component(layer.stepZ, layer.depth.stepZ, layer.reverse)};
+    params.normalOffset = lightingBytes + (layer.normalType - 1u) * 256u * 12u;
+}
 
 #ifndef YR_PRECOMPILED_RASTER
 constexpr char composeShader[] = R"(
@@ -583,6 +621,7 @@ struct Dx11VoxelRaster::State {
     unsigned modelBytes = 0;
     unsigned outputCapacity = 0;
     bool lightingUploaded = false;
+    bool atlasUploaded = false;
 #ifdef YR_DX11_VOXEL_CHECK
     std::uint64_t modelUploads = 0;
     std::uint64_t uploadedModelBytes = 0;
@@ -600,8 +639,8 @@ struct Dx11VoxelRaster::State {
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(owner.CreateBuffer(&desc, nullptr, constants.GetAddressOf()))) return false;
         device = &owner;
-        return MakeRawBuffer(lightingBytes, nullptr, lightingBuffer)
-            && MakeRawView(*lightingBuffer.Get(), lightingBytes, lightingView);
+        return MakeRawBuffer(atlasEnd, nullptr, lightingBuffer)
+            && MakeRawView(*lightingBuffer.Get(), atlasEnd, lightingView);
     }
 
     bool MakeRawBuffer(unsigned size, const std::uint8_t* bytes, ComPtr<ID3D11Buffer>& buffer)
@@ -785,7 +824,7 @@ struct Dx11VoxelRaster::State {
     }
 
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
+        VoxelIncidentLight incident, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
     {
         if (input.depth.enabled && !depthKernel) {
             if (!CreateRasterProgram<true>(*device.Get(), "ProjectDepth", depthKernel.GetAddressOf())) return false;
@@ -793,8 +832,15 @@ struct Dx11VoxelRaster::State {
         auto* model = ModelView(input.bytes);
         if (!model) return false;
         if (input.lighting) UpdateLighting(context, input);
+        const bool directional = input.lighting && incident.Active();
+        if (directional && !atlasUploaded) {
+            const D3D11_BOX box{lightingBytes, 0, 0, atlasEnd, 1, 1};
+            context.UpdateSubresource(lightingBuffer.Get(), 0, &box, voxelLightNormals, 0, 0);
+            atlasUploaded = true;
+        }
         bool hit = false;
-        auto* pose = input.depth.enabled ? FindPose(input, extra, hit) : nullptr;
+        // Transient highlights cannot replace or reuse a static buffered pose.
+        auto* pose = input.depth.enabled && !directional ? FindPose(input, extra, hit) : nullptr;
         if (hit) {
             CopyPose(context, *pose, slot, crop != nullptr, true);
 #ifdef YR_DX11_VOXEL_CHECK
@@ -810,6 +856,7 @@ struct Dx11VoxelRaster::State {
                 layer.startIndex, layer.strideX, layer.strideY,
                 (orderBase << 8) | static_cast<unsigned>(layer.reverse)
                     | (layer.colorOnly ? 128u : (static_cast<unsigned>(input.lighting) << 1))};
+            if (directional) SetIncident(params, layer, incident);
             if (layer.depth.enabled) {
                 // Reuse the crop constants for the four 8.8 Z components.
                 // Cropping before the neighbor writes would change later tests.
@@ -967,7 +1014,7 @@ struct Dx11VoxelRaster::State {
         unsigned right = 0;
         unsigned bottom = 0;
         for (const auto& part : input.parts) {
-            if (!ProjectLayer(context, part.layer, params.count, part.extra.View(), &part)) return false;
+            if (!ProjectLayer(context, part.layer, params.count, input.incident, part.extra.View(), &part)) return false;
             // The buffered kernel must project outside the crop. Clear those
             // possible writes before scratch is reused by another vehicle.
             if (part.layer.depth.enabled) scratchCleared = false;
@@ -1058,12 +1105,12 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
             if (!state->ProjectShadow(context, input.shadow, slot, spare,
                     slot ? &projections[slot - 1] : nullptr, scratchCleared, spareDirty)) break;
         } else if (input.parts.empty()) {
-            if (!state->ProjectLayer(context, input, slot)) break;
+            if (!state->ProjectLayer(context, input, slot, input.incident)) break;
         } else if (input.indexTranslation.empty()) {
             // One shared VXL and lighting table. Order all layers directly in
             // the final slot, without allocating scratch or dispatching Compose.
             const auto& part = input.parts.front();
-            if (!state->ProjectLayer(context, part.layer, slot, part.extra.View())) break;
+            if (!state->ProjectLayer(context, part.layer, slot, input.incident, part.extra.View())) break;
         } else if (!state->ProjectComposite(context, input, slot, scratchCleared)) break;
         ++slot;
     }

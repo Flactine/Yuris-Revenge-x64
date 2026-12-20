@@ -712,6 +712,66 @@ bool CheckDepthTiles(ID3D11Device& device, ID3D11DeviceContext& context)
     return verify(4);
 }
 
+bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    LocalLights lights;
+    lights.Configure(true, 1);
+    lights.Begin(10);
+    lights.Add({150,110,8,150,110,8,80,0xffaa55,1.f});
+    const auto right = lights.Incident(120,110,8);
+    if (right.x < 4 || right.y || right.z || lights.Incident(120,110,140).Active() ||
+        lights.Incident(120+16384,110,8).Active()) return false;
+    lights.Begin(11);
+    if (lights.Incident(120,110,8).Active()) return false;
+    // Exercise the second and third mask words and a beam crossing x=0.
+    for (int i=0; i<128; ++i) lights.Add({500,500,0,500,500,0,32,0xffffff,1.f});
+    lights.Add({-10,0,8,-10,220,8,48,0x00ff00,1.f});
+    const auto left = lights.Incident(0,110,8);
+    if (left.x >= 0 || left.y || left.z || lights.Incident(120,110,8).Active()) return false;
+
+    voxelLightNormals[3][1][0] = 1;
+    voxelLightNormals[3][2][0] = -1;
+    Fixture model{1,1,4,false,true};
+    model.input.origin = FixedXY(20 << 8, 40 << 8);
+    model.input.stepX = FixedXY(0x100,0);
+    model.input.stepZ = FixedXY(0,0x100);
+    model.AddColumn(0, {0,4,7,1,7,2,8,1,9,1,4});
+    auto layer = model.View();
+    std::array<unsigned char,32*256> palette{};
+    std::array<unsigned char,256> normals{};
+    layer.palette = palette;
+    layer.normalShades = normals;
+    layer.normalType = 4;
+    palette[7] = 11;
+    palette[9] = 13;
+    for (int i=1; i<32; ++i) {
+        palette[i*256+7] = 12;
+        palette[i*256+8] = 14; // Must not turn a transparent pixel opaque.
+    }
+    Dx11VoxelRaster raster;
+    const auto verify = [&](VoxelIncidentLight light, int front, int back) {
+        layer.incident = light;
+        Output expected{};
+        for (int offset=0; offset <= int(layer.depth.enabled); ++offset) {
+            expected[40*256+20+offset] = std::uint8_t(front);
+            expected[41*256+20+offset] = std::uint8_t(back);
+            expected[43*256+20+offset] = 13; // Highlight cannot erase an opaque index.
+        }
+        auto* view = raster.Project(device,context,{&layer,1});
+        return view && Compare(device,context,*view,{&expected,1});
+    };
+    if (!verify({},11,11) || !verify(right,12,11) || !verify(left,11,12)) return false;
+    layer.strideX = -1;
+    if (!verify(right,11,12)) return false;
+    layer.stepX = FixedXY(0xff00,0);
+    layer.depth = {0x5500,0,0,0,true};
+    if (!verify({},11,11) || !verify(right,12,11) || !verify(left,11,12) ||
+        !verify({},11,11) || raster.Get_Residency_Stats().depthHits != 1) return false;
+    layer.normalType = 0;
+    return verify(right,11,11);
+}
+
 bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     using namespace YR::Display;
@@ -858,6 +918,10 @@ int main(int argc, char** argv)
     if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
     if (!CheckBufferedDepth(*device.Get(), *context.Get()) || !CheckDepthTiles(*device.Get(), *context.Get())) {
         std::fputs("Buffered neighbor write, dispatch or layer order mismatch\n", stderr);
+        return 1;
+    }
+    if (!CheckLocalLighting(*device.Get(), *context.Get())) {
+        std::fputs("Local VXL direction, coverage or transient pose mismatch\n", stderr);
         return 1;
     }
     if (!CheckShadows(*device.Get(), *context.Get())) {

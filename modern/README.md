@@ -162,6 +162,33 @@ occlusion by walls. The DX11 emission checks cover falloff, clipping and
 unchanged depth with Bloom disabled. The terrain smudge fixture checks that
 illumination stays out of the reusable terrain prefix and CPU replay.
 
+### Directional VXL response
+
+Opaque DX11 voxel projections sample the combined incoming light direction
+at the centre of their visible rectangle. The receiver height comes from the
+same row depth used for compositing. The projection shader transforms the
+light into each layer's local axes, corrects reversed traversal and uses the
+model's original normal index to add up to eight VPL shade levels. The
+existing scene light supplies colour. Opposing lights may cancel the
+directional contribution. Colour-only layers retain their original shading.
+Clipped models use the visible centre, so response can shift at screen edges.
+
+The first source of an active frame clears a 6 KiB per-thread index. Each
+source marks its covered 128-pixel bins on both axes, at most 128 per axis
+even for long beams. A published opaque pose intersects up to three pairs
+of bit masks and tests only the matching candidates for distance, elevation
+and beam position. This avoids a scene traversal or testing all 160 lights
+on every vehicle. The bounded candidate loop is needed to combine multiple
+nearby sources. The GPU uploads the four normal sets once per device on
+first use (12 KiB). No extra draw pass or per-vehicle normal table is needed.
+Affected buffered poses bypass the static projection cache for that draw.
+Sub-threshold light leaves the cache available. Neither the retained pose
+nor the CPU replay and shadow contour receive transient lighting.
+
+The voxel projection tests cover opposing normals, signed traversal,
+transparency and buffered cache recovery. The unit fixture also checks a
+real three-part HTNK against its unlit colour and depth baseline.
+
 ### Proposed building shadow input
 
 For future dynamic shadows, keep the original SHP and MIX untouched. Start

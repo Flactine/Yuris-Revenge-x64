@@ -201,6 +201,20 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
     const auto* actual = static_cast<const unsigned*>(mapped.pData);
+    if (localLights.count) {
+        // No terrain commands in this fixture. Only the directional VXL
+        // response can change colour. The CPU replay must retain its base pose.
+        unsigned changed = 0, invalid = 0;
+        for (unsigned i = 0; i < expected.size(); ++i) {
+            if (actual[i] == expected[i]) continue;
+            ++changed;
+            if ((actual[i] >> 16) != (expected[i] >> 16) || (expected[i] & 65535) == Background)
+                ++invalid;
+        }
+        context.Unmap(staging.Get(), 0);
+        std::printf("HTNK local light changed %u pixels, %u depth or background changes\n", changed, invalid);
+        return changed && !invalid;
+    }
     const auto different = std::mismatch(expected.begin(), expected.end(), actual).first - expected.begin();
     const bool equal = different == expected.size();
     if (!equal) std::fprintf(stderr, "GPU mismatch at %zux%zu: %08x vs %08x\n",
@@ -1216,6 +1230,13 @@ int main(int argc, char** argv)
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64), clipped)) return 1;
+    localLights.Configure(true, 1);
+    localLights.Begin(42);
+    localLights.Add({78,30,20,78,30,20,140,0xffdd99u,1.5f});
+    Pixels relit;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, relit)
+        || relit != unshadowed) return 1;
+    localLights.Configure(false, 1);
     unit.IsSinking = true;
     Pixels firstSinking, halfSubmerged;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, firstSinking)

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "local_lights.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -13,6 +15,10 @@ struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
+
+// Registered once from the original VXL normal sets. Unused indices,
+// including the reserved neutral entries, are zero vectors.
+inline float voxelLightNormals[4][256][3]{};
 
 struct VoxelProjectionPart;
 struct VoxelShadowProjection;
@@ -44,6 +50,8 @@ struct VoxelProjectionInput {
     std::shared_ptr<const VoxelShadowProjection> shadow{};
     VoxelDepthTransform depth{};
     bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
+    std::uint8_t normalType{};
+    VoxelIncidentLight incident{}; // Publication only, independent of cached poses.
 };
 
 // A first shadow owns its original mask inputs, including the pose that
@@ -67,13 +75,14 @@ struct VoxelLayerTransform {
     bool reverse;
     VoxelDepthTransform depth{};
     bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
+    std::uint8_t normalType{};
     bool operator==(const VoxelLayerTransform&) const = default;
 
     static VoxelLayerTransform From(const VoxelProjectionInput& layer)
     {
         return {layer.startTable, layer.endTable, layer.columnData, layer.origin, layer.stepX, layer.stepY,
             layer.stepZ, layer.xCount, layer.yCount, layer.zCount, layer.startIndex, layer.strideX,
-            layer.strideY, layer.reverse, layer.depth, layer.colorOnly};
+            layer.strideY, layer.reverse, layer.depth, layer.colorOnly, layer.normalType};
     }
 
     VoxelProjectionInput View(const VoxelProjectionInput& first) const
@@ -82,6 +91,7 @@ struct VoxelLayerTransform {
             origin, stepX, stepY, stepZ, xCount, yCount, zCount, startIndex, strideX, strideY, reverse, first.lighting};
         layer.depth = depth;
         layer.colorOnly = colorOnly;
+        layer.normalType = normalType;
         return layer;
     }
 };
