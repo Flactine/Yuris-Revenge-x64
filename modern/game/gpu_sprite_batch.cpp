@@ -1042,6 +1042,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
 
 bool Replay(const PendingDraw& pending)
 {
+    if (pending.command.Light_Only()) return true;
     // Sprites already have a stable pixel span. Acquire all remaining targets
     // before changing either color or shared depth, so retry is per draw.
     const auto& command = pending.command;
@@ -1176,6 +1177,7 @@ struct ReplayIndex {
 
 bool Needs_Earlier_Draw(const PendingDraw& later, const Coverage<SpriteRasterRow>& area, const PendingDraw& earlier)
 {
+    if (earlier.command.Light_Only() || later.command.Light_Only()) return false;
     if ((later.dest == earlier.dest || (later.depth && earlier.depth)) &&
         Overlaps(area, Coverage_On(earlier, earlier.dest))) return true;
     if (later.dest != earlier.dest && later.dest == earlier.copy &&
@@ -1283,7 +1285,8 @@ bool Replay_Selected(ReplayRange range, const char* reason)
     auto kept = all ? std::size_t{} : range.first;
     for (auto i = kept; i < count; ++i) {
         auto& pending = batch.pending[i];
-        if (!all && !pending.replay) {
+        if ((!all && !pending.replay) || pending.command.Light_Only()) {
+            pending.replay = false;
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
         } else if (!Replay(pending)) {
@@ -1292,13 +1295,28 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             for (auto rest = i; rest < count; ++rest) batch.pending[rest].replay = false;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
-        } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed) &&
-            TileSurface && (pending.dest == TileSurface || pending.copy == TileSurface)) {
-            const bool firstLoss = !batch.bloomBackgroundLost;
-            batch.bloomBackgroundLost = true;
-            if (!batch.frameActive && firstLoss) {
-                Map.IsForceCompleteRedraw = true;
-                Map.Flag_To_Redraw(GS_REDRAW_ALL);
+        } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed)) {
+            const bool background = TileSurface && (pending.dest == TileSurface || pending.copy == TileSurface);
+            if (background) {
+                const bool firstLoss = !batch.bloomBackgroundLost;
+                batch.bloomBackgroundLost = true;
+                if (!batch.frameActive && firstLoss) {
+                    Map.IsForceCompleteRedraw = true;
+                    Map.Flag_To_Redraw(GS_REDRAW_ALL);
+                }
+            }
+            // A redraw repairs the next frame only. Keep the existing rows
+            // in order for this frame, without replaying color or Z twice.
+            auto& cmd = pending.command;
+            if ((background || pending.dest == CompositeSurface) && pending.depth && pending.alpha &&
+                (cmd.mode == SceneRasterMode::LitSprite || cmd.mode == SceneRasterMode::IndexedSprite) &&
+                !cmd.Ordered_RLE() && cmd.voxelSlot == SpriteRasterCommand::NoVoxel &&
+                cmd.emissionPaletteOffset != SpriteRasterCommand::NoShade &&
+                (cmd.emissionPaletteOffset & SpriteRasterCommand::BuildingEmission)) {
+                cmd.voxelY = SpriteRasterCommand::MaterializedLight;
+                pending.replay = false;
+                if (kept != i) batch.pending[kept] = std::move(pending);
+                ++kept;
             }
         }
     }
@@ -1340,7 +1358,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
-        if (command.mode == SceneRasterMode::WaterWake) continue;
+        if (command.mode == SceneRasterMode::WaterWake || command.Light_Only()) continue;
         if (command.Cropped_RLE()) {
             Replay_Cropped_RLE(command, pixels + command.y * pitch + command.x, pitch, nullptr, &published);
             continue;
@@ -1697,7 +1715,7 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
         }
     }
     if (region && !barRead && std::none_of(published.commands.begin() + firstCandidate, published.commands.end(), [&](const auto& command) {
-            if (command.mode == SceneRasterMode::WaterWake) return false;
+            if (command.mode == SceneRasterMode::WaterWake || command.Light_Only()) return false;
             if (Is_Warp(command.mode)) {
                 const auto phase = published.rows[command.firstRow].firstColumn;
                 return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface, phase)), *region);
@@ -1777,6 +1795,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
     for (auto& pending : batch.pending) {
         if (pending.dest != surface && pending.copy != surface) continue;
         const auto& c = pending.command;
+        if (c.Light_Only()) continue;
         if (region && !Is_Warp(c.mode)) {
             const bool dest = pending.dest == surface;
             if (!box.Hits(dest ? c.x : pending.copyX, dest ? c.y : pending.copyY, c.width, c.height)) continue;

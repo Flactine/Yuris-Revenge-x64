@@ -300,7 +300,13 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     uint packed;
     [branch] if (hidden) packed = warpSnapshot[offset];
     else packed = colorDepth[offset];
-    if (z >= int(packed >> 16)) return true;
+    // CPU surface access has already resolved this opaque SHP into the
+    // base. Respect subsequent CPU edits, occlusion and the original Z mode.
+    bool lightOnly = !ordered && command.voxelY == 0xffffffffu && command.voxelSlot == 0xffffffffu &&
+        (command.mode == 0u || command.mode == IndexedMode);
+    if (lightOnly && command.depthWrite != 0u) {
+        if (z != int(packed >> 16)) return true;
+    } else if (z >= int(packed >> 16)) return true;
 
     uint color;
     uint emissionColor = 0;
@@ -341,6 +347,12 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             color = source | (command.tint & 65535u);
             emissionColor |= command.tint & 65535u;
         }
+    }
+
+    if (lightOnly) {
+        if ((color & 65535u) == (packed & 65535u))
+            Emission(offset, emissionColor, command.emission * emissionVisibility, 0, true);
+        return true;
     }
 
     // For an in-place Z byte, the test saw the old color but the depth

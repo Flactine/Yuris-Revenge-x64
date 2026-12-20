@@ -1353,20 +1353,20 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                             TileSurface = &target;
                             CompositeSurface = &visible;
                             const bool materialized = Flush_Before_Surface_Access(&target);
-                            const bool invalidated = batch.bloomBackgroundLost && batch.pending.empty();
+                            const bool invalidated = batch.bloomBackgroundLost && batch.pending.size() == 1 &&
+                                batch.pending.front().command.Light_Only();
                             const bool reread = Flush_Before_Surface_Access(&target);
-                            const bool full = Begin_Terrain_Frame(bounds, false);
-                            const bool consumed = !batch.bloomBackgroundLost;
-                            depth.Fill(65535); alpha.Fill(127);
-                            drawFrame();
-                            batch.terrain.Save(batch, &target, &visible, bounds);
-                            const bool retained = !Begin_Terrain_Frame(bounds, false);
                             TileSurface = oldTile;
                             CompositeSurface = oldComposite;
-                            if (!materialized || !invalidated || !reread || !full || !consumed || !retained || batch.pending.empty()) {
-                                std::fprintf(stderr, "FAIL: building materialization recovery: %s (%d %d %d %d %d %d)\n",
-                                    name, materialized, invalidated, reread, full, consumed, retained);
+                            if (!materialized || !invalidated || !reread || batch.pending.size() != 1 || !Read(target, base)) {
+                                std::fprintf(stderr, "FAIL: materialized building light missing: %s\n", name);
                                 return false;
+                            }
+                            // Feed the actual software result to the same GPU energy and
+                            // silhouette checks as an untouched draw, before any redraw.
+                            for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+                                const auto z = *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({int(x), int(y)}));
+                                base[y*w+x] = (unsigned(z) << 16) | (base[y*w+x] & 65535u);
                             }
                         }
                         if (batch.pending.empty()) { std::fprintf(stderr, "FAIL: animation not captured %s frame %d\n", name, frame); return false; }
@@ -1411,6 +1411,23 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                         }
                         prior = energy;
                         if (body && frame == 0 && brightness == 1000) {
+                            std::fill(base.begin(), base.end(), 0xffff0000u);
+                            auto* oldTile = TileSurface;
+                            auto* oldComposite = CompositeSurface;
+                            TileSurface = &target;
+                            CompositeSurface = &visible;
+                            const bool full = Begin_Terrain_Frame(bounds, false);
+                            const bool consumed = !batch.bloomBackgroundLost;
+                            depth.Fill(65535); alpha.Fill(127);
+                            drawFrame();
+                            batch.terrain.Save(batch, &target, &visible, bounds);
+                            const bool retained = !Begin_Terrain_Frame(bounds, false);
+                            TileSurface = oldTile;
+                            CompositeSurface = oldComposite;
+                            if (!full || !consumed || !retained || batch.pending.empty() || batch.pending.front().command.Light_Only()) {
+                                std::fprintf(stderr, "FAIL: building materialization recovery: %s\n", name);
+                                return false;
+                            }
                             const auto excluded = [&]() {
                                 Clear_Batch(); batch.frameActive = true;
                                 SpriteLockScope lock(&target);
