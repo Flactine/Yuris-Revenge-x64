@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
 #include "../dx11_sprite_raster.h"
+#include "../../game/water_animation.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
+
+// The presentation index only stores keys. No engine object or save layout.
+class AnimClass {};
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "Failed line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
@@ -20,7 +24,7 @@ int main(int argc, char** argv)
     Dx11FrameRenderer renderer;
     Dx11SpriteRaster raster;
     CHECK(SUCCEEDED(renderer.Initialize(*device.Get())));
-    constexpr unsigned w = 320, h = 192;
+    constexpr unsigned w = 320, h = 352;
     constexpr RECT world{0, 0, w - 16, h};
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = w; desc.Height = h;
@@ -109,5 +113,60 @@ int main(int argc, char** argv)
     }
     std::printf("animated %u, shadow %u, coast %u, reflected %u\n", moving, shadow, coast, mirror);
     CHECK(moving > 30000 && shadow > 1000 && coast > 1500 && mirror > 1000);
+    // Remove only the bank material, keeping identical terrain RGB. The
+    // near water should lose the shallow tint, the far water should match.
+    std::vector<unsigned> noBank;
+    draws[2].tint = 0;
+    CHECK(capture(waterSettings.Camera(0,0,60), noBank));
+    draws[2].tint = SpriteRasterCommand::Tile_Material(10);
+    CHECK(noBank[40*w+48] != reflected[40*w+48] && noBank[40*w+55] == reflected[40*w+55]);
+
+    const auto plain = waterSettings.Camera(0,0,60);
+    // Add a clipped, elevated crane. Its line must follow the foundation,
+    // not the position of the independent animation or its frame bounds.
+    AnimClass crane;
+    const int foundation = Foundation_Water_Offset(4, 4);
+    buildingWaterLines.Bind(&crane, foundation, -36);
+    const int axis = buildingWaterLines.Axis(&crane, 28);
+    CHECK(axis == 160);
+    buildingWaterLines.Forget(&crane);
+    CHECK(buildingWaterLines.Axis(&crane, 28) == -1);
+    buildingWaterLines.Bind(&crane, foundation, -18);
+    CHECK(buildingWaterLines.Axis(&crane, 46) == axis);
+    buildingWaterLines.Clear();
+    CHECK(buildingWaterLines.Axis(&crane, 46) == -1);
+    rect(176, 10, 52, 12, SceneRasterMode::IndexedSprite, 0, 512);
+    draws.back().Set_Water_Line(axis - draws.back().y);
+    input.commands = draws;
+    input.rows = rows;
+    std::vector<unsigned> withCrane, disturbed, later, removed;
+    CHECK(capture(plain, withCrane));
+    CHECK(withCrane[305*w+200] != reflected[305*w+200]);
+    CHECK(withCrane[240*w+200] == reflected[240*w+200]);
+
+    SpriteRasterCommand foam{101, 95, 8, 8, 0, 0, 0, 0, 0x7bef, SceneRasterMode::Blend50, 0};
+    foam.Set_Wake(Water_Wake_Phase(2, 9));
+    CHECK(foam.Has_Wake() && (foam.tint & 65535u) == 0x7bef);
+    const auto wake = foam.Wake_Area(0, 0, world.right, h);
+    draws.push_back(wake);
+    input.commands = draws;
+    CHECK(capture(plain, disturbed));
+    draws.back().tint = Water_Wake_Phase(6, 9);
+    CHECK(capture(plain, later));
+    draws.pop_back();
+    input.commands = draws;
+    CHECK(capture(plain, removed) && removed == withCrane);
+    unsigned ripples = 0, distortedEdge = 0;
+    for (int y = 0; y < int(h); ++y) for (int x = 0; x < int(w); ++x) {
+        const int i = y*w+x;
+        if (x < wake.x || x >= wake.x + wake.width || y < wake.y || y >= wake.y + wake.height ||
+                (x >= 96 && y >= 110 && y < 114))
+            CHECK(disturbed[i] == withCrane[i] && later[i] == withCrane[i]);
+        if (disturbed[i] != later[i]) ++ripples;
+        if (x >= 107 && x < 117 && y >= 82 && y < 110 &&
+                std::abs(int(disturbed[i] & 255u) - int(withCrane[i] & 255u)) > 65) ++distortedEdge;
+    }
+    std::printf("wake pixels %u, displaced reflection edge %u\n", ripples, distortedEdge);
+    CHECK(ripples > 200 && distortedEdge > 0);
     return 0;
 }

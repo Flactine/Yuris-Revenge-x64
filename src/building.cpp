@@ -968,6 +968,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "display/water_settings.h"
+#include "game/water_animation.h"
 #endif
 // FUNCTION: GAMEMD 0x0043CEA0
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
@@ -1025,7 +1026,7 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 				// Render_Coord is the rear corner. Reflect near the front of the foundation.
 				YR::Display::WaterReflectionScope reflection(
 					YR::Display::waterCamera.reflection > 0 && !IsFogged
-						? point.Y + rect.Y + 12 * (Class->Width() + Class->Height(false)) : -1);
+						? point.Y + rect.Y + YR::Display::Foundation_Water_Offset(Class->Width(), Class->Height(false)) : -1);
 #endif
 				Draw_It(point, rect);
 			}
@@ -8938,6 +8939,11 @@ void BuildingClass::Set_Anim_Coords(void)
 		AnimClass * anim = Anims[i];
 		if (anim != NULL) {
 			anim->Set_Coord(TacticalMap->Pixel_To_Coord_Absolute(Class->AnimData[i].Location) + render);
+#if defined(YR_X64_DX11)
+			if (YR::Display::waterSettings.Reflecting())
+				YR::Display::buildingWaterLines.Bind(anim,
+					YR::Display::Foundation_Water_Offset(Class->Width(), Class->Height(false)), Class->AnimData[i].Location.Y);
+#endif
 		}
 	}
 }
@@ -8970,6 +8976,11 @@ void BuildingClass::PlayAnim(char const * name, BAnimType anim, bool damaged, bo
 		}
 
 		Anims[anim] = animptr;
+#if defined(YR_X64_DX11)
+		if (YR::Display::waterSettings.Reflecting())
+			YR::Display::buildingWaterLines.Bind(animptr,
+				YR::Display::Foundation_Water_Offset(Class->Width(), Class->Height(false)), Class->AnimData[anim].Location.Y);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Offline technology keeps its current artwork. Disable advances,

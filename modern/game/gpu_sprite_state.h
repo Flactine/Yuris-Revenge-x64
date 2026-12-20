@@ -533,6 +533,9 @@ struct Batch {
         const auto mode = draw.command.mode;
         if (waterLine >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
             draw.command.Set_Water_Line(waterLine - draw.command.y);
+        else if (waterWake >= 0 && waterWake < 255 && draw.command.Can_Reflect() &&
+                !Is_Hud_Art(draw.command))
+            draw.command.Set_Wake(unsigned(waterWake));
         if (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite || Is_Blend(mode) ||
             mode == SceneRasterMode::Spark || mode == SceneRasterMode::DepthShadedLine ||
             mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::RgbMultiplyingLine)

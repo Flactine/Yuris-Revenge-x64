@@ -1339,6 +1339,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        if (command.mode == SceneRasterMode::WaterWake) continue;
         if (command.Cropped_RLE()) {
             Replay_Cropped_RLE(command, pixels + command.y * pitch + command.x, pitch, nullptr, &published);
             continue;
@@ -1695,6 +1696,7 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
         }
     }
     if (region && !barRead && std::none_of(published.commands.begin() + firstCandidate, published.commands.end(), [&](const auto& command) {
+            if (command.mode == SceneRasterMode::WaterWake) return false;
             if (Is_Warp(command.mode)) {
                 const auto phase = published.rows[command.firstRow].firstColumn;
                 return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface, phase)), *region);
@@ -2102,6 +2104,10 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             published.projections.push_back(pending.voxel->projection);
         }
         published.commands.push_back(command);
+        if (command.Has_Wake() && published.water.enabled) {
+            published.commands.push_back(command.Wake_Area(destRect.X, destRect.Y,
+                destRect.X + destRect.Width, destRect.Y + destRect.Height));
+        }
         if (Is_Terrain(command.mode)) {
             // Terrain capture verifies that its Z/A pointers map to the planes copied above.
             ++published.terrain;

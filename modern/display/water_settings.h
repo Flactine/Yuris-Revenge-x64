@@ -18,6 +18,11 @@ struct WaterSettings {
     std::atomic<bool> enabled{false};
     std::atomic<float> waves{1}, speed{1}, reflection{0.55f};
 
+    bool Reflecting() const noexcept
+    {
+        return enabled.load(std::memory_order_relaxed) && reflection.load(std::memory_order_relaxed) > 0;
+    }
+
     void Configure(bool active, float amplitude, float rate, float strength) noexcept
     {
         waves = std::isfinite(amplitude) ? std::clamp(amplitude, 0.f, 2.f) : 1.f;
@@ -36,6 +41,21 @@ struct WaterSettings {
 inline WaterSettings waterSettings;
 inline thread_local WaterView waterCamera;
 inline thread_local int waterLine = -1;
+inline thread_local int waterWake = -1;
+
+inline int Water_Wake_Phase(int stage, int count) noexcept
+{
+    if (count <= 1) return 0;
+    return int(255.f * std::clamp(stage, 0, count - 1) / (count - 1));
+}
+
+struct WaterWakeScope {
+    const int previous = waterWake;
+    explicit WaterWakeScope(int phase) noexcept { waterWake = phase; }
+    ~WaterWakeScope() { waterWake = previous; }
+    WaterWakeScope(const WaterWakeScope&) = delete;
+    WaterWakeScope& operator=(const WaterWakeScope&) = delete;
+};
 
 struct WaterReflectionScope {
     const int previous = waterLine;

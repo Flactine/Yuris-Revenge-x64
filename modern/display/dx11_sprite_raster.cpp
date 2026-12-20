@@ -88,6 +88,7 @@ static const uint HudImageMode = 22u;
 static const uint HudShadeMode = 23u;
 static const uint RadarAlarmMode = 0x404u;
 static const uint WhiteBlendMode = 0x405u;
+static const uint WaterWakeMode = 0x406u;
 static const uint ParametricLineMode = 0x300u;
 static const uint MidpointEllipseMode = 0x301u;
 static const uint PingPongGradientMode = 0x307u;
@@ -135,8 +136,9 @@ StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 RWStructuredBuffer<float4> emissionPlane : register(u2);
-// First half is owned by the ordinary raster thread (water or mirror target
-// row + 1). Second half resolves competing reflections to the frontmost row.
+// First half is owned by the ordinary raster thread. Bits 31/30 indicate
+// water/coast, low bytes hold biased wave slopes or the mirror target row + 1.
+// Second half resolves competing reflections to the frontmost row.
 RWStructuredBuffer<uint> waterPlane : register(u3);
 )"
 #include "dx11_bloom_color_shader.inc"
@@ -354,11 +356,12 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode) {
             uint tag = 0;
             [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) &&
-                    (command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode)) {
+                    (command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode ||
+                        (command.mode >= Blend25Mode && command.mode <= Blend75Mode))) {
                 int y = int(offset / width);
                 int distance = command.y + int((command.tint >> 16) & 32767u) - y;
                 int mirror = y + 2 * distance + 1;
-                if (distance >= 0 && distance < 128 && mirror < int(height) && SceneAlpha(offset) > 0) {
+                if (distance >= 0 && distance < 224 && mirror < int(height) && SceneAlpha(offset) > 0) {
                     tag = uint(mirror) + 1u;
                     InterlockedMax(waterPlane[width * height + offset + uint(mirror - y) * width], uint(y) + 1u);
                 }
@@ -475,6 +478,22 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
 
 }
 
+// Store a signed 2D slope in the existing water tag. Contributions are
+// ordered by the normal command bins; no scatter or extra frame history.
+void DisturbWater(uint offset, float2 delta, float age) {
+    uint tag = waterPlane[offset];
+    if ((tag & 0x80000000u) == 0) return;
+    delta.y *= 2;
+    float radius = length(delta);
+    float u = (radius - (6 + 26 * age)) * 0.13;
+    float edge = saturate(1 - u * u);
+    if (edge <= 0) return;
+    float2 prior = (float2(tag & 255u, (tag >> 8) & 255u) - 128) / 64;
+    float2 impulse = delta / max(radius, 1.0) * (3.6 * u * edge * edge * (1 - age));
+    uint2 packed = uint2(round(clamp(64 * (prior + impulse) + 128, 1, 255)));
+    waterPlane[offset] = (tag & 0xc0000000u) | packed.x | (packed.y << 8);
+}
+
 void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
@@ -524,7 +543,13 @@ void RasterSpan(uint3 thread, uint spanWidth) {
         const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
         const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
             command.mode == GlyphAlphaMode || constantRect || command.mode == HudImageMode;
-        if (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
+        if (command.mode == WaterWakeMode) {
+            if (nativePlanes & 16u) {
+                for (uint column = max(firstX, x); column < end; ++column)
+                    DisturbWater(scanline + column, float2(column, thread.y) -
+                        float2(command.baseZ, command.shadeOffset), command.tint / 255.0);
+            }
+        } else if (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
             command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == RadarAlarmMode || command.mode == MidpointEllipseMode ||
             command.mode == PingPongGradientMode || depthLine) {
@@ -583,9 +608,10 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                         // beach/cliff tiles need the additional shoreline test.
                         uint r = (tile >> 11) & 31u, g = (tile >> 6) & 31u, b = tile & 31u;
                         uint material = command.tint >> 16;
-                        bool shore = (material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u))
-                            && b > r + 2u && g > r && b + 3u >= g;
-                        waterPlane[offset] = alpha && ((!isTerrainExtra && material == 9u) || shore) ? 0xffffffffu : 0u;
+                        bool coast = material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u);
+                        bool wet = b > r + 2u && g > r && b + 3u >= g;
+                        uint tag = coast ? (wet ? 0xc0008080u : 0x40000000u) : (material == 9u ? 0x80008080u : 0u);
+                        waterPlane[offset] = alpha ? tag : 0u;
                     }
                     Emission(offset, 0, 0, 0);
                 }
@@ -1412,6 +1438,12 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const auto& kept = planes.keepColor;
         if (unsigned(command.y) < kept.bottom && unsigned(command.y + command.height) > kept.top &&
             unsigned(command.x) < kept.right && unsigned(command.x + command.width) > kept.left) return false;
+        if (command.mode == SceneRasterMode::WaterWake) {
+            if (ordered || command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
+                command.tint > 255 || command.width > 80 || command.height > 40 ||
+                unsigned(command.baseZ) >= input.width || command.shadeOffset >= input.height) return false;
+            continue;
+        }
         if (Is_Transition(command.mode)) {
             if (command.firstRow >= input.rows.size() || command.tint > 255 || command.depthWrite ||
                 command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;

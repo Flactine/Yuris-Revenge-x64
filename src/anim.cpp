@@ -9,6 +9,10 @@
 #include "game/anim_attachment.h"
 #include "game/extensions/control_session.h"
 #include "display/bloom_settings.h"
+#if defined(YR_X64_DX11)
+#include "display/water_settings.h"
+#include "game/water_animation.h"
+#endif
 #endif
 #include "anim.h"
 #include "_bench.h"
@@ -94,6 +98,9 @@ static AnimAttachmentIndex<ObjectClass, AnimClass> AnimAttachments;
 void Clear_Anim_Attachments()
 {
 	AnimAttachments.Clear();
+#if defined(YR_X64_DX11)
+	YR::Display::buildingWaterLines.Clear();
+#endif
 }
 
 #endif
@@ -350,6 +357,9 @@ AnimClass::AnimClass(void) :
 #endif
 AnimClass::~AnimClass(void)
 {
+#if defined(YR_X64_DX11)
+	if (IsBuildingAnim) YR::Display::buildingWaterLines.Forget(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Custom short animations may expire between storm AI ticks.
 	GameExtensions::Control::ReleaseSpawn(*this);
@@ -639,6 +649,14 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			YR::Display::BloomEmissionScope emission(YR::Display::Animation_Bloom_Emission(
 				Type->BloomEmission, BloomFromBright, !shrouded, BloomFromCombat, IsBuildingAnim), IsBuildingAnim);
+#endif
+#if defined(YR_X64_DX11)
+			using namespace YR::Display;
+			const bool visible = waterCamera.enabled && !shrouded && !IsFogged && !Type->Tiled;
+			WaterReflectionScope reflection(visible && IsBuildingAnim && waterCamera.reflection > 0
+				? buildingWaterLines.Axis(this, point.Y + cliprect.Y) : -1);
+			WaterWakeScope wake(visible && waterCamera.waves > 0 && Type == Rule->Wake
+				? Water_Wake_Phase(Animation.Fetch_Stage(), Stage_Count()) : -1);
 #endif
 			if (Type->Tiled) {
 				int frameheight = ((SHPStruct const *)shapefile)->GetFrameBounds(0).Height;

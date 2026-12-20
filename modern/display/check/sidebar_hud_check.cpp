@@ -1277,6 +1277,34 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         Set_Bloom_Settings({true});
         const auto run = [&]() {
             std::vector<unsigned> base(w*h, 0xffff0000u), lighting(w*h, 127), contour(w*h);
+            // A translucent wake must retain the RGB565 mask and phase while
+            // the adjacent building animation uses its own reflection line.
+            const auto checkWaterArt = [&](const char* name, bool wake) {
+                const auto data = load(name);
+                if (data.empty()) return false;
+                const auto* shape = reinterpret_cast<const ShapeSet*>(data.data());
+                Clear_Batch(); batch.frameActive = false;
+                if (!target.Fill(0) || shape->Get_Count() < 1) return false;
+                depth.Fill(65535); alpha.Fill(127); batch.frameActive = true;
+                {
+                    SpriteLockScope lock(&target);
+                    SpriteBatchScope capture(&target);
+                    WaterReflectionScope mirror(wake ? -1 : 184);
+                    WaterWakeScope ripple(wake ? 85 : -1);
+                    Draw_Shape(target, colors, shape, wake ? shape->Get_Count()/3 : 0, {160, 120}, bounds,
+                        ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD |
+                            (wake ? SHAPE_TRANSLUCENT50 : 0)), nullptr, -20, ZGRAD_90DEG, 1000);
+                }
+                if (batch.pending.empty()) return false;
+                const auto& cmd = batch.pending.front().command;
+                if (wake ? (!cmd.Has_Wake() || !Is_Blend(cmd.mode) || cmd.Wake_Area(0,0,w,h).tint != 85) :
+                    (!(cmd.tint & 0x80000000u) || cmd.y + int((cmd.tint >> 16) & 32767u) != 184)) return false;
+                std::printf("PASS water capture %s, %dx%d\n", name, cmd.width, cmd.height);
+                return true;
+            };
+            if (!checkWaterArt("WAKE1.SHP", true)) return false;
+            const char* yard = CCFileClass("NTYARD_A.SHP").Is_Available() ? "NTYARD_A.SHP" : "NGYARD_A.SHP";
+            if (CCFileClass(yard).Is_Available() && !checkWaterArt(yard, false)) return false;
             const char* construction = CCFileClass("GTCNST.SHP").Is_Available() ? "GTCNST.SHP" : "GGCNST.SHP";
             const char* power = CCFileClass("NTPOWR.SHP").Is_Available() ? "NTPOWR.SHP" : "NGPOWR.SHP";
             for (const char* name : {"FIRE01.SHP", "FIRE02.SHP", "FIRE03.SHP", "S_BANG24.SHP", "S_CLSN30.SHP", "S_TUMU30.SHP", construction, power}) {

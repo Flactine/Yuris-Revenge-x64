@@ -3,6 +3,10 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#if defined(YR_X64_DX11)
+#include "water_animation.h"
+#include "display/water_settings.h"
+#endif
 #include "extensions/power_enhancer.h"
 #include "extensions/service_lookup.h"
 #include "extensions/core_policy.h"
@@ -415,12 +419,28 @@ void Clear() { GameExtensions::Counters::ClearStations(); State().Forwarders.cle
 void Rebuild()
 {
     Clear();
+#if defined(YR_X64_DX11)
+    YR::Display::buildingWaterLines.Clear();
+#endif
     // Restored objects contain the authoritative slots and owner-relative factory order.
     for (int house = 0; house < Houses.Count(); ++house) {
         if (auto* owner = Houses[house]) {
             GameExtensions::Counters::RebuildVirtualProduction(*owner);
             if (owner->FirestormDefenseActivated) AresFirestorm::Restore(owner);
-            for (int n = 0; n < owner->Buildings.Count(); ++n) Synchronize(owner->Buildings[n]);
+            for (int n = 0; n < owner->Buildings.Count(); ++n) {
+                auto* building = owner->Buildings[n];
+                Synchronize(building);
+#if defined(YR_X64_DX11)
+                if (!building || !building->Class || !YR::Display::waterSettings.Reflecting()) continue;
+                const auto* type = building->Class;
+                for (int slot = 0; slot < BANIM_COUNT; ++slot) {
+                    if (auto* anim = building->Anims[slot])
+                        YR::Display::buildingWaterLines.Bind(anim,
+                            YR::Display::Foundation_Water_Offset(type->Width(), type->Height(false)),
+                            type->AnimData[slot].Location.Y);
+                }
+#endif
+            }
         }
     }
 }

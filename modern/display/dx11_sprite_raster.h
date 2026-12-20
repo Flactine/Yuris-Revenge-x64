@@ -59,6 +59,7 @@ enum class SceneRasterMode : unsigned {
     Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.
     RadarAlarm = 0x404, // One clipped gradient edge, endpoints in shadeOffset/paletteOffset.
     WhiteBlend = 0x405, // In-place channel-wise fade toward white.
+    WaterWake = 0x406, // Local water slope only. No color, depth or sprite rows.
 };
 
 constexpr bool Is_Transition(SceneRasterMode mode)
@@ -127,12 +128,28 @@ struct SpriteRasterCommand {
     // Keep the low RGB565 tint zero for CPU replay of terrain.
     static constexpr unsigned Tile_Material(unsigned type) { return (type & 255u) << 16; }
 
+    // Carry the animation phase through the ordinary clipped sprite queue.
+    // RGB565 replay ignores these bits, including on translucent WAKE art.
+    void Set_Wake(unsigned phase) { tint = (tint & 65535u) | 0x40000000u | ((phase & 255u) << 16); }
+    bool Has_Wake() const
+    {
+        return (tint & 0xc0000000u) == 0x40000000u && Can_Reflect();
+    }
+
+    SpriteRasterCommand Wake_Area(int left, int top, int right, int bottom) const
+    {
+        const int cx = x + width / 2, cy = y + height / 2;
+        const int l = (std::max)(left, cx - 40), t = (std::max)(top, cy - 20);
+        return {l, t, (std::min)(right, cx + 40) - l, (std::min)(bottom, cy + 20) - t,
+            0, unsigned(cy), 0, cx, (tint >> 16) & 255u, SceneRasterMode::WaterWake, 0};
+    }
+
     // These modes only consume RGB565. Keep the mirror line relative to the
     // clipped sprite so translated/retained commands need no side table.
     bool Can_Reflect() const
     {
         return mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite ||
-            mode == SceneRasterMode::Voxel;
+            mode == SceneRasterMode::Voxel || Is_Blend(mode);
     }
 
     void Set_Water_Line(int relative)
