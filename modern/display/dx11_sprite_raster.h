@@ -179,15 +179,18 @@ struct SpriteRasterCommand {
     }
 
     // Non-voxel SHPs have a spare word. Pack signed tip X relative to
-    // the clipped sprite, left/right runs in cells, and wall height in px.
+    // the clipped sprite, left/right runs in cells, wall levels and the
+    // elevated axis inset in two-pixel steps. Twelve levels cover even
+    // the deepest compressed reflection and keep MaterializedLight unique.
     void Set_Water_Profile(WaterProfile profile)
     {
         Set_Water_Line(profile.y - y);
         if (!profile.wall || Ordered_RLE() || voxelSlot != NoVoxel || mode == SceneRasterMode::Voxel) return;
         const int tip = profile.x - x;
         if (tip < -2048 || tip > 2047) return;
+        const unsigned levels = (std::min)(12u, (unsigned(profile.wall) + 14u) / 15u);
         voxelY = (unsigned(tip) & 4095u) | (unsigned(profile.left) << 12) |
-            (unsigned(profile.right) << 18) | (unsigned(profile.wall) << 24);
+            (unsigned(profile.right) << 18) | (levels << 24) | (unsigned(profile.upperInset / 2) << 28);
     }
 
     void Clip_Water_Profile(int left, int top)

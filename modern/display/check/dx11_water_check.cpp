@@ -129,7 +129,7 @@ int main(int argc, char** argv)
     const auto foundation = Foundation_Profile(4, 4, 10);
     buildingWaterLines.Bind(&crane, foundation, 17, -36);
     const auto profile = buildingWaterLines.Profile(&crane, 217, 5);
-    CHECK(profile.x == 200 && profile.y == 130 && !profile.left && !profile.right);
+    CHECK(profile.x == 200 && profile.y == 160 && profile.upperInset == 30);
     buildingWaterLines.Forget(&crane);
     CHECK(buildingWaterLines.Profile(&crane, 217, 5).y == -1);
     buildingWaterLines.Bind(&crane, foundation, -19, -18);
@@ -287,10 +287,31 @@ int main(int argc, char** argv)
     direct.Set_Water_Profile(box);
     CHECK(direct.tint == cut.tint && direct.voxelY == cut.voxelY);
 
+    // Like NGYARD_A, a single attachment contains a sloping deck stripe
+    // and a level beam. Its right-hand stripe must not flip away from
+    // the hull, even in columns beyond the beam's horizontal pivot.
+    draws.resize(beforeCrane);
+    for (int x = 264; x < 286; x += 2) {
+        const int edge = profile.y - (x - profile.x) / 2;
+        rect(x, edge - 9, 2, 3, SceneRasterMode::IndexedSprite, 0, 512);
+        draws.back().Set_Water_Profile(profile);
+    }
+    rect(264, 62, 22, 4, SceneRasterMode::IndexedSprite, 0, 768);
+    draws.back().Set_Water_Profile(profile);
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, reflected));
+    for (int x = 264; x < 286; ++x) {
+        const int edge = profile.y - (x - profile.x) / 2;
+        CHECK((reflected[(edge+9)*w+x] & 255u) > 140);
+        CHECK(reflected[(edge+22)*w+x] == removed[(edge+22)*w+x]);
+        CHECK(reflected[197*w+x] != removed[197*w+x]);
+    }
+
     // A flat elevated layer stays level from end to end. The near stripe
     // remains sharp, the middle softens and the distant rows are water only.
     draws.resize(beforeCrane);
-    const auto high = profile.At(0, 20);
+    const WaterProfile high{200, 150, 150};
     rect(100, 10, 128, 141, SceneRasterMode::IndexedSprite, 0, 512);
     draws.back().Set_Water_Profile(high);
     rect(160, 10, 1, 141, SceneRasterMode::IndexedSprite, 0, 768);

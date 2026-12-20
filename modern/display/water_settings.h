@@ -46,11 +46,11 @@ inline thread_local WaterView waterCamera;
 // Screen-space front corner and visible side height. Zero height selects
 // the flat contact line used by mobile units.
 struct WaterProfile {
-    int x{}, y{-1}, wall{}, left{}, right{};
+    int x{}, y{-1}, wall{}, left{}, right{}, upperInset{};
 
     constexpr WaterProfile At(int dx, int dy) const noexcept
     {
-        return {x + dx, y + dy, wall, left, right};
+        return {x + dx, y + dy, wall, left, right, upperInset};
     }
 };
 inline thread_local WaterProfile waterProfile;

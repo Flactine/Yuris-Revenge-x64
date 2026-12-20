@@ -22,15 +22,13 @@ constexpr WaterProfile Foundation_Profile(int width, int height, int levels)
 
 WaterProfile Building_Profile(const BuildingTypeClass& type);
 
-// An elevated attachment (e.g. a crane) is one rigid object. Put its
-// horizontal reflection axis inside the deck, independent of frame crops.
-// Short structures keep the same wall contact as the underlying sprite.
+// An animation can contain both a moving crane and static deck pixels.
+// Keep the footprint and add a second axis for the elevated part only.
 constexpr WaterProfile Attachment_Profile(WaterProfile foundation)
 {
     if (foundation.wall > 30) {
         const int side = (std::min)(foundation.left, foundation.right);
-        foundation.y -= (std::min)({30, side * 15 / 2, foundation.y / 2});
-        foundation.left = foundation.right = 0;
+        foundation.upperInset = (std::min)({30, side * 15 / 2, foundation.y / 2}) & ~1;
     }
     return foundation;
 }

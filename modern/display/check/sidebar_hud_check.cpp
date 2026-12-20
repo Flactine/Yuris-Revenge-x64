@@ -1263,7 +1263,7 @@ bool Check_Yard_Water(ID3D11Device& device, ID3D11DeviceContext& context,
     if (!capture(0, off) || !capture(0.55f, on)) return false;
     // Count pixels with a visible change in any RGB channel, grouped
     // into 20 px bands below each column's contact with the water.
-    unsigned counts[7]{};
+    unsigned counts[7]{}, rightDeck = 0;
     for (int x = 90; x < 230; ++x) {
         const int edge = corner - std::abs(2*(x-160)+1)/4;
         for (int d = 0; d < 140; ++d) {
@@ -1271,14 +1271,19 @@ bool Check_Yard_Water(ID3D11Device& device, ID3D11DeviceContext& context,
             int delta = 0;
             for (int s : {0,8,16})
                 delta = (std::max)(delta,std::abs(int(on[i]>>s & 255u)-int(off[i]>>s & 255u)));
-            if (delta >= 8) ++counts[d/20];
+            if (delta >= 8) {
+                ++counts[d/20];
+                // NGYARD_A repaints this part of the right deck. Using
+                // only the crane axis leaves the water below it empty.
+                if (x >= 185 && x < 220 && d < 16) ++rightDeck;
+            }
         }
     }
-    std::printf("yard visible pixels: %u %u %u %u %u %u %u\n",
-        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6]);
+    std::printf("yard visible pixels: %u %u %u %u %u %u %u, right deck %u\n",
+        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], rightDeck);
     // Allow palette and GPU variation, but require a legible middle
     // (at least 10% of the 60-79 px band) and a fully faded tail.
-    return counts[0] > 280 && counts[2] > 280 && counts[3] > 280 && counts[6] == 0;
+    return rightDeck > 140 && counts[0] > 280 && counts[2] > 280 && counts[3] > 280 && counts[6] == 0;
 }
 
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
@@ -1397,7 +1402,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
             std::printf("PASS yard corner %d,%d, wall %d, sampled gap <= %d px\n",
                 yardProfile.x, yardProfile.y, yardProfile.wall, maxGap);
             const auto craneProfile = Attachment_Profile(beforeDraw.At(-160, -120)).At(160, 120);
-            if (craneProfile.y != yardProfile.y - 30 || craneProfile.left || craneProfile.right) return false;
+            if (craneProfile.y != yardProfile.y || craneProfile.upperInset != 30 ||
+                craneProfile.left != yardProfile.left || craneProfile.right != yardProfile.right) return false;
             const auto checkWaterArt = [&](const char* name, bool wake) {
                 const auto data = load(name);
                 if (data.empty()) return false;
@@ -1418,7 +1424,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                 const auto& cmd = batch.pending.front().command;
                 if (wake ? (!cmd.Has_Wake() || !Is_Blend(cmd.mode) || cmd.Wake_Area(0,0,w,h).tint != 85) :
                     (!(cmd.tint & 0x80000000u) || cmd.y + int((cmd.tint >> 16) & 32767u) != craneProfile.y ||
-                        (cmd.voxelY >> 24) != 150 || (cmd.voxelY & 4095u) != (unsigned(160 - cmd.x) & 4095u))) return false;
+                        ((cmd.voxelY >> 24) & 15u) != 10 || (cmd.voxelY >> 28) * 2 != 30 ||
+                        (cmd.voxelY & 4095u) != (unsigned(160 - cmd.x) & 4095u))) return false;
                 std::printf("PASS water capture %s, %dx%d\n", name, cmd.width, cmd.height);
                 return true;
             };

@@ -383,14 +383,16 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
                     int cells = int((command.voxelY >> (dx < 0 ? 12 : 18)) & 63u);
                     int rise = min(abs(2 * dx + 1) / 4, cells * 15);
                     distance -= rise;
-                    // Preserve the first two levels exactly. Above the deck,
-                    // ease the V toward a flat plane set one level back.
-                    // Never advance the target by more than one row (holes).
-                    if (cells && distance > 30)
-                        shift = min((distance - 30) * 2 / 3, 2 * max(0, 15 - rise));
+                    // A crane SHP may repaint the sloping hull. Its lower
+                    // pixels must follow precisely the same V as the body.
+                    if (cells && distance >= 30) {
+                        int inset = int(command.voxelY >> 28) * 2;
+                        if (inset) distance += rise - inset;
+                        else shift = min((distance - 30) * 2 / 3, 2 * max(0, 15 - rise));
+                    }
                     // Compression shortens the projection, not its visible
                     // range. Measure the fade on the water, after the shift.
-                    wall = min(132 + shift, int(command.voxelY >> 24));
+                    wall = min(132 + shift, 15 * int((command.voxelY >> 24) & 15u));
                     buildingHeight = uint(distance - shift + 1) << 16;
                 }
                 int mirror = y + 2 * distance + 1 - shift;
