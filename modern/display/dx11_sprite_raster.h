@@ -60,6 +60,7 @@ enum class SceneRasterMode : unsigned {
     RadarAlarm = 0x404, // One clipped gradient edge, endpoints in shadeOffset/paletteOffset.
     WhiteBlend = 0x405, // In-place channel-wise fade toward white.
     WaterWake = 0x406, // Local water slope only. No color, depth or sprite rows.
+    LocalLight = 0x407, // Binned point or segment. No rows, palette or Z writes.
 };
 
 constexpr bool Is_Transition(SceneRasterMode mode)

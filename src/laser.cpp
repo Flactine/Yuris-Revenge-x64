@@ -26,11 +26,26 @@
 #include <string.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/bloom_settings.h"
+#include "display/local_lights.h"
+#include "cell.h"
 #include "game/extensions/weapon_visual.h"
 #include "game/extensions/weapon_policy.h"
 #include <cmath>
 
 namespace {
+#if defined(YR_X64_DX11)
+void LightBeam(const LaserDrawClass& beam, Point2D a, Point2D b, float strength)
+{
+	auto& lights = YR::Display::localLights;
+	if (!lights.intensity || strength <= 0 || Map.Is_Shrouded(beam.Start) || Map.Is_Shrouded(beam.End) ||
+		Map[beam.Start].IsFogged || Map[beam.End].IsFogged) return;
+	const auto& rgb = beam.InnerColor;
+	const unsigned tint = (unsigned(rgb.Get_Red()) << 16) | (unsigned(rgb.Get_Green()) << 8) | rgb.Get_Blue();
+	lights.Add({a.X + TacticalRect.X, a.Y + TacticalRect.Y, TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z),
+		b.X + TacticalRect.X, b.Y + TacticalRect.Y, TacticalMap->Z_Lepton_To_Pixel(beam.End.Z),
+		beam.IsSupported ? 48 : 32, tint, strength * (beam.IsSupported ? 1.4f : 0.95f)});
+}
+#endif
 // One native lifetime per arc. Only active arcs draw their requested
 // ribbons (at most 5 x 32 segments). Intermediate coordinates live on the
 // stack. Sampling is purely visual and independent of the scenario RNG.
@@ -293,6 +308,9 @@ void LaserDrawClass::Draw_It(void)
 			if (Fades) {
 				current_intensity = (StartIntensity - EndIntensity) * (Duration - Fetch_Stage()) / Duration + EndIntensity;
 			}
+#if defined(YR_X64_DX11)
+			LightBeam(*this, start_pixel, end_pixel, current_intensity);
+#endif
 
 			if (Options.DetailLevel != 0) {
 				if (Blinks) {
@@ -376,6 +394,9 @@ void LaserDrawClass::FUN_005509F0(void)
 		current_intensity = (StartIntensity - EndIntensity) * (Duration - Fetch_Stage()) / Duration + EndIntensity;
 	}
 	int ratio = current_intensity * 255.0f;
+#if defined(YR_X64_DX11)
+	if (Thickness > 0) LightBeam(*this, start_pixel, end_pixel, current_intensity);
+#endif
 
 	RGBClass adjusted;
 	RGBClass white(255, 255, 255);

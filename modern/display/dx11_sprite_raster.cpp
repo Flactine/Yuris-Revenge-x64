@@ -12,6 +12,7 @@
 #include "dx11_chrono_shader.h"
 #include "dx11_radar.h"
 #include "bloom_settings.h"
+#include "local_lights.h"
 #include "../terrain/dx11_tile_shader.h"
 
 #include <bit>
@@ -89,6 +90,7 @@ static const uint HudShadeMode = 23u;
 static const uint RadarAlarmMode = 0x404u;
 static const uint WhiteBlendMode = 0x405u;
 static const uint WaterWakeMode = 0x406u;
+static const uint LocalLightMode = 0x407u;
 static const uint ParametricLineMode = 0x300u;
 static const uint MidpointEllipseMode = 0x301u;
 static const uint PingPongGradientMode = 0x307u;
@@ -544,6 +546,44 @@ void DisturbWater(uint offset, float2 delta, float age, float reach) {
     waterPlane[offset] = (tag & 0xffff0000u) | packed.x | (packed.y << 8);
 }
 
+// In the tactical Z convention the flat-ground reference is scroll - y.
+// Recover the receiver's relative height from that gradient. It's a depth
+// proxy for SHPs, not an exact mesh. Keep RGB565 and Z in the same UAV.
+void Illuminate(Command cmd, uint column, uint y, uint offset) {
+    float2 a = float2(asint(cmd.shadeOffset << 16) >> 16, asint(cmd.shadeOffset) >> 16);
+    float2 b = float2(asint(cmd.paletteOffset << 16) >> 16, asint(cmd.paletteOffset) >> 16);
+    float2 p = float2(column,y);
+    float2 segment = b - a;
+    float t = saturate(dot(p-a,segment) / max(1.0,dot(segment,segment)));
+    float2 delta = p - (a + t*segment);
+    float radius = float(cmd.firstRow);
+    if (dot(delta,delta) >= radius*radius || SceneAlpha(offset) == 0u) return;
+    uint packed = colorDepth[offset];
+    uint color = packed & 65535u;
+    if (color == 0u) return;
+    uint depth = packed >> 16;
+    int z0 = int(asuint(cmd.baseZ) & 65535u);
+    int z1 = int(asuint(cmd.baseZ) >> 16);
+    int dz = ((z1-z0+32768) & 65535)-32768;
+    int reference = z0 + int(round(t*dz)) - int(y);
+    float rise = depth == 65535u ? 0.0 : float(((reference-int(depth)+32768) & 65535)-32768);
+    // Fade across raised surfaces without letting screen-overlapping cliffs
+    // light up at full strength. Flat ground follows the 2:1 diamond.
+    float along = delta.y + clamp(rise, -radius, radius) * 0.55;
+    float d2 = delta.x*delta.x + 3.4*along*along + 0.85*rise*rise;
+    float falloff = saturate(1.0 - d2/(radius*radius));
+    if (falloff <= 0) return;
+    float3 levels = float3(31,63,31);
+    float3 rgb = float3(color >> 11, (color >> 5) & 63u, color & 31u) / levels;
+    float3 tint = float3(cmd.tint >> 16, (cmd.tint >> 8) & 255u, cmd.tint & 255u) / 255.0;
+    // Reflect local light according to the surface colour. Saturating the
+    // response preserves detail under overlapping explosions.
+    float3 light = tint * (cmd.emission * falloff * falloff);
+    float3 lit = rgb + (1.0-rgb) * (0.12 + 0.88*rgb) * light / (1.0 + 0.55*light);
+    uint3 outRGB = uint3(saturate(lit)*levels + 0.5);
+    colorDepth[offset] = (packed & 0xffff0000u) | (outRGB.r << 11) | (outRGB.g << 5) | outRGB.b;
+}
+
 void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
@@ -593,7 +633,10 @@ void RasterSpan(uint3 thread, uint spanWidth) {
         const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
         const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
             command.mode == GlyphAlphaMode || constantRect || command.mode == HudImageMode;
-        if (command.mode == WaterWakeMode) {
+        if (command.mode == LocalLightMode) {
+            for (uint column = max(firstX, x); column < end; ++column)
+                Illuminate(command, column, thread.y, scanline + column);
+        } else if (command.mode == WaterWakeMode) {
             if (nativePlanes & 16u) {
                 for (uint column = max(firstX, x); column < end; ++column)
                     DisturbWater(scanline + column, float2(column, thread.y) -
@@ -1488,6 +1531,14 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const auto& kept = planes.keepColor;
         if (unsigned(command.y) < kept.bottom && unsigned(command.y + command.height) > kept.top &&
             unsigned(command.x) < kept.right && unsigned(command.x + command.width) > kept.left) return false;
+        if (command.mode == SceneRasterMode::LocalLight) {
+            if (ordered || command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
+                command.tint > 0xffffffu || !command.firstRow || command.firstRow > LocalLights::MaxRadius ||
+                command.emission > 4.f || command.x < int(planes.world.left) || command.y < int(planes.world.top) ||
+                command.x + command.width > int(planes.world.right) ||
+                command.y + command.height > int(planes.world.bottom)) return false;
+            continue;
+        }
         if (command.mode == SceneRasterMode::WaterWake) {
             if (ordered || command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
                 command.tint > 255 || command.paletteOffset > WaterImpactMaxRadius) return false;

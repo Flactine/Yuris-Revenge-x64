@@ -144,6 +144,38 @@ The `yr_game_x64` target links the standalone engine at
 `build/v145-x64/modern/game/Release/gamemd_x64.exe`. Use a separate copy of
 your installed Yuri's Revenge game directory to run it.
 
+## Local battlefield lighting (x64 DX11)
+
+See [video settings](MOD-MIGRATION.md#战场动态光照). Tactical rendering
+collects transient lights from existing animation and laser draws. At
+publication, the renderer visits up to 160 sources once to emit commands
+between the world and foreground markers. This bounded list lets beams
+drawn after markers illuminate the world without tinting the HUD. It avoids
+scanning map objects or persisting pointers across frames. Each command uses
+the existing 16×8 sprite bins and a radius of at most 144 pixels. Long
+diagonals use disjoint 96-row strips to bound excess shading. No full-screen
+lighting pass, GPU readback or per-frame model inference is required.
+
+The shader uses the tactical depth gradient to approximate a difference in
+elevation and rejects black or zero-alpha receivers. This does not resolve
+occlusion by walls. The DX11 emission checks cover falloff, clipping and
+unchanged depth with Bloom disabled. The terrain smudge fixture checks that
+illumination stays out of the reusable terrain prefix and CPU replay.
+
+### Proposed building shadow input
+
+For future dynamic shadows, keep the original SHP and MIX untouched. Start
+with an offline estimate of relative camera depth for the opaque building,
+excluding the shadow frames and ground bib. Fit depth scale and offset to
+foundation contacts and known height anchors in the game's isometric
+projection. Back-project pixels to obtain height above the local ground.
+Use a shared calibration across damage frames to limit temporal jitter.
+Check the projected contact edges under several light directions before
+accepting a cached proxy. A single view cannot recover hidden surfaces.
+Fall back to the original shadow for missing or unreliable proxies and
+avoid applying both shadows. No depth model or proxy files ship with this
+lighting implementation.
+
 ## Sidebar scale
 
 `RA2MD.INI` `[Video] SidebarScale=<100..200>` enlarges the in-match sidebar. The

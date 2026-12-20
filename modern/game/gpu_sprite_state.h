@@ -6,6 +6,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "game/gpu_sprite_batch.h"
+#include "display/local_lights.h"
 #include "game/frame_cost.h"
 #include "game/gpu_scene_effects.h"
 #include "game/gpu_chrono.h"
@@ -149,6 +150,7 @@ struct PendingDraw {
     int copyX = 0;
     int copyY = 0;
     bool replay = false;
+    bool afterWorld = false; // Stays with the command through partial batch flushes.
     unsigned nextReplay = 0; // Scratch in existing x64 padding, valid only during selection.
     std::shared_ptr<const OwnedVoxelProjection> voxel;
 };
@@ -530,6 +532,7 @@ struct Batch {
 
     void Queue(PendingDraw&& draw)
     {
+        draw.afterWorld = localLights.foreground;
         const auto mode = draw.command.mode;
         if (waterProfile.y >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
             draw.command.Set_Water_Profile(waterProfile);

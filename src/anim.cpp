@@ -11,6 +11,7 @@
 #include "display/bloom_settings.h"
 #if defined(YR_X64_DX11)
 #include "display/water_settings.h"
+#include "display/local_lights.h"
 #include "game/water_animation.h"
 #include "game/water_impacts.h"
 #endif
@@ -102,6 +103,7 @@ void Clear_Anim_Attachments()
 #if defined(YR_X64_DX11)
 	YR::Display::buildingWaterLines.Clear();
 	YR::Display::waterImpacts.Clear();
+	YR::Display::localLights.Begin(0);
 #endif
 }
 
@@ -643,7 +645,13 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 					}
 				}
 			}
+#if defined(YR_X64_DX11)
+			const auto lightCenter = Center_Coord();
+			auto& lightCell = Map[Cell(lightCenter)];
+			const bool shrouded = lightCell.Is_Shrouded();
+#else
 			const bool shrouded = Map[Cell(Center_Coord())].Is_Shrouded();
+#endif
 			if (shrouded) {
 				tint = 0;
 			}
@@ -654,6 +662,19 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 #endif
 #if defined(YR_X64_DX11)
 			using namespace YR::Display;
+			if (localLights.intensity && localLights.count < LocalLights::Capacity &&
+				!shrouded && !lightCell.IsFogged && !IsFogged && !Type->Tiled && !PowerOff && Rule) {
+				// The three damage-fire slots are the same ones spawned by BuildingClass.
+				const bool fire = Type == Rule->SmallFire || Type == Rule->LargeFire || Type->IsFlamingGuy ||
+					(Rule->OnFire.Count() > 0 && Type == Rule->OnFire[0]) ||
+					(Rule->OnFire.Count() > 1 && Type == Rule->OnFire[1]) ||
+					(Rule->OnFire.Count() > 2 && Type == Rule->OnFire[2]);
+				if (fire || BloomFromCombat) {
+					localLights.Animation(point.X + cliprect.X, point.Y + cliprect.Y + Type->YDrawOffset,
+						TacticalMap->Z_Lepton_To_Pixel(lightCenter.Z) - Type->YDrawOffset,
+						shapefile->Get_Width(), fire, BloomFromBright, Animation.Fetch_Stage(), Stage_Count());
+				}
+			}
 			const bool visible = waterCamera.enabled && !shrouded && !IsFogged && !Type->Tiled;
 			WaterReflectionScope reflection(visible && IsBuildingAnim && waterCamera.reflection > 0
 				? buildingWaterLines.Profile(this, point.X + cliprect.X, point.Y + cliprect.Y) : WaterProfile{});
@@ -1645,6 +1666,7 @@ void AnimClass::Post_Load_Game(void)
 {
 #if defined(YR_X64_DX11)
 	YR::Display::waterImpacts.Clear();
+	YR::Display::localLights.Begin(0);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AnimAttachments.Clear();

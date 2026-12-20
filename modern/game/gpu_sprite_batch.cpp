@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
 #include "game/water_impacts.h"
+#include "display/local_light_commands.h"
 #include "game/vector_font.h"
 #include <bit>
 
@@ -1358,7 +1359,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
-        if (command.mode == SceneRasterMode::WaterWake || command.Light_Only()) continue;
+        if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.Light_Only()) continue;
         if (command.Cropped_RLE()) {
             Replay_Cropped_RLE(command, pixels + command.y * pitch + command.x, pitch, nullptr, &published);
             continue;
@@ -1715,7 +1716,7 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
         }
     }
     if (region && !barRead && std::none_of(published.commands.begin() + firstCandidate, published.commands.end(), [&](const auto& command) {
-            if (command.mode == SceneRasterMode::WaterWake || command.Light_Only()) return false;
+            if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.Light_Only()) return false;
             if (Is_Warp(command.mode)) {
                 const auto phase = published.rows[command.firstRow].firstColumn;
                 return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface, phase)), *region);
@@ -2112,9 +2113,20 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     snapshot(published.tables, batch.tables, prior.tables);
     published.prefix = prefix;
     if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
+    // Lights are collected through the end of tactical rendering (including
+    // lasers), but must shade the world before markers, text and the HUD.
+    bool lightsPending = localLights.count != 0 && DepthBuffer;
+    const auto publishLights = [&] {
+        lightsPending = false;
+        if (!published.terrain) return;
+        Publish_Lights(localLights, destRect.X - sourceRect.X, destRect.Y - sourceRect.Y,
+            DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y, published.World_Rect(), published.Kept_Color(),
+            [&](const SpriteRasterCommand& cmd) { published.commands.push_back(cmd); });
+    };
     for (const auto& pending : std::span(batch.pending).subspan(reuse)) {
         const Rect bounds = Bounds_On(pending, source);
         if (!Contains(sourceRect, bounds)) continue;
+        if (lightsPending && pending.afterWorld && !Is_Terrain(pending.command.mode)) publishLights();
         auto command = pending.command;
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
@@ -2181,6 +2193,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             }
         }
     }
+    if (lightsPending) publishLights();
 }
 
 void Publish_Overlays(const Rect& destRect, bool sidebar, PublishedScene& published)

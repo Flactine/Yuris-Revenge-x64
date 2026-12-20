@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_sprite_raster.h"
 #include "../bloom_settings.h"
+#include "../local_light_commands.h"
 #include <d3d11.h>
 #include <d3d11sdklayers.h>
 #include <wrl/client.h>
@@ -11,6 +12,67 @@
 
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
+
+static bool LocalLightCheck(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    constexpr unsigned w = 288, h = 240, middle = 60*w + 80;
+    constexpr unsigned short grey = 0x4208;
+    std::vector<unsigned short> color(w*h, grey), depth(w*h), alpha(w*h,127);
+    for (unsigned i=0; i<w*h; ++i) depth[i] = static_cast<unsigned short>(40-i/w);
+    depth[middle+2] -= 120; // foreground object well above the light
+    alpha[middle+1] = 0;
+    color[middle+3] = 0;
+    const ScenePlaneRect world{0,0,260,h};
+    std::vector<SpriteRasterCommand> commands;
+    LocalLights lights;
+    lights.Animation(80,60,0,40,false,true,0,10);
+    if (lights.count) return false;
+    lights.Configure(true,1);
+    lights.Animation(80,60,0,40,false,true,0,10);
+    lights.Add({110,100,0,270,228,0,24,0x0080ffu,1.f});
+    Publish_Lights(lights,0,0,40,world,{},[&](auto cmd){commands.push_back(cmd);});
+    if (commands.size()<3) return false;
+    std::array<SpriteRasterRow,1> rows{};
+    commands.push_back({80,61,1,1,0,0,0,0,0x07e0,SceneRasterMode::Solid,0});
+    SpriteRasterInput input{w,h,{},{},commands,rows,{},{}};
+    input.planes.color = color.data();
+    input.planes.pitch = w*2;
+    input.planes.depth = depth;
+    input.planes.alpha = alpha;
+    input.planes.world = world;
+    Set_Bloom_Settings({false});
+    auto* scene = raster.Render(device, context, input);
+    if (!scene || raster.Emission_View()) return false;
+    ComPtr<ID3D11Resource> source;
+    scene->GetResource(&source);
+    ComPtr<ID3D11Buffer> buffer, staging;
+    if (FAILED(source.As(&buffer))) return false;
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.Usage = D3D11_USAGE_STAGING;
+    if (FAILED(device.CreateBuffer(&desc,nullptr,&staging))) return false;
+    context.CopyResource(staging.Get(),buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) return false;
+    const auto* out = static_cast<const unsigned*>(mapped.pData);
+    const auto rgb = [&](unsigned at){return out[at]&65535u;};
+    bool valid = rgb(middle)>rgb(middle+45) && rgb(middle+45)>grey &&
+        rgb(middle+1)==grey && rgb(middle+2)==grey && rgb(middle+3)==0 &&
+        rgb(middle+w)==0x07e0 && rgb(164*w+190)!=grey && rgb(228*w+270)==grey;
+    for (unsigned i=0; i<w*h; ++i) valid &= (out[i]>>16)==depth[i];
+    context.Unmap(staging.Get(),0);
+    lights.Begin(1);
+    if (!valid || lights.count) return false;
+    lights.Animation(80,60,0,40,false,true,9,10);
+    if (lights.count) return false;
+    for (unsigned i=0;i<LocalLights::Capacity+10;++i) lights.Animation(80,60,0,40,true,false,9,10);
+    if (lights.count!=LocalLights::Capacity) return false;
+    commands.front().firstRow = 0;
+    RasterFailure failure{};
+    return !raster.Render_Checked(device,context,input,failure) && failure==RasterFailure::InvalidInput;
+}
 
 int main(int argc, char** argv)
 {
@@ -32,6 +94,10 @@ int main(int argc, char** argv)
     std::vector<SpriteRasterCommand> commands{spark};
     SpriteRasterInput input{width, height, pixels, alpha, commands, rows, {}, {}};
     Dx11SpriteRaster raster;
+    if (!LocalLightCheck(*device.Get(),*context.Get(),raster)) {
+        std::fprintf(stderr,"FAIL: depth-aware tactical lights\n");
+        return 1;
+    }
     BloomSettings legacyEnergy{true};
     legacyEnergy.maxBrightness = 100;
     Set_Bloom_Settings(legacyEnergy);

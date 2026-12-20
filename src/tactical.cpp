@@ -109,6 +109,7 @@
 #include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
 #include "display/water_settings.h"
+#include "display/local_lights.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #include <vector>
@@ -1247,6 +1248,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	SelectableCount = 0;
 #if defined(YR_X64_DX11)
 	unsigned redrawReasons = fullredraw ? FrameCost::Requested : 0u;
+	YR::Display::localLights.Begin(unsigned(Frame));
 	YR::Display::waterCamera = YR::Display::waterSettings.Camera(
 		TacPixelX - TacticalRect.X, TacPixelY - TacticalRect.Y, unsigned(Frame));
 	selectableGrowthFailed = false;
@@ -3328,6 +3330,7 @@ void Tactical::Draw_Objects(bool forced)
 
 #if defined(YR_X64_DX11)
 	// Foreground markers follow all world layers, in the original object order.
+	YR::Display::localLights.foreground = true;
 	YR::Display::SpriteBatchScope markers(LogicalSurface);
 #endif
 	for (int layer2 = LAYER_FIRST; layer2 < LAYER_COUNT; layer2++) {

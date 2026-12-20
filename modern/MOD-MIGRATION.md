@@ -51,6 +51,20 @@ Ares 3.0p1 的 `uimd.ini` 在 `[UISettings]` 下默认使用 `Color.Button.Disab
 
 Ares 3.0p1 说明书对 `TurretCount` 标明 127 的上限，未给 `WeaponCount` 标明同一上限。x64 版对 `Gunner=yes` 的 `WeaponCount` 也限制为最多 127。若原配置超出范围，请将实际使用的模式重新编号为 `IFVMode=0` 至 `126`，同步调整 `Weapon1` 至 `Weapon127` 及对应的炮塔索引和显示名称。仍超过 127 个模式时请拆分载具类型。
 
+## 战场动态光照
+
+x64 DX11 独有。在游戏使用的 `RA2MD.ini` 的 `[Video]` 节加入以下设置后重启。无需调整 SHP、VXL、色盘或 MIX。
+
+```ini
+[Video]
+DynamicLighting=yes
+DynamicLighting.Intensity=1.0
+```
+
+`DynamicLighting` 默认关闭。`DynamicLighting.Intensity` 默认值为 `1.0`，范围为 `0` 到 `3`，设为 `0` 时关闭光照。可独立于 Bloom 和动态水面使用。
+
+战斗标记的爆炸和炮口动画会短暂照亮周围，常规火焰和建筑受损火焰随动画明暗变化，激光沿光束按内层颜色补光。光照只影响本机画面。此版本保留原有阴影。
+
 ## 原生动态水面与倒影
 
 x64 独有，写入游戏使用的 `RA2MD.ini` 的 `[Video]` 节，重启生效。无需 ReShade、插件或波纹贴图。以下示例启用水面和倒影。

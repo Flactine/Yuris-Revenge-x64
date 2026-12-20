@@ -26,6 +26,7 @@
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
 #include "game/water_impacts.h"
+#include "display/local_lights.h"
 
 #include <string>
 
@@ -490,6 +491,12 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     waterCamera = {32, 48, 0, 1, 0, true, 120};
     waterImpacts.Add(100, 68, 100, 96);
     waterImpacts.Add(3000, 2000, 400, 96);
+    // A point light over black terrain must stay outside the reusable prefix.
+    // A second light wholly inside the sidebar must not reach the GPU.
+    localLights.Configure(true, 1);
+    localLights.Begin(120);
+    localLights.Animation(400, 250, 0, 26, false, false, 0, 10);
+    localLights.Animation(750, 250, 0, 26, false, false, 0, 10);
     {
         SpriteCopyScope copy(&visible, world, &composite, world);
         CHECK(copy.Copy_Visible_Base());
@@ -497,7 +504,9 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     waterImpacts.Clear();
     waterCamera = {};
-    CHECK(published.commands.size() == published.terrain + 1);
+    localLights.Configure(false, 1);
+    CHECK(published.commands.size() == published.terrain + 2);
+    CHECK(published.commands[published.terrain].mode == SceneRasterMode::LocalLight);
     const auto& ripple = published.commands.back();
     CHECK(ripple.mode == SceneRasterMode::WaterWake && ripple.baseZ == 68 && ripple.shadeOffset == 20 &&
         ripple.paletteOffset == 52 && ripple.tint == 127 && ripple.y == view.Y);
@@ -510,6 +519,12 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(composite.Get_Pixel({133, view.Y}) == 0x1234 &&
         *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({133, 0})) == 207);
     CHECK(start() && tile.Put_Pixel(point, 0x07e0) && draw(1, 0x07e0));
+    {
+        SpriteCopyScope copy(&visible, world, &composite, world);
+        CHECK(copy.Copy_Visible_Base());
+        copy.Commit();
+    }
+    CHECK(published.commands.size() == published.terrain);
     CHECK(start(true) && draw(1, 0));
     auto* alias = static_cast<unsigned short*>(tile.Lock(point));
     CHECK(alias && tile.Unlock() && start());
