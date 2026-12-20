@@ -133,7 +133,9 @@ struct FacadeLight {
             if (z<0) continue;
             const auto diff=[&](int du,int dv) {
                 const int h=d.Height(u+du,v+dv);
-                return h<0 ? 0 : std::clamp(h-z,-4,4);
+                // A jump between the roof, wall and ground isn't a local
+                // slope. Such steps still cast occlusion along the sun ray.
+                return h<0 || std::abs(h-z)>8 ? 0 : std::clamp(h-z,-4,4);
             };
             const float a=0.25f*(diff(2,0)-diff(-2,0));
             const float b=0.25f*(diff(0,2)-diff(0,-2));
@@ -147,11 +149,38 @@ struct FacadeLight {
                 const int h=d.Height(u+s.du,v+s.dv);
                 block=(std::max)(block,(h-z-s.dz-1)*s.weight);
             }
-            const float exposure=direct*(1-0.78f*(std::min)(block,1.f));
-            const float gainFactor=1+power*(0.80f*exposure-0.34f);
+            const float exposure=direct*(1-0.63f*(std::min)(block,1.f));
+            // SHP art already has painted shadows. Keep some fill light
+            // in recesses even with the opacity slider at its maximum.
+            const float gainFactor=1+power*(0.52f*exposure-0.22f);
             out=static_cast<unsigned char>(std::round(128*gainFactor));
         }
+        Soften(d.pixels);
         minutes=clock;
+    }
+
+private:
+    void Soften(const unsigned char* coverage)
+    {
+        // One streaming 3x3 tent per cached lighting change. Two rows
+        // retain horizontal sums until the lower neighbour is ready.
+        // Filtering the gain (never the SHP or height field) costs one
+        // bounded pass instead of repeating five ray probes per tap.
+        unsigned short rows[2][512];
+        for (int j=0;j<=height;++j) {
+            auto* older=rows[j&1];
+            auto* last=rows[(j+1)&1];
+            const auto* row=gain.data()+j*width;
+            for (int i=0;i<width;++i) {
+                const int sum=j==height ? 512 : (i ? row[i-1] : 128) +
+                    2*row[i] + (i+1<width ? row[i+1] : 128);
+                if (j && coverage[(j-1)*width+i]) {
+                    const int top=j>1 ? older[i] : 512;
+                    gain[(j-1)*width+i]=static_cast<unsigned char>((top+2*last[i]+sum+8)/16);
+                }
+                older[i]=static_cast<unsigned short>(sum);
+            }
+        }
     }
 };
 

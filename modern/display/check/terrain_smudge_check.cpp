@@ -1889,17 +1889,25 @@ struct Fixture {
                 FacadeLight morning, evening;
                 morning.Bake(field,420);
                 evening.Bake(field,1020);
-                unsigned changed=0, lit=0, dark=0;
+                unsigned changed=0, lit=0, dark=0, jumps=0, pairs=0;
                 CHECK(morning.minutes==420 && evening.minutes==1020);
                 for (size_t i=0;i<morning.gain.size();++i) {
                     const int a=morning.gain[i], b=evening.gain[i];
                     if (!field.pixels[i]) { CHECK(a==128 && b==128); continue; }
+                    CHECK(a>=99 && a<=167 && b>=99 && b<=167);
+                    if (i%field.width && field.pixels[i-1]) {
+                        ++pairs;
+                        jumps+=std::abs(a-morning.gain[i-1])>=24;
+                    }
                     changed+=std::abs(a-b)>12;
                     lit+=a>134 || b>134;
                     dark+=a<112 || b<112;
                 }
                 std::printf("%s directional surface changed=%u lit=%u dark=%u\n",id,changed,lit,dark);
                 CHECK(changed>500 && lit>500 && dark>500);
+                CHECK(pairs && jumps*10<pairs);
+                morning.Bake(field,660,0);
+                CHECK(std::all_of(morning.gain.begin(),morning.gain.end(),[](int g){ return g==128; }));
             }
             CHECK(Read_Building_Silhouette(claw,&idle,0,1,1));
             CHECK(Read_Building_Silhouette(arm,&work,10,1,1));
