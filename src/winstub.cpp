@@ -48,6 +48,9 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
+#include "display/lighting_controls.h"
+#include "session.h"
+extern bool UserInputLocked;
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
@@ -234,6 +237,11 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 	if (!wheel && !ClientToScreen(hwnd, &screen)) return false;
 	POINT logical = screen;
 	if (!WindowPresentation::GameWindow.Map_Hover_Point(hwnd, logical)) return wheel;
+	if (wheel && YR::Display::lightingPanel.Contains(logical.x,logical.y)) {
+		YR::Display::lightingPanel.Press(logical.x,logical.y,GET_WHEEL_DELTA_WPARAM(keys) > 0 ? 1 : -1);
+		Map.Flag_To_Redraw();
+		return true;
+	}
 	if (wheel && YR::Display::Scroll_Build_Grid(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (wheel && GameExtensions::UIWheel(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
@@ -335,6 +343,24 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	if (hwnd == MainWindow && GameCursor.On_Message(hwnd, message, wParam)) {
 		WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured());
 	}
+	auto& lighting = YR::Display::lightingPanel;
+	if (hwnd == MainWindow && (message == WM_KEYDOWN || message == WM_KEYUP) &&
+		(lighting.open || wParam == VK_HOME) && GameInFocus && GameActive && ScenarioActive &&
+		TacticalActive && !SpecialDialog && !WS_Top_Window() && !Game::IsMoviePlaying() &&
+		!Session.Messages.Is_Edit() && !UserInputLocked && !GetCapture()) {
+		const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+		const bool down = message == WM_KEYDOWN;
+		if (wParam == VK_HOME && ctrl == YR::Spawn::Replay::Playing() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+			if (down && !(lParam & (1L<<30))) { lighting.Toggle(); Map.Flag_To_Redraw(); }
+			return 0;
+		}
+		if (lighting.open && !ctrl && down && wParam >= VK_LEFT && wParam <= VK_DOWN) {
+			if (wParam == VK_LEFT || wParam == VK_RIGHT) lighting.Adjust(wParam == VK_LEFT ? -1 : 1);
+			else lighting.row = (lighting.row + (wParam == VK_UP ? -1 : 1) + lighting.Count()) % lighting.Count();
+			Map.Flag_To_Redraw();
+			return 0;
+		}
+	}
 	if (hwnd == MainWindow && message == WM_KEYDOWN && wParam >= VK_F6 && wParam <= VK_F8 &&
 		(GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000) &&
 		GameInFocus && GameActive && ScenarioActive && TacticalActive && !SpecialDialog &&
@@ -377,6 +403,10 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		GameExtensions::CancelUIInput();
 #if defined(YR_X64_DX11)
 		YR::Display::Cancel_Grid_Control();
+		if (lighting.held) {
+			lighting.held = lighting.dragging = false;
+			if (GetCapture() == hwnd) ReleaseCapture();
+		}
 #endif
 		if (owned && GetCapture() == hwnd) ReleaseCapture();
 	}
@@ -388,6 +418,28 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		const bool press = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK
 			|| message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK
 			|| message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK;
+#if defined(YR_X64_DX11)
+		if (lighting.held) {
+			if (mouse.inside && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
+				lighting.Drag(mouse.logical.x);
+				Map.Flag_To_Redraw();
+			}
+			if (message == WM_LBUTTONUP) {
+				lighting.held = lighting.dragging = false;
+				if (GetCapture() == hwnd) ReleaseCapture();
+			}
+			return 0;
+		}
+		if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && mouse.inside &&
+			lighting.Contains(mouse.logical.x,mouse.logical.y) && GameActive && ScenarioActive && TacticalActive &&
+			!SpecialDialog && !WS_Top_Window() && !GetCapture() && !UserInputLocked && !Game::IsMoviePlaying()) {
+			lighting.held = true;
+			lighting.Press(mouse.logical.x,mouse.logical.y);
+			SetCapture(hwnd);
+			Map.Flag_To_Redraw();
+			return 0;
+		}
+#endif
 		if (hudRelease && (press || message == WM_LBUTTONUP || message == WM_RBUTTONUP)) {
 			if (message == hudRelease) {
 				hudRelease = 0;

@@ -28,7 +28,7 @@ cbuffer BloomParameters : register(b1) {
     uint4 bloomWorld;
     float bloomIntensity; float bloomExposure; uint bloomDebug; uint bloomEnabled;
     uint hasBloomVisibility; uint waterEnabled; int2 waterOrigin;
-    float waterTime; float waveStrength; float reflectionStrength; float waterPadding;
+    float waterTime; float waveStrength; float reflectionStrength; uint daylight;
 };
 #else
 Texture2D<float> frame : register(t0);
@@ -109,6 +109,8 @@ float3 CompositeBloom(float3 color, float2 pixel) {
 #ifdef SPRITE_SCENE
     [branch] if (waterEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw))
         color = ApplyWater(color, pixel);
+    if (daylight != 0u && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw))
+        color *= float3(daylight >> 16, (daylight >> 8) & 255u, daylight & 255u) / 255.0;
     [branch] if (bloomEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw)) {
         uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
         float4 source = emissionMask[at.y * frameSize.x + at.x];
@@ -538,14 +540,14 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     context.PSSetShaderResources(0, 1, &input);
     struct SceneEffects {
         UINT world[4]; float intensity, exposure; UINT debug, enabled, visibility, waterEnabled;
-        int x, y; float time, waves, reflection, padding;
+        int x, y; float time, waves, reflection; UINT daylight;
     };
     static_assert(sizeof(SceneEffects) == 64);
     const SceneEffects parameters{{UINT(bloomWorld.left), UINT(bloomWorld.top), UINT(bloomWorld.right), UINT(bloomWorld.bottom)},
         std::isfinite(bloomIntensity) ? std::clamp(bloomIntensity, 0.0f, 4.0f) : 0,
         std::isfinite(exposure) ? std::clamp(exposure, 0.0f, 8.0f) : 1,
         (std::min)(debug, 2u), bloom && emissionMask ? 1u : 0u, visibility ? 1u : 0u,
-        water && camera.enabled ? 1u : 0u, camera.x, camera.y, camera.time, camera.waves, camera.reflection, 0};
+        water && camera.enabled ? 1u : 0u, camera.x, camera.y, camera.time, camera.waves, camera.reflection, camera.daylight};
     if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
     context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());
     context.PSSetShaderResources(1, 1, &bloom);

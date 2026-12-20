@@ -66,6 +66,7 @@ extern bool Debug_Map;
 #include "dsurface.h"
 #if defined(YR_X64_DX11)
 #include "display/battle_presentation.h"
+#include "display/lighting_controls.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
 #include "scenario.h"
@@ -365,6 +366,84 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 	panel.Paint(hud, *font, rect, x, y, box.advance);
 	TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
 }
+
+#if defined(YR_X64_DX11)
+void Draw_Lighting_Panel(Surface& hud, const Rect& view)
+{
+	using namespace YR::Display;
+	auto& p = lightingPanel;
+	auto* font = BitFont::Instance;
+	if (!font || !font->InternalPTR || !BitText::Instance) return;
+	p.Layout(view.X,view.Y,view.Width,view.Height,font->field_1C);
+	if (!p.width) return;
+	const Rect box(p.x,p.y,p.width,p.height);
+	const auto rgb = [](int r,int g,int b) { return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(r,g,b)); };
+	const auto ice = rgb(109,222,250), white = rgb(235,244,250), dim = rgb(148,174,192);
+	const auto line = rgb(52,78,98), selected = rgb(23,53,72), gold = rgb(255,201,98);
+	hud.Fill_Rect(box,rgb(9,19,30));
+	hud.Draw_Rect(box,line);
+	auto bounds = font->Bounds;
+	const auto clip = font->SetClipMode(true);
+	const auto color = font->Color;
+	const auto shadow = font->DefaultColor2;
+	const int origin = font->field_20;
+	font->SetShadowColor(0);
+	auto label = [&](const wchar_t* text, int x, int y, int w, unsigned short ink) {
+		y += (p.step - font->field_1C)/2;
+		LTRBStruct area{x,y,x+w-1,y+font->field_1C+1};
+		font->SetBounds(&area);
+		font->SetColor(ink);
+		BitText::Instance->DrawShadow(font,&hud,text,x,y,w,font->field_1C+1,0,0,0);
+	};
+	const int end = p.x+p.width;
+	label(L"LIGHTING",p.x+12,p.y,130,white);
+	label(L"Reset",end-96,p.y,60,gold);
+	label(L"X",end-23,p.y,18,dim);
+	const wchar_t* tabs[] = {L"Scene",L"Bloom",L"Water"};
+	for (int i=0;i<p.tabs;++i) {
+		const int x = p.x + i*p.width/p.tabs;
+		const int w = p.width/p.tabs;
+		if (i == p.page) {
+			hud.Fill_Rect(Rect(x+1,p.y+p.step,w-1,p.step),selected);
+			hud.Fill_Rect(Rect(x+1,p.Top()-2,w-1,2),ice);
+		}
+		label(tabs[i],x+12,p.y+p.step,w-14,i == p.page ? ice : dim);
+	}
+	for (int i=0;i<p.Count();++i) {
+		const int y = p.Top() + i*p.step;
+		const auto& item = p.pages[p.page][i];
+		const int value = p.Position(i);
+		const int mid = y+p.step/2;
+		if (i == p.row) hud.Fill_Rect(Rect(p.x+1,y,p.width-2,p.step),selected);
+		label(item.name,p.x+12,y,99,white);
+		wchar_t number[16];
+		if (item.maximum == 1) {
+			hud.Fill_Rect(Rect(p.Track(),mid-5,28,10),value ? ice : line);
+			hud.Fill_Rect(Rect(p.Track()+(value ? 16 : 0),mid-7,12,14),white);
+			swprintf_s(number,L"%ls",value ? L"ON" : L"OFF");
+		} else {
+			const int span = p.End()-p.Track();
+			const int level = value*span/item.maximum;
+			hud.Fill_Rect(Rect(p.Track(),mid-2,span,4),line);
+			if (level) hud.Fill_Rect(Rect(p.Track(),mid-2,level,4),ice);
+			hud.Fill_Rect(Rect(p.Track()+level-3,mid-6,6,12),i == p.row ? gold : white);
+			if (p.page == 0 && i == 3) swprintf_s(number,L"%02d:%02d",value/4,(value%4)*15);
+			else if (p.page == 1 && i == 5) swprintf_s(number,L"%d",value+1);
+			else swprintf_s(number,L"%.2f",double(p.Value(i)));
+		}
+		label(number,end-61,y,58,i == p.row ? gold : ice);
+	}
+	label(YR::Spawn::Replay::Playing() ? L"Ctrl+Home   /   Drag or scroll" : L"Home   /   Drag or scroll",
+		p.x+12,p.y+p.step*8,p.width-24,dim);
+	font->Set_Tab_Origin(origin);
+	font->SetColor(color);
+	font->SetShadowColor(shadow);
+	font->SetClipMode(clip);
+	font->SetBounds(&bounds);
+	if (&hud != CompositeSurface) Publish_Battle_Hud(box.X,box.Y,box.Width,box.Height,BattleHud::LightingSlot);
+	else TacticalMap->Register_Dirty_Area(box-TacticalRect.TopLeft);
+}
+#endif
 
 void Draw_Replay_Bar(Surface& hud, const Rect& view)
 {
@@ -937,6 +1016,12 @@ void GScreenClass::Render(void)
 #endif
 		if (panel.Is_Valid()) TacticalMap->Register_Dirty_Area(panel - TacticalRect.TopLeft);
 	}
+#endif
+#if defined(YR_X64_DX11)
+	if (YR::Display::lightingPanel.open && GameActive && ScenarioActive && TacticalActive && TacticalMap)
+		Draw_Lighting_Panel(*hud,view);
+	else if (YR::Display::battleHud.mask & (1u << YR::Display::BattleHud::LightingSlot))
+		YR::Display::Set_Battle_Hud(nullptr,0,{},YR::Display::BattleHud::LightingSlot);
 #endif
 	Session.Messages.Draw();
 

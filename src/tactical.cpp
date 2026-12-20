@@ -109,7 +109,7 @@
 #include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
 #include "display/water_settings.h"
-#include "display/local_lights.h"
+#include "display/lighting_controls.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #include <vector>
@@ -1248,6 +1248,15 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	SelectableCount = 0;
 #if defined(YR_X64_DX11)
 	unsigned redrawReasons = fullredraw ? FrameCost::Requested : 0u;
+	// Refresh retained terrain only when the kinds of data baked into it change.
+	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
+		static thread_local unsigned previousEffects = 0;
+		const unsigned effects = (YR::Display::bloomSettings.enabled ? 1u : 0u)
+			| (YR::Display::waterSettings.enabled ? 2u : 0u)
+			| (YR::Display::sunLight.shadows ? 4u : 0u);
+		if (effects != previousEffects) fullredraw = true;
+		previousEffects = effects;
+	}
 	YR::Display::localLights.Begin(unsigned(Frame));
 	YR::Display::waterCamera = YR::Display::waterSettings.Camera(
 		TacPixelX - TacticalRect.X, TacPixelY - TacticalRect.Y, unsigned(Frame));

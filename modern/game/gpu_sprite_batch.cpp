@@ -2,6 +2,7 @@
 #include "game/gpu_sprite_state.h"
 #include "game/water_impacts.h"
 #include "display/local_light_commands.h"
+#include "display/lighting_controls.h"
 #include "game/vector_font.h"
 #include <bit>
 
@@ -2008,6 +2009,7 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.uploaded = false;
     published.worldCopy = destRect;
     published.water = waterCamera;
+    published.water.daylight = sunLight.Tint();
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     const auto area = static_cast<std::size_t>(width) * height;
 

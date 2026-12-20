@@ -146,6 +146,13 @@ your installed Yuri's Revenge game directory to run it.
 
 ## Local battlefield lighting (x64 DX11)
 
+Home toggles the local Scene, Bloom and Water panel during play. Replay
+uses Ctrl+Home. The panel draws at most six rows into one HUD region.
+The manual daylight tint travels with the retained scene and uses the
+existing world composite even with water and bloom disabled. Changes to
+the enabled material channels invalidate the terrain cache once. A change
+in hour alone does not force a terrain rebuild.
+
 See [video settings](MOD-MIGRATION.md#战场动态光照). Tactical rendering
 collects transient lights from existing animation and laser draws. At
 publication, the renderer visits up to 160 sources once to emit commands

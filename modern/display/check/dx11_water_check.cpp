@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
 #include "../dx11_sprite_raster.h"
+#include "../lighting_controls.h"
 #include "../../game/water_animation.h"
 #include "../../game/water_impacts.h"
 #include <cstdio>
@@ -88,6 +89,31 @@ int main(int argc, char** argv)
     };
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
+    LightingPanel panel;
+    panel.Toggle();
+    panel.Layout(0,0,640,480,14);
+    CHECK(!panel.Contains(0,0) && !sunLight.Tint());
+    panel.Press(panel.Track(),panel.Top()+3*panel.step);
+    CHECK(panel.dragging && sunLight.enabled && sunLight.minutes == 0);
+    WaterView night{};
+    night.daylight = sunLight.Tint();
+    CHECK(night.daylight && capture(night, off));
+    CHECK(off[80] != original[80] && off[w-1] == original[w-1]);
+    panel.Drag(panel.End()+80);
+    CHECK(sunLight.minutes == 1425);
+    panel.dragging = false;
+    panel.Adjust(-47);
+    CHECK(sunLight.minutes == 720 && !sunLight.Tint());
+    panel.Press(panel.x+panel.width/2,panel.y+panel.step);
+    panel.Press(panel.x+5,panel.Top()+panel.step,1);
+    CHECK(panel.page == 1 && bloomSettings.enabled && panel.Position(1) == 8);
+    panel.Press(panel.End(),panel.y+panel.step);
+    panel.Press(panel.End(),panel.Top()+3*panel.step);
+    CHECK(panel.page == 2 && waterSettings.enabled && waterSettings.reflection == 1.f);
+    panel.Press(panel.End(),panel.y);
+    CHECK(!waterSettings.enabled && !sunLight.enabled && !bloomSettings.enabled);
+    panel.Toggle();
+    CHECK(!panel.Contains(panel.x,panel.y));
     waterSettings.Configure(true, 1, 1, 0);
     CHECK(capture(waterSettings.Camera(0,0,60), waves));
     CHECK(capture(waterSettings.Camera(0,0,90), animated));

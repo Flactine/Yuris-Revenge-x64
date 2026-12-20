@@ -79,6 +79,9 @@
 #include "dialog_escape.h"
 #include "game_exit.h"
 #include "game/performance_hud.h"
+#if defined(YR_X64_DX11)
+#include "display/lighting_controls.h"
+#endif
 #include "game/frame_cost.h"
 #include "game/autosave.h"
 #include "game/spawn.h"
@@ -402,6 +405,9 @@ ret_addr:
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::PerfHud::Reset();
+#if defined(YR_X64_DX11)
+		if (YR::Display::lightingPanel.open) YR::Display::lightingPanel.Toggle();
+#endif
 		YR::Spawn::Replay::Begin();
 		YR::Spawn::BeginStatistics();
 		YR::Spawn::QuickExit quickExit;

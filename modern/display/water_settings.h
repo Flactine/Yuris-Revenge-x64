@@ -15,6 +15,7 @@ struct WaterView {
     float time{}, waves{}, reflection{};
     bool enabled{};
     unsigned tick{}; // Simulation clock, independent of ambient wave speed.
+    unsigned daylight{}; // RGB multiplier shared by this retained world view.
 };
 
 struct WaterSettings {
