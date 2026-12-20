@@ -126,18 +126,19 @@ int main(int argc, char** argv)
     // Add a clipped, elevated crane. Its line must follow the foundation,
     // not the position of the independent animation or its frame bounds.
     AnimClass crane;
-    const int foundation = Foundation_Water_Offset(4, 4);
-    buildingWaterLines.Bind(&crane, foundation, -36);
-    const int axis = buildingWaterLines.Axis(&crane, 28);
-    CHECK(axis == 160);
+    const auto foundation = Foundation_Profile(4, 4, 10);
+    buildingWaterLines.Bind(&crane, foundation, 17, -36);
+    const auto profile = buildingWaterLines.Profile(&crane, 217, 5);
+    CHECK(profile.x == 200 && profile.y == 160);
     buildingWaterLines.Forget(&crane);
-    CHECK(buildingWaterLines.Axis(&crane, 28) == -1);
-    buildingWaterLines.Bind(&crane, foundation, -18);
-    CHECK(buildingWaterLines.Axis(&crane, 46) == axis);
+    CHECK(buildingWaterLines.Profile(&crane, 217, 5).y == -1);
+    buildingWaterLines.Bind(&crane, foundation, -19, -18);
+    const auto rebound = buildingWaterLines.Profile(&crane, 181, 23);
+    CHECK(rebound.x == profile.x && rebound.y == profile.y);
     buildingWaterLines.Clear();
-    CHECK(buildingWaterLines.Axis(&crane, 46) == -1);
+    CHECK(buildingWaterLines.Profile(&crane, 181, 23).y == -1);
     rect(176, 10, 52, 12, SceneRasterMode::IndexedSprite, 0, 512);
-    draws.back().Set_Water_Line(axis - draws.back().y);
+    draws.back().Set_Water_Profile(profile);
     input.commands = draws;
     input.rows = rows;
     std::vector<unsigned> withCrane, disturbed, later, removed;
@@ -242,5 +243,45 @@ int main(int argc, char** argv)
     draws.erase(draws.begin() + baseCount);
     input.commands = draws;
     CHECK(capture(plain, disturbed) && animated != disturbed);
+
+    // An asymmetric box. Each wall column has a red lower band, a green
+    // upper band and the same flat roof. Reflect only the two side bands.
+    draws.resize(baseCount - 1);
+    waterSettings.Configure(true, 0, 1, 1);
+    const auto still = waterSettings.Camera(0,0,0);
+    input.commands = draws;
+    CHECK(capture(still, removed));
+    const auto box = Foundation_Profile(3, 2, 2).At(130, 135);
+    CHECK(box.x == 160 && box.y == 209 && box.wall == 30);
+    tables[513] = 0xf800;
+    tables[769] = 0x07e0;
+    for (int x = 70; x < 220; x += 2) {
+        const int edge = 209 - (x < 160 ? (158 - x) / 2 : (x - 160) / 2);
+        rect(x, 118, 2, edge - 147, SceneRasterMode::IndexedSprite, 0, 512);
+        draws.back().Set_Water_Profile(box);
+        rect(x, edge - 29, 2, 15, SceneRasterMode::IndexedSprite, 0, 768);
+        draws.back().Set_Water_Profile(box);
+        rect(x, edge - 14, 2, 15, SceneRasterMode::IndexedSprite, 0, 512);
+        draws.back().Set_Water_Profile(box);
+    }
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, reflected));
+    for (int x = 70; x < 220; ++x) {
+        const int edge = 209 - (x < 160 ? (159 - x) / 2 : (x - 160) / 2);
+        for (int d = 1; d <= 42; ++d) {
+            const auto i = (edge + d) * w + x;
+            const auto p = reflected[i];
+            if (d <= 15) CHECK((p & 255) > ((p >> 8) & 255));
+            else if (d <= 30) CHECK((p & 255) < ((p >> 8) & 255) && p != removed[i]);
+            else CHECK(p == removed[i]);
+        }
+    }
+    auto cut = draws.back();
+    cut.Clip_Water_Profile(1, 2);
+    ++cut.x; cut.y += 2;
+    auto direct = cut;
+    direct.Set_Water_Profile(box);
+    CHECK(direct.tint == cut.tint && direct.voxelY == cut.voxelY);
     return 0;
 }

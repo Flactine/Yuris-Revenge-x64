@@ -178,6 +178,27 @@ struct SpriteRasterCommand {
         if (unsigned(relative) < 32768u) tint |= 0x80000000u | (unsigned(relative) << 16);
     }
 
+    // Non-voxel SHPs have a spare word. Pack signed tip X relative to
+    // the clipped sprite, left/right runs in cells, and wall height in px.
+    void Set_Water_Profile(WaterProfile profile)
+    {
+        Set_Water_Line(profile.y - y);
+        if (!profile.wall || Ordered_RLE() || voxelSlot != NoVoxel || mode == SceneRasterMode::Voxel) return;
+        const int tip = profile.x - x;
+        if (tip < -2048 || tip > 2047) return;
+        voxelY = (unsigned(tip) & 4095u) | (unsigned(profile.left) << 12) |
+            (unsigned(profile.right) << 18) | (unsigned(profile.wall) << 24);
+    }
+
+    void Clip_Water_Profile(int left, int top)
+    {
+        if (!Can_Reflect() || !(tint & 0x80000000u)) return;
+        Set_Water_Line(int((tint >> 16) & 0x7fff) - top);
+        if (voxelY && voxelY != MaterializedLight && !Ordered_RLE() && voxelSlot == NoVoxel &&
+            mode != SceneRasterMode::Voxel)
+            voxelY = (voxelY & ~4095u) | ((voxelY - unsigned(left)) & 4095u);
+    }
+
     static constexpr SpriteRasterCommand Base_Update(int x, int y, unsigned row)
     {
         return {x, y, 1, 1, row, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0};

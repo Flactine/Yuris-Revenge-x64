@@ -372,8 +372,18 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
                         (command.mode >= Blend25Mode && command.mode <= Blend75Mode))) {
                 int y = int(offset / width);
                 int distance = command.y + int((command.tint >> 16) & 32767u) - y;
+                int wall = 224;
+                // Each wall column meets the water on its own edge of the
+                // isometric foundation. Do not fold the roof into the lake.
+                if (!ordered && command.voxelSlot == 0xffffffffu && (command.voxelY >> 24)) {
+                    int tip = asint(command.voxelY << 20) >> 20;
+                    int dx = int(offset - uint(y) * width) - command.x - tip;
+                    int cells = int((command.voxelY >> (dx < 0 ? 12 : 18)) & 63u);
+                    distance -= min(abs(2 * dx + 1) / 4, cells * 15);
+                    wall = int(command.voxelY >> 24);
+                }
                 int mirror = y + 2 * distance + 1;
-                if (distance >= 0 && distance < 224 && mirror < int(height) && SceneAlpha(offset) > 0) {
+                if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
                     tag = uint(mirror) + 1u;
                     InterlockedMax(waterPlane[width * height + offset + uint(mirror - y) * width], uint(y) + 1u);
                 }

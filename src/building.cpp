@@ -969,6 +969,21 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "game/gpu_sprite_batch.h"
 #include "display/water_settings.h"
 #include "game/water_animation.h"
+#include "msanim.h"
+
+YR::Display::WaterProfile YR::Display::Building_Profile(const BuildingTypeClass& type)
+{
+	auto profile = Foundation_Profile(type.Width(), type.Height(false), type.ZHeight);
+	// Some yards leave a water apron inside the footprint. Bound the tip by
+	// the normal body, never by the clipped draw or an animated crane.
+	const auto* art = static_cast<const SHPStruct*>(type.ImageData);
+	if (!type.IsVoxel && art && art->Flags != -1 && art->Get_Count() > 0) {
+		const Rect bounds = art->GetFrameBounds(0);
+		const int bottom = bounds.Y + bounds.Height - art->Get_Height() / 2 - 1;
+		if (bounds.Is_Valid() && bottom > 0) profile.y = (std::min)(profile.y, bottom);
+	}
+	return profile;
+}
 #endif
 // FUNCTION: GAMEMD 0x0043CEA0
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
@@ -1023,10 +1038,10 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 				}
 			} else {
 #if defined(YR_X64_DX11)
-				// Render_Coord is the rear corner. Reflect near the front of the foundation.
 				YR::Display::WaterReflectionScope reflection(
 					YR::Display::waterCamera.reflection > 0 && !IsFogged
-						? point.Y + rect.Y + YR::Display::Foundation_Water_Offset(Class->Width(), Class->Height(false)) : -1);
+						? YR::Display::Building_Profile(*Class).At(point.X + rect.X, point.Y + rect.Y)
+						: YR::Display::WaterProfile{});
 #endif
 				Draw_It(point, rect);
 			}
@@ -8941,8 +8956,8 @@ void BuildingClass::Set_Anim_Coords(void)
 			anim->Set_Coord(TacticalMap->Pixel_To_Coord_Absolute(Class->AnimData[i].Location) + render);
 #if defined(YR_X64_DX11)
 			if (YR::Display::waterSettings.Reflecting())
-				YR::Display::buildingWaterLines.Bind(anim,
-					YR::Display::Foundation_Water_Offset(Class->Width(), Class->Height(false)), Class->AnimData[i].Location.Y);
+				YR::Display::buildingWaterLines.Bind(anim, YR::Display::Building_Profile(*Class),
+					Class->AnimData[i].Location.X, Class->AnimData[i].Location.Y);
 #endif
 		}
 	}
@@ -8978,8 +8993,8 @@ void BuildingClass::PlayAnim(char const * name, BAnimType anim, bool damaged, bo
 		Anims[anim] = animptr;
 #if defined(YR_X64_DX11)
 		if (YR::Display::waterSettings.Reflecting())
-			YR::Display::buildingWaterLines.Bind(animptr,
-				YR::Display::Foundation_Water_Offset(Class->Width(), Class->Height(false)), Class->AnimData[anim].Location.Y);
+			YR::Display::buildingWaterLines.Bind(animptr, YR::Display::Building_Profile(*Class),
+				Class->AnimData[anim].Location.X, Class->AnimData[anim].Location.Y);
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

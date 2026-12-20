@@ -8273,7 +8273,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 #if defined(YR_X64_DX11)
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
 		YR::Display::WaterReflectionScope visibleBody(!shrouded && visual == VISUAL_NORMAL &&
-			(RTTI != RTTI_BUILDING || body) ? YR::Display::waterLine : -1);
+			(RTTI != RTTI_BUILDING || body) ? YR::Display::waterProfile : YR::Display::WaterProfile{});
 		YR::Display::BloomEmissionScope emission(YR::Display::Building_Bloom_Emission(body, !shrouded && visual == VISUAL_NORMAL), body);
 #endif
 		switch (visual) {

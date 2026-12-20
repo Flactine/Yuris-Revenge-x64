@@ -3,37 +3,44 @@
 
 #include <new>
 #include <unordered_map>
+#include "../display/water_settings.h"
 
 class AnimClass;
+class BuildingTypeClass;
 
 namespace YR::Display {
 
-// Render_Coord is the rear corner. Use exactly the same axis for all
-// pieces, even when the art offset puts an animation on a different cell.
-constexpr int Foundation_Water_Offset(int width, int height)
+// From Render_Coord (rear corner), the two map axes advance by (+/-30,15).
+// Keep the same waterline for every frame, including damaged art.
+constexpr WaterProfile Foundation_Profile(int width, int height, int levels)
 {
-    return 12 * (width + height);
+    width = std::clamp(width, 1, 63);
+    height = std::clamp(height, 1, 63);
+    return {30 * (width - height), 15 * (width + height) - 1,
+        (std::min)(224, 15 * std::clamp(levels, 1, 15)), width, height};
 }
+
+WaterProfile Building_Profile(const BuildingTypeClass& type);
 
 // No owner pointers or serialized fields. The key is removed at animation
 // destruction, and the offset is recovered from the art slot after swizzling.
 class BuildingWaterLines {
-    std::unordered_map<const AnimClass*, int> offsets;
+    std::unordered_map<const AnimClass*, WaterProfile> offsets;
 public:
-    void Bind(const AnimClass* anim, int foundation, int artY) noexcept
+    void Bind(const AnimClass* anim, WaterProfile foundation, int artX, int artY) noexcept
     {
         try {
-            offsets.insert_or_assign(anim, foundation - artY);
+            offsets.insert_or_assign(anim, foundation.At(-artX, -artY));
         } catch (const std::bad_alloc&) {
             // Visual-only allocation failure must not interrupt construction.
         }
     }
     void Forget(const AnimClass* anim) { offsets.erase(anim); }
     void Clear() { offsets.clear(); }
-    int Axis(const AnimClass* anim, int screenY) const
+    WaterProfile Profile(const AnimClass* anim, int screenX, int screenY) const
     {
         const auto it = offsets.find(anim);
-        return it == offsets.end() ? -1 : screenY + it->second;
+        return it == offsets.end() ? WaterProfile{} : it->second.At(screenX, screenY);
     }
 };
 

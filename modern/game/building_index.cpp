@@ -435,9 +435,8 @@ void Rebuild()
                 const auto* type = building->Class;
                 for (int slot = 0; slot < BANIM_COUNT; ++slot) {
                     if (auto* anim = building->Anims[slot])
-                        YR::Display::buildingWaterLines.Bind(anim,
-                            YR::Display::Foundation_Water_Offset(type->Width(), type->Height(false)),
-                            type->AnimData[slot].Location.Y);
+                        YR::Display::buildingWaterLines.Bind(anim, YR::Display::Building_Profile(*type),
+                            type->AnimData[slot].Location.X, type->AnimData[slot].Location.Y);
                 }
 #endif
             }

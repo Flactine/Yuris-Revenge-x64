@@ -2873,8 +2873,7 @@ bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
     if (pending.depth) pending.depth = Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, top) + left);
     pending.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, top) + left);
     draw.x = kept.X;
-    if (draw.Can_Reflect() && (draw.tint & 0x80000000u))
-        draw.Set_Water_Line(int((draw.tint >> 16) & 0x7fff) - top);
+    draw.Clip_Water_Profile(int(left), int(top));
     draw.y = kept.Y;
     draw.width = kept.Width;
     draw.height = kept.Height;

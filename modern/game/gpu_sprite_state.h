@@ -531,8 +531,8 @@ struct Batch {
     void Queue(PendingDraw&& draw)
     {
         const auto mode = draw.command.mode;
-        if (waterLine >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
-            draw.command.Set_Water_Line(waterLine - draw.command.y);
+        if (waterProfile.y >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
+            draw.command.Set_Water_Profile(waterProfile);
         else if (waterWake >= 0 && waterWake < 255 && draw.command.Can_Reflect() &&
                 !Is_Hud_Art(draw.command))
             draw.command.Set_Wake(unsigned(waterWake));

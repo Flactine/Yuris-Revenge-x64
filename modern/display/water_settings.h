@@ -43,7 +43,17 @@ struct WaterSettings {
 
 inline WaterSettings waterSettings;
 inline thread_local WaterView waterCamera;
-inline thread_local int waterLine = -1;
+// Screen-space front corner and visible side height. Zero height selects
+// the flat contact line used by mobile units.
+struct WaterProfile {
+    int x{}, y{-1}, wall{}, left{}, right{};
+
+    constexpr WaterProfile At(int dx, int dy) const noexcept
+    {
+        return {x + dx, y + dy, wall, left, right};
+    }
+};
+inline thread_local WaterProfile waterProfile;
 inline thread_local int waterWake = -1;
 
 inline int Water_Wake_Phase(int stage, int count) noexcept
@@ -61,9 +71,10 @@ struct WaterWakeScope {
 };
 
 struct WaterReflectionScope {
-    const int previous = waterLine;
-    explicit WaterReflectionScope(int line) noexcept { waterLine = line; }
-    ~WaterReflectionScope() { waterLine = previous; }
+    const WaterProfile previous = waterProfile;
+    explicit WaterReflectionScope(WaterProfile profile) noexcept { waterProfile = profile; }
+    explicit WaterReflectionScope(int line) noexcept : WaterReflectionScope(WaterProfile{0, line}) {}
+    ~WaterReflectionScope() { waterProfile = previous; }
     WaterReflectionScope(const WaterReflectionScope&) = delete;
     WaterReflectionScope& operator=(const WaterReflectionScope&) = delete;
 };
