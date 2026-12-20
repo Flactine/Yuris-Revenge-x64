@@ -24,6 +24,10 @@
 #include <string.h>
 #include <stdlib.h>
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
+#include "audio/ogg_stream.h"
+#endif
+
 // SYNTHETIC: GAMEMD 0x00720230 SYMBOL
 // _$E2
 // SYNTHETIC: GAMEMD 0x00720260 SYMBOL
@@ -77,7 +81,8 @@ ThemeControl::ThemeControl(void) :
 	Normal(true),
 	Repeat(false),
 	Available(false),
-	Owner(-1)
+	Owner(-1),
+	Ogg(false)
 {
 	Name[0] = '\0';
 	Sound[0] = '\0';
@@ -177,19 +182,42 @@ void ThemeClass::Scan(void)
 
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64) {
 		for (ThemeType theme = THEME_FIRST; theme < Themes.Count(); theme++) {
-			_makepath(name, NULL, NULL, Themes[theme]->Sound, ".WAV");
-			CCFileClass file(name);
-			Themes[theme]->Available = file.Is_Available(0);
-			if (Themes[theme]->Available) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				found = true;
+			Themes[theme]->Ogg = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
+			_makepath(name, NULL, NULL, Themes[theme]->Sound, ".ogg");
+			{
+				CCFileClass ogg(name);
+				if (ogg.Is_Available(0) && ogg.Open(FileClass::READ)) {
+					int rate = 0;
+					int channels = 0;
+					long long frames = 0;
+					AudioOggStream * stream = AudioOggOpen(&ogg, &rate, &channels, &frames);
+					if (stream) {
+						AudioOggClose(stream);
+						Themes[theme]->Available = true;
+						Themes[theme]->Ogg = true;
+						Themes[theme]->Duration = (float)(frames / rate);
+						found = true;
+					}
+				}
+			}
+			if (!Themes[theme]->Ogg)
 #endif
-				AudioFormat format;
-				int length;
-				AudioFormatInit(&format);
-				file.Open(1);
-				if (AudioFormatReadWaveFile(&file, &format, &length)) {
-					Themes[theme]->Duration = (int)(AudioFormatTime(&format, length) / 1000);
+			{
+				_makepath(name, NULL, NULL, Themes[theme]->Sound, ".WAV");
+				CCFileClass file(name);
+				Themes[theme]->Available = file.Is_Available(0);
+				if (Themes[theme]->Available) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					found = true;
+#endif
+					AudioFormat format;
+					int length;
+					AudioFormatInit(&format);
+					file.Open(1);
+					if (AudioFormatReadWaveFile(&file, &format, &length)) {
+						Themes[theme]->Duration = (int)(AudioFormatTime(&format, length) / 1000);
+					}
 				}
 			}
 		}
@@ -367,7 +395,11 @@ int ThemeClass::Play_Song(ThemeType theme)
 char const * ThemeClass::Theme_File_Name(ThemeType theme)
 {
 	if ((unsigned)theme < (unsigned)Themes.Count()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
+		_makepath(DAT_00B0F1F8, NULL, NULL, Themes[theme]->Sound, Themes[theme]->Ogg ? ".ogg" : ".WAV");
+#else
 		_makepath(DAT_00B0F1F8, NULL, NULL, Themes[theme]->Sound, ".WAV");
+#endif
 		return(DAT_00B0F1F8);
 	}
 	return(DAT_00889F64);
@@ -530,4 +562,3 @@ void ThemeClass::Set_Volume(int volume)
 
 // SYNTHETIC: GAMEMD 0x007213E0
 // ??_G?$DynamicVectorClass@PAUThemeControl@@@@UAEPAXI@Z
-
