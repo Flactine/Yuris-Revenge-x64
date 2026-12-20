@@ -135,17 +135,20 @@ void testProtocolGrid()
 #include "script_lists_check.inc"
 #include "map_rules_check.inc"
 #include "adjacency_check.inc"
+#include "yrpp_placement_check.inc"
 #include "placing_check.inc"
 #include "techno_ref_check.inc"
 #include "simulation_bridge_check.inc"
 #include "factory_overlay_check.inc"
+#include "yrpp_read_check.inc"
 
 int wmain(int argc, wchar_t** argv)
 {
     CheckPcxBackdrop();
     CheckLimboKillPlan();
     testProtocolGrid();
-    Verify(argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
+    const bool yrpp = argc == 4 && !std::wcscmp(argv[1], L"--yrpp-s1");
+    Verify(yrpp || argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
     std::string text = "[Sidebar]\nCreditsIndicator.MaxStep=60\nPowerDelta.Show=yes\n"
         "PowerDelta.ConditionYellow=75%\nPowerDelta.ConditionRed=100%\nWeedsCounter.Show=no\nHarvesterCounter.Show=yes\nProducingProgress.Show=yes\n";
     if (argc == 3) {
@@ -176,6 +179,11 @@ int wmain(int argc, wchar_t** argv)
     credits.AI(false);
     Verify(credits.Current == 143, "no plugin uses native credit step");
     auto& module = GameExtensions::GameModule();
+    if (yrpp) {
+        YRppCheck::Run(player, argv[2], argv[3]);
+        RuleINI = nullptr;
+        return 0;
+    }
     Verify(_wputenv_s(L"YR_X64_EXTENSION", argv[1]) == 0, "select native DLL");
     module.Load_Configured();
     Verify(module.FindService("Phobos.SelectedDisplay", 1, 1) &&
@@ -342,6 +350,7 @@ int wmain(int argc, wchar_t** argv)
     CheckRoundOnePolicy();
     CheckMapRules(player);
     CheckAdjacency(player);
+    PlacementComparison::Run();
     CheckPlacingOrders(player);
     CheckFactoryOverlay();
     if (argc == 3) {

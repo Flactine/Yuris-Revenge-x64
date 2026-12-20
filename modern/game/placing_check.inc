@@ -61,12 +61,12 @@ static void CheckPlacingOrders(HouseClass& h) {
         Map.Array.Resize(slot+MAP_CELL_H+2);
         for (int i=length;i<Map.Array.Length();++i) Map.Array[i]=nullptr;
     }
-    const int ids[]={slot,slot-1,slot+1,slot-MAP_CELL_H};
-    CellClass* previous[4]{};
+    const int ids[]={slot,slot-1,slot+1,slot-MAP_CELL_H,slot+1-MAP_CELL_H,slot+MAP_CELL_H};
+    CellClass* previous[6]{};
     {
         Tactical tactical;
-        CellClass tiles[4];
-        for (int i=0;i<4;++i) {
+        CellClass tiles[6];
+        for (int i=0;i<6;++i) {
             previous[i]=Map.Array[ids[i]];
             Map.Array[ids[i]]=&tiles[i];
             tiles[i].CellID=Cell(ids[i]%MAP_CELL_H,ids[i]/MAP_CELL_H);
@@ -129,12 +129,80 @@ static void CheckPlacingOrders(HouseClass& h) {
         b.movable=false;
         Verify(!preview() && !P::Wait(h,product,id,pos) && !a.moves,"immobile blocker prevents partial movement");
         b.movable=true;
+        // Reject the entire shared cell, including an otherwise movable first occupant.
+        {
+            GameActive=false;
+            HouseTypeClass enemyType("P6ENEMY");
+            HouseClass enemy(&enemyType);
+            b.House=&enemy;
+            GameActive=true;
+            Verify(!enemy.Is_Ally(&h) && !P::Wait(h,product,id,pos) &&
+                a.moves==0 && b.moves==0 && !a.goal && !b.goal,
+                "friendly first occupant cannot hide an enemy in the same cell");
+            b.House=&h;
+            GameActive=false;
+        }
+        GameActive=true;
+        b.IsOnBridge=true;
+        Verify(!P::Wait(h,product,id,pos) && a.moves==0 && b.moves==0 && !a.goal && !b.goal,
+            "bridge occupant prevents every ground evacuation order");
+        b.IsOnBridge=false;
+        // With no exits, a blocker already driving to its own destination
+        // must keep that order. Losing the destination makes it stationary
+        // for placement purposes even if its locomotor is still turning.
+        struct Turning final : JumpjetLocomotionClass {
+            boolean STDMETHODCALLTYPE Is_Moving_Now() override { return true; }
+        };
+        a.Next=nullptr;
+        a.Locomotion=static_cast<ILocomotion*>(new Turning);
+        a.Locomotion->Link_To_Object(&a);
+        a.NavCom=&tiles[1];
+        tiles[2].Flag.Composite|=0x20;
+        tiles[4].Flag.Composite|=0x20;
+        tiles[3].Flag.Composite|=0x20;
+        tiles[5].Flag.Composite|=0x20;
+        Verify(P::Wait(h,product,id,pos) && !a.moves && a.NavCom==&tiles[1],
+            "moving occupant keeps its destination without a new order");
+        P::Cancel(product);
+        a.NavCom=nullptr;
+        Verify(!P::Wait(h,product,id,pos) && !a.moves,"turning in place still needs an exit");
+        a.Locomotion=nullptr;
+        a.Next=&b;
+        Verify(!P::Wait(h,product,id,pos) && a.moves==0 && b.moves==0,
+            "zero exits issues no movement to either occupant");
+        tiles[2].Flag.Composite&=~0x20;
+        tiles[4].Flag.Composite&=~0x20;
+        tiles[3].Flag.Composite&=~0x20;
+        tiles[5].Flag.Composite&=~0x20;
+
+        // The missing upper-left corner belongs to the bounding box, not the L.
+        Cell irregular[]={Cell(0,0),Cell(1,0),Cell(1,-1),REFRESH_EOL};
+        type.OccupyList=irregular;
+        a.Next=nullptr;
+        b.movable=false;
+        tiles[3].OccupierPtr=&b;
+        Verify(P::Wait(h,product,id,pos) && a.moves==1 && b.moves==0 &&
+            a.goal==&tiles[5] && !b.goal,
+            "L footprint ignores its immobile notch occupant and orders only its actual blocker");
+        P::Cancel(product);
+        a.moves=0; a.goal=nullptr;
+        tiles[3].OccupierPtr=nullptr;
+        tiles[4].OccupierPtr=&b;
+        Verify(!P::Wait(h,product,id,pos) && a.moves==0 && b.moves==0 && !a.goal && !b.goal,
+            "immobile non-origin L footprint blocker prevents partial evacuation");
+        tiles[4].OccupierPtr=nullptr;
+        b.movable=true;
+        a.Next=&b;
+        type.OccupyList=shape;
+        // Keep the original two-exit fixture for the following timeout checks.
+        tiles[5].Flag.Composite|=0x20;
+        tiles[4].Flag.Composite|=0x20;
         tiles[3].Flag.Composite|=0x20;
         Verify(!P::Wait(h,product,id,pos) && !a.moves && !b.moves,"insufficient exits leave all blockers untouched");
         tiles[3].Flag.Composite&=~0x20;
         Verify(!place() && P::Waiting(product) && f->Has_Completed() && a.moves==1 && b.moves==1 &&
             a.goal && b.goal && a.goal!=b.goal,"ready order waits and issues distinct evacuation destinations");
-        Verify(!place() && a.moves==1,"duplicate place does not restart pending evacuation");
+        Verify(!place() && a.moves==1 && b.moves==1,"duplicate place does not restart pending evacuation");
         Verify(h.Fetch_Factory(RTTI_BUILDINGTYPE,type.Naval,type.BuildCat)==f && f->Get_House()==&h &&
             f->Get_Object()==&product && product.IsInLimbo,"primary factory still owns pending product");
         Verify(Map.Passes_Proximity_Check(&type,HousesType(h.HeapID),shape,pos),"pending site has yard range");
@@ -279,7 +347,7 @@ static void CheckPlacingOrders(HouseClass& h) {
             u->IsInLimbo=true; u->House=nullptr; u->Class=nullptr;
         }
         type.OccupyList=nullptr;
-        for (int i=0;i<4;++i) Map.Array[ids[i]]=previous[i];
+        for (int i=0;i<6;++i) Map.Array[ids[i]]=previous[i];
     }
     if (Map.Array.Length()!=length) Map.Array.Resize(length);
     TacticalMap=view;

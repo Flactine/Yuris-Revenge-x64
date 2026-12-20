@@ -8,6 +8,9 @@
 
 | 实际状态或操作 | 公共定义或编号 | 主责 | Phobos 侧 | 万花镜侧 | 行为用例与证据 | 状态及日期 |
 |---|---|---|---|---|---|---|
+| S1 已知移动对象及其所在格只读快照 | [yr.techno.reader v1](game/extensions/techno_ref_api.h) 可选 read_foot，保留 B06/B07 前缀 | H00 宿主，统一维护读取语义 | 只读让路样例 | 独立加载同一只读样例 | 同坐标桥上与桥下、离图、失效、换局、旧表断开 | 主线，可选读接口 |
+| S2 建筑让路候选批次 | [Phobos.ExtendedBuildingPlacing v1](game/extensions/placing_candidates.h) 追加可选 select，保留 site rules 前缀 | H00 宿主统一维护定义及移动提交 | P 计算选择掩码，编译选项默认关 | 继续按原前缀查询，无需策略表 | 旧逻辑与 x64 三路比较，混合占用、无出口、重复命令 | 主线，实验开关默认关闭 |
+| S4 离线 SDK 值类型和目标筛选 | [坐标](game/extensions/yrpp_coord.hpp)、[倒计时](game/extensions/yrpp_timer.hpp)、[筛选](game/extensions/yrpp_target.hpp)，无新 ABI | H00 统一维护本地 C++ 定义，无宿主写操作 | 超时空小队平面距离 | 武器切换平面距离 | [数值、边界和筛选对照](game/yrpp_sdk_test.cpp) | 主线，坐标已接入两侧 |
 | 玩家选择与通用计数器 | YR_CounterEventV1 可选尾字段 | H00 | 复用 HUD | 10、13 章，玩家与 AI 统一结算 | 只读查询、确认、扣费、冷却与存读 | 本地 |
 | 载员与心控槽 | YR_CounterPolicyV1 可选 slots | combat，H00 管理 ABI | 原生控制节点 | 10.13、10.14 | 缺服务回退与占用清理 | 本地 |
 | 护盾与表现 | yr.shield.policy v1、yr.health_bar、yr.loose.assets | effects | N005 | 2.6、3.5、3.7 | 吸收、恢复、资源缺失回退 | 本地 |

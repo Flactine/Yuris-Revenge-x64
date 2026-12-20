@@ -7,7 +7,10 @@ struct YR_SidebarConfigV2;
 
 namespace GameExtensions::TechnoRefs {
 static_assert(sizeof(YR_TechnoRefV1) == 24 && sizeof(YR_TechnoSnapshotV1) == 16);
-static_assert(offsetof(YR_TechnoReaderV1,read_effect_summary) == 16 && sizeof(YR_TechnoReaderV1) == 32);
+static_assert(offsetof(YR_TechnoReaderV1,read_effect_summary) == 16 &&
+    offsetof(YR_TechnoReaderV1,read_foot) == 32 && sizeof(YR_TechnoReaderV1) == 40);
+static_assert(sizeof(YR_FootSnapshotV1) == 44);
+int32_t __cdecl ReadFoot(const YR_TechnoRefV1*,int32_t,YR_FootSnapshotV1*) noexcept;
 void ClearTypes() noexcept;
 void BindType(const YR_SidebarConfigV2&,const TechnoTypeClass&);
 int32_t __cdecl EffectSummary(const YR_TechnoRefV1*,int32_t*) noexcept;
@@ -80,7 +83,7 @@ inline int32_t __cdecl Read(const YR_TechnoRefV1* ref, int32_t expected,
 
 inline const YR_TechnoReaderV1* Reader() noexcept
 {
-    static constexpr YR_TechnoReaderV1 reader{sizeof(YR_TechnoReaderV1), Read, EffectSummary, TypeInfo};
+    static constexpr YR_TechnoReaderV1 reader{sizeof(YR_TechnoReaderV1), Read, EffectSummary, TypeInfo, ReadFoot};
     return &reader;
 }
 } // namespace GameExtensions::TechnoRefs

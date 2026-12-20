@@ -3,6 +3,7 @@
 #include "game/ares_sw.h"
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/attach_runtime.h"
+#include "game/extensions/shields.h"
 #include "game/extensions/observation_runtime.h"
 #include "game/extensions/map_events.h"
 #include "game/extensions/techno_ref.h"
@@ -178,6 +179,12 @@ static void CheckSimulationBridge(HouseClass& player)
     rules.Put_String("General","KeepAlive.Buildings","yes");
     rules.Put_String("ShieldTypes","0","SIM_SHIELD");
     rules.Put_String("SIM_SHIELD","Powered","yes");
+    map.Put_String("ShieldTypes","1","S0Shield");
+    map.Put_String("S0Shield","Strength","100");
+    map.Put_String("S0Shield","InitialStrength","10");
+    map.Put_String("S0Shield","SelfHealing","5");
+    map.Put_String("S0Shield","SelfHealing.Rate","0.05");
+    map.Put_String("SIM_TEST","ShieldType","S0Shield");
     rules.Put_String("AttachmentTypes","0","SIM_ATTACH");
     rules.Put_String("SIM_ATTACH","RespawnDelay","120");
     rules.Put_String("SIM_GRANT","Protocol.Effect","BuildBlock");
@@ -373,6 +380,29 @@ static void CheckSimulationBridge(HouseClass& player)
     actor.IsActive = true;
     actor.IsInLimbo = false;
     actor.Strength = 55;
+    {
+        // The F2/E world digest does not include these fields.
+        const auto startFrame = Frame;
+        using namespace GameExtensions;
+        Shield::Tick(actor);
+        Verify(actor.ShieldPoints == 10 && actor.ShieldDue == startFrame + 45,
+            "S0 map shield binds initial points and deadline");
+        Frame += 44;
+        Shield::Tick(actor);
+        Verify(actor.ShieldPoints == 10 && actor.ShieldDue == startFrame + 45,
+            "S0 shield remains unchanged before deadline");
+        ++Frame;
+        Shield::Tick(actor);
+        Shield::Tick(actor);
+        Verify(actor.ShieldPoints == 15 && actor.ShieldDue == startFrame + 90,
+            "S0 shield heals once on deadline even on repeated tick");
+        Frame = startFrame;
+        Verify(ApplyPhobosEffect(actor,"FX",30,nullptr,1) &&
+            ApplyPhobosEffect(actor,"FX",30,nullptr,2) &&
+            RemovePhobosEffect(actor,"FX",1) && HasPhobosEffect(actor,"FX") &&
+            RemovePhobosEffect(actor,"FX",2) && !HasPhobosEffect(actor,"FX"),
+            "S0 removing one cumulative AE channel preserves the other");
+    }
     {
         TEventClass attached;
         attached.Event=TEventType(GameExtensions::MapEvents::EffectAttached);

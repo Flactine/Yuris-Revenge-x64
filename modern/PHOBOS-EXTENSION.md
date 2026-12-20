@@ -118,6 +118,9 @@ P02、P03 仅先处理本地显示。任何改变模拟结果的部分都依赖 
 
 ## P04 第一批 · 离线类型规则与短期引用
 
+- S3/S4 主线 SDK。[旧源码使用盘点](YRPP-X64-S3.md)及[通用工具](YRPP-X64-ECS-PLAN.md#s4-通用工具)已验证。`Phobos.TeamChrono` ABI 1 的 `plan` 内部改用本地 [CoordStruct](game/extensions/yrpp_coord.hpp) 计算 XY 距离，保留到格坐标的浮点偏移。倒计时和目标过滤仅有 SDK 用例，未改变玩法。没有新增服务或跨插件调用。
+- S1 仅测试。宿主在 [yr.techno.reader ABI 1](game/extensions/techno_ref_api.h) 末尾追加可选 `read_foot`。Phobos-x64 与 Telescope-x64 各自的 [SDK 样例](game/extensions/yrpp_read.hpp) 在 connect 中取表、disconnect 中丢弃回调。旧宿主仍可读基础快照。实际放置和移动仍走原路径。[验证方式与范围](YRPP-X64-ECS-PLAN.md#s1-只读样例)。
+
 - 引擎注册 yr.techno.reader v1。插件在 connect 时可查询只读表，寿命到 disconnect。宿主通过 TechnoRefs::Make 生成局内引用。沿用 TargetTracker 和 YR::Common::Reference/Resolve，每次生成或解析按登记索引查询，无第二套对象表，无逐帧扫描。对象的场景代次、登记号、原生 ID 和类别全部匹配才可读取。只在游戏线程且对局 Running 时可用。只有 YR_TECHNO_OK 表示在场，YR_TECHNO_LIMBO 可读但已离场。销毁、同地址重用、切局及成功读档使旧引用失效，拒绝读档保持原代次。原地转换保留身份，指定 expected_type 时只核对当前类型，A→B→A 可重新匹配。每次读取当前所属方和状态，禁止持有对象指针。
 - Phobos.TechnoPolicy v1 由独立 DLL 发布。规则与地图读取器不提供玩家阵营、译文、个人选项和美术。统一配置视图的 YR_INI_ART 用于图像节，保留原 PH_SELECTED_ART 数值。类型规则只在原有 ConfigureScenarioDisplay 类型遍历中建立，逐类型先查地图，未指定或无法解析时查规则。原始键和 WoD 示例见 [Phobos 说明](../../Phobos-x64/README.md#p04-类型规则与存档兼容性)。
 - 对照 Mix 的 TechnoType/Body、UnitType/Body、Techno/Hooks、Techno/Hooks.Others 和 Unit/Hooks.Unload。手动移动检查、建筑打包、自动选敌、部署鼠标及 MISSION_UNLOAD 使用宿主已有决策点。NoManualMove、NoAutoFire.AI、NoManualEject、Deploy.SkipPassengerUnload 和 Deploy.NoPassenger 均默认关闭。特别保留脚本 8 与手动卸载共用乘客分支的行为。
@@ -466,6 +469,10 @@ ShowTimer.Percentage=yes
 原生回归在 `modern/game/adjacency_check.inc`，覆盖原生回退、施工、名单清空、越过正常范围的严格否决、盟友权限、移动与建筑来源、双插件半径、跨局清理和卸载。
 
 ## P06 建筑放置自动让路
+
+**S2 可选实验。** [宿主](game/extensions/placing.cpp)在已有 `Phobos.ExtendedBuildingPlacing` ABI 1 上查找 Phobos 发布的 [PhobosSiteSelectionV1.select](game/extensions/placing_candidates.h)。仅在收集让路候选时按占地顺序借用每批最多 32 条记录。短表、空回调、失败或分歧都保留原筛选结果。`YRPP_S2_PLACEMENT` 默认关闭。[测试与取舍](YRPP-X64-ECS-PLAN.md#s2-建筑让路对照)。
+
+**遍历预算。** [收集和校验](game/extensions/placing_selection.h)沿用占地扫描，批次放在栈上，不新增全图遍历。两种构建下只有实际分配出口成功才核对整组结果。对 U 个单位、E 条可达边的检查最坏为 O(E + U log U)，复用已经读完的 offsets 数组检查重复出口，避免一个无效分配留下半组移动指令。
 
 **API 引用（直接调用）**　[宿主放置逻辑](game/extensions/placing.cpp)调用 Phobos 发布的 [`Phobos.ExtendedBuildingPlacing` ABI 1](game/extensions/placing_api.h)。基础表使用 `PhobosPlacingV1.schedule`、`PhobosPlacingV1.assign`。部署和 AI 放置另查可选的 `PhobosPlacingAutoV1.decide`，缺少该尾部时保留手动放置能力。见[API 暴露索引](COMMON-API.md#api-暴露索引)。
 

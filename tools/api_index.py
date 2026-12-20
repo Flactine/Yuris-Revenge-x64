@@ -46,6 +46,7 @@ TERMS = {
     "loadscreen": "载入画面", "map_actions_api": "地图动作", "map_events_api": "地图事件",
     "map_variables": "地图变量", "mission_api": "任务与计时器", "mouse_control": "鼠标控制",
     "placing_api": "放置、让路与部署", "production_cash": "生产资金",
+    "placing_candidates": "建筑让路候选批次",
     "production_dispatch": "多生产线、等待队列与分派", "production_gate": "生产资格",
     "queue_policy": "建筑排队", "range_extras": "额外建造范围来源",
     "range_policy": "建造范围与来源资格", "reactor_power": "反应堆电力",
@@ -68,7 +69,7 @@ TERMS = {
     "team_chrono_api": "超时空小队", "team_combat_api": "小队战斗", "team_flow_api": "脚本流程",
     "team_load_api": "小队装载与运输机登机", "team_orders_api": "小队命令",
     "team_raid_api": "工程师突袭", "team_repair_api": "小队维修",
-    "techno_policy_api": "单位规则、战斗与箱子", "techno_ref_api": "对象读取、生命快照",
+    "techno_policy_api": "单位规则、战斗与箱子", "techno_ref_api": "对象读取、生命快照、移动对象与所在格",
     "tooltip_api": "提示文字", "yard_skin": "建造场皮肤",
 }
 

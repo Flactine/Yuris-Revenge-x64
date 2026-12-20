@@ -6,12 +6,13 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
     [string]$PhobosUI,
-    [string]$PhobosDll
+    [string]$PhobosDll,
+    [string]$KaleidoscopeDll
 )
 $ErrorActionPreference = 'Stop'
 if ($SyncPerf -ne 'Off' -and $Suite -ne 'production') { throw 'Use -Suite production with -SyncPerf.' }
@@ -48,6 +49,10 @@ if ($SyncPerf -ne 'Off') {
 }
 [IO.Directory]::CreateDirectory($outputDir) | Out-Null
 $fixtureArgs = @()
+if ($Suite -eq 'yrpp') {
+    if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independently built YRPP_S1_PROBE DLLs.' }
+    $fixtureArgs = @('--yrpp-s1', (Resolve-Path -LiteralPath $PhobosDll).Path, (Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
+}
 if ($Suite -eq 'phobos') {
     if (!$SkipBuild -and !$PhobosDll) {
         & $cmake --build $BuildDir --config $Configuration --target yr_phobos
@@ -58,6 +63,7 @@ if ($Suite -eq 'phobos') {
     if ($PhobosUI) { $fixtureArgs += (Resolve-Path -LiteralPath $PhobosUI).Path }
 }
 $fixtures = switch ($Suite) {
+    'yrpp' { 'phobos_extension_check' }
     'phobos' { 'phobos_extension_check' }
     'original' { 'native_ares_check' }
     'production' { 'native_ares_production_check' }

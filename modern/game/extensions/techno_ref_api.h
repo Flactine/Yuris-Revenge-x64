@@ -30,6 +30,19 @@ typedef struct YR_TechnoSnapshotV1 {
     int32_t strength;
     uint32_t flags;
 } YR_TechnoSnapshotV1;
+enum {
+    YR_FOOT_ON_BRIDGE = 1, YR_FOOT_HAS_BRIDGE = 2,
+    YR_FOOT_HAS_DESTINATION = 4, YR_FOOT_MOVING = 8
+};
+// Caller-owned instantaneous values. Position is in leptons, cell_height
+// is the native ground level (not Z or deck height). An available deck
+// and the actor actually using it are independent facts.
+typedef struct YR_FootSnapshotV1 {
+    YR_TechnoSnapshotV1 techno;
+    int32_t x, y, z;
+    int32_t cell_x, cell_y, cell_height;
+    uint32_t flags;
+} YR_FootSnapshotV1;
 enum { YR_TYPE_LABEL_VALID = 1, YR_TYPE_FIXED_WING_VALID = 2, YR_TYPE_FIXED_WING = 4 };
 
 typedef struct YR_TechnoReaderV1 {
@@ -46,6 +59,10 @@ typedef struct YR_TechnoReaderV1 {
     // Returned label is truncated to capacity-1. Check valid bits separately.
     int32_t (__cdecl *read_type_info)(int32_t kind, int32_t type_index,
         char* label, uint32_t capacity, uint32_t* flags);
+    // Optional. Infantry, vehicle or aircraft on the playable map only.
+    // Same identity and expected_type checks as read. Only OK fills out.
+    // LIMBO, invalid cell/building and all other failures clear the output.
+    int32_t (__cdecl *read_foot)(const YR_TechnoRefV1*, int32_t expected_type, YR_FootSnapshotV1*);
 } YR_TechnoReaderV1;
 #pragma pack(pop)
 #ifdef __cplusplus

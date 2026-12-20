@@ -10,6 +10,10 @@
 #include "rules_session.h"
 #include "extension.h"
 #include "airctype.h"
+#include "foot.h"
+#include "game/common_space.h"
+#include "_map.h"
+#include "mouse.h"
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -170,6 +174,29 @@ bool Invoke(YR_SimulationCallbackV1 callback, void* context) noexcept
 }
 
 namespace GameExtensions::TechnoRefs {
+int32_t __cdecl ReadFoot(const YR_TechnoRefV1* ref,int32_t expected,YR_FootSnapshotV1* out) noexcept
+{
+    if (!out) return YR_TECHNO_INVALID;
+    *out = {};
+    const TechnoClass* actor{};
+    YR_TechnoSnapshotV1 basic{};
+    const auto status = ResolveRef(ref,expected,actor,&basic);
+    if (status != YR_TECHNO_OK) return status;
+    if (!actor->Is_Foot()) return YR_TECHNO_INVALID;
+    const auto& foot = static_cast<const FootClass&>(*actor);
+    const auto point = foot.Position;
+    const auto* tile = YR::Common::Space::Lookup(Map,point);
+    if (!tile || !Map.In_Radar(point.As_Cell())) return YR_TECHNO_INVALID;
+    const Cell cell = point.As_Cell();
+    uint32_t flags = 0;
+    if (foot.IsOnBridge) flags |= YR_FOOT_ON_BRIDGE;
+    if (tile->IsUnderBridge) flags |= YR_FOOT_HAS_BRIDGE;
+    if (foot.NavCom) flags |= YR_FOOT_HAS_DESTINATION;
+    if (foot.Locomotion && foot.Locomotion->Is_Moving_Now()) flags |= YR_FOOT_MOVING;
+    *out = {basic,point.X,point.Y,point.Z,cell.X,cell.Y,tile->Height,flags};
+    return YR_TECHNO_OK;
+}
+
 namespace {
 struct TypeMetadata { std::string label; uint32_t flags{}; };
 std::unordered_map<int,TypeMetadata> metadata;

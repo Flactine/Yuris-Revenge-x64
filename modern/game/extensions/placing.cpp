@@ -5,6 +5,7 @@
 #include "placing.h"
 #include "rule_views.h"
 #include "placing_api.h"
+#include "placing_selection.h"
 #include "service_lookup.h"
 #include "rules_session.h"
 #include "techno_policy.h"
@@ -77,7 +78,7 @@ bool Movable(FootClass& unit,HouseClass& h) {
 // The ground test skips no terrain restrictions. Inspect the entire local
 // chain before planning: a friendly infantryman can hide an enemy on the same cell.
 bool CanVacate(const CellClass& tile,BuildingTypeClass& type,HouseClass& h,
-               std::vector<FootClass*>* stationary,const UnitClass* deployer=nullptr) {
+               Selection::Batch* batch,const UnitClass* deployer=nullptr) {
     if (!tile.OccupierPtr || !tile.Is_Clear_To_Build(type.Speed,&type,&h,nullptr,true)) return false;
     bool blocker=false;
     for (auto* obj=tile.OccupierPtr;obj;obj=obj->Next) {
@@ -86,8 +87,13 @@ bool CanVacate(const CellClass& tile,BuildingTypeClass& type,HouseClass& h,
         if (obj->RTTI!=RTTI_INFANTRY && obj->RTTI!=RTTI_UNIT) return false;
         auto& u=*static_cast<FootClass*>(obj);
         if (!Movable(u,h)) return false;
-        if (stationary && !(u.NavCom && u.Locomotion && u.Locomotion->Is_Moving_Now()))
-            stationary->push_back(&u);
+        if (batch) {
+            uint32_t motion = u.NavCom ? YR_FOOT_HAS_DESTINATION : 0u;
+            // No destination already implies a candidate. Keep the native
+            // short circuit, including for idle units with no locomotor.
+            if (motion && u.Locomotion && u.Locomotion->Is_Moving_Now()) motion |= YR_FOOT_MOVING;
+            batch->Add(&u,{obj->RTTI==RTTI_INFANTRY ? YR_TECHNO_INFANTRY : YR_TECHNO_UNIT,motion,0});
+        }
     }
     return blocker;
 }
@@ -123,7 +129,7 @@ bool Evacuate(const PhobosPlacingV1& api,BuildingTypeClass& type,Cell origin,
             !Map.In_Local_Radar(&tile,true) || tile.Is_Bridge_Here();
     });
     if (border.size()<units.size()) return false;
-    std::vector<uint32_t> offsets{0}, choices, destinations(units.size());
+    std::vector<uint32_t> offsets{0}, choices, destinations(units.size(),UINT32_MAX);
     for (auto* unit:units) {
         const Cell from=unit->Get_Cell();
         const auto start=choices.size();
@@ -146,7 +152,7 @@ bool Evacuate(const PhobosPlacingV1& api,BuildingTypeClass& type,Cell origin,
     }
     if (api.assign(uint32_t(units.size()),uint32_t(border.size()),uint32_t(choices.size()),
                    offsets.data(),choices.data(),destinations.data())!=1) return false;
-    for (auto i:destinations) if (i>=border.size()) return false;
+    if (!Selection::ValidAssignment(offsets,choices,destinations,border.size())) return false;
     for (size_t i=0;i<units.size();++i) {
         auto& u=*units[i];
         auto* dest=Map.Array[border[destinations[i]]];
@@ -157,19 +163,28 @@ bool Evacuate(const PhobosPlacingV1& api,BuildingTypeClass& type,Cell origin,
     return true;
 }
 
+Selection::Selector CandidatePolicy() {
+    const auto* base=Api();
+    if (!base || base->struct_size<sizeof(PhobosSiteSelectionV1)) return nullptr;
+    const auto* table=GameModule().FindService(PH_PLACING_SERVICE,1,sizeof(PhobosSiteSelectionV1));
+    return table==base ? static_cast<const PhobosSiteSelectionV1*>(table)->select : nullptr;
+}
+
 State Scan(HouseClass& h,BuildingTypeClass& type,Cell origin,
            std::vector<FootClass*>* stationary,const UnitClass* deployer) {
     const auto* p=type.Occupy_List(true);
     if (!p || *p==REFRESH_EOL || origin==CELL_NONE) return State::Impossible;
+    Selection::Batch batch(stationary,stationary ? CandidatePolicy() : nullptr);
     bool occupied=false;
     for (; *p!=REFRESH_EOL; ++p) {
         const Cell at=origin+*p;
         if (!Map.Is_Valid(at)) return State::Impossible;
         auto& tile=Map[at];
         if (tile.Is_Clear_To_Build(type.Speed,&type,&h,deployer)) continue;
-        if (!CanVacate(tile,type,h,stationary,deployer)) return State::Impossible;
+        if (!CanVacate(tile,type,h,stationary ? &batch : nullptr,deployer)) return State::Impossible;
         occupied=true;
     }
+    batch.Flush();
     return occupied ? State::Waiting : State::Clear;
 }
 

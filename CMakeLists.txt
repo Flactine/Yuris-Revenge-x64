@@ -236,6 +236,10 @@ add_subdirectory(modern/persistence)
 if(BUILD_TESTING)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_subdirectory(modern/display/voxel-check)
+        add_executable(yrpp_sdk_check modern/game/yrpp_sdk_test.cpp)
+        target_compile_features(yrpp_sdk_check PRIVATE cxx_std_20)
+        target_include_directories(yrpp_sdk_check PRIVATE modern/game/extensions)
+        add_test(NAME yrpp_sdk_check COMMAND yrpp_sdk_check)
 
         if(FFmpeg_ROOT)
             # Run manually with a local BIK or an archive and byte offset.
