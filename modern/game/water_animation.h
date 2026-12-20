@@ -22,6 +22,19 @@ constexpr WaterProfile Foundation_Profile(int width, int height, int levels)
 
 WaterProfile Building_Profile(const BuildingTypeClass& type);
 
+// An elevated attachment (e.g. a crane) is one rigid object. Put its
+// horizontal reflection axis inside the deck, independent of frame crops.
+// Short structures keep the same wall contact as the underlying sprite.
+constexpr WaterProfile Attachment_Profile(WaterProfile foundation)
+{
+    if (foundation.wall > 30) {
+        const int side = (std::min)(foundation.left, foundation.right);
+        foundation.y -= (std::min)({30, side * 15 / 2, foundation.y / 2});
+        foundation.left = foundation.right = 0;
+    }
+    return foundation;
+}
+
 // No owner pointers or serialized fields. The key is removed at animation
 // destruction, and the offset is recovered from the art slot after swizzling.
 class BuildingWaterLines {
@@ -30,7 +43,7 @@ public:
     void Bind(const AnimClass* anim, WaterProfile foundation, int artX, int artY) noexcept
     {
         try {
-            offsets.insert_or_assign(anim, foundation.At(-artX, -artY));
+            offsets.insert_or_assign(anim, Attachment_Profile(foundation).At(-artX, -artY));
         } catch (const std::bad_alloc&) {
             // Visual-only allocation failure must not interrupt construction.
         }

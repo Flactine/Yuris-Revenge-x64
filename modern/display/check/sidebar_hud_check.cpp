@@ -1322,6 +1322,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
             }
             std::printf("PASS yard corner %d,%d, wall %d, sampled gap <= %d px\n",
                 yardProfile.x, yardProfile.y, yardProfile.wall, maxGap);
+            const auto craneProfile = Attachment_Profile(beforeDraw.At(-160, -120)).At(160, 120);
+            if (craneProfile.y != yardProfile.y - 30 || craneProfile.left || craneProfile.right) return false;
             const auto checkWaterArt = [&](const char* name, bool wake) {
                 const auto data = load(name);
                 if (data.empty()) return false;
@@ -1332,7 +1334,7 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                 {
                     SpriteLockScope lock(&target);
                     SpriteBatchScope capture(&target);
-                    WaterReflectionScope mirror(wake ? WaterProfile{} : yardProfile);
+                    WaterReflectionScope mirror(wake ? WaterProfile{} : craneProfile);
                     WaterWakeScope ripple(wake ? 85 : -1);
                     Draw_Shape(target, colors, shape, wake ? shape->Get_Count()/3 : 0, {160, 120}, bounds,
                         ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD |
@@ -1341,7 +1343,7 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                 if (batch.pending.empty()) return false;
                 const auto& cmd = batch.pending.front().command;
                 if (wake ? (!cmd.Has_Wake() || !Is_Blend(cmd.mode) || cmd.Wake_Area(0,0,w,h).tint != 85) :
-                    (!(cmd.tint & 0x80000000u) || cmd.y + int((cmd.tint >> 16) & 32767u) != yardProfile.y ||
+                    (!(cmd.tint & 0x80000000u) || cmd.y + int((cmd.tint >> 16) & 32767u) != craneProfile.y ||
                         (cmd.voxelY >> 24) != 150 || (cmd.voxelY & 4095u) != (unsigned(160 - cmd.x) & 4095u))) return false;
                 std::printf("PASS water capture %s, %dx%d\n", name, cmd.width, cmd.height);
                 return true;

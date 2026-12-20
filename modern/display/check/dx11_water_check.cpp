@@ -123,13 +123,13 @@ int main(int argc, char** argv)
     CHECK(noBank[40*w+48] != reflected[40*w+48] && noBank[40*w+55] == reflected[40*w+55]);
 
     const auto plain = waterSettings.Camera(0,0,60);
-    // Add a clipped, elevated crane. Its line must follow the foundation,
-    // not the position of the independent animation or its frame bounds.
+    // Rigid crane uses a level axis inside the deck, stable across crops.
+    const auto beforeCrane = draws.size();
     AnimClass crane;
     const auto foundation = Foundation_Profile(4, 4, 10);
     buildingWaterLines.Bind(&crane, foundation, 17, -36);
     const auto profile = buildingWaterLines.Profile(&crane, 217, 5);
-    CHECK(profile.x == 200 && profile.y == 160);
+    CHECK(profile.x == 200 && profile.y == 130 && !profile.left && !profile.right);
     buildingWaterLines.Forget(&crane);
     CHECK(buildingWaterLines.Profile(&crane, 217, 5).y == -1);
     buildingWaterLines.Bind(&crane, foundation, -19, -18);
@@ -139,11 +139,14 @@ int main(int argc, char** argv)
     CHECK(buildingWaterLines.Profile(&crane, 181, 23).y == -1);
     rect(176, 10, 52, 12, SceneRasterMode::IndexedSprite, 0, 512);
     draws.back().Set_Water_Profile(profile);
+    rect(176, 78, 52, 12, SceneRasterMode::IndexedSprite, 0, 512);
+    draws.back().Set_Water_Profile(profile);
     input.commands = draws;
     input.rows = rows;
     std::vector<unsigned> withCrane, disturbed, later, removed;
     CHECK(capture(plain, withCrane));
-    CHECK(withCrane[305*w+200] != reflected[305*w+200]);
+    CHECK(withCrane[177*w+200] != reflected[177*w+200]);
+    CHECK(withCrane[305*w+200] == reflected[305*w+200]);
     CHECK(withCrane[240*w+200] == reflected[240*w+200]);
 
     SpriteRasterCommand foam{101, 95, 8, 8, 0, 0, 0, 0, 0x7bef, SceneRasterMode::Blend50, 0};
@@ -246,7 +249,7 @@ int main(int argc, char** argv)
 
     // An asymmetric box. Each wall column has a red lower band, a green
     // upper band and the same flat roof. Reflect only the two side bands.
-    draws.resize(baseCount - 1);
+    draws.resize(beforeCrane);
     waterSettings.Configure(true, 0, 1, 1);
     const auto still = waterSettings.Camera(0,0,0);
     input.commands = draws;
@@ -283,5 +286,49 @@ int main(int argc, char** argv)
     auto direct = cut;
     direct.Set_Water_Profile(box);
     CHECK(direct.tint == cut.tint && direct.voxelY == cut.voxelY);
+
+    // A flat elevated layer stays level from end to end. The near stripe
+    // remains sharp, the middle softens and the distant rows are water only.
+    draws.resize(beforeCrane);
+    rect(100, 10, 128, 121, SceneRasterMode::IndexedSprite, 0, 512);
+    draws.back().Set_Water_Profile(profile);
+    rect(160, 10, 1, 121, SceneRasterMode::IndexedSprite, 0, 768);
+    draws.back().Set_Water_Profile(profile);
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, reflected));
+    const auto red = [&](unsigned x, unsigned d) { return reflected[(131+d)*w+x] & 255u; };
+    CHECK(red(120, 3) > red(120, 48) && red(120, 48) > red(120, 80));
+    CHECK(red(120, 48) == red(213, 48));
+    CHECK(red(159, 3) == red(120, 3) && red(159, 48) < red(120, 48));
+    CHECK(red(160, 48) > red(160, 3));
+    for (int d = 96; d <= 120; ++d)
+        CHECK(reflected[(131+d)*w+120] == removed[(131+d)*w+120]);
+    auto rough = still;
+    rough.waves = 2;
+    CHECK(capture(rough, disturbed));
+    // A later object covering the green source stripe must also remove
+    // its contribution to the adjacent red reflection's blur.
+    rect(160, 10, 1, 121, SceneRasterMode::IndexedSprite, 0, 768);
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, off));
+    CHECK(off[179*w+159] == reflected[179*w+120] && off[179*w+160] == removed[179*w+160]);
+    draws.resize(beforeCrane);
+    input.commands = draws;
+    CHECK(capture(rough, waves));
+    for (unsigned x = 106; x < 220; ++x)
+        for (unsigned d = 79; d <= 120; ++d)
+            CHECK(disturbed[(131+d)*w+x] == waves[(131+d)*w+x]);
+
+    // A tall wall retains the same contact line, but the high central
+    // columns no longer produce a long spear beneath the front corner.
+    rect(100, 60, 120, 140, SceneRasterMode::IndexedSprite, 0, 512);
+    draws.back().Set_Water_Profile(foundation.At(160,80));
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, reflected));
+    for (int y = 200; y < 240; ++y) CHECK(reflected[y*w+160] != removed[y*w+160]);
+    CHECK(reflected[270*w+160] == removed[270*w+160]);
     return 0;
 }

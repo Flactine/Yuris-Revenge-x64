@@ -26,6 +26,21 @@ float BankNear(uint2 at, uint distance) {
     return any(tags == 0x40000000u) ? 1.0 : 0.0;
 }
 
+// Sample only a still-valid building reflection on visible water. Never
+// borrow the color of an intervening land, shroud or UI pixel.
+float3 WallNeighbor(int2 at, float3 fallback) {
+    if (at.x < int(bloomWorld.x) || at.x >= int(bloomWorld.z)) return fallback;
+    uint i = at.y * frameSize.x + at.x;
+    uint row = waterPlane[frameSize.x * frameSize.y + i];
+    [branch] if (row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
+        uint2 src = uint2(at.x, row - 1u);
+        uint source = waterPlane[src.y * frameSize.x + src.x];
+        if ((source >> 16) && !(source & 0xc0000000u) && (source & 65535u) == uint(at.y) + 1u)
+            return Unpack565(LoadPixel(src));
+    }
+    return fallback;
+}
+
 float3 ApplyWater(float3 base, float2 pixel) {
     uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
     uint tag = waterPlane[at.y * frameSize.x + at.x];
@@ -46,17 +61,32 @@ float3 ApplyWater(float3 base, float2 pixel) {
         color += bank * light * waveStrength * (float3(0.012,0.085,0.066) + 0.13 * foam);
     }
     [branch] if (reflectionStrength > 0) {
-        int2 sampleAt = int2(at) + int2(round(clamp(slope * waveStrength * float2(2.6,1.5), -5, 5)));
+        float2 distortion = slope * waveStrength * float2(2.6,1.5);
+        int2 sampleAt = int2(at) + int2(round(clamp(distortion, -5, 5)));
         [branch] if (all(sampleAt >= int2(bloomWorld.xy)) && all(sampleAt < int2(bloomWorld.zw))) {
             uint i = sampleAt.y * frameSize.x + sampleAt.x;
             uint row = waterPlane[frameSize.x * frameSize.y + i];
             [branch] if (row && row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
                 uint2 src = uint2(sampleAt.x, row - 1u);
                 // Reject occluded sources, including later HUD and shroud draws.
-                if (waterPlane[src.y * frameSize.x + src.x] == uint(sampleAt.y) + 1u) {
+                uint source = waterPlane[src.y * frameSize.x + src.x];
+                if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xc0000000u)) {
                     float fade = saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
-                    float3 reflected = Unpack565(LoadPixel(src)) * float3(0.78,0.87,0.97);
-                    color = lerp(color, reflected, reflectionStrength * fade * light);
+                    float3 reflected = Unpack565(LoadPixel(src));
+                    [branch] if (source >> 16) {
+                        float d = float(source >> 16) - 1.0;
+                        // Fade before the silhouette breaks up. Strong waves
+                        // shorten the tail without erasing the contact edge.
+                        float limit = 96.0 - 22.0 * saturate(waveStrength);
+                        float bend = dot(distortion, distortion) * smoothstep(10.0, 48.0, d);
+                        fade *= (1 - smoothstep(10.0, limit, d)) * (1 - smoothstep(4.0, 20.0, bend));
+                        [branch] if (d > 16 && fade > 0) {
+                            float3 sides = WallNeighbor(sampleAt - int2(1,0), reflected)
+                                         + WallNeighbor(sampleAt + int2(1,0), reflected);
+                            reflected = lerp(reflected, sides * 0.5, 0.5 * smoothstep(16.0, 48.0, d));
+                        }
+                    }
+                    color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * fade * light);
                 }
             }
         }
