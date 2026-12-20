@@ -480,18 +480,33 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
 
 // Store a signed 2D slope in the existing water tag. Contributions are
 // ordered by the normal command bins; no scatter or extra frame history.
-void DisturbWater(uint offset, float2 delta, float age) {
+void DisturbWater(uint offset, float2 delta, float age, float reach) {
     uint tag = waterPlane[offset];
     if ((tag & 0x80000000u) == 0) return;
     delta.y *= 2;
     float radius = length(delta);
-    float u = (radius - (6 + 26 * age)) * 0.13;
-    float edge = saturate(1 - u * u);
-    if (edge <= 0) return;
+    float slope;
+    if (reach > 0) {
+        // A steep leading front and a weaker returning slope. The second
+        // crest separates as the wave travels, then both dissolve into wind.
+        float spread = lerp(4, reach - 8, age);
+        float2 u = (radius - spread * float2(1, 0.68)) / (3.5 + reach * 0.035);
+        float2 edge = saturate(1 - u * u);
+        if (!any(edge)) return;
+        float energy = (0.48 + reach * 0.008) * (1 - smoothstep(0.1, 1, age));
+        slope = dot(u * edge * edge, float2(4.8, 2.6)) * energy;
+        uint foam = uint(round(255 * saturate(dot(edge * edge, float2(0.48,0.20)) * energy)));
+        tag = (tag & 0xff00ffffu) | (max((tag >> 16) & 255u, foam) << 16);
+    } else {
+        float u = (radius - (6 + 26 * age)) * 0.13;
+        float edge = saturate(1 - u * u);
+        if (edge <= 0) return;
+        slope = 3.6 * u * edge * edge * (1 - age);
+    }
     float2 prior = (float2(tag & 255u, (tag >> 8) & 255u) - 128) / 64;
-    float2 impulse = delta / max(radius, 1.0) * (3.6 * u * edge * edge * (1 - age));
+    float2 impulse = delta / max(radius, 1.0) * slope;
     uint2 packed = uint2(round(clamp(64 * (prior + impulse) + 128, 1, 255)));
-    waterPlane[offset] = (tag & 0xc0000000u) | packed.x | (packed.y << 8);
+    waterPlane[offset] = (tag & 0xffff0000u) | packed.x | (packed.y << 8);
 }
 
 void RasterSpan(uint3 thread, uint spanWidth) {
@@ -547,7 +562,7 @@ void RasterSpan(uint3 thread, uint spanWidth) {
             if (nativePlanes & 16u) {
                 for (uint column = max(firstX, x); column < end; ++column)
                     DisturbWater(scanline + column, float2(column, thread.y) -
-                        float2(command.baseZ, command.shadeOffset), command.tint / 255.0);
+                        float2(command.baseZ, asint(command.shadeOffset)), command.tint / 255.0, command.paletteOffset);
             }
         } else if (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
             command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
@@ -1440,7 +1455,14 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             unsigned(command.x) < kept.right && unsigned(command.x + command.width) > kept.left) return false;
         if (command.mode == SceneRasterMode::WaterWake) {
             if (ordered || command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
-                command.tint > 255 || command.width > 80 || command.height > 40 ||
+                command.tint > 255 || command.paletteOffset > WaterImpactMaxRadius) return false;
+            if (command.paletteOffset) {
+                const int r = int(command.paletteOffset);
+                const int cy = int(command.shadeOffset);
+                if (r < 16 || command.baseZ < command.x + command.width - 1 - r ||
+                    command.baseZ > command.x + r || cy < command.y + command.height - 1 - (r + 1) / 2 ||
+                    cy > command.y + (r + 1) / 2) return false;
+            } else if (command.width > 80 || command.height > 40 ||
                 unsigned(command.baseZ) >= input.width || command.shadeOffset >= input.height) return false;
             continue;
         }

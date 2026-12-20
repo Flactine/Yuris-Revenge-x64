@@ -7,11 +7,14 @@
 
 namespace YR::Display {
 
+inline constexpr int WaterImpactMaxRadius = 96;
+
 // Published with the scene so a retained frame cannot pick up a newer camera.
 struct WaterView {
     int x{}, y{};
     float time{}, waves{}, reflection{};
     bool enabled{};
+    unsigned tick{}; // Simulation clock, independent of ambient wave speed.
 };
 
 struct WaterSettings {
@@ -34,7 +37,7 @@ struct WaterSettings {
     WaterView Camera(int x, int y, unsigned tick) const noexcept
     {
         if (!enabled.load(std::memory_order_relaxed)) return {};
-        return {x, y, float(tick) * speed / 60.f, waves, reflection, true};
+        return {x, y, float(tick) * speed / 60.f, waves, reflection, true, tick};
     }
 };
 

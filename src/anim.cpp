@@ -12,6 +12,7 @@
 #if defined(YR_X64_DX11)
 #include "display/water_settings.h"
 #include "game/water_animation.h"
+#include "game/water_impacts.h"
 #endif
 #endif
 #include "anim.h"
@@ -100,6 +101,7 @@ void Clear_Anim_Attachments()
 	AnimAttachments.Clear();
 #if defined(YR_X64_DX11)
 	YR::Display::buildingWaterLines.Clear();
+	YR::Display::waterImpacts.Clear();
 #endif
 }
 
@@ -1641,6 +1643,9 @@ bool AnimClass::Is_Valid_Flaming_Guy_Cell(Cell const & cell)
 // FUNCTION: GAMEMD 0x004261D0
 void AnimClass::Post_Load_Game(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::waterImpacts.Clear();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AnimAttachments.Clear();
 #endif

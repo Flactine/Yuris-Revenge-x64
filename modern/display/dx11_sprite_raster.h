@@ -144,6 +144,18 @@ struct SpriteRasterCommand {
             0, unsigned(cy), 0, cx, (tint >> 16) & 255u, SceneRasterMode::WaterWake, 0};
     }
 
+    // WaterWake uses paletteOffset=0 for WAKE art. A blast instead supplies
+    // its maximum radius. Clip only its bounds, leaving the origin stationary.
+    static SpriteRasterCommand Impact_Area(int cx, int cy, int radius, unsigned phase,
+        int left, int top, int right, int bottom)
+    {
+        const int dx = 12 + int((radius - 12) * phase / 255);
+        const int dy = (dx + 1) / 2;
+        const int l = (std::max)(left, cx - dx), t = (std::max)(top, cy - dy);
+        return {l, t, (std::min)(right, cx + dx + 1) - l, (std::min)(bottom, cy + dy + 1) - t,
+            0, unsigned(cy), unsigned(radius), cx, phase, SceneRasterMode::WaterWake, 0};
+    }
+
     // These modes only consume RGB565. Keep the mirror line relative to the
     // clipped sprite so translated/retained commands need no side table.
     bool Can_Reflect() const

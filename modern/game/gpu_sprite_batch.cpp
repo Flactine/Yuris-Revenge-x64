@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "game/water_impacts.h"
 #include "game/vector_font.h"
 #include <bit>
 
@@ -2182,6 +2183,18 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
 #if defined(YR_DX11_PUBLICATION_CHECK)
     if (failPublication) throw std::bad_alloc();
 #endif
+    if (published.terrain) {
+        const auto world = published.World_Rect();
+        const auto kept = published.Kept_Color();
+        waterImpacts.Publish(published.water, [&](int x, int y, int radius, unsigned phase) {
+            auto cmd = SpriteRasterCommand::Impact_Area(x + destRect.X - sourceRect.X,
+                y + destRect.Y - sourceRect.Y, radius, phase, world.left, world.top, world.right, world.bottom);
+            if (cmd.width <= 0 || cmd.height <= 0) return;
+            if (unsigned(cmd.y) < kept.bottom && unsigned(cmd.y + cmd.height) > kept.top &&
+                unsigned(cmd.x) < kept.right && unsigned(cmd.x + cmd.width) > kept.left) return;
+            published.commands.push_back(cmd);
+        });
+    }
     Publish_Overlays(destRect, plan->sidebar, published);
     if (dest == VisibleSurface) batch.terrain.publishedPrefix = plan->leading;
 }

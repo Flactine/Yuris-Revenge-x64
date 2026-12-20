@@ -7,6 +7,9 @@
 #include "_map.h"
 #include "geometry.h"
 #include "combat.h"
+#if defined(YR_X64_DX11)
+#include "game/water_impacts.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
 #include "game/extensions/directional_hit.h"
@@ -575,6 +578,18 @@ int __fastcall Explosion_Damage(
 	bool ion = warhead == Rule->IonCannonWarhead;
 #endif
 	cptr = &Map[cell];
+
+#if defined(YR_X64_DX11)
+	// One visual impulse per unblocked blast, regardless of target count.
+	// Leave Combat_Anim and the mod's SplashList entirely in charge of spray.
+	if (strength > 0 && YR::Display::waterSettings.enabled.load(std::memory_order_relaxed) &&
+		YR::Display::waterSettings.waves.load(std::memory_order_relaxed) > 0 &&
+		coord.Z < cell_height + LEVEL_LEPTON_H * 2 && !cptr->IsUnderBridge && !cptr->IsBridgeDeck &&
+		cptr->Land_Type() == LAND_WATER && !cptr->IsFogged && !cptr->Is_Shrouded() && TacticalMap) {
+		const auto at = TacticalMap->Coord_To_Pixel_Absolute(Coord(coord.X, coord.Y, cell_height));
+		YR::Display::waterImpacts.Add(at.X, at.Y, strength, unsigned(Frame));
+	}
+#endif
 
 	if (Scen->Special.IsDestroyBridges &&
 		warhead->IsWallDestroyer) {

@@ -25,6 +25,7 @@
 #include "tactical.h"
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
+#include "game/water_impacts.h"
 
 #include <string>
 
@@ -484,11 +485,22 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Lookups);
     CHECK(draw(0, 0) && batch.terrain.id != packedId && batch.lookups.size() == palettes);
+    // The impulse belongs to this publication only, outside the retained
+    // terrain prefix. Neither the off-screen hit nor a CPU replay paints it.
+    waterCamera = {32, 48, 0, 1, 0, true, 120};
+    waterImpacts.Add(100, 68, 100, 96);
+    waterImpacts.Add(3000, 2000, 400, 96);
     {
         SpriteCopyScope copy(&visible, world, &composite, world);
         CHECK(copy.Copy_Visible_Base());
         copy.Commit();
     }
+    waterImpacts.Clear();
+    waterCamera = {};
+    CHECK(published.commands.size() == published.terrain + 1);
+    const auto& ripple = published.commands.back();
+    CHECK(ripple.mode == SceneRasterMode::WaterWake && ripple.baseZ == 68 && ripple.shadeOffset == 20 &&
+        ripple.paletteOffset == 52 && ripple.tint == 127 && ripple.y == view.Y);
     CHECK(published.prefix.id == batch.terrain.id && Compare_GPU(raster, device, context, expected, true));
     Release_Sprite_Device();
     Dx11SpriteRaster rebuilt;

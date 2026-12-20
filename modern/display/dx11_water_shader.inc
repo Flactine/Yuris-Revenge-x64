@@ -63,6 +63,8 @@ float3 ApplyWater(float3 base, float2 pixel) {
     }
     float crest = smoothstep(0.36, 1.08, slope.y + wind.x * 0.49 - abs(slope.x) * 0.28);
     float glint = 0.26 * crest * crest + 0.052 * slope.y + 0.034 * fine.x;
+    float foamLine = float((tag >> 16) & 255u) / 255.0;
+    glint += foamLine * (0.38 + 0.22 * fine.x);
     return saturate(color * (1 + waveStrength * (swell.x * 0.48 + wind.x * 0.26))
         + float3(0.76,0.90,1) * glint * waveStrength * light);
 }

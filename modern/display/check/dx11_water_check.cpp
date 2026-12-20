@@ -2,6 +2,7 @@
 #include "../dx11_frame_renderer.h"
 #include "../dx11_sprite_raster.h"
 #include "../../game/water_animation.h"
+#include "../../game/water_impacts.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -168,5 +169,78 @@ int main(int argc, char** argv)
     }
     std::printf("wake pixels %u, displaced reflection edge %u\n", ripples, distortedEdge);
     CHECK(ripples > 200 && distortedEdge > 0);
+
+    // Keep ambient time frozen to isolate the two impact crests.
+    // The synthetic ships stay screen-fixed while the camera pans, so
+    // exclude their stationary reflections from the world-space comparison.
+    waterSettings.Configure(true, 1, 0, 0);
+    WaterImpacts impacts;
+    const auto baseCount = draws.size();
+    auto publish = [&](WaterView view) {
+        draws.resize(baseCount);
+        impacts.Publish(view, [&](int x, int y, int radius, unsigned phase) {
+            auto cmd = SpriteRasterCommand::Impact_Area(x, y, radius, phase, 0, 0, world.right, h);
+            if (cmd.width > 0 && cmd.height > 0) draws.push_back(cmd);
+        });
+        input.commands = draws;
+        return draws.size() - baseCount;
+    };
+    const auto first = waterSettings.Camera(0,0,100);
+    const auto middle = waterSettings.Camera(0,0,124);
+    impacts.Add(93,100,-1,100);
+    impacts.Add(93,100,0,100);
+    CHECK(!publish(first) && capture(first, removed));
+    impacts.Add(93,100,9,100);
+    CHECK(publish(middle) == 1 && draws.back().paletteOffset == 24);
+    CHECK(capture(middle, disturbed));
+    impacts.Clear();
+    impacts.Add(93,100,400,100);
+    CHECK(!publish(waterSettings.Camera(0,0,99)));
+    CHECK(publish(first) == 1 && draws.back().tint == 0 && draws.back().width == 25);
+    CHECK(capture(first, animated));
+    CHECK(publish(middle) == 1 && draws.back().paletteOffset == 92);
+    CHECK(capture(middle, later));
+    unsigned nearCount = 0, farCount = 0;
+    for (int y = 0; y < int(h); ++y) for (int x = 0; x < int(w); ++x) {
+        const int i = y*w+x;
+        const int d2 = (x-93)*(x-93) + 4*(y-100)*(y-100);
+        const bool covered = x < 48 || (x >= 112 && x < 176 && y >= 40 && y < 80) ||
+            (x >= 96 && x < 192 && y >= 110 && y < 114);
+        if (covered || d2 > 52*52) CHECK(later[i] == removed[i]);
+        if (d2 > 18*18) CHECK(animated[i] == removed[i] && disturbed[i] == removed[i]);
+        if (d2 < 18*18 && disturbed[i] != removed[i]) ++nearCount;
+        if (d2 > 32*32 && later[i] != removed[i]) ++farCount;
+    }
+    std::printf("impact inner pixels %u, large blast outer pixels %u\n", nearCount, farCount);
+    CHECK(nearCount > 30 && farCount > 300);
+    const auto moved = waterSettings.Camera(7,4,124);
+    CHECK(publish(moved) == 1 && draws.back().baseZ == 86 && draws.back().shadeOffset == 96);
+    CHECK(capture(moved, pan));
+    for (int y = 95; y < 107; ++y) for (int x = 70; x < 145; ++x)
+        CHECK(pan[(y-4)*w+x-7] == later[y*w+x]);
+    CHECK(!publish(waterSettings.Camera(0,0,148)) && capture(middle, off) && off == removed);
+    impacts.Add(90,-3,2147483647,100);
+    CHECK(publish(middle) == 1 && draws.back().paletteOffset == WaterImpactMaxRadius &&
+        draws.back().y == 0 && capture(middle, animated) && animated != removed);
+    CHECK(!publish({}) && !publish(middle));
+    for (unsigned n = 0; n <= WaterImpacts::Capacity; ++n) impacts.Add(80+n,100,25,100);
+    CHECK(publish(middle) == WaterImpacts::Capacity && draws[baseCount].baseZ == 81);
+    CHECK(capture(middle, disturbed));
+    impacts.Clear();
+    CHECK(!publish(middle));
+    impacts.Add(180,100,100,~0u - 23);
+    CHECK(publish(waterSettings.Camera(0,0,0)) == 1 && draws.back().tint == 127);
+    CHECK(!publish(waterSettings.Camera(0,0,24)));
+
+    // Impacts and the ship wake share one slope field, even with mirrors.
+    waterSettings.Configure(true, 1, 1, 0.7f);
+    impacts.Add(105,99,100,36);
+    CHECK(publish(plain) == 1);
+    draws.push_back(wake);
+    input.commands = draws;
+    CHECK(capture(plain, animated) && animated != withCrane);
+    draws.erase(draws.begin() + baseCount);
+    input.commands = draws;
+    CHECK(capture(plain, disturbed) && animated != disturbed);
     return 0;
 }
