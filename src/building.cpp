@@ -973,6 +973,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "blit.h"
 #include "display/building_shadow.h"
 #include "terrain/dx11_tile.h"
+#include "terrain.h"
 #include "isotileset.h"
 #include "display/lighting_controls.h"
 #include "game/building_shadow.h"
@@ -1193,10 +1194,44 @@ static bool Blit_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	return true;
 }
 
-// Match CellClass::Draw_It and the TMP depth equation. A flat ground
-// gradient alone sinks into uphill diamonds. Only borrow the visible ramp
-// depth; trees, buildings, cliff extras and units still win their Z tests.
-ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground)
+// Static rocks are already in the retained terrain. Match their bottom-anchored
+// ZGRAD_90DEG on opaque runs only. Keep tall canopies and the caster out.
+static void Receive_On_Prop(const TerrainClass& prop,const TerrainRect& area,int ground,
+	std::vector<unsigned char>& lift,bool& active)
+{
+	if (!prop.Class || !prop.IsDown || prop.IsInLimbo || prop.Is_Animating() || prop.Class->IsTiberiumSpawn) return;
+	const int dz=Tactical::Z_Lepton_To_Pixel(prop.Height)-ground;
+	if (dz < -15 || dz>30) return;
+	const auto origin=TacticalMap->Coord_To_Pixel_Absolute(prop.Render_Coord());
+	const int x=origin.X-area.x, y=origin.Y-area.y;
+	const auto frame=prop.Strength<2 ? 1 : 0;
+	const auto* image=static_cast<const SHPStruct*>(prop.Get_Image_Data());
+	if (!image || frame>=image->Get_Count()/2) return;
+	const auto body=Shape_For(image,frame,1,1);
+	if (!body || body->runs.empty() || body->runs.back().y-body->runs.front().y>=40 ||
+		x+body->left>=area.width || x+body->left+body->width<=0 ||
+		y+body->runs.front().y>=area.height || y+body->runs.back().y<0) return;
+	const auto bounds=image->GetFrameBounds(frame);
+	if (!bounds.Is_Valid()) return;
+	const int bottom=bounds.Y+bounds.Height-image->Get_Height()/2-1;
+	// The SHP starts 12 units in front of ground, then gains one more
+	// per three rows above its bottom. Allow for the 0..2 rounding phase.
+	for (const auto& run:body->runs) {
+		const int row=y+run.y;
+		if (row<0) continue;
+		if (row>=area.height) break;
+		const int first=(std::max)(0,x+run.x), last=(std::min)(area.width,x+run.end);
+		if (first>=last) continue;
+		const int rise=bottom-run.y;
+		const int delta=dz+12+rise+(rise+1)/3;
+		if (delta<=0 || delta>96) continue;
+		if (!active) { lift.assign(area.width*area.height,0); active=true; }
+		auto* dst=lift.data()+row*area.width;
+		for (int i=first;i<last;++i) if (dst[i]<delta) dst[i]=static_cast<unsigned char>(delta);
+	}
+}
+
+ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground,const TerrainClass* caster)
 {
 	static thread_local std::vector<unsigned char> lift;
 	const TerrainRect area{left,top,p.width,p.height};
@@ -1206,12 +1241,16 @@ ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int
 	// terrain readback or per-instance invalidation cache. Flat tiles need
 	// no depth plane. A ramp contributes at most its 900 clipped TMP bytes.
 	const int first=(left-30)/30, last=(left+p.width+30)/30;
-	const int end=(top+p.height+ground+30)/15;
+	const int end=(top+p.height+ground+60)/15;
 	for (int sum=(top+ground-29)/15;sum<=end;++sum) {
 		for (int diff=first+((first^sum)&1);diff<=last;diff+=2) {
 			const Cell id((sum+diff)/2,(sum-diff)/2);
 			if (!Map.In_Radar(id) || !Map.Is_Valid(id)) continue;
 			const auto& tile=Map[id];
+			if (tile.OccupierPtr && !tile.Is_Shrouded() && !tile.Is_Fogged()) {
+				const auto* prop=tile.Cell_Terrain();
+				if (prop && prop!=caster && prop->Get_Cell()==id) Receive_On_Prop(*prop,area,ground,lift,active);
+			}
 			if (!tile.Ramp || unsigned(tile.ITType)>=unsigned(IsometricTileTypes.Count())) continue;
 			const int x=30*diff-30, y=15*(sum-tile.Height);
 			if (y>=top+p.height || y+29<=top || tile.Height*15>ground+30) continue;
@@ -1241,7 +1280,7 @@ ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int
 }
 
 bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int adjust,
-	const void* image,int frame)
+	const void* image,int frame,const TerrainClass* caster)
 {
 	if (!sunLight.shadows || !NormalDrawer || !image || (target && target!=CompositeSurface) ||
 		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return false;
@@ -1261,7 +1300,7 @@ bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int ad
 	const int x=point.X+p.x, y=point.Y+p.y;
 	if (x>=clip.Width || y>=clip.Height || x+p.width<=0 || y+p.height<=0) return true;
 	shadowReceiver=Terrain_Receiver(p,x+clip.X-TacticalRect.X+TacticalMap->TacPixelX,
-		y+clip.Y-TacticalRect.Y+TacticalMap->TacPixelY,-adjust-3);
+		y+clip.Y-TacticalRect.Y+TacticalMap->TacPixelY,-adjust-3,caster);
 	const bool drawn=Blit_Shadow(*target,clip,point,adjust,p);
 	shadowReceiver={};
 	return drawn;

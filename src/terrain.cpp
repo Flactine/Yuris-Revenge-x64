@@ -288,7 +288,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			// Animated frames are already in the foreground. Static bodies stay
 			// on the tile plane, but their moving shadows belong to Draw_Objects.
 			if (YR::Display::Terrain_Shadow(Is_Animating() ? LogicalSurface : nullptr,
-				cliprect,drawpoint,zadjust-3,shapedata,shapenum)) return;
+				cliprect,drawpoint,zadjust-3,shapedata,shapenum,this)) return;
 #endif
 			Draw_Shape(*LogicalSurface, *cellptr.Drawer, shapedata, shapenum + shapedata->Get_Count() / 2, drawpoint, cliprect, ShapeFlags_Type(flags|SHAPE_DARKEN), NULL, zadjust - 3);
 		}

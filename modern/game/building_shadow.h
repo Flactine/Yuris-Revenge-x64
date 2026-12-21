@@ -5,6 +5,7 @@
 class AnimClass;
 class Matrix3D;
 class UnitClass;
+class TerrainClass;
 struct VoxelDataStruct;
 class BuildingClass;
 class Surface;
@@ -24,7 +25,7 @@ struct ShadowReceiver {
 inline thread_local ShadowReceiver shadowReceiver{};
 struct BuildingProjection;
 // The next receiver query reuses the returned scratch storage.
-ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground);
+ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground,const TerrainClass* caster=nullptr);
 struct FactoryArt {
     const ShapeSet* body{};
     const ShapeSet* under{};
@@ -52,7 +53,7 @@ bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame
 void Draw_Building_Shadow(const BuildingClass&, Surface&);
 // A null target probes the pose while painting retained terrain.
 bool Terrain_Shadow(Surface* target, const Rect& clip, const Point2D& point, int adjust,
-    const void* image, int frame);
+    const void* image, int frame,const TerrainClass* caster);
 bool Draw_Mobile_Shadow(Surface& surface, const Rect& clip, const Point2D& point, int adjust,
     const void* image, int frame, bool infantry, int turret = -1, const UnitClass* airborne = nullptr);
 bool Jumpjet_Caster(const UnitClass&);

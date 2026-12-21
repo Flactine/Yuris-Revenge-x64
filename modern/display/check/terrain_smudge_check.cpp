@@ -23,6 +23,7 @@
 #include "rules.h"
 #include "smudtype.h"
 #include "tactical.h"
+#include "terrain.h"
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
 #include "game/water_impacts.h"
@@ -1846,6 +1847,52 @@ struct Fixture {
         MixFileClass base((dir + "/RA2.MIX").c_str(), &key);
         MixFileClass cache("CACHE.MIX", &key), temperate("TEMPERAT.MIX", &key);
         MixFileClass generic("GENERIC.MIX", &key), tem("TEM.MIX", &key);
+        {
+            MixFileClass snow("SNOW.MIX",&key), sno("SNO.MIX",&key);
+            for (const auto* name:{"SROCK01.SNO","TROCK01.TEM"}) {
+                SHPReference art(name);
+                BuildingSilhouette shape;
+                CHECK(Read_Building_Silhouette(shape,&art,0,1,1));
+                TerrainTypeClass type("DXROCK");
+                type.ImageData=&art;
+                type.ImageAllocated=type.IsAnimated=type.IsTiberiumSpawn=false;
+                TerrainClass rock;
+                rock.Class=&type;
+                rock.Strength=100;
+                rock.PositionCoord=Coord(384,384,0);
+                const auto origin=tactical.Coord_To_Pixel_Absolute(rock.Render_Coord());
+                const auto play=Map.PlayRect;
+                const bool playing=GameActive, mapped=cell.IsMapped;
+                auto* old=cell.OccupierPtr;
+                Map.PlayRect=Rect(0,0,1,3);
+                cell.IsMapped=GameActive=true;
+                cell.OccupierPtr=&rock;
+                rock.IsInLimbo=false;
+                rock.IsDown=true;
+                BuildingProjection cast;
+                cast.width=cast.height=96;
+                cast.mask.assign(96*96,255);
+                const int left=origin.X-48, top=origin.Y-48;
+                const auto received=Terrain_Receiver(cast,left,top,0);
+                int covered=0;
+                if (received.lift)
+                    for (int i=0;i<96*96;++i) covered+=received.lift[i]!=0;
+                int opaque=0;
+                for (auto run:shape.runs) opaque+=run.end-run.x;
+                const bool self=Terrain_Receiver(cast,left,top,0,&rock).lift!=nullptr;
+                rock.IsInLimbo=true;
+                rock.IsDown=false;
+                cell.OccupierPtr=old;
+                GameActive=playing;
+                cell.IsMapped=mapped;
+                Map.PlayRect=play;
+                type.ImageData=nullptr;
+                Clear_Building_Shadows();
+                std::printf("%s rock receiver %s %d/%d pixels, self=%d\n",
+                    covered==opaque && !self ? "PASS" : "FAIL",name,covered,opaque,self);
+                CHECK(covered==opaque && !self);
+            }
+        }
         {
             SHPReference tree("TREE01.TEM");
             YR::Display::BuildingSilhouette shape;

@@ -3298,7 +3298,7 @@ void Tactical::Draw_Objects(bool forced)
 						if (terrain->Class->IsTiberiumSpawn) point.Y-=16;
 						YR::Display::SpriteBatchScope sprites(LogicalSurface);
 						YR::Display::Terrain_Shadow(LogicalSurface,TacticalRect,point,
-							-Z_Lepton_To_Pixel(terrain->Height)-3,terrain->Get_Image_Data(),terrain->Strength<2 ? 1 : 0);
+							-Z_Lepton_To_Pixel(terrain->Height)-3,terrain->Get_Image_Data(),terrain->Strength<2 ? 1 : 0,terrain);
 						continue;
 					}
 #endif
