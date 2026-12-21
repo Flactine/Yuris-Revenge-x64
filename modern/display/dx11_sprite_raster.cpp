@@ -119,7 +119,7 @@ cbuffer Batch : register(b0) {
     uint initializeScene;
     uint voxelBase;
     uint4 keepColor;
-    float bloomMaximum; float3 bloomPadding;
+    float bloomMaximum; float night; float2 bloomPadding;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -151,7 +151,16 @@ R"(
 float3 Emission565(uint color, float strength, bool building) {
     float3 rgb = float3((color >> 11) & 31u, (color >> 5) & 63u, color & 31u) / float3(31, 63, 31);
     float3 radiance = BloomDecode(rgb);
-    if (building) strength *= smoothstep(0.55, 0.85, max(radiance.r, max(radiance.g, radiance.b)));
+    if (building) {
+        strength *= smoothstep(0.55, 0.85, max(radiance.r, max(radiance.g, radiance.b)));
+        // Keep the original warm lamp colour. Reject neutral snow, white
+        // metal, and saturated red or green paint without a second mask.
+        if (night > 0) {
+            float warm = smoothstep(0.54, 0.80, rgb.g) * smoothstep(0.18, 0.42, rgb.r - rgb.b)
+                * smoothstep(-0.08, 0.0, rgb.r - rgb.g);
+            strength *= 1.0 + 1.5 * night * warm;
+        }
+    }
     return BloomLimit(radiance * strength, bloomMaximum);
 }
 void Emission(uint offset, uint color, float strength, float transmission, bool building = false) {
@@ -956,7 +965,7 @@ struct BatchConstants {
     unsigned initializeScene;
     unsigned voxelBase;
     ScenePlaneRect keepColor;
-    float bloomMaximum, bloomPadding[3];
+    float bloomMaximum, night, bloomPadding[2];
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -2332,7 +2341,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         static_cast<UINT>(input.tables.size()),
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
-        bloomSettings.maxBrightness.load(std::memory_order_relaxed), {}};
+        bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
     const bool water = input.water.NeedsPlane() && batch.EnsurePlane(batch.water,
         input.width * input.height * (input.water.reflection > 0 ? 2u : 1u), 4);
     if (water) {
@@ -2345,6 +2354,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const bool emission = bloomSettings.enabled && batch.EnsurePlane(batch.light, input.width * input.height, 16);
     if (emission) {
         constants.nativePlanes |= 8u;
+        // SunLight::Tint ranges from 245 red at dusk to 95 at night. A zero
+        // tint is the ungraded scene (including the noon fast path).
+        if (input.water.daylight)
+            constants.night = std::clamp((245.f - float(input.water.daylight >> 16)) / 150.f, 0.f, 1.f);
         constexpr UINT zero[4]{};
         context.ClearUnorderedAccessViewUint(batch.light.output.Get(), zero);
         context.CSSetUnorderedAccessViews(2, 1, batch.light.output.GetAddressOf(), nullptr);

@@ -101,7 +101,7 @@ int main(int argc, char** argv)
     BloomSettings legacyEnergy{true};
     legacyEnergy.maxBrightness = 100;
     Set_Bloom_Settings(legacyEnergy);
-    const auto check = [&](float expected, const char* label, float mask = -1) {
+    const auto check = [&](float expected, const char* label, float mask = -1, float green = 0) {
         input.commands = commands;
         auto* scene = raster.Render(*device.Get(), *context.Get(), input);
         if (!scene) {
@@ -129,7 +129,7 @@ int main(int argc, char** argv)
         if (mask >= 0 && std::abs(values[center * 4 + 3] - mask) >= 0.001f) valid = false;
         for (unsigned i = 0; i < width * height; ++i) {
             if (i != center && values[i*4] != 0) valid = false;
-            if (values[i*4+1] != 0 || values[i*4+2] != 0) valid = false;
+            if (std::abs(values[i*4+1] - (i == center ? green : 0)) >= 0.001f || values[i*4+2] != 0) valid = false;
         }
         context->Unmap(staging.Get(), 0);
         if (!valid) {
@@ -305,6 +305,16 @@ int main(int argc, char** argv)
     if (!check(0, "Building midtones never turn into a diffuse light source")) return 1;
     palette[257] = 0xf800;
     if (!check(4, "Building full highlight preserves colored emission")) return 1;
+    palette[257] = 0xffe0;
+    if (!check(4, "Daytime gold keeps original intensity", -1, 4)) return 1;
+    input.water.daylight = 0x5f77a8;
+    if (!check(10, "Night enhances warm building lights", -1, 10)) return 1;
+    commands[0].emissionPaletteOffset = 256;
+    if (!check(4, "Other sprites retain their emission at night", -1, 4)) return 1;
+    commands[0].emissionPaletteOffset = 256 | SpriteRasterCommand::BuildingEmission;
+    palette[257] = 0xf800;
+    if (!check(4, "Red building paint receives no extra energy")) return 1;
+    input.water.daylight = 0;
     const auto original = commands[0];
     commands[0].voxelX = SpriteRasterCommand::MaterializedLight;
     commands[0].depthWrite = 1;
