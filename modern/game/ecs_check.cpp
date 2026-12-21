@@ -17,6 +17,7 @@
 #include "builtype.h"
 #include "weapon.h"
 #include "warhead.h"
+#include "astar.h"
 #include "game/extensions/counter_runtime.h"
 #include "game/engine_scenario.h"
 #include "game/engine_lifetime.h"
@@ -28,6 +29,102 @@
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
+
+namespace YR::Tests {
+struct AStarCapacity {
+    static void Regular(void (*check)(bool, const char*)) {
+        AStarClass search;
+        UnitTypeClass type("E4_WALKER");
+        struct Walker final : UnitClass {
+            mutable int checks{};
+            Cell Get_Cell() const override { return Cell(8, 8); }
+            MoveType Can_Enter_Cell(const CellClass* tile, FacingType, int, const CellClass*, bool) const override {
+                ++checks;
+                return tile->CellID.Y == 8 ? MOVE_OK : MOVE_NO;
+            }
+            ~Walker() override { Class = nullptr; }
+        } walker, blocker;
+        walker.Class = blocker.Class = &type;
+        walker.PrimaryFacing.Set(DIR_N);
+        const int length = Map.Array.Length();
+        const auto saved = Map.PlayRect;
+        auto* zones = Map.CellSubzones;
+        const int count = Map.CellZoneCount;
+        Map.PlayRect = Rect(0, 0, 8, 8);
+        constexpr int stride = 17;
+        CellSubzoneStruct ids[stride * stride]{};
+        Map.CellZoneCount = stride * stride;
+        Map.CellSubzones = ids;
+        Map.Array.Resize(MAP_CELL_TOTAL);
+        CellClass tiles[7][7];
+        CellClass* previous[7][7]{};
+        for (int y = 0; y < 7; ++y) for (int x = 0; x < 7; ++x) {
+            auto& tile = tiles[y][x];
+            tile.CellID = Cell(5 + x, 5 + y);
+            tile.Height = tile.AdjacentObjectCount = 0;
+            tile.Flag.Composite = 0;
+            const int slot = 5 + x + (5 + y) * MAP_CELL_W;
+            if (slot < length) previous[y][x] = Map.Array[slot];
+            Map.Array[slot] = &tile;
+        }
+        auto& route = search.Route;
+        route.Capacity[SUBZONE_FINE] = 2;
+        route.HierOnPath[SUBZONE_FINE] = std::make_unique<int[]>(2);
+        AStarPathResult result;
+        const Cell from(8,8), to(10,8);
+        const auto run = [&](int width, bool hierarchical, int limit = 5) {
+            search.SizeRegularGrid(width);
+            search.Clear();
+            route.HierOnPath[SUBZONE_FINE][1] = route.UniqueID;
+            walker.checks = 0;
+            auto* path = search.Find_Path_Regular(from, to, &walker, result, limit, hierarchical);
+            return path && path->Length == 3 && path->Command[0] == FACING_E &&
+                   path->Command[1] == FACING_E && path->Command[2] == FACING_NONE;
+        };
+        ids[9 + 8 * stride].SubzoneID[SUBZONE_FINE] = 1;
+        ids[10 + 8 * stride].SubzoneID[SUBZONE_FINE] = 1;
+        check(run(stride, true) && walker.checks == 2, "regular path filters zones and already visited cells");
+        check(run(stride + 2, true), "different search stride retains map zone indexing");
+        ids[9 + 8 * stride].SubzoneID[SUBZONE_FINE] = 0;
+        check(!run(stride, true) && !walker.checks, "off-route neighbor is rejected");
+        tiles[3][4].AdjacentObjectCount = 1;
+        check(run(stride, true), "adjacent object retains the fine route exception");
+        tiles[3][4].AdjacentObjectCount = 0;
+        Map.CellSubzones = nullptr;
+        check(run(stride, false), "unrestricted search does not need a zone table");
+        walker.IsOnBridge = true;
+        for (int i = 3; i <= 5; ++i) tiles[3][i].IsUnderBridge = true;
+        check(run(stride, false) && search.RegularBridgeVisited[9 + 8 * stride] == search.UniqueID &&
+              search.RegularVisited[9 + 8 * stride] != search.UniqueID, "bridge path uses separate stamps");
+        walker.IsOnBridge = false;
+        for (int i = 3; i <= 5; ++i) tiles[3][i].IsUnderBridge = false;
+        search.Avoidance = AStarClass::AVOIDANCE_HARD;
+        tiles[2][3].OccupierPtr = &blocker;
+        blocker.LastPathingCell = from;
+        // A full path need not have a sentinel. Repeated visits must toggle
+        // the same cell in the same order and restore it on both exits.
+        const int n = ARRAY_SIZE(blocker.Path);
+        for (int i = 0; i < n; ++i) blocker.Path[i] = (i % 2 && i < n - 1) ? FACING_W : FACING_E;
+        const auto clean = [&] {
+            for (auto& row : tiles) for (auto& tile : row) if (tile.IsPredictedPath) return false;
+            return true;
+        };
+        search.Apply_Path_Collision_Avoidance(&walker);
+        check(tiles[3][5].IsPredictedPath, "last command in full blocker path contributes to prediction");
+        search.Apply_Path_Collision_Avoidance(&walker);
+        check(clean() && !run(stride, false, 1) && clean() && run(stride, false) && clean(),
+              "avoidance marks restored after failure and success");
+        tiles[2][3].OccupierPtr = nullptr;
+        for (int y = 0; y < 7; ++y) for (int x = 0; x < 7; ++x)
+            Map.Array[5 + x + (5 + y) * MAP_CELL_W] = previous[y][x];
+        Map.Array.Resize(length);
+        Map.PlayRect = saved;
+        Map.CellZoneCount = count;
+        Map.CellSubzones = zones;
+        std::puts("PASS E4 regular A*, bridge stamps and collision prediction");
+    }
+};
+} // namespace YR::Tests
 
 namespace {
 using namespace YR::Common;
@@ -451,6 +548,7 @@ int main() {
     Scen = &scenario;
     ThreatBounds();
     GlobalTargets();
+    YR::Tests::AStarCapacity::Regular(Check);
     Lifecycle();
     TimerChanges();
     CompareTimers();

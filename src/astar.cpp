@@ -8,6 +8,9 @@
 #include "game/path_edges.h"
 #include "game/frame_cost.h"
 #include "game/approach_walk.h"
+#if !defined(YR_ECS_PATH_BASELINE) && !defined(YR_CPU15_GRAPH)
+#define YR_ECS_PATH_FILTER
+#endif
 #include <algorithm>
 #include <climits>
 #endif
@@ -30,6 +33,9 @@
 #include "vector.h"
 #include "_map.h"
 #include "tube.hh"
+#ifdef YR_ECS_PATH_TRACE
+#include "game/ecs/path_probe.h"
+#endif
 
 // cpu15_check.cpp instantiates only the hierarchical kernel with its two
 // private graph views. Link the normal game object for the live reference.
@@ -278,6 +284,13 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	const auto& HierSubzonePathCount = Route.HierSubzonePathCount;
 	const auto& HierSubzonePath = Route.HierSubzonePath;
 	const int * fine_final_ids = Route.HierOnPath[SUBZONE_FINE].get();
+#ifdef YR_ECS_PATH_FILTER
+	// SizeRegularGrid and MapClass allocate the same row-major square.
+	// Private or resized searches may still have a different stride.
+	const int grid_count = Stride * Stride;
+	const bool same_grid = Stride == Map.PlayRect.Width + Map.PlayRect.Height + 1 &&
+		grid_count == Map.CellZoneCount;
+#endif
 #else
 	int * fine_final_ids = HierOnPath[0];
 #endif
@@ -290,6 +303,9 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	}
 
 	if (Avoidance != AVOIDANCE_NONE) {
+#ifdef YR_ECS_PATH_TRACE
+		++YR::ECS::PathProbe::trace.avoidance;
+#endif
 		Apply_Path_Collision_Avoidance(foot);
 	}
 	int start_index = from_ptr->CellID.X + MapCellStride * from_ptr->CellID.Y;
@@ -347,6 +363,12 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 		FrameCost::Add(FrameCost::PathNodes);
 #endif
 		Cell & from_id = working_from[0]->CellID;
+#ifdef YR_ECS_PATH_TRACE
+		auto& probe = YR::ECS::PathProbe::trace;
+		++probe.nodes;
+		probe.Add(from_id);
+		probe.Add(CurrentCellHeight);
+#endif
 		RegularOpenNode * temp_node = NULL;
 		int from_index = from_id.X + MapCellStride * from_id.Y;
 
@@ -383,6 +405,23 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 
 			bool base_level = !neighbor_cell->IsUnderBridge || abs(CurrentCellHeight - neighbor_cell->Height) <= 1;
 
+#ifdef YR_ECS_PATH_FILTER
+			// A stamped neighbor which fails the native cost test needs no
+			// hierarchical lookup. Keep the second visit case: even a visited
+			// destination can terminate this search if it is now blocked.
+			if (unsigned(node_index) >= unsigned(grid_count)) continue;
+			const bool visited = Is_Visited(0, base_level, node_index);
+			if (visited && working_node->MovementCost + 1.009 >
+					(base_level ? RegularMovementCosts[node_index] : RegularBridgeMovementCosts[node_index])) continue;
+			short subzone_id = 0;
+			if (with_hs) {
+				const int zone_index = same_grid ? node_index : Map.Get_Cell_Zone_Index(neighbor_id);
+				subzone_id = Map.CellSubzones[zone_index].SubzoneID[SUBZONE_FINE];
+				if (base_level && !neighbor_cell->AdjacentObjectCount &&
+					(unsigned(subzone_id) >= unsigned(Route.Capacity[SUBZONE_FINE]) ||
+					 fine_final_ids[subzone_id] != Route.UniqueID)) continue;
+			}
+#else
 			CellSubzoneStruct * subzone = &Map.CellSubzones[Map.Get_Cell_Zone_Index(neighbor_id)];
 			short subzone_id = subzone->SubzoneID[SUBZONE_FINE];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -400,11 +439,25 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 			if (!base_level && Is_Visited(0, false, node_index) && (working_node->MovementCost + 1.009) > RegularBridgeMovementCosts[node_index]) {
 				continue;
 			}
+#endif
 			MoveType move = foot->Can_Enter_Cell(neighbor_cell, face, CurrentCellHeight, *working_from, UseLocomotorEnterCheck);
+#ifdef YR_ECS_PATH_TRACE
+			++probe.checks;
+			if (move == MOVE_MOVING_BLOCK || move >= MOVE_NO) ++probe.blocks;
+			probe.Add(face);
+			probe.Add(neighbor_id);
+			probe.Add(move);
+#endif
 			if (is_train && move < MOVE_NO) {
 				move = MOVE_OK;
 			}
 
+#ifdef YR_ECS_PATH_FILTER
+			// Only new nodes consume a cost. In particular a discarded moving
+			// blocker must not trigger the ten-cell occupancy prediction.
+			if (move < MOVE_NO) {
+				if (visited) continue;
+#endif
 			float movement_cost;
 			if (face != TUNNEL) {
 				movement_cost = Get_Movement_Cost(working_from, working_to, base_level == 0, move, foot) * MovementCostMultiplier + _facing_costs[face];
@@ -415,10 +468,12 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 				movement_cost = max(abs(dx), abs(dy));
 			}
 
+#ifndef YR_ECS_PATH_FILTER
 			if (move < MOVE_NO) {
 				if (Is_Visited(0, base_level, node_index)) {
 					continue;
 				}
+#endif
 
 				RegularOpenNode * new_node = Create_Node(working_node, working_to, to, movement_cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -925,10 +980,19 @@ void AStarClass::Apply_Path_Collision_Avoidance(FootClass * foot)
 				}
 
 				marked_path = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				while (index < ARRAY_SIZE(blocker->Path) && blocker->Path[index] != FACING_NONE) {
+#else
 				while (blocker->Path[index] != FACING_NONE && index < ARRAY_SIZE(blocker->Path)) {
+#endif
 					FacingType facing = blocker->Path[index];
 					blocker_cell = Next_Cell(blocker_cell, facing);
+#ifdef YR_ECS_PATH_FILTER
+					auto& predicted = Map[blocker_cell];
+					predicted.IsPredictedPath = !predicted.IsPredictedPath;
+#else
 					Map[blocker_cell].IsPredictedPath = !Map[blocker_cell].IsPredictedPath;
+#endif
 					index++;
 				}
 			}
@@ -1707,6 +1771,9 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 	}
 	ActiveSearch scope(Route.Active);
 	FrameCost::SearchTimer search_cost(FrameCost::PathSearch);
+#ifdef YR_ECS_PATH_TRACE
+	YR::ECS::PathProbe::trace.Begin(foot->Fetch_ID(), from, to, max_loops, mzone, avoidance);
+#endif
 	Clear();
 	Route.ClearBans();
 #else
@@ -1754,6 +1821,9 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 		if (with_hs) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Add(FrameCost::PathFailures);
+#ifdef YR_ECS_PATH_TRACE
+			YR::ECS::PathProbe::trace.Finish(nullptr);
+#endif
 #endif
 			return(NULL);
 		}
@@ -1835,6 +1905,9 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!path) FrameCost::Add(FrameCost::PathFailures);
+#ifdef YR_ECS_PATH_TRACE
+	YR::ECS::PathProbe::trace.Finish(path);
+#endif
 #endif
 	return(path);
 }

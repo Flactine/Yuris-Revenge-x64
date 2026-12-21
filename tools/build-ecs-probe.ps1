@@ -2,8 +2,8 @@
 # Link a private diagnostic executable. Do not replace the game or its objects.
 [CmdletBinding()]
 param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild,
-    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous')][string]$Experiment = 'shield',
-    [switch]$TraceTargets)
+    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous','path','path-baseline')][string]$Experiment = 'shield',
+    [switch]$TraceTargets, [switch]$TracePaths)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (![IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
@@ -23,6 +23,8 @@ $objects = @(Get-X64GameObjects $BuildDir Release)
 $source = 'src/techno.cpp'
 $stem = 'effects_game'
 $define = ''
+if ($TracePaths -and $Experiment -notlike 'path*') { throw 'TracePaths requires a path experiment' }
+if ($TraceTargets -and $Experiment -notlike 'threat*') { throw 'TraceTargets requires a threat experiment' }
 if ($Experiment -eq 'shield') {
     $source = 'modern/game/extensions/rules_session.cpp'
     $stem = 'ecs_probe'
@@ -33,6 +35,14 @@ if ($Experiment -eq 'shield') {
 } elseif ($Experiment -eq 'baseline') {
     $stem = 'effects_baseline'
     $define = '/DYR_ECS_EFFECT_BASELINE'
+} elseif ($Experiment -like 'path*') {
+    $source = 'src/astar.cpp'
+    $stem = $Experiment
+    if ($Experiment -eq 'path-baseline') { $define = '/DYR_ECS_PATH_BASELINE' }
+    if ($TracePaths) {
+        $stem += '-trace'
+        $define += ' /DYR_ECS_PATH_TRACE'
+    }
 } elseif ($Experiment -like 'threat*') {
     $stem = $Experiment
     if ($Experiment -eq 'threat-baseline') { $define = '/DYR_ECS_THREAT_BASELINE' }

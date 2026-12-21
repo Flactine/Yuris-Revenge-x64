@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare x64 shield, attach-effect or targeting work on private S0 matches."""
+"""Compare x64 shields, attach effects, targeting or paths on private S0 matches."""
 import argparse
 import copy
 import csv
@@ -89,6 +89,19 @@ def match(args, folder, mode, label, trace, plugins="P"):
         (args.out / (label + ".log")).rename(args.out / (label + ".rejected.log"))
         (args.out / (label + ".rejected.txt")).write_text(str(exc))
         row = s0.run(args, folder, plugins, label, False)
+    if args.paths and not trace:
+        # Match by process, not timestamp. The second flush is the same
+        # 1800-frame window as the cadence distribution in yrpp_s0.run.
+        with (args.out / (label + ".csv")).open(newline="") as stream:
+            pid = int(next(csv.DictReader(stream))["pid"])
+        report, = (folder / "YR-Performance").glob(f"frame-cost-*-{pid}.csv")
+        with report.open(newline="") as stream:
+            window = [r for r in csv.DictReader(stream) if r["match"] == "2"]
+        if sum(int(r["n"]) for r in window if r["stage"] == "logic") != 1800:
+            raise RuntimeError(f"{label}: incomplete post-warmup path report")
+        row["path_us_per_frame"] = sum(int(r["mean_us"]) * int(r["n"]) for r in window
+                                       if r["stage"] == "path_search") / 1800
+        report.rename(args.out / (label + ".stages.csv"))
     if mode in ("release", "candidate"):
         return (row, None) if trace else row
     if trace:
@@ -108,7 +121,7 @@ def match(args, folder, mode, label, trace, plugins="P"):
     return row
 
 
-def compare_targets(args, folder):
+def compare_search(args, folder):
     args.candidate = args.exe
     results = {}
     reference = None
@@ -117,21 +130,30 @@ def compare_targets(args, folder):
         results[label], _ = match(args, folder, mode, label, True)
         traced = copy.copy(args)
         setattr(traced, mode, target_probe(getattr(args, mode)))
-        name = label + "-targets"
+        kind = "paths" if args.paths else "targets"
+        name = label + "-" + kind
         results[name], _ = match(traced, folder, mode, name, True)
         if any(row["sha256"] != results["trace-release"]["sha256"] for row in results.values()):
             raise RuntimeError(f"{mode}: world trace mismatch")
         path = args.out / (name + ".csv")
-        (folder / "targets.csv").rename(path)
+        (folder / (kind + ".csv")).rename(path)
         with path.open(newline="") as stream:
             rows = list(csv.DictReader(stream))[:2400]
         if len(rows) != 2400 or any(int(r["frame"]) != i for i, r in enumerate(rows)):
-            raise RuntimeError("incomplete threat probe")
+            raise RuntimeError(f"incomplete {kind} probe")
         if reference is None:
             reference = rows
         for i, (a, b) in enumerate(zip(reference, rows)):
             if a != b:
-                raise RuntimeError(f"targeting divergence frame {i}: {a} vs {b}")
+                raise RuntimeError(f"{kind} divergence frame {i}: {a} vs {b}")
+        if args.paths:
+            counts = {key: sum(int(r[key]) for r in rows[600:])
+                      for key in ("calls", "routes", "nodes", "checks", "avoidance", "blocks")}
+            if not counts["routes"] or not counts["nodes"] or not counts["checks"]:
+                raise RuntimeError(f"inactive path workload after warmup: {counts}")
+            print(name, "post-warmup", counts, flush=True)
+            results[name].update(counts)
+            continue
         counts = {key: sum(int(r[key]) for r in rows)
                   for key in ("local", "global", "cells", "candidates", "hits")}
         print(name, counts, flush=True)
@@ -151,7 +173,7 @@ def compare_targets(args, folder):
             raise RuntimeError("inactive threat workload")
         results[name].update(counts)
     measure(args, folder, ("release", "candidate"), results)
-    if args.hunt and not args.trace_only:
+    if args.threat and args.hunt and not args.trace_only:
         summarize_hunt(args.out, reference, results, 600 if args.sustained else 0)
 
 
@@ -241,6 +263,8 @@ def measure(args, folder, modes, results):
             rows = [results[f"cost{i}-{mode}"] for i in range(5)]
             for field in ("logic_us", "frame_us"):
                 print(mode, field, [statistics.median(r[field][j] for r in rows) for j in range(3)])
+            if args.paths:
+                print(mode, "path_us_per_frame", statistics.median(r["path_us_per_frame"] for r in rows))
 
 
 def main():
@@ -254,6 +278,8 @@ def main():
     parser.add_argument("--engagement", action="store_true", help="sustained searches under nearby enemy fire")
     parser.add_argument("--threat", action="store_true",
                         help="compare targeting and the corresponding -trace.exe builds")
+    parser.add_argument("--paths", action="store_true",
+                        help="compare A* calls, collision checks and ordered commands with -trace.exe builds")
     parser.add_argument("--candidate", type=lambda s: Path(s).resolve(),
                         help="run E3 with --exe effects_probe.exe and an uninstrumented candidate")
     parser.add_argument("--kaleidoscope", type=lambda s: Path(s).resolve(),
@@ -264,9 +290,11 @@ def main():
         args.sustained = True
     if args.sustained:
         args.hunt = True
+    if args.paths and (args.threat or args.candidate or args.sustained or not (args.hunt or args.combat)):
+        parser.error("--paths requires its own --exe and --release pair with --hunt or --combat")
     if args.hunt:
-        if not args.threat:
-            parser.error("--hunt, --sustained and --engagement require --threat")
+        if not (args.threat or args.paths):
+            parser.error("--hunt requires --threat or --paths")
         args.combat = True
     if args.combat and not args.infantry:
         parser.error("--combat requires the infantry load")
@@ -289,12 +317,12 @@ def main():
             hashes[args.candidate.name] = s0.digest(args.candidate)
         if args.kaleidoscope:
             hashes[args.kaleidoscope.name] = s0.digest(args.kaleidoscope)
-        if args.threat:
+        if args.threat or args.paths:
             for path in (target_probe(args.release), target_probe(args.exe)):
                 hashes[path.name] = s0.digest(path)
         (args.out / "inputs.json").write_text(json.dumps(hashes, indent=2))
-        if args.threat:
-            compare_targets(args, folder)
+        if args.threat or args.paths:
+            compare_search(args, folder)
         else:
             compare(args, folder)
 
