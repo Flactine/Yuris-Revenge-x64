@@ -8184,6 +8184,12 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 
 		Point2D drawpoint = xdrawpoint;
 		int zadjust = xzadjust;
+#if defined(YR_X64_DX11)
+		const auto* mobile=RTTI==RTTI_UNIT ? static_cast<const UnitClass*>(this) : nullptr;
+		const bool flying=mobile && YR::Display::Jumpjet_Caster(*mobile);
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool flying=RTTI==RTTI_UNIT && static_cast<const UnitClass*>(this)->Class->JumpJet;
+#endif
 
 		switch ((RTTIType)RTTI) {
 			case RTTI_UNIT:
@@ -8191,7 +8197,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 					shadow = false;
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (static_cast<UnitClass const *>(this)->Class->JumpJet && HeightAGL > 0) {
+				if (flying && HeightAGL > 0) {
 					zadjust -= TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 					break;
 				}
@@ -8273,8 +8279,6 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		}
 
 #if defined(YR_X64_DX11)
-		const auto* mobile=RTTI==RTTI_UNIT ? static_cast<const UnitClass*>(this) : nullptr;
-		const bool flying=shadow && mobile && YR::Display::sunLight.shadows && YR::Display::Jumpjet_Caster(*mobile);
 		if (shadow && YR::Display::sunLight.shadows && (RTTI==RTTI_INFANTRY || mobile) &&
 			visual==VISUAL_NORMAL && !shrouded && Cloak==UNCLOAKED && !IsInTransport && (flying || !HeightAGL) &&
 			!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
@@ -8299,7 +8303,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				if (shadow) {
 					zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (RTTI == RTTI_UNIT && static_cast<UnitClass const *>(this)->Class->JumpJet)
+					if (flying)
 						drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 #endif
 					if (IsInTransport) {
@@ -8314,7 +8318,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				if (shadow) {
 					zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (RTTI == RTTI_UNIT && static_cast<UnitClass const *>(this)->Class->JumpJet)
+					if (flying)
 						drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 #endif
 					flags = ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75);

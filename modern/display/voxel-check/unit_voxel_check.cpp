@@ -1393,6 +1393,52 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
                     !Check_Submission(device,context,raster,blank,expected,aircraft ? 1 : 2)) return false;
             }
         }
+        // Keep the hull above the clip. Only the rotor shadow can change.
+        // Hold the heading, height and light fixed, then revisit the first pose.
+        static_assert(Animated_Voxel_Key(1,0)!=Animated_Voxel_Key(0,1));
+        static_assert(Animated_Voxel_Key(4,0)!=Animated_Voxel_Key(0,4));
+        static_assert(Animated_Voxel_Key(0,32)!=Animated_Voxel_Key(0,0));
+        static_assert(Animated_Voxel_Key(-1,1)==-1);
+        sunLight.SetTime(830);
+        const int altitude=560;
+        jet.PositionCoord=Coord(start.X,start.Y,floor+altitude);
+        const auto first=std::make_unique<Pixels>();
+        const int frames=type.Voxel.MotLib->Get_Frame_Count();
+        if (frames<2) { std::printf("FAIL SHAD HVA count %d\n",frames); return false; }
+        for (bool aircraft:{false,true}) {
+            for (int frame:{0,1,frames}) {
+                jet.TotalFramesWalked=frame;
+                const auto draw=[&]() {
+                    LogicalSurface->Fill_Rect(Area,Background);
+                    DepthBuffer->Fill(0xffff);
+                    AlphaBuffer->Fill(255);
+                    if (!Read(*LogicalSurface,blank)) return false;
+                    batch.frameActive=true;
+                    SpriteBatchScope sprites(LogicalSurface);
+                    if (aircraft) {
+                        if (!Draw_Aircraft_Shadow(airType.Voxel,frame%frames,0,Get_Isometric_View_Matrix(),
+                            Area,{48,10},floor,altitude)) return false;
+                    } else {
+                        jet.Unit_Draw_Voxel({48,10-Tactical::Z_Lepton_To_Pixel(altitude)},Area,1200,0,&type);
+                    }
+                    return batch.pending.size()==1 && batch.pending.front().voxel &&
+                        batch.pending.front().voxel->layerCount==3 &&
+                        batch.pending.front().command.mode==SceneRasterMode::ShadowSprite;
+                };
+                if (!draw()) { std::printf("FAIL rotor queue %d %d %zu\n",aircraft,frame,batch.pending.size()); return false; }
+                Flush_Sprite_Batch();
+                batch.frameActive=false;
+                Clear_Batch();
+                if (!Read(*LogicalSurface,expected) || expected==blank || !draw() ||
+                    !Check_Submission(device,context,raster,blank,expected,1)) return false;
+                if (!frame) *first=expected;
+                else if ((expected==*first)!=(frame==frames)) {
+                    std::printf("FAIL rotor animation aircraft=%d frame=%d/%d\n",aircraft,frame,frames);
+                    return false;
+                }
+            }
+        }
+        std::printf("PASS SHAD %d-frame HVA rotor shadow, isolated from hull, wrap and replay.\n",frames);
         cell.IsMapped=mapped;
         sunLight=saved;
         std::puts("PASS SHAD JumpJet and aircraft directional casts, climb, clipping and replay.");

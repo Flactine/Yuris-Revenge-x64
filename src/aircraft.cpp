@@ -427,8 +427,9 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 
 		Matrix3D matrix;
 #if defined(YR_X64_DX11)
-		int poseKey=frame & 0x1f;
+		int poseKey=0;
 		const Matrix3D pose=Get_Isometric_View_Matrix()*Matrix3D(Locomotion->Draw_Matrix(&poseKey));
+		poseKey=YR::Display::Animated_Voxel_Key(poseKey,frame);
 		// Share the body's pitch, banking and current HVA frame. The point
 		// above is already on the receiving plane, even for a dragged plane.
 		const bool projected=YR::Display::sunLight.shadows && !IsSinking && DrawShapeShadows &&

@@ -15,6 +15,13 @@ typedef TRect<int> Rect;
 class SHPStruct;
 class ShapeSet;
 namespace YR::Display {
+// Keep locomotor heading/roll/pitch independent of the HVA clock. Preserve
+// the five low frame bits for existing short clips, with room for long rotors.
+constexpr int Animated_Voxel_Key(int pose,int frame)
+{
+    if (unsigned(pose)>0xffffu || unsigned(frame)>0x7fffu) return -1;
+    return (pose<<5) | (frame&31) | ((frame>>5)<<21);
+}
 // Borrowed only for the immediate raw shadow blit. The queue snapshots the
 // clipped depth rows together with the coverage mask before this scope ends.
 struct ShadowReceiver {

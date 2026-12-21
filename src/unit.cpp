@@ -157,7 +157,9 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 	static thread_local std::array<Slot,512> slots;
 	auto* vox=model.VoxLib;
 	if (!vox || !model.MotLib) return true; // Optional turret/barrel, as in the body pass.
-	const auto index=(reinterpret_cast<std::uintptr_t>(vox)>>4) ^ (unsigned(key)*2654435761u) ^ unsigned(frame);
+	// Mix upper frame bits too. XORing the low five bits of the body key
+	// directly with the frame can evict the preceding rotor pose every tick.
+	const auto index=(reinterpret_cast<std::uintptr_t>(vox)>>4) ^ (unsigned(key)*2654435761u>>23) ^ unsigned(frame);
 	auto& slot=slots[index%slots.size()];
 	if (slot.generation!=sunGeneration || slot.model!=vox || slot.motion!=model.MotLib ||
 		slot.frame!=frame || slot.minutes!=minutes || std::memcmp(&matrix,&slot.matrix,sizeof(matrix))) {
@@ -2846,6 +2848,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 #endif
 
+#if defined(YR_X64_DX11)
+	const int poseKey=key;
+#endif
 	if (key != -1) {
 		key = (key << 5) | (frame & 0x1f);
 	}
@@ -2914,6 +2919,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	};
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
 		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
+		// Only the hull uses the locomotor key. Turrets and barrels have
+		// independent facing keys, and charge stages explicitly opt out.
+		if (partKey!=-1 && (&voxel==&drawclass->Voxel || &voxel==&drawclass->SpawnAltVoxel))
+			partKey=YR::Display::Animated_Voxel_Key(poseKey,partFrame);
 		if (canProject) {
 			parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags};
 			return;
