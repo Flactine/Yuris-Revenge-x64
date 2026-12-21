@@ -311,6 +311,17 @@ int main(int argc, char** argv)
     shadowTint = 0x7bef;
     LightingPanel panel;
     panel.Toggle();
+    auto saved=panel.Current();
+    unsigned savedFlags=0;
+    auto storeSetting=[&](const char* key,const char* value) {
+        if (!std::strcmp(key,"Daylight.Hour")) savedFlags|=1;
+        if (!std::strcmp(key,"DynamicBuildingShadows") && !std::strcmp(value,"yes")) savedFlags|=2;
+        if (!std::strcmp(key,"Bloom.Intensity") && !std::strcmp(value,"0.4")) savedFlags|=4;
+        if (!std::strcmp(key,"Water.ReflectionStrength") && !std::strcmp(value,"1")) savedFlags|=8;
+        if (!std::strcmp(key,"SMAA") && !std::strcmp(value,"yes")) savedFlags|=16;
+        if (!std::strcmp(key,"Daylight.Auto") && !std::strcmp(value,"yes")) savedFlags|=32;
+        return true;
+    };
     panel.Layout(0,0,640,480,14);
     CHECK(!panel.Contains(0,0) && !sunLight.Tint());
     CHECK(panel.Count()==8 && panel.Contains(panel.End(),panel.Top()+7*panel.step));
@@ -321,6 +332,7 @@ int main(int argc, char** argv)
     CHECK(sunLight.automatic && sunLight.enabled && panel.Value(7)==1.f);
     sunLight.Update(210);
     CHECK(sunLight.minutes==721 && sunLight.ShadowMinutes()==720);
+    CHECK(panel.SaveChanges(saved,storeSetting) && savedFlags==32 && !panel.pending);
     sunLight.Update(210);
     CHECK(sunLight.minutes==721);
     panel.Press(panel.Track(),panel.Top()+7*panel.step);
@@ -385,7 +397,10 @@ int main(int argc, char** argv)
     panel.Press(panel.End(),panel.Top());
     panel.Press(panel.Track(),panel.Top()+4*panel.step);
     CHECK(panel.page==3 && surfaceSettings.relief==1 && surfaceSettings.smaa);
+    CHECK(panel.pending && !panel.ReadyToSave());
+    CHECK(panel.SaveChanges(saved,storeSetting) && savedFlags==62);
     panel.Press(panel.End(),panel.y);
+    CHECK(panel.SaveChanges(saved,storeSetting) && !saved.surface.smaa && !saved.bloom.enabled && !saved.water);
     CHECK(!surfaceSettings.Ground() && !surfaceSettings.smaa);
     CHECK(!waterSettings.enabled && !sunLight.enabled && !sunLight.shadows && !bloomSettings.enabled);
     panel.Toggle();

@@ -956,6 +956,7 @@ void GScreenClass::Render(void)
 #endif
 #if defined(YR_X64_DX11)
 	Begin_Cinema_Frame();
+	if (YR::Display::lightingPanel.ReadyToSave()) YR::Display::Save_Lighting_Settings();
 	const bool drawTactical = !FUN_0053BAE0();
 	if (YR::Display::Battlefield_Active()) {
 		// The radar and sliding strip own snapshots. Text layers are rebuilt below.

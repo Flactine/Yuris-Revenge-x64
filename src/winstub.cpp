@@ -344,6 +344,9 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured());
 	}
 	auto& lighting = YR::Display::lightingPanel;
+	if (hwnd == MainWindow && lighting.pending &&
+		(message == WM_CLOSE || message == WM_KILLFOCUS || message == WM_DESTROY))
+		YR::Display::Save_Lighting_Settings();
 	if (hwnd == MainWindow && (message == WM_KEYDOWN || message == WM_KEYUP) &&
 		(lighting.open || wParam == VK_HOME) && GameInFocus && GameActive && ScenarioActive &&
 		TacticalActive && !SpecialDialog && !WS_Top_Window() && !Game::IsMoviePlaying() &&
@@ -351,7 +354,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		const bool down = message == WM_KEYDOWN;
 		if (wParam == VK_HOME && ctrl == YR::Spawn::Replay::Playing() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
-			if (down && !(lParam & (1L<<30))) { lighting.Toggle(); Map.Flag_To_Redraw(); }
+			if (down && !(lParam & (1L<<30))) {
+				lighting.Toggle();
+				if (!lighting.open) YR::Display::Save_Lighting_Settings();
+				Map.Flag_To_Redraw();
+			}
 			return 0;
 		}
 		if (lighting.open && !ctrl && down && wParam >= VK_LEFT && wParam <= VK_DOWN) {
@@ -405,6 +412,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		YR::Display::Cancel_Grid_Control();
 		if (lighting.held) {
 			lighting.held = lighting.dragging = false;
+			YR::Display::Save_Lighting_Settings();
 			if (GetCapture() == hwnd) ReleaseCapture();
 		}
 #endif
@@ -426,6 +434,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			}
 			if (message == WM_LBUTTONUP) {
 				lighting.held = lighting.dragging = false;
+				YR::Display::Save_Lighting_Settings();
 				if (GetCapture() == hwnd) ReleaseCapture();
 			}
 			return 0;

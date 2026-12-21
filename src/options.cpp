@@ -84,6 +84,22 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 #endif
 
 extern CCINIClass RA2MDINI;
+#if defined(YR_X64_DX11)
+namespace YR::Display {
+static thread_local LightingPanel::Snapshot savedLighting{};
+void Save_Lighting_Settings()
+{
+	// Patch the affected keys only. Keep the engine's copy current as later
+	// option and session saves serialize RA2MDINI again.
+	lightingPanel.SaveChanges(savedLighting,[](const char* key,const char* value) {
+		RA2MDINI.Put_String("Video",key,value);
+		if (WritePrivateProfileStringA("Video",key,value,".\\RA2MD.INI")) return true;
+		DebugString("Failed to save RA2MD.INI [Video] %s (error %lu)\n",key,GetLastError());
+		return false;
+	});
+}
+}
+#endif
 extern AudioAttribs * AudioVoiceAttribs;
 extern AudioAttribs * AudioScoreAttribs;
 extern AudioAttribs * AudioSoundAttribs;
@@ -368,6 +384,10 @@ void OptionsClass::Load_Settings(void)
 		float(RA2MDINI.Get_Float("Video", "Water.Speed", 1.0)),
 		RA2MDINI.Get_Bool("Video", "Water.Reflections", true)
 			? float(RA2MDINI.Get_Float("Video", "Water.ReflectionStrength", 0.55)) : 0.f);
+#if defined(YR_X64_DX11)
+	YR::Display::savedLighting=YR::Display::lightingPanel.Current();
+	YR::Display::lightingPanel.pending=false;
+#endif
 #endif
 
 	Set_Sound_Volume(RA2MDINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);

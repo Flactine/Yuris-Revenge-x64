@@ -4,6 +4,8 @@
 #include "bloom_settings.h"
 #include "local_lights.h"
 #include "water_settings.h"
+#include <chrono>
+#include <charconv>
 
 namespace YR::Display {
 
@@ -91,6 +93,66 @@ struct LightingPanel {
         float waves, rate, reflection;
         SurfaceSettings surface;
     } before{};
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point changedAt{};
+    bool pending{};
+    void Edited() noexcept { pending=true; changedAt=Clock::now(); }
+    bool ReadyToSave() const noexcept
+    {
+        return pending && !held && !dragging &&
+            (!open || Clock::now()-changedAt >= std::chrono::milliseconds(300));
+    }
+    Snapshot Current() const
+    {
+        return {local,strength,sunLight,Get_Bloom_Settings(),waterSettings.enabled.load(),
+            waterSettings.waves.load(),waterSettings.speed.load(),waterSettings.reflection.load(),surfaceSettings};
+    }
+    // Only commit changed controls, including switches enabled implicitly by a slider.
+    // The simulation clock advances independently of the user's selected start hour.
+    template<class Write>
+    bool SaveChanges(Snapshot& saved, Write write)
+    {
+        if (!pending) return true;
+        const auto now=Current();
+        bool ok=true;
+        const auto put=[&](const char* key, auto oldValue, auto value) {
+            if (oldValue==value) return;
+            char text[32]{};
+            if constexpr (std::is_same_v<decltype(value),bool>) {
+                if (!write(key,value ? "yes" : "no")) ok=false;
+            } else {
+                const auto result=std::to_chars(text,text+sizeof(text)-1,value);
+                if (result.ec!=std::errc{} || !write(key,text)) ok=false;
+            }
+        };
+        put("DynamicLighting",saved.local,now.local);
+        put("DynamicLighting.Intensity",saved.strength,now.strength);
+        put("Daylight",saved.sun.enabled,now.sun.enabled);
+        put("Daylight.Hour",saved.sun.startMinutes/60.f,now.sun.startMinutes/60.f);
+        put("Daylight.Auto",saved.sun.automatic,now.sun.automatic);
+        put("Daylight.Speed",saved.sun.speed/4.f,now.sun.speed/4.f);
+        put("DynamicBuildingShadows",saved.sun.shadows,now.sun.shadows);
+        put("DynamicBuildingShadows.Opacity",saved.sun.opacity,now.sun.opacity);
+        put("Bloom",saved.bloom.enabled,now.bloom.enabled);
+        put("Bloom.Intensity",saved.bloom.intensity,now.bloom.intensity);
+        put("Bloom.Threshold",saved.bloom.threshold,now.bloom.threshold);
+        put("Bloom.Knee",saved.bloom.knee,now.bloom.knee);
+        put("Bloom.Exposure",saved.bloom.exposure,now.bloom.exposure);
+        put("Bloom.Levels",saved.bloom.levels,now.bloom.levels);
+        put("DynamicWater",saved.water,now.water);
+        put("Water.WaveStrength",saved.waves,now.waves);
+        put("Water.Speed",saved.rate,now.rate);
+        put("Water.Reflections",saved.reflection>0,now.reflection>0);
+        put("Water.ReflectionStrength",saved.reflection,now.reflection);
+        put("Terrain.Relief",saved.surface.relief,now.surface.relief);
+        put("Terrain.AO",saved.surface.ao,now.surface.ao);
+        put("CloudShadow",saved.surface.clouds,now.surface.clouds);
+        put("Voxel.Gloss",saved.surface.metal,now.surface.metal);
+        put("SMAA",saved.surface.smaa,now.surface.smaa);
+        pending=false; // Retry a failed write on the next edit, never on every frame.
+        if (ok) saved=now;
+        return ok;
+    }
 
     int Count() const { return page == 0 ? rows : page == 1 ? 6 : page == 2 ? 4 : 5; }
     int Track() const { return x + 114; }
@@ -120,8 +182,7 @@ struct LightingPanel {
         open = !open;
         width = height = 0;
         dragging = false;
-        if (open) before = {local,strength,sunLight,Get_Bloom_Settings(),waterSettings.enabled.load(),
-            waterSettings.waves.load(),waterSettings.speed.load(),waterSettings.reflection.load(),surfaceSettings};
+        if (open) before = Current();
     }
     void Reset()
     {
@@ -132,6 +193,7 @@ struct LightingPanel {
         surfaceSettings = before.surface;
         Set_Bloom_Settings(before.bloom);
         waterSettings.Configure(before.water,before.waves,before.rate,before.reflection);
+        Edited();
     }
     float Value(int i) const
     {
@@ -201,6 +263,7 @@ struct LightingPanel {
             sunLight.enabled = true;
         if (page == 1 && row) bloomSettings.enabled = true;
         if (page == 2 && row) waterSettings.enabled = true;
+        Edited();
     }
     void Adjust(int delta) { Set(Position(row)+delta); }
     void Drag(int px)
@@ -228,5 +291,6 @@ struct LightingPanel {
     }
 };
 inline thread_local LightingPanel lightingPanel;
+void Save_Lighting_Settings();
 
 } // namespace YR::Display
