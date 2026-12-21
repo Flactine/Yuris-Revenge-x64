@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$FFmpegRoot
 )
 $ErrorActionPreference = 'Stop'
+& "$PSScriptRoot/test-game-dpi.ps1" -ExecutablePath $ExecutablePath
 $repo = Split-Path -Parent $PSScriptRoot
 $package = Join-Path $repo 'modern/package_x64.ps1'
 $scratch = Join-Path $repo ('build/package check ' + [guid]::NewGuid().ToString('N'))

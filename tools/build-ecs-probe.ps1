@@ -79,7 +79,9 @@ $flags = "/nologo /c /std:c++20 /EHsc /MD /O2 /DNDEBUG /Zc:strictStrings- /DWIN3
 if ($deps.RuntimeDirectory) { $flags += ' /DYR_HAVE_AUDIO_OGG' }
 $compile = @($flags, "/I""$BuildDir/legacy-headers"" /I""$root/modern""",
     "/Fo""$dir/$stem.obj"" ""$root/$source""")
+# The game RC contains the dialogs, but MSBuild embeds the DPI policy separately.
 $link = @('/NOLOGO /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF',
+    "/MANIFEST:EMBED /MANIFESTINPUT:""$root/modern/game/window_pixels.manifest""",
     "/OUT:""$dir/$stem.exe"" ""$dir/$stem.obj"" ""$BuildDir/Release/yr_modern_core.lib""",
     """$BuildDir/modern/game/yr_game_x64.dir/Release/gamemd.res""")
 $link += $objects | Where-Object Name -ne $objectName | ForEach-Object { '"' + $_.FullName + '"' }
@@ -97,4 +99,5 @@ if ($SimdCore) {
 ), [Text.Encoding]::ASCII)
 & "$dir/build.cmd" $dev
 if ($LASTEXITCODE) { throw 'ECS probe build failed' }
+& "$PSScriptRoot/test-game-dpi.ps1" -ExecutablePath "$dir/$stem.exe"
 Write-Output "$dir/$stem.exe"
