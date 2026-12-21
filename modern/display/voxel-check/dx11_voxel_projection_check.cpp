@@ -387,12 +387,41 @@ bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
             && oracle.Part(device, context, atlas, tile, part)
             && oracle.Combined(device, context, atlas, order, input);
     };
-    if (!compare(55)) return false;
+    Dx11VoxelRaster cached;
+    cached.Begin_Atlas_Scene(0);
+    if (!CheckResidentProjection(cached, device, context, {&input, 1}, "forced atlas miss") ||
+        cached.Get_Residency_Stats().atlasBakes) return false;
+    cached.Begin_Atlas_Scene(1);
+    if (!compare(55) || !CheckResidentProjection(cached, device, context, {&input, 1}, "cold page")) return false;
     normals[3] = 4;
     palette[4 * 256 + 10] = 48;
-    if (!compare(56)) return false;
+    if (!compare(56) || !CheckResidentProjection(cached, device, context, {&input, 1}, "relit page")) return false;
+    // Keep the first part hot and project the second at a changed transform.
+    auto other = part;
+    other.layer.origin = FixedXY(8 << 8, 9 << 8);
+    other.sourceX = 8;
+    other.sourceY = 9;
+    other.destX = 20;
+    std::array pair{part, other};
+    input.parts = pair;
+    if (!CheckResidentProjection(cached, device, context, {&input, 1}, "mixed atlas and scratch")) return false;
+    const auto stats = cached.Get_Residency_Stats();
+    if (stats.atlasBakes != 1 || stats.atlasHits != 2 || stats.mixedCompositions != 1) return false;
+    // The scratch projection changes the GPU light tables. Restore the
+    // first palette for the baked part even when both use the same page.
+    auto alternate = palette;
+    alternate[4 * 256 + 10] = 47;
+    pair[1] = pair[0];
+    pair[1].layer.palette = alternate;
+    pair[1].destX = 20;
+    cached.Begin_Atlas_Scene();
+    if (!CheckResidentProjection(cached, device, context, {&input, 1}, "mixed palettes") ||
+        cached.Get_Residency_Stats().mixedCompositions != 2) return false;
+    input.parts = {&part, 1};
+    translation[256 + 48] = 57;
+    if (!CheckResidentProjection(cached, device, context, {&input, 1}, "changed remap")) return false;
     palette[4 * 256 + 10] = 0;
-    if (!compare(0)) return false;
+    if (!compare(0) || !CheckResidentProjection(cached, device, context, {&input, 1}, "transparent page")) return false;
 
     output.fill(123);
     if (Compose(std::span(atlas).first(511), order, input, output)) return false;
@@ -402,7 +431,51 @@ bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
     auto reload = Freeze(layer.bytes);
     part.layer.model = &reload;
     part.layer.bytes = reload->Bytes();
+    cached.Begin_Atlas_Scene();
+    if (!CheckResidentProjection(cached, device, context, {&input, 1}, "reloaded page") ||
+        cached.Get_Residency_Stats().atlasBakes != 2) return false;
     return !Compose(atlas, order, input, output) && std::ranges::all_of(output, [](auto c) { return c == 123; });
+}
+
+bool CheckAtlasLifetime(ID3D11Device& device, ID3D11DeviceContext& context, D3D_DRIVER_TYPE driver)
+{
+    using namespace YR::Display;
+    Fixture model{1, 1, 1, false, false};
+    model.AddColumn(0, {0, 1, 17, 0, 1});
+    auto layer = model.View();
+    auto source = Freeze(layer.bytes);
+    layer.bytes = source->Bytes();
+    layer.model = &source;
+    VoxelProjectionPart part{layer, 0, 0, 256, 256, 0, 0};
+    std::array<std::uint8_t, 256> translation{};
+    translation[17] = 19;
+    VoxelProjectionInput input{};
+    input.indexTranslation = translation;
+    input.parts = {&part, 1};
+    Dx11VoxelRaster raster;
+    const auto draw = [&](unsigned i) {
+        part.layer.origin = FixedXY(i % 256 << 8, i / 256 << 8);
+        raster.Begin_Atlas_Scene(1);
+        return CheckResidentProjection(raster, device, context, {&input, 1}, "atlas page replacement");
+    };
+    for (unsigned i = 0; i < 256; ++i) if (!draw(i)) return false;
+    // Page zero was touched. Page one must be replaced by the next miss.
+    if (!draw(0) || !draw(256) || !draw(0) || !draw(1)) return false;
+    const auto stats = raster.Get_Residency_Stats();
+    if (stats.atlasBakes != 258 || stats.atlasHits != 2 || stats.uploads) return false;
+
+    ComPtr<ID3D11Device> replacement;
+    ComPtr<ID3D11DeviceContext> other;
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+            &replacement, nullptr, &other))) return false;
+    translation[17] = 23;
+    raster.Begin_Atlas_Scene();
+    if (!CheckResidentProjection(raster, *replacement.Get(), *other.Get(), {&input, 1}, "atlas device switch")
+        || raster.Get_Residency_Stats().atlasBakes != 1 || raster.Get_Residency_Stats().atlasHits) return false;
+    std::weak_ptr<const VoxelModel> weak = source;
+    source.reset();
+    return weak.expired();
 }
 
 bool CheckGenerations(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -875,7 +948,10 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
         palette[i*256+7] = 12;
         palette[i*256+8] = 14; // Must not turn a transparent pixel opaque.
     }
-    Dx11VoxelRaster raster;
+    Dx11VoxelRaster raster, cached;
+    auto source = Freeze(layer.bytes);
+    std::array<std::uint8_t, 256> translation{};
+    for (unsigned i = 0; i < translation.size(); ++i) translation[i] = std::uint8_t(i);
     const auto verify = [&](VoxelIncidentLight light, int front, int back) {
         layer.incident = light;
         Output expected{};
@@ -885,6 +961,17 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
             expected[43*256+20+offset] = 13; // Highlight cannot erase an opaque index.
         }
         auto* view = raster.Project(device,context,{&layer,1});
+        if (!view || !Compare(device,context,*view,{&expected,1})) return false;
+        VoxelProjectionPart part{layer, 0, 0, 256, 256, 0, 0};
+        part.layer.bytes = source->Bytes();
+        part.layer.model = &source;
+        VoxelProjectionInput input{};
+        input.indexTranslation = translation;
+        input.parts = {&part, 1};
+        input.incident = light;
+        input.gloss = layer.gloss;
+        cached.Begin_Atlas_Scene();
+        view = cached.Project(device,context,{&input,1});
         return view && Compare(device,context,*view,{&expected,1});
     };
     if (!verify({},11,11) || !verify(right,12,11) || !verify(left,11,12)) return false;
@@ -901,7 +988,7 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
     layer.gloss={};
     if (!verify({},11,11)) return false;
     layer.normalType = 0;
-    return verify(right,11,11);
+    return verify(right,11,11) && cached.Get_Residency_Stats().atlasHits >= 8;
 }
 
 bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -942,7 +1029,12 @@ bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
     window = {};
     if (!window.Append(1,VoxelWindow::MaxBytes) || window.Append(1,0)) return false;
 
-    Dx11VoxelRaster raster;
+    Dx11VoxelRaster raster, cached;
+    auto model = Freeze(p.layer.bytes);
+    for (auto& part : parts) {
+        part.layer.model = &model;
+        part.layer.bytes = model->Bytes();
+    }
     for (int r=1; r<=3; ++r) {
         auto filtered = raw;
         filtered.shadowRadius = r;
@@ -963,7 +1055,11 @@ bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
         const std::array outputs{expected,original};
         auto* view = raster.Project(device,context,pair);
         if (!view || !Compare(device,context,*view,outputs)) return false;
+        cached.Begin_Atlas_Scene();
+        view = cached.Project(device,context,pair);
+        if (!view || !Compare(device,context,*view,outputs)) return false;
     }
+    if (cached.Get_Residency_Stats().atlasBakes != 1 || cached.Get_Residency_Stats().atlasHits != 17) return false;
     raw.shadowRadius = 4;
     return !Is_Valid_Voxel_Projection(raw);
 }
@@ -1126,6 +1222,10 @@ int main(int argc, char** argv)
     }
     if (!CheckShadows(*device.Get(), *context.Get())) {
         std::fputs("Voxel contour, cached shadow or detached shadow mismatch\n", stderr);
+        return 1;
+    }
+    if (!CheckAtlasLifetime(*device.Get(), *context.Get(), hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP)) {
+        std::fputs("Atlas eviction or lifetime check failed.\n", stderr);
         return 1;
     }
     if (!CheckBakedTile(*device.Get(), *context.Get())) {

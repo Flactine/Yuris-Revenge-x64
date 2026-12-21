@@ -174,6 +174,10 @@ public:
     Dx11VoxelRaster();
     ~Dx11VoxelRaster();
 
+    // One budget across every projection range in this scene submission.
+    // Standalone projection and CPU reference checks default to no atlas.
+    void Begin_Atlas_Scene(unsigned budget = 4) { bakeBudget = budget; useAtlas = true; }
+
     // One 256x256 slot per input. The palette index is in the low eight bits.
     // Uses one D3D11 immediate context. The view is borrowed until the next Project.
     ID3D11ShaderResourceView* Project(ID3D11Device& device, ID3D11DeviceContext& context,
@@ -186,12 +190,14 @@ public:
         std::uint64_t uploads{};
         std::uint64_t uploadedBytes{};
         std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
-        std::uint64_t depthHits{};
+        std::uint64_t depthHits{}, atlasBakes{}, atlasHits{}, mixedCompositions{};
     };
     ResidencyStats Get_Residency_Stats() const;
 #endif
 
 private:
+    unsigned bakeBudget{};
+    bool useAtlas{};
     struct State;
     std::unique_ptr<State> state;
 };

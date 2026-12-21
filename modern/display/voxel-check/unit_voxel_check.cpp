@@ -1653,6 +1653,7 @@ int main(int argc, char** argv)
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", "1");
+    SetEnvironmentVariableA("YR_X64_VXL_ATLAS", "1");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;

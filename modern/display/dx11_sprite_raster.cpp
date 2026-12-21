@@ -2451,6 +2451,13 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             !batch.baseColor.Matches(input.width, input.height))) return fail(RasterFailure::MissingOutput);
     batch.completedRevision = 0;
     YR_VXL_ADD(commands,input.commands.size());
+    if (!input.voxels.empty()) {
+        static const bool baked = [] {
+            char value[2]{};
+            return GetEnvironmentVariableA("YR_X64_VXL_ATLAS", value, sizeof(value)) == 1 && value[0] == '1';
+        }();
+        if (baked) batch.voxels.Begin_Atlas_Scene();
+    }
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&
         !CreateRasterProgram<false>(device, "RasterAntialias", batch.antialiasShader.GetAddressOf()))

@@ -108,6 +108,7 @@ DynamicLighting=yes
 DynamicBuildingShadows={shadows}
 SMAA=yes
 [Options]
+DisableEdgeScrolling=yes
 GameSpeed=1
 DetailLevel=2
 """, encoding="ascii")
@@ -215,7 +216,7 @@ def report(args, out, stopped=None):
     if not stopped and len(frames) != args.frames:
         stopped = "FPS limit" if "ZEP benchmark: below" in log else "Interrupted"
     counters = read_csv(out / "vxl-counters.csv") if (out / "vxl-counters.csv").exists() else []
-    result = dict(scene=args.scene, gpu_preference=args.gpu, share_models=args.share_models,
+    result = dict(scene=args.scene, gpu_preference=args.gpu, share_models=args.share_models, atlas=args.atlas,
                   status=stopped or "finished", requested_ticks=args.frames,
                   saved_ticks=len(frames), count=args.count, size=[args.width, args.height], shadows=not args.no_shadows,
                   exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
@@ -251,10 +252,16 @@ def validate(args, result, counters, log):
     shared = result["vxl"]["mean_per_tick"].get("shared_model_bytes", 0)
     if bool(shared) != args.share_models:
         raise ValueError("VXL sharing counters do not match --share-models. Check the benchmark build.")
+    baked = result["vxl"]["mean_per_tick"].get("baked_parts", 0)
+    if bool(baked) != args.atlas:
+        raise ValueError("No atlas use or unexpected atlas activity. Check --atlas and the benchmark build.")
     if args.scene != "zep":
         if (checkpoints[0]["live"] != args.count or last["live"] != args.count or
                 last["tick"] != args.frames or last["moved_xy"] or last["orders"] or last["airborne"]):
             raise ValueError("Invalid stationary tank cohort. Check zep-checkpoints.csv")
+        visible = checkpoints[0]["in_view"]
+        if not visible or any(row["in_view"] != visible for row in checkpoints):
+            raise ValueError("Camera drift changed the visible benchmark cohort.")
         headings = result["vxl"]["headings"]
         if args.scene != "static" and headings["turret"]["observed"] < 2:
             raise ValueError("No turret rotation observed")
@@ -279,6 +286,7 @@ def main():
     parser.add_argument("--exe", type=Path, required=True, help="YR_ZEP_BENCHMARK=ON executable")
     parser.add_argument("--gpu", choices=("high-performance", "power-saving"), default="high-performance",
                         help="DXGI preference, applied only to the benchmark subprocess")
+    parser.add_argument("--atlas", action="store_true", help="enable the experimental VXL atlas and shared models")
     parser.add_argument("--share-models", action="store_true", help="enable shared immutable VXL models")
     parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
     parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff or synthetic 32-heading pose load")
@@ -291,6 +299,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("build/zep-results"))
     parser.add_argument("--timeout", type=int, default=420)
     args = parser.parse_args()
+    args.share_models |= args.atlas
     if not 1 <= args.count <= 1000 or not 30 <= args.frames <= 1200:
         parser.error("expected 1..1000 units and 30..1200 frames")
     if not 0 <= args.min_fps <= 60:
@@ -309,6 +318,7 @@ def main():
         setup(args, root)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YR_")}
         env["YR_X64_GPU_PREFERENCE"] = args.gpu
+        env["YR_X64_VXL_ATLAS"] = "1" if args.atlas else "0"
         env["YR_X64_VXL_SHARED_MODELS"] = "1" if args.share_models else "0"
         env["YR_ZEP_BENCH_SCENE"] = str(SCENES.index(args.scene))
         env["YR_ZEP_BENCH_FRAMES"] = str(args.frames)

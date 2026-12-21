@@ -4,8 +4,8 @@
 #include "dx11_voxel_raster.h"
 #include <cstring>
 
-// V2 offline reference. Store the winning sample, not its lit palette
-// value. Nothing here serializes model data or changes the live renderer.
+// Store the winning sample before lighting. Offline validation and the
+// opt-in DX11 atlas share this decoder. No model or tile is serialized.
 namespace YR::Display::VoxelBake {
 
 struct Texel {
