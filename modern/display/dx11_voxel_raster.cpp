@@ -13,6 +13,7 @@
 #include <cstring>
 #include <list>
 #include <new>
+#include <unordered_map>
 #include <utility>
 
 namespace YR::Display {
@@ -666,7 +667,8 @@ struct Dx11VoxelRaster::State {
     struct Model {
         ModelSample sample;
         unsigned size;
-        std::unique_ptr<const std::uint8_t[]> bytes;
+        VoxelModelHandle source;
+        std::unique_ptr<const std::uint8_t[]> bytes; // Unregistered spans only.
         ComPtr<ID3D11ShaderResourceView> view;
         std::uint64_t generation;
     };
@@ -701,6 +703,9 @@ struct Dx11VoxelRaster::State {
     ComPtr<ID3D11Buffer> shadows;
     std::array<std::weak_ptr<const VoxelShadowProjection>, ShadowSlots> shadowKeys;
     std::list<Model> models; // Most recently dispatched model first.
+    // The list pins each generation until eviction. Splicing preserves
+    // iterators, so registered models require no sampling, search or memcmp.
+    std::unordered_map<const VoxelModel*, std::list<Model>::iterator> resident;
     std::array<std::uint8_t, lightingBytes> lightingData{};
     unsigned modelBytes = 0;
     unsigned outputCapacity = 0;
@@ -748,17 +753,24 @@ struct Dx11VoxelRaster::State {
         return SUCCEEDED(device->CreateShaderResourceView(&buffer, &desc, view.GetAddressOf()));
     }
 
-    ID3D11ShaderResourceView* ModelView(std::span<const std::uint8_t> bytes)
+    ID3D11ShaderResourceView* ModelView(std::span<const std::uint8_t> bytes, const VoxelModelHandle* source = nullptr)
     {
         const auto size = static_cast<unsigned>(bytes.size());
-        const auto sample = SampleModel(bytes);
-        // Queue storage can change addresses or be overwritten. Sampled words
-        // narrow the search, then the owned snapshot verifies every byte.
-        const auto match = std::ranges::find_if(models, [&](const Model& model) {
-            if (model.size != size || model.sample != sample) return false;
-            YR_VXL_ADD(model_compare_bytes,size);
-            return std::memcmp(model.bytes.get(), bytes.data(), size) == 0;
-        });
+        ModelSample sample{};
+        auto match = models.end();
+        if (source) {
+            const auto found = resident.find(source->get());
+            if (found != resident.end()) match = found->second;
+        } else {
+            // Mutable or external spans retain the full comparison. Never
+            // alias their contents with a registered resource generation.
+            sample = SampleModel(bytes);
+            match = std::ranges::find_if(models, [&](const Model& model) {
+                if (model.source || model.size != size || model.sample != sample) return false;
+                YR_VXL_ADD(model_compare_bytes,size);
+                return std::memcmp(model.bytes.get(), bytes.data(), size) == 0;
+            });
+        }
         if (match != models.end()) {
             YR_VXL_ADD(model_hits,1);
             models.splice(models.begin(), models, match);
@@ -769,15 +781,19 @@ struct Dx11VoxelRaster::State {
         const auto aligned = AlignRawBytes(size);
         while (models.size() >= MaxResidentModels || modelBytes + aligned > MaxResidentModelBytes) {
             modelBytes -= AlignRawBytes(models.back().size);
+            if (models.back().source) resident.erase(models.back().source.get());
             models.pop_back();
         }
 
         try {
-            auto snapshot = std::make_unique_for_overwrite<std::uint8_t[]>(aligned);
-            std::memcpy(snapshot.get(), bytes.data(), size);
-            std::fill_n(snapshot.get() + size, aligned - size, 0);
+            std::unique_ptr<std::uint8_t[]> snapshot;
+            if (!source) {
+                snapshot = std::make_unique_for_overwrite<std::uint8_t[]>(aligned);
+                std::memcpy(snapshot.get(), bytes.data(), size);
+                std::fill_n(snapshot.get() + size, aligned - size, 0);
+            }
             ComPtr<ID3D11Buffer> buffer;
-            if (!MakeRawBuffer(aligned, snapshot.get(), buffer)) return nullptr;
+            if (!MakeRawBuffer(aligned, source ? bytes.data() : snapshot.get(), buffer)) return nullptr;
             YR_VXL_ADD(model_upload_bytes,aligned);
 #ifdef YR_DX11_VOXEL_CHECK
             ++modelUploads;
@@ -785,7 +801,16 @@ struct Dx11VoxelRaster::State {
 #endif
             ComPtr<ID3D11ShaderResourceView> view;
             if (!MakeRawView(*buffer.Get(), aligned, view)) return nullptr;
-            models.push_front({sample, size, std::move(snapshot), std::move(view), ++nextModel});
+            models.push_front({sample, size, source ? *source : VoxelModelHandle{},
+                std::move(snapshot), std::move(view), ++nextModel});
+            if (source) {
+                try {
+                    resident.emplace(source->get(), models.begin());
+                } catch (const std::bad_alloc&) {
+                    models.pop_front();
+                    return nullptr;
+                }
+            }
         } catch (const std::bad_alloc&) {
             return nullptr;
         }
@@ -919,7 +944,7 @@ struct Dx11VoxelRaster::State {
         if (input.depth.enabled && !depthKernel) {
             if (!CreateRasterProgram<true>(*device.Get(), "ProjectDepth", depthKernel.GetAddressOf())) return false;
         }
-        auto* model = ModelView(input.bytes);
+        auto* model = ModelView(input.bytes, input.SourceModel());
         if (!model) return false;
         if (input.lighting) UpdateLighting(context, input);
         const bool directional = input.lighting && (incident.Active() || gloss.strength > 0);

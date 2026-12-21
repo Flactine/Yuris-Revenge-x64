@@ -234,6 +234,52 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
 }
 
 enum class Bands { Normal, Both, Ground, Vertical };
+bool Check_Snapshot_Lifetime(const MotionLibrary& motion)
+{
+    const auto matrix = Get_Isometric_View_Matrix();
+    BarrelPixels before{}, after{};
+    std::weak_ptr<const VoxelModel> lifetime;
+    std::shared_ptr<const VoxelProjectionInput> saved;
+    {
+        CCFileClass file("HTNK.VXL");
+        VoxelLibrary model(file);
+        UnitVoxelProjection pose(false);
+        if (!Begin_Voxel_Part(model, motion, 0, matrix)
+            || !pose.Add_Prepared(model, {128,128}, Rect(0,0,256,256), &matrix)) return false;
+        std::array<unsigned char, 256> translation{};
+        for (unsigned i = 0; i < translation.size(); ++i) translation[i] = static_cast<unsigned char>(i);
+        const auto input = pose.View(translation.data());
+        const auto& layer = input.parts.front().layer;
+        if (!layer.SourceModel()) return false;
+        lifetime = *layer.model;
+        saved = Own_Clipped_Unit(input);
+        const auto& queued = saved->parts.front().layer;
+        if (!queued.SourceModel() || queued.bytes.data() != layer.bytes.data()
+            || queued.model == layer.model || saved->indexTranslation.data() == translation.data()) return false;
+        // An unregistered or re-pointed span still needs a full snapshot.
+        auto borrowed = layer;
+        std::vector<std::uint8_t> mutableBytes(layer.bytes.begin(), layer.bytes.end());
+        borrowed.bytes = mutableBytes;
+        auto fallback = Own_Clipped_Unit(borrowed);
+        if (fallback->model || fallback->bytes.data() == mutableBytes.data()) return false;
+        mutableBytes[0] ^= 1;
+        if (!std::ranges::equal(fallback->bytes, layer.bytes)) return false;
+        Replay_Voxel_Projection(*saved, before);
+        if (std::ranges::none_of(before, [](auto color){ return color != 0; })) return false;
+
+        // Reusing the same library with a different VXL must not redirect a
+        // queued contour. Even a second read of the original is a new load.
+        CCFileClass replacement("HTNKBARL.VXL");
+        if (!model.Read_File(replacement, 0) || lifetime.expired()) return false;
+        model.Clear();
+        if (!queued.SourceModel()) return false;
+    }
+    Replay_Voxel_Projection(*saved, after);
+    if (before != after) return false;
+    saved.reset();
+    return lifetime.expired();
+}
+
 bool Check_Secondary_Bindings(const MotionLibrary& motion)
 {
     UnitVoxelPoseCacheCheck::Pair<VoxelIndexClass> index;
@@ -1474,6 +1520,7 @@ int main(int argc, char** argv)
     if (!SetCurrentDirectoryA(argv[2])) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", "1");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -1559,6 +1606,11 @@ int main(int argc, char** argv)
     HouseClass owner(country);
     owner.Scheme = ColorSchemes.Count() - 1;
     PlayerPtr = &owner;
+    if (!Check_Snapshot_Lifetime(*type.Voxel.MotLib)) {
+        std::fputs("VXL snapshot did not survive model reload or release its generation\n", stderr);
+        return 1;
+    }
+    std::printf("PASS %s: queued VXL replay through reload and destruction.\n", argv[1]);
     if (!Check_Secondary_Bindings(*type.Voxel.MotLib)) {
         std::fputs("Secondary model or index binding lost its first pose or survived reuse\n", stderr);
         return 1;

@@ -78,16 +78,19 @@ struct OwnedVoxelProjection {
         if (input.shadow) return; // Already immutable, including the first contour.
         auto size = rawBytes + input.indexTranslation.size();
         const std::uint8_t* lastPalette = nullptr;
-        const auto countLighting = [&](const VoxelProjectionInput& layer) {
+        // Reuse the existing bounded part passes. The submission window
+        // still charges the full logical size, even when no bytes are copied.
+        const auto countStorage = [&](const VoxelProjectionInput& layer) {
+            if (layer.SourceModel()) size -= layer.bytes.size();
             if (!layer.lighting) return;
             size += layer.normalShades.size();
             if (layer.palette.data() == lastPalette) return;
             size += layer.palette.size();
             lastPalette = layer.palette.data();
         };
-        countLighting(input);
-        for (const auto& part : input.parts) countLighting(part.layer);
-        storage = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+        if (input.parts.empty()) countStorage(input);
+        else for (const auto& part : input.parts) countStorage(part.layer);
+        if (size) storage = std::make_unique_for_overwrite<std::uint8_t[]>(size);
         YR_VXL_ADD(snapshot_bytes,size);
 
         auto* cursor = storage.get();
@@ -99,8 +102,15 @@ struct OwnedVoxelProjection {
             source = {cursor, source.size()};
             cursor += source.size();
         };
-        const auto bind = [&](VoxelProjectionInput& layer) {
-            copy(layer.bytes);
+        const auto bind = [&](VoxelProjectionInput& layer, unsigned index) {
+            if (const auto* source = layer.SourceModel()) {
+                models[index] = *source;
+                layer.model = &models[index];
+                YR_VXL_ADD(shared_model_bytes, layer.bytes.size());
+            } else {
+                layer.model = nullptr;
+                copy(layer.bytes);
+            }
             if (layer.lighting) {
                 copy(layer.normalShades);
                 if (layer.palette.data() != lastPalette) {
@@ -116,12 +126,13 @@ struct OwnedVoxelProjection {
             }
         };
         if (input.parts.empty()) {
-            bind(projection);
+            bind(projection, 0);
         } else {
+            projection.model = nullptr;
             copy(projection.indexTranslation);
             for (unsigned i = 0; i < layerCount; ++i) {
                 parts[i] = input.parts[i];
-                bind(parts[i].layer);
+                bind(parts[i].layer, i);
             }
             projection.parts = {parts.data(), layerCount};
         }
@@ -131,6 +142,7 @@ struct OwnedVoxelProjection {
     OwnedVoxelProjection& operator=(const OwnedVoxelProjection&) = delete;
 
     std::unique_ptr<std::uint8_t[]> storage;
+    std::array<VoxelModelHandle, Dx11VoxelRaster::MaxParts> models;
     std::array<VoxelProjectionPart, Dx11VoxelRaster::MaxParts> parts;
     VoxelProjectionInput projection;
     unsigned x;

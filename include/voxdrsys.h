@@ -107,11 +107,17 @@ struct VoxelRenderOrientation {
 
 extern VoxelRenderOrientation VoxelRenderOrientations[VOXEL_BOUNDS_COUNT];
 
+#if defined(YR_X64_DX11)
+typedef const unsigned char VoxelColumnByte;
+#else
+typedef unsigned char VoxelColumnByte;
+#endif
+
 struct VoxelFuncArgumentStruct {
 
-	unsigned char * StartOffset;
-	unsigned char * EndOffset;
-	unsigned char * DataOffset;
+	VoxelColumnByte * StartOffset;
+	VoxelColumnByte * EndOffset;
+	VoxelColumnByte * DataOffset;
 
 	int StartIndex;
 

@@ -16,7 +16,8 @@ class FileClass;
 class Vector3;
 
 #if defined(YR_X64_DX11)
-namespace YR::Display { struct VoxelProjectionInput; }
+#include <memory>
+namespace YR::Display { struct VoxelProjectionInput; class VoxelModel; }
 #endif
 
 class VoxelLibrary
@@ -34,11 +35,11 @@ class VoxelLibrary
 		struct LayerInfoStruct
 		{
 
-			unsigned char * StartOffset;
+			VoxelColumnByte * StartOffset;
 
-			unsigned char * EndOffset;
+			VoxelColumnByte * EndOffset;
 
-			unsigned char * DataOffset;
+			VoxelColumnByte * DataOffset;
 
 			float Scale;
 
@@ -98,7 +99,10 @@ class VoxelLibrary
 		int DataSize;
 		LayerStruct * LayerHeaders;
 		LayerInfoStruct * LayerInfos;
-		unsigned char * Data;
+		VoxelColumnByte * Data;
+#if defined(YR_X64_DX11)
+		std::shared_ptr<const YR::Display::VoxelModel> Model;
+#endif
 };
 
 void Precalculate_Normal_Lookup(Vector3 const & light, int normal_type);

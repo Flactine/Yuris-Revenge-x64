@@ -44,10 +44,13 @@ inline bool SameBytes(std::span<const std::uint8_t> a, std::span<const std::uint
 
 inline bool SameLayer(const VoxelProjectionInput& a, const VoxelProjectionInput& b)
 {
+    const auto* left = a.SourceModel();
+    const auto* right = b.SourceModel();
+    if ((left || right) && (!left || !right || *left != *right)) return false;
     return VoxelLayerTransform::From(a) == VoxelLayerTransform::From(b) &&
         a.lighting == b.lighting && (!a.lighting ||
             (SameBytes(a.normalShades, b.normalShades) && SameBytes(a.palette, b.palette))) &&
-        SameBytes(a.bytes, b.bytes);
+        (left || SameBytes(a.bytes, b.bytes));
 }
 
 inline bool SameLight(VoxelIncidentLight a, VoxelIncidentLight b)

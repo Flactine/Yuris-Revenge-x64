@@ -324,7 +324,51 @@ bool CheckModelReuse(ID3D11Device& device, ID3D11DeviceContext& context, D3D_DRI
     return true;
 }
 
-bool CheckModelCountLimit(ID3D11Device& device, ID3D11DeviceContext& context)
+YR::Display::VoxelModelHandle Freeze(std::span<const std::uint8_t> bytes)
+{
+    return YR::Display::VoxelModel::Read(static_cast<unsigned>(bytes.size()), [&](auto* dst) {
+        std::memcpy(dst, bytes.data(), bytes.size());
+        return true;
+    });
+}
+
+bool CheckGenerations(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    static_assert(!VoxelModel::AllowsDiskCache);
+    Fixture model{1, 1, 1, false, false};
+    model.AddColumn(0, {0, 1, 10, 3, 1});
+    model.data.resize(1023);
+    auto old = model.View();
+    auto first = Freeze(old.bytes), reload = Freeze(old.bytes);
+    old.model = &first;
+    old.bytes = first->Bytes();
+    auto turned = old;
+    turned.origin = FixedXY(0x2700, 0x3500);
+    auto next = old;
+    next.model = &reload;
+    next.bytes = reload->Bytes();
+    // Copying an input then changing the byte range must revoke the shortcut.
+    auto external = old;
+    external.bytes = model.data;
+    model.data[external.columnData + 2] = 127;
+    auto truncated = old;
+    truncated.bytes = old.bytes.first(1022);
+    if (!old.SourceModel() || external.SourceModel() || truncated.SourceModel()
+        || VoxelPose::SameLayer(old, next) || !VoxelPose::SameLayer(old, old)) return false;
+    std::weak_ptr<const VoxelModel> lifetime = first;
+    {
+        Dx11VoxelRaster raster;
+        const std::array inputs{old, turned, next, external, old};
+        if (!CheckResidentProjection(raster, device, context, inputs, "multiple VXL generations")
+            || !CheckResidencyStats(raster, 3, 3072, 3, 3072, "multiple VXL generations")) return false;
+        first.reset();
+        if (lifetime.expired()) return false;
+    }
+    return lifetime.expired();
+}
+
+bool CheckModelCountLimit(ID3D11Device& device, ID3D11DeviceContext& context, bool registered)
 {
     constexpr auto limit = Dx11VoxelRaster::MaxResidentModels;
     Fixture model{1, 1, 1, false, false};
@@ -333,10 +377,16 @@ bool CheckModelCountLimit(ID3D11Device& device, ID3D11DeviceContext& context)
     const unsigned aligned = (static_cast<unsigned>(input.bytes.size()) + 3u) & ~3u;
     std::vector<std::vector<std::uint8_t>> bytes(limit + 1, model.data);
     std::vector<VoxelProjectionInput> inputs(limit + 1, input);
+    std::vector<YR::Display::VoxelModelHandle> owners(limit + 1);
     for (unsigned i = 0; i <= limit; ++i) {
         bytes[i][0] = static_cast<std::uint8_t>(i);
         bytes[i][input.columnData + 2] = static_cast<std::uint8_t>(i % 251 + 1);
         inputs[i].bytes = bytes[i];
+        if (registered) {
+            owners[i] = Freeze(bytes[i]);
+            inputs[i].bytes = owners[i]->Bytes();
+            inputs[i].model = &owners[i];
+        }
     }
 
     Dx11VoxelRaster raster;
@@ -1003,7 +1053,9 @@ int main(int argc, char** argv)
         std::fputs("Voxel contour, cached shadow or detached shadow mismatch\n", stderr);
         return 1;
     }
-    if (!CheckModelCountLimit(*device.Get(), *context.Get())) return 1;
+    if (!CheckGenerations(*device.Get(), *context.Get())) return 1;
+    if (!CheckModelCountLimit(*device.Get(), *context.Get(), false)) return 1;
+    if (!CheckModelCountLimit(*device.Get(), *context.Get(), true)) return 1;
     if (!CheckModelByteLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckScene(*device.Get(), *context.Get())) return 1;
     if (!CheckLayeredPart(*device.Get(), *context.Get())) {

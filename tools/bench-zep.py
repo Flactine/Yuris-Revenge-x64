@@ -215,7 +215,8 @@ def report(args, out, stopped=None):
     if not stopped and len(frames) != args.frames:
         stopped = "FPS limit" if "ZEP benchmark: below" in log else "Interrupted"
     counters = read_csv(out / "vxl-counters.csv") if (out / "vxl-counters.csv").exists() else []
-    result = dict(scene=args.scene, gpu_preference=args.gpu, status=stopped or "finished", requested_ticks=args.frames,
+    result = dict(scene=args.scene, gpu_preference=args.gpu, share_models=args.share_models,
+                  status=stopped or "finished", requested_ticks=args.frames,
                   saved_ticks=len(frames), count=args.count, size=[args.width, args.height], shadows=not args.no_shadows,
                   exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
                   checkpoints=checkpoints, first_tick_ms=frames[0]["frame_us"] / 1000,
@@ -247,6 +248,9 @@ def validate(args, result, counters, log):
         raise ValueError("Incomplete VXL telemetry. Check the benchmark build and GPU timing.")
     if not result["vxl"]["mean_per_tick"]["projection_slots"]:
         raise ValueError("No VXL projections. Check renderer and camera.")
+    shared = result["vxl"]["mean_per_tick"].get("shared_model_bytes", 0)
+    if bool(shared) != args.share_models:
+        raise ValueError("VXL sharing counters do not match --share-models. Check the benchmark build.")
     if args.scene != "zep":
         if (checkpoints[0]["live"] != args.count or last["live"] != args.count or
                 last["tick"] != args.frames or last["moved_xy"] or last["orders"] or last["airborne"]):
@@ -275,6 +279,7 @@ def main():
     parser.add_argument("--exe", type=Path, required=True, help="YR_ZEP_BENCHMARK=ON executable")
     parser.add_argument("--gpu", choices=("high-performance", "power-saving"), default="high-performance",
                         help="DXGI preference, applied only to the benchmark subprocess")
+    parser.add_argument("--share-models", action="store_true", help="enable shared immutable VXL models")
     parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
     parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff or synthetic 32-heading pose load")
     parser.add_argument("--count", type=int, default=100, help="1..1000 (default 100)")
@@ -304,6 +309,7 @@ def main():
         setup(args, root)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YR_")}
         env["YR_X64_GPU_PREFERENCE"] = args.gpu
+        env["YR_X64_VXL_SHARED_MODELS"] = "1" if args.share_models else "0"
         env["YR_ZEP_BENCH_SCENE"] = str(SCENES.index(args.scene))
         env["YR_ZEP_BENCH_FRAMES"] = str(args.frames)
         env["YR_ZEP_BENCH_MIN_FPS"] = str(args.min_fps)

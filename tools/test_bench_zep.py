@@ -50,13 +50,17 @@ class VxlBenchmarkTests(unittest.TestCase):
                 bench.validate(args, {}, [], log)
 
     def test_reject_missing_draws_and_fake_turns(self):
-        args = SimpleNamespace(count=1, frames=65, scene="counter", expect_gpu=None)
+        args = SimpleNamespace(count=1, frames=65, scene="counter", expect_gpu=None, share_models=False)
         result = dict(saved_ticks=65, checkpoints=[dict(live=1), dict(tick=65, live=1, orders=0,
                        moved_xy=0, airborne=0)], vxl=dict(gpu=dict(samples=2),
                        mean_per_tick=dict(projection_slots=2),
                        headings=dict(turret=dict(observed=32), body=dict(observed=1))))
         with self.assertRaisesRegex(ValueError, "telemetry"):
             bench.validate(args, result, [], "")
+        args.share_models = True
+        with self.assertRaisesRegex(ValueError, "sharing counters"):
+            bench.validate(args, result, [None]*65, "")
+        result["vxl"]["mean_per_tick"]["shared_model_bytes"] = 4096
         with self.assertRaisesRegex(ValueError, "body rotation"):
             bench.validate(args, result, [None]*65, "")
         result["vxl"]["headings"]["turret"]["observed"] = 1

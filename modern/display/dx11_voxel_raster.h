@@ -2,6 +2,7 @@
 #pragma once
 
 #include "local_lights.h"
+#include "voxel_model.h"
 
 #include <algorithm>
 #include <array>
@@ -59,6 +60,16 @@ struct VoxelProjectionInput {
     VoxelIncidentLight incident{}; // Publication only, independent of cached poses.
     VoxelGloss gloss{};
     unsigned shadowRadius{}; // Filter the complete translated pose before any scene clipping.
+
+    // Borrowed like bytes until publication. The queue rebinds this to its
+    // own strong reference. Pose tables never pin an unloaded asset.
+    const VoxelModelHandle* model{};
+    const VoxelModelHandle* SourceModel() const
+    {
+        if (!model || !*model) return nullptr;
+        const auto data = (*model)->Bytes();
+        return bytes.data() == data.data() && bytes.size() == data.size() ? model : nullptr;
+    }
 };
 
 // A first shadow owns its original mask inputs, including the pose that
@@ -96,6 +107,7 @@ struct VoxelLayerTransform {
     {
         VoxelProjectionInput layer{first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
             origin, stepX, stepY, stepZ, xCount, yCount, zCount, startIndex, strideX, strideY, reverse, first.lighting};
+        layer.model = first.model;
         layer.depth = depth;
         layer.colorOnly = colorOnly;
         layer.normalType = normalType;

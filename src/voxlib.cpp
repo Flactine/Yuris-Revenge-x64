@@ -198,8 +198,10 @@ void VoxelLibrary::Clear(void)
 	if (Data != NULL) {
 #if defined(YR_X64_DX11)
 		YR::Display::Invalidate_Unit_Voxel_Model(*this);
-#endif
+		Model.reset();
+#else
 		delete [] Data;
+#endif
 	}
 	Data = NULL;
 }
@@ -224,9 +226,13 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 
 	LayerHeaders = new LayerStruct[LayerCount];
 	LayerInfos = new LayerInfoStruct[LayerInfoCount];
+#if defined(YR_X64_DX11)
+	if (!LayerHeaders || !LayerInfos || DataSize <= 0) {
+#else
 	Data = new unsigned char[DataSize];
 
 	if (!LayerHeaders || !LayerInfos || !Data) {
+#endif
 		Clear();
 		file.Close();
 		return(false);
@@ -296,7 +302,15 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 		LayerHeaders[i].Unused2 = lyrhdr.Unused2;
 	}
 
+#if defined(YR_X64_DX11)
+	Model = YR::Display::VoxelModel::Read(DataSize, [&](unsigned char* bytes) {
+		return file.Read(bytes, DataSize) == DataSize;
+	});
+	Data = Model ? Model->Bytes().data() : nullptr;
+	if (!Data) {
+#else
 	if (file.Read(Data, DataSize) != DataSize) {
+#endif
 		Clear();
 		file.Close();
 		return(false);
@@ -333,9 +347,9 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 		LayerInfos[i].BoxCorner[6] = Vector3(min[0], min[1], max[2]);
 		LayerInfos[i].BoxCorner[7] = Vector3(min[0], max[1], max[2]);
 
-		LayerInfos[i].StartOffset = (unsigned char *)(Data + layerinfo.StartOffset);
-		LayerInfos[i].EndOffset = (unsigned char *)(Data + layerinfo.EndOffset);
-		LayerInfos[i].DataOffset = (unsigned char *)(Data + layerinfo.DataOffset);
+		LayerInfos[i].StartOffset = (Data + layerinfo.StartOffset);
+		LayerInfos[i].EndOffset = (Data + layerinfo.EndOffset);
+		LayerInfos[i].DataOffset = (Data + layerinfo.DataOffset);
 	}
 
 	file.Close();
@@ -467,6 +481,11 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
         Pack_Voxel_Position(args.TransformMatrix[2]), Pack_Voxel_Position(args.TransformMatrix[3]),
         args.XSize, args.YSize, args.ZSize, args.StartIndex, args.StrideX, args.StrideY,
         VoxelRenderOrientations[voxel.AnchorCornerIndex].Reversed != 0, VoxelDrawSystem::EnableLighting != 0};
+    static const bool shareModels = [] {
+        char value[2]{};
+        return GetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", value, sizeof(value)) == 1 && value[0] == '1';
+    }();
+    if (shareModels) projection.model = &Model;
     projection.colorOnly = !layer.NormalType;
     if (projection.colorOnly && LayerCount == 1) projection.lighting = false;
     projection.normalType = layer.NormalType;
@@ -682,7 +701,7 @@ void __cdecl Draw_Voxel_Regular_Normals(VoxelFuncArgumentStruct * state)
 			unsigned short column_start_y = pixel_y;
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -748,7 +767,7 @@ void __cdecl Draw_Voxel_Reverse_Normals(VoxelFuncArgumentStruct * state)
 			unsigned short column_start_y = pixel_y;
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -817,7 +836,7 @@ void __cdecl Draw_Voxel_Regular_Normals_ZBuffer(VoxelFuncArgumentStruct * state)
 			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -895,7 +914,7 @@ void __cdecl Draw_Voxel_Reverse_Normals_ZBuffer(VoxelFuncArgumentStruct * state)
 			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -974,7 +993,7 @@ void __cdecl Draw_Voxel_Regular_Normals_Lighting(VoxelFuncArgumentStruct * state
 			unsigned short column_start_y = pixel_y;
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -1042,7 +1061,7 @@ void __cdecl Draw_Voxel_Reverse_Normals_Lighting(VoxelFuncArgumentStruct * state
 			unsigned short column_start_x = pixel_x;
 			unsigned short column_start_y = pixel_y;
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 				while (remaining) {
 					unsigned int run_length = *ptr;
@@ -1103,7 +1122,7 @@ void __cdecl Draw_Voxel_Regular_Normals_ZBuffer_Lighting(VoxelFuncArgumentStruct
 			unsigned short column_start_z = pixel_z;
 			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 				while (remaining) {
 					value = *ptr;
@@ -1175,7 +1194,7 @@ void __cdecl Draw_Voxel_Reverse_Normals_ZBuffer_Lighting(VoxelFuncArgumentStruct
 			unsigned short column_start_z = pixel_z;
 			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 				while (remaining) {
 					unsigned int run_length = *ptr;
@@ -1244,7 +1263,7 @@ void __cdecl Draw_Voxel_Regular(VoxelFuncArgumentStruct * state)
 			unsigned short column_start_y = pixel_y;
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -1308,7 +1327,7 @@ void __cdecl Draw_Voxel_Reverse(VoxelFuncArgumentStruct * state)
 			unsigned short column_start_y = pixel_y;
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -1375,7 +1394,7 @@ void __cdecl Draw_Voxel_Regular_ZBuffer(VoxelFuncArgumentStruct * state)
 			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
@@ -1451,7 +1470,7 @@ void __cdecl Draw_Voxel_Reverse_ZBuffer(VoxelFuncArgumentStruct * state)
 			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
 
 			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
+				VoxelColumnByte * ptr = state->DataOffset + data_offset;
 				unsigned int remaining = state->ZSize;
 
 				while (remaining) {
