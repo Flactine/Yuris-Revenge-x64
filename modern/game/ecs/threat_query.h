@@ -4,6 +4,11 @@
 #include "cell.h"
 
 namespace YR::ECS {
+inline bool WaterOrBeach(const CellClass& tile) {
+    const auto land = tile.Land_Type();
+    return land == LAND_WATER || land == LAND_BEACH;
+}
+
 // One synchronous Greatest_Threat call. No cell or object pointer survives
 // a visit. The native ring walk still owns ties, walls and early exits.
 class ThreatWindow {

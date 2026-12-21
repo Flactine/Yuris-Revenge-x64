@@ -8,6 +8,9 @@
 #include "game/passenger_limbo.h"
 #include "game/frame_cost.h"
 #include "game/ecs/threat_query.h"
+#if !defined(YR_ECS_THREAT_BASELINE) && !defined(YR_ECS_THREAT_PREVIOUS)
+#define YR_ECS_THREAT_FILTER
+#endif
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/health_bar.h"
 #include "game/extensions/shields.h"
@@ -728,7 +731,11 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 #endif
 			return(1);
 		}
+#ifdef YR_ECS_THREAT_FILTER
+		inwater = YR::ECS::WaterOrBeach(*techno->Get_Cell_Ptr());
+#else
 		inwater = techno->Get_Cell_Ptr()->Land_Type() == LAND_WATER || techno->Get_Cell_Ptr()->Land_Type() == LAND_BEACH;
+#endif
 		if (techno->In_Air()) {
 			inwater = false;
 		}
@@ -2617,6 +2624,21 @@ bool TechnoClass::CanAutoTargetObject(
 	int which = What_Weapon_Should_I_Use((TechnoClass *)object);
 	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
 
+#ifdef YR_ECS_THREAT_FILTER
+	// Weapon selection must precede the armor check (dual weapons, ammo,
+	// custom armor). Keep the original callback order for fire counters.
+	const auto excluded = [&] {
+		if (object->EstimatedHealth <= 0 && TClass->VHPScan == 2) return true;
+		if (!weapon || !weapon->WarheadPtr) return false;
+		const auto* type = object->TClass;
+		return type && !weapon->WarheadPtr->Can_Passive_Acquire(type->Armor);
+	};
+	const bool checkFire = !(method & 0x18200);
+	const bool counters = checkFire && GameExtensions::Counters::Active(YR_CT_CAN_FIRE);
+	if (!counters && excluded()) return false;
+	if (checkFire && GetFireErrorWithoutRange((TechnoClass *)object, which) == 5) return false;
+	if (counters && excluded()) return false;
+#else
 	if (!(method & 0x18200)
 		&& GetFireErrorWithoutRange((TechnoClass *)object, which) == 5) {
 		return(false);
@@ -2628,6 +2650,7 @@ bool TechnoClass::CanAutoTargetObject(
 #else
 		&& (float)weapon->WarheadPtr->Modifier[object->TClass->Armor]
 			<= 0.02f) return(false);
+#endif
 #endif
 	if (TClass->LandTargeting == 2 && object->On_Ground()
 		&& object->Get_Cell_Ptr()->Land_Type() != LAND_WATER) return(false);
@@ -4385,7 +4408,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	}
 	if (techno) {
 		CellClass* below = techno->Get_Cell_Ptr();
+#ifdef YR_ECS_THREAT_FILTER
+		bool onWater = YR::ECS::WaterOrBeach(*below);
+#else
 		bool onWater = below->Land_Type() == LAND_WATER || techno->Get_Cell_Ptr()->Land_Type() == LAND_BEACH;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* navalApi=GameExtensions::Units::Policy();
 		const bool selectedNaval=navalApi && navalApi->naval &&

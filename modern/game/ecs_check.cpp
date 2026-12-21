@@ -16,6 +16,8 @@
 #include "building.h"
 #include "builtype.h"
 #include "weapon.h"
+#include "warhead.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/engine_scenario.h"
 #include "game/engine_lifetime.h"
 #include "game/ecs/lifetime.h"
@@ -88,6 +90,12 @@ void ThreatBounds() {
     auto* saved = slot < length ? Map.Array[slot] : nullptr;
     const Cell invalid = InvalidCell.CellID;
     CellClass tile;
+    tile.Land = LAND_WATER;
+    Check(WaterOrBeach(tile), "target in water");
+    tile.Land = LAND_BEACH;
+    Check(WaterOrBeach(tile), "target on beach");
+    tile.Land = LAND_CLEAR;
+    Check(!WaterOrBeach(tile), "land target does not retain water classification");
     tile.CellID = center;
     const ThreatWindow window(Map, center, 2);
     Map.Array[slot] = &tile;
@@ -112,18 +120,19 @@ void GlobalTargets() {
     WeaponTypeClass weapon("E4_WEAPON");
     type.Weapons[0].Weapon = &weapon;
     struct Scanner final : BuildingClass {
-        mutable int candidates{}, reads{};
+        mutable int candidates{}, reads{}, fireChecks{};
+        int selected{};
         mutable AbstractClass* last{};
         int What_Weapon_Should_I_Use(AbstractClass* target) const override {
             ++candidates;
             last = target;
-            return 0;
+            return selected;
         }
         WeaponDataStruct const* Get_Class_Weapon_Data(int slot) const override {
             ++reads;
             return BuildingClass::Get_Class_Weapon_Data(slot);
         }
-        int GetFireErrorWithoutRange(AbstractClass*, int) const override { return 5; }
+        int GetFireErrorWithoutRange(AbstractClass*, int) const override { ++fireChecks; return 5; }
         ~Scanner() override { House = nullptr; Class = nullptr; IsInLimbo = true; }
     } scanner;
     scanner.House = &owner;
@@ -154,6 +163,41 @@ void GlobalTargets() {
     type.AttackFriendlies = false;
     first.House = &opponent;
     Check(scan(2, &hostile), "ownership change needs no index invalidation");
+    first.House = &owner;
+    UnitTypeClass victim("E4_VICTIM");
+    victim.Armor = ARMOR_STEEL;
+    hostile.Class = &victim;
+    hostile.EstimatedHealth = 10;
+    WarheadTypeClass warhead("E4_WH");
+    weapon.WarheadPtr = &warhead;
+    warhead.ArmorFlags[ARMOR_STEEL] = AresArmor::Force;
+    const auto savedMask = GameExtensions::Counters::mask;
+    GameExtensions::Counters::mask = 0;
+    const auto fires = [&](int expected) {
+        scanner.fireChecks = 0;
+        return scan(1, &hostile) && scanner.fireChecks == expected;
+    };
+    Check(fires(0), "force-fire only armor skips passive fire checks");
+    GameExtensions::Counters::mask = 1u << YR_CT_CAN_FIRE;
+    Check(fires(1), "active fire counters keep original callback order");
+    GameExtensions::Counters::mask = 0;
+    WeaponTypeClass secondary("E4_SECONDARY");
+    WarheadTypeClass alternative("E4_ALT");
+    alternative.ArmorFlags[ARMOR_STEEL] = AresArmor::Passive;
+    secondary.WarheadPtr = &alternative;
+    type.Weapons[1].Weapon = &secondary;
+    scanner.selected = 1;
+    Check(fires(1), "selected secondary can acquire independently of primary");
+    type.VHPScan = 2;
+    hostile.EstimatedHealth = 0;
+    Check(fires(0), "strict estimated health rejection skips fire checks");
+    type.VHPScan = 1;
+    Check(fires(1), "weighted health scan still checks target");
+    GameExtensions::Counters::mask = savedMask;
+    hostile.Class = nullptr;
+    type.Weapons[1].Weapon = nullptr;
+    weapon.WarheadPtr = nullptr;
+    std::puts("PASS E4 passive targeting, selected slot, health and counter ordering");
     first.House = hostile.House = last.House = nullptr;
     first.Layer = hostile.Layer = last.Layer = LAYER_NONE;
     std::puts("PASS E4 global target policy, weapon changes, ownership and order");

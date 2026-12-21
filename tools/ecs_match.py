@@ -13,7 +13,7 @@ import tempfile
 import yrpp_s0 as s0
 
 
-def scenario(source, infantry, combat, effects=False, hunt=False):
+def scenario(source, infantry, combat, effects=False, hunt=False, sustained=False, engagement=False):
     data = source.read_bytes()
     if s0.digest(source) != "ed03104cb8ac77edecd0c59b5bd08e6bef1b952111932e332aa9c53a36b35b00":
         raise ValueError("expected the S0 aitest.yrm")
@@ -41,6 +41,12 @@ ArmorMultiplier=1.001
 """
         rules = rules[:start] + catalog + rules[end:]
         rules = rules.replace("AttachEffect.AttachTypes=S0Effect", "AttachEffect.AttachTypes=" + ",".join(names))
+    if sustained:
+        # The first squad keeps searching for targets that its small arms
+        # cannot acquire. The other squad still uses ordinary weapons.
+        rules += "\n[M60]\nWarhead=SAFlame\n[SAFlame]\nVerses=" + ",".join(["1%"] * 11) + "\n"
+        if engagement:
+            rules = rules.replace("[E1]\n", "[E1]\nCivilianEnemy=yes\n")
     if infantry:
         rules += "\n[Infantry]\n"
         mission = "Hunt" if hunt else "Guard"
@@ -48,10 +54,17 @@ ArmorMultiplier=1.001
             # Infantry lookup uses HouseClass::IniName. Both AI slots are
             # named Computer. Deploy a squad near each start to provoke fire.
             owner = "Computer" if combat else "Neutral"
+            # A passive house has no team recruitment to supersede Hunt.
+            if sustained and i < 150:
+                owner = "Neutral"
             x, y = (32, 78) if i < 150 else (92, 102)
+            if engagement and i >= 150:
+                # Start the second squad next to the first without overlapping.
+                x, y = 32, 80
             if not combat:
                 x, y = 61, 70
-            rules += f"{i}={owner},E1,256,{x + i % 20},{y + i // 20},0,{mission},0,None,0,-1,0,0,0\n"
+            unit = "E2" if sustained and i >= 150 else "E1"
+            rules += f"{i}={owner},{unit},256,{x + i % 20},{y + i // 20},0,{mission},0,None,0,-1,0,0,0\n"
     for line in rules.splitlines():
         if line.startswith("[") and line.lower().encode() in data.lower():
             raise ValueError(f"unexpected existing section {line}")
@@ -122,20 +135,31 @@ def compare_targets(args, folder):
         counts = {key: sum(int(r[key]) for r in rows)
                   for key in ("local", "global", "cells", "candidates", "hits")}
         print(name, counts, flush=True)
+        if args.sustained:
+            blocks = [rows[i:i+600] for i in range(600, 2400, 600)]
+            windows = [sum(int(r["global"]) > 0 for r in block) for block in blocks]
+            if min(windows) < 300:
+                raise RuntimeError(f"insufficient global targeting after warmup: {windows}")
+            if args.engagement and not all(any(int(r["hits"]) for r in block) for block in blocks):
+                raise RuntimeError("no scored targets in a post-warmup block")
+            counts["active_windows"] = windows
+            counts["post_warmup"] = {k: sum(int(r[k]) for r in rows[600:])
+                                     for k in ("global", "candidates", "hits")}
+            print("post-warmup", windows, counts["post_warmup"], flush=True)
         if (not counts["cells"] or (args.combat and not counts["candidates"]) or
                 (args.hunt and not counts["global"])):
             raise RuntimeError("inactive threat workload")
         results[name].update(counts)
     measure(args, folder, ("release", "candidate"), results)
     if args.hunt and not args.trace_only:
-        summarize_hunt(args.out, reference, results)
+        summarize_hunt(args.out, reference, results, 600 if args.sustained else 0)
 
 
-def summarize_hunt(out, reference, results):
+def summarize_hunt(out, reference, results, start=0):
     # Hunt orders can all resolve before the standard 600-frame warmup ends.
     # Keep the normal distributions and separately report the same set of
     # frame numbers in each run. These totals include all work in Logic.
-    frames = [i for i, row in enumerate(reference) if int(row["global"])]
+    frames = [i for i, row in enumerate(reference) if i >= start and int(row["global"])]
     totals = {}
     for mode in ("release", "candidate"):
         totals[mode] = []
@@ -226,6 +250,8 @@ def main():
     parser.add_argument("--trace-only", action="store_true")
     parser.add_argument("--combat", action="store_true")
     parser.add_argument("--hunt", action="store_true", help="exercise global targeting with Hunt orders")
+    parser.add_argument("--sustained", action="store_true", help="keep Hunt searches active after warmup")
+    parser.add_argument("--engagement", action="store_true", help="sustained searches under nearby enemy fire")
     parser.add_argument("--threat", action="store_true",
                         help="compare targeting and the corresponding -trace.exe builds")
     parser.add_argument("--candidate", type=lambda s: Path(s).resolve(),
@@ -234,9 +260,13 @@ def main():
                         help="also check E3 without DLLs, with K only and in both paired orders")
     parser.add_argument("--infantry", type=int, choices=(0, 300), default=300)
     args = parser.parse_args()
+    if args.engagement:
+        args.sustained = True
+    if args.sustained:
+        args.hunt = True
     if args.hunt:
         if not args.threat:
-            parser.error("--hunt requires --threat")
+            parser.error("--hunt, --sustained and --engagement require --threat")
         args.combat = True
     if args.combat and not args.infantry:
         parser.error("--combat requires the infantry load")
@@ -250,7 +280,9 @@ def main():
         (folder / "YR-Performance").mkdir()
         for name in s0.MIX:
             shutil.copyfile(args.assets / (name + ".mix"), folder / (name + ".mix"))
-        (folder / "spawnmap.ini").write_bytes(scenario(args.map, args.infantry, args.combat, bool(args.candidate), args.hunt))
+        (folder / "spawnmap.ini").write_bytes(scenario(
+            args.map, args.infantry, args.combat, effects=bool(args.candidate),
+            hunt=args.hunt, sustained=args.sustained, engagement=args.engagement))
         hashes = {path.name: s0.digest(path) for path in
                   (args.exe, args.release, args.phobos, args.map, folder / "spawnmap.ini", *folder.glob("*.mix"))}
         if args.candidate:

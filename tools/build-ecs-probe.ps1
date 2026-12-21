@@ -2,7 +2,7 @@
 # Link a private diagnostic executable. Do not replace the game or its objects.
 [CmdletBinding()]
 param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild,
-    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline')][string]$Experiment = 'shield',
+    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous')][string]$Experiment = 'shield',
     [switch]$TraceTargets)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -36,6 +36,7 @@ if ($Experiment -eq 'shield') {
 } elseif ($Experiment -like 'threat*') {
     $stem = $Experiment
     if ($Experiment -eq 'threat-baseline') { $define = '/DYR_ECS_THREAT_BASELINE' }
+    if ($Experiment -eq 'threat-previous') { $define = '/DYR_ECS_THREAT_PREVIOUS' }
     if ($TraceTargets) {
         $stem += '-trace'
         $define += ' /DYR_ECS_THREAT_TRACE'
