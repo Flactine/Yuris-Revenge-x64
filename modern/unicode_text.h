@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <windows.h>
+#include "windows_file.h"
 #include <string>
 #include <string_view>
 
@@ -51,9 +52,9 @@ inline HANDLE Open(const char* name, DWORD access, DWORD share, LPSECURITY_ATTRI
 {
     wchar_t path[MAX_PATH];
     if (Decode(name, -1, path, MAX_PATH))
-        return CreateFileW(path, access, share, sa, creation, flags, model);
+        return YR::Win::OpenFileW(path, access, share, sa, creation, flags, model);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) return INVALID_HANDLE_VALUE;
     const auto full = Wide(name);
-    return CreateFileW(full.c_str(), access, share, sa, creation, flags, model);
+    return YR::Win::OpenFileW(full.c_str(), access, share, sa, creation, flags, model);
 }
 }

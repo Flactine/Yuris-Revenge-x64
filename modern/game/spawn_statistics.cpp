@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "../windows_file.h"
 #include "debug_log.h"
 #include "game/spawn_statistics.h"
 #include "game/spawn_replay.h"
@@ -79,7 +80,7 @@ bool SaveStatisticsPacket(const std::string& packet)
     if (packet.empty() || packet.size() > UINT16_MAX) return false;
     wchar_t path[48];
     swprintf_s(path, L"stats.%lu.tmp", GetCurrentProcessId());
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE file = YR::Win::OpenFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
     bool ok = WriteFile(file, packet.data(), static_cast<DWORD>(packet.size()), &written, nullptr)

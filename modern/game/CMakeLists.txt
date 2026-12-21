@@ -168,6 +168,7 @@ target_compile_definitions(yr_game_x64 PRIVATE
     WIN32 YR_MODERN_BUILD YR_X64_DX11 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 if(FFmpeg_ROOT)
     target_compile_definitions(yr_game_x64 PRIVATE YR_HAVE_AUDIO_OGG)
+    yr_delay_media(yr_game_x64 avutil avcodec avformat swscale swresample)
 endif()
 target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
 target_include_directories(yr_game_x64 PRIVATE
@@ -183,6 +184,11 @@ if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
 endif()
 
 if(BUILD_TESTING)
+    if(MSVC)
+        add_test(NAME yr_game_imports_check
+            COMMAND "${CMAKE_COMMAND}" "-DLINKER=${CMAKE_LINKER}" "-DIMAGE=$<TARGET_FILE:yr_game_x64>"
+                "-DMEDIA=$<BOOL:${FFmpeg_ROOT}>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_game_imports.cmake")
+    endif()
     add_test(NAME yr_regression_paths_check
         COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
             -File "${CMAKE_CURRENT_SOURCE_DIR}/check_regression_paths.ps1"
@@ -303,6 +309,7 @@ if(BUILD_TESTING)
         target_compile_definitions(yr_ogg_stream_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG)
         target_include_directories(yr_ogg_stream_check PRIVATE "${legacy_headers}")
         target_link_libraries(yr_ogg_stream_check PRIVATE yr_modern_core)
+        yr_delay_media(yr_ogg_stream_check avutil avcodec avformat swresample)
         add_test(NAME yr_ogg_stream_check COMMAND yr_ogg_stream_check
             "${CMAKE_CURRENT_SOURCE_DIR}/../audio/ogg_stream_fixture.ogg")
         set_tests_properties(yr_ogg_stream_check PROPERTIES

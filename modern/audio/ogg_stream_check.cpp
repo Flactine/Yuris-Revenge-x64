@@ -103,6 +103,15 @@ std::vector<unsigned char> Decode(std::vector<unsigned char> const & data, int c
 
 int main(int argc, char ** argv)
 {
+	if (argc==2 && !std::strcmp(argv[1],"--missing-runtime")) {
+		const std::vector<unsigned char> bytes(32);
+		MemoryFile file(bytes);
+		int rate=0, channels=0;
+		long long frames=0;
+		Check(file.Open(FileClass::READ) && !AudioOggOpen(&file,&rate,&channels,&frames) &&
+			!file.Seek(0,SEEK_CUR), "missing runtime leaves input untouched");
+		return 0;
+	}
 	Check(argc == 2, "fixture path argument");
 	const std::vector<unsigned char> data = Load(argv[1]);
 	int rate = 0;

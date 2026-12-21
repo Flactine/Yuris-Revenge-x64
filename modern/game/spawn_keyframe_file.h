@@ -2,6 +2,7 @@
 #pragma once
 
 #include <windows.h>
+#include "../windows_file.h"
 #include <comdef.h>
 #include <cstdint>
 #include <memory>
@@ -41,7 +42,7 @@ class KeyframeFile {
         GUID id{};
         if (!n || n > MAX_PATH || FAILED(CoCreateGuid(&id)) ||
             !StringFromGUID2(id, path + n, MAX_PATH + 1 - n)) return {};
-        HANDLE raw = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
+        HANDLE raw = YR::Win::OpenFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
             CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
         if (raw == INVALID_HANDLE_VALUE) return {};
         return File(raw);
@@ -52,7 +53,7 @@ public:
     // player's .SAV once the copy is complete.
     DWORD CopySave(const wchar_t* path, DWORD limit) noexcept
     {
-        HANDLE raw = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        HANDLE raw = YR::Win::OpenFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         if (raw == INVALID_HANDLE_VALUE) return 0;
         File source(raw);

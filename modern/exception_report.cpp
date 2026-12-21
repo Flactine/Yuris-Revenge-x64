@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "windows_file.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -524,14 +525,14 @@ ExceptionReport::SaveResult ExceptionReport::Save(const char* text, const wchar_
                 result.archiveError = ERROR_FILENAME_EXCED_RANGE;
                 break;
             }
-            archive = CreateFileW(result.archive, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            archive = YR::Win::OpenFileW(result.archive, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                 CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             result.archiveError = archive == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
             if (archive != INVALID_HANDLE_VALUE || result.archiveError != ERROR_FILE_EXISTS) break;
         }
     } else result.archiveError = GetLastError();
 
-    const auto recent = CreateFileW(latest, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+    const auto recent = YR::Win::OpenFileW(latest, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     result.latestError = recent == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
     if (!text) text = "报告正文未取得。请提供崩溃前的操作和程序文件。\r\n";

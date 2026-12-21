@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
+#include "../windows_file.h"
 #include "game/spawn_archive.h"
 #include "game/spawn_replay_format.h"
 #include "geometry.h"
@@ -58,7 +59,7 @@ HANDLE OpenLocal(const char* relative)
         if (part.empty() || part.front() == L'.' || part.back() == L'.' || part.back() == L' ')
             return INVALID_HANDLE_VALUE;
         if (!leaf) path[end] = 0;
-        const HANDLE handle = CreateFileW(path.c_str(), leaf ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+        const HANDLE handle = YR::Win::OpenFileW(path.c_str(), leaf ? GENERIC_READ : FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT |
             (leaf ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS), nullptr);
         if (handle == INVALID_HANDLE_VALUE) return handle;
@@ -337,7 +338,7 @@ bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
 
 int EmbeddedFrame(int target) noexcept
 {
-    if (current) {
+    if (current && current->archive.count && Archive::Compression()) {
         for (unsigned i = current->archive.count; i; --i) {
             const auto frame = current->archive.entries[i-1].frame;
             if (frame <= target) return frame;

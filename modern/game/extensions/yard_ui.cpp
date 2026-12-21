@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "../../windows_file.h"
 #include "geometry.h"
 #include "yard_ui.h"
 #include "loose_assets.h"
@@ -58,7 +59,7 @@ class NativeFolder {
         HANDLE handle=INVALID_HANDLE_VALUE;
         ~File() { if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle); }
         bool open(const wchar_t* path,bool folder) {
-            handle=CreateFileW(path,folder?FILE_READ_ATTRIBUTES:GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+            handle=YR::Win::OpenFileW(path,folder?FILE_READ_ATTRIBUTES:GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                 FILE_FLAG_OPEN_REPARSE_POINT|(folder?FILE_FLAG_BACKUP_SEMANTICS:0),nullptr);
             BY_HANDLE_FILE_INFORMATION info{};
             return handle!=INVALID_HANDLE_VALUE && GetFileType(handle)==FILE_TYPE_DISK &&

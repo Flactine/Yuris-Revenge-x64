@@ -17,6 +17,12 @@
 
 本项目基于 [gibbo101/ra2-decomp](https://github.com/gibbo101/ra2-decomp) 重建的引擎源码。
 
+## 旧版 Windows 兼容性
+
+x64 主程序自动检测系统接口，无需改 INI。常用文件操作在 Windows 8 及以上优先使用 `CreateFile2`，Windows 7 缺少该入口时使用 `CreateFileW`。窗口缩放和 Direct3D 11 呈现也会按可用接口回退。
+
+Windows 7 x64 仍需兼容的 Visual C++ 运行库、UCRT、Direct3D 11 和 `D3DCompiler_47.dll`。若随包的 FFmpeg 无法加载，游戏会跳过 Bink 影片，Ogg 音频无法解码，有同名 WAV 的曲目可回退播放。缺少系统压缩接口时，普通回放仍可用，嵌入式关键帧快速跳转不可用。第三方扩展有各自的系统要求。旧系统兼容路径尚未经过 Windows 7 实机整局验证。
+
 ## 在 Windows 上编译
 
 安装 Git、[Visual Studio 2026](https://visualstudio.microsoft.com/) 的 **使用 C++ 的桌面开发**工作负载、**MSVC v145 x64** 工具集、Windows SDK 和 **CMake 4.2 或更新版本**。在 Visual Studio 的 Developer PowerShell 中执行以下命令。

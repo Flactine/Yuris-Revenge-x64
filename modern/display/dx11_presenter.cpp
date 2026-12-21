@@ -46,7 +46,7 @@ struct Dx11Presenter::State {
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<IDXGISwapChain1> swapChain;
+    ComPtr<IDXGISwapChain> swapChain;
     ComPtr<ID3D11RenderTargetView> target;
     Dx11FrameRenderer renderer;
     Dx11Cursor cursor;
@@ -175,7 +175,7 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     ComPtr<IDXGIAdapter> adapter;
     result = dxgiDevice->GetAdapter(adapter.GetAddressOf());
     if (FAILED(result)) return result;
-    ComPtr<IDXGIFactory2> factory;
+    ComPtr<IDXGIFactory1> factory;
     result = adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf()));
     if (FAILED(result)) return result;
 
@@ -193,9 +193,38 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
 
-    result = factory->CreateSwapChainForHwnd(next->device.Get(), window, &desc, nullptr, nullptr,
-        next->swapChain.GetAddressOf());
-    if (FAILED(result)) return result;
+    // Ask for flip-discard first. DXGI 1.2 may support flip-sequential
+    // only. The 1.1 path also covers partially updated Windows 7 systems
+    // that expose Factory2 but cannot create a flip chain for this HWND.
+    ComPtr<IDXGIFactory2> flip;
+    if (SUCCEEDED(factory.As(&flip))) {
+        ComPtr<IDXGISwapChain1> chain;
+        for (auto effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
+            desc.SwapEffect=effect;
+            result=flip->CreateSwapChainForHwnd(next->device.Get(),window,&desc,nullptr,nullptr,
+                chain.ReleaseAndGetAddressOf());
+            if (SUCCEEDED(result)) {
+                next->swapChain=chain;
+                break;
+            }
+            if (result!=DXGI_ERROR_INVALID_CALL && result!=DXGI_ERROR_UNSUPPORTED &&
+                result!=E_INVALIDARG && result!=E_NOTIMPL && result!=E_NOINTERFACE) return result;
+        }
+    }
+    if (!next->swapChain) {
+        DXGI_SWAP_CHAIN_DESC legacy{};
+        legacy.BufferDesc.Width=desc.Width;
+        legacy.BufferDesc.Height=desc.Height;
+        legacy.BufferDesc.Format=desc.Format;
+        legacy.SampleDesc=desc.SampleDesc;
+        legacy.BufferUsage=desc.BufferUsage;
+        legacy.BufferCount=1;
+        legacy.OutputWindow=window;
+        legacy.Windowed=TRUE;
+        legacy.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
+        result=factory->CreateSwapChain(next->device.Get(),&legacy,next->swapChain.GetAddressOf());
+        if (FAILED(result)) return result;
+    }
     result = factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
     if (FAILED(result)) return result;
     result = next->MakeTarget();

@@ -11,10 +11,41 @@
 #include <array>
 #include <cstring>
 #include <vector>
-#pragma comment(lib, "cabinet.lib")
 #pragma comment(lib, "crypt32.lib")
 
 namespace YR::Spawn::Replay::Archive {
+// Cabinet exists on Windows 7 but its compression entry points do not.
+// Only the optional seek index uses them. Pin the system copy for as long
+// as the cached functions can be called, including replay teardown.
+struct CompressionApi {
+    decltype(&::CreateCompressor) create{};
+    decltype(&::Compress) compress{};
+    decltype(&::CloseCompressor) close{};
+    decltype(&::CreateDecompressor) open{};
+    decltype(&::Decompress) decompress{};
+    decltype(&::CloseDecompressor) release{};
+    explicit operator bool() const noexcept {
+        return create && compress && close && open && decompress && release;
+    }
+};
+inline const CompressionApi& Compression() noexcept
+{
+    static const auto api=[]() -> CompressionApi {
+        wchar_t path[MAX_PATH]{};
+        const auto n=GetSystemDirectoryW(path, MAX_PATH);
+        if (!n || n>=MAX_PATH || wcscat_s(path,L"\\cabinet.dll")) return {};
+        const auto dll=LoadLibraryW(path);
+        if (!dll) return {};
+        return {
+            reinterpret_cast<decltype(CompressionApi::create)>(GetProcAddress(dll,"CreateCompressor")),
+            reinterpret_cast<decltype(CompressionApi::compress)>(GetProcAddress(dll,"Compress")),
+            reinterpret_cast<decltype(CompressionApi::close)>(GetProcAddress(dll,"CloseCompressor")),
+            reinterpret_cast<decltype(CompressionApi::open)>(GetProcAddress(dll,"CreateDecompressor")),
+            reinterpret_cast<decltype(CompressionApi::decompress)>(GetProcAddress(dll,"Decompress")),
+            reinterpret_cast<decltype(CompressionApi::release)>(GetProcAddress(dll,"CloseDecompressor"))};
+    }();
+    return api;
+}
 constexpr unsigned MaxBytes = 32u << 20;
 constexpr unsigned MaxImage = 256u << 20;
 constexpr unsigned Capacity = 4;
@@ -84,6 +115,8 @@ struct ProtectedBlob {
 // under the recorder's Windows account, bound to the recording header.
 inline Buffer Encode(const Point& point, const void* header) try
 {
+    const auto& api=Compression();
+    if (!api) return {};
     auto bytes = point.file.Read();
     HGLOBAL memory{};
     if (!bytes || !point.info.rawSize || point.info.rawSize > MaxImage ||
@@ -95,13 +128,13 @@ inline Buffer Encode(const Point& point, const void* header) try
     memcpy(payload.data(), &point.info, sizeof(Info));
     if (point.info.Network()) memcpy(payload.data() + sizeof(Info), &point.network, sizeof point.network);
     COMPRESSOR_HANDLE codec{};
-    if (!CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &codec)) return {};
+    if (!api.create(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &codec)) return {};
     SIZE_T length = 0;
     void* input = GlobalLock(memory);
-    const bool ok = input && Compress(codec, input, point.info.rawSize,
+    const bool ok = input && api.compress(codec, input, point.info.rawSize,
         payload.data() + prefix, capacity, &length);
     if (input) GlobalUnlock(memory);
-    CloseCompressor(codec);
+    api.close(codec);
     if (!ok || !length) return {};
     DATA_BLOB source{DWORD(prefix + length), payload.data()};
     DATA_BLOB entropy{BindingBytes, (BYTE*)header};
@@ -113,6 +146,8 @@ inline Buffer Encode(const Point& point, const void* header) try
 
 inline bool Decode(Buffer& blob, const void* header, int frame, Image& image)
 {
+    const auto& api=Compression();
+    if (!api) return false;
     auto& info = image.info;
     auto& result = image.bytes;
     if (blob.empty() || blob.size() > MaxBytes || result) return false;
@@ -139,13 +174,13 @@ inline bool Decode(Buffer& blob, const void* header, int frame, Image& image)
     if (FAILED(CreateILockBytesOnHGlobal(nullptr, TRUE, &bytes)) || FAILED(bytes->SetSize(size)) ||
         FAILED(GetHGlobalFromILockBytes(bytes, &memory))) return false;
     DECOMPRESSOR_HANDLE codec{};
-    if (!CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &codec)) return false;
+    if (!api.open(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &codec)) return false;
     SIZE_T length = 0;
     void* output = GlobalLock(memory);
-    const bool ok = output && Decompress(codec, plain.data.pbData + prefix,
+    const bool ok = output && api.decompress(codec, plain.data.pbData + prefix,
         plain.data.cbData - prefix, output, info.rawSize, &length);
     if (output) GlobalUnlock(memory);
-    CloseDecompressor(codec);
+    api.release(codec);
     if (!ok || length != info.rawSize) return false;
     result = bytes;
     return true;

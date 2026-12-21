@@ -18,6 +18,9 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
+#include "../ffmpeg_runtime.h"
+#define YR_SWRESAMPLE YR_CODEC_NAME("swresample",LIBSWRESAMPLE_VERSION_MAJOR)
+
 namespace {
 
 constexpr int IoBufferSize = 4096;
@@ -116,7 +119,8 @@ AudioOggStream * Fail(AudioOggStream * stream)
 AudioOggStream * AudioOggOpen(FileClass * file, int * rate, int * channels, long long * frames)
 {
 	if (!file || !rate || !channels || !frames || !file->Is_Open()) return nullptr;
-	if (file->Seek(0, SEEK_SET) != 0) return nullptr;
+	static const bool ready=YR::Media::CommonCodecs() && YR::Media::ResolveImports(YR_SWRESAMPLE);
+	if (!ready || file->Seek(0, SEEK_SET) != 0) return nullptr;
 
 	AudioOggStream * stream = new (std::nothrow) AudioOggStream();
 	if (!stream) return nullptr;

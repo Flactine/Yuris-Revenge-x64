@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
+#include "../windows_file.h"
 #include "debug_log.h"
 #include "_rand.h"
 #include "saveload.h"
@@ -98,7 +99,7 @@ const Checkpoint* BestCheckpoint(int target)
 bool SameMap(const std::string& expected)
 {
     if (expected.empty()) return false;
-    HANDLE file = CreateFileW(L"spawnmap.ini", GENERIC_READ, FILE_SHARE_READ, nullptr,
+    HANDLE file = YR::Win::OpenFileW(L"spawnmap.ini", GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size{};

@@ -191,10 +191,45 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     if(FFmpeg_ROOT)
         find_path(bink_ffmpeg_include NAMES libavformat/avformat.h
             PATHS "${FFmpeg_ROOT}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+        # The pinned SDK's GNU import archives link successfully but MSVC
+        # ignores /DELAYLOAD for them. Use lib.exe's short import records
+        # when the shared SDK supplies export definitions. Never edit the SDK.
+        set(media_import_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-msvc")
+        file(MAKE_DIRECTORY "${media_import_dir}")
         foreach(component IN ITEMS avformat avcodec avutil swresample swscale)
-            find_library(bink_${component} NAMES ${component}
-                PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+            if(component STREQUAL "avutil")
+                set(version_header version.h)
+            else()
+                set(version_header version_major.h)
+            endif()
+            string(TOUPPER "${component}" upper)
+            file(STRINGS "${bink_ffmpeg_include}/lib${component}/${version_header}" version
+                REGEX "^#define LIB${upper}_VERSION_MAJOR[ \t]+[0-9]+")
+            if(NOT version MATCHES "_MAJOR[ \t]+([0-9]+)")
+                message(FATAL_ERROR "Missing shared library version for ${component}")
+            endif()
+            set(stem "${component}-${CMAKE_MATCH_1}")
+            set(media_${component} "${stem}.dll")
+            set(definition "${FFmpeg_ROOT}/lib/${stem}.def")
+            if(EXISTS "${definition}")
+                set(archive "${media_import_dir}/${stem}.lib")
+                configure_file("${definition}" "${media_import_dir}/${stem}.def" COPYONLY)
+                if(NOT EXISTS "${archive}" OR "${media_import_dir}/${stem}.def" IS_NEWER_THAN "${archive}")
+                    execute_process(COMMAND "${CMAKE_AR}" /nologo /machine:x64 "/name:${stem}.dll"
+                        "/def:${media_import_dir}/${stem}.def" "/out:${archive}"
+                        COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+                endif()
+                set(bink_${component} "${archive}")
+            else()
+                find_library(bink_${component} NAMES ${component}
+                    PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+            endif()
         endforeach()
+        function(yr_delay_media target)
+            foreach(component IN LISTS ARGN)
+                target_link_options(${target} PRIVATE "/DELAYLOAD:${media_${component}}")
+            endforeach()
+        endfunction()
         target_sources(yr_modern_core PRIVATE modern/bink/audio.cpp modern/bink/client.cpp modern/audio/ogg_stream.cpp)
         target_include_directories(yr_modern_core SYSTEM PRIVATE "${bink_ffmpeg_include}")
         target_link_libraries(yr_modern_core PRIVATE xaudio2
@@ -248,6 +283,7 @@ if(BUILD_TESTING)
             target_include_directories(yr_bink_decode_check PRIVATE "${legacy_headers}" "${legacy_headers}/vqalib")
             target_include_directories(yr_bink_decode_check SYSTEM PRIVATE "${bink_ffmpeg_include}")
             target_link_libraries(yr_bink_decode_check PRIVATE yr_modern_core)
+            yr_delay_media(yr_bink_decode_check avutil avcodec avformat swscale)
         endif()
 
         add_executable(yr_fpu_control_check modern/fpu_control_check.cpp modern/fpu_control_access.asm)

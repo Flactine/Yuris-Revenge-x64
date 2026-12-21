@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "window_data.h"
 #endif
 #include "windlg.h"
 #include "arraylist.h"
@@ -333,7 +334,7 @@ void Resize_Dialogs(HWND window)
 	// IDD_TEMPLATE reference units using this dialog's font on this monitor.
 	DialogScale scale{window, {0, 0, 200, 100}};
 	if (!MapDialogRect(window, &scale.units) || scale.units.right <= 0 || scale.units.bottom <= 0) return;
-	SetDialogDpiChangeBehavior(window, DDC_DISABLE_ALL, DDC_DISABLE_ALL);
+	if (auto policy = WindowData::DpiFunctions().dialog) policy(window, DDC_DISABLE_ALL, DDC_DISABLE_ALL);
 	EnumChildWindows(window, Resize_Dialog, reinterpret_cast<LPARAM>(&scale));
 	Resize_Dialog(window, reinterpret_cast<LPARAM>(&scale));
 #else

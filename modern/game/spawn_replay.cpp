@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
+#include "../windows_file.h"
 #include "debug_log.h"
 #include "_rand.h"
 #include "persistence/load_scenario.h"
@@ -83,7 +84,7 @@ struct Writer {
 
     bool Embed(const wchar_t* path, unsigned& size, unsigned limit)
     {
-        Handle input{CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        Handle input{YR::Win::OpenFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(input.file, &info) || info.nFileSizeHigh ||
@@ -109,7 +110,7 @@ struct Writer {
         name = Unicode::Wide(path);
         if (name.empty()) return false;
         pending = name + L"." + std::to_wstring(GetCurrentProcessId()) + L".part";
-        output.file = CreateFileW(pending.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        output.file = YR::Win::OpenFileW(pending.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (output.file == INVALID_HANDLE_VALUE) return false;
         header = initial;
         if (!Write(&header, sizeof header) || !Embed(L"spawn.ini", header.iniBytes, 1u << 20)) return false;
@@ -260,7 +261,7 @@ namespace {
 std::unique_ptr<Archive::Point> CapturePoint(const NativeSave::NetworkRecord* network)
 {
     // Never re-inject commands already executed in a partially simulated tick.
-    if (!writer || !Scen || writer->header.mode != Session.Type ||
+    if (!writer || !Scen || !Archive::Compression() || writer->header.mode != Session.Type ||
         !writer->events.empty() ||
         Frame <= writer->stagedFrame || writer->last != Frame - 1 ||
         unsigned(Options.GameSpeed) > 6 || !Scen->RandomNumber.Valid_State() ||

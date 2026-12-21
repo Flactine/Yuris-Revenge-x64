@@ -25,10 +25,39 @@ inline bool Restore_Window_Proc(HWND window, WNDPROC replacement, WNDPROC origin
 }
 
 #if defined(_WIN64)
+// USER32 is already loaded by the window subsystem. Older desktops use
+// system-DPI non-client metrics and have no per-dialog DPI policy.
+struct DpiApi {
+    decltype(&::GetDpiForWindow) get{};
+    decltype(&::AdjustWindowRectExForDpi) adjust{};
+    decltype(&::SetDialogDpiChangeBehavior) dialog{};
+
+    UINT Dpi(HWND window) const noexcept { return get ? get(window) : 96u; }
+    bool Adjust(HWND window, UINT dpi, RECT& bounds) const noexcept {
+        if (!dpi) return false;
+        const DWORD style=GetWindowLongW(window,GWL_STYLE);
+        const DWORD ex=GetWindowLongW(window,GWL_EXSTYLE);
+        const BOOL menu=GetMenu(window)!=nullptr;
+        if (get && adjust) return adjust(&bounds,style,menu,ex,dpi)!=FALSE;
+        return AdjustWindowRectEx(&bounds,style,menu,ex)!=FALSE;
+    }
+};
+
+inline const DpiApi& DpiFunctions() noexcept
+{
+    static const auto api=[] {
+        const auto dll=GetModuleHandleW(L"user32.dll");
+        return DpiApi{
+            reinterpret_cast<decltype(DpiApi::get)>(GetProcAddress(dll,"GetDpiForWindow")),
+            reinterpret_cast<decltype(DpiApi::adjust)>(GetProcAddress(dll,"AdjustWindowRectExForDpi")),
+            reinterpret_cast<decltype(DpiApi::dialog)>(GetProcAddress(dll,"SetDialogDpiChangeBehavior"))};
+    }();
+    return api;
+}
+
 inline bool Adjust_Frame(HWND window, UINT dpi, RECT& bounds)
 {
-    return dpi && AdjustWindowRectExForDpi(&bounds, GetWindowLongW(window, GWL_STYLE),
-        GetMenu(window) != nullptr, GetWindowLongW(window, GWL_EXSTYLE), dpi);
+    return DpiFunctions().Adjust(window,dpi,bounds);
 }
 
 // WM_GETDPISCALEDSIZE includes any pending user resize. Only the non-client
@@ -36,7 +65,7 @@ inline bool Adjust_Frame(HWND window, UINT dpi, RECT& bounds)
 inline bool Scale_Window_Frame(HWND window, UINT dpi, SIZE& pending)
 {
     RECT oldFrame{}, newFrame{};
-    if (!Adjust_Frame(window, GetDpiForWindow(window), oldFrame)
+    if (!Adjust_Frame(window, DpiFunctions().Dpi(window), oldFrame)
         || !Adjust_Frame(window, dpi, newFrame)) return false;
 
     pending.cx += (newFrame.right - newFrame.left) - (oldFrame.right - oldFrame.left);
@@ -49,7 +78,7 @@ inline bool Resize_Centered(HWND window, int clientWidth, int clientHeight)
 {
     RECT bounds{0, 0, clientWidth, clientHeight};
 #if defined(_WIN64)
-    if (!Adjust_Frame(window, GetDpiForWindow(window), bounds)) return false;
+    if (!Adjust_Frame(window, DpiFunctions().Dpi(window), bounds)) return false;
 #else
     if (!AdjustWindowRectEx(&bounds, GetWindowLongW(window, GWL_STYLE),
         GetMenu(window) != nullptr, GetWindowLongW(window, GWL_EXSTYLE))) {

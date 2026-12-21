@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by stats.cpp in the native x64 build.
 #include "unicode_text.h"
+#include "../windows_file.h"
 #include "debug_log.h"
 #include <cstdio>
 
@@ -23,14 +24,14 @@ bool OpenResults(const wchar_t* path, ResultsHandle& file)
     ResultsHandle directory;
     if (path == DebugResultsPath) {
         if (!CreateDirectoryW(L"Debug", nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
-        directory.value = CreateFileW(L"Debug", FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+        directory.value = YR::Win::OpenFileW(L"Debug", FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(directory.value, &info)
             || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
     }
-    file.value = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+    file.value = YR::Win::OpenFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
         OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     BY_HANDLE_FILE_INFORMATION info{};
     return GetFileInformationByHandle(file.value, &info) && info.nNumberOfLinks == 1

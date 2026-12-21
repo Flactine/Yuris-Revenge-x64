@@ -3,6 +3,7 @@
 #pragma once
 
 #include "dsurface.h"
+#include "../windows_file.h"
 #include "cpu_policy.h"
 #include "debug_log.h"
 #include <atomic>
@@ -79,7 +80,7 @@ struct Image {
     bool Write(wchar_t const *path) const
     {
         if (!pixels) return false;
-        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE file = YR::Win::OpenFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) return false;
         DWORD written = 0;
         const bool ok = WriteFile(file, &header, sizeof(header), &written, nullptr) && written == sizeof(header) &&

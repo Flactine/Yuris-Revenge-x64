@@ -67,7 +67,8 @@ function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runti
         # into the ZIP. Offline packaging needs no VS tools or DLL loading.
         $optional = $peOffset + 24
         $Stream.Position = $optional + 108
-        if ($optionalSize -lt 128 -or $reader.ReadUInt32() -lt 2) {
+        $directoryCount = $reader.ReadUInt32()
+        if ($optionalSize -lt 128 -or $directoryCount -lt 2) {
             throw "Missing import directory: $($Stream.Name)"
         }
         $Stream.Position = $optional + 120
@@ -82,31 +83,49 @@ function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runti
             if ($offset + $size -gt $Stream.Length) { throw "Truncated section: $($Stream.Name)" }
             if ($size) { @{ Start = $start; End = $start + $size; Bias = $offset - $start } }
         }
-        $region = Find-ImageSection $regions $importRva $importSize
-        $directory = $region.Bias + $importRva
-        $terminated = $false
-        $hasFFmpeg = $false
-        for ($pos = 0; $pos + 20 -le $importSize; $pos += 20) {
-            $Stream.Position = $directory + $pos + 12
-            $nameRva = $reader.ReadUInt32()
-            if (!$nameRva) { $terminated = $true; break }
-            # Import names normally share a section. Reuse that mapping.
-            if ($nameRva -lt $region.Start -or $nameRva -ge $region.End) {
-                $region = Find-ImageSection $regions $nameRva 1
-            }
-            $Stream.Position = $region.Bias + $nameRva
-            $bytes = $reader.ReadBytes([Math]::Min(260L, $region.End - $nameRva))
-            $end = [Array]::IndexOf($bytes, [byte]0)
-            if ($end -le 0) { throw "Invalid import name: $($Stream.Name)" }
-            $name = [Text.Encoding]::ASCII.GetString($bytes, 0, $end)
-            if ($name -match '^(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice|postproc)(?:-\d+)?\.dll$') {
-                $hasFFmpeg = $true
-                if (!$Runtime.Contains($name)) {
-                    throw "$([IO.Path]::GetFileName($Stream.Name)) requires $name, missing from the selected FFmpeg runtime."
-                }
+        # Both ordinary imports and MSVC delay imports must match the
+        # selected SDK. Delay descriptors use RVAs and are 32 bytes each.
+        $directories = @(@{ Rva=$importRva; Size=$importSize; Step=20; Name=12 })
+        if ($directoryCount -ge 14 -and $optionalSize -ge 224) {
+            $Stream.Position = $optional + 216
+            $delayRva = $reader.ReadUInt32()
+            $delaySize = $reader.ReadUInt32()
+            if ($delayRva -or $delaySize) {
+                if (!$delayRva -or $delaySize -lt 32) { throw "Invalid delay imports: $($Stream.Name)" }
+                $directories += @{ Rva=$delayRva; Size=$delaySize; Step=32; Name=4 }
             }
         }
-        if (!$terminated) { throw "Unterminated import directory: $($Stream.Name)" }
+        $hasFFmpeg = $false
+        foreach ($entry in $directories) {
+            $region = Find-ImageSection $regions $entry.Rva $entry.Size
+            $directory = $region.Bias + $entry.Rva
+            $terminated = $false
+            for ($pos = 0L; $pos + $entry.Step -le $entry.Size; $pos += $entry.Step) {
+                $Stream.Position = $directory + $pos
+                if ($entry.Step -eq 32 -and $reader.ReadUInt32() -notin 0, 1) {
+                    throw "Unsupported delay descriptor: $($Stream.Name)"
+                }
+                $Stream.Position = $directory + $pos + $entry.Name
+                $nameRva = $reader.ReadUInt32()
+                if (!$nameRva) { $terminated = $true; break }
+                # Import names normally share a section. Reuse that mapping.
+                if ($nameRva -lt $region.Start -or $nameRva -ge $region.End) {
+                    $region = Find-ImageSection $regions $nameRva 1
+                }
+                $Stream.Position = $region.Bias + $nameRva
+                $bytes = $reader.ReadBytes([Math]::Min(260L, $region.End - $nameRva))
+                $end = [Array]::IndexOf($bytes, [byte]0)
+                if ($end -le 0) { throw "Invalid import name: $($Stream.Name)" }
+                $name = [Text.Encoding]::ASCII.GetString($bytes, 0, $end)
+                if ($name -match '^(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice|postproc)(?:-\d+)?\.dll$') {
+                    $hasFFmpeg = $true
+                    if (!$Runtime.Contains($name)) {
+                        throw "$([IO.Path]::GetFileName($Stream.Name)) requires $name, missing from the selected FFmpeg runtime."
+                    }
+                }
+            }
+            if (!$terminated) { throw "Unterminated import directory: $($Stream.Name)" }
+        }
         if (!$Dll -and !$hasFFmpeg) { throw 'Game has no FFmpeg imports. Rebuild with FFmpeg_ROOT set.' }
     } finally {
         $reader.Dispose()

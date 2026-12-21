@@ -211,6 +211,14 @@ void Measure(std::vector<unsigned char>& bytes, bool ahead, int round, HANDLE ti
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc==2 && !std::wcscmp(argv[1],L"--missing-runtime")) {
+        std::vector<unsigned char> bytes(32);
+        for (int i=0;i<2;++i) {
+            Handle movie(Open(std::make_unique<Stream>(bytes),false),BinkClose);
+            Check(!movie && !files && std::strstr(BinkGetError(),"FFmpeg runtime"),"skip unavailable codecs");
+        }
+        return 0;
+    }
     if (argc != 3 && (argc != 4 || std::wcscmp(argv[3], L"--bench"))) {
         std::fputs("usage: yr_bink_decode_check FILE OFFSET [--bench]\n", stderr);
         return 2;

@@ -76,9 +76,32 @@ cmake --build --preset v145-x64 --target yr_game_x64
 Copy `avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`,
 `swresample-6.dll` and `swscale-9.dll` from that SDK's `bin` directory
 to the folder containing the built `gamemd_x64.exe`. Keep the DLLs from the
-same SDK version. Windows loads them from the executable's directory.
+same SDK version. The x64 game delay-loads the codecs on first use. If the
+runtime or a required OS export is missing, Bink and Ogg decoding are
+unavailable. A matching WAV can still be used for music. The pinned SDK
+ships GNU import libraries, so CMake uses its export definitions to generate
+MSVC delay-load compatible import libraries in the build directory.
+`yr_game_imports_check` inspects the linked executable for accidental
+startup dependencies, including all five media libraries.
+
 To return to a default build in the same build tree, reconfigure with
 `-DFFmpeg_ROOT=`. The Win32 build uses its original Bink DLL imports.
+
+### Older Windows desktops
+
+The x64 file wrapper resolves `CreateFile2` once and uses `CreateFileW`
+when the entry point is missing or flags cannot be mapped safely. File
+errors never trigger a second open. Window sizing uses system metrics
+without per-monitor APIs. At initialization and device recovery only, DXGI
+tries at most two flip modes before using a windowed discard chain.
+An actual creation attempt is needed because the factory interface alone
+does not guarantee support for either mode on the selected device.
+Without the Windows compression API, replay recording and sequential
+playback omit embedded keyframe support.
+
+These fallbacks do not guarantee Windows 7 support. The executable still
+requires a compatible VC runtime, UCRT, Direct3D 11 and `D3DCompiler_47.dll`.
+Check third-party extension imports separately.
 
 ### Ogg Vorbis music and sound effects
 

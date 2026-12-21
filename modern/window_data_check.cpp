@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window_data.h"
+#include "unicode_text.h"
 
 #include <cstdio>
 #include <stdexcept>
@@ -70,6 +71,52 @@ public:
 };
 
 #if defined(_WIN64)
+HANDLE WINAPI Denied(LPCWSTR, DWORD, DWORD, DWORD, LPCREATEFILE2_EXTENDED_PARAMETERS)
+{
+    SetLastError(ERROR_ACCESS_DENIED);
+    return INVALID_HANDLE_VALUE;
+}
+
+void Check_File_API()
+{
+    using namespace YR::Win;
+    wchar_t dir[MAX_PATH]{}, path[MAX_PATH]{};
+    Require(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"yrf",0,path), "file fixture");
+    const auto name=YR::Unicode::Utf8(path);
+    Require(DeleteFileW(path)!=FALSE,"remove empty fixture");
+    Require(OpenWith(Denied,path,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr)
+        ==INVALID_HANDLE_VALUE && GetLastError()==ERROR_ACCESS_DENIED,"preserve errors without retry");
+    for (auto api : {Open2{},FileApi()}) {
+        const auto open=[&](DWORD access,DWORD share,DWORD creation,DWORD flags) {
+            return OpenWith(api,path,access,share,nullptr,creation,flags,nullptr);
+        };
+        auto file=open(GENERIC_WRITE,0,CREATE_NEW,FILE_ATTRIBUTE_NORMAL);
+        Require(file!=INVALID_HANDLE_VALUE,"create file");
+        DWORD size{};
+        Require(WriteFile(file,"abc",3,&size,nullptr) && size==3,"write file");
+        Require(open(GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL)==INVALID_HANDLE_VALUE
+            && GetLastError()==ERROR_SHARING_VIOLATION,"preserve share mode");
+        CloseHandle(file);
+        Require(open(GENERIC_WRITE,0,CREATE_NEW,FILE_ATTRIBUTE_NORMAL)==INVALID_HANDLE_VALUE
+            && GetLastError()==ERROR_FILE_EXISTS,"do not overwrite");
+        file=YR::Unicode::Open(name.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        Require(file!=INVALID_HANDLE_VALUE && GetFileSize(file,nullptr)==3,"read raw game file");
+        CloseHandle(file);
+        file=open(GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN);
+        Require(file!=INVALID_HANDLE_VALUE,"read replay file");
+        CloseHandle(file);
+        Require(DeleteFileW(path)!=FALSE,"remove file");
+        file=open(GENERIC_READ|GENERIC_WRITE|DELETE,0,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE);
+        Require(file!=INVALID_HANDLE_VALUE && CloseHandle(file) && GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES,
+            "delete keyframe on close");
+        file=OpenWith(api,dir,FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        Require(file!=INVALID_HANDLE_VALUE,"directory handle");
+        CloseHandle(file);
+    }
+}
+
 void Check_Pixel_Size(HINSTANCE instance, DWORD style)
 {
     Window window(style, nullptr, instance);
@@ -77,6 +124,12 @@ void Check_Pixel_Size(HINSTANCE instance, DWORD style)
     Require(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd),
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2), "embed the same per-monitor manifest as the game");
 
+    RECT expectedLegacy{0,0,973,621}, actualLegacy=expectedLegacy;
+    const WindowData::DpiApi legacy{};
+    Require(AdjustWindowRectEx(&expectedLegacy,GetWindowLongW(hwnd,GWL_STYLE),FALSE,
+        GetWindowLongW(hwnd,GWL_EXSTYLE)) &&
+        legacy.Adjust(hwnd,legacy.Dpi(hwnd),actualLegacy) && EqualRect(&actualLegacy,&expectedLegacy),
+        "use system metrics if per-monitor exports are unavailable");
     const SIZE sizes[] = {{800, 600}, {1920, 1080}, {973, 621}};
     for (const SIZE size : sizes) {
         RECT outer{0, 0, size.cx, size.cy};
@@ -167,6 +220,7 @@ int main()
         Require(RegisterClass(&windowClass) != 0, "register the hidden test window class");
         Check_Windows(windowClass.hInstance);
 #if defined(_WIN64)
+        Check_File_API();
         Check_Pixel_Size(windowClass.hInstance, WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN);
         Check_Pixel_Size(windowClass.hInstance, WS_POPUP | WS_CLIPCHILDREN);
 #endif

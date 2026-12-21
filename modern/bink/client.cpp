@@ -19,6 +19,9 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include "../ffmpeg_runtime.h"
+#define YR_SWSCALE YR_CODEC_NAME("swscale",LIBSWSCALE_VERSION_MAJOR)
+
 namespace LegacyBink {
 namespace {
 
@@ -370,6 +373,11 @@ struct Movie : BinkInfo {
 
 BinkInfo* Open(std::unique_ptr<FileClass> file, bool audioEnabled)
 {
+    static const bool ready=YR::Media::CommonCodecs() && YR::Media::ResolveImports(YR_SWSCALE);
+    if (!ready) {
+        lastError="FFmpeg runtime unavailable or incompatible with this system.";
+        return nullptr;
+    }
     auto movie = std::make_unique<Movie>();
     movie->file = std::move(file);
     if (const auto* error = movie->Init(audioEnabled)) {

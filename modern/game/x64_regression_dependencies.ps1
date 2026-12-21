@@ -79,6 +79,18 @@ function Get-X64RegressionDependencies(
             # looked up via LIB. Emit exactly one pair of quotes per library.
             '"' + $library + '"'
         }
+        # Native fixtures link the same delayed codecs as the game. MSVC
+        # import archives can live in the build tree, separate from the SDK.
+        if ($configurationGroup.Link.SelectSingleNode("*[local-name()='DelayLoadDLLs']")) {
+            foreach ($dll in ($configurationGroup.Link.DelayLoadDLLs -split ';')) {
+                if ($dll -match '^(avformat|avcodec|avutil|swscale|swresample)-\d+\.dll$') {
+                    $libraries += "/DELAYLOAD:$dll"
+                }
+            }
+            $root = Select-String -LiteralPath (Join-Path $BuildDirectory 'CMakeCache.txt') -Pattern '^FFmpeg_ROOT:[^=]+=(.+)$' |
+                Select-Object -First 1
+            if ($root) { $runtimeDirectory = Join-Path $root.Matches[0].Groups[1].Value 'bin' }
+        }
     } else {
         # Retain support for older builds saved as an object and header snapshot.
         $libraries = 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'winmm.lib', 'ole32.lib',
