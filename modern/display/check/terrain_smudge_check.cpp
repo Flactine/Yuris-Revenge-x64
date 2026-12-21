@@ -362,13 +362,19 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(Try_Queue_Terrain_Extra(edge, {68, view.Y, 4, 1}, 4));
         SpriteBatchScope sprites(&tile);
         SpriteCaptureGuard shadow(tile, true);
-        const unsigned char mask[]{1, 1, 0, 1};
+        const unsigned char mask[]{255, 255, 0, 255};
         auto* zRow = reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({68, 0}));
         zRow[1] = 100;
+        zRow[3] = 94;
         SpriteDraw drawShadow{&tile, pixels + 68, tile.Stride(), 68, view.Y, 4, 1, 0, mask, nullptr, 0,
             zRow, view.Width, a + 28, view.Width, 100, nullptr, 0x7bef, nullptr, 0, SceneRasterMode::ShadowSprite};
         drawShadow.indexStride = 4;
+        const unsigned char lift[]{0,0,0,9};
+        shadowReceiver={mask,lift,sizeof(mask)};
+        dynamicShadowOpacity=128;
         CHECK(Try_Queue_Sprite(drawShadow) && tile.Unlock());
+        dynamicShadowOpacity=0;
+        shadowReceiver={};
     }
     CHECK(draw(0, 0) && batch.pending.size() == 3);
     CHECK(Replay_Selected({3}, "flat and shadow") && batch.pending.empty());
@@ -376,7 +382,7 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     for (int i = 0; i < 4; ++i) {
         const Point2D p(68 + i, view.Y);
         CHECK(tile.Get_Pixel(p) == expectedRow[i] && composite.Get_Pixel(p) == expectedRow[i]);
-        CHECK(*reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({p.X, 0})) == (i == 1 ? 100 : 0xffff));
+        CHECK(*reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({p.X, 0})) == (i == 1 ? 100 : i==3 ? 94 : 0xffff));
     }
     CHECK(start());
     {
@@ -2045,6 +2051,31 @@ int main(int argc, char** argv)
         c.TileBrightness = 860;
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
+    {
+        // Cell (1,1) projects to (-30,30). Crop its centre and sample the
+        // original TMP offsets at row 14, including a one-pixel shift.
+        const auto oldRect=Map.PlayRect;
+        Map.PlayRect=Rect(0,0,1,3);
+        BuildingProjection p;
+        p.width=4; p.height=1; p.mask.assign(4,255);
+        if (Terrain_Receiver(p,-2,44,0).lift) return 1;
+        cells[0].Ramp=1;
+        const auto saved=image.z;
+        image.z.fill(16);
+        image.z[449]=10;
+        image.z[450]=7;
+        const auto patch=Terrain_Receiver(p,-2,44,0);
+        if (!patch.lift || patch.lift[0]!=0 || patch.lift[1]!=6 || patch.lift[2]!=9 || patch.lift[3]!=0) {
+            std::fputs("FAIL TMP slope shadow depth\n",stderr);
+            return 1;
+        }
+        const auto shifted=Terrain_Receiver(p,-1,44,0);
+        if (!shifted.lift || shifted.lift[0]!=6 || shifted.lift[1]!=9) return 1;
+        cells[0].Ramp=0;
+        image.z=saved;
+        Map.PlayRect=oldRect;
+        std::puts("PASS TMP slope shadow depth and panning.");
+    }
     bool ok = fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
         fixture.Check_Visible_Base() && fixture.Check_Color_Pan() && fixture.Check_Terrain_Restore() &&
         fixture.Check_Pan_Base(View) &&

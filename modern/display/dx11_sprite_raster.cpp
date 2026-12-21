@@ -767,7 +767,10 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                             index = projected[source + column - x] & 255u;
                         }
                         if (index == 0u) continue;
-                        if (!Composite(command, scanline + column, index, data.baseZ,
+                        int z = data.baseZ;
+                        if (rawEffect && data.depthOffset != 0xffffffffu)
+                            z -= int(ReadByte(data.depthOffset + column - x));
+                        if (!Composite(command, scanline + column, index, z,
                             row * uint(command.width) + column - x, false, 2u)) return;
                     }
                 } else {
@@ -1812,7 +1815,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 Is_Blend(command.mode));
             if (rawEffect && (row.pixelCount != row.rleSize ||
                 (command.depthWrite && command.mode != SceneRasterMode::ShadowSprite) ||
-                row.rleSize != unsigned(command.width) || row.depthOffset != SpriteRasterRow::FlatDepth ||
+                row.rleSize != unsigned(command.width) || (row.depthOffset != SpriteRasterRow::FlatDepth &&
+                    (command.mode != SceneRasterMode::ShadowSprite || !(command.tint >> 16) || command.depthWrite ||
+                     row.baseZ < (std::numeric_limits<int>::min)()+255)) ||
                 row.leadSkip != 0)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount

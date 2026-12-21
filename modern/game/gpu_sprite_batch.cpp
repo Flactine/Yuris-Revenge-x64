@@ -616,8 +616,10 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
         (!voxelRow && row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite || Is_Blend(command.mode))))
         voxelRow = bytes + row.rleOffset;
     if (voxelRow) {
+        const auto* lift = command.mode==SceneRasterMode::ShadowSprite && row.depthOffset!=SpriteRasterRow::FlatDepth
+            ? bytes+row.depthOffset : nullptr;
         for (int x = 0; x < command.width; ++x) {
-            if (const unsigned index = voxelRow[x]) drawPixel(x, index, row.baseZ);
+            if (const unsigned index = voxelRow[x]) drawPixel(x, index, row.baseZ-(lift ? lift[x] : 0));
         }
         return;
     }
@@ -2847,6 +2849,7 @@ bool Clip_Pan_Row(SpriteRasterRow& row, SceneRasterMode mode, unsigned left, uns
         row.rleSize = row.pixelCount = start < end ? end - start : 0;
     } else if (mode == SceneRasterMode::IndexedSprite || row.pixelCount) {
         row.rleOffset += left;
+        if (row.depthOffset != SpriteRasterRow::FlatDepth) row.depthOffset += left;
         row.rleSize = width;
         if (row.pixelCount) row.pixelCount = width;
     } else if (left && row.depthOffset != SpriteRasterRow::FlatDepth) {
@@ -4707,6 +4710,12 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         // so only the end of the block needs padding. Aliased RLE must still
         // capture its depth in order with each source row.
         const bool packDepth = !shared && draw.zShape;
+        const unsigned char* lift=nullptr;
+        if (draw.indexStride && draw.mode==SceneRasterMode::ShadowSprite && shadowReceiver.lift) {
+            const auto start=reinterpret_cast<std::uintptr_t>(source)-reinterpret_cast<std::uintptr_t>(shadowReceiver.coverage);
+            if (start<shadowReceiver.size && std::size_t(draw.height-1)*draw.indexStride+draw.width<=shadowReceiver.size-start)
+                lift=shadowReceiver.lift+start;
+        }
         unsigned planeOffset = 0;
         if (draw.indexStride || packDepth) {
             const auto size = std::size_t(draw.width) * draw.height;
@@ -4725,7 +4734,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 if (draw.indexStride != draw.width)
                     std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + planeOffset,
                         source + std::size_t(row) * draw.indexStride, width);
-                batch.rows.push_back({planeOffset, width, SpriteRasterRow::FlatDepth, baseZ, 0, 0,
+                const unsigned depth=lift ? Store_Bytes(lift+std::size_t(row)*draw.indexStride,width) : SpriteRasterRow::FlatDepth;
+                batch.rows.push_back({planeOffset, width, depth, baseZ, 0, 0,
                     draw.mode == SceneRasterMode::IndexedSprite ? 0u : width});
                 planeOffset += width;
                 Advance_Row_Depth(draw, baseZ, zFraction);

@@ -972,6 +972,8 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "msanim.h"
 #include "blit.h"
 #include "display/building_shadow.h"
+#include "terrain/dx11_tile.h"
+#include "isotileset.h"
 #include "display/lighting_controls.h"
 #include "game/building_shadow.h"
 #include "ccfile.h"
@@ -1191,6 +1193,53 @@ static bool Blit_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	return true;
 }
 
+// Match CellClass::Draw_It and the TMP depth equation. A flat ground
+// gradient alone sinks into uphill diamonds. Only borrow the visible ramp
+// depth; trees, buildings, cliff extras and units still win their Z tests.
+ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground)
+{
+	static thread_local std::vector<unsigned char> lift;
+	const TerrainRect area{left,top,p.width,p.height};
+	bool active=false;
+	// Inverse isometric grid, 30 px per difference and 15 per sum. Probe
+	// just the overlapping diamonds up to two levels uphill. No map scan,
+	// terrain readback or per-instance invalidation cache. Flat tiles need
+	// no depth plane. A ramp contributes at most its 900 clipped TMP bytes.
+	const int first=(left-30)/30, last=(left+p.width+30)/30;
+	const int end=(top+p.height+ground+30)/15;
+	for (int sum=(top+ground-29)/15;sum<=end;++sum) {
+		for (int diff=first+((first^sum)&1);diff<=last;diff+=2) {
+			const Cell id((sum+diff)/2,(sum-diff)/2);
+			if (!Map.In_Radar(id) || !Map.Is_Valid(id)) continue;
+			const auto& tile=Map[id];
+			if (!tile.Ramp || unsigned(tile.ITType)>=unsigned(IsometricTileTypes.Count())) continue;
+			const int x=30*diff-30, y=15*(sum-tile.Height);
+			if (y>=top+p.height || y+29<=top || tile.Height*15>ground+30) continue;
+			const auto* type=IsometricTileTypes[tile.ITType];
+			// Only already rendered tiles can occlude the caster. Never load TMPs here.
+			const auto* set=type ? static_cast<const IsoTileSet*>(type->ImageData) : nullptr;
+			if (!set || set->Pixel_Width()!=60 || set->Pixel_Height()!=30) continue;
+			const auto* rec=set->Fetch_Record_Pointer_Unsafe(tile.SubTile);
+			if (!rec || !rec->IsHasZData) continue;
+			const auto* depth=reinterpret_cast<const unsigned char*>(rec)+rec->ZDataOffset;
+			const auto diamond=Prepare_Terrain_Diamond(x,y,area);
+			for (int row=0;row<diamond.bounds.height;++row) {
+				const auto& span=diamond.rows[row];
+				if (!span.pixelCount) continue;
+				if (!active) { lift.assign(p.mask.size(),0); active=true; }
+				const int sy=diamond.bounds.y+row;
+				auto* out=lift.data()+(sy-top)*p.width+(diamond.bounds.x-left)+span.firstColumn;
+				const int base=15*sum+30-sy-ground;
+				for (unsigned i=0;i<span.pixelCount;++i) {
+					const int delta=base-depth[span.sourceOffset+i];
+					if (delta>out[i] && delta<=32) out[i]=static_cast<unsigned char>(delta);
+				}
+			}
+		}
+	}
+	return active ? ShadowReceiver{p.mask.data(),lift.data(),p.mask.size()} : ShadowReceiver{};
+}
+
 bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int adjust,
 	const void* image,int frame)
 {
@@ -1207,7 +1256,15 @@ bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int ad
 			cached.projection.width=0;
 	}
 	if (!cached.projection.width) return false;
-	return !target || sunLight.opacity<=0 || Blit_Shadow(*target,clip,point,adjust,cached.projection);
+	if (!target || sunLight.opacity<=0) return true;
+	auto& p=cached.projection;
+	const int x=point.X+p.x, y=point.Y+p.y;
+	if (x>=clip.Width || y>=clip.Height || x+p.width<=0 || y+p.height<=0) return true;
+	shadowReceiver=Terrain_Receiver(p,x+clip.X-TacticalRect.X+TacticalMap->TacPixelX,
+		y+clip.Y-TacticalRect.Y+TacticalMap->TacPixelY,-adjust-3);
+	const bool drawn=Blit_Shadow(*target,clip,point,adjust,p);
+	shadowReceiver={};
+	return drawn;
 }
 
 bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,int adjust,

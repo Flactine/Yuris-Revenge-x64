@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstddef>
 
 class AnimClass;
 class BuildingClass;
@@ -10,6 +11,17 @@ typedef TRect<int> Rect;
 class SHPStruct;
 class ShapeSet;
 namespace YR::Display {
+// Borrowed only for the immediate raw shadow blit. The queue snapshots the
+// clipped depth rows together with the coverage mask before this scope ends.
+struct ShadowReceiver {
+    const unsigned char* coverage{};
+    const unsigned char* lift{};
+    std::size_t size{};
+};
+inline thread_local ShadowReceiver shadowReceiver{};
+struct BuildingProjection;
+// The next receiver query reuses the returned scratch storage.
+ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground);
 struct FactoryArt {
     const ShapeSet* body{};
     const ShapeSet* under{};

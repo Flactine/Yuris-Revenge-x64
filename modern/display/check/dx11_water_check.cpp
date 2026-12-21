@@ -308,6 +308,20 @@ int main(int argc, char** argv)
     bytes[coverage/4+2] = 0x80808080u;
     CHECK(capture({}, off) && (off[60*w+220]&0xffffffu)!=0 && off[60*w+220]!=original[60*w+220]);
     bytes[coverage/4+2] = 0xffffffffu;
+    // Both ground samples are in front of the flat shadow at Z=10.
+    // Only the first is behind the ramp-adjusted shadow at Z=4.
+    std::vector<unsigned short> slopes(w*h,65535);
+    slopes[60*w+220]=7;
+    slopes[60*w+221]=3;
+    input.planes.depth=slopes;
+    CHECK(capture({},off) && (off[60*w+220]&0xffffffu)!=0);
+    auto& slopeRow=rows[draws[draws.size()-2].firstRow+12];
+    slopeRow.depthOffset=unsigned(bytes.size()*4);
+    bytes.resize(bytes.size()+12,0x06060606u);
+    input.bytes=bytes;
+    CHECK(capture({},off) && (off[60*w+220]&0xffffffu)==0 && (off[60*w+221]&0xffffffu)!=0);
+    slopeRow.depthOffset=SpriteRasterRow::FlatDepth;
+    input.planes.depth={};
     shadowTint = 0x7bef;
     LightingPanel panel;
     panel.Toggle();
