@@ -4,6 +4,8 @@
 #include "drive.h"
 #include "parasite.h"
 #include "persistence/stream_fixture.h"
+#include "game/ecs/lifetime.h"
+#include "game/ecs/shield_deadlines.h"
 namespace RestoreFailures {
 struct Fields final : StreamFixture {
     std::vector<ULARGE_INTEGER> ends;
@@ -1073,6 +1075,8 @@ static void Mobile(HouseClass &owner) {
 // Persist actual engine objects. Leave the world and UI outside this fixture.
 static void CheckCommonRestore(HouseClass& other) {
     using namespace YR::Common;
+    static YR::ECS::ShieldTimers<false> shieldTimers;
+    using ShieldBinding = YR::ECS::Lifetime<shieldTimers>;
     namespace Index = YR::Common::House::Index;
     IStream* stream = nullptr;
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) {
@@ -1151,6 +1155,9 @@ static void CheckCommonRestore(HouseClass& other) {
         source.ScoutNodes[0].IsScouted = true;
         CommonSyncChecks::Site building(type, source);
         building.Strength = 67;
+        building.ShieldProfile = 42;
+        building.ShieldPoints = 13;
+        building.ShieldDue = Frame + 45;
         building.ArchivedTarget = &building;
         building.IsActive = true;
         building.IsOn = false;
@@ -1183,6 +1190,9 @@ static void CheckCommonRestore(HouseClass& other) {
         auto image = std::make_unique<unsigned char[]>(sizeof(BuildingClass));
         auto* site = new (image.get()) BuildingClass(NoInitClass());
         ObjectLinks::Register(site);
+        // This relocation fixture bypasses CreateLoadTarget's ordinary
+        // constructor. Mirror its roster slot, removed by the destructor.
+        Check(Technos.Add(site), "register native load destination in the techno roster");
         GasSystem = nullptr;
         const bool read = SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
             SUCCEEDED(NativeSave::ReadSwizzledReference(stream, PlayerPtr, RTTI_HOUSE, NativeSave::Presence::Required)) &&
@@ -1218,7 +1228,13 @@ static void CheckCommonRestore(HouseClass& other) {
             Check(!Index::NextFactory(*house, RTTI_UNITTYPE, false, 0).site &&
                 !Index::Upgrade(*house, upgrade.HeapID), "native graph starts without derived indexes");
             NativeSave::RebuildScenarioIndexes();
+            Check(!ShieldBinding::Active() && !shieldTimers.Size(),
+                "shield index stays unpublished until references and native indexes are committed");
             load.Commit();
+            const auto* restoredDue = shieldTimers.Get(Reference(*site));
+            Check(ShieldBinding::Active() && !shieldTimers.Get(before) && restoredDue &&
+                *restoredDue == Frame + 45 && site->ShieldPoints == 13 && site->ShieldProfile == 42,
+                "restored shield deadline belongs to the relocated building in the new generation");
             const int savedFrame = Frame;
             const bool coolingDown = house->DidRepair && house->RepairTimer.Value() == 37;
             Frame = savedFrame + 36;
@@ -1263,12 +1279,15 @@ static void CheckCommonRestore(HouseClass& other) {
     };
     if (saved) {
         restore(Fixture::MissingScout);
+        Check(ShieldBinding::Install(27), "install shield observer after rejected graph");
         restore(Fixture::MissingUpgrade);
         restore(Fixture::WrongUpgrade);
         restore(Fixture::WrongClass);
         restore(Fixture::Conflict);
-        Check(Scenario().phase == Phase::Idle, "native graph failure returns to idle before retry");
+        Check(Scenario().phase == Phase::Idle && !ShieldBinding::Active() && !shieldTimers.Size(),
+            "native graph failure returns to idle without stale shield timers");
         restore(Fixture::Complete);
+        Check(!shieldTimers.Size() && ShieldBinding::Uninstall(), "restored building retires its timer");
     }
     Engine::Retire();
     PlayerPtr = player;

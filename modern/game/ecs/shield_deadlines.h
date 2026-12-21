@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "game/ecs/components.h"
+#include "globals.h"
 
 namespace YR::ECS {
 // E1 shadow experiment only. The unit owns the deadline and points. Profile
@@ -50,6 +51,17 @@ template<bool Ordered> class ShieldTimers : private Components<int> {
 public:
     using Pool::Size;
     using Pool::Clear;
+    using Pool::Get;
+
+    // Setup and swizzling do not publish creation notifications. Only at
+    // Ready/Restored, seed the fresh index from the committed native roster.
+    void Rebuild() {
+        for (int i = 0; i < Technos.Count(); ++i) {
+            const auto* u = Technos[i];
+            if (u && u->ShieldDue > 0 && !u->IsInLimbo && u->Strength > 0)
+                Sync(Common::Reference(*u), *u);
+        }
+    }
 
     void Erase(Entity e) noexcept {
         const auto i = Position(e);

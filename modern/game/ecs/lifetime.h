@@ -34,8 +34,17 @@ template<auto& index> class Lifetime {
         if (n.event == ScenarioEvent::LoadRejected) return;
         active = false;
         index.Clear();
-        if (n.event == ScenarioEvent::Ready || n.event == ScenarioEvent::Restored)
-            active = Common::ObserveSimulationObjects(slot, Object);
+        if (n.event != ScenarioEvent::Ready && n.event != ScenarioEvent::Restored) return;
+        active = Common::ObserveSimulationObjects(slot, Object);
+        if constexpr (requires { index.Rebuild(); }) {
+            if (!active) return;
+            try {
+                index.Rebuild();
+            } catch (...) {
+                active = false;
+                index.Clear();
+            }
+        }
     }
 
 public:

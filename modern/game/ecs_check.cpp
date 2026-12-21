@@ -6,6 +6,7 @@
 #include "cell.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "rules.h"
 #include "_rules.h"
 #include "scenario.h"
@@ -135,6 +136,15 @@ void TimerChanges() {
         unit.IsInLimbo = true;
         Enter(unit);
         Check(deadlines.Size() == 1, "entry restores timer");
+        HouseTypeClass first("ECS_FIRST"), second("ECS_SECOND");
+        HouseClass from(&first), to(&second);
+        unit.House = &from;
+        Engine::OwnerTransfer transfer(unit, &to);
+        unit.House = &to;
+        transfer.Commit();
+        Check(deadlines.Size() == 1 && deadlines.Get(ref) && *deadlines.Get(ref) == 100,
+              "owner transfer retains pending time");
+        unit.House = nullptr;
         Leave(unit);
         Check(!deadlines.Size(), "suspend while absent");
         Enter(unit);
@@ -161,6 +171,30 @@ void TimerChanges() {
         Check(seen == 2, "saturated deadline");
     }
     Check(!deadlines.Size(), "remove pending timer on destruction");
+    {
+        Engine::Transition load(Phase::Loading);
+        Check(load.Begin(GAME_NORMAL), "load roster without creation callbacks");
+        UnitClass live, absent, dead, full;
+        for (auto* actor : {&live, &absent, &dead, &full}) {
+            actor->ShieldDue = 90;
+            actor->Strength = 10;
+            actor->IsInLimbo = false;
+        }
+        absent.IsInLimbo = true;
+        dead.Strength = 0;
+        full.ShieldDue = 0;
+        Check(!deadlines.Size(), "do not publish partially restored timers");
+        load.Commit();
+        const auto active = Reference(live);
+        Check(deadlines.Size() == 1 && deadlines.Get(active) && *deadlines.Get(active) == 90,
+              "committed roster filters dead, full and absent timers");
+        Enter(absent);
+        Check(deadlines.Size() == 2, "reenter after restore");
+        { Engine::Transition rejected(Phase::Loading); }
+        Check(deadlines.Size() == 2 && deadlines.Get(active), "preflight preserves timers");
+        { Engine::Transition failure(Phase::Loading); Check(failure.Begin(GAME_NORMAL), "load retry"); }
+        Check(!deadlines.Size() && !TimerLifetime::Active(), "discard failed restore");
+    }
     Check(TimerLifetime::Uninstall(), "remove live timer observer");
     Engine::Retire();
 }
