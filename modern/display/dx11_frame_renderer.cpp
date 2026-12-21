@@ -794,7 +794,7 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
     ID3D11RenderTargetView& target, UINT clientWidth, UINT clientHeight)
 {
     if (!battleHud.mask || !clientWidth || !clientHeight) return S_FALSE;
-    const SIZE logical = battlePresentation.logical;
+    const SIZE logical = battleHud.Logical();
     const auto fit = FitViewport(clientWidth, clientHeight, logical.cx, logical.cy);
     SceneViewportConstants constants{0, 0, UINT(fit.TopLeftX), UINT(fit.TopLeftY),
         UINT(fit.Width), UINT(fit.Height), UINT(logical.cx), UINT(logical.cy)};

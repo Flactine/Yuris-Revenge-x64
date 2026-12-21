@@ -1075,6 +1075,17 @@ int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D
     constexpr unsigned short tip[]{0x001f, key, key, key, key};
     constexpr auto slot = BattleHud::TooltipSlot;
     constexpr std::uint32_t red = 0xffff0000, black = 0xff000000, blue = 0xff0000ff;
+    Set_Battle_Presentation();
+    battleHud.native = {7,1};
+    if (FAILED(renderer.Upload(device, context, {scene, 7, 1, 14}))) return Fail("Upload native HUD test");
+    Set_Battle_Hud(white, 2, {3,0,4,1}, BattleHud::LightingSlot);
+    Set_Battle_Hud(tip, 2, {1,0,2,1}, BattleHud::PerformanceSlot, 50);
+    const std::uint32_t native[]{red, blue, black, 0xffffffff, black, black, red};
+    if (battlePresentation.source.cx || !battleHud.MatchesNative(7,1) || battleHud.MatchesNative(6,1) ||
+        CompareDraw(renderer, device, context, 7, 1, native)) return Fail("Native diagnostic overlays");
+    battleHud.mask = 0;
+    const std::uint32_t clean[]{red, black, black, black, black, black, red};
+    if (CompareDraw(renderer, device, context, 7, 1, clean)) return Fail("Hide overlays without repainting terrain");
     Set_Battle_Presentation({{7,1}, {7,1}, {0,0,7,1}, {0,0,7,1}});
     if (FAILED(renderer.Upload(device, context, {scene, 7, 1, 14}))) return Fail("Upload tooltip test");
     Set_Battle_Hud(white, 2, {3,0,4,1}, 2);

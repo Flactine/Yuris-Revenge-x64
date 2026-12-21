@@ -368,15 +368,37 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 }
 
 #if defined(YR_X64_DX11)
-void Draw_Lighting_Panel(Surface& hud, const Rect& view)
+void Draw_Lighting_Panel(const Rect& view)
 {
 	using namespace YR::Display;
-	auto& p = lightingPanel;
 	auto* font = BitFont::Instance;
 	if (!font || !font->InternalPTR || !BitText::Instance) return;
-	p.Layout(view.X,view.Y,view.Width,view.Height,font->field_1C);
+	lightingPanel.Layout(view.X,view.Y,view.Width,view.Height,font->field_1C);
+	auto p = lightingPanel;
 	if (!p.width) return;
-	const Rect box(p.x,p.y,p.width,p.height);
+	constexpr unsigned slot = BattleHud::LightingSlot;
+	struct PanelState {
+		const void* face;
+		int x,y,width,height,page,row,minute;
+		bool replay;
+		float values[LightingPanel::rows]{};
+		bool operator==(const PanelState&) const = default;
+	};
+	static thread_local PanelState previous{};
+	static thread_local std::vector<unsigned short> pixels;
+	PanelState state{font->InternalPTR,p.x,p.y,p.width,p.height,p.page,p.row,
+		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing()};
+	// At most eight visible controls. Retain both the raster and its GPU upload when idle.
+	for (int i=0;i<p.Count();++i) state.values[i] = p.Value(i);
+	if (state == previous && !pixels.empty() && battleHud.layers[slot].data == pixels.data()) {
+		battleHud.mask |= 1u << slot;
+		return;
+	}
+	const RECT boundsOnScreen{p.x,p.y,p.x+p.width,p.y+p.height};
+	p.x = p.y = 0;
+	pixels.resize(size_t(p.width)*p.height);
+	BSurface hud(p.width,p.height,2,pixels.data());
+	const Rect box = hud.Get_Rect();
 	const auto rgb = [](int r,int g,int b) { return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(r,g,b)); };
 	const auto ice = rgb(109,222,250), white = rgb(235,244,250), dim = rgb(148,174,192);
 	const auto line = rgb(52,78,98), selected = rgb(23,53,72), gold = rgb(255,201,98);
@@ -441,8 +463,8 @@ void Draw_Lighting_Panel(Surface& hud, const Rect& view)
 	font->SetShadowColor(shadow);
 	font->SetClipMode(clip);
 	font->SetBounds(&bounds);
-	if (&hud != CompositeSurface) Publish_Battle_Hud(box.X,box.Y,box.Width,box.Height,BattleHud::LightingSlot);
-	else TacticalMap->Register_Dirty_Area(box-TacticalRect.TopLeft);
+	Set_Battle_Hud(pixels.data(),p.width*2,boundsOnScreen,slot);
+	previous = state;
 }
 #endif
 
@@ -562,7 +584,8 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 	const int step = font->field_1C + 2;
 	const int height = rows * step;
 	// Measure on a new reading, mode or font, never for each glyph on every frame.
-	if (!measured || face != font->InternalPTR || lineHeight != step) {
+	const bool changed = !measured || face != font->InternalPTR || lineHeight != step;
+	if (changed) {
 		measured = 0;
 		for (int i = 0; i < rows; ++i) {
 			int w = 0, h = 0;
@@ -576,13 +599,26 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 	const int top = view.Height - bottomInset - height - 8;
 	if (top < 3 || width <= 2 || !measured) return {0, 0, 0, 0};
 
-	const int x = view.X + 10, y = view.Y + top;
+	int x = view.X + 10, y = view.Y + top;
 	const Rect background(x - 5, y - 3, width + 10, height + 6);
 #if defined(YR_X64_DX11)
-	if (&destination == YR::Display::Battle_Hud_Surface()) destination.Fill_Rect(background, 0);
-	else
-#endif
+	using namespace YR::Display;
+	constexpr unsigned slot = BattleHud::PerformanceSlot;
+	static thread_local std::vector<unsigned short> pixels;
+	const RECT screen{background.X,background.Y,background.X+background.Width,background.Y+background.Height};
+	const auto& cached = battleHud.layers[slot];
+	if (!changed && !pixels.empty() && cached.data == pixels.data() && EqualRect(&screen,&cached.bounds)) {
+		battleHud.mask |= 1u << slot;
+		return background;
+	}
+	pixels.assign(size_t(background.Width)*background.Height,0);
+	BSurface raster(background.Width,background.Height,2,pixels.data());
+	x = 5;
+	y = 3;
+#else
+	auto& raster = destination;
 	destination.Fill_Rect_Trans(background, RGBClass(0, 0, 0), 50);
+#endif
 	LTRBStruct bounds{x, y, x + width - 1, y + height - 1};
 	auto saved = font->Bounds;
 	const auto clip = font->SetClipMode(true);
@@ -598,7 +634,7 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 			: line.level == Level::Critical ? DSurface::Build_Hicolor_Pixel(255, 64, 48)
 			: DSurface::Build_Hicolor_Pixel(208, 208, 208);
 		font->SetColor(static_cast<unsigned short>(pixel));
-		BitText::Instance->DrawShadow(font, &destination, line.text, x, y + i * step,
+		BitText::Instance->DrawShadow(font, &raster, line.text, x, y + i * step,
 			width - 1, step, 0, 0, 0);
 	}
 	font->Set_Tab_Origin(origin);
@@ -606,6 +642,9 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 	font->SetShadowColor(shadow);
 	font->SetClipMode(clip);
 	font->SetBounds(&saved);
+#if defined(YR_X64_DX11)
+	Set_Battle_Hud(pixels.data(),background.Width*2,screen,slot,50);
+#endif
 	return background;
 }
 #endif
@@ -922,6 +961,9 @@ void GScreenClass::Render(void)
 		// The radar and sliding strip own snapshots. Text layers are rebuilt below.
 		YR::Display::battleHud.mask &= Map.IsSidebarActive && !Debug_Map
 			? (1u << YR::Display::BattleHud::RadarSlot) | (1u << YR::Display::BattleHud::DrawerSlot) : 0u;
+	} else {
+		YR::Display::battleHud.mask = 0;
+		YR::Display::battleHud.native = {VisibleRect.Width,VisibleRect.Height};
 	}
 	// The nested chrono capture draws the new world without presenting it.
 	// Transition frames still need the ordered scene queue for later UI draws.
@@ -1021,17 +1063,17 @@ void GScreenClass::Render(void)
 		Draw_Brief_Panel(*hud, view);
 	}
 	if (GameActive && ScenarioActive && TacticalActive && TacticalMap && YR::PerfHud::Current() != YR::PerfHud::Mode::Hidden) {
-		const Rect panel = YR::PerfHud::Read().Draw(*hud, view, noteHeight);
 #if defined(YR_X64_DX11)
-		if (hud != CompositeSurface) YR::Display::Publish_Battle_Hud(panel.X, panel.Y, panel.Width, panel.Height, 1);
-		else
-#endif
+		YR::PerfHud::Read().Draw(*hud, view, noteHeight);
+#else
+		const Rect panel = YR::PerfHud::Read().Draw(*hud, view, noteHeight);
 		if (panel.Is_Valid()) TacticalMap->Register_Dirty_Area(panel - TacticalRect.TopLeft);
+#endif
 	}
 #endif
 #if defined(YR_X64_DX11)
 	if (YR::Display::lightingPanel.open && GameActive && ScenarioActive && TacticalActive && TacticalMap)
-		Draw_Lighting_Panel(*hud,view);
+		Draw_Lighting_Panel(view);
 	else if (YR::Display::battleHud.mask & (1u << YR::Display::BattleHud::LightingSlot))
 		YR::Display::Set_Battle_Hud(nullptr,0,{},YR::Display::BattleHud::LightingSlot);
 #endif

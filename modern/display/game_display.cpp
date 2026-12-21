@@ -250,7 +250,8 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         game.radar.traced = true;
                     }
                 }
-                if (battle && battleHud.mask && !page && !screen.active) {
+                if (battleHud.mask && !page && !screen.active &&
+                    (battle || (battleHud.MatchesNative(rgb565.width, rgb565.height) && !game.Show_Menu()))) {
                     const HRESULT hud = game.presenter.Draw_Battle_Hud();
                     if (Device_Lost(hud)) {
                         result = hud;

@@ -83,6 +83,7 @@ struct BattleHud {
         UINT backdropRGB{}; // Tooltip tint in 0xRRGGBB, beneath keyed text.
         UINT cornerRadius{}, border565{}; // Optional tooltip outline in logical pixels.
     };
+    static constexpr unsigned PerformanceSlot = 1;
     static constexpr unsigned DrawerSlot = 4;
     static constexpr unsigned RadarSlot = 5;
     static constexpr unsigned TooltipSlot = 10;
@@ -100,6 +101,14 @@ struct BattleHud {
     static constexpr unsigned Capacity = LightingSlot + 1;
     Layer layers[Capacity]{};
     unsigned mask{};
+    // Native diagnostic overlays must not activate zoom or remap input.
+    SIZE native{};
+    SIZE Logical() const noexcept { return battlePresentation.source.cx ? battlePresentation.logical : native; }
+    bool MatchesNative(UINT w, UINT h) const noexcept
+    {
+        return !battlePresentation.source.cx && native.cx > 0 && native.cy > 0 &&
+            UINT(native.cx) == w && UINT(native.cy) == h;
+    }
 };
 inline thread_local BattleHud battleHud{};
 
@@ -114,9 +123,11 @@ inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT boun
     UINT backdropOpacity = 0) noexcept
 {
     if (slot >= BattleHud::Capacity) return;
+    const SIZE size = slot == BattleHud::LightingSlot || slot == BattleHud::PerformanceSlot
+        ? battleHud.Logical() : battlePresentation.logical;
     if (!data || bounds.left < 0 || bounds.top < 0 || bounds.right <= bounds.left ||
-        bounds.bottom <= bounds.top || bounds.right > battlePresentation.logical.cx ||
-        bounds.bottom > battlePresentation.logical.cy || pitchBytes / 2 < bounds.right - bounds.left) {
+        bounds.bottom <= bounds.top || bounds.right > size.cx ||
+        bounds.bottom > size.cy || pitchBytes / 2 < bounds.right - bounds.left) {
         battleHud.layers[slot] = {};
         battleHud.mask &= ~(1u << slot);
         return;
