@@ -5,15 +5,14 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <span>
 #include <string_view>
-
-#ifdef YR_PRECOMPILED_RASTER
-#include "yr_raster_bytecode.h"
-#endif
 
 namespace YR::Display {
 
-#ifndef YR_PRECOMPILED_RASTER
+#ifdef YR_PRECOMPILED_RASTER
+std::span<const unsigned char> RasterBytecode(std::string_view entry);
+#else
 // The build tool and standalone checks compile exactly the same sources.
 inline bool CompileRasterProgram(std::string_view source, const char* entry, ID3DBlob** code)
 {

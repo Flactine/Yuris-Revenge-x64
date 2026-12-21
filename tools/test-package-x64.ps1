@@ -14,9 +14,9 @@ $scratch = Join-Path $repo ('build/package check ' + [guid]::NewGuid().ToString(
 $bin = Join-Path $scratch 'bin'
 $output = Join-Path $scratch 'output'
 
-function Assert-PackageRejected([string]$Expected) {
+function Assert-PackageRejected([string]$Expected, [string]$Image = $ExecutablePath) {
     try {
-        & $package -ExecutablePath $ExecutablePath -FFmpegRoot $scratch -OutputDirectory $output | Out-Null
+        & $package -ExecutablePath $Image -FFmpegRoot $scratch -OutputDirectory $output | Out-Null
     } catch {
         if (!$_.Exception.Message.Contains($Expected)) { throw }
         if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -Force)) {
@@ -37,6 +37,12 @@ try {
         if ($dll.Count -ne 1) { throw "Expected one $component DLL for the test." }
         Copy-Item -LiteralPath $dll[0].FullName -Destination $bin
     }
+    $copy = Join-Path $scratch 'gamemd_x64.exe'
+    Copy-Item -LiteralPath $ExecutablePath -Destination $copy
+    Assert-PackageRejected 'Missing game verification record' $copy
+    Copy-Item -LiteralPath "$ExecutablePath.verified.sha256" -Destination "$copy.verified.sha256"
+    [IO.File]::AppendAllText($copy, 'changed')
+    Assert-PackageRejected 'Game image changed after verification' $copy
     foreach ($component in 'avcodec', 'swresample') {
         $file = Get-ChildItem -LiteralPath $bin -Filter "$component-*.dll" -File
         $wrong = Join-Path $bin "$component-0.dll"

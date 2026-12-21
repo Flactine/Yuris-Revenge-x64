@@ -10,7 +10,15 @@ The output is `build/offline-package/Yuris Revenge x64 YYYY-MM-DD.zip`. The date
 comes from the EXE's last-write time. If a package already has that name, the
 script adds `(2)`, `(3)`, and so on.
 
-For an executable outside the CMake build tree, pass the same SDK used to link it:
+After linking, the game target checks the embedded DPI policy and compares the
+compiled shader programs against the actual executable. It writes
+`gamemd_x64.exe.verified.sha256` beside the EXE on success. The packager checks
+this hash before publishing the ZIP. This is a build consistency check and
+does not authenticate the publisher. The game runs without the record.
+
+For an executable outside the CMake build tree, copy the matching verification
+record beside it and pass the same SDK used to link it. Rebuild older EXEs
+with the current `yr_game_x64` target to produce the record.
 
 ```powershell
 ./modern/package_x64.ps1 `

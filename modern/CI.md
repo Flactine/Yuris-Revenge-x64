@@ -8,6 +8,10 @@ FFmpeg 从本仓库的[固定构建依赖 Release](https://github.com/wenrui1245
 
 每次运行先构建完整程序和测试目标，再运行 CTest。包含原生 Ares 专项脚本的分支还会运行该专项。只有构建与测试全部通过，才调用现有 `package_x64.ps1` 生成日期命名的离线包。
 
+游戏链接后，`tools/verify-game-x64.ps1` 先检查最终 EXE 的 PerMonitorV2 清单，再用本次构建的着色器工具从源码重新编译 12 个程序，逐一比对 EXE 中的完整字节码。检查只在构建时执行，读取一次 EXE，按每个程序搜索一次，避免仅凭生成文件时间判断版本。成功后才在 EXE 旁写入 `gamemd_x64.exe.verified.sha256`。打包时复用压缩过程计算的哈希，拒绝缺少记录或内容变更的程序。复制构建产物用于打包时需保留配套记录，运行游戏无需此文件。
+
+`yr_game_raster_warp` 和 `yr_game_raster_hardware` 直接使用本次生成的预编译着色器，覆盖 VXL 阴影透明度、与地形投影的重叠顺序及水面效果。无硬件设备时仅跳过硬件项。独立的 DX11 测试继续覆盖运行时编译路径。
+
 在仓库的 **Actions → Native x64 build → 对应运行 → Artifacts** 下载：
 
 - `Yuris-Revenge-x64-运行编号-提交短哈希`：日期命名的 ZIP，含 EXE、匹配的五个 FFmpeg DLL、说明和许可证。

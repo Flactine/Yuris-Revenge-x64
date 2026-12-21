@@ -369,6 +369,17 @@ int main(int argc, char** argv)
         cast.tint=(3u<<25)|(256u<<16);
         CHECK(capture({},off));
         CHECK((off[centre]&0xffffffu)>core && off[centre+2]!=original[centre+2]);
+        // Radius shares the upper tint word with opacity. At the default
+        // 45% strength a ground voxel must be lighter than the 100% cast.
+        cast.tint=(1u<<25)|(115u<<16)|0x7befu;
+        CHECK(capture({},off) && (off[centre]&0xffffffu)>core && off[centre]!=original[centre]);
+        // Put the filtered VXL inside a fully covered 50% terrain shadow.
+        // Neither the core nor the penumbra may darken it in either order.
+        cast.x=216;
+        cast.y=56;
+        CHECK(capture({},off) && off==original);
+        std::swap(pair.back(),pair[pair.size()-3]);
+        CHECK(capture({},off) && off==original);
         input.voxels={};
         input.commands=draws;
     }

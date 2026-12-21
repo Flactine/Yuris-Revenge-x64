@@ -197,6 +197,11 @@ $exe = Get-LocalPath $ExecutablePath
 if ([IO.Path]::GetFileName($exe) -ne 'gamemd_x64.exe') {
     throw 'Select the already-built gamemd_x64.exe.'
 }
+$receipt = "$exe.verified.sha256"
+if (![IO.File]::Exists($receipt)) {
+    throw "Missing game verification record. Rebuild yr_game_x64 or copy the matching $receipt."
+}
+$verifiedHash = [IO.File]::ReadAllText($receipt).Trim()
 $output = Get-LocalPath $OutputDirectory
 $buildDate = [IO.File]::GetLastWriteTime($exe).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
 if (!$Version) {
@@ -270,6 +275,9 @@ try {
         $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
         try {
             $expected['gamemd_x64.exe'] = Add-CheckedEntry $archive 'gamemd_x64.exe' $source
+            if ($expected['gamemd_x64.exe'].Hash -ne $verifiedHash) {
+                throw 'Game image changed after verification. Rebuild yr_game_x64 before packaging.'
+            }
             foreach ($name in $binaries.Keys) {
                 $expected[$name] = Add-CheckedEntry $archive $name $binaries[$name]
             }

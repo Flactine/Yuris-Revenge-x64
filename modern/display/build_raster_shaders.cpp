@@ -4,22 +4,39 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 int wmain(int argc, wchar_t** argv)
 {
     using namespace YR::Display;
-    if (argc != 2) return 2;
-    const std::filesystem::path file(argv[1]);
+    const bool verify = argc == 3 && std::wstring_view(argv[1]) == L"--verify";
+    if (!verify && argc != 2) return 2;
+    const std::filesystem::path file(argv[verify ? 2 : 1]);
     auto temporary = file;
     temporary += L".tmp";
-    std::ofstream out(temporary);
-    if (!out) return 1;
-    out << "#pragma once\n#include <span>\n#include <string_view>\n"
-           "namespace YR::Display {\n"
-           "inline std::span<const unsigned char> RasterBytecode(std::string_view entry) {\n";
+    std::ofstream out;
+    std::string image;
+    if (verify) {
+        std::ifstream input(file, std::ios::binary | std::ios::ate);
+        const auto size = input.tellg();
+        if (size <= 0) return 1;
+        image.resize(static_cast<size_t>(size));
+        if (!input.seekg(0).read(image.data(), size)) return 1;
+    } else {
+        out.open(temporary);
+        if (!out) return 1;
+    }
     const auto emit = [&](const char* entry, auto compile) {
         Microsoft::WRL::ComPtr<ID3DBlob> code;
         if (!compile(entry, &code)) return false;
+        // Verify the linked bytes against the source compiler, independently
+        // of the generated include and the linker-selected object files.
+        if (verify) {
+            if (image.find(static_cast<const char*>(code->GetBufferPointer()), 0,
+                    code->GetBufferSize()) != std::string::npos) return true;
+            std::fprintf(stderr, "Missing or stale shader in game executable: %s\n", entry);
+            return false;
+        }
         out << "if (entry == \"" << entry << "\") {\nstatic constexpr unsigned char data[] = {\n";
         const auto* bytes = static_cast<const unsigned char*>(code->GetBufferPointer());
         for (size_t i = 0; i < code->GetBufferSize(); ++i) {
@@ -35,7 +52,7 @@ int wmain(int argc, wchar_t** argv)
         if (!emit(name, CompileVoxelProgram)) return 1;
     for (const auto* name : {"Detect", "Search", "Blend"})
         if (!emit(name, CompileSmaaProgram)) return 1;
-    out << "return {};\n}\n}\n";
+    if (verify) return 0;
     out.close();
     if (!out) return 1;
     std::filesystem::rename(temporary, file);

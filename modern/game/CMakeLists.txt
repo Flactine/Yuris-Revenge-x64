@@ -140,15 +140,28 @@ target_link_libraries(yr_build_raster_shaders PRIVATE d3d11 d3dcompiler)
 set_target_properties(yr_build_raster_shaders PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shader-tool")
 set(raster_dir "${CMAKE_CURRENT_BINARY_DIR}/raster/$<CONFIG>")
-set(raster_code "${raster_dir}/yr_raster_bytecode.h")
+# Keep one definition for sprites, voxels and SMAA. An inline lookup in a
+# generated header lets a partial relink silently select an older shader set.
+set(raster_code "${raster_dir}/yr_raster_bytecode.inc")
 add_custom_command(OUTPUT "${raster_code}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${raster_dir}"
     COMMAND yr_build_raster_shaders "${raster_code}"
     DEPENDS yr_build_raster_shaders
     VERBATIM)
-target_sources(yr_game_x64 PRIVATE "${raster_code}")
-target_include_directories(yr_game_x64 PRIVATE "${raster_dir}")
-target_compile_definitions(yr_game_x64 PRIVATE YR_PRECOMPILED_RASTER)
+add_custom_target(yr_raster_code DEPENDS "${raster_code}")
+function(yr_use_game_raster target)
+    add_dependencies(${target} yr_raster_code)
+    target_sources(${target} PRIVATE ../display/yr_raster_bytecode.cpp)
+    target_include_directories(${target} PRIVATE "${raster_dir}")
+    target_compile_definitions(${target} PRIVATE YR_PRECOMPILED_RASTER)
+endfunction()
+yr_use_game_raster(yr_game_x64)
+add_custom_command(TARGET yr_game_x64 POST_BUILD
+    COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+        -File "${PROJECT_SOURCE_DIR}/tools/verify-game-x64.ps1"
+        -ExecutablePath "$<TARGET_FILE:yr_game_x64>" -ShaderTool "$<TARGET_FILE:yr_build_raster_shaders>"
+    COMMENT "Verifying embedded game shaders and window DPI policy"
+    VERBATIM)
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
 if(YR_GAME_DATA_DIR)
     if(NOT IS_DIRECTORY "${YR_GAME_DATA_DIR}")
@@ -184,6 +197,18 @@ if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
 endif()
 
 if(BUILD_TESTING)
+    # Run the same shadow and water fixtures against the game's generated
+    # programs. The standalone display suite still tests runtime compilation.
+    add_executable(yr_game_raster_check ../display/check/dx11_water_check.cpp
+        ../display/dx11_frame_renderer.cpp ../display/dx11_sprite_raster.cpp
+        ../display/dx11_voxel_raster.cpp ../spotlight_brighten.cpp)
+    yr_use_game_raster(yr_game_raster_check)
+    target_compile_features(yr_game_raster_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_game_raster_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(yr_game_raster_check PRIVATE d3d11 dxgi d3dcompiler)
+    add_test(NAME yr_game_raster_warp COMMAND yr_game_raster_check warp)
+    add_test(NAME yr_game_raster_hardware COMMAND yr_game_raster_check hardware)
+    set_tests_properties(yr_game_raster_hardware PROPERTIES SKIP_RETURN_CODE 77)
     if(MSVC)
         add_test(NAME yr_game_imports_check
             COMMAND "${CMAKE_COMMAND}" "-DLINKER=${CMAKE_LINKER}" "-DIMAGE=$<TARGET_FILE:yr_game_x64>"

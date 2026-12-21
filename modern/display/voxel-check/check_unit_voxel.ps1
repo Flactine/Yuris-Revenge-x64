@@ -24,6 +24,11 @@ $sources = @("$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/unit_voxel
     "$repo/modern/display/dx11_voxel_raster.cpp", "$repo/modern/display/dx11_sprite_raster.cpp")
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $objects = Get-X64GameObjects $build
+# Exercise the game shader set, including the packed radius/opacity contract.
+# Older build snapshots only provide the runtime shader compiler.
+if ($objects.Name -contains 'yr_raster_bytecode.obj' -or $objects.Name -contains 'yr_raster_bytecode.cpp.obj') {
+    $flags += '/DYR_PRECOMPILED_RASTER'
+}
 if ((Test-Path "$repo/modern/game/gpu_shroud.cpp") -and
     $objects.Name -notcontains 'gpu_shroud.obj' -and $objects.Name -notcontains 'gpu_shroud.cpp.obj') {
     $sources += @("$repo/modern/game/gpu_shroud.cpp", "$repo/modern/display/dx11_shroud_mask.cpp",

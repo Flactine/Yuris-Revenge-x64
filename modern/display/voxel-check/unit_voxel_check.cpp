@@ -500,9 +500,13 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
             !Check_Submission(device, context, raster, blank, expected, hour ? 2 : 1)) return false;
         if (!hour) { bare = expected; continue; }
         int exposed = 0, offset = 0, contact = 0;
+        const auto darkest = Shadow565(Background,115u<<16); // 45%, full coverage
         for (int i = 0; i < Width*Height; ++i) {
             if (bare[i] == expected[i]) continue;
             if ((bare[i] & 65535) != Background || (bare[i] >> 16) != (expected[i] >> 16)) return false;
+            const auto shade = expected[i] & 65535;
+            if ((shade & 0xf800) < (darkest & 0xf800) || (shade & 0x07e0) < (darkest & 0x07e0)
+                || (shade & 31) < (darkest & 31)) return false;
             if (i%Width==32) return false;
             ++exposed;
             offset += i%Width - 48;
