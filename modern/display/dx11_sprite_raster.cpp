@@ -145,6 +145,9 @@ RWStructuredBuffer<float4> emissionPlane : register(u2);
 // For mirrored buildings bits 16..23 hold the projected reach + 1.
 // Second half resolves competing reflections to the frontmost row.
 RWStructuredBuffer<uint> waterPlane : register(u3);
+// Per receiver: original RGB565 and maximum effective alpha (0..256).
+// Span ownership already serializes overlapping writes, even across passes.
+RWStructuredBuffer<uint> sunPlane : register(u4);
 )"
 #include "dx11_bloom_color_shader.inc"
 R"(
@@ -308,6 +311,12 @@ uint Brighten565(uint pixel, uint mask, uint flags) {
     return (red << 11u) | (green << 5u) | blue;
 }
 
+uint ShadeSun(uint pixel, uint alpha) {
+    uint3 masks = uint3(0xf800u,0x07e0u,31u);
+    uint3 rgb = (((pixel & masks) * (256u-alpha)) >> 8u) & masks;
+    return rgb.x | rgb.y | rgb.z;
+}
+
 bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIndex, bool ordered,
     uint reload, bool hidden, uint edgeAlpha) {
     if (index == 0u) return true;
@@ -331,11 +340,21 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
         if (command.tint >> 16) {
-            const uint weight = 256u - (min(256u,command.tint >> 16)*index+127u)/255u;
-            shadowTransmission = weight/256.0;
-            const uint3 masks = uint3(0xf800u,0x07e0u,31u);
-            uint3 result = (((packed & masks) * weight) >> 8u) & masks;
-            color = result.x | result.y | result.z;
+            uint opacity = (min(256u,(command.tint >> 16)&511u)*index+127u)/255u;
+            if (!opacity) return true;
+            uint base = packed & 65535u;
+            uint previous = 0u;
+            [branch] if (!hidden && (nativePlanes & 128u)) {
+                uint prior = sunPlane[offset];
+                if (prior && ShadeSun(prior,prior >> 16) == base) {
+                    previous = prior >> 16;
+                    if (previous >= opacity) return true;
+                    base = prior & 65535u;
+                }
+                sunPlane[offset] = base | (opacity << 16);
+            }
+            shadowTransmission = float(256u-opacity)/float(256u-previous);
+            color = ShadeSun(base,opacity);
         }
     } else {
         uint tableIndex = index;
@@ -394,7 +413,11 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
     if (hidden) warpSnapshot[offset] = color;
     else {
-        if (!lightOnly) colorDepth[offset] = nextDepth | (color & 65535u);
+        if (!lightOnly) {
+            colorDepth[offset] = nextDepth | (color & 65535u);
+            if ((nativePlanes & 128u) && (command.mode != ShadowMode || !(command.tint >> 16)))
+                sunPlane[offset] = 0u;
+        }
         [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode) {
             uint tag = 0;
             [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) &&
@@ -611,6 +634,22 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     colorDepth[offset] = (packed & 0xffff0000u) | (outRGB.r << 11) | (outRGB.g << 5) | outRGB.b;
 }
 
+// Projected VXL retains its live HVA pose. Sample only this 256x256
+// slot, including when the visible rectangle is clipped at the screen.
+uint SunVoxel(uint source, int radius) {
+    int2 p = int2(source & 255u,(source >> 8) & 255u);
+    uint sum = 0;
+    [loop] for (int j=-radius; j<=radius; ++j) {
+        [loop] for (int i=-radius; i<=radius; ++i) {
+            if (all(uint2(p+int2(i,j))<256u))
+                sum += (projected[source+j*256+i]&255u)*uint((radius+1-abs(i))*(radius+1-abs(j)));
+        }
+    }
+    uint side = uint(radius+1);
+    uint divisor = side*side*side*side;
+    return (sum+divisor/2u)/divisor;
+}
+
 void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
@@ -764,7 +803,10 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                             index = ReadByte(data.rleOffset + (column - x));
                         } else {
                             uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
-                            index = projected[source + column - x] & 255u;
+                            source += column - x;
+                            uint radius = command.mode == ShadowMode ? ((command.tint >> 25) & 3u) : 0u;
+                            [branch] if (radius) index = SunVoxel(source,int(radius));
+                            else index = projected[source] & 255u;
                         }
                         if (index == 0u) continue;
                         int z = data.baseZ;
@@ -1489,7 +1531,7 @@ struct OrderedBreak {
 };
 
 bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle,
-    std::vector<OrderedBreak>& breaks)
+    std::vector<OrderedBreak>& breaks, bool* sun = nullptr)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -1543,6 +1585,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     for (const auto& command : input.commands) {
         const bool ordered = command.Ordered_RLE();
         unsigned walkWidth = command.width, walkHeight = command.height, pitch = command.voxelX, hidden = 0;
+        if (sun && command.mode==SceneRasterMode::ShadowSprite && (command.tint>>16)) *sun=true;
         if (ordered) {
             constexpr unsigned maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
             if (command.Cropped_RLE()) {
@@ -1927,7 +1970,7 @@ struct Dx11SpriteRaster::State {
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT capacity = 0;
         bool ready = false;
-    } light, water;
+    } light, water, sun;
 
     bool EnsurePlane(AuxiliaryPlane& plane, UINT elements, UINT stride)
     {
@@ -2259,13 +2302,13 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         return nullptr;
     };
     UINT warpPixels = 0;
-    bool hasAA = false;
+    bool hasAA = false, sun = false;
     bool chrono = false;
     bool orderedRle = false;
     std::vector<OrderedBreak> breaks;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return fail(RasterFailure::UnsupportedDevice);
-    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks)) return fail(RasterFailure::InvalidInput);
+    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks, &sun)) return fail(RasterFailure::InvalidInput);
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -2347,6 +2390,13 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
         bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
+    if (sun) {
+        if (!batch.EnsurePlane(batch.sun, input.width*input.height, 4)) return fail(RasterFailure::Allocation);
+        constants.nativePlanes |= 128u;
+        constexpr UINT zero[4]{};
+        context.ClearUnorderedAccessViewUint(batch.sun.output.Get(), zero);
+        context.CSSetUnorderedAccessViews(4, 1, batch.sun.output.GetAddressOf(), nullptr);
+    }
     const bool water = input.water.NeedsPlane() && batch.EnsurePlane(batch.water,
         input.width * input.height * (input.water.reflection > 0 ? 2u : 1u), 4);
     if (water) {
@@ -2525,6 +2575,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
     context.CSSetUnorderedAccessViews(2, 1, &nullUav, nullptr);
     if (water) context.CSSetUnorderedAccessViews(3, 1, &nullUav, nullptr);
+    if (sun) context.CSSetUnorderedAccessViews(4, 1, &nullUav, nullptr);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);

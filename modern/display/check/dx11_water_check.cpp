@@ -34,10 +34,15 @@ int main(int argc, char** argv)
             CHECK(j+mask.y<raw.tops[col] || j+mask.y>raw.bottoms[col]);
     }
     CHECK(mask.Project(raw,1080) && mask.x < -80);
-    CHECK(mask.Project(raw,720) && mask.width>40);
+    const auto morning=SunRay::At(540), evening=SunRay::At(900);
+    CHECK(morning.x>0 && morning.x==-evening.x && morning.y==evening.y);
+    CHECK(SunRay::At(720).x==0 && SunRay::At(720).y>0);
+    CHECK(mask.Project(raw,720) && mask.width==raw.width+2*BuildingProjection::Pad+1);
     // Even the contour fallback must start at row + height*cos(30),
-    // not at the front of the foundation. This strip ends above y=0.
-    CHECK(mask.y>=-40 && mask.y<=-32 && mask.y+mask.height<=1);
+    // not at the front of the foundation. The strip rises 80 world
+    // pixels and ends at its foot plus the projected noon displacement.
+    const int tip=-104+int(std::round(80*0.8660254f))+int(std::round(80*SunRay::At(720).y));
+    CHECK(mask.y>=-43 && mask.y<=-32 && mask.y+mask.height==tip+BuildingProjection::Pad+2);
     const auto noon=mask.mask;
     const BuildingPart duplicate{&raw,0,0};
     CHECK(mask.Project(raw,720,{&duplicate,1}) && mask.mask==noon);
@@ -47,6 +52,13 @@ int main(int argc, char** argv)
     CHECK(mask.Project(raw,720) && mask.mask==noon);
     CHECK(Shadow565(0xffff,256u<<16,0)==0xffff && Shadow565(0xffff,256u<<16,128)==0x7bef);
     CHECK(Shadow565(0xffff,0x7bef)==0x7bef && Shadow565(0xffff,256u<<16)==0);
+    unsigned receiver=0;
+    auto dim=MergeSun565(0xffff,96u<<16,255,&receiver);
+    CHECK(MergeSun565(dim,160u<<16,128,&receiver)==dim);
+    dim=MergeSun565(dim,192u<<16,255,&receiver);
+    CHECK(dim==Shadow565(0xffff,192u<<16));
+    CHECK(MergeSun565(dim,192u<<16,255,&receiver)==dim);
+    CHECK(MergeSun565(0x7800,64u<<16,255,&receiver)==Shadow565(0x7800,64u<<16));
     std::array<unsigned char,40> atlas{'Y','R','D','1',1,0,0,0,'M','C','V'};
     atlas[24]=254; atlas[25]=255;
     atlas[26]=152; atlas[27]=255;
@@ -68,6 +80,20 @@ int main(int argc, char** argv)
     CHECK(mask.x==intact.x && mask.y==intact.y && mask.width==intact.width && mask.mask==intact.mask);
     heights[1]=1; // A measured ground sample stays on the ground.
     CHECK(mask.Project(raw,480,{},roof) && mask.mask!=intact.mask);
+    // Two identical walls at different heights. The far penumbra
+    // reaches three pixels past the edge, but the core stays opaque.
+    mask.width=40;
+    mask.height=32;
+    const auto edge=[&](int z) {
+        mask.mask.assign(mask.width*mask.height,0);
+        for (int j=6;j<26;++j) for (int i=10;i<30;++i)
+            BuildingProjection::Stamp(mask.mask[j*40+i],z);
+        mask.Penumbra();
+        return mask.mask;
+    };
+    const auto nearMask=edge(0), farMask=edge(80);
+    CHECK(!nearMask[647] && farMask[647]>0 && nearMask[650]>farMask[650]);
+    CHECK(nearMask[660]==255 && farMask[660]==255);
     BuildingSilhouette soldier, tracks, turret;
     std::array<unsigned char,120> opaque{};
     opaque.fill(1);
@@ -81,6 +107,9 @@ int main(int argc, char** argv)
     CHECK(turret.Read(5,6,-2,-17,1,1,opaque,false));
     CHECK(mask.ProjectMobile(tracks,nullptr,360,false) && contact());
     const int hullEnd = mask.x+mask.width;
+    const auto parked=mask.mask;
+    CHECK(mask.ProjectMobile(tracks,nullptr,360,false,false,64));
+    CHECK(mask.x+mask.width==hullEnd && mask.mask!=parked);
     CHECK(mask.ProjectMobile(tracks,&turret,360,false) && mask.x+mask.width>hullEnd && contact());
     CHECK(mask.ProjectMobile(tracks,&turret,1080,false) && mask.x < -hullEnd && contact());
     BuildingSilhouette tree;
@@ -303,6 +332,46 @@ int main(int argc, char** argv)
     for (unsigned i=0;i<40;++i) rows[draws[draws.size()-2].firstRow+i].rleOffset=coverage;
     shadowTint |= 128u<<16;
     CHECK(capture({}, off) && off == original);
+    // A weaker, stronger or identical second caster cannot multiply
+    // the receiver again. Reversing submission order must be bit-exact.
+    {
+        auto pair=draws;
+        auto second=pair[pair.size()-2];
+        second.tint=64u<<16;
+        pair.push_back(second);
+        input.commands=pair;
+        CHECK(capture({},off) && off==original);
+        std::swap(pair.back().tint,pair[pair.size()-3].tint);
+        CHECK(capture({},off) && off==original);
+        pair[pair.size()-3].tint=128u<<16;
+        CHECK(capture({},off) && off==original);
+        // One isolated opaque voxel. At ground level the tent reaches
+        // one pixel. At altitude the core is lighter and the edge wider.
+        const std::array<std::uint8_t,13> blob{0,0,0,0,4,0,0,0,0,1,255,0,1};
+        VoxelProjectionInput dot{};
+        dot.bytes=blob;
+        dot.endTable=4;
+        dot.columnData=8;
+        dot.xCount=dot.yCount=dot.zCount=1;
+        dot.strideX=dot.strideY=1;
+        dot.origin=(128u<<24)|(128u<<8);
+        input.voxels={&dot,1};
+        auto& cast=pair.back();
+        cast.x=64;
+        cast.y=64;
+        cast.width=cast.height=9;
+        cast.Bind_Voxel(0,124,124);
+        cast.tint=(1u<<25)|(256u<<16);
+        CHECK(capture({},off));
+        const auto centre=68*w+68;
+        CHECK(off[centre]!=original[centre] && off[centre+2]==original[centre+2]);
+        const auto core=off[centre]&0xffffffu;
+        cast.tint=(3u<<25)|(256u<<16);
+        CHECK(capture({},off));
+        CHECK((off[centre]&0xffffffu)>core && off[centre+2]!=original[centre+2]);
+        input.voxels={};
+        input.commands=draws;
+    }
     shadowTint = 256u<<16;
     CHECK(capture({}, off) && (off[60*w+220]&0xffffffu)==0 && off[60*w+220]!=original[60*w+220]);
     bytes[coverage/4+2] = 0x80808080u;

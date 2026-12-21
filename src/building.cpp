@@ -1312,7 +1312,12 @@ bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	if (!sunLight.shadows || !NormalDrawer || &surface!=CompositeSurface || !image ||
 		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return false;
 	if (sunLight.opacity<=0) return true;
-	const ShadowKey key{reinterpret_cast<std::uintptr_t>(image),frame,turret,infantry};
+	auto cast=point;
+	const int altitude=airborne ? Jumpjet_Shadow_Point(*airborne,cast,adjust) : 0;
+	// Reuse the same bounded SHP cache across hover jitter. Four bands
+	// reach full softness at the same height as airborne voxel shadows.
+	const int band=std::clamp(Tactical::Z_Lepton_To_Pixel(altitude)/16,0,4);
+	const ShadowKey key{reinterpret_cast<std::uintptr_t>(image),frame,turret,2*band+int(infantry)};
 	const auto found=mobilePoses.entries.find(key);
 	auto& cached=found==mobilePoses.entries.end() ? mobilePoses.Insert(key) : found->second;
 	const int minutes=sunLight.ShadowMinutes();
@@ -1321,11 +1326,9 @@ bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 		if (!body) return false;
 		const auto top=turret>=0 ? Shape_For(image,turret,1,1) : ShapePtr{};
 		cached.minutes=-1;
-		if (!cached.projection.ProjectMobile(*body,top.get(),minutes,infantry)) return false;
+		if (!cached.projection.ProjectMobile(*body,top.get(),minutes,infantry,false,16*band)) return false;
 		cached.minutes=minutes;
 	}
-	auto cast=point;
-	if (airborne) Jumpjet_Shadow_Point(*airborne,cast,adjust);
 	return Blit_Shadow(surface,clip,cast,adjust,cached.projection);
 }
 

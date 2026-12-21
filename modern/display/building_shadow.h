@@ -75,7 +75,9 @@ struct SunRay {
     {
         const float phase = (minutes-720)*(3.14159265f/720.f);
         const float cosine = std::cos(phase);
-        return {-1.06f*std::sin(phase) + 0.55f*cosine, 0.5f*0.75f*cosine};
+        // Mirror morning and evening around the camera meridian. Only
+        // the receding ground axis is foreshortened by sin(30 degrees).
+        return {-1.06f*std::sin(phase), 0.5f*cosine};
     }
     // Small mobile sprites need a longer cast to clear their own footprint.
     static SunRay Mobile(int minutes) noexcept
@@ -210,8 +212,50 @@ struct BuildingProjection {
         }
     }
 
+    // During projection each nonzero byte holds 1 + caster separation.
+    // A lower blocker wins at a shared contact. Mix the sharp tent with a
+    // wider, foreshortened penumbra only on a pose miss. The sliding sums
+    // use two 16-bit lanes (coverage count and total separation).
+    static constexpr int Pad=5;
+    static void Stamp(unsigned char& sample, int separation) noexcept
+    {
+        const int distance=1+(std::min)(254,separation);
+        if (!sample || distance<sample) sample=static_cast<unsigned char>(distance);
+    }
+
+    void Penumbra()
+    {
+        static thread_local std::vector<unsigned> sums;
+        sums.resize(mask.size());
+        for (int j=0; j<height; ++j) {
+            const auto* p=mask.data()+j*width;
+            const auto pair=[&](int i) { return p[i] ? 65536u+p[i]-1 : 0u; };
+            unsigned sum=0;
+            for (int i=0; i<width; ++i) {
+                if (i+4<width) sum+=pair(i+4);
+                if (i>=5) sum-=pair(i-5);
+                sums[j*width+i]=sum;
+            }
+        }
+        for (auto& a:mask) if (a) a=255;
+        Feather();
+        for (int i=0; i<width; ++i) {
+            unsigned sum=0;
+            for (int j=0; j<height; ++j) {
+                const int at=j*width+i;
+                if (j+2<height) sum+=sums[at+2*width];
+                if (j>=3) sum-=sums[at-3*width];
+                const unsigned count=sum>>16;
+                if (!count) continue;
+                const unsigned mix=(std::min)(256u,((sum&65535u)*4)/count);
+                const unsigned wide=(count*255+22)/45;
+                mask[at]=static_cast<unsigned char>((mask[at]*(256-mix)+wide*mix+128)>>8);
+            }
+        }
+    }
+
     bool ProjectMobile(const BuildingSilhouette& body, const BuildingSilhouette* turret,
-                       int minutes, bool infantry, bool terrain = false)
+                       int minutes, bool infantry, bool terrain = false, int elevation = 0)
     {
         if (body.runs.empty()) return false;
         const auto ray=terrain ? SunRay::At(minutes) : SunRay::Mobile(minutes);
@@ -220,9 +264,16 @@ struct BuildingProjection {
         // The crown has depth even when sunlight is parallel to the screen.
         // Bound its half-depth in screen pixels at the 30 degree camera pitch.
         const int crown=terrain ? (std::min)(6,body.width/9) : 0;
+        // The outer columns of a crown have less depth than the
+        // centre. A constant extrusion here produced flat-ended slabs.
+        std::array<int,BuildingSilhouette::limit> radiusAt{};
+        if (crown) for (int i=0;i<body.width;++i) {
+            const float t=(2.f*i+1)/body.width-1;
+            radiusAt[i]=int(std::round(crown*std::sqrt(1-t*t)));
+        }
         // Project each occupied pixel once on a pose miss. The lower edge
         // follows the tracks, but a soldier pivots around the lowest boot.
-        struct Point { short u,v,radius; };
+        struct Point { short u,v,radius,z; };
         static thread_local std::vector<Point> points;
         points.clear();
         int right=-2048, bottom=-2048;
@@ -238,8 +289,8 @@ struct BuildingProjection {
                     const float height=rise/0.8660254f;
                     const int u=col+int(std::round(height*ray.x));
                     const int v=run.y+int(std::round(rise+height*ray.y));
-                    const int radius=terrain ? (std::min)(crown,int(rise)/5) : 0;
-                    points.push_back({short(u),short(v),short(radius)});
+                    const int radius=terrain && i>=0 && i<body.width ? (std::min)(radiusAt[i],int(rise)/5) : 0;
+                    points.push_back({short(u),short(v),short(radius),short(height+std::clamp(elevation,0,64))});
                     x=(std::min)(x,u);
                     y=(std::min)(y,v-radius);
                     right=(std::max)(right,u);
@@ -249,18 +300,21 @@ struct BuildingProjection {
             return true;
         };
         if (!stamp(body) || (turret && !stamp(*turret))) return false;
-        x-=2;
-        y-=2;
-        width=right-x+4;
-        height=bottom-y+4;
+        x-=Pad;
+        y-=Pad;
+        width=right-x+Pad+2;
+        height=bottom-y+Pad+2;
         if (width*height>65536) return false;
         mask.assign(width*height,0);
         for (auto p:points) {
             // Only on a pose miss, at most 14 rows including the 2px footprint.
             int at=(p.v-p.radius-y)*width+p.u-x;
-            for (int n=2+2*p.radius;n;--n,at+=width) mask[at]=mask[at+1]=255;
+            for (int n=2+2*p.radius;n;--n,at+=width) {
+                Stamp(mask[at],p.z);
+                Stamp(mask[at+1],p.z);
+            }
         }
-        Feather();
+        Penumbra();
         return true;
     }
 
@@ -350,10 +404,10 @@ struct BuildingProjection {
         if (!stamp(body,0,0)) return false;
         for (const auto& part:parts) if (!stamp(*part.shape,part.x,part.y)) return false;
         if (samples.empty()) return false;
-        x-=2;
-        y-=2;
-        width=last-x+4;
-        height=bottom-y+4;
+        x-=Pad;
+        y-=Pad;
+        width=last-x+Pad+2;
+        height=bottom-y+Pad+2;
         if (width<=0 || height<=0 || width*height>256*1024) return false;
         // Many pixels (especially the contour fallback) share a foot.
         // Keep only the tallest ray there and sweep each contact once.
@@ -371,10 +425,13 @@ struct BuildingProjection {
             peaks[origin]=0;
             for (int z=peak; z>=0; z-=2) {
                 const int at=origin+sy[z]*width+sx[z];
-                mask[at]=mask[at+1]=mask[at+width]=mask[at+width+1]=255;
+                Stamp(mask[at],z);
+                Stamp(mask[at+1],z);
+                Stamp(mask[at+width],z);
+                Stamp(mask[at+width+1],z);
             }
         }
-        Feather();
+        Penumbra();
         // Exclude the visible silhouettes after the filter, including
         // opaque moving pieces. Otherwise the near side grows a stationary
         // dark fringe at the base of the building.
@@ -392,14 +449,30 @@ struct BuildingProjection {
         return true;
     }
 };
-// Projected raw masks use the upper tint word. Original SHP and VXL
+// Projected masks encode opacity in tint bits 16..24 and the VXL tent
+// radius in bits 25..26. Original SHP and VXL
 // shadows keep the low-word half-bright RGB565 mask.
 inline thread_local unsigned dynamicShadowOpacity{};
 inline unsigned short Shadow565(unsigned short pixel, unsigned tint, unsigned coverage = 255)
 {
     if (!(tint >> 16)) return static_cast<unsigned short>((pixel>>1)&tint);
-    const unsigned weight = 256-(((tint>>16)*coverage+127)/255);
+    const unsigned weight = 256-((((tint>>16)&511u)*coverage+127)/255);
     const auto channel = [&](unsigned mask) { return (((pixel&mask)*weight)>>8)&mask; };
     return static_cast<unsigned short>(channel(0xf800)|channel(0x07e0)|channel(31));
+}
+// Reuse the original receiver, never darken a previously rounded RGB565
+// result a second time. A different current pixel starts a new receiver.
+inline unsigned short MergeSun565(unsigned short pixel, unsigned tint, unsigned coverage, unsigned* state)
+{
+    if (!state) return Shadow565(pixel,tint,coverage);
+    unsigned alpha=(((tint>>16)&511u)*coverage+127)/255;
+    if (!alpha) return pixel;
+    const unsigned previous=*state>>16;
+    if (previous && Shadow565(static_cast<unsigned short>(*state),previous<<16)==pixel) {
+        if (previous>=alpha) return pixel;
+        pixel=static_cast<unsigned short>(*state);
+    }
+    *state=pixel|(alpha<<16);
+    return Shadow565(pixel,alpha<<16);
 }
 } // namespace YR::Display

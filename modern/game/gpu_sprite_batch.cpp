@@ -26,6 +26,34 @@ PauseStorage pauseBase;
 // expire at ring release / Forget; publication copies data, never the queue.
 thread_local Batch batch;
 
+// Software materialization is demand driven. Keep rows only where the
+// pending scene actually replays sun shadows. Epochs avoid a frame sweep.
+struct SunReplay {
+    struct Row {
+        std::vector<unsigned> values;
+        unsigned long long epoch{};
+    };
+    std::vector<Row> rows;
+    unsigned long long epoch=1;
+    const void* target{};
+    void Reset() { ++epoch; target=nullptr; }
+    unsigned* Receiver(const void* dest,const SpriteRasterCommand& cmd,int y) noexcept
+    {
+        if (cmd.mode!=SceneRasterMode::ShadowSprite || !(cmd.tint>>16)) return nullptr;
+        if (target!=dest) { ++epoch; target=dest; }
+        const unsigned j=unsigned(cmd.y+y), end=unsigned(cmd.x+cmd.width);
+        if (cmd.x<0 || j>=16384 || end>16384) return nullptr;
+        try {
+            if (rows.size()<=j) rows.resize(j+1);
+            auto& row=rows[j];
+            if (row.epoch!=epoch) { row.values.clear(); row.epoch=epoch; }
+            if (row.values.size()<end) row.values.resize(end);
+            return row.values.data()+cmd.x;
+        } catch (const std::bad_alloc&) { return nullptr; }
+    }
+};
+thread_local SunReplay pendingSun, publishedSun;
+
 thread_local const SpriteLockScope* lockScope = nullptr;
 thread_local const SpriteCopyScope* copyScope = nullptr;
 // Frame/copy writes and window presentation share the mouse mutex. Surface
@@ -280,6 +308,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
 
 void Clear_Batch(bool keepCleanBase = false)
 {
+    pendingSun.Reset();
     batch.visible.source = nullptr;
     auto& base = batch.base;
     base.deferred.Restore();
@@ -554,10 +583,27 @@ bool Can_Queue(const SpriteDraw& draw)
 
 using VoxelPixels = std::array<std::uint8_t, Dx11VoxelRaster::Pixels>;
 
-const std::uint8_t* Replay_Voxel(const OwnedVoxelProjection* voxel, VoxelPixels& pixels)
+const std::uint8_t* Replay_Voxel(const OwnedVoxelProjection* voxel, VoxelPixels& pixels,
+    const SpriteRasterCommand& cmd)
 {
     if (!voxel) return nullptr;
     Replay_Voxel_Projection(voxel->projection, pixels);
+    const int radius=cmd.mode==SceneRasterMode::ShadowSprite ? int((cmd.tint>>25)&3) : 0;
+    if (radius) {
+        // Mirror SunVoxel in the shader. Only the clipped destination is
+        // requested, but the source taps can still read the rest of the pose.
+        static thread_local VoxelPixels filtered;
+        const int side=radius+1, divisor=side*side*side*side;
+        for (int y=int(voxel->y);y<int(voxel->y)+cmd.height;++y)
+            for (int x=int(voxel->x);x<int(voxel->x)+cmd.width;++x) {
+                int sum=0;
+                for (int j=-radius;j<=radius;++j) for (int i=-radius;i<=radius;++i)
+                    if (unsigned(x+i)<256 && unsigned(y+j)<256)
+                        sum+=pixels[(y+j)*256+x+i]*(side-std::abs(i))*(side-std::abs(j));
+                filtered[y*256+x]=static_cast<unsigned char>((sum+divisor/2)/divisor);
+            }
+        return filtered.data()+voxel->y*256+voxel->x;
+    }
     return pixels.data() + voxel->y * Dx11VoxelRaster::Width + voxel->x;
 }
 
@@ -1003,7 +1049,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     const bool warp = Is_Warp(command.mode);
     const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
     VoxelPixels voxelPixels;
-    const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
+    const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels, command);
     // Ordinary opaque writes do not read the destination or sample it as
     // live RLE input. Hoist mode, table and ring checks out of their pixels.
     const bool writeDepth = command.depthWrite != 0;
@@ -1025,6 +1071,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
         auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
+        auto* sun=pendingSun.Receiver(pending.dest,command,y);
         if ((opaque || shadow) &&
             (flat || reinterpret_cast<RasterBufferAddress>(depth) + rowBytes <= DepthBuffer->Get_Buffer_End()) &&
             (shadow || reinterpret_cast<RasterBufferAddress>(alpha) + rowBytes <= AlphaBuffer->Get_Buffer_End())) {
@@ -1039,7 +1086,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
             } else if (shadow) {
                 Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
                     if (incoming >= depth[x]) return;
-                    dest[x] = Shadow565(dest[x], command.tint, index);
+                    dest[x] = MergeSun565(dest[x],command.tint,index,sun ? sun+x : nullptr);
                     if (mirror) mirror[x] = dest[x];
                     if (writeDepth) depth[x] = static_cast<unsigned short>(incoming);
                 });
@@ -1072,7 +1119,8 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
                 const auto source=batch.tables[command.paletteOffset+(batch.tables[command.shadeOffset+a]|index)];
                 dest[x]=command.Relight(static_cast<unsigned short>(source),
                     bytes[command.lightOffset+y*command.lightStride+x]) | static_cast<unsigned short>(command.tint);
-            } else dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
+            } else if (sun) dest[x]=MergeSun565(dest[x],command.tint,index,sun+x);
+            else dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
             // The blitter reads the signed sample again AFTER the color store.
             if (command.depthWrite) *z = static_cast<unsigned short>(
@@ -1402,6 +1450,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
         return false;
     }
     if (&published == &YR::Display::published) pauseBase.Resolve();
+    publishedSun.Reset();
     published.window.Restore({pixels, pitch});
     FrameCost::Add(FrameCost::PublishedReplays);
     FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(published.commands.size()));
@@ -1461,7 +1510,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
         const auto* shades = opaque ? published.tables.data() + command.shadeOffset : nullptr;
         VoxelPixels voxelPixels;
         const auto* voxel = command.voxelSlot == SpriteRasterCommand::NoVoxel ? nullptr
-            : Replay_Voxel(published.voxels[command.voxelSlot].get(), voxelPixels);
+            : Replay_Voxel(published.voxels[command.voxelSlot].get(), voxelPixels, command);
         unsigned cursor = 0;
         for (int y = 0; y < command.height; ++y) {
             const auto row = static_cast<std::size_t>(command.y + y);
@@ -1493,6 +1542,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                 continue;
             }
             const unsigned distance = warp ? data.firstColumn : 0;
+            auto* sun=publishedSun.Receiver(pixels,command,y);
             Decode_Scene_Row(command, data, bytes, voxelRow, y, dest, pitch, cursor,
                 [&](int x, unsigned index, int z, const unsigned char* sample = nullptr) {
                 auto& depth = published.depth[offset + x];
@@ -1500,7 +1550,8 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                     !Passes_Depth(command.mode, z, depth)) return;
                 const unsigned a = published.alpha[offset + x];
                 if (checkAlpha && a >= 256) return;
-                dest[x] = Resolve_Color(command, published.tables, index, a, dest[x + distance]);
+                if (sun) dest[x]=MergeSun565(dest[x],command.tint,index,sun+x);
+                else dest[x] = Resolve_Color(command, published.tables, index, a, dest[x + distance]);
                 if (command.depthWrite) depth = static_cast<unsigned short>(
                     sample ? data.baseZ - static_cast<signed char>(*sample) : z);
             });
@@ -2752,6 +2803,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
         counters = {};
         surfaceWork = &counters;
     }
+    pendingSun.Reset();
     batch.frameActive = true;
     active = true;
 }

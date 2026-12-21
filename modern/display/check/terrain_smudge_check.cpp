@@ -372,13 +372,17 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         drawShadow.indexStride = 4;
         const unsigned char lift[]{0,0,0,9};
         shadowReceiver={mask,lift,sizeof(mask)};
+        // A softer caster first, then two equal casters on the same
+        // receiver. Both CPU destinations must show one 50% shadow.
+        dynamicShadowOpacity=64;
+        CHECK(Try_Queue_Sprite(drawShadow));
         dynamicShadowOpacity=128;
-        CHECK(Try_Queue_Sprite(drawShadow) && tile.Unlock());
+        CHECK(Try_Queue_Sprite(drawShadow) && Try_Queue_Sprite(drawShadow) && tile.Unlock());
         dynamicShadowOpacity=0;
         shadowReceiver={};
     }
-    CHECK(draw(0, 0) && batch.pending.size() == 3);
-    CHECK(Replay_Selected({3}, "flat and shadow") && batch.pending.empty());
+    CHECK(draw(0, 0) && batch.pending.size() == 5);
+    CHECK(Replay_Selected({5}, "flat and shadow") && batch.pending.empty());
     constexpr unsigned short expectedRow[]{(0x1234 >> 1) & 0x7bef, 0x07e0, 0xf800, (0x07e0 >> 1) & 0x7bef};
     for (int i = 0; i < 4; ++i) {
         const Point2D p(68 + i, view.Y);

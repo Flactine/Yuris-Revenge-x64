@@ -64,7 +64,7 @@ bool Terrain_Shadow(Surface* target, const Rect& clip, const Point2D& point, int
 bool Draw_Mobile_Shadow(Surface& surface, const Rect& clip, const Point2D& point, int adjust,
     const void* image, int frame, bool infantry, int turret = -1, const UnitClass* airborne = nullptr);
 bool Jumpjet_Caster(const UnitClass&);
-void Jumpjet_Shadow_Point(const UnitClass&,Point2D& point,int& adjust);
+int Jumpjet_Shadow_Point(const UnitClass&,Point2D& point,int& adjust);
 bool Draw_Aircraft_Shadow(const VoxelDataStruct&,int frame,int key,const Matrix3D& pose,
     const Rect& clip,Point2D groundPoint,int groundZ,int altitude);
 void Begin_Building_Shadows();

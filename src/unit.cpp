@@ -192,7 +192,7 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 }
 
 static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,const Rect& clip,
-	const Point2D& point,int adjust)
+	const Point2D& point,int adjust,int altitude)
 {
 	if (!NormalDrawer) return false;
 	static constexpr auto coverage=[] {
@@ -204,11 +204,15 @@ static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,co
 	const Rect atlas(0,0,256,256);
 	Rect source=projection.Bounds();
 	if (!source.Is_Valid()) return false;
+	// The projection itself stays keyed by HVA pose. Leave room for the
+	// penumbra before screen clipping, without sampling the next VXL slot.
+	const int radius=std::clamp(1+Tactical::Z_Lepton_To_Pixel(altitude)/32,1,3);
+	source=Intersect(Rect(source.X-radius,source.Y-radius,source.Width+2*radius,source.Height+2*radius),atlas);
 	Rect dest(point.X+source.X-128,point.Y+source.Y-128,source.Width,source.Height);
 	if (!XSurface::Clip_Software_Copy(dest,clip,surface.Get_Rect(),source,atlas,atlas)) return true;
 	const auto area=dest+clip.Top_Left();
 	const auto* blitter=NormalDrawer->RLEBlitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
-	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f));
+	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f)) | (unsigned(radius)<<9);
 	const bool queued=Queue_Voxel_Area(surface,area,area.Y+area.Height,source,projection.View(coverage.data()),
 		blitter,adjust,ZGRAD_GROUND,1000,0);
 	dynamicShadowOpacity=0;
@@ -233,7 +237,7 @@ bool Jumpjet_Caster(const UnitClass& unit)
 	return type.JumpJet || type.BalloonHover || IsEqualCLSID(type.Locomotor,CLSID_JumpjetLocomotion);
 }
 
-void Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)
+int Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)
 {
 	int altitude=unit.Get_Height_AGL();
 	if (!unit.IsOnBridge && altitude>=BRIDGE_LEPTON_HEIGHT) {
@@ -245,6 +249,7 @@ void Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)
 	point.Y+=Tactical::Z_Lepton_To_Pixel(unit.Get_Height())-ground;
 	adjust=-4-ground;
 	Offset_Air_Shadow(point,altitude);
+	return altitude;
 }
 
 bool Draw_Aircraft_Shadow(const VoxelDataStruct& model,int frame,int key,const Matrix3D& pose,
@@ -256,7 +261,7 @@ bool Draw_Aircraft_Shadow(const VoxelDataStruct& model,int frame,int key,const M
 	Offset_Air_Shadow(groundPoint,altitude);
 	UnitVoxelProjection shade(false);
 	return Add_Sun_Part(shade,model,frame,pose,{128,128},{0,0,256,256},sunLight.ShadowMinutes(),key) &&
-		Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,-4-Tactical::Z_Lepton_To_Pixel(groundZ));
+		Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,-4-Tactical::Z_Lepton_To_Pixel(groundZ),altitude);
 }
 
 // Overflow transforms have shared ownership. Asset destructors in other
@@ -3125,8 +3130,8 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			// cliff fudge. Match the bias used by projected SHP casters.
 			Point2D cast=xdrawpoint;
 			int adjust=-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height());
-			if (jumpjet) Jumpjet_Shadow_Point(*this,cast,adjust);
-			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust);
+			const int altitude=jumpjet ? Jumpjet_Shadow_Point(*this,cast,adjust) : 0;
+			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust,altitude);
 		}
 	}
 	// A clipped body has no scene command. Keep its input alive through the
