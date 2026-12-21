@@ -16,6 +16,7 @@
 #include "cell.h"
 #include "drive.h"
 #include "fly.h"
+#include "ilocos.h"
 #include "house.h"
 #include "houstype.h"
 #include "ini.h"
@@ -1338,6 +1339,64 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
             || !Check_Submission(device, context, raster, blank, expected, 1)) return false;
     }
     std::puts("PASS aircraft shadows with and without a cache key, half scale, clipping and replay.");
+    {
+        const auto saved=sunLight;
+        sunLight.shadows=true;
+        sunLight.opacity=0.44f;
+        UnitTypeClass type("DX11JET");
+        type.JumpJet=true;
+        type.NoShadow=false;
+        if (!Load_Part(type.Voxel,"SHAD.VXL","SHAD.HVA")) return false;
+        Vehicle jet(type,owner);
+        if (!Jumpjet_Caster(jet)) return false;
+        type.JumpJet=type.BalloonHover=false;
+        type.Locomotor=CLSID_JumpjetLocomotion;
+        if (!Jumpjet_Caster(jet)) return false;
+        auto& cell=Map[jet.Get_Cell()];
+        const bool mapped=cell.IsMapped;
+        cell.IsMapped=true;
+        const int floor=Map.Get_Height_GL(jet.PositionCoord);
+        const auto start=jet.PositionCoord;
+        auto buffers=std::make_unique<std::array<Pixels,2>>();
+        auto& [blank,expected]=*buffers;
+        for (bool aircraft:{false,true}) for (int hour:{6,18}) {
+            sunLight.SetTime(hour*60);
+            int prev=0;
+            for (int altitude:{48,128}) {
+                jet.PositionCoord=Coord(start.X,start.Y,floor+altitude);
+                const auto draw=[&]() {
+                    LogicalSurface->Fill_Rect(Area,Background);
+                    DepthBuffer->Fill(0xffff);
+                    AlphaBuffer->Fill(255);
+                    if (!Read(*LogicalSurface,blank)) return false;
+                    batch.frameActive=true;
+                    SpriteBatchScope sprites(LogicalSurface);
+                    if (aircraft) {
+                        if (!Draw_Aircraft_Shadow(airType.Voxel,0,0,Get_Isometric_View_Matrix(),
+                            Area,{48,47},floor,altitude)) return false;
+                    } else {
+                        jet.Unit_Draw_Voxel({48,47-Tactical::Z_Lepton_To_Pixel(altitude)},Area,1200,0,&type);
+                    }
+                    return batch.pending.size()==(aircraft ? 1u : 2u) &&
+                        batch.pending.front().command.mode==SceneRasterMode::ShadowSprite &&
+                        (batch.pending.front().command.tint>>16) && batch.pending.front().voxel;
+                };
+                if (!draw()) { std::printf("FAIL air projection aircraft=%d commands=%zu\n",aircraft,batch.pending.size()); return false; }
+                const auto& cmd=batch.pending.front().command;
+                const int center=cmd.x+cmd.width/2;
+                if (prev && (hour==6 ? center<=prev : center>=prev)) return false;
+                prev=center;
+                Flush_Sprite_Batch();
+                batch.frameActive=false;
+                Clear_Batch();
+                if (!Read(*LogicalSurface,expected) || expected==blank || !draw() ||
+                    !Check_Submission(device,context,raster,blank,expected,aircraft ? 1 : 2)) return false;
+            }
+        }
+        cell.IsMapped=mapped;
+        sunLight=saved;
+        std::puts("PASS SHAD JumpJet and aircraft directional casts, climb, clipping and replay.");
+    }
     UseVoxelCache = true;
     return Check_World_Model(device, context, raster, plane, airType.Voxel, airType.VoxelIndex)
         && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel, buildingType.AuxVoxelIndex)

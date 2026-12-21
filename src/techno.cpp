@@ -8273,11 +8273,13 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		}
 
 #if defined(YR_X64_DX11)
-		if (shadow && YR::Display::sunLight.shadows && (RTTI==RTTI_INFANTRY || RTTI==RTTI_UNIT) &&
-			visual==VISUAL_NORMAL && !shrouded && Cloak==UNCLOAKED && !IsInTransport && !HeightAGL &&
+		const auto* mobile=RTTI==RTTI_UNIT ? static_cast<const UnitClass*>(this) : nullptr;
+		const bool flying=shadow && mobile && YR::Display::sunLight.shadows && YR::Display::Jumpjet_Caster(*mobile);
+		if (shadow && YR::Display::sunLight.shadows && (RTTI==RTTI_INFANTRY || mobile) &&
+			visual==VISUAL_NORMAL && !shrouded && Cloak==UNCLOAKED && !IsInTransport && (flying || !HeightAGL) &&
 			!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
 			YR::Display::Draw_Mobile_Shadow(*LogicalSurface,rect,drawpoint,-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height()),
-				shapefile,shapenum,RTTI==RTTI_INFANTRY))
+				shapefile,shapenum,RTTI==RTTI_INFANTRY,-1,flying ? mobile : nullptr))
 			shadow=false;
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
 		YR::Display::FacadeScope light(body && shadow && YR::Display::sunLight.shadows &&

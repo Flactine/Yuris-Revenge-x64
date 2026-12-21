@@ -1268,7 +1268,7 @@ bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int ad
 }
 
 bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,int adjust,
-	const void* image,int frame,bool infantry,int turret)
+	const void* image,int frame,bool infantry,int turret,const UnitClass* airborne)
 {
 	if (!sunLight.shadows || !NormalDrawer || &surface!=CompositeSurface || !image ||
 		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return false;
@@ -1285,7 +1285,9 @@ bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 		if (!cached.projection.ProjectMobile(*body,top.get(),minutes,infantry)) return false;
 		cached.minutes=minutes;
 	}
-	return Blit_Shadow(surface,clip,point,adjust,cached.projection);
+	auto cast=point;
+	if (airborne) Jumpjet_Shadow_Point(*airborne,cast,adjust);
+	return Blit_Shadow(surface,clip,cast,adjust,cached.projection);
 }
 
 void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)

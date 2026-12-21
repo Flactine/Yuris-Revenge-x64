@@ -213,6 +213,50 @@ static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,co
 	return queued;
 }
 
+// The cast starts at the ground (or bridge) directly under the aircraft.
+// Screen height already includes the 30 degree camera pitch. Keep altitude
+// out of the pose key so hovering and climbing reuse the same VXL layers.
+static void Offset_Air_Shadow(Point2D& point,int altitude)
+{
+	if (altitude<=0) return;
+	const auto ray=SunRay::At(sunLight.ShadowMinutes());
+	const float rise=Tactical::Z_Lepton_To_Pixel(altitude)/0.8660254f;
+	point.X+=int(std::round(ray.x*rise));
+	point.Y+=int(std::round(ray.y*rise));
+}
+
+bool Jumpjet_Caster(const UnitClass& unit)
+{
+	const auto& type=*unit.Class;
+	return type.JumpJet || type.BalloonHover || IsEqualCLSID(type.Locomotor,CLSID_JumpjetLocomotion);
+}
+
+void Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)
+{
+	int altitude=unit.Get_Height_AGL();
+	if (!unit.IsOnBridge && altitude>=BRIDGE_LEPTON_HEIGHT) {
+		auto& cell=Map[unit.Get_Coord()];
+		if (cell.IsUnderBridge && cell.Adjacent_Cell(cell.IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge)
+			altitude-=BRIDGE_LEPTON_HEIGHT;
+	}
+	const int ground=Tactical::Z_Lepton_To_Pixel(unit.Get_Height()-altitude);
+	point.Y+=Tactical::Z_Lepton_To_Pixel(unit.Get_Height())-ground;
+	adjust=-4-ground;
+	Offset_Air_Shadow(point,altitude);
+}
+
+bool Draw_Aircraft_Shadow(const VoxelDataStruct& model,int frame,int key,const Matrix3D& pose,
+	const Rect& clip,Point2D groundPoint,int groundZ,int altitude)
+{
+	if (!sunLight.shadows || !LogicalSurface || LogicalSurface!=CompositeSurface ||
+		!Is_Sprite_Capture_Active(LogicalSurface)) return false;
+	if (sunLight.opacity<=0) return true;
+	Offset_Air_Shadow(groundPoint,altitude);
+	UnitVoxelProjection shade(false);
+	return Add_Sun_Part(shade,model,frame,pose,{128,128},{0,0,256,256},sunLight.ShadowMinutes(),key) &&
+		Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,-4-Tactical::Z_Lepton_To_Pixel(groundZ));
+}
+
 // Overflow transforms have shared ownership. Asset destructors in other
 // translation units can outlive the cache during process teardown.
 static bool posesLive;
@@ -2832,9 +2876,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (!plainShadow) return shadowKey;
 		return height <= 0 ? shadowKey | static_cast<int>(0x80000000u) : -1;
 	};
+	const bool jumpjet=YR::Display::sunLight.shadows && YR::Display::Jumpjet_Caster(*this);
 	const bool sunCaster = YR::Display::sunLight.shadows && visual == VISUAL_NORMAL && DrawShapeShadows &&
-		!drawclass->NoShadow && !Class->NoShadow && !IsSinking && !DiveDepth && !HeightAGL &&
-		!IsInTransport && !In_Air() && Cloak==UNCLOAKED && !partFlags &&
+		!drawclass->NoShadow && !Class->NoShadow && !IsSinking && !DiveDepth &&
+		(jumpjet || (!HeightAGL && !In_Air())) &&
+		!IsInTransport && Cloak==UNCLOAKED && !partFlags &&
 		Locomotion->Is_To_Have_Shadow() && !IsDisguised() &&
 		!Map[Center_Coord().As_Cell()].Is_Shrouded();
 	bool canProject = canCapture;
@@ -3068,8 +3114,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 			// Ground Z is independent of the body gradient and its column /
 			// cliff fudge. Match the bias used by projected SHP casters.
-			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,xdrawpoint,
-				-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height()));
+			Point2D cast=xdrawpoint;
+			int adjust=-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height());
+			if (jumpjet) Jumpjet_Shadow_Point(*this,cast,adjust);
+			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust);
 		}
 	}
 	// A clipped body has no scene command. Keep its input alive through the
@@ -3332,11 +3380,13 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 #if defined(YR_X64_DX11)
-			if (!(YR::Display::sunLight.shadows && !IsInTransport && !HeightAGL && Cloak==UNCLOAKED &&
+			const bool flying=YR::Display::Jumpjet_Caster(*this);
+			if (!(YR::Display::sunLight.shadows && !IsInTransport && (flying || !HeightAGL) && Cloak==UNCLOAKED &&
 				Visual_Character()==VISUAL_NORMAL && !Map[Center_Coord().As_Cell()].Is_Shrouded() &&
 				!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
-				YR::Display::Draw_Mobile_Shadow(*LogicalSurface,xcliprect,drawpoint,Get_Z_Adjust()-2,
-					shapefile,shapenum,false,turretFrame<unsigned(shapefile->Get_Count()/2) ? int(turretFrame) : -1)))
+				YR::Display::Draw_Mobile_Shadow(*LogicalSurface,xcliprect,xdrawpoint,Get_Z_Adjust()-2,
+					shapefile,shapenum,false,turretFrame<unsigned(shapefile->Get_Count()/2) ? int(turretFrame) : -1,
+					flying ? this : nullptr)))
 #endif
 			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
 		}

@@ -78,6 +78,10 @@
 #include "cast.h"
 
 #include "velocity.h"
+#if defined(YR_X64_DX11)
+#include "game/building_shadow.h"
+#include "display/lighting_controls.h"
+#endif
 
 inline int AircraftClass::Fetch_Object_Size(void) const
 {
@@ -375,10 +379,16 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Project once without changing the aircraft's height or occupancy.
 		int key = frame & 0x1f;
+#if defined(YR_X64_DX11)
+		int receiverZ=coord.Z;
+#endif
 		if (HeightAGL >= (IsOnBridge ? 0 : BRIDGE_LEPTON_HEIGHT)) {
 			CellClass* cell = &Map[Get_Coord()];
 			if (cell->IsUnderBridge && cell->Adjacent_Cell(cell->IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge) {
 				shadow.Y -= TacticalMap->Z_Lepton_To_Pixel(BRIDGE_LEPTON_HEIGHT);
+#if defined(YR_X64_DX11)
+				receiverZ+=BRIDGE_LEPTON_HEIGHT;
+#endif
 			}
 		}
 #else
@@ -416,9 +426,24 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #endif
 
 		Matrix3D matrix;
-		matrix = Locomotion->Shadow_Matrix(&key);
-		if (!IsSinking) {
-			Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true, NULL, 0, 0);
+#if defined(YR_X64_DX11)
+		int poseKey=frame & 0x1f;
+		const Matrix3D pose=Get_Isometric_View_Matrix()*Matrix3D(Locomotion->Draw_Matrix(&poseKey));
+		// Share the body's pitch, banking and current HVA frame. The point
+		// above is already on the receiving plane, even for a dragged plane.
+		const bool projected=YR::Display::sunLight.shadows && !IsSinking && DrawShapeShadows &&
+			!Class->NoShadow && Cloak==UNCLOAKED && !IsInTransport && !IsDisguised() &&
+			Locomotion->Is_To_Have_Shadow() && Visual_Character()==VISUAL_NORMAL &&
+			!IsBeingWarpedOut() && !IsWarpingIn() && !Map[coord].Is_Shrouded() &&
+			YR::Display::Draw_Aircraft_Shadow(Class->Voxel,frame,poseKey,pose,cliprect,
+				shadow,receiverZ,Position.Z-receiverZ);
+		if (!projected)
+#endif
+		{
+			matrix = Locomotion->Shadow_Matrix(&key);
+			if (!IsSinking) {
+				Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true, NULL, 0, 0);
+			}
 		}
 
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
@@ -438,9 +463,13 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		brightness *= (HeightAGL / (2 * LEVEL_LEPTON_H));
 		int newbrightness = brightness + Map[coord].Brightness + Rule->ExtraAircraftLight;
 
+#if defined(YR_X64_DX11)
+		Draw_A_VXL(Class->Voxel, frame, poseKey, &Class->VoxelIndex, cliprect, point, pose, newbrightness, SHAPE_NORMAL, 0);
+#else
 		key = frame & 0x1f;
 		matrix = Locomotion->Draw_Matrix(&key);
 		Draw_A_VXL(Class->Voxel, frame, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL, 0);
+#endif
 	}
 
 	BASECLASS::Draw_It(xpoint, cliprect);
