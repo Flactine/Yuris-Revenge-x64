@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare real x64 shield ticks on private, deterministic S0 matches."""
+"""Compare real x64 shield or attach-effect ticks on private S0 matches."""
 import argparse
 import copy
 import csv
@@ -13,12 +13,34 @@ import tempfile
 import yrpp_s0 as s0
 
 
-def scenario(source, infantry, combat):
+def scenario(source, infantry, combat, effects=False):
     data = source.read_bytes()
     if s0.digest(source) != "ed03104cb8ac77edecd0c59b5bd08e6bef1b952111932e332aa9c53a36b35b00":
         raise ValueError("expected the S0 aitest.yrm")
     # Keep recovery active past warmup. Concentrate timers at map creation.
     rules = s0.RULES.replace("Strength=100\n", "Strength=1000\n")
+    if effects:
+        rules += "".join(f"\n[{name}]\nAttachEffect.AttachTypes=S0Effect\n"
+                         for name in ("E2", "HTNK", "FV", "GGI", "HTK", "SMCV", "NACNST", "NAPOWR"))
+        # Give the AI's actual production multiple concurrent conditions.
+        # Stagger expiry so one frame cannot account for the entire saving.
+        count = 1 if combat else 32
+        names = [f"E3_{i}" for i in range(count)]
+        start = rules.index("[AttachEffectTypes]")
+        end = rules.index("\n[AMCV]", start)
+        catalog = "[AttachEffectTypes]\n" + "".join(f"{i}={name}\n" for i, name in enumerate(names))
+        for i, name in enumerate(names):
+            catalog += f"""[{name}]
+Duration={1800 + i*10}
+Powered=yes
+DiscardOn=Health,Ammo,ReceivedDamage
+DiscardOn.Health.BelowPercent=0.10
+DiscardOn.Ammo.MinimumAmount=500
+DiscardOn.ReceivedDamage.Count=4
+ArmorMultiplier=1.001
+"""
+        rules = rules[:start] + catalog + rules[end:]
+        rules = rules.replace("AttachEffect.AttachTypes=S0Effect", "AttachEffect.AttachTypes=" + ",".join(names))
     if infantry:
         rules += "\n[Infantry]\n"
         for i in range(infantry):
@@ -35,16 +57,16 @@ def scenario(source, infantry, combat):
     return data + rules.replace("\n", "\r\n").encode("ascii")
 
 
-def match(args, folder, mode, label, trace):
+def match(args, folder, mode, label, trace, plugins="P"):
     os.environ["YR_ECS_TEST"] = ("trace-" if trace else "") + mode
     probe = folder / "ecs.csv"
     if probe.exists():
         raise RuntimeError("stale probe output")
-    if mode == "release":
+    if mode in ("release", "candidate"):
         args = copy.copy(args)
-        args.exe = args.release
+        args.exe = getattr(args, mode)
     try:
-        row = s0.run(args, folder, "P", label, trace)
+        row = s0.run(args, folder, plugins, label, trace)
     except s0.InvalidCadence as exc:
         # Reject the entire interrupted run. Never join pieces of matches.
         if trace:
@@ -52,17 +74,19 @@ def match(args, folder, mode, label, trace):
         print(exc, flush=True)
         (args.out / (label + ".log")).rename(args.out / (label + ".rejected.log"))
         (args.out / (label + ".rejected.txt")).write_text(str(exc))
-        row = s0.run(args, folder, "P", label, False)
-    if mode == "release":
+        row = s0.run(args, folder, plugins, label, False)
+    if mode in ("release", "candidate"):
         return (row, None) if trace else row
     if trace:
-        target = args.out / (label + ".shields.csv")
+        target = args.out / (label + (".effects.csv" if args.candidate else ".shields.csv"))
         probe.rename(target)
         with target.open(newline="") as stream:
             samples = list(csv.DictReader(stream))[:2400]
         if len(samples) != 2400 or any(int(r["frame"]) != i for i, r in enumerate(samples)):
-            raise RuntimeError("incomplete shield observation")
-        for key in ("calls", "fast", "changes", "damage", "misses", "candidates"):
+            raise RuntimeError("incomplete ECS observation")
+        fields = (("calls", "events", "rebuilds", "layers") if args.candidate else
+                  ("calls", "fast", "changes", "damage", "misses", "candidates"))
+        for key in fields:
             row[key] = sum(int(r[key]) for r in samples[600:])
         row["peak"] = max(int(r["active"]) for r in samples)
         print(label, row, flush=True)
@@ -75,24 +99,51 @@ def compare(args, folder):
     reference = None
     keys = ("calls", "damage", "fast", "changes", "hash")
     modes = ("native", "index", "repeat", "release")
+    if args.candidate:
+        keys = ("calls", "events", "active", "hash")
+        modes = ("native", "cached", "release", "candidate")
     for mode in modes:
         label = "trace-" + mode
         row, samples = match(args, folder, mode, label, True)
         results[label] = row
         if row["sha256"] != results["trace-native"]["sha256"]:
             raise RuntimeError(f"{label}: world trace mismatch")
-        if mode == "release":
+        if samples is None:
             continue
         if reference is None:
             reference = samples
         for i, (a, b) in enumerate(zip(reference, samples)):
-            if int(b["misses"]) or any(a[k] != b[k] for k in keys):
-                raise RuntimeError(f"{label}: shield divergence frame {i}: {a} vs {b}")
+            if int(b.get("misses", 0)) or any(a[k] != b[k] for k in keys):
+                raise RuntimeError(f"{label}: ECS divergence frame {i}: {a} vs {b}")
+        if args.candidate:
+            if not row["peak"] or not row["layers"] or (args.combat and not any(int(r["events"]) for r in samples)):
+                raise RuntimeError(f"{label}: inactive effect workload")
+            if mode == "cached" and row["layers"] >= results["trace-native"]["layers"]:
+                raise RuntimeError("effect layer visits did not decrease")
+            continue
         if not row["fast"] or not row["changes"] or (mode == "index" and not row["candidates"]):
             raise RuntimeError(f"{label}: inactive workload")
         if args.combat and not any(int(r["damage"]) for r in samples):
             raise RuntimeError(f"{label}: no shield damage calls in combat scenario")
+    if args.kaleidoscope:
+        for plugins in ("none", "K", "PK", "KP"):
+            paired = "P" in plugins
+            for mode in (("native", "cached") if paired else ("release", "candidate")):
+                label = f"trace-{plugins}-{mode}"
+                row, samples = match(args, folder, mode, label, True, plugins)
+                results[label] = row
+                if paired:
+                    if mode == "native" and plugins == "PK":
+                        reference = samples
+                    for i, (a, b) in enumerate(zip(reference, samples)):
+                        if any(a[k] != b[k] for k in keys):
+                            raise RuntimeError(f"{label}: paired effect divergence frame {i}")
+                base = "trace-PK-native" if paired else f"trace-{plugins}-release"
+                if row["sha256"] != results[base]["sha256"]:
+                    raise RuntimeError(f"{label}: world trace mismatch")
     (args.out / "measurements.json").write_text(json.dumps(results, indent=2))
+    if args.candidate:
+        modes = ("release", "candidate")  # Time only uninstrumented binaries.
     for i in range(0 if args.trace_only else 5):
         order = modes[i % len(modes):] + modes[:i % len(modes)]
         for mode in order:
@@ -112,20 +163,29 @@ def main():
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--trace-only", action="store_true")
     parser.add_argument("--combat", action="store_true")
+    parser.add_argument("--candidate", type=lambda s: Path(s).resolve(),
+                        help="run E3 with --exe effects_probe.exe and an uninstrumented candidate")
+    parser.add_argument("--kaleidoscope", type=lambda s: Path(s).resolve(),
+                        help="also check E3 without DLLs, with K only and in both paired orders")
     parser.add_argument("--infantry", type=int, choices=(0, 300), default=300)
     args = parser.parse_args()
     if args.combat and not args.infantry:
         parser.error("--combat requires the infantry load")
-    args.kaleidoscope = None
+    if args.kaleidoscope and not args.candidate:
+        parser.error("--kaleidoscope requires --candidate")
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=args.out) as tmp:
         folder = Path(tmp)
         (folder / "YR-Performance").mkdir()
         for name in s0.MIX:
             shutil.copyfile(args.assets / (name + ".mix"), folder / (name + ".mix"))
-        (folder / "spawnmap.ini").write_bytes(scenario(args.map, args.infantry, args.combat))
+        (folder / "spawnmap.ini").write_bytes(scenario(args.map, args.infantry, args.combat, bool(args.candidate)))
         hashes = {path.name: s0.digest(path) for path in
                   (args.exe, args.release, args.phobos, args.map, folder / "spawnmap.ini", *folder.glob("*.mix"))}
+        if args.candidate:
+            hashes[args.candidate.name] = s0.digest(args.candidate)
+        if args.kaleidoscope:
+            hashes[args.kaleidoscope.name] = s0.digest(args.kaleidoscope)
         (args.out / "inputs.json").write_text(json.dumps(hashes, indent=2))
         compare(args, folder)
 

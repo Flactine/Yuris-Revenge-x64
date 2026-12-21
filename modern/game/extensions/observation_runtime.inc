@@ -9,6 +9,10 @@
 #include "scenario_commands_api.h"
 #include <string_view>
 #include "attach_effect.h"
+#include "game/ecs/effect_inputs.h"
+#ifdef YR_ECS_EFFECT_PROBE
+#include "game/ecs/effect_probe.h"
+#endif
 #include "interceptor_policy.h"
 #include "weapon_visual.h"
 #include "observation_policy.h"
@@ -46,6 +50,7 @@ struct ObservationBook {
         std::map<std::string,int,std::less<>> active;
         int activeTypes{}; // derived with active, never serialized
         Factors factors{};
+        YR::ECS::EffectInputs inputs{};
         int64_t due=0;
         int32_t seeded{},health=-1,maximum=-1;
         uint32_t watch{};
@@ -1391,7 +1396,7 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
     return true;
 }
 
-static HRESULT Save(const TechnoClass& unit,IStream* stream)
+HRESULT Save(const TechnoClass& unit,IStream* stream)
 {
     const auto* b=unit.Observations;
     const uint32_t count=b ? uint32_t(b->slots.size()) : 0;
@@ -1449,7 +1454,7 @@ static HRESULT Save(const TechnoClass& unit,IStream* stream)
     }
     return S_OK;
 }
-static HRESULT Load(TechnoClass& unit,IStream* stream)
+HRESULT Load(TechnoClass& unit,IStream* stream)
 {
     const auto get=[&](auto& value) {
         ULONG n=0;
@@ -1654,6 +1659,7 @@ bool GiftMarked(const TechnoClass& u) noexcept {
     return u.Observations && u.Observations->giftMarked && Obs::Policy();
 }
 void ResetObservationWeapons() noexcept {
+    ++Obs::PAE::rulesEpoch;
     Beams::Reset();
     Obs::stages.clear();
     Obs::weaponIDs.clear();

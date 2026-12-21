@@ -167,6 +167,14 @@ static void CheckSimulationBridge(HouseClass& player)
     map.Put_String("VariableNames","901","Local,0");
     rules.Put_String("AttachEffectTypes","0","FX");
     rules.Put_String("AttachEffectTypes","1","LATEFX");
+    rules.Put_String("AttachEffectTypes","2","E3WATCH");
+    rules.Put_String("E3WATCH","Duration","12");
+    rules.Put_String("E3WATCH","Powered","yes");
+    rules.Put_String("E3WATCH","SpeedMultiplier","1.5");
+    rules.Put_String("E3WATCH","DiscardOn","Health,Ammo");
+    rules.Put_String("E3WATCH","DiscardOn.Health.BelowPercent","0.40");
+    rules.Put_String("E3WATCH","DiscardOn.Ammo.MinimumAmount","3");
+    rules.Put_String("SIM_TEST","Passenger.AttachEffect.AttachTypes","FX");
     rules.Put_String("LATEFX","Duration","12");
     rules.Put_String("LATEFX","ROFMultiplier","0.5");
     rules.Put_String("FX","Duration","30");
@@ -507,6 +515,100 @@ static void CheckSimulationBridge(HouseClass& player)
     other.IsActive=true;
     other.IsInLimbo=false;
     other.Strength=55;
+    {
+        using namespace GameExtensions;
+        const auto savedFrame=Frame;
+        const auto maximum=type.MaxStrength;
+        const int ammo=actor.Ammo;
+        const auto power=player.Power;
+        player.Power=player.Drain;
+        type.MaxStrength=100;
+        actor.Ammo=1;
+        const auto tick=[&] {
+            ++Frame;
+            PauseForObservation(actor);
+            return HasPhobosEffect(actor,"E3WATCH");
+        };
+        Verify(ApplyPhobosEffect(actor,"E3WATCH") && tick() && tick() && PhobosSpeed(actor)==1.5,
+            "E3 unchanged powered effect retains its factor");
+        --player.Power;
+        Verify(!tick() && PhobosSpeed(actor)==1.,"E3 a power deficit suspends the factor");
+        ++player.Power;
+        Verify(tick(),"E3 power recovery wakes the same lease");
+        actor.Deactivated=true;
+        Verify(!tick(),"E3 deactivation suspends a powered effect");
+        actor.Deactivated=false;
+        Verify(tick(),"E3 reactivation restores the factor");
+        type.MaxStrength=150;
+        Verify(!tick(),"E3 a maximum change alone can cross a health threshold");
+        type.MaxStrength=100;
+        Verify(ApplyPhobosEffect(actor,"E3WATCH") && tick(),"E3 reattach after discard");
+        actor.Strength=40;
+        Verify(!tick(),"E3 exact health threshold discards");
+        actor.Strength=55;
+        Verify(ApplyPhobosEffect(actor,"E3WATCH") && tick(),"E3 healthy recipient accepts another effect");
+        actor.Ammo=3;
+        Verify(!tick(),"E3 ammo threshold discards");
+        actor.Ammo=1;
+        Verify(ApplyPhobosEffect(actor,"E3WATCH",2) && tick() &&
+            ApplyPhobosEffect(actor,"E3WATCH",3) && tick() && tick() && !tick(),
+            "E3 refresh replaces the previous deadline and expires on time");
+        Verify(ApplyPhobosEffect(actor,"FX",3,nullptr,1) && CommandTransfer(actor,other)==1 &&
+            !HasPhobosEffect(actor,"FX") && HasPhobosEffect(other,"FX") && !CommandTransfer(actor,other),
+            "E3 transfer invalidates both recipients without duplicating a source");
+        Frame+=3;
+        PauseForObservation(other);
+        Verify(!HasPhobosEffect(other,"FX"),"E3 transferred effect keeps its deadline");
+        other.IsInLimbo=true;
+        actor.Cargo.Attach(&other);
+        ObservationPassengers(actor);
+        ObservationPassengers(actor);
+        Verify(HasPhobosEffect(actor,"FX") && !CommandTransfer(actor,other),
+            "E3 repeated roster updates keep passenger effects on the transport");
+        other.Strength=0;
+        ObservationPassengers(actor);
+        Verify(!HasPhobosEffect(actor,"FX"),"E3 passenger death removes its layer");
+        other.Strength=55;
+        ObservationPassengers(actor);
+        Verify(HasPhobosEffect(actor,"FX") && actor.Cargo.Detach_Object()==&other,
+            "E3 passenger can leave the transport");
+        ObservationPassengers(actor);
+        Verify(!HasPhobosEffect(actor,"FX"),"E3 exit clears the passenger lease");
+        other.IsInLimbo=false;
+        {
+            Vehicle restored;
+            restored.Class=&type;
+            restored.House=&player;
+            restored.IsActive=true;
+            restored.IsInLimbo=false;
+            restored.Strength=55;
+            restored.Ammo=1;
+            restored.Deactivated=true;
+            IStream* stream=nullptr;
+            Verify(ApplyPhobosEffect(actor,"E3WATCH",4) && tick() &&
+                SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)) &&
+                SUCCEEDED(Obs::Save(actor,stream)) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                SUCCEEDED(Obs::Load(restored,stream)), "E3 restore actor effect section into a fresh recipient");
+            if (stream) stream->Release();
+            PauseForObservation(restored);
+            Verify(!HasPhobosEffect(restored,"E3WATCH"),"E3 restore uses live power state");
+            restored.Deactivated=false;
+            PauseForObservation(restored);
+            Verify(HasPhobosEffect(restored,"E3WATCH"),"E3 restore rebuilds the power watch");
+            Frame+=3;
+            PauseForObservation(restored);
+            PauseForObservation(actor); // Commit expiry before rewinding the shared fixture clock.
+            Verify(!HasPhobosEffect(restored,"E3WATCH") && !HasPhobosEffect(actor,"E3WATCH"),
+                "E3 original and restored leases expire together");
+            restored.IsInLimbo=true;
+            restored.Class=nullptr;
+            restored.House=nullptr;
+        }
+        actor.Ammo=ammo;
+        player.Power=power;
+        type.MaxStrength=maximum;
+        Frame=savedFrame;
+    }
     state.other=GameExtensions::TechnoRefs::Make(other);
     probe = &state;
     Verify(Native::ObserveSimulationMap(31,OnSimulation) && Native::ObserveMap(31,OnLocal),

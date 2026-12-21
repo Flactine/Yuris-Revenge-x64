@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Link a private diagnostic executable. Do not replace the game or its objects.
 [CmdletBinding()]
-param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild)
+param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild,
+    [ValidateSet('shield','effects','candidate','baseline')][string]$Experiment = 'shield')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (![IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
@@ -18,17 +19,32 @@ if (!$SkipBuild) {
 }
 $deps = Get-X64RegressionDependencies $BuildDir Release
 $objects = @(Get-X64GameObjects $BuildDir Release)
-if (@($objects | Where-Object Name -eq 'rules_session.obj').Count -ne 1) { throw 'Expected one rules_session.obj' }
+$source = 'src/techno.cpp'
+$stem = 'effects_game'
+$define = ''
+if ($Experiment -eq 'shield') {
+    $source = 'modern/game/extensions/rules_session.cpp'
+    $stem = 'ecs_probe'
+    $define = '/DYR_ECS_SHIELD_PROBE'
+} elseif ($Experiment -eq 'effects') {
+    $stem = 'effects_probe'
+    $define = '/DYR_ECS_EFFECT_PROBE'
+} elseif ($Experiment -eq 'baseline') {
+    $stem = 'effects_baseline'
+    $define = '/DYR_ECS_EFFECT_BASELINE'
+}
+$objectName = [IO.Path]::GetFileNameWithoutExtension($source) + '.obj'
+if (@($objects | Where-Object Name -eq $objectName).Count -ne 1) { throw "Expected one $objectName" }
 $dir = Join-Path $BuildDir 'ecs-probe'
 [IO.Directory]::CreateDirectory($dir) | Out-Null
-$flags = '/nologo /c /std:c++20 /EHsc /MD /O2 /DNDEBUG /Zc:strictStrings- /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL /DYR_ECS_SHIELD_PROBE /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS'
+$flags = "/nologo /c /std:c++20 /EHsc /MD /O2 /DNDEBUG /Zc:strictStrings- /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL $define /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS"
 if ($deps.RuntimeDirectory) { $flags += ' /DYR_HAVE_AUDIO_OGG' }
 $compile = @($flags, "/I""$BuildDir/legacy-headers"" /I""$root/modern""",
-    "/Fo""$dir/probe.obj"" ""$root/modern/game/extensions/rules_session.cpp""")
+    "/Fo""$dir/$stem.obj"" ""$root/$source""")
 $link = @('/NOLOGO /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF',
-    "/OUT:""$dir/ecs_probe.exe"" ""$dir/probe.obj"" ""$BuildDir/Release/yr_modern_core.lib""",
+    "/OUT:""$dir/$stem.exe"" ""$dir/$stem.obj"" ""$BuildDir/Release/yr_modern_core.lib""",
     """$BuildDir/modern/game/yr_game_x64.dir/Release/gamemd.res""")
-$link += $objects | Where-Object Name -ne 'rules_session.obj' | ForEach-Object { '"' + $_.FullName + '"' }
+$link += $objects | Where-Object Name -ne $objectName | ForEach-Object { '"' + $_.FullName + '"' }
 $link += $deps.Libraries
 [IO.File]::WriteAllLines("$dir/compile.rsp", [string[]]$compile, [Text.Encoding]::Unicode)
 [IO.File]::WriteAllLines("$dir/link.rsp", [string[]]$link, [Text.Encoding]::Unicode)
@@ -39,4 +55,4 @@ $link += $deps.Libraries
 ), [Text.Encoding]::ASCII)
 & "$dir/build.cmd" $dev
 if ($LASTEXITCODE) { throw 'ECS probe build failed' }
-Write-Output "$dir/ecs_probe.exe"
+Write-Output "$dir/$stem.exe"

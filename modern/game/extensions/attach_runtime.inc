@@ -10,6 +10,7 @@ using Instance=Book::Attached;
 constexpr uint32_t Innate=0x20000000u,Passenger=0x30000000u,Low=0x10000000u;
 constexpr uint32_t Dynamic=YR_AE_MOVING|YR_AE_STILL|YR_AE_AMMO|YR_AE_HEALTH|YR_AE_DRAIN|YR_AE_SELL|YR_AE_INVOKER_DIE;
 constexpr uint32_t Power=1u<<24;
+static uint64_t rulesEpoch=1;
 static const Catalog* Api() noexcept {
     if (!RulesActive()) return nullptr;
     auto* a=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
@@ -118,7 +119,12 @@ static int Truncate(double value) {
     return int((std::clamp)(value,double(INT_MIN),double(INT_MAX)));
 }
 static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,bool notify=false,bool preview=false) {
-    if (!p.dirty && (!p.previewed || preview) && p.due>Frame && !(p.watch&(event|Dynamic|Power))) return;
+    if (!p.dirty && p.inputs.rules==rulesEpoch && (!p.previewed || preview) &&
+        p.due>Frame && !(p.watch&(event|Dynamic|Power))) return;
+#ifdef YR_ECS_EFFECT_PROBE
+    YR::ECS::EffectsProbe::Rebuilt(p.effects.size());
+#endif
+    p.dirty=true; // Retry if a definition or cache allocation throws.
     p.factors={};
     p.watch=0;
     p.due=INT64_MAX;
@@ -135,8 +141,6 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
             if (e.delay<0) return true;
             Schedule(e,e.delay);
         }
-        p.watch|=r->discard;
-        if (r->powered) p.watch|=Power;
         if (e.start>Frame) { p.due=(std::min)(p.due,e.start); return false; }
         if (Discard(u,e,*r,event)) {
             if (e.recreate<0) return true;
@@ -145,8 +149,12 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
             return false;
         }
         if (e.end) p.due=(std::min)(p.due,e.end);
-        if (r->powered && (u.Deactivated || u.IsUnderEMP() || (u.House && u.House->Power<u.House->Drain) ||
-                           (u.Fetch_RTTI()==RTTI_BUILDING && !u.IsPowerOnline()))) return false;
+        p.watch|=r->discard;
+        if (r->powered && !(p.watch&Power)) {
+            p.watch|=Power;
+            p.inputs.offline=YR::ECS::EffectInputs::Offline(u);
+        }
+        if (r->powered && p.inputs.offline) return false;
         if (!e.applied && !preview) {
             if (u.Tag && !notify) pending=true;
             else {
@@ -175,6 +183,10 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
         for (auto item:p.effects) evaluate(item);
     } else std::erase_if(p.effects,evaluate);
     p.previewed=preview || pending;
+    p.inputs.ammo=u.Ammo;
+    p.inputs.strength=u.Strength;
+    p.inputs.maximum=u.TClass ? u.TClass->MaxStrength : 0;
+    p.inputs.rules=rulesEpoch;
     p.dirty=false;
     // Raise only after compaction and publication of active names. Each
     // activation can advance a persistent trigger. Actions may destroy the
@@ -195,7 +207,7 @@ static const Book::Factors& Stats(const TechnoClass& u) noexcept {
     if (!p) return neutral;
     const auto* api=Api();
     if (!api) return neutral;
-    if (p->dirty || p->due<=Frame) try { Rebuild(const_cast<TechnoClass&>(u),*p,*api,0,false,true); } catch (...) { return neutral; }
+    if (p->dirty || p->inputs.rules!=rulesEpoch || p->due<=Frame) try { Rebuild(const_cast<TechnoClass&>(u),*p,*api,0,false,true); } catch (...) { return neutral; }
     return p->factors;
 }
 static bool Has(const TechnoClass& u,const char* name) noexcept {
@@ -286,9 +298,27 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
         Rebuild(u,live,*api,0,notify);
     } catch (...) {}
 }
+// Only normal ticks may sleep. A transfer, pending activation, changed type,
+// threshold crossing or explicit event still goes through the original path.
+static bool Sleeping(const TechnoClass& u,const State& p) {
+    constexpr auto poll=Dynamic & ~(YR_AE_AMMO|YR_AE_HEALTH);
+    if (p.dirty || p.previewed || p.due<=Frame || p.inputs.rules!=rulesEpoch ||
+        (p.watch&poll) || !p.seeded || p.seeded!=u.TClass->Fetch_ID()) return false;
+    if (!p.low.empty() && (p.health!=u.Strength || p.maximum!=u.TClass->MaxStrength)) return false;
+    return !p.inputs.Changed(u,p.watch,(p.watch&Power)!=0);
+}
 static void Update(TechnoClass& u,unsigned event=0) noexcept {
     auto* p=Find(u);
     if (!p || !u.TClass) return;
+#ifdef YR_ECS_EFFECT_PROBE
+    YR::ECS::EffectsProbe::Observe(u,*p,event);
+    const bool cache=YR::ECS::EffectsProbe::trace.optimized;
+#elif defined(YR_ECS_EFFECT_BASELINE)
+    constexpr bool cache=false;
+#else
+    constexpr bool cache=true;
+#endif
+    if (cache && !event && Sleeping(u,*p)) return;
     auto* api=Api();
     if (!api) return;
     try {

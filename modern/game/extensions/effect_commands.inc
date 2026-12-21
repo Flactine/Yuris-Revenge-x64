@@ -9,7 +9,7 @@ int ActivePhobosTypes(const TechnoClass& unit) noexcept
     if (!api) return -1;
     const auto* p=Find(unit);
     if (!p) return 0;
-    if (!p->dirty && p->due>Frame && !(p->watch&(Power|Dynamic))) return p->activeTypes;
+    if (!p->dirty && p->inputs.rules==rulesEpoch && p->due>Frame && !(p->watch&(Power|Dynamic))) return p->activeTypes;
     try {
         // Only a dirty/timed/dynamic recipient needs a current answer before
         // its next native tick. Deduplicate active stacks in this call only.
@@ -20,9 +20,7 @@ int ActivePhobosTypes(const TechnoClass& unit) noexcept
             if (!r) continue;
             auto scratch=layer;
             if (Discard(const_cast<TechnoClass&>(unit),scratch,*r,0)) continue;
-            if (r->powered && (unit.Deactivated || unit.IsUnderEMP() ||
-                (unit.House && unit.House->Power<unit.House->Drain) ||
-                (unit.Fetch_RTTI()==RTTI_BUILDING && !unit.IsPowerOnline()))) continue;
+            if (r->powered && YR::ECS::EffectInputs::Offline(unit)) continue;
             types.emplace(layer.id);
         }
         return int(types.size());
