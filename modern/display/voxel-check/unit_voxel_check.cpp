@@ -37,6 +37,8 @@
 #include "voxfacing.h"
 
 #include "game/gpu_sprite_test.h"
+#include "voxel_bake_check.h"
+#include <dxgi1_6.h>
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
 #include "game/building_shadow.h"
@@ -388,7 +390,8 @@ bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
     const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal,
-    CacheStart start = CacheStart::Current, SceneRasterMode mode = SceneRasterMode::Voxel)
+    CacheStart start = CacheStart::Current, SceneRasterMode mode = SceneRasterMode::Voxel,
+    std::shared_ptr<const OwnedVoxelProjection>* captured = nullptr)
 {
     const auto initialOffset = unit.SinkingYOffset;
     unit.SecondaryFacing.Set(facing);
@@ -501,7 +504,134 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         }
         if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
+    if (captured) *captured = batch.pending.front().voxel;
     return Check_Submission(device, context, raster, blank, expected, 1 + unsigned(gpuShadow));
+}
+
+// Capture the actual vehicle draw. Keep one tile per part/direction, never
+// the cross product of turret and hull orientations. A fractional pivot
+// mismatch is counted as a miss, not rounded into a neighboring pose.
+bool Check_Baked_Poses(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    Vehicle& unit, const char* name, bool buffered)
+{
+    using namespace VoxelBake;
+    const bool turret = unit.Class->IsTurretEquipped;
+    unit.Class->UseBuffer = buffered;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    Workspace workspace;
+    Oracle oracle;
+    std::vector<Texel> atlas;
+    std::array<std::array<Tile, 32>, 3> tiles{};
+    std::array<double, 3> elapsed{};
+    std::array<unsigned, 3> misses{}, changed{};
+    auto rejected = std::make_unique<std::array<std::uint8_t, Dx11VoxelRaster::Pixels>>();
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    const auto check = [&](unsigned body, unsigned facing, bool generate, bool clipped) {
+        Pixels scene{};
+        std::shared_ptr<const OwnedVoxelProjection> captured;
+        unit.PrimaryFacing.Set(DirType(int(body << 11)));
+        if (!Run_Pose(device, context, raster, unit, DirType(int(facing << 11)),
+                clipped ? Point2D(12,37) : Point2D(48,40), clipped ? Rect(3,4,80,64) : Area,
+                scene, false, nullptr, nullptr, Bands::Normal, CacheStart::Current, SceneRasterMode::Voxel, &captured)
+            || !captured || unsigned(unit.PrimaryFacing.Current().As_Dir32()) != body ||
+            unsigned(unit.SecondaryFacing.Current().As_Dir32()) != facing) return false;
+        const auto& input = captured->projection;
+        const unsigned barrel = Is_Barrel_Ahead(unit.SecondaryFacing) ? 2 : 1;
+        std::array<const Tile*, 3> order{};
+        if (input.parts.size() != (turret ? 3u : 1u)) return false;
+        const auto baseCount = atlas.size();
+        std::array<Tile, 3> variants{};
+        bool reuse = true;
+        for (unsigned i = 0; i < input.parts.size(); ++i) {
+            const unsigned role = !i ? 0 : i == barrel ? 2 : 1;
+            auto& entry = tiles[role][i ? facing : body];
+            const auto& part = input.parts[i];
+            if (generate) {
+                LARGE_INTEGER start, finish;
+                QueryPerformanceCounter(&start);
+                if (!workspace.Bake(part, atlas, entry)) return false;
+                QueryPerformanceCounter(&finish);
+                elapsed[role] += (finish.QuadPart - start.QuadPart) * 1.e6 / frequency.QuadPart;
+            }
+            if (!entry.Matches(part)) {
+                if (generate || body == facing || !i) return false;
+                ++misses[role];
+                reuse = false;
+            }
+            order[i] = &entry;
+        }
+        const auto sequence = std::span(order).first(input.parts.size());
+        if (!reuse) {
+            // Never accept the wrong pivot. Bake just the missed parts
+            // temporarily so every independent heading still gets compared.
+            if (Compose(atlas, sequence, input, *rejected)) return false;
+            for (unsigned i = 1; i < input.parts.size(); ++i) {
+                if (order[i]->Matches(input.parts[i])) continue;
+                if (!workspace.Bake(input.parts[i], atlas, variants[i])) return false;
+                // Distinguish transform misses that only change placement
+                // from those that actually change the cropped samples.
+                const auto& base = *order[i];
+                const auto& variant = variants[i];
+                if (base.width != variant.width || base.height != variant.height ||
+                    std::memcmp(atlas.data() + base.offset, atlas.data() + variant.offset,
+                        base.width * base.height * sizeof(Texel))) ++changed[i == barrel ? 2 : 1];
+                order[i] = &variant;
+            }
+        }
+        for (unsigned i = 0; i < input.parts.size(); ++i) {
+            if (!oracle.Part(device, context, atlas, *order[i], input.parts[i])) return false;
+        }
+        if (!oracle.Combined(device, context, atlas, sequence, input)) return false;
+        if (!reuse) atlas.resize(baseCount);
+        return true;
+    };
+    for (unsigned n = 0; n <= 32; ++n) {
+        if (!check(n % 32, n % 32, n < 32, n == 32)) {
+            std::fprintf(stderr, "%s depth=%d aligned heading %u failed\n", name, buffered, n);
+            return false;
+        }
+    }
+    if (turret) {
+        for (unsigned facing = 0; facing < 32; ++facing) {
+            if (!check(0, facing, false, facing % 2)) {
+                std::fprintf(stderr, "%s depth=%d independent turret %u failed\n", name, buffered, facing);
+                return false;
+            }
+        }
+    }
+    if (misses[1] >= 31 || misses[2] >= 31) return false;
+    for (unsigned role = 0; role < (turret ? 3u : 1u); ++role) {
+        unsigned minW = 256, minH = 256, maxW = 0, maxH = 0, bytes = 0;
+        for (const auto& t : tiles[role]) {
+            minW = (std::min)(minW,t.width);
+            minH = (std::min)(minH,t.height);
+            maxW = (std::max)(maxW,t.width);
+            maxH = (std::max)(maxH,t.height);
+            bytes += t.width * t.height * sizeof(Texel);
+        }
+        std::printf("V2 %s depth=%d part=%u 32 poses width=%u..%u height=%u..%u bytes=%u us/pose=%.2f transform_misses=%u changed_samples_poses=%u\n",
+            name, buffered, role, minW, maxW, minH, maxH, bytes, elapsed[role]/32, misses[role], changed[role]);
+    }
+    return true;
+}
+
+bool Check_Baked_Atlas(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, Vehicle& tank, HouseClass& owner)
+{
+    UnitTypeClass type("DX11ZEP");
+    if (!Load_Part(type.Voxel, "ZEP.VXL", "ZEP.HVA")) return false;
+    type.NoShadow = true;
+    type.IsTurretEquipped = false;
+    Vehicle zeppelin(type, owner);
+    for (bool depth : {false, true}) {
+        if (!Check_Baked_Poses(device, context, raster, zeppelin, "ZEP", depth) ||
+            !Check_Baked_Poses(device, context, raster, tank, "HTNK", depth)) return false;
+    }
+    tank.Class->UseBuffer = false;
+    tank.PrimaryFacing.Set(DirType(DIR_E << 8));
+    VoxelDrawSystem::Clear_Z_Buffer();
+    return true;
 }
 
 bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
@@ -1516,7 +1646,9 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    if (argc != 3) return 2;
+    const bool lowPower = !std::strcmp(argv[1], "power-saving");
+    if (!lowPower && std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware")) return 2;
     if (!SetCurrentDirectoryA(argv[2])) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
@@ -1524,7 +1656,15 @@ int main(int argc, char** argv)
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+    ComPtr<IDXGIAdapter1> preferred;
+    if (lowPower) {
+        ComPtr<IDXGIFactory6> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+                IID_PPV_ARGS(&preferred)))) return 77;
+    }
+    const auto driver = lowPower ? D3D_DRIVER_TYPE_UNKNOWN : warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+    if (FAILED(D3D11CreateDevice(preferred.Get(), driver, nullptr, 0,
             &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) return warp ? 1 : 77;
 
     // Match startup.cpp before constructing the VXL camera and motion matrices.
@@ -1644,6 +1784,13 @@ int main(int argc, char** argv)
         unit.PositionCoord = saved;
     }
     Dx11SpriteRaster raster;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->GetDesc(&desc))) std::printf("V2 %s adapter=%ls\n", argv[1], desc.Description);
+    if (!Check_Baked_Atlas(*device.Get(), *context.Get(), raster, unit, owner)) return 1;
+    std::printf("PASS %s: 32-heading VXL atlas, part colors, depth, composition and wrap.\n", argv[1]);
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64), clipped)) return 1;

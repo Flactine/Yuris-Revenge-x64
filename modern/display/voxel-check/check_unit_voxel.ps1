@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$MixDirectory,
-    [string]$HeaderDirectory = "$BuildDirectory/legacy-headers"
+    [string]$HeaderDirectory = "$BuildDirectory/legacy-headers",
+    [switch]$PowerSaving
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,7 +51,9 @@ $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Vehicle fixture link failed.' }
-foreach ($device in 'warp', 'hardware') {
+$devices = 'warp', 'hardware'
+if ($PowerSaving) { $devices += 'power-saving' }
+foreach ($device in $devices) {
     Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device, $mix)
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
     if ($LASTEXITCODE) { throw "Vehicle fixture failed on $device (exit $LASTEXITCODE)." }

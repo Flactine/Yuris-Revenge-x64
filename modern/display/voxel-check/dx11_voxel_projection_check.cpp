@@ -2,6 +2,7 @@
 #include "dx11_sprite_raster.h"
 #include "dx11_voxel_raster.h"
 #include "voxel_pose.h"
+#include "voxel_bake_check.h"
 #include "voxel_raster.h"
 
 #include <d3d11.h>
@@ -330,6 +331,78 @@ YR::Display::VoxelModelHandle Freeze(std::span<const std::uint8_t> bytes)
         std::memcpy(dst, bytes.data(), bytes.size());
         return true;
     });
+}
+
+bool CheckBakedPart(ID3D11Device& device, ID3D11DeviceContext& context, YR::Display::VoxelProjectionPart part)
+{
+    using namespace YR::Display::VoxelBake;
+    auto source = Freeze(part.layer.bytes);
+    part.layer.bytes = source->Bytes();
+    part.layer.model = &source;
+    Workspace workspace;
+    Oracle oracle;
+    std::vector<Texel> atlas;
+    Tile tile;
+    return workspace.Bake(part, atlas, tile) && oracle.Part(device, context, atlas, tile, part);
+}
+
+bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    using namespace YR::Display::VoxelBake;
+    Fixture model{1, 1, 1, false, true};
+    model.AddColumn(0, {0, 1, 10, 3, 1});
+    auto layer = model.View();
+    auto source = Freeze(layer.bytes);
+    layer.bytes = source->Bytes();
+    layer.model = &source;
+    layer.origin = FixedXY(255 << 8, 37 << 8);
+    layer.depth = {72u << 8, 0, 0, 0, true};
+    std::array<std::uint8_t, 256> normals{};
+    std::array<std::uint8_t, 8192> palette{};
+    normals[3] = 2;
+    palette[2 * 256 + 10] = 47;
+    layer.normalShades = normals;
+    layer.palette = palette;
+    // Only the neighbor at x=0 on the next row survives this crop.
+    VoxelProjectionPart part{layer, 0, 38, 1, 1, 4, 7};
+    part.remapIndex = true;
+    std::array<std::uint8_t, 512> translation{};
+    translation[256 + 47] = 55;
+    translation[256 + 48] = 56;
+    VoxelProjectionInput input{};
+    input.parts = {&part, 1};
+    input.indexTranslation = translation;
+    Workspace workspace;
+    Oracle oracle;
+    std::vector<Texel> atlas;
+    Tile tile;
+    if (!workspace.Bake(part, atlas, tile) || tile.left || tile.top != 37 ||
+        tile.width != 256 || tile.height != 2 || atlas.size() != 512 ||
+        atlas[255].color != 10 || atlas[256].normal != 3 || atlas[256].z != 72) return false;
+    const std::array order{&tile};
+    Output output;
+    const auto compare = [&](unsigned expected) {
+        return Compose(atlas, order, input, output) && output[7 * 256 + 4] == expected
+            && oracle.Part(device, context, atlas, tile, part)
+            && oracle.Combined(device, context, atlas, order, input);
+    };
+    if (!compare(55)) return false;
+    normals[3] = 4;
+    palette[4 * 256 + 10] = 48;
+    if (!compare(56)) return false;
+    palette[4 * 256 + 10] = 0;
+    if (!compare(0)) return false;
+
+    output.fill(123);
+    if (Compose(std::span(atlas).first(511), order, input, output)) return false;
+    ++part.layer.origin;
+    if (Compose(atlas, order, input, output)) return false;
+    --part.layer.origin;
+    auto reload = Freeze(layer.bytes);
+    part.layer.model = &reload;
+    part.layer.bytes = reload->Bytes();
+    return !Compose(atlas, order, input, output) && std::ranges::all_of(output, [](auto c) { return c == 123; });
 }
 
 bool CheckGenerations(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -676,6 +749,7 @@ bool CheckBufferedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
     view = raster.Project(device, context, {&input, 1});
     if (!view || !Compare(device, context, *view, {&expected, 1})
         || raster.Get_Residency_Stats().depthHits != 1) return false;
+    if (!CheckBakedPart(device, context, part)) return false;
     // Same model and primary transform. A changed second layer must replace
     // the cached plane, even when the first layer hashes to the same slot.
     part.extra.data[0].origin = FixedXY(80 << 8, 70 << 8);
@@ -707,6 +781,7 @@ bool CheckDepthTiles(ID3D11Device& device, ID3D11DeviceContext& context)
     input.depth = {0x200, 0x7d00, 0x243, 0x371, true};
     Dx11VoxelRaster raster;
     const auto check = [&] {
+        if (!CheckBakedPart(device, context, {input, 0, 0, 256, 256, 0, 0})) return false;
         std::vector<unsigned> expected(Dx11VoxelRaster::Pixels);
         for (unsigned col = 0; col < 37 * 17; ++col) {
             if (col % 17 == 0) continue;
@@ -1051,6 +1126,10 @@ int main(int argc, char** argv)
     }
     if (!CheckShadows(*device.Get(), *context.Get())) {
         std::fputs("Voxel contour, cached shadow or detached shadow mismatch\n", stderr);
+        return 1;
+    }
+    if (!CheckBakedTile(*device.Get(), *context.Get())) {
+        std::fputs("Baked tile crop, lighting or generation check failed.\n", stderr);
         return 1;
     }
     if (!CheckGenerations(*device.Get(), *context.Get())) return 1;
