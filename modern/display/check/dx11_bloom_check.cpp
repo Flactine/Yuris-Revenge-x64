@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_bloom.h"
+#include <DirectXPackedVector.h>
 #include <cstdio>
 #include <vector>
 #include <cstring>
@@ -25,8 +26,8 @@ int main(int argc, char** argv)
     Dx11Bloom bloom;
     {
         constexpr unsigned size = 512, center = size / 4;
-        std::vector<std::array<float, 4>> pixels(size * size);
-        pixels[(size / 2) * size + size / 2] = {1000, 0, 0, 0};
+        std::vector<DirectX::PackedVector::XMHALF4> pixels(size * size);
+        pixels[(size / 2) * size + size / 2] = {1000.f, 0.f, 0.f, 0.f};
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth = unsigned(pixels.size() * sizeof pixels[0]);
         bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -78,9 +79,9 @@ int main(int argc, char** argv)
     };
     for (const unsigned width : {65u, 1u, 64u}) {
         const unsigned height = width == 1 ? 1 : 33;
-        std::vector<std::array<float, 4>> pixels(width * height);
+        std::vector<DirectX::PackedVector::XMHALF4> pixels(width * height);
         const unsigned cx = width / 2, cy = height / 2;
-        pixels[cy * width + cx] = {8, 0, 0, 0};
+        pixels[cy * width + cx] = {8.f, 0.f, 0.f, 0.f};
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = UINT(pixels.size() * sizeof(pixels[0]));
         desc.Usage = D3D11_USAGE_IMMUTABLE;
@@ -132,7 +133,7 @@ int main(int argc, char** argv)
         settings.threshold = BloomSettings{}.threshold;
         const RECT empty{};
         if (!read(bloom.Build(*device.Get(), *context.Get(), *view.Get(), width, height, empty, settings), false)) return 1;
-        pixels[cy * width + cx] = {1e8f, 0, 0, 0};
+        pixels[cy * width + cx] = {1e8f, 0.f, 0.f, 0.f};
         ComPtr<ID3D11Buffer> highInput;
         ComPtr<ID3D11ShaderResourceView> highView;
         if (FAILED(device->CreateBuffer(&desc, &initial, &highInput)) ||

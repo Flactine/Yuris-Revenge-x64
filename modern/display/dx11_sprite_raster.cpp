@@ -140,7 +140,7 @@ StructuredBuffer<uint> radarGround : register(t13);
 StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
-RWStructuredBuffer<float4> emissionPlane : register(u2);
+RWStructuredBuffer<uint2> emissionPlane : register(u2);
 // First half is owned by the ordinary raster thread. Bits 31/30 indicate
 // water/coast, low bytes hold biased wave slopes or the mirror target row + 1.
 // For mirrored buildings bits 16..23 hold the projected reach + 1.
@@ -151,6 +151,7 @@ RWStructuredBuffer<uint> waterPlane : register(u3);
 RWStructuredBuffer<uint> sunPlane : register(u4);
 )"
 #include "dx11_bloom_color_shader.inc"
+#include "dx11_emission_shader.inc"
 R"(
 float3 Emission565(uint color, float strength, bool building) {
     float3 rgb = float3((color >> 11) & 31u, (color >> 5) & 63u, color & 31u) / float3(31, 63, 31);
@@ -169,16 +170,22 @@ float3 Emission565(uint color, float strength, bool building) {
 }
 void Emission(uint offset, uint color, float strength, float transmission, bool building = false) {
     if (nativePlanes & 8u) {
-        float3 energy = emissionPlane[offset].rgb * transmission;
+        // An opaque overwrite has no dependency on the previous HDR pixel.
+        float3 energy = 0;
+        [branch] if (transmission > 0) energy = UnpackEmission(emissionPlane[offset]).rgb * transmission;
         [branch] if (strength > 0) energy += Emission565(color, strength, building);
-        emissionPlane[offset] = float4(energy, 0);
+        emissionPlane[offset] = PackEmission(float4(energy, 0));
     }
 }
 void BlockBloom(uint offset, float transmission) {
     if (nativePlanes & 16u) waterPlane[offset] = 0;
     if (nativePlanes & 8u) {
-        float4 previous = emissionPlane[offset];
-        emissionPlane[offset] = float4(previous.rgb * transmission, 1 - (1 - previous.a) * transmission);
+        float4 blocked = float4(0, 0, 0, 1);
+        [branch] if (transmission > 0) {
+            float4 previous = UnpackEmission(emissionPlane[offset]);
+            blocked = float4(previous.rgb * transmission, 1 - (1 - previous.a) * transmission);
+        }
+        emissionPlane[offset] = PackEmission(blocked);
     }
 }
 
@@ -2526,7 +2533,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.ClearUnorderedAccessViewUint(batch.water.output.Get(), zero);
         context.CSSetUnorderedAccessViews(3, 1, batch.water.output.GetAddressOf(), nullptr);
     }
-    const bool emission = bloomSettings.enabled && batch.EnsurePlane(batch.light, input.width * input.height, 16);
+    const bool emission = bloomSettings.enabled && batch.EnsurePlane(batch.light, input.width * input.height, 8);
     if (emission) {
         constants.nativePlanes |= 8u;
         // SunLight::Tint ranges from 245 red at dusk to 95 at night. A zero

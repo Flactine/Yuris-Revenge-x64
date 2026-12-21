@@ -70,7 +70,9 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
             [branch] if ((nativePlanes & 8u) && c.emission > 0) {
                 float3 ink = float3(c.tint >> 16, c.tint & 65535u, slope.depthOffset) / 255.0;
                 float alpha = saturate(SceneAlpha(offset) / 127.0);
-                emissionPlane[offset] += float4(BloomLimit(BloomDecode(ink) * alpha * c.emission, bloomMaximum), 0);
+                float4 prior = UnpackEmission(emissionPlane[offset]);
+                prior.rgb += BloomLimit(BloomDecode(ink) * alpha * c.emission, bloomMaximum);
+                emissionPlane[offset] = PackEmission(prior);
             }
         } else Emission(offset, color, c.emission * saturate(SceneAlpha(offset) / 127.0), 0);
     }

@@ -23,7 +23,19 @@ int main(int argc, char** argv)
     const bool building = std::strcmp(kind, "building") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+    // hardware bench [DXGI index] allows repeatable comparisons on hybrid laptops.
+    ComPtr<IDXGIAdapter1> selected;
+    if (hardware && benchmark && argc == 4) {
+        char* end = nullptr;
+        const auto index = std::strtoul(argv[3], &end, 10);
+        if (end == argv[3] || *end || argv[3][0] == '-') return 1;
+        ComPtr<IDXGIFactory1> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumAdapters1(index, &selected))) return 77;
+    }
+    const auto driver = selected ? D3D_DRIVER_TYPE_UNKNOWN :
+        (hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP);
+    if (FAILED(D3D11CreateDevice(selected.Get(), driver,
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return hardware ? 77 : 1;
     const unsigned width = benchmark ? 1920 : 480, height = benchmark ? 1080 : 270, spriteSize = 32;
     const RECT world{0, 0, LONG(width - 24), LONG(height)};
@@ -114,7 +126,7 @@ int main(int argc, char** argv)
         if (SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&info)))
             std::printf("Adapter: %ls\n", info.Description);
         for (bool enabled : {false, true}) {
-            if (!draw(enabled, 0)) return 1;
+            for (unsigned i = 0; i < 12; ++i) if (!draw(enabled, 0)) return 1;
             D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT};
             ComPtr<ID3D11Query> disjoint, start, finish;
             if (FAILED(device->CreateQuery(&desc, &disjoint))) return 1;
@@ -122,20 +134,26 @@ int main(int argc, char** argv)
             if (FAILED(device->CreateQuery(&desc, &start)) || FAILED(device->CreateQuery(&desc, &finish))) return 1;
             context->Begin(disjoint.Get()); context->End(start.Get());
             const auto begin = std::chrono::steady_clock::now();
-            constexpr unsigned frames = 8;
+            constexpr unsigned frames = 32;
             for (unsigned i = 0; i < frames; ++i) if (!draw(enabled, 0)) return 1;
             const auto submitted = std::chrono::steady_clock::now();
             context->End(finish.Get()); context->End(disjoint.Get()); context->Flush();
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
-            HRESULT ready = S_FALSE;
-            for (unsigned wait = 0; wait < 10000 && ready == S_FALSE; ++wait) {
-                ready = context->GetData(disjoint.Get(), &clock, sizeof clock, 0);
-                if (ready == S_FALSE) Sleep(1);
-            }
+            // A ready disjoint query does not guarantee both timestamps are available.
+            const auto read = [&](ID3D11Query* query, auto& value) {
+                for (unsigned wait = 0; wait < 10000; ++wait) {
+                    const HRESULT ready = context->GetData(query, &value, sizeof value, 0);
+                    if (ready != S_FALSE) return ready == S_OK;
+                    Sleep(1);
+                }
+                return false;
+            };
             UINT64 a = 0, b = 0;
-            if (ready != S_OK || clock.Disjoint || !clock.Frequency ||
-                context->GetData(start.Get(), &a, sizeof a, 0) != S_OK ||
-                context->GetData(finish.Get(), &b, sizeof b, 0) != S_OK) return 1;
+            if (!read(disjoint.Get(), clock) || clock.Disjoint || !clock.Frequency ||
+                !read(start.Get(), a) || !read(finish.Get(), b) || b <= a) {
+                std::fputs("Invalid GPU timestamp interval\n", stderr);
+                return 1;
+            }
             std::printf("1920x1080, %u indexed 32x32 animation commands, Bloom %s: submission %.3f ms/frame, GPU timestamp span %.3f ms/frame\n",
                 count, enabled ? "on" : "off", std::chrono::duration<double, std::milli>(submitted - begin).count() / frames,
                 double(b - a) * 1000 / double(clock.Frequency) / frames);

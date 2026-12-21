@@ -33,6 +33,7 @@
 #include "cell.h"
 #include "game/gpu_hud_shape.h"
 
+#include <DirectXPackedVector.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -1540,16 +1541,18 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                         if (FAILED(resource.As(&buffer))) return false;
                         D3D11_BUFFER_DESC desc{}; buffer->GetDesc(&desc);
                         desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        if (desc.StructureByteStride != 8) return false;
                         desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
                         if (FAILED(device.CreateBuffer(&desc, nullptr, &staging))) return false;
                         context.CopyResource(staging.Get(), buffer.Get());
                         D3D11_MAPPED_SUBRESOURCE mapped{};
                         if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-                        const auto* values = static_cast<const float*>(mapped.pData);
+                        const auto* values = static_cast<const DirectX::PackedVector::HALF*>(mapped.pData);
+                        const auto channel = [&](unsigned i) { return DirectX::PackedVector::XMConvertHalfToFloat(values[i]); };
                         double energy = 0; bool transparent = true;
                         const auto bloom = Get_Bloom_Settings();
                         for (unsigned i = 0; i < w*h; ++i) {
-                            const float peak = (std::max)({values[i*4], values[i*4+1], values[i*4+2]});
+                            const float peak = (std::max)({channel(i*4), channel(i*4+1), channel(i*4+2)});
                             if (!(contour[i] & 65535u) && peak != 0) transparent = false;
                             const float soft = std::clamp(peak - bloom.threshold + bloom.knee, 0.0f, 2 * bloom.knee);
                             energy += (std::max)(soft * soft / (std::max)(4 * bloom.knee, 0.00001f), peak - bloom.threshold);

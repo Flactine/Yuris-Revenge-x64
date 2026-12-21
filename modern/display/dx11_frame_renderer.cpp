@@ -22,11 +22,15 @@ R"(
 #ifdef SPRITE_SCENE
 StructuredBuffer<uint> packedScene : register(t0);
 Texture2D<float4> bloomImage : register(t1);
-StructuredBuffer<float4> emissionMask : register(t2);
+)"
+#include "dx11_emission_shader.inc"
+R"(
+StructuredBuffer<uint2> emissionMask : register(t2);
 Texture2D<uint> bloomVisibility : register(t3);
 StructuredBuffer<uint> waterPlane : register(t4);
 Texture2D<float4> groundField : register(t5);
 SamplerState groundWrap : register(s0);
+SamplerState bloomClamp : register(s1);
 cbuffer BloomParameters : register(b1) {
     uint4 bloomWorld;
     float bloomIntensity; float bloomExposure; uint bloomDebug; uint bloomEnabled;
@@ -166,7 +170,7 @@ float3 CompositeBloom(float3 color, float2 pixel) {
         color *= float3(daylight >> 16, (daylight >> 8) & 255u, daylight & 255u) / 255.0;
     [branch] if (bloomEnabled && all(pixel >= bloomWorld.xy) && all(pixel < bloomWorld.zw)) {
         uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
-        float4 source = emissionMask[at.y * frameSize.x + at.x];
+        float4 source = UnpackEmission(emissionMask[at.y * frameSize.x + at.x]);
         float visibility = 1 - source.a;
         [branch] if (visibility <= 0) return color;
         [branch] if (hasBloomVisibility) {
@@ -175,12 +179,8 @@ float3 CompositeBloom(float3 color, float2 pixel) {
         }
         uint w, h;
         bloomImage.GetDimensions(w, h);
-        float2 pos = clamp((pixel + 0.5) * 0.5 - 0.5, 0, float2(w-1,h-1));
-        uint2 a = uint2(pos), b = min(a + 1, uint2(w-1,h-1));
-        float2 f = frac(pos);
-        float3 top = lerp(bloomImage.Load(int3(a,0)).rgb, bloomImage.Load(int3(b.x,a.y,0)).rgb, f.x);
-        float3 bottom = lerp(bloomImage.Load(int3(a.x,b.y,0)).rgb, bloomImage.Load(int3(b,0)).rgb, f.x);
-        float3 halo = max(0, lerp(top,bottom,f.y));
+        float2 uv = (pixel + 0.5) * 0.5 / float2(w, h);
+        float3 halo = max(0, bloomImage.SampleLevel(bloomClamp, uv, 0).rgb);
         float3 core = min(max(source.rgb, 0) * 0.15, halo * 0.5);
         float3 glow = (halo + core) * bloomIntensity;
         float3 sceneLinear = BloomDecode(color);
@@ -451,6 +451,12 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     // The normal presenter supports feature level 10. The indexed scene shader
     // is optional, so failure here leaves the software frame presenter active.
     if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
+        D3D11_SAMPLER_DESC clamp{};
+        clamp.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        clamp.AddressU = clamp.AddressV = clamp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        clamp.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        clamp.MaxAnisotropy = 1;
+        device.CreateSamplerState(&clamp, bloomClamp.GetAddressOf());
         ComPtr<ID3DBlob> spriteCode;
         ComPtr<ID3D11PixelShader> spriteShader;
         constexpr D3D_SHADER_MACRO spriteDefines[] = {{"SPRITE_SCENE", "1"}, {nullptr, nullptr}};
@@ -613,38 +619,27 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     const SceneEffects parameters{{UINT(bloomWorld.left), UINT(bloomWorld.top), UINT(bloomWorld.right), UINT(bloomWorld.bottom)},
         std::isfinite(bloomIntensity) ? std::clamp(bloomIntensity, 0.0f, 4.0f) : 0,
         std::isfinite(exposure) ? std::clamp(exposure, 0.0f, 8.0f) : 1,
-        (std::min)(debug, 2u), bloom && emissionMask ? 1u : 0u, visibility ? 1u : 0u,
+        (std::min)(debug, 2u), bloom && emissionMask && bloomClamp ? 1u : 0u, visibility ? 1u : 0u,
         water && camera.enabled ? 1u : 0u, camera.x, camera.y, camera.time, camera.waves, camera.reflection, camera.daylight,
         detail && water ? camera.surface.relief : 0.f, detail && water ? camera.surface.ao : 0.f,
         detail ? camera.surface.clouds*camera.sunStrength : 0.f, float(camera.tick % 122880u)/60.f,
         camera.rayX, camera.rayY, camera.sunStrength, 0};
     if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
     context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());
-    context.PSSetShaderResources(1, 1, &bloom);
-    context.PSSetShaderResources(2, 1, &emissionMask);
-    context.PSSetShaderResources(3, 1, &visibility);
-    context.PSSetShaderResources(4, 1, &water);
-    if (detail) {
-        context.PSSetShaderResources(5, 1, ground.field.GetAddressOf());
-        context.PSSetSamplers(0, 1, ground.wrap.GetAddressOf());
-    }
+    ID3D11ShaderResourceView* effects[]{bloom, emissionMask, visibility, water, detail ? ground.field.Get() : nullptr};
+    context.PSSetShaderResources(1, detail ? 5 : 4, effects);
+    ID3D11SamplerState* filters[]{detail ? ground.wrap.Get() : nullptr, bloomClamp.Get()};
+    const UINT filterCount = bloom ? 2 : (detail ? 1 : 0);
+    if (filterCount) context.PSSetSamplers(0, filterCount, filters);
     context.Draw(3, 0);
 
-    // A subsequent sprite batch writes the same buffer as a compute UAV.
-    ID3D11ShaderResourceView* nullView = nullptr;
-    context.PSSetShaderResources(0, 1, &nullView);
-    context.PSSetShaderResources(1, 1, &nullView);
-    context.PSSetShaderResources(2, 1, &nullView);
-    context.PSSetShaderResources(3, 1, &nullView);
-    context.PSSetShaderResources(4, 1, &nullView);
-    if (detail) {
-        context.PSSetShaderResources(5, 1, &nullView);
-        ID3D11SamplerState* empty = nullptr;
-        context.PSSetSamplers(0, 1, &empty);
-    }
-    ID3D11Buffer* nullBuffer = nullptr;
-    context.PSSetConstantBuffers(0, 1, &nullBuffer);
-    context.PSSetConstantBuffers(1, 1, &nullBuffer);
+    // A subsequent sprite batch writes the same buffers as compute UAVs.
+    ID3D11ShaderResourceView* emptyViews[6]{};
+    context.PSSetShaderResources(0, detail ? 6 : 5, emptyViews);
+    ID3D11SamplerState* emptyFilters[2]{};
+    if (filterCount) context.PSSetSamplers(0, filterCount, emptyFilters);
+    ID3D11Buffer* emptyBuffers[2]{};
+    context.PSSetConstantBuffers(0, 2, emptyBuffers);
     if (aa) {
         RECT area = bloomWorld;
         if (viewport.worldWidth) {
@@ -654,7 +649,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
         const auto x = [&](LONG v){return LONG(viewport.left + UINT(v)*viewport.width/viewport.logicalWidth);};
         const auto y = [&](LONG v){return LONG(viewport.top + UINT(v)*viewport.height/viewport.logicalHeight);};
         smaa.Apply(context,target,{x(area.left),y(area.top),x(area.right),y(area.bottom)});
-        context.PSSetConstantBuffers(0, 1, &nullBuffer);
+        context.PSSetConstantBuffers(0, 1, emptyBuffers);
     }
     return true;
 }

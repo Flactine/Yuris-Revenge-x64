@@ -433,6 +433,7 @@ public:
         const SpriteRasterInput& input);
     ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input, RasterFailure& failure);
+    // Structured uint2, packed RGBA16F (linear light and HUD occlusion).
     ID3D11ShaderResourceView* Emission_View() const noexcept;
     ID3D11ShaderResourceView* Water_View() const noexcept;
     ID3D11ShaderResourceView* Bloom_Visibility_View() const noexcept;

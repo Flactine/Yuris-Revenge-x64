@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_bloom.h"
 #include "../dx11_frame_renderer.h"
+#include <DirectXPackedVector.h>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -34,11 +35,11 @@ int main(int argc, char** argv)
     };
     std::vector<unsigned> colors(width * height);
     colors[covered] = 31;
-    std::vector<std::array<float, 4>> energy(width * height);
-    energy[3 * width + 4] = {8, 0, 0, 0};
-    energy[covered][3] = 1;
+    std::vector<DirectX::PackedVector::XMHALF4> energy(width * height);
+    energy[3 * width + 4] = {8.f, 0.f, 0.f, 0.f};
+    energy[covered].w = DirectX::PackedVector::XMConvertFloatToHalf(1.f);
     ComPtr<ID3D11ShaderResourceView> scene, emission;
-    if (!makeBuffer(colors.data(), 4, scene) || !makeBuffer(energy.data(), 16, emission)) return 1;
+    if (!makeBuffer(colors.data(), 4, scene) || !makeBuffer(energy.data(), sizeof(energy[0]), emission)) return 1;
     Dx11Bloom bloom;
     const RECT world{1, 1, 8, 6};
     auto* glow = bloom.Build(*device.Get(), *context.Get(), *emission.Get(), width, height, world, {true});

@@ -60,6 +60,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> spriteDimensions;
     Microsoft::WRL::ComPtr<ID3D11Buffer> bloomDimensions;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> bloomClamp;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTexture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> frameClear;

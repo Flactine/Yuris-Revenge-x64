@@ -2,6 +2,7 @@
 #include "../dx11_sprite_raster.h"
 #include "../bloom_settings.h"
 #include "../local_light_commands.h"
+#include <DirectXPackedVector.h>
 #include <d3d11.h>
 #include <d3d11sdklayers.h>
 #include <wrl/client.h>
@@ -101,7 +102,7 @@ int main(int argc, char** argv)
     BloomSettings legacyEnergy{true};
     legacyEnergy.maxBrightness = 100;
     Set_Bloom_Settings(legacyEnergy);
-    const auto check = [&](float expected, const char* label, float mask = -1, float green = 0) {
+    const auto check = [&](float expected, const char* label, float mask = -1, float green = 0, float blue = 0) {
         input.commands = commands;
         auto* scene = raster.Render(*device.Get(), *context.Get(), input);
         if (!scene) {
@@ -115,6 +116,7 @@ int main(int argc, char** argv)
         if (FAILED(resource.As(&buffer))) return false;
         D3D11_BUFFER_DESC desc{};
         buffer->GetDesc(&desc);
+        if (desc.StructureByteStride != 8) return false;
         desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -123,13 +125,14 @@ int main(int argc, char** argv)
         context->CopyResource(staging.Get(), buffer.Get());
         D3D11_MAPPED_SUBRESOURCE data{};
         if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &data))) return false;
-        const auto* values = static_cast<const float*>(data.pData);
-        const float actual = values[center * 4];
+        const auto* values = static_cast<const DirectX::PackedVector::HALF*>(data.pData);
+        const auto channel = [&](unsigned i) { return DirectX::PackedVector::XMConvertHalfToFloat(values[i]); };
+        const float actual = channel(center * 4);
         bool valid = std::abs(actual - expected) < 0.001f;
-        if (mask >= 0 && std::abs(values[center * 4 + 3] - mask) >= 0.001f) valid = false;
+        if (mask >= 0 && std::abs(channel(center * 4 + 3) - mask) >= 0.001f) valid = false;
         for (unsigned i = 0; i < width * height; ++i) {
-            if (i != center && values[i*4] != 0) valid = false;
-            if (std::abs(values[i*4+1] - (i == center ? green : 0)) >= 0.001f || values[i*4+2] != 0) valid = false;
+            if (i != center && channel(i*4) != 0) valid = false;
+            if (std::abs(channel(i*4+1) - (i == center ? green : 0)) >= 0.001f || channel(i*4+2) != (i == center ? blue : 0)) valid = false;
         }
         context->Unmap(staging.Get(), 0);
         if (!valid) {
@@ -299,7 +302,11 @@ int main(int argc, char** argv)
     palette[257] = 0xf000;
     const float srgb = 30.0f / 31;
     const float linear = std::pow((srgb + 0.055f) / 1.055f, 2.4f);
-    if (!check(4 * linear, "Adjacent RGB565 highlight retains linear source units")) return 1;
+    // SM5 f32tof16 rounds toward zero. At [2,4) the half spacing is 1/512.
+    const float stored = std::floor(4 * linear * 512) / 512;
+    if (!check(stored, "Adjacent RGB565 highlight retains linear source units")) return 1;
+    palette[257] = 0x001f;
+    if (!check(0, "Packed blue energy stays independent of HUD occlusion", 0, 0, 4)) return 1;
     commands[0].emissionPaletteOffset = 256 | SpriteRasterCommand::BuildingEmission;
     palette[257] = 0x8410;
     if (!check(0, "Building midtones never turn into a diffuse light source")) return 1;

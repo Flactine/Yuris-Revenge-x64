@@ -46,8 +46,10 @@ class Dx11Bloom {
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
-    static constexpr char Shader[] = R"(
-StructuredBuffer<float4> emission : register(t0);
+    static constexpr char Shader[] =
+#include "dx11_emission_shader.inc"
+R"(
+StructuredBuffer<uint2> emission : register(t0);
 Texture2D<float4> source : register(t1);
 Texture2D<float4> detail : register(t2);
 RWTexture2D<float4> output : register(u0);
@@ -59,7 +61,9 @@ cbuffer Parameters : register(b0) {
 };
 float3 Seed(uint2 p) {
     if (any(p >= sourceSize) || any(p < world.xy) || any(p >= world.zw)) return 0;
-    float3 c = clamp(emission[p.y * sourceSize.x + p.x].rgb, 0, 65504);
+    uint2 packed = emission[p.y * sourceSize.x + p.x];
+    [branch] if ((packed.x | (packed.y & 65535u)) == 0) return 0;
+    float3 c = clamp(UnpackEmission(packed).rgb, 0, 65504);
     float brightness = max(c.r, max(c.g, c.b));
     float soft = clamp(brightness - threshold + knee, 0, 2 * knee);
     soft = soft * soft / max(4 * knee, 0.00001);
@@ -74,10 +78,9 @@ void Bloom(uint3 thread : SV_DispatchThreadID) {
         uint2 q = p * 2;
         c = (Seed(q) + Seed(q + uint2(1,0)) + Seed(q + uint2(0,1)) + Seed(q + 1)) * 0.25;
     } else if (stage == 1) {
-        uint2 q = p * 2;
-        uint2 hi = sourceSize - 1;
-        c = (source.Load(int3(min(q, hi),0)).rgb + source.Load(int3(min(q+uint2(1,0),hi),0)).rgb +
-            source.Load(int3(min(q+uint2(0,1),hi),0)).rgb + source.Load(int3(min(q+1,hi),0)).rgb) * 0.25;
+        // One linear tap at the shared corner averages a 2x2 block. Clamp
+        // repeats the final texel when an odd dimension runs out of pairs.
+        c = source.SampleLevel(linearClamp, (float2(p) * 2 + 1) / float2(sourceSize), 0).rgb;
     } else if (stage >= 3) {
         float2 uv = (float2(p) + 0.5) / float2(sourceSize);
         float2 d = (stage == 3 ? float2(1, 0) : float2(0, 1)) / float2(sourceSize);
@@ -87,14 +90,19 @@ void Bloom(uint3 thread : SV_DispatchThreadID) {
         c += (source.SampleLevel(linearClamp, uv + d * (28.0 / 9.0), 0).rgb +
               source.SampleLevel(linearClamp, uv - d * (28.0 / 9.0), 0).rgb) * (9.0 / 256.0);
     } else {
-        float2 uv = (float2(p) + 0.5) * 0.5 / float2(sourceSize);
-        float2 d = 1.0 / float2(sourceSize);
-        c = source.SampleLevel(linearClamp, uv, 0).rgb * 4;
-        c += (source.SampleLevel(linearClamp, uv+float2(d.x,0),0).rgb + source.SampleLevel(linearClamp, uv-float2(d.x,0),0).rgb +
-            source.SampleLevel(linearClamp, uv+float2(0,d.y),0).rgb + source.SampleLevel(linearClamp, uv-float2(0,d.y),0).rgb) * 2;
-        c += source.SampleLevel(linearClamp, uv+d,0).rgb + source.SampleLevel(linearClamp, uv-d,0).rgb +
-            source.SampleLevel(linearClamp, uv+float2(d.x,-d.y),0).rgb + source.SampleLevel(linearClamp, uv+float2(-d.x,d.y),0).rgb;
-        c = c * (0.65 / 16.0) + detail.Load(int3(p,0)).rgb * 0.35;
+        // A [1,2,1]/4 tent on the quarter-texel phases of a 2x upsample
+        // gives [1,5,7,3]/16 (even) or [3,7,5,1]/16 (odd) per axis.
+        // Pair adjacent weights into linear taps, including at clamped edges.
+        float2 odd = float2(p & 1u);
+        float2 stepUV = 1.0 / float2(sourceSize);
+        float2 lo = (float2(p >> 1u) - 2.0/3.0 + odd * (13.0/15.0)) * stepUV;
+        float2 hi = lo + (22.0/15.0) * stepUV;
+        float2 weight = (10 - 4 * odd) / 16.0;
+        float3 top = lerp(source.SampleLevel(linearClamp, lo, 0).rgb,
+            source.SampleLevel(linearClamp, float2(hi.x, lo.y), 0).rgb, weight.x);
+        float3 bottom = lerp(source.SampleLevel(linearClamp, float2(lo.x, hi.y), 0).rgb,
+            source.SampleLevel(linearClamp, hi, 0).rgb, weight.x);
+        c = lerp(top, bottom, weight.y) * 0.65 + detail.Load(int3(p,0)).rgb * 0.35;
     }
     output[p] = float4(clamp(c, 0, 65504), 0);
 }
