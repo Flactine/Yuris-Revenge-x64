@@ -367,6 +367,7 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         const unsigned char mask[]{255, 255, 0, 255};
         auto* zRow = reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({68, 0}));
         zRow[1] = 100;
+        zRow[2] = 97;
         zRow[3] = 94;
         SpriteDraw drawShadow{&tile, pixels + 68, tile.Stride(), 68, view.Y, 4, 1, 0, mask, nullptr, 0,
             zRow, view.Width, a + 28, view.Width, 100, nullptr, 0x7bef, nullptr, 0, SceneRasterMode::ShadowSprite};
@@ -378,17 +379,25 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         dynamicShadowOpacity=64;
         CHECK(Try_Queue_Sprite(drawShadow));
         dynamicShadowOpacity=128;
-        CHECK(Try_Queue_Sprite(drawShadow) && Try_Queue_Sprite(drawShadow) && tile.Unlock());
-        dynamicShadowOpacity=0;
+        CHECK(Try_Queue_Sprite(drawShadow) && Try_Queue_Sprite(drawShadow));
         shadowReceiver={};
+        // A flying SHP can shade the lower receiver at 97 but must not
+        // darken the higher one at 94, even with a stronger opacity.
+        const unsigned char flying[]{0,0,255,255};
+        drawShadow.encoded=flying;
+        drawShadow.baseZ=104+Air_Shadow_Adjust(0,3);
+        dynamicShadowOpacity=192;
+        CHECK(Try_Queue_Sprite(drawShadow) && tile.Unlock());
+        dynamicShadowOpacity=0;
     }
-    CHECK(draw(0, 0) && batch.pending.size() == 5);
-    CHECK(Replay_Selected({5}, "flat and shadow") && batch.pending.empty());
-    constexpr unsigned short expectedRow[]{(0x1234 >> 1) & 0x7bef, 0x07e0, 0xf800, (0x07e0 >> 1) & 0x7bef};
+    CHECK(draw(0, 0) && batch.pending.size() == 6);
+    CHECK(Replay_Selected({6}, "flat and shadow") && batch.pending.empty());
+    constexpr unsigned short expectedRow[]{(0x1234 >> 1) & 0x7bef, 0x07e0, 0x3800, (0x07e0 >> 1) & 0x7bef};
+    constexpr unsigned short expectedZ[]{0xffff,100,97,94};
     for (int i = 0; i < 4; ++i) {
         const Point2D p(68 + i, view.Y);
         CHECK(tile.Get_Pixel(p) == expectedRow[i] && composite.Get_Pixel(p) == expectedRow[i]);
-        CHECK(*reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({p.X, 0})) == (i == 1 ? 100 : i==3 ? 94 : 0xffff));
+        CHECK(*reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({p.X, 0})) == expectedZ[i]);
     }
     CHECK(start());
     {
@@ -1943,6 +1952,7 @@ struct Fixture {
                 std::printf("PASS %s frame %d projected %dx%d\n",name,frame,mask.width,mask.height);
             }
         }
+        MixFileClass conquer("CONQUER.MIX",&key), isogen("ISOGEN.MIX",&key), isotemp("ISOTEMP.MIX",&key);
         const auto* atlasName = _wgetenv(L"YR_TEST_BUILDING_DEPTH");
         if (atlasName) {
             FILE* source=_wfopen(atlasName,L"rb");
@@ -1954,6 +1964,47 @@ struct Fixture {
             std::vector<unsigned char> atlas(length);
             CHECK(std::fread(atlas.data(),1,atlas.size(),source)==atlas.size());
             std::fclose(source);
+            struct MakeArt { const char* name; const char* id; int w,h; };
+            for (const auto& art : std::array{
+                MakeArt{"GTPOWRMK.SHP","GAPOWR",2,2}, MakeArt{"NTPOWRMK.SHP","NAPOWR",2,2},
+                MakeArt{"GTWEAPMK.SHP","GAWEAP",3,5}, MakeArt{"GTCNSTMK.SHP","GACNST",4,4},
+                MakeArt{"NTCNSTMK.SHP","NACNST",4,4}, MakeArt{"GTREFNMK.SHP","GAREFN",4,3},
+                MakeArt{"GTPILEMK.SHP","GAPILE",2,2}}) {
+                SHPReference make(art.name);
+                const int count=make.Get_Count()/2;
+                CHECK(count>2);
+                const auto field=BuildingDepth::Find(atlas,art.id);
+                BuildingSilhouette shape;
+                BuildingProjection am,pm;
+                int changes=0;
+                for (int i=0;i<count;++i) {
+                    CHECK(Read_Building_Silhouette(shape,&make,i,art.w,art.h));
+                    CHECK(am.ProjectBuildup(shape,360,field,i,count));
+                    CHECK(pm.ProjectBuildup(shape,1080,field,i,count));
+                    if (am.x>pm.x && am.x+am.width>pm.x+pm.width) ++changes;
+                }
+                CHECK(changes==count);
+                CHECK(pm.Project(shape,360,{},field));
+                CHECK(am.x==pm.x && am.y==pm.y && am.width==pm.width && am.mask==pm.mask);
+                // Compare with frame zero of the separate idle SHP too. Some
+                // parts of the MK frame become independent idle attachments.
+                std::string file=std::string(art.name,6)+".SHP";
+                if (!CCFileClass(file.c_str()).Is_Available()) file[1]='G';
+                CHECK(CCFileClass(file.c_str()).Is_Available());
+                SHPReference finished(file.c_str());
+                BuildingSilhouette idleBody;
+                BuildingProjection before;
+                CHECK(Read_Building_Silhouette(idleBody,&finished,0,art.w,art.h));
+                CHECK(pm.Project(idleBody,360,{},field));
+                CHECK(before.Project(shape,360));
+                auto gap=[&](const BuildingProjection& p) {
+                    return (std::max)({std::abs(p.x-pm.x),std::abs(p.y-pm.y),
+                        std::abs(p.x+p.width-pm.x-pm.width),std::abs(p.y+p.height-pm.y-pm.height)});
+                };
+                CHECK(gap(am)<=gap(before));
+                std::printf("PASS buildup %s: %d directional frames, idle bounds gap %d -> %d px, depth=%d\n",
+                    art.name,changes,gap(before),gap(am),field.pixels!=nullptr);
+            }
             const auto depth=BuildingDepth::Find(atlas,"NACNST");
             CHECK(depth.pixels && depth.width>150);
             SHPReference yard("NGCNST.SHP"), idle("NGCNST_C.SHP"), work("NGCNST_B.SHP");

@@ -1073,10 +1073,12 @@ bool Read_Building_Silhouette(BuildingSilhouette& body, SHPStruct* art, int fram
 }
 
 namespace {
-ShapePtr Shape_For(const void* image,int frame,int w,int h)
+ShapePtr Shape_For(const void* image,int frame,int w,int h,const BuildingTypeClass* makeType=nullptr)
 {
 	if (!image || frame<0) return {};
-	const ShadowKey key{reinterpret_cast<std::uintptr_t>(image),frame,w,h};
+	// Demand-loaded MK buffers are freed at completion. Their addresses can
+	// be reused by another building. Keep decoded poses by type until map reset.
+	const ShadowKey key{reinterpret_cast<std::uintptr_t>(makeType ? makeType : image),makeType ? ~frame : frame,w,h};
 	const auto it=shapes.entries.find(key);
 	if (it!=shapes.entries.end()) return it->second;
 	auto& result=shapes.Insert(key);
@@ -1096,15 +1098,20 @@ bool Factory_Layer(const BuildingClass& b,const void* image)
 		image==t.UnderRoofDoorAnim || image==t.DoorAnim);
 }
 
+bool Uses_Buildup(const BuildingClass& b)
+{
+	return b.BState==BSTATE_CONSTRUCTION || !b.ActuallyPlacedOnMap;
+}
+
 ShapePtr Body_For(const BuildingClass& b,const void* image,int frame)
 {
 	const auto& type=*b.Class;
-	const bool buildup=b.BState==BSTATE_CONSTRUCTION;
+	const bool buildup=Uses_Buildup(b);
 	if (!image || type.IsVoxel || type.NoShadow || type.IsGate || type.IsLaserFence || type.IsFirestormWall ||
-		(!buildup && !b.ActuallyPlacedOnMap) || b.IsFogged || b.IsInLimbo ||
+		b.IsFogged || b.IsInLimbo ||
 		(image!=(buildup ? type.BuildupData : type.ImageData) && (buildup || !Factory_Layer(b,image))) ||
 		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return {};
-	return Shape_For(image,frame,type.Width(),type.Height(false));
+	return Shape_For(image,frame,type.Width(),type.Height(false),buildup ? &type : nullptr);
 }
 } // namespace
 
@@ -1166,7 +1173,7 @@ static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 
 FacadeView Building_Facade(const BuildingClass& b,const void* image,int x,int y)
 {
-	if (!image || b.IsFogged || b.BState==BSTATE_CONSTRUCTION || b.Class->NoShadow ||
+	if (!image || b.IsFogged || Uses_Buildup(b) || b.Class->NoShadow ||
 		(image!=b.Class->ImageData && !Factory_Layer(b,image))) return {};
 	return Facade_For(*b.Class,x,y);
 }
@@ -1368,9 +1375,9 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 {
 	if (!NormalDrawer || b.IsFogged || b.IsInLimbo ||
 		Map[b.Center_Coord().As_Cell()].Is_Shrouded() || b.Visual_Character()!=VISUAL_NORMAL) return;
-	const bool buildup=b.BState==BSTATE_CONSTRUCTION;
+	const bool buildup=Uses_Buildup(b);
 	const auto factory=buildup ? FactoryArt{} : Factory_Art(b);
-	const void* image=buildup ? b.Class->BuildupData : factory.body ? factory.body : b.Class->ImageData;
+	const void* image=buildup ? b.Get_Image_Data() : factory.body ? factory.body : b.Class->ImageData;
 	const int frame=b.Shape_Number();
 	const auto body=Body_For(b,image,frame);
 	if (!body) return;
@@ -1378,7 +1385,7 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 	TacticalMap->Coord_To_Pixel(b.Render_Coord(),point);
 	static thread_local PoseKey key;
 	key.clear();
-	key.emplace_back(reinterpret_cast<std::uintptr_t>(image),frame,body->half,body->tip);
+	key.emplace_back(buildup ? 0 : reinterpret_cast<std::uintptr_t>(image),frame,body->half,body->tip);
 	key.emplace_back(reinterpret_cast<std::uintptr_t>(b.Class),buildup,0,0);
 	std::array<BuildingPart,BANIM_COUNT+2> parts;
 	std::array<ShapePtr,BANIM_COUNT+2> held;
@@ -1422,8 +1429,11 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 	auto project=[&](Pose& pose,int clock) {
 		pose.minutes=-1;
 		auto& p=pose.projection;
-		const auto depth=buildup ? BuildingDepth{} : Depth_For(*b.Class);
-		if (!p.Project(*body,clock,{parts.data(),count},depth) &&
+		const auto depth=Depth_For(*b.Class);
+		if (buildup) {
+			const int frames=static_cast<const SHPStruct*>(image)->Get_Count()/2;
+			if (!p.ProjectBuildup(*body,clock,depth,frame,frames)) return false;
+		} else if (!p.Project(*body,clock,{parts.data(),count},depth) &&
 			!p.Project(*body,clock)) return false;
 		pose.minutes=clock;
 		return true;
@@ -9347,7 +9357,11 @@ int BuildingClass::How_Many_Survivors(void) const
 // FUNCTION: GAMEMD 0x004513D0
 void const * BuildingClass::Get_Image_Data(void) const
 {
+#if defined(YR_X64_DX11)
+	if (!YR::Display::Uses_Buildup(*this)) {
+#else
 	if (BState != BSTATE_CONSTRUCTION && ActuallyPlacedOnMap) {
+#endif
 		return(Class->Get_Image_Data());
 	}
 	return(Class->Get_Buildup_Data());

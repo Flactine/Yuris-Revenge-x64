@@ -75,6 +75,16 @@ int main(int argc, char** argv)
     const BuildingDepth roof{-2,-104,4,2,heights.data()};
     CHECK(mask.Project(raw,480,{},roof));
     const auto intact=mask;
+    CHECK(mask.ProjectBuildup(raw,480,roof,0,5));
+    const int early=mask.x+mask.width;
+    CHECK(mask.ProjectBuildup(raw,480,roof,2,5));
+    const auto halfBuilt=mask;
+    CHECK(early>halfBuilt.x+halfBuilt.width && halfBuilt.x+halfBuilt.width>intact.x+intact.width);
+    CHECK(mask.ProjectBuildup(raw,480,roof,4,5) && mask.x==intact.x && mask.y==intact.y &&
+        mask.width==intact.width && mask.mask==intact.mask);
+    CHECK(mask.ProjectBuildup(raw,480,roof,2,5) && mask.mask==halfBuilt.mask);
+    CHECK(mask.ProjectBuildup(raw,960,roof,2,5) && mask.x<halfBuilt.x);
+    CHECK(!mask.ProjectBuildup(raw,480,roof,5,5));
     heights[1]=0;
     CHECK(mask.Project(raw,480,{},roof));
     CHECK(mask.x==intact.x && mask.y==intact.y && mask.width==intact.width && mask.mask==intact.mask);
@@ -373,6 +383,21 @@ int main(int argc, char** argv)
         // 45% strength a ground voxel must be lighter than the 100% cast.
         cast.tint=(1u<<25)|(115u<<16)|0x7befu;
         CHECK(capture({},off) && (off[centre]&0xffffffu)>core && off[centre]!=original[centre]);
+        // A roof can hide a ground cast but receive a flying VXL shadow.
+        // A higher surface stays in front. XY, HVA pose and mask are unchanged.
+        std::vector<unsigned short> receivers(w*h,65535);
+        receivers[centre]=7;
+        input.planes.depth=receivers;
+        CHECK(capture({},off) && off[centre]==original[centre]);
+        auto& castRow=rows[cast.firstRow+4];
+        const int base=castRow.baseZ;
+        CHECK(Air_Shadow_Adjust(15,0)==-19 && Air_Shadow_Adjust(15,-1)==-19);
+        castRow.baseZ=base+Air_Shadow_Adjust(15,3)-Air_Shadow_Adjust(15,0);
+        CHECK(capture({},off) && off[centre]!=original[centre]);
+        receivers[centre]=5;
+        CHECK(capture({},off) && off[centre]==original[centre]);
+        castRow.baseZ=base;
+        input.planes.depth={};
         // Put the filtered VXL inside a fully covered 50% terrain shadow.
         // Neither the core nor the penumbra may darken it in either order.
         cast.x=216;

@@ -247,7 +247,7 @@ int Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)
 	}
 	const int ground=Tactical::Z_Lepton_To_Pixel(unit.Get_Height()-altitude);
 	point.Y+=Tactical::Z_Lepton_To_Pixel(unit.Get_Height())-ground;
-	adjust=-4-ground;
+	adjust=Air_Shadow_Adjust(ground,Tactical::Z_Lepton_To_Pixel(altitude));
 	Offset_Air_Shadow(point,altitude);
 	return altitude;
 }
@@ -261,7 +261,8 @@ bool Draw_Aircraft_Shadow(const VoxelDataStruct& model,int frame,int key,const M
 	Offset_Air_Shadow(groundPoint,altitude);
 	UnitVoxelProjection shade(false);
 	return Add_Sun_Part(shade,model,frame,pose,{128,128},{0,0,256,256},sunLight.ShadowMinutes(),key) &&
-		Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,-4-Tactical::Z_Lepton_To_Pixel(groundZ),altitude);
+		Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,
+			Air_Shadow_Adjust(Tactical::Z_Lepton_To_Pixel(groundZ),Tactical::Z_Lepton_To_Pixel(altitude)),altitude);
 }
 
 // Overflow transforms have shared ownership. Asset destructors in other

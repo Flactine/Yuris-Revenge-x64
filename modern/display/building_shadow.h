@@ -70,6 +70,16 @@ struct BuildingPart {
     int x, y;
 };
 
+// The projected XY stays on the ground or bridge. Compare shadow depth
+// against the caster height instead. Relative to a ground row, upright
+// sprite Z gains one extra depth unit per three pixels (ZGRAD_90DEG).
+// This is a read-only test, so higher surfaces still occlude the cast.
+constexpr int Air_Shadow_Adjust(int groundPixels, int risePixels) noexcept
+{
+    const int rise = (std::max)(0, risePixels);
+    return -4 - groundPixels - rise - (rise + 1) / 3;
+}
+
 struct SunRay {
     float x, y;
     static SunRay At(int minutes) noexcept
@@ -347,8 +357,17 @@ struct BuildingProjection {
         return true;
     }
 
+    // Shape_Number already runs backwards when selling. Use the displayed
+    // frame, not a timer or the mission, so pauses and reverse playback agree.
+    bool ProjectBuildup(const BuildingSilhouette& body, int minutes, BuildingDepth depth, int frame, int count)
+    {
+        if (count<=0 || unsigned(frame)>=unsigned(count)) return false;
+        const int weight=count==1 ? 256 : (frame*256)/(count-1);
+        return Project(body,minutes,{},depth,weight);
+    }
+
     bool Project(const BuildingSilhouette& body, int minutes, std::span<const BuildingPart> parts = {},
-                 BuildingDepth depth = {})
+                 BuildingDepth depth = {}, int depthWeight = 256)
     {
         // Project the actual opaque pixels. Never extend a base column
         // backwards or fill a gap between two unrelated pieces of art.
@@ -410,12 +429,20 @@ struct BuildingProjection {
                         add(depth.Height(u,row+1));
                         if (count) z=(sum+count/2)/count;
                     }
-                    if (z<0 || weakRoof) {
+                    if (z<0 || weakRoof || depthWeight<256) {
                         // Reserve a third of apparent height for ground depth.
                         // Apply the same lower bound across an unreliable roof
                         // instead of extruding isolated holes to the front edge.
                         const int rise=ground[u+range]-row;
-                        z=(std::max)(z,std::clamp(int(rise*(0.67f/cos30)),0,192));
+                        const int contour=std::clamp(int(rise*(0.67f/cos30)),0,192);
+                        // Only the current MK silhouette casts. Align each
+                        // visible pixel with its completed height gradually,
+                        // without a second shadow mask or a second blur.
+                        if (z<0) z=contour;
+                        else {
+                            if (weakRoof) z=(std::max)(z,contour);
+                            z=(contour*(256-depthWeight)+z*depthWeight+128)>>8;
+                        }
                     }
                     const int base=row+drop[z];
                     if (z<3) continue; // Ignore floor quantization and flat concrete.
