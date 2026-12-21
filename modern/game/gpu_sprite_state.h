@@ -88,6 +88,7 @@ struct OwnedVoxelProjection {
         countLighting(input);
         for (const auto& part : input.parts) countLighting(part.layer);
         storage = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+        YR_VXL_ADD(snapshot_bytes,size);
 
         auto* cursor = storage.get();
         lastPalette = nullptr;

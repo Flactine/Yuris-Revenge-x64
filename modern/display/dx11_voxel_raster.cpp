@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vxl_benchmark.h"
 #include "dx11_voxel_raster.h"
 #include "raster_program.h"
 
@@ -754,14 +755,17 @@ struct Dx11VoxelRaster::State {
         // Queue storage can change addresses or be overwritten. Sampled words
         // narrow the search, then the owned snapshot verifies every byte.
         const auto match = std::ranges::find_if(models, [&](const Model& model) {
-            return model.size == size && model.sample == sample
-                && std::memcmp(model.bytes.get(), bytes.data(), size) == 0;
+            if (model.size != size || model.sample != sample) return false;
+            YR_VXL_ADD(model_compare_bytes,size);
+            return std::memcmp(model.bytes.get(), bytes.data(), size) == 0;
         });
         if (match != models.end()) {
+            YR_VXL_ADD(model_hits,1);
             models.splice(models.begin(), models, match);
             return models.front().view.Get();
         }
 
+        YR_VXL_ADD(model_misses,1);
         const auto aligned = AlignRawBytes(size);
         while (models.size() >= MaxResidentModels || modelBytes + aligned > MaxResidentModelBytes) {
             modelBytes -= AlignRawBytes(models.back().size);
@@ -774,6 +778,7 @@ struct Dx11VoxelRaster::State {
             std::fill_n(snapshot.get() + size, aligned - size, 0);
             ComPtr<ID3D11Buffer> buffer;
             if (!MakeRawBuffer(aligned, snapshot.get(), buffer)) return nullptr;
+            YR_VXL_ADD(model_upload_bytes,aligned);
 #ifdef YR_DX11_VOXEL_CHECK
             ++modelUploads;
             uploadedModelBytes += aligned;
@@ -799,6 +804,7 @@ struct Dx11VoxelRaster::State {
         if (normalsChanged) std::memcpy(lightingData.data(), input.normalShades.data(), normalsSize);
         if (paletteChanged) std::memcpy(palette, input.palette.data(), paletteSize);
         const D3D11_BOX changed{normalsChanged ? 0u : normalsSize, 0, 0, paletteChanged ? lightingBytes : normalsSize, 1, 1};
+        YR_VXL_ADD(light_upload_bytes,changed.right-changed.left);
         context.UpdateSubresource(lightingBuffer.Get(), 0, &changed, lightingData.data() + changed.left, 0, 0);
         lightingUploaded = true;
     }
@@ -919,12 +925,18 @@ struct Dx11VoxelRaster::State {
         const bool directional = input.lighting && (incident.Active() || gloss.strength > 0);
         if (directional && !atlasUploaded) {
             const D3D11_BOX box{lightingBytes, 0, 0, atlasEnd, 1, 1};
+            YR_VXL_ADD(light_upload_bytes,box.right-box.left);
             context.UpdateSubresource(lightingBuffer.Get(), 0, &box, voxelLightNormals, 0, 0);
             atlasUploaded = true;
         }
         bool hit = false;
         // Transient highlights cannot replace or reuse a static buffered pose.
         auto* pose = input.depth.enabled && !incident.Active() ? FindPose(input, extra, gloss, hit) : nullptr;
+#ifdef YR_ZEP_BENCHMARK
+        if (!pose) YR_VXL_ADD(pose_bypass,1);
+        else if (!hit) YR_VXL_ADD(pose_misses,1);
+        else YR_VXL_ADD(pose_hits,1);
+#endif
         if (hit) {
             CopyPose(context, *pose, slot, crop != nullptr, true);
 #ifdef YR_DX11_VOXEL_CHECK
@@ -950,7 +962,9 @@ struct Dx11VoxelRaster::State {
                 params.height = layer.depth.stepZ;
                 for (unsigned start = 0; start < layer.xCount * layer.yCount; start += 512) {
                     params.flags = (params.flags & 255u) | (start << 8);
+                    YR_VXL_ADD(constant_upload_bytes,sizeof(params));
                     context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+                    YR_VXL_ADD(depth_dispatch,1);
                     context.Dispatch(1, 1, 1);
                 }
                 return;
@@ -962,7 +976,9 @@ struct Dx11VoxelRaster::State {
                 params.width = crop->width;
                 params.height = crop->height;
             }
+            YR_VXL_ADD(constant_upload_bytes,sizeof(params));
             context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+            YR_VXL_ADD(column_dispatch,1);
             context.Dispatch((layer.xCount * layer.yCount + 63u) / 64u, 1, 1);
         };
         context.CSSetShaderResources(0, 2, sources);
@@ -980,7 +996,9 @@ struct Dx11VoxelRaster::State {
                     Constants reset{};
                     reset.slot = slot;
                     reset.flags = 8u;
+                    YR_VXL_ADD(constant_upload_bytes,sizeof(reset));
                     context.UpdateSubresource(constants.Get(), 0, nullptr, &reset, 0, 0);
+                    YR_VXL_ADD(reset_dispatch,1);
                     context.Dispatch(Pixels / 64, 1, 1);
                     order = 0;
                 }
@@ -1046,7 +1064,9 @@ struct Dx11VoxelRaster::State {
                     Constants reset{};
                     reset.slot = spare;
                     reset.flags = 8u | 64u;
+                    YR_VXL_ADD(constant_upload_bytes,sizeof(reset));
                     context.UpdateSubresource(constants.Get(), 0, nullptr, &reset, 0, 0);
+                    YR_VXL_ADD(reset_dispatch,1);
                     context.Dispatch(Pixels / 64, 1, 1);
                 }
                 if (!ProjectComposite(context, *s.contour, spare, scratchCleared)) return false;
@@ -1065,7 +1085,9 @@ struct Dx11VoxelRaster::State {
         params.xCount = s.columns;
         params.yCount = s.rows;
         context.CSSetShaderResources(0, 1, &model);
+        YR_VXL_ADD(constant_upload_bytes,sizeof(params));
         context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+        YR_VXL_ADD(shadow_dispatch,1);
         context.Dispatch((s.columns * s.rows + 63) / 64, 1, 1);
         ID3D11ShaderResourceView* none = nullptr;
         context.CSSetShaderResources(0, 1, &none);
@@ -1129,8 +1151,13 @@ struct Dx11VoxelRaster::State {
             scratchCleared = false;
         }
         context.CSSetShader(params.radius ? shadowKernel.Get() : composeKernel.Get(), nullptr, 0);
+        YR_VXL_ADD(constant_upload_bytes,sizeof(params));
         context.UpdateSubresource(composeParams, 0, nullptr, &params, 0, 0);
         context.CSSetConstantBuffers(0, 1, &composeParams);
+#ifdef YR_ZEP_BENCHMARK
+        if (params.radius) YR_VXL_ADD(filtered_dispatch,1);
+        else YR_VXL_ADD(compose_dispatch,1);
+#endif
         context.Dispatch((params.width + tile - 1) / tile, (params.height + tile - 1) / tile, 1);
         // Only ordinary Compose clears the projected pixels as it reads them.
         ID3D11UnorderedAccessView* noScratch{};

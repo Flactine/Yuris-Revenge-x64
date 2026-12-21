@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vxl_benchmark.h"
+#include "vxl_benchmark_gpu.h"
 #include "dx11_sprite_raster.h"
 #include "voxel_pose.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -2448,6 +2450,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         (batch.completedRevision != input.planes.changes.previousRevision ||
             !batch.baseColor.Matches(input.width, input.height))) return fail(RasterFailure::MissingOutput);
     batch.completedRevision = 0;
+    YR_VXL_ADD(commands,input.commands.size());
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&
         !CreateRasterProgram<false>(device, "RasterAntialias", batch.antialiasShader.GetAddressOf()))
@@ -2463,6 +2466,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
 
     const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
+#ifdef YR_ZEP_BENCHMARK
+            VxlBench::ProjectionScope timing(device,context);
+#endif
+            YR_VXL_ADD(projection_ranges,1);
+            YR_VXL_ADD(projection_slots,range.count);
             return batch.voxels.Project(device, context, input.voxels.subspan(range.first, range.count));
         } catch (const std::bad_alloc&) {
             return nullptr;
@@ -2616,6 +2624,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         constants.threadOrigin[0] = groupX * GroupWidth;
         constants.threadOrigin[1] = groupY * GroupHeight;
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+        YR_VXL_ADD(raster_dispatch,1);
         context.Dispatch(RoundUpGroups(area.right, groupPixels) - groupX,
             RoundUpGroups(area.bottom, GroupHeight) - groupY, 1);
         constants.initializeScene = 0;
@@ -2632,6 +2641,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             const auto& command = input.commands[i];
             dispatch(first, i, pass.preceding);
             if (pass.projections.count) {
+                YR_VXL_ADD(atlas_splits,1);
                 // Retain the scene UAV contents, unbind the old atlas before
                 // projecting into it and restore the scene bindings Project uses.
                 context.CSSetShaderResources(7, 1, &nullView);
@@ -2656,6 +2666,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 continue;
             }
             if (command.Ordered_RLE()) {
+                YR_VXL_ADD(rle_splits,1);
                 constants.commandBegin = i;
                 UINT rows = command.height;
                 const bool carry = cut != breaks.end() && cut->command == i && !Is_Warp(command.mode)
@@ -2671,6 +2682,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                     context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                     context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
                     context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
+                    YR_VXL_ADD(effect_dispatch,1);
                     context.Dispatch(RoundUpGroups(constants.threadOrigin[1], GroupWidth * GroupHeight), 1, 1);
                 } else if (carry) {
                     context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
@@ -2681,6 +2693,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                     y = cut != breaks.end() && cut->command == i ? (cut++)->row : rows;
                     constants.threadOrigin[1] = y;
                     context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+                    YR_VXL_ADD(effect_dispatch,1);
                     context.Dispatch(1, 1, 1);
                 }
                 if (command.Cropped_RLE() || carry) context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
@@ -2688,24 +2701,29 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 continue;
             }
             if (command.mode == SceneRasterMode::DepthAntialiasLine) {
+                YR_VXL_ADD(aa_splits,1);
                 const auto& slope = input.rows[command.firstRow];
                 const bool doubled = slope.firstColumn > slope.pixelCount &&
                     std::abs(slope.baseZ) > slope.leadSkip;
                 constants.commandBegin = i;
                 context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                 context.CSSetShader(batch.antialiasShader.Get(), nullptr, 0);
+                YR_VXL_ADD(effect_dispatch,1);
                 context.Dispatch(doubled ? 1u : RoundUpGroups(slope.leadSkip, 64), 1, 1);
                 first = i + 1;
                 continue;
             }
             if (command.mode == SceneRasterMode::Chrono) {
+                YR_VXL_ADD(chrono_splits,1);
                 constants.commandBegin = i;
                 context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                 context.CSSetShader(batch.chronoShader.Get(), nullptr, 0);
+                YR_VXL_ADD(effect_dispatch,1);
                 context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
                 first = i + 1;
                 continue;
             }
+            YR_VXL_ADD(warp_splits,1);
             // A Warp samples the scene after its predecessors. Because the
             // legacy walk is forward and every sample is at or after the
             // current pixel, all those values can be captured before it writes.
@@ -2715,6 +2733,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             context.CSSetShaderResources(12, 1, batch.sceneView.GetAddressOf());
             context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
             context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
+            YR_VXL_ADD(effect_dispatch,1);
             context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
             context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
             context.CSSetShaderResources(12, 1, &nullView);

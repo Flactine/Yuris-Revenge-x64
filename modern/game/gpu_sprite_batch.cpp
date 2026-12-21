@@ -5454,11 +5454,12 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
                 VoxelPose::Same(prior->projection, projection, radius)) voxel = prior;
         }
         if (!voxel) {
+            YR_VXL_ADD(queue_misses,1);
             auto snapshot = std::make_shared<OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
             snapshot->layerCount = newLayers;
             snapshot->projection.shadowRadius = radius;
             voxel = std::move(snapshot);
-        }
+        } else YR_VXL_ADD(queue_hits,1);
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         const auto pushRow = [&](int y, int z) {

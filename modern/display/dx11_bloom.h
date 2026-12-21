@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "vxl_benchmark.h"
 #include "bloom_settings.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -151,6 +152,7 @@ public:
             ID3D11ShaderResourceView* inputs[]{seed, source, detail};
             context.CSSetShaderResources(0, 3, inputs);
             context.CSSetUnorderedAccessViews(0, 1, destination.output.GetAddressOf(), nullptr);
+            YR_VXL_ADD(bloom_dispatch,1);
             context.Dispatch((destination.width + 7) / 8, (destination.height + 7) / 8, 1);
             ID3D11ShaderResourceView* empty[3]{};
             ID3D11UnorderedAccessView* nullOutput = nullptr;

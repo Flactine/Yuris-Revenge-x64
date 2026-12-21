@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vxl_benchmark_gpu.h"
 #include "dx11_presenter.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
@@ -77,6 +78,9 @@ struct Dx11Presenter::State {
     // outstanding triplet per device. Never flush or wait for the GPU.
     ComPtr<ID3D11Query> disjoint, start, finish;
     FrameCost::SceneSample sample{};
+#ifdef YR_ZEP_BENCHMARK
+    VxlBench::ProjectionTiming projectionTiming;
+#endif
     unsigned cooldown = 0;
     bool pending = false;
     bool disabled = false;
@@ -94,6 +98,9 @@ struct Dx11Presenter::State {
             if (result == S_OK && !status.Disjoint && status.Frequency &&
                 context->GetData(start.Get(), &first, sizeof(first), flags) == S_OK &&
                 context->GetData(finish.Get(), &last, sizeof(last), flags) == S_OK && last >= first) {
+#ifdef YR_ZEP_BENCHMARK
+                projectionTiming.Collect(first,last,status.Frequency);
+#endif
                 const double us = (last - first) * 1.0e6 / status.Frequency;
                 if (us <= UINT_MAX) FrameCost::RecordScene(sample, static_cast<unsigned>(us));
             }
@@ -115,12 +122,18 @@ struct Dx11Presenter::State {
         sample = FrameCost::CaptureScene();
         context->Begin(disjoint.Get());
         context->End(start.Get());
+#ifdef YR_ZEP_BENCHMARK
+        projectionTiming.Begin(context.Get());
+#endif
         return true;
     }
 
     void EndTiming()
     {
         context->End(finish.Get());
+#ifdef YR_ZEP_BENCHMARK
+        projectionTiming.End();
+#endif
         context->End(disjoint.Get());
         pending = true;
         cooldown = 16;

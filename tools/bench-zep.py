@@ -1,9 +1,11 @@
-"""Run a local, offline 200x200 ZEP stress mission with a benchmark build."""
+"""Run a local, offline 200x200 ZEP or tank pose stress mission with a benchmark build."""
 import argparse
 import csv
+import functools
 import hashlib
 import json
 import math
+import operator
 import os
 import re
 import statistics
@@ -14,7 +16,11 @@ import tempfile
 import time
 
 
-def mission(count):
+# Numeric order matches ZepBenchmark::Scenario in zep_benchmark.inc.
+SCENES = ("zep", "static", "turret", "turn", "counter", "mixed")
+
+
+def mission(count, scene="zep"):
     rows = []
     # Stagger adjacent rows in isometric space. 25 x 40 centers fit in a
     # 1500 x 600 pixel footprint, leaving room for the climb at 1080p.
@@ -23,7 +29,8 @@ def mission(count):
         offset = row - (count - 1) // 50
         x = 200 + col - 12 + offset // 2
         y = 200 - col + 12 + (offset + 1) // 2
-        rows.append(f"{i}=Russians,ZEP,256,{x},{y},128,Guard,None,0,-1,0,-1,0,0")
+        unit = "ZEP" if scene == "zep" else "MTNK" if scene == "mixed" and i % 2 else "HTNK"
+        rows.append(f"{i}=Russians,{unit},256,{x},{y},128,Guard,None,0,-1,0,-1,0,0")
     return """[Basic]
 Name=ZEP benchmark
 NewINIFormat=4
@@ -84,7 +91,7 @@ def setup(args, root):
                       "avutil-60.dll", "swresample-6.dll", "swscale-9.dll") or name.endswith(".csf"):
             shutil.copyfile(src, dst)
     shutil.copyfile(args.exe, root / "gamemd_x64.exe")
-    (root / "ZEPBENCH.MAP").write_text(mission(args.count), encoding="ascii")
+    (root / "ZEPBENCH.MAP").write_text(mission(args.count, args.scene), encoding="ascii")
     (root / "spawn.ini").write_text(
         "[Settings]\nScenario=ZEPBENCH.MAP\nIsSinglePlayer=Yes\nCampaignID=-1\nSeed=382\nDisableSaveLoad=yes\nGameSpeed=1\n",
         encoding="ascii")
@@ -117,7 +124,9 @@ def stats(values, unit="ticks"):
     slow = values[-math.ceil(n / 100):]
     return {unit: n, ("fps" if unit == "intervals" else "ticks_per_second"): round(n * 1e6 / sum(values), 2),
             "slowest_1pct_rate": round(len(slow) * 1e6 / sum(slow), 2),
-            "p95_ms": values[math.ceil(n * .95) - 1] / 1000, "worst_ms": values[-1] / 1000}
+            "p50_ms": values[math.ceil(n * .50) - 1] / 1000,
+            "p95_ms": values[math.ceil(n * .95) - 1] / 1000,
+            "p99_ms": values[math.ceil(n * .99) - 1] / 1000, "worst_ms": values[-1] / 1000}
 
 
 def phase(frames):
@@ -151,12 +160,46 @@ def stages(log):
             continue
         stage = fields[3]
         if stage in ("logic", "render", "draw_units", "frame", "work_thread_cpu",
-                     "objects", "present", "gpu_scene_sample", "ai_units", "scene_raster"):
+                     "objects", "present", "gpu_scene_sample", "ai_units", "scene_raster",
+                     "raster_projection", "raster_dispatch", "raster_upload", "publish_commands"):
             count, mean = map(int, fields[4:6])
             row = totals.setdefault(stage, [0, 0])
             row[0] += count
             row[1] += count * mean
     return {k: dict(samples=n, mean_ms=round(total / n / 1000, 3)) for k, (n, total) in totals.items() if n}
+
+
+def vxl_stats(rows):
+    # Exclude nothing from the cost totals.  Cold uploads are easy to miss
+    # if the first command tick is dropped like it is for FPS.
+    if not rows or any(row["tick"] != i for i, row in enumerate(rows, 1)):
+        raise ValueError("Non-contiguous VXL ticks")
+    total = {key: sum(row[key] for row in rows) for key in rows[0] if key != "tick"}
+    dispatches = sum(n for key, n in total.items() if key.endswith("_dispatch"))
+    means = {key: round(n / len(rows), 3) for key, n in total.items() if not key.startswith("gpu_") and not key.endswith("_mask")}
+    means["dispatches"] = round(dispatches / len(rows), 3)
+    rates = {}
+    for cache in ("queue", "model", "pose"):
+        hits = total[cache + "_hits"]
+        attempts = hits + total[cache + "_misses"]
+        rates[cache] = round(100 * hits / attempts, 2) if attempts else None
+    samples = total["gpu_samples"]
+    gpu = dict(samples=samples, incomplete=total["gpu_incomplete"])
+    if samples:
+        for name in ("scene", "projection"):
+            gpu[name + "_ms"] = round(total["gpu_" + name + "_us"] / (1000 * samples), 3)
+    headings = {}
+    for part in ("body", "turret"):
+        masks = [row[part + "_mask"] for row in rows]
+        headings[part] = dict(observed=functools.reduce(operator.or_, masks).bit_count(),
+                              max_per_tick=max(m.bit_count() for m in masks))
+    warm = [row for row in rows if row["gpu_samples"] and not row["gpu_new_queries"]]
+    gpu["warm_samples"] = sum(row["gpu_samples"] for row in warm)
+    if warm:
+        gpu["warm_projection_ms"] = round(sum(row["gpu_projection_us"] for row in warm)
+                                          / (1000 * gpu["warm_samples"]), 3)
+    return dict(ticks=len(rows), headings=headings, mean_per_tick=means, hit_percent=rates, gpu=gpu,
+                model_upload_bytes=total["model_upload_bytes"])
 
 
 def report(args, out, stopped=None):
@@ -171,33 +214,69 @@ def report(args, out, stopped=None):
         raise SystemExit(f"Incomplete checkpoint. See {out}")
     if not stopped and len(frames) != args.frames:
         stopped = "FPS limit" if "ZEP benchmark: below" in log else "Interrupted"
-    result = dict(status=stopped or "finished", requested_ticks=args.frames,
+    counters = read_csv(out / "vxl-counters.csv") if (out / "vxl-counters.csv").exists() else []
+    result = dict(scene=args.scene, gpu_preference=args.gpu, status=stopped or "finished", requested_ticks=args.frames,
                   saved_ticks=len(frames), count=args.count, size=[args.width, args.height], shadows=not args.no_shadows,
                   exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
                   checkpoints=checkpoints, first_tick_ms=frames[0]["frame_us"] / 1000,
                   order_ms=frames[0]["order_us"] / 1000, process=process_stats(log),
-                  climb=phase(frames[1:160]), flight=phase(frames[160:]), stages=costs)
+                  vxl=vxl_stats(counters) if counters else None, stages=costs)
+    if args.scene == "zep":
+        result.update(climb=phase(frames[1:160]), flight=phase(frames[160:]))
+    else:
+        result.update(poses=phase(frames[1:]))
+    if not stopped:
+        try:
+            validate(args, result, counters, log)
+        except ValueError as error:
+            stopped = result["status"] = str(error)
     print(json.dumps(result, indent=2))
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="ascii")
     if stopped:
         raise SystemExit(f"{stopped}. Partial results saved to {out}")
+
+
+def validate(args, result, counters, log):
+    if args.expect_gpu:
+        adapters = set(re.findall(r' gpu="([^"]+)"', log))
+        if len(adapters) != 1 or args.expect_gpu.casefold() not in next(iter(adapters)).casefold():
+            raise ValueError(f"Expected GPU {args.expect_gpu!r}, observed {sorted(adapters)}")
+    checkpoints = result["checkpoints"]
     last = checkpoints[-1]
-    if (checkpoints[0]["airborne"] or checkpoints[0]["live"] != args.count or
+    if len(counters) != result["saved_ticks"] or not result["vxl"]["gpu"]["samples"]:
+        raise ValueError("Incomplete VXL telemetry. Check the benchmark build and GPU timing.")
+    if not result["vxl"]["mean_per_tick"]["projection_slots"]:
+        raise ValueError("No VXL projections. Check renderer and camera.")
+    if args.scene != "zep":
+        if (checkpoints[0]["live"] != args.count or last["live"] != args.count or
+                last["tick"] != args.frames or last["moved_xy"] or last["orders"] or last["airborne"]):
+            raise ValueError("Invalid stationary tank cohort. Check zep-checkpoints.csv")
+        headings = result["vxl"]["headings"]
+        if args.scene != "static" and headings["turret"]["observed"] < 2:
+            raise ValueError("No turret rotation observed")
+        if args.scene in ("turn", "counter", "mixed") and headings["body"]["observed"] < 2:
+            raise ValueError("No body rotation observed")
+    elif (checkpoints[0]["airborne"] or checkpoints[0]["live"] != args.count or
             len(checkpoints) < 2 or checkpoints[1]["orders"] != args.count or
             last["tick"] != args.frames or last["live"] != args.count or last["airborne"] != args.count or
             (args.frames >= 160 and (last["at_750"] != args.count or last["moved_xy"] != args.count))):
-        raise SystemExit("Invalid run: check ZEP placement, takeoff and movement in zep-checkpoints.csv")
+        raise ValueError("Invalid run: check ZEP placement, takeoff and movement in zep-checkpoints.csv")
     if f"resolution={args.width}x{args.height} " not in log:
-        raise SystemExit("Requested resolution not applied. Check debug.log.")
+        raise ValueError("Requested resolution not applied. Check debug.log.")
+    costs = result["stages"]
     if (not costs.get("gpu_scene_sample") or not costs.get("present") or
-            not result["climb"]["display"]):
-        raise SystemExit("Missing GPU timings or presents. Keep the game visible and focused.")
+            not result["climb" if args.scene == "zep" else "poses"]["display"]):
+        raise ValueError("Missing GPU timings or presents. Keep the game visible and focused.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, required=True, help="stock YR data directory")
     parser.add_argument("--exe", type=Path, required=True, help="YR_ZEP_BENCHMARK=ON executable")
+    parser.add_argument("--gpu", choices=("high-performance", "power-saving"), default="high-performance",
+                        help="DXGI preference, applied only to the benchmark subprocess")
+    parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
+    parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff or synthetic 32-heading pose load")
     parser.add_argument("--count", type=int, default=100, help="1..1000 (default 100)")
     parser.add_argument("--frames", type=int, default=30, help="30..1200 (default 30 for takeoff only)")
     parser.add_argument("--min-fps", type=int, default=0, help="stop below this FPS over 4s (0 disables)")
@@ -208,22 +287,24 @@ def main():
     parser.add_argument("--timeout", type=int, default=420)
     args = parser.parse_args()
     if not 1 <= args.count <= 1000 or not 30 <= args.frames <= 1200:
-        parser.error("expected 1..1000 ZEP and 30..1200 frames")
+        parser.error("expected 1..1000 units and 30..1200 frames")
     if not 0 <= args.min_fps <= 60:
         parser.error("expected --min-fps 0..60")
     if args.width < 800 or args.height < 600 or args.timeout <= 0:
         parser.error("minimum resolution is 800x600 and timeout must be positive")
     if not (args.game / "ra2md.mix").is_file() or not args.exe.is_file():
         parser.error("check --game and --exe")
-    if b"YR_ZEP_BENCH_FRAMES" not in args.exe.read_bytes():
+    if b"YR_ZEP_BENCH_SCENE" not in args.exe.read_bytes():
         parser.error("rebuild with -DYR_ZEP_BENCHMARK=ON")
-    out = args.output.resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.count}-{os.getpid()}"
+    out = args.output.resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.scene}-{args.count}-{os.getpid()}"
     out.mkdir(parents=True)
     print(f"Results: {out}", flush=True)
     with tempfile.TemporaryDirectory(prefix="yr-zep-", dir=args.game.resolve().parent) as tmp:
         root = Path(tmp)
         setup(args, root)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YR_")}
+        env["YR_X64_GPU_PREFERENCE"] = args.gpu
+        env["YR_ZEP_BENCH_SCENE"] = str(SCENES.index(args.scene))
         env["YR_ZEP_BENCH_FRAMES"] = str(args.frames)
         env["YR_ZEP_BENCH_MIN_FPS"] = str(args.min_fps)
         stopped = None
@@ -237,7 +318,7 @@ def main():
         except KeyboardInterrupt:
             stopped = "Cancelled"
         finally:
-            for name in ("Debug/debug.log", "zep-checkpoints.csv", "zep-frames.csv", "except.txt"):
+            for name in ("Debug/debug.log", "zep-checkpoints.csv", "zep-frames.csv", "vxl-counters.csv", "except.txt"):
                 if (root / name).is_file():
                     shutil.copyfile(root / name, out / Path(name).name)
     report(args, out, stopped)

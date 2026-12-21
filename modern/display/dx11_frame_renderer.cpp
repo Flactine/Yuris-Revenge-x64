@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vxl_benchmark.h"
 #include "dx11_frame_renderer.h"
 #include "gpu_path_trace.h"
 
@@ -579,6 +580,7 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
     auto* input = frameView.Get();
     context.PSSetShaderResources(0, 1, &input);
     context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
+    YR_VXL_ADD(draws,1);
     context.Draw(3, 0);
     ID3D11Buffer* nullBuffer = nullptr;
     context.PSSetConstantBuffers(0, 1, &nullBuffer);
@@ -636,6 +638,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     ID3D11SamplerState* filters[]{detail ? ground.wrap.Get() : nullptr, bloomClamp.Get()};
     const UINT filterCount = bloom ? 2 : (detail ? 1 : 0);
     if (filterCount) context.PSSetSamplers(0, filterCount, filters);
+    YR_VXL_ADD(draws,1);
     context.Draw(3, 0);
 
     // A subsequent sprite batch writes the same buffers as compute UAVs.
@@ -780,6 +783,7 @@ bool Dx11FrameRenderer::TooltipBlur::Draw(ID3D11Device& device, ID3D11DeviceCont
         context.UpdateSubresource(&dimensions, 0, nullptr, params, 0, 0);
         context.RSSetViewports(1, &clip);
         context.PSSetShaderResources(0, 1, &source);
+        YR_VXL_ADD(draws,1);
         context.Draw(3, 0);
     };
     pass(0, 0, step * fit.Width / logical.cx, 0, input.Get());
@@ -850,6 +854,7 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         const D3D11_VIEWPORT clip{fit.TopLeftX + x, fit.TopLeftY + y, float(endX - x), float(endY - y), 0, 1};
         context.RSSetViewports(1, &clip);
         context.PSSetShaderResources(0, 1, cache.view.GetAddressOf());
+        YR_VXL_ADD(draws,1);
         context.Draw(3, 0);
     }
     ID3D11ShaderResourceView* nullView = nullptr;

@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+spec = importlib.util.spec_from_file_location("bench_zep", Path(__file__).with_name("bench-zep.py"))
+bench = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bench)
+
+
+class VxlBenchmarkTests(unittest.TestCase):
+    def test_roster(self):
+        for scene in bench.SCENES:
+            mission = bench.mission(1000, scene)
+            rows = [line.split(",") for line in mission.split("[Units]")[1].splitlines() if line]
+            self.assertEqual(len(rows), 1000)
+            self.assertEqual(len({tuple(row[3:5]) for row in rows}), 1000)
+            types = [row[1] for row in rows]
+            if scene == "mixed":
+                self.assertEqual(types.count("HTNK"), 500)
+                self.assertEqual(types.count("MTNK"), 500)
+            else:
+                self.assertEqual(set(types), {"ZEP" if scene == "zep" else "HTNK"})
+
+    def test_cold_uploads_and_sparse_gpu_timestamps(self):
+        row = dict(tick=1, body_mask=1, turret_mask=2, queue_hits=1, queue_misses=3,
+                   model_hits=1, model_misses=1, pose_hits=0, pose_misses=0, pose_bypass=2,
+                   model_upload_bytes=100, raster_dispatch=1, column_dispatch=6, gpu_samples=1,
+                   gpu_incomplete=0, gpu_new_queries=2, gpu_scene_us=6000, gpu_projection_us=4000)
+        second = dict(row, tick=2, queue_hits=2, queue_misses=0, body_mask=3, turret_mask=1,
+                      model_upload_bytes=0, gpu_new_queries=0, gpu_projection_us=2000)
+        third = dict(second, tick=3, queue_hits=0, gpu_samples=0, gpu_scene_us=0,
+                     gpu_projection_us=0, gpu_incomplete=1)
+        result = bench.vxl_stats([row, second, third])
+        self.assertEqual(result["gpu"], dict(samples=2, incomplete=1, scene_ms=6,
+                                             projection_ms=3, warm_samples=1, warm_projection_ms=2))
+        self.assertEqual(result["mean_per_tick"]["dispatches"], 7)
+        self.assertEqual(result["model_upload_bytes"], 100)
+        self.assertEqual(result["hit_percent"]["queue"], 50)
+        self.assertIsNone(result["hit_percent"]["pose"])
+        self.assertEqual(result["headings"]["turret"], dict(observed=2, max_per_tick=1))
+        with self.assertRaises(ValueError):
+            bench.vxl_stats([row, third])
+
+    def test_reject_adapter_fallback(self):
+        args = SimpleNamespace(expect_gpu="610m")
+        for log in ('', ' gpu="RTX 5060"', ' gpu="Radeon 610M" gpu="RTX 5060"'):
+            with self.assertRaisesRegex(ValueError, "Expected GPU"):
+                bench.validate(args, {}, [], log)
+
+    def test_reject_missing_draws_and_fake_turns(self):
+        args = SimpleNamespace(count=1, frames=65, scene="counter", expect_gpu=None)
+        result = dict(saved_ticks=65, checkpoints=[dict(live=1), dict(tick=65, live=1, orders=0,
+                       moved_xy=0, airborne=0)], vxl=dict(gpu=dict(samples=2),
+                       mean_per_tick=dict(projection_slots=2),
+                       headings=dict(turret=dict(observed=32), body=dict(observed=1))))
+        with self.assertRaisesRegex(ValueError, "telemetry"):
+            bench.validate(args, result, [], "")
+        with self.assertRaisesRegex(ValueError, "body rotation"):
+            bench.validate(args, result, [None]*65, "")
+        result["vxl"]["headings"]["turret"]["observed"] = 1
+        with self.assertRaisesRegex(ValueError, "turret rotation"):
+            bench.validate(args, result, [None]*65, "")

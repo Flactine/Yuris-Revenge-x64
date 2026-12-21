@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+// Only the opt-in offline stress build collects these counters. Increment at
+// the actual D3D call site, not once per logical sprite or voxel.
+#ifdef YR_ZEP_BENCHMARK
+#include <cstdio>
+namespace VxlBench {
+#define YR_VXL_FIELDS(X) \
+    X(commands) X(draws) X(raster_dispatch) X(effect_dispatch) X(shroud_dispatch) X(bloom_dispatch) \
+    X(depth_dispatch) X(column_dispatch) X(reset_dispatch) X(shadow_dispatch) X(compose_dispatch) \
+    X(filtered_dispatch) X(atlas_splits) X(rle_splits) X(aa_splits) X(chrono_splits) X(warp_splits) \
+    X(projection_ranges) X(projection_slots) X(queue_hits) X(queue_misses) X(snapshot_bytes) \
+    X(queue_compare_bytes) X(model_hits) X(model_misses) X(model_compare_bytes) X(model_upload_bytes) \
+    X(body_mask) X(turret_mask) X(light_upload_bytes) X(constant_upload_bytes) \
+    X(pose_hits) X(pose_misses) X(pose_bypass) X(gpu_samples) X(gpu_scene_us) X(gpu_projection_us) \
+    X(gpu_incomplete) X(gpu_new_queries) X(pose_setup_us)
+struct Counters {
+#define YR_FIELD(name) unsigned long long name{};
+    YR_VXL_FIELDS(YR_FIELD)
+#undef YR_FIELD
+    static void Header(FILE* file) {
+#define YR_LABEL(name) "," #name
+        std::fputs("tick" YR_VXL_FIELDS(YR_LABEL) "\n",file);
+#undef YR_LABEL
+    }
+    void Write(FILE* file, int tick) const {
+        std::fprintf(file, "%d",tick);
+#define YR_VALUE(name) std::fprintf(file,",%llu",name);
+        YR_VXL_FIELDS(YR_VALUE)
+#undef YR_VALUE
+        std::fputc('\n',file);
+    }
+};
+#undef YR_VXL_FIELDS
+inline thread_local Counters* current{};
+}
+#define YR_VXL_ADD(field,value) do { if (::VxlBench::current) ::VxlBench::current->field += (value); } while (false)
+#else
+#define YR_VXL_ADD(field,value) ((void)0)
+#endif

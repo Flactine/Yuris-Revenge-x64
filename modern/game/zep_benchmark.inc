@@ -1,4 +1,5 @@
 // Only included by the opt-in benchmark build. No gameplay or network hooks.
+#include "display/vxl_benchmark.h"
 #include "unit.h"
 #include "unittype.h"
 #include "event.h"
@@ -7,7 +8,8 @@
 extern Rect TacticalDimensions;
 
 namespace ZepBenchmark {
-struct Aircraft {
+enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed };
+struct Vehicle {
     TargetClass id;
     Coord start;
 };
@@ -22,7 +24,10 @@ struct Run {
     int submissions = 0;
     LONGLONG windowStart = 0;
     LARGE_INTEGER hz{};
-    std::vector<Aircraft> fleet;
+    std::vector<Vehicle> fleet;
+    Scenario scenario = Takeoff;
+    // Sized once before timing. Late GPU results refer to the original tick.
+    std::vector<VxlBench::Counters> counters;
     LONGLONG orderTicks = 0;
     std::vector<LONGLONG> presents;
     std::vector<LONGLONG> timestamps;
@@ -58,16 +63,40 @@ struct Run {
         presents.reserve(duration + 1);
         timestamps.reserve(duration + 1);
         samples.reserve(6);
-        const auto type = UnitTypeClass::From_Name("ZEP");
+        counters.resize(duration);
+        char mode[8]{};
+        const auto n = GetEnvironmentVariableA("YR_ZEP_BENCH_SCENE",mode,sizeof(mode));
+        if (n == 1 && mode[0] >= '0' && mode[0] <= '5') scenario = Scenario(mode[0]-'0');
+        const auto type = UnitTypeClass::From_Name(scenario == Takeoff ? "ZEP" : "HTNK");
         if (type == UNIT_NONE) return;
         // One pass over preplaced units before timing. Preserve map order.
         fleet.reserve(Units.Count());
         for (int i = 0; i < Units.Count(); ++i) {
             auto* unit = Units[i];
-            if (unit->Class == UnitTypes[type] && unit->House == PlayerPtr && !unit->IsInLimbo)
+            if (unit->House != PlayerPtr || unit->IsInLimbo) continue;
+            if (unit->Class == UnitTypes[type] || (scenario == Mixed && !_stricmp(unit->Class->IniName,"MTNK")))
                 fleet.push_back({TargetClass(unit), unit->Get_Coord()});
         }
         SampleFleet(0);
+    }
+
+    // Synthetic pose load, not a navigation benchmark. Use the same 32
+    // headings as the draw matrices. A full cycle takes 32 ticks. Only the
+    // fixed cohort is touched, once per pose change, before FrameCost::Begin.
+    void Pose(int tick) {
+        if (scenario == Stationary && tick) return;
+        unsigned index = 0;
+        for (const auto& entry : fleet) {
+            const unsigned i = index++;
+            auto* unit = entry.id.As_Unit();
+            if (!unit || !unit->IsActive || unit->IsInLimbo || unit->Strength <= 0) continue;
+            const unsigned phase = scenario == Stationary ? 0 : (i * 13) & 31u;
+            const unsigned body = (scenario == Stationary || scenario == Turret) ? 0u : (phase + tick) & 31u;
+            const unsigned turret = scenario == Counter || scenario == Mixed ? (i/32 - tick) & 31u :
+                scenario == Turret ? (phase + tick) & 31u : body;
+            unit->PrimaryFacing.Set(DirType(Dir32(body)));
+            unit->SecondaryFacing.Set(DirType(Dir32(turret)));
+        }
     }
 
     void Order() {
@@ -106,6 +135,11 @@ struct Run {
 
     void Write(int tick) const {
         FILE* file = nullptr;
+        if (!fopen_s(&file, "vxl-counters.csv", "w")) {
+            VxlBench::Counters::Header(file);
+            for (int i=0; i<tick; ++i) counters[i].Write(file,i+1);
+            fclose(file);
+        }
         if (fopen_s(&file, "zep-frames.csv", "w")) return;
         fprintf(file, "tick,frame_us,present_start_us,order_us\n");
         for (int i = 1; i <= tick; ++i)
@@ -140,12 +174,20 @@ bool Tick() {
     run.timestamps.push_back(now.QuadPart);
     // Peek before PerfHud::Tick consumes the previous battlefield present.
     run.presents.push_back(YR::PerfHud::presentation.stamp);
-    if (tick == 0) {
-        run.Order();
-        LARGE_INTEGER end;
+    VxlBench::current = nullptr;
+    if (run.Checkpoint(tick)) return true;
+    VxlBench::current = &run.counters[tick];
+    LARGE_INTEGER begin, end;
+    QueryPerformanceCounter(&begin);
+    if (run.scenario != Takeoff) {
+        run.Pose(tick);
         QueryPerformanceCounter(&end);
-        run.orderTicks = end.QuadPart - now.QuadPart;
+        VxlBench::current->pose_setup_us = (end.QuadPart-begin.QuadPart)*1000000/run.hz.QuadPart;
+    } else if (!tick) {
+        run.Order();
+        QueryPerformanceCounter(&end);
+        run.orderTicks = end.QuadPart - begin.QuadPart;
     }
-    return run.Checkpoint(tick);
+    return false;
 }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "vxl_benchmark.h"
 #include "dx11_voxel_raster.h"
 #include <cstring>
 
@@ -36,7 +37,9 @@ inline unsigned Bucket(const VoxelProjectionInput& in, unsigned radius)
 
 inline bool SameBytes(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b)
 {
-    return a.size() == b.size() && (a.empty() || !std::memcmp(a.data(), b.data(), a.size()));
+    if (a.size() != b.size()) return false;
+    YR_VXL_ADD(queue_compare_bytes,a.size());
+    return a.empty() || !std::memcmp(a.data(), b.data(), a.size());
 }
 
 inline bool SameLayer(const VoxelProjectionInput& a, const VoxelProjectionInput& b)

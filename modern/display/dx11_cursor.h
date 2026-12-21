@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "vxl_benchmark.h"
 #include "dx11_cursor_view.h"
 #include "window_viewport.h"
 
@@ -76,6 +77,7 @@ public:
         context.PSSetShader(shader.Get(), nullptr, 0);
         context.PSSetConstantBuffers(0, 1, constants.GetAddressOf());
         context.PSSetShaderResources(0, 1, view.GetAddressOf());
+        YR_VXL_ADD(draws,1);
         context.Draw(3, 0);
         ID3D11ShaderResourceView* noView = nullptr;
         ID3D11Buffer* noBuffer = nullptr;

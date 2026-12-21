@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vxl_benchmark.h"
 #include "dx11_shroud_mask.h"
 
 #include <d3dcompiler.h>
@@ -359,6 +360,7 @@ struct Dx11ShroudMask::State {
             context->CSSetConstantBuffers(0, 1, &cb);
             context->CSSetShaderResources(0, 4, inputs);
             context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+            YR_VXL_ADD(shroud_dispatch,1);
             context->Dispatch((std::min)(count, JobsPerRow), (count + JobsPerRow - 1) / JobsPerRow, 1);
             cb = nullptr;
             output = nullptr;

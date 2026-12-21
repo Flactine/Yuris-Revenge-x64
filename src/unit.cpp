@@ -33,6 +33,9 @@
 #include "jumpjet.h"
 #include "game/ares_powers.h"
 #include "game/frame_cost.h"
+#ifdef YR_ZEP_BENCHMARK
+#include "display/vxl_benchmark.h"
+#endif
 #include "game/map_unit_rows.h"
 #include <unordered_map>
 #endif
@@ -2818,6 +2821,13 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 #endif
 
+#ifdef YR_ZEP_BENCHMARK
+	// Validate the actual pose entering drawing after native AI updates.
+	if (auto* sample = VxlBench::current) {
+		sample->body_mask |= 1u << PrimaryFacing.Current().As_Dir32();
+		sample->turret_mask |= 1u << SecondaryFacing.Current().As_Dir32();
+	}
+#endif
 	int frame = TotalFramesWalked % drawclass->Voxel.MotLib->Get_Frame_Count();
 	int turretframe = 0;
 	if (frame != 0) {
