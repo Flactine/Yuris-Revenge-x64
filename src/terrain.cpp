@@ -7,6 +7,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "terrain.h"
+#if defined(YR_X64_DX11)
+#include "game/building_shadow.h"
+#endif
 #include "_convert.h"
 #include "_map.h"
 #include "_rules.h"
@@ -281,6 +284,12 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, zadjust - 12, ZGRAD_90DEG, tint);
 		if (DrawShapeShadows) {
+#if defined(YR_X64_DX11)
+			// Animated frames are already in the foreground. Static bodies stay
+			// on the tile plane, but their moving shadows belong to Draw_Objects.
+			if (YR::Display::Terrain_Shadow(Is_Animating() ? LogicalSurface : nullptr,
+				cliprect,drawpoint,zadjust-3,shapedata,shapenum)) return;
+#endif
 			Draw_Shape(*LogicalSurface, *cellptr.Drawer, shapedata, shapenum + shapedata->Get_Count() / 2, drawpoint, cliprect, ShapeFlags_Type(flags|SHAPE_DARKEN), NULL, zadjust - 3);
 		}
 	}

@@ -211,15 +211,18 @@ struct BuildingProjection {
     }
 
     bool ProjectMobile(const BuildingSilhouette& body, const BuildingSilhouette* turret,
-                       int minutes, bool infantry)
+                       int minutes, bool infantry, bool terrain = false)
     {
         if (body.runs.empty()) return false;
-        const auto ray=SunRay::Mobile(minutes);
+        const auto ray=terrain ? SunRay::At(minutes) : SunRay::Mobile(minutes);
         const int floor=body.runs.back().y;
-        const int thickness=infantry ? 0 : (floor-body.runs.front().y)/3;
+        const int thickness=infantry || terrain ? 0 : (floor-body.runs.front().y)/3;
+        // The crown has depth even when sunlight is parallel to the screen.
+        // Bound its half-depth in screen pixels at the 30 degree camera pitch.
+        const int crown=terrain ? (std::min)(6,body.width/9) : 0;
         // Project each occupied pixel once on a pose miss. The lower edge
         // follows the tracks, but a soldier pivots around the lowest boot.
-        struct Point { short u,v; };
+        struct Point { short u,v,radius; };
         static thread_local std::vector<Point> points;
         points.clear();
         int right=-2048, bottom=-2048;
@@ -231,15 +234,16 @@ struct BuildingProjection {
                     const int i=col-body.left;
                     const int foot=i>=0 && i<body.width ? body.bottoms[i] : floor-thickness/2;
                     const int ground=(std::max)(floor-thickness,foot);
-                    const float rise=float((std::max)(0,ground-run.y))*(infantry ? 1.f : 0.84f);
+                    const float rise=float((std::max)(0,ground-run.y))*(infantry || terrain ? 1.f : 0.84f);
                     const float height=rise/0.8660254f;
                     const int u=col+int(std::round(height*ray.x));
                     const int v=run.y+int(std::round(rise+height*ray.y));
-                    points.push_back({short(u),short(v)});
+                    const int radius=terrain ? (std::min)(crown,int(rise)/5) : 0;
+                    points.push_back({short(u),short(v),short(radius)});
                     x=(std::min)(x,u);
-                    y=(std::min)(y,v);
+                    y=(std::min)(y,v-radius);
                     right=(std::max)(right,u);
-                    bottom=(std::max)(bottom,v);
+                    bottom=(std::max)(bottom,v+radius);
                 }
             }
             return true;
@@ -252,8 +256,9 @@ struct BuildingProjection {
         if (width*height>65536) return false;
         mask.assign(width*height,0);
         for (auto p:points) {
-            const int at=(p.v-y)*width+p.u-x;
-            mask[at]=mask[at+1]=mask[at+width]=mask[at+width+1]=255;
+            // Only on a pose miss, at most 14 rows including the 2px footprint.
+            int at=(p.v-p.radius-y)*width+p.u-x;
+            for (int n=2+2*p.radius;n;--n,at+=width) mask[at]=mask[at+1]=255;
         }
         Feather();
         return true;

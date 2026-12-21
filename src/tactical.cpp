@@ -3284,6 +3284,24 @@ void Tactical::Draw_Objects(bool forced)
 						obj->Render(TacticalRect, forced, false);
 					}
 				} else if (rtti == RTTI_TERRAIN) {
+#if defined(YR_X64_DX11)
+					// Reuse the layer walk; no separate scan or dirty terrain on sun movement.
+					const auto* terrain=static_cast<TerrainClass*>(obj);
+					if (!terrain->Is_Animating()) {
+						if (!YR::Display::sunLight.shadows || !DrawShapeShadows ||
+							YR::Display::sunLight.opacity<=0 || !obj->IsDown || obj->IsInLimbo || obj->Is_Inactive()) continue;
+						position=obj->PositionCoord;
+						if (!view.Is_Point_Within(Point2D(position.X,position.Y)) ||
+							Map[obj->Get_Cell()].Is_Shrouded() || Map.Is_Fogged(position)) continue;
+						Point2D point;
+						Coord_To_Pixel(terrain->Render_Coord(),point);
+						if (terrain->Class->IsTiberiumSpawn) point.Y-=16;
+						YR::Display::SpriteBatchScope sprites(LogicalSurface);
+						YR::Display::Terrain_Shadow(LogicalSurface,TacticalRect,point,
+							-Z_Lepton_To_Pixel(terrain->Height)-3,terrain->Get_Image_Data(),terrain->Strength<2 ? 1 : 0);
+						continue;
+					}
+#endif
 					if (((TerrainClass *)obj)->Is_Animating()) {
 						position = obj->PositionCoord;
 						if (view.Is_Point_Within(Point2D(position.X, position.Y))) {

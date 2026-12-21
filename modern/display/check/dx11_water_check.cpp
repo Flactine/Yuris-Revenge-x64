@@ -83,6 +83,26 @@ int main(int argc, char** argv)
     const int hullEnd = mask.x+mask.width;
     CHECK(mask.ProjectMobile(tracks,&turret,360,false) && mask.x+mask.width>hullEnd && contact());
     CHECK(mask.ProjectMobile(tracks,&turret,1080,false) && mask.x < -hullEnd && contact());
+    BuildingSilhouette tree;
+    std::array<unsigned char,31*51> pine{};
+    std::fill_n(pine.begin(),31*28,1);
+    for (int i=28;i<51;++i) pine[i*31+15]=1;
+    CHECK(tree.Read(31,51,-15,-50,1,1,pine,false));
+    CHECK(mask.ProjectMobile(tree,nullptr,360,false,true) && contact());
+    // Compare opaque extents, excluding the asymmetric filter padding.
+    const auto extent = [&] {
+        int left=1000, right=-1000;
+        for (int i=0;i<int(mask.mask.size());++i) if (mask.mask[i]>=128) {
+            left=(std::min)(left,mask.x+i%mask.width);
+            right=(std::max)(right,mask.x+i%mask.width);
+        }
+        return std::pair{left,right};
+    };
+    const auto dawn=extent();
+    CHECK(dawn.second>70 && mask.height>=10 && dawn.first>=-1);
+    CHECK(mask.ProjectMobile(tree,nullptr,1080,false,true) && contact());
+    const auto dusk=extent();
+    CHECK(dusk.first < -70 && dusk.second<=2 && std::abs(dusk.first+dawn.second)<=2);
     bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

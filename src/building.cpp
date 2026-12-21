@@ -1009,6 +1009,7 @@ using ShapePtr=std::shared_ptr<BuildingSilhouette>;
 thread_local ShadowCache<ShadowKey,ShapePtr,256> shapes;
 thread_local ShadowCache<PoseKey,Pose,128> poses;
 thread_local ShadowCache<ShadowKey,Pose,512> mobilePoses;
+thread_local ShadowCache<ShadowKey,Pose,128> terrainPoses;
 struct AnimationPass {
 	uint64_t pass;
 	const BuildingTypeClass* type;
@@ -1157,6 +1158,7 @@ void Clear_Building_Shadows()
 	shapes.Clear();
 	poses.Clear();
 	mobilePoses.Clear();
+	terrainPoses.Clear();
 	shadowPass.clear();
 	facades.Clear();
 	std::vector<unsigned char>().swap(atlas);
@@ -1187,6 +1189,25 @@ static bool Blit_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	Bit_Blit(surface,clip,dest,mask,mask.Get_Rect(),mask.Get_Rect(),*blitter,adjust,ZGRAD_GROUND,1000,0,0);
 	dynamicShadowOpacity=0;
 	return true;
+}
+
+bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int adjust,
+	const void* image,int frame)
+{
+	if (!sunLight.shadows || !NormalDrawer || !image || (target && target!=CompositeSurface) ||
+		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return false;
+	const ShadowKey key{reinterpret_cast<std::uintptr_t>(image),frame,0,0};
+	const auto found=terrainPoses.entries.find(key);
+	auto& cached=found==terrainPoses.entries.end() ? terrainPoses.Insert(key) : found->second;
+	const int minutes=sunLight.ShadowMinutes();
+	if (cached.minutes!=minutes) {
+		const auto body=Shape_For(image,frame,1,1);
+		cached.minutes=minutes;
+		if (!body || !cached.projection.ProjectMobile(*body,nullptr,minutes,false,true))
+			cached.projection.width=0;
+	}
+	if (!cached.projection.width) return false;
+	return !target || sunLight.opacity<=0 || Blit_Shadow(*target,clip,point,adjust,cached.projection);
 }
 
 bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,int adjust,

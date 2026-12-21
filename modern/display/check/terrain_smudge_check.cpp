@@ -1840,6 +1840,16 @@ struct Fixture {
         MixFileClass base((dir + "/RA2.MIX").c_str(), &key);
         MixFileClass cache("CACHE.MIX", &key), temperate("TEMPERAT.MIX", &key);
         MixFileClass generic("GENERIC.MIX", &key), tem("TEM.MIX", &key);
+        {
+            SHPReference tree("TREE01.TEM");
+            YR::Display::BuildingSilhouette shape;
+            YR::Display::BuildingProjection shadow;
+            CHECK(YR::Display::Read_Building_Silhouette(shape,&tree,0,1,1));
+            CHECK(shadow.ProjectMobile(shape,nullptr,420,false,true));
+            const int morning=shadow.x;
+            CHECK(shadow.ProjectMobile(shape,nullptr,1020,false,true) && shadow.x<morning);
+            std::printf("PASS TREE01.TEM shadow x=%d -> %d\n",morning,shadow.x);
+        }
         const char* allied = CCFileClass("GTPOWR.SHP").Is_Available() ? "GTPOWR.SHP" : "GGPOWR.SHP";
         const char* soviet = CCFileClass("NTPOWR.SHP").Is_Available() ? "NTPOWR.SHP" : "NGPOWR.SHP";
         for (const char* name : {allied,soviet}) {

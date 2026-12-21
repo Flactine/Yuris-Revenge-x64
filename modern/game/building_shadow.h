@@ -35,6 +35,9 @@ struct BuildingSilhouette;
 bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int width, int height);
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);
 void Draw_Building_Shadow(const BuildingClass&, Surface&);
+// A null target probes the pose while painting retained terrain.
+bool Terrain_Shadow(Surface* target, const Rect& clip, const Point2D& point, int adjust,
+    const void* image, int frame);
 bool Draw_Mobile_Shadow(Surface& surface, const Rect& clip, const Point2D& point, int adjust,
     const void* image, int frame, bool infantry, int turret = -1);
 void Begin_Building_Shadows();
