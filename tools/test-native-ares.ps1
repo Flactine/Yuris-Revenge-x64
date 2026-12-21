@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'ecs')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
@@ -63,13 +63,14 @@ if ($Suite -eq 'phobos') {
     if ($PhobosUI) { $fixtureArgs += (Resolve-Path -LiteralPath $PhobosUI).Path }
 }
 $fixtures = switch ($Suite) {
+    'ecs' { 'ecs_check' }
     'yrpp' { 'phobos_extension_check' }
     'phobos' { 'phobos_extension_check' }
     'original' { 'native_ares_check' }
     'production' { 'native_ares_production_check' }
     'building' { 'native_ares_building_check' }
     'ai' { 'ai_team_selection_check' }
-    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check' }
+    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check'; 'ecs_check' }
 }
 foreach ($fixture in $fixtures) {
     $testSource = Join-Path $repoRoot "modern/game/$fixture.cpp"
