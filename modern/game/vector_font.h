@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../simd/raster.h"
 #include <string>
 class BitFont;
 
@@ -50,5 +51,12 @@ inline unsigned short Blend565(unsigned dst, unsigned ink, unsigned alpha)
         return ((((ink >> shift) & mask) * alpha + ((dst >> shift) & mask) * (255 - alpha) + 127) / 255) << shift;
     };
     return static_cast<unsigned short>(channel(11, 31) | channel(5, 63) | channel(0, 31));
+}
+
+inline void BlendGlyphRow(unsigned short* dst, const unsigned char* coverage, int count, unsigned ink)
+{
+    if (count >= 8 && Simd::raster.glyph)
+        return Simd::raster.glyph(dst, coverage, count, static_cast<unsigned short>(ink));
+    for (int x = 0; x < count; ++x) dst[x] = Blend565(dst[x], ink, coverage[x]);
 }
 }

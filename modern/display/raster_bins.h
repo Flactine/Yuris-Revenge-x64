@@ -83,10 +83,12 @@ struct Grid {
 inline constexpr auto MaxIndices = (std::numeric_limits<unsigned>::max)() / sizeof(unsigned);
 
 // Keep the ordered dispatch callback in the fill pass. No additional command walk.
-template<class Ordered>
+template<class Index, class Ordered>
 bool Serial(Grid grid, std::span<const SpriteRasterCommand> commands,
-    std::vector<CommandBin>& bins, std::vector<unsigned>& indices, Ordered ordered)
+    std::vector<CommandBin>& bins, std::vector<Index>& indices, Ordered ordered)
 {
+    // Only the command number narrows. Bin offsets and counts may exceed 65535.
+    if (!commands.empty() && commands.size() - 1 > (std::numeric_limits<Index>::max)()) return false;
     bins.assign(grid.size, {});
     for (const auto& command : commands) {
         // Count spans with unsigned differences. A row ending at its right
@@ -110,7 +112,7 @@ bool Serial(Grid grid, std::span<const SpriteRasterCommand> commands,
         const auto& command = commands[i];
         Visit(command, grid.across, [&](unsigned at) {
             auto& bin = bins[at];
-            indices[bin.first + bin.count++] = i;
+            indices[bin.first + bin.count++] = static_cast<Index>(i);
         });
         if (!ordered(i, command)) return false;
     }

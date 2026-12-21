@@ -345,6 +345,15 @@ struct NativeSceneChanges {
 struct TerrainStreamPrefix {
     std::uint64_t id{};
     unsigned rows{}, words{}, tables{};
+    // Panning can move commands without changing any of the above data.
+    // Only this separately versioned leading range is immutable. A new
+    // commandId is required before changing or replacing any retained slot.
+    unsigned commands{};
+    std::uint64_t commandId{};
+    // Separately verified snapshot up to (but excluding) the appended HUD.
+    // An identical id promises the same extent and all bytes at those indices.
+    std::uint64_t rowSnapshotId{}, previousRowSnapshotId{};
+    unsigned snapshotRows{}, matchingRows{};
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.

@@ -18,6 +18,7 @@
 #include "game/client_options.h"
 #include "game/spawn_process.h"
 #include "game/sidebar_scale.h"
+#include "simd/planes.h"
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -965,6 +966,14 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 		if (!YR::Spawn::ApplyAffinity(preferences.singleProcAffinity))
 			Trace_Startup("SingleProcAffinity unavailable; keeping the current CPU mask", E_FAIL);
+		char simdMode[32] = "Auto";
+		RA2MDINI.Get_String("Performance", "SIMD", "Auto", simdMode, sizeof(simdMode));
+		const auto simd = YR::Simd::Initialize(simdMode);
+		if (AresDebug::Logging)
+			YR::DebugLog::Write("SIMD: depth(row/large)=%s/%s alpha(row/large)=%s/%s tint=%s blend=%s shroud=%s fog=%s copy8=%s copy16=%s glyph=%s changes=%s match(row/large)=%s/%s shadow=%s",
+				simd.depthRow, simd.depthLarge, simd.alphaRow, simd.alphaLarge,
+				simd.tint, simd.blend, simd.replace, simd.darken, simd.copy8, simd.copy16, simd.glyph, simd.changes,
+				simd.matchRow, simd.matchLarge, simd.shadow);
 #endif
 		Keyboard = new KeyboardClass();
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {

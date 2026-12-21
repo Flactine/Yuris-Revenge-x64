@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "building_depth.h"
+#include "../simd/raster.h"
 
 #include <algorithm>
 #include <array>
@@ -96,6 +97,33 @@ struct SunRay {
     }
 };
 
+// Immutable atlas texels have only 17 x 17 possible quantized gradients.
+// Store the index once per type, shared by both lighting buffers. No atlas
+// pointers are retained across a scenario change.
+struct FacadeNormals {
+    std::vector<unsigned short> index;
+    static int Index(BuildingDepth d, int u, int v, int z) noexcept
+    {
+        const auto diff=[&](int du,int dv) {
+            const int h=d.Height(u+du,v+dv);
+            return h<0 || std::abs(h-z)>8 ? 0 : std::clamp(h-z,-4,4);
+        };
+        return (8+diff(0,2)-diff(0,-2))*17+8+diff(2,0)-diff(-2,0);
+    }
+    void Prepare(BuildingDepth d)
+    {
+        if (!d.pixels || d.width<1 || d.height<1 || d.width>512 || d.height>512) {
+            index.clear();
+            return;
+        }
+        index.resize(d.width*d.height);
+        for (int j=0;j<d.height;++j) for (int i=0;i<d.width;++i) {
+            const int at=j*d.width+i, z=int(d.pixels[at])-1;
+            index[at]=z<0 ? 0 : static_cast<unsigned short>(Index(d,d.x+i,d.y+j,z));
+        }
+    }
+};
+
 // Single-channel directional gain. Height is world Z, indexed by projected
 // SHP pixels (u = X, v = Y/2 - cos(30)*Z). Neutral outside the measured art.
 struct FacadeLight {
@@ -103,7 +131,7 @@ struct FacadeLight {
     float opacity{};
     std::vector<unsigned char> gain;
 
-    void Bake(BuildingDepth d, int clock, float strength=0.45f)
+    void Bake(BuildingDepth d, int clock, float strength=0.45f, const FacadeNormals* normals=nullptr)
     {
         minutes=-1;
         opacity=strength;
@@ -126,24 +154,20 @@ struct FacadeLight {
             steps[step++]={int(std::round(lx*dz)),-int(std::round((0.8660254f+ray.y)*dz)),
                 dz,1.f/(4.f+0.22f*dz)};
         }
-        // Fixed work per occupied atlas texel, only when the cached sun angle
-        // changes. No dependence on the number of objects using this type.
+        float lighting[17*17];
+        for (int k=0;k<17*17;++k) {
+            const float a=0.25f*(k%17-8), b=0.25f*(k/17-8);
+            const float nx=-0.5f*a, ny=-b, nz=(std::max)(0.f,0.5f+0.8660254f*b);
+            lighting[k]=(std::max)(0.f,(nx*lx+ny*ly+nz)*inv /
+                std::sqrt(nx*nx+ny*ny+nz*nz));
+        }
+        const auto* indices=normals && normals->index.size()==gain.size() ? normals->index.data() : nullptr;
         for (int j=0;j<height;++j) for (int i=0;i<width;++i) {
-            const int u=x+i,v=y+j,z=d.Height(u,v);
-            auto& out=gain[j*width+i];
+            const int at=j*width+i, u=x+i,v=y+j,z=int(d.pixels[at])-1;
+            auto& out=gain[at];
             out=128;
             if (z<0) continue;
-            const auto diff=[&](int du,int dv) {
-                const int h=d.Height(u+du,v+dv);
-                // A jump between the roof, wall and ground isn't a local
-                // slope. Such steps still cast occlusion along the sun ray.
-                return h<0 || std::abs(h-z)>8 ? 0 : std::clamp(h-z,-4,4);
-            };
-            const float a=0.25f*(diff(2,0)-diff(-2,0));
-            const float b=0.25f*(diff(0,2)-diff(0,-2));
-            const float nx=-0.5f*a, ny=-b, nz=(std::max)(0.f,0.5f+0.8660254f*b);
-            const float direct=(std::max)(0.f,(nx*lx+ny*ly+nz)*inv /
-                std::sqrt(nx*nx+ny*ny+nz*nz));
+            const float direct=lighting[indices ? indices[at] : FacadeNormals::Index(d,u,v,z)];
             // A higher sample in front of the light ray can shade this roof
             // or wall. Use a bias for quantization and a soft penumbra.
             float block=0;
@@ -157,7 +181,8 @@ struct FacadeLight {
             const float gainFactor=1+power*(0.52f*exposure-0.22f);
             out=static_cast<unsigned char>(std::round(128*gainFactor));
         }
-        Soften(d.pixels);
+        if (Simd::raster.shadow) Simd::raster.shadow(gain.data(),width,height,d.pixels);
+        else Soften(d.pixels);
         minutes=clock;
     }
 
@@ -192,6 +217,10 @@ struct BuildingProjection {
 
     void Feather()
     {
+        if (Simd::raster.shadow && width>0 && width<=2048 && height>0) {
+            Simd::raster.shadow(mask.data(),width,height,nullptr);
+            return;
+        }
         // A separable tent filter on the union, once per cached pose.
         for (int j=0; j<height; ++j) {
             auto* row=mask.data()+j*width;

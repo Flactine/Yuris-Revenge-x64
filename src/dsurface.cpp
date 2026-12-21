@@ -23,6 +23,7 @@
 #include "game/gpu_sprite_batch.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "simd/raster.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -1183,9 +1184,19 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 
 	unsigned short c1 = Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto blend = cliprect.Width >= 32 && r_mask == 0xf800 && g_mask == 0x07e0 && b_mask == 0x001f
+		? YR::Simd::raster.blend : nullptr;
+#endif
 	for (int y = 0; y < cliprect.Height; y++) {
 		int pos = y * (Stride() / 2);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (blend) {
+			blend(ptr + pos, cliprect.Width, c1, opacity);
+			continue;
+		}
+#endif
 		for (int x = 0; x < cliprect.Width; x++) {
 			unsigned short *p = &ptr[pos];
 			unsigned short c2 = *p;

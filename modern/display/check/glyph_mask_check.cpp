@@ -11,6 +11,7 @@
 #include "game/gpu_sprite_test.h"
 #include "game/vector_font.h"
 #include <d3d11.h>
+#include "simd/planes.h"
 #include <wrl/client.h>
 #include <array>
 #include <cstdio>
@@ -405,6 +406,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    YR::Simd::Initialize("Auto");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

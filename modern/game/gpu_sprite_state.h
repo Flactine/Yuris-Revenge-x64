@@ -609,6 +609,7 @@ struct PublishedScene {
     ScenePlanePatches alphaPatches;
     ScenePlaneRect depthContent{};
     std::uint64_t depthBands{}; // Logical rows of the last sparse snapshot. Zero also marks a dense copy.
+    std::uint64_t alphaBands{}; // Same convention. Never holds pointers to borrowed Alpha storage.
     PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
     bool outsideMapping = false;
@@ -645,6 +646,10 @@ struct PublishedScene {
     void Clear_Commands() noexcept
     {
         commands.clear();
+        prefix.commands = 0;
+        prefix.commandId = 0;
+        prefix.rowSnapshotId = prefix.previousRowSnapshotId = 0;
+        prefix.snapshotRows = prefix.matchingRows = 0;
         voxels.clear();
         projections.clear();
     }

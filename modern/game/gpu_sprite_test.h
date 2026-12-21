@@ -25,6 +25,7 @@ bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout);
 unsigned Store_Diamond(const void* pixels);
 unsigned Store_Table(const unsigned short* values, int size);
 int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes);
+void Publish_Alpha(PublishedScene& scene, RasterBufferAddress first, const Rect& planes);
 bool Replay(const PendingDraw& pending);
 bool Replay_Selected(ReplayRange range, const char* reason);
 std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::size_t last);

@@ -102,10 +102,25 @@ struct PageCommands {
             op.y += origin.y - target.y;
             if (op.y >= height || op.y + op.h <= 0 || op.x >= width || op.x + op.w <= 0) continue;
             const int right = (std::min)(op.w, width - op.x);
+            const int left = (std::max)(0, -op.x);
             const int bottom = (std::min)(op.h, height - op.y);
             for (int y = (std::max)(0, -op.y); y < bottom; ++y) {
                 auto* row = reinterpret_cast<unsigned short*>(static_cast<unsigned char*>(pixels) + (op.y + y) * pitch);
-                for (int x = (std::max)(0, -op.x); x < right; ++x) {
+                auto* dst = row + (op.x + left);
+                if (op.kind == GrayGlyph) {
+                    YR::Text::BlendGlyphRow(dst, base + op.offset + y * op.pitch + op.skip + left,
+                        right - left, op.ink);
+                    continue;
+                }
+                if (op.kind == Image && op.sourceWidth == static_cast<unsigned>(op.w)) {
+                    const auto* src = base + op.offset + (y * op.sourceHeight / op.h) * op.pitch + 2 * left;
+                    if (op.ink > 65535) {
+                        std::memcpy(dst, src, (right - left) * sizeof(*dst));
+                        continue;
+                    }
+                    if (YR::Simd::TryKeyCopy<2>(dst, src, right - left, static_cast<unsigned short>(op.ink))) continue;
+                }
+                for (int x = left; x < right; ++x) {
                     auto& out = row[op.x + x];
                     switch (op.kind) {
                     case Fill: out = static_cast<unsigned short>(op.ink); break;
@@ -131,9 +146,6 @@ struct PageCommands {
                         if (index) out = reinterpret_cast<const unsigned short*>(base + op.palette)[index];
                         break;
                     }
-                    case GrayGlyph:
-                        out = YR::Text::Blend565(out, op.ink, base[op.offset + y * op.pitch + op.skip + x]);
-                        break;
                     case Glyph: {
                         const unsigned bit = x + op.skip;
                         if (base[op.offset + y * op.pitch + bit / 8] & (128 >> (bit % 8)))

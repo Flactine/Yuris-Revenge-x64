@@ -6,6 +6,7 @@
 #include "msanim.h"
 #include "dsurface.h"
 #include "game/gpu_shroud.h"
+#include "simd/planes.h"
 #include "display/dx11_effect_line.h"
 #include "display/gpu_surface_trace.h"
 #include "display/dx11_presenter.h"
@@ -987,6 +988,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    YR::Simd::Initialize("Auto");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");

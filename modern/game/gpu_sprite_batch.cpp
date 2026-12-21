@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "game/gpu_row_snapshot.h"
+#include "game/gpu_alpha_surface.h"
 #include "game/water_impacts.h"
 #include "display/local_light_commands.h"
+#include "display/game_display.h"
 #include "display/lighting_controls.h"
 #include "display/building_shadow.h"
 #include "game/building_shadow.h"
 #include "game/vector_font.h"
+#include "simd/damage.h"
+#include "simd/raster.h"
 #include <bit>
 
 #if defined(YR_DX11_REPLAY_CHECK)
@@ -101,40 +106,17 @@ void Retire_Sidebar_Endpoints()
 template<bool terrain = false>
 void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned count,
     unsigned x, unsigned y, ScenePlaneDamage& dirty, ScenePlanePatches& patches,
-    ScenePlaneRect* content = nullptr)
+    ScenePlaneRect* content = nullptr, bool firstKnown = false)
 {
-    if (!count || !std::memcmp(dest, src, count * sizeof(*dest))) return;
-    constexpr unsigned block = 64 / sizeof(*dest);
-    unsigned left = 0;
-    while (count - left >= block && !std::memcmp(dest + left, src + left, sizeof(*dest) * block)) left += block;
-    while (count - left >= block && !std::memcmp(dest + count - block, src + count - block, sizeof(*dest) * block)) count -= block;
-    while (dest[left] == src[left]) ++left;
-    while (dest[count - 1] == src[count - 1]) --count;
-    const auto replace = [&](unsigned end) {
-        if constexpr (terrain) {
-            if (surfaceWork) surfaceWork->blit.Add(end - left, 1);
-        }
-        std::memcpy(dest + left, src + left, (end - left) * sizeof(*dest));
-        patches.Add(dirty, {x + left, y, x + end, y + 1});
-        if (content) content->Include({x + left, y, x + end, y + 1});
-    };
-    if (!dirty.right || dirty.patches) {
-        // A row can have two distant CPU edits. Inspect only the interior
-        // that would otherwise be copied, skipping equal cache lines in bulk.
-        for (unsigned i = left + 1; count - i >= block; ) {
-            if (std::memcmp(dest + i, src + i, block * sizeof(*dest))) {
-                i += block;
-                continue;
+    YR::Simd::VisitChanges(dest, src, count, firstKnown, !dirty.right || dirty.patches,
+        [&](unsigned left, unsigned end) {
+            if constexpr (terrain) {
+                if (surfaceWork) surfaceWork->blit.Add(end - left, 1);
             }
-            unsigned end = i;
-            while (dest[end - 1] == src[end - 1]) --end;
-            replace(end);
-            i += block;
-            left = static_cast<unsigned>(std::mismatch(src + i, src + count, dest + i).first - src);
-            i = left + 1;
-        }
-    }
-    replace(count);
+            std::memcpy(dest + left, src + left, (end - left) * sizeof(*dest));
+            patches.Add(dirty, {x + left, y, x + end, y + 1});
+            if (content) content->Include({x + left, y, x + end, y + 1});
+        });
 }
 
 bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
@@ -757,6 +739,8 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
         // Only a CPU access or recovery needs these pixels. Each depends
         // on its previous RGB565 value and the legacy divisor is 256.
         const unsigned weight = command.shadeOffset - 1;
+        if (command.width >= 32 && YR::Simd::raster.blend)
+            return YR::Simd::raster.blend(dest, command.width, static_cast<unsigned short>(command.tint), weight);
         const auto channel = [&](unsigned before, unsigned mask) {
             return (((command.tint & mask) * weight + (before & mask) * (255 - weight)) >> 8) & mask;
         };
@@ -768,6 +752,8 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
         return;
     }
     if (command.mode == SceneRasterMode::HudShade) {
+        if (command.width >= 32 && command.tint <= 255 && YR::Simd::raster.blend)
+            return YR::Simd::raster.blend(dest, command.width, 0, 255 - command.tint);
         for (int x = 0; x < command.width; ++x) {
             const auto channel = [&](unsigned mask) { return (((dest[x] & mask) * command.tint) >> 8) & mask; };
             dest[x] = static_cast<unsigned short>(channel(0xf800) | channel(0x07e0) | channel(0x001f));
@@ -784,14 +770,16 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
                 if (!command.tint || color) dest[x] = color;
             }
         } else if (!command.tint) std::memcpy(dest, mask, row.rleSize);
-        else for (int x = 0; x < command.width; ++x) {
-            const unsigned short color = mask[2*x] | (mask[2*x+1] << 8);
-            if (color) dest[x] = color;
+        else if (!YR::Simd::TryKeyCopy<2>(dest, mask, command.width)) {
+            for (int x = 0; x < command.width; ++x) {
+                const unsigned short color = mask[2*x] | (mask[2*x+1] << 8);
+                if (color) dest[x] = color;
+            }
         }
         return;
     }
     if (command.mode == SceneRasterMode::GlyphAlpha) {
-        for (int x = 0; x < command.width; ++x) dest[x] = YR::Text::Blend565(dest[x], command.tint, mask[x]);
+        YR::Text::BlendGlyphRow(dest, mask, command.width, command.tint);
         return;
     }
     if (command.mode == SceneRasterMode::Spotlight) {
@@ -1455,6 +1443,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     FrameCost::Add(FrameCost::PublishedReplays);
     FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(published.commands.size()));
     Trace_Gpu_Path("replay_published", reason, published.commands.size(), 0, 0, access);
+    published.alphaBands = 0; // Software shroud replay can write outside the last sparse bands.
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
@@ -1944,18 +1933,7 @@ void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned shor
 
 std::size_t Neutral_Alpha_Prefix(const unsigned short* pixels, std::size_t count)
 {
-    const auto neutral = _mm_set1_epi16(127);
-    std::size_t i = 0;
-    for (; count - i >= 32; i += 32) {
-        const auto* p = reinterpret_cast<const __m128i*>(pixels + i);
-        const auto a = _mm_or_si128(_mm_xor_si128(_mm_loadu_si128(p), neutral),
-            _mm_xor_si128(_mm_loadu_si128(p + 1), neutral));
-        const auto b = _mm_or_si128(_mm_xor_si128(_mm_loadu_si128(p + 2), neutral),
-            _mm_xor_si128(_mm_loadu_si128(p + 3), neutral));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_or_si128(a, b), _mm_setzero_si128())) != 0xffff) return i;
-    }
-    while (i < count && pixels[i] == 127) ++i;
-    return i;
+    return YR::Simd::PlanePrefix<127>(pixels, count);
 }
 
 // Check only mapped values, including a wrap within a row. Borrowed pointers
@@ -2052,6 +2030,63 @@ void Publish_Depth(PublishedScene& scene, RasterBufferAddress first, const Rect&
     if (content.top >= content.bottom) content = {};
 }
 
+// Only whole-width rows are contiguous in logical order. A zero first
+// address denotes the GPU mask, which has no CPU Alpha plane to inspect.
+void Publish_Alpha(PublishedScene& scene, RasterBufferAddress first, const Rect& planes)
+{
+    const auto& mapped = scene.mapped;
+    auto& damage = scene.changes.alpha;
+    const bool fresh = scene.alpha.empty();
+    const auto previous = fresh ? 0 : scene.alphaBands;
+    scene.alphaBands = 0;
+    const auto pitch = AlphaBuffer->Get_Buffer_Width();
+    const unsigned bandHeight = (unsigned(planes.Height) + 63) / 64;
+    const unsigned bandWords = bandHeight * pitch;
+    RingWritePages pages;
+    const bool watched = first && unsigned(planes.Width) == pitch && AlphaSurface::Read(*AlphaBuffer, pages);
+    int neutralRows = planes.Height;
+    if (watched) {
+        const unsigned visible = pitch * planes.Height;
+        const unsigned size = pitch * AlphaBuffer->Get_Surface()->Get_Height();
+        pages.VisitSpans(AlphaBuffer->Get_Buffer_End(), size, first,
+            [&](const unsigned short* data, unsigned start, unsigned length) {
+                if (start >= visible) return;
+                const unsigned n = (std::min)(length, visible - start);
+                if (Neutral_Alpha_Prefix(data, n) == n) return;
+                const unsigned lo = start / bandWords, hi = (start + n - 1) / bandWords;
+                scene.alphaBands |= (~0ull << lo) & (~0ull >> (63 - hi));
+            });
+        if (scene.alphaBands) neutralRows = int(std::countr_zero(scene.alphaBands) * bandHeight);
+    } else if (first) {
+        neutralRows = Constant_Rows(*AlphaBuffer, first, planes, Neutral_Alpha_Prefix);
+    }
+    if (neutralRows == planes.Height) {
+        // Keep invalidation across missed presents and later mask changes.
+        if (!fresh) damage = {0, 0, scene.width, scene.height};
+        scene.alpha.clear();
+        return;
+    }
+    if (fresh) scene.alpha.assign(std::size_t(scene.width) * scene.height, 127);
+    const auto copy = [&](int y) {
+        const auto start = std::size_t(mapped.Y + y) * scene.width + mapped.X;
+        auto* row = Alpha_Row(reinterpret_cast<unsigned short*>(first), pitch, y);
+        Copy_Plane_Row(scene.alpha.data() + start, *AlphaBuffer, row, planes.Width,
+            mapped.X, mapped.Y + y, damage, scene.alphaPatches);
+    };
+    if (watched && (fresh || previous)) {
+        // Visit old bands once to erase samples that disappeared or moved.
+        for (auto bits = previous | scene.alphaBands; bits; bits &= bits - 1) {
+            const unsigned start = std::countr_zero(bits) * bandHeight;
+            const unsigned end = (std::min)(start + bandHeight, unsigned(planes.Height));
+            for (unsigned y = start; y < end; ++y) copy(y);
+        }
+    } else {
+        // The first capture after a dense frame can still have old edits
+        // anywhere, including the new neutral prefix.
+        for (int y = fresh ? neutralRows : 0; y < planes.Height; ++y) copy(y);
+    }
+}
+
 struct Publication {
     bool retained;
     bool sidebar;
@@ -2123,8 +2158,6 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
         published.water.sunStrength = daylight;
     }
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
-    const auto area = static_cast<std::size_t>(width) * height;
-
     FrameCost::Timer planesCost(FrameCost::PublishPlanes);
     // Keep a complete snapshot for replay and device recovery. Only changed
     // spans are replaced, relative to the last submission (not the last tick).
@@ -2155,6 +2188,7 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
         published.depth.clear();
         published.depthBands = 0;
+        published.alphaBands = 0;
         content = {};
         published.alpha.clear();
         changes.depth = changes.alpha = {0, 0, width, height};
@@ -2162,35 +2196,17 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.mapped = mapped;
     published.outsideMapping = false;
     if (planes.Is_Valid()) {
-        const int left = planes.X + destRect.X - sourceRect.X;
-        const int top = planes.Y + destRect.Y - sourceRect.Y;
         const auto firstZ = DepthBuffer->Get_Buffer_Offset({planes.X, planes.Y - zBounds.Y});
         const auto firstA = mask ? 0 : AlphaBuffer->Get_Buffer_Offset({planes.X, planes.Y - aBounds.Y});
         if (firstZ && (mask || firstA)) {
             mappedZ = firstZ;
             mappedA = firstA;
             Publish_Depth(published, firstZ, planes);
-            const bool implicitAlpha = mask ||
-                Constant_Rows(*AlphaBuffer, firstA, planes, Neutral_Alpha_Prefix) == planes.Height;
-            if (implicitAlpha) {
-                // Retain invalidation across missed presents even if the next
-                // frame switches back to a mutable ring before submission.
-                if (!published.alpha.empty()) changes.alpha = {0, 0, width, height};
-                published.alpha.clear();
-            } else if (published.alpha.empty()) {
-                published.alpha.assign(area, 127);
-            }
-            if (!implicitAlpha) {
-                for (int y = 0; y < planes.Height; ++y) {
-                    const auto start = static_cast<std::size_t>(top + y) * width + left;
-                    auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
-                    Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width,
-                        left, top + y, changes.alpha, published.alphaPatches);
-                }
-            }
+            Publish_Alpha(published, firstA, planes);
         } else {
             published.depth.clear();
             published.depthBands = 0;
+            published.alphaBands = 0;
             content = {};
             published.alpha.clear();
             changes.depth = changes.alpha = {0, 0, width, height};
@@ -2213,7 +2229,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     auto& content = published.depthContent;
     FrameCost::Timer commandsCost(FrameCost::PublishCommands);
     const auto reuse = published.commands.size();
-    const auto prefix = batch.terrain.Prefix();
+    auto prefix = batch.terrain.Prefix();
     const auto prior = retained && prefix.id && prefix.id == published.prefix.id ?
         published.prefix : TerrainStreamPrefix{};
     // Once foreground rows have been removed, the background is append-only.
@@ -2222,7 +2238,10 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         out.resize(keep);
         out.insert(out.end(), in.begin() + keep, in.end());
     };
-    snapshot(published.rows, batch.rows, prior.rows);
+    // A later allocation can fail before the new snapshot is published.
+    published.prefix.rowSnapshotId = published.prefix.previousRowSnapshotId = 0;
+    published.prefix.snapshotRows = published.prefix.matchingRows = 0;
+    PublishSpriteRows(published.rows, batch.rows, prior, prefix);
     snapshot(published.bytes, batch.bytes, prior.words);
     snapshot(published.tables, batch.tables, prior.tables);
     published.prefix = prefix;
@@ -2313,6 +2332,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             reinterpret_cast<RasterBufferAddress>(pending.alpha) != AlphaBuffer->Wrap_Overflow(mappedA +
                 (std::size_t(command.y - mapped.Y) * aBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
             mappedA = 0;
+            published.alphaBands = 0; // An in-bounds command can still read a different ring span.
         }
         if (mappedZ && (mask || mappedA)) continue;
         // A noncanonical command can still reference a live, non-far Z span.
@@ -2349,6 +2369,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
 {
     const auto plan = Begin_Publication(dest, destRect, source, sourceRect, published);
     if (!plan) return;
+    const auto previous = published.prefix;
+    const auto reused = published.commands.size();
     const auto mapping = Publish_Planes(dest, destRect, sourceRect, trackedColor, plan->retained, published);
     Publish_Commands(source, sourceRect, destRect, plan->retained, mapping, published);
 #if defined(YR_DX11_PUBLICATION_CHECK)
@@ -2367,6 +2389,23 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         });
     }
     Publish_Overlays(destRect, plan->sidebar, published);
+    // The forwarding pass already proved one output command per leading
+    // tile. No pixel, command or pointer comparison on the render thread.
+    // A device may have missed several publications, so keep the same id
+    // only if ALL earlier retained slots survived at their original indices.
+    auto& stream = published.prefix;
+    if (plan->leading && stream.id) {
+        assert(reused <= plan->leading && plan->leading <= published.hudStart);
+        stream.commands = unsigned(plan->leading);
+        if (previous.id == stream.id && previous.commandId && reused >= previous.commands) {
+            stream.commandId = previous.commandId;
+        } else {
+            // As with TerrainHistory::New_Stream, only the game thread publishes.
+            static std::uint64_t next = 0;
+            if (++next == 0) ++next;
+            stream.commandId = next;
+        }
+    }
     if (dest == VisibleSurface) batch.terrain.publishedPrefix = plan->leading;
 }
 
@@ -2820,7 +2859,7 @@ SpriteFrameScope::~SpriteFrameScope()
         Map.Flag_To_Redraw(GS_REDRAW_ALL);
     }
     batch.frameActive = false;
-    if (mutex) ReleaseMutex(mutex);
+    if (mutex && !BattleMouseHandoff::Offer(mutex)) ReleaseMutex(mutex);
     if (surfaceWork) {
         surfaceWork->Report();
         surfaceWork = nullptr;
@@ -3425,7 +3464,8 @@ static bool Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
                 unsigned(moved.X + moved.Width), unsigned(moved.Y + moved.Height)});
         }
     }
-    if (!changes.alpha.right && !published.alpha.empty() && !published.shroud.Source() && !Shroud_Deferred())
+    if (!changes.alpha.right && !published.alphaBands && !published.alpha.empty() &&
+        !published.shroud.Source() && !Shroud_Deferred())
         shift(published.alpha.data(), published.width, {0, 0}, ScenePlaneScroll::Alpha);
     changes.scroll = move;
     return (move.planes & ScenePlaneScroll::Color) != 0;
@@ -3447,7 +3487,7 @@ static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigne
             // packed rows. Never compare padding or a neighboring panel.
             const auto* first = in + std::size_t(y) * fromPitch;
             const auto count = std::size_t(destRect.Width) * (packed ? destRect.Height - y : 1);
-            const auto equal = std::size_t(std::mismatch(first, first + count, out + std::size_t(y) * toPitch).first - first);
+            const auto equal = YR::Simd::EqualPrefix(first, out + std::size_t(y) * toPitch, count);
             if (equal == count) {
                 if (packed) break;
                 continue;
@@ -3457,7 +3497,7 @@ static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigne
         }
         Replace_Span<terrain>(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
             destRect.X + x, destRect.Y + y, terrain ? batch.visible.damage : published.changes.color,
-            terrain ? batch.visible.patches : published.colorPatches);
+            terrain ? batch.visible.patches : published.colorPatches, nullptr, world);
     }
 }
 
@@ -3672,6 +3712,7 @@ static void Finish_Software_Repair()
         published.hudStart = published.commands.size();
         published.depth.clear();
         published.alpha.clear();
+        published.alphaBands = 0;
         published.depthContent = {};
         published.shroud.Reset();
         published.prefix = {};

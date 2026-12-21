@@ -991,6 +991,16 @@ struct Pose {
 	BuildingProjection projection;
 	int minutes = -1;
 };
+struct BuildingPose : Pose {
+	Pose future;
+	int lastFrame{};
+	unsigned stable{};
+};
+struct FacadeEntry {
+	FacadeLight light, future;
+	FacadeNormals normals;
+};
+thread_local ShadowSchedule schedule;
 template<typename K,typename V,size_t N>
 struct ShadowCache {
 	std::map<K,V> entries;
@@ -1010,7 +1020,7 @@ struct ShadowCache {
 };
 using ShapePtr=std::shared_ptr<BuildingSilhouette>;
 thread_local ShadowCache<ShadowKey,ShapePtr,256> shapes;
-thread_local ShadowCache<PoseKey,Pose,128> poses;
+thread_local ShadowCache<PoseKey,BuildingPose,128> poses;
 thread_local ShadowCache<ShadowKey,Pose,512> mobilePoses;
 thread_local ShadowCache<ShadowKey,Pose,128> terrainPoses;
 struct AnimationPass {
@@ -1019,7 +1029,7 @@ struct AnimationPass {
 	int x,y;
 };
 thread_local std::unordered_map<const AnimClass*,AnimationPass> shadowPass;
-thread_local ShadowCache<const BuildingTypeClass*,FacadeLight,64> facades;
+thread_local ShadowCache<const BuildingTypeClass*,FacadeEntry,64> facades;
 thread_local uint64_t passId;
 thread_local std::vector<unsigned char> atlas;
 thread_local bool triedAtlas;
@@ -1126,8 +1136,29 @@ static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 	const int clock=sunLight.ShadowMinutes();
 	try {
 		const auto found=facades.entries.find(&type);
-		auto& map=found==facades.entries.end() ? facades.Insert(&type) : found->second;
-		if (map.minutes!=clock || map.opacity!=sunLight.opacity) map.Bake(Depth_For(type),clock,sunLight.opacity);
+		auto& entry=found==facades.entries.end() ? facades.Insert(&type) : found->second;
+		auto& map=entry.light;
+		auto& future=entry.future;
+		const float strength=sunLight.opacity;
+		if (map.minutes!=clock || map.opacity!=strength) {
+			if (future.minutes==clock && future.opacity==strength) {
+				std::swap(map,future);
+			} else {
+				FrameCost::Timer cost(FrameCost::FacadeBake);
+				// First visibility is already expensive. Build the slope cache
+				// only when a later automatic lighting update is actually due.
+				map.Bake(Depth_For(type),clock,strength,&entry.normals);
+			}
+		} else if (schedule.facade && !map.gain.empty() &&
+			(future.minutes!=schedule.next || future.opacity!=strength)) {
+			schedule.facade=false;
+			FrameCost::Timer cost(FrameCost::FacadeWarm);
+			try {
+				const auto depth=Depth_For(type);
+				if (entry.normals.index.empty()) entry.normals.Prepare(depth);
+				future.Bake(depth,schedule.next,strength,&entry.normals);
+			} catch (const std::bad_alloc&) { future.minutes=-1; }
+		}
 		if (!map.gain.empty()) return {&map,x+map.x,y+map.y};
 	} catch (const std::bad_alloc&) {}
 	return {};
@@ -1148,7 +1179,7 @@ FacadeView Animation_Facade(const AnimClass* anim)
 	const auto& a=it->second;
 	return Facade_For(*a.type,a.x,a.y);
 }
-void Begin_Building_Shadows() { ++passId; }
+void Begin_Building_Shadows() { ++passId; schedule.Begin(sunLight); }
 void Forget_Animation_Shadow(const AnimClass* anim) { shadowPass.erase(anim); }
 bool Replaces_Animation_Shadow(const AnimClass* anim)
 {
@@ -1158,6 +1189,7 @@ bool Replaces_Animation_Shadow(const AnimClass* anim)
 }
 void Clear_Building_Shadows()
 {
+	schedule={};
 	shapes.Clear();
 	poses.Clear();
 	mobilePoses.Clear();
@@ -1386,18 +1418,38 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 	if (sunLight.opacity<=0) return;
 	const auto found=poses.entries.find(key);
 	auto& cached=found==poses.entries.end() ? poses.Insert(key) : found->second;
-	auto& p=cached.projection;
 	const int minutes=sunLight.ShadowMinutes();
-	if (cached.minutes!=minutes) {
-		cached.minutes=-1;
-		// An intact idle atlas can only supply depths for occupied pixels.
-		// Construction and sale frames use their own changing silhouettes.
+	auto project=[&](Pose& pose,int clock) {
+		pose.minutes=-1;
+		auto& p=pose.projection;
 		const auto depth=buildup ? BuildingDepth{} : Depth_For(*b.Class);
-		if (!p.Project(*body,minutes,{parts.data(),count},depth) &&
-			!p.Project(*body,minutes)) return;
-		cached.minutes=minutes;
+		if (!p.Project(*body,clock,{parts.data(),count},depth) &&
+			!p.Project(*body,clock)) return false;
+		pose.minutes=clock;
+		return true;
+	};
+	// Count distinct consecutive frames, not instances or repeated paints.
+	if (!cached.stable || cached.lastFrame!=schedule.frame) {
+		cached.stable=static_cast<long long>(cached.lastFrame)+1==schedule.frame ?
+			(std::min)(cached.stable+1,3u) : 1u;
+		cached.lastFrame=schedule.frame;
 	}
-	Blit_Shadow(surface,TacticalRect,point,-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),p);
+	if (cached.minutes!=minutes) {
+		if (cached.future.minutes==minutes) {
+			std::swap(static_cast<Pose&>(cached),cached.future);
+		} else {
+			FrameCost::Timer cost(FrameCost::ShadowProject);
+			if (!project(cached,minutes)) return;
+		}
+	} else if (schedule.pose && !buildup && cached.stable>=3 && cached.future.minutes!=schedule.next) {
+		// Borrow the existing parts only within this draw. The future buffer
+		// owns its mask, never a building, SHP, depth pointer or attachment.
+		schedule.pose=false;
+		FrameCost::Timer cost(FrameCost::ShadowWarm);
+		try { project(cached.future,schedule.next); }
+		catch (const std::bad_alloc&) { cached.future.minutes=-1; }
+	}
+	Blit_Shadow(surface,TacticalRect,point,-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),cached.projection);
 }
 } // namespace YR::Display
 

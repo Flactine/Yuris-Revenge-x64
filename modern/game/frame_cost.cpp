@@ -7,6 +7,8 @@
 #include "draw_sampler.h"
 #include <cwchar>
 #include <map>
+#include <memory>
+#include <new>
 #include <string>
 #include <vector>
 #include "save_cost.h"
@@ -45,7 +47,8 @@ constexpr const char* names[] = {
     "raster_upload", "raster_dispatch", "save_capture", "save_policy", "save_objects", "save_checkpoint",
     "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
     "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact",
-    "building_replay", "other_replay", "raster_shroud"
+    "building_replay", "other_replay", "raster_shroud", "raster_upload_commands", "raster_upload_rows",
+    "raster_upload_art", "raster_upload_bins", "facade_bake", "shadow_project", "facade_warm", "shadow_warm"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -67,7 +70,7 @@ constexpr const char* counters[] = {
     "borrow_busy", "borrow_recovered", "borrow_timeout", "primary_busy", "source_failed", "draw_skipped", "shake_frames",
     "terrain_pressure", "terrain_compactions", "terrain_commands", "terrain_growth", "terrain_rows", "terrain_words",
     "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words",
-    "peak_other_rtti", "peak_other_us", "indexed_depth_queued"
+    "peak_other_rtti", "peak_other_us", "indexed_depth_queued", "raster_row_bytes"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 // The optional extension log shares timestamps with the independent CSV capture.
@@ -204,16 +207,66 @@ struct Report {
         measured[stage / 64] |= 1ull << (stage % 64);
     }
     unsigned frame{};
-    SlowFrame slow[128]{};
-    unsigned used{};
     wchar_t details[MAX_PATH + 16]{};
     wchar_t files[MAX_PATH + 16]{};
     wchar_t cadence[MAX_PATH + 16]{};
     // Keep individual HUD intervals, including those below the slow-frame cutoff.
     // Encode a fixed number of fields at frame close, then issue one block write.
     static constexpr unsigned RowBytes = 38 * 11;
-    char intervals[1800 * RowBytes];
-    size_t intervalBytes{};
+    // Only the capture thread owns live. The worker sees a sealed batch
+    // with copied names and counters, never pointers into the scenario.
+    struct Batch {
+        SlowFrame slow[128]{};
+        unsigned used{};
+        char intervals[1800 * RowBytes];
+        size_t intervalBytes{};
+        Distribution data[3][Count]{};
+        unsigned number{};
+    };
+    Batch initial;
+    std::unique_ptr<Batch> extra;
+    Batch* live = &initial;
+    Batch* pendingBatch{};
+    PTP_WORK writer{};
+    bool writing{};
+    void Drain() {
+        if (writing) {
+            WaitForThreadpoolWorkCallbacks(writer, FALSE);
+            writing = false;
+        }
+    }
+    static void CALLBACK WritePending(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+        auto& self = *static_cast<Report*>(context);
+        auto& batch = *self.pendingBatch;
+        self.WriteDetails(batch);
+        if (batch.number) {
+            self.WriteCadence(batch);
+            self.WriteSummary(batch);
+            batch.number = 0;
+        }
+    }
+    void Dispatch(bool checkpoint) {
+        Drain(); // one outstanding work item, never an unbounded IO queue
+        if (!writer) {
+            WriteDetails(*live);
+            if (checkpoint) {
+                WriteCadence(*live);
+                WriteSummary(*live);
+            }
+            return;
+        }
+        if (checkpoint) {
+            std::swap(live, pendingBatch);
+        } else {
+            // The slow-frame array can fill before the 1800-frame checkpoint.
+            // Leave timing distributions and cadence in the current batch.
+            std::copy_n(live->slow, live->used, pendingBatch->slow);
+            pendingBatch->used = live->used;
+            live->used = 0;
+        }
+        writing = true;
+        SubmitThreadpoolWork(writer);
+    }
     long long lastPresent{};
     bool hudTick{};
 
@@ -222,7 +275,9 @@ struct Report {
         const auto us = s == HudInterval ? ticks[s] : ticks[s] * 1000000 / frequency;
         return static_cast<unsigned>((std::min)(us, static_cast<long long>(UINT_MAX)));
     }
-    void WriteCadence() {
+    void WriteCadence(Batch& batch) const {
+        auto& intervals = batch.intervals;
+        auto& intervalBytes = batch.intervalBytes;
         if (!intervalBytes) return;
         FILE* out = nullptr;
         YR::DebugLog::Section block;
@@ -245,7 +300,12 @@ struct Report {
         OutputDebugStringA("YR_X64_FRAME_COST: cannot append cadence report\n");
     }
     void AppendCadence() {
-        if (intervalBytes + RowBytes > sizeof(intervals)) WriteCadence();
+        auto& intervals = live->intervals;
+        auto& intervalBytes = live->intervalBytes;
+        if (intervalBytes + RowBytes > sizeof(intervals)) {
+            Drain();
+            WriteCadence(*live);
+        }
         char* next = intervals + intervalBytes;
         const auto append = [&](unsigned value) {
             next = std::to_chars(next, std::end(intervals), value).ptr;
@@ -286,7 +346,6 @@ struct Report {
     }
     FileSample pending[8]{};
     unsigned fileCount{};
-    Distribution data[3][Count]{};
     unsigned group{};
     unsigned match{};
     unsigned sampledBatch = ~0u;
@@ -305,6 +364,11 @@ struct Report {
                 frequency=hz.QuadPart;
                 unified=true;
                 untilFlush=600;
+                extra.reset(new (std::nothrow) Batch);
+                if (extra) {
+                    pendingBatch = extra.get();
+                    writer = CreateThreadpoolWork(WritePending, this, nullptr);
+                }
             }
             return;
         }
@@ -346,8 +410,8 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[8192];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",raster_shroud_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v14.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",shadow_warm_us,dirty_rects,"))
+                    swprintf_s(details, L"%ls.slow-v16.csv", path);
                 std::fclose(old);
             }
             if (_wfopen_s(&old, cadence, L"r") == 0) {
@@ -406,11 +470,14 @@ struct Report {
         if (!unified) std::fclose(out);
         fileCount = 0;
     }
-    void WriteDetails() {
+    void WriteDetails(Batch& batch) const {
+        auto& slow = batch.slow;
+        auto& used = batch.used;
         if (!used) return;
         FILE* out = nullptr;
         YR::DebugLog::Section block;
         if (unified ? !(out=block.Open("long-frames")) : _wfopen_s(&out, details, L"a") != 0) {
+            used = 0;
             OutputDebugStringA("YR_X64_FRAME_COST: cannot append long frames\n");
             return;
         }
@@ -444,7 +511,11 @@ struct Report {
         if (!unified) std::fclose(out);
         used = 0;
     }
-    ~Report() { Flush(); }
+    void WriteSummary(Batch& batch) const;
+    ~Report() {
+        Flush();
+        if (writer) CloseThreadpoolWork(writer);
+    }
 };
 Report* report;
 Report& Stats() {
@@ -682,14 +753,14 @@ void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexP
     }
 }
 SceneSample CaptureScene() {
-    return {report->match, report->frame, report->used};
+    return {report->match, report->frame, report->live->used};
 }
 void RecordScene(SceneSample sample, unsigned us) {
     // The query finishes later. Never charge the receiving frame or the next match.
     if (!report || sample.batch != report->match) return;
-    report->data[Group(sample.frame)][GpuScene].Record(us);
-    if (sample.slot < report->used && report->slow[sample.slot].frame == sample.frame)
-        report->slow[sample.slot].us[GpuScene] = us;
+    report->live->data[Group(sample.frame)][GpuScene].Record(us);
+    if (sample.slot < report->live->used && report->live->slow[sample.slot].frame == sample.frame)
+        report->live->slow[sample.slot].us[GpuScene] = us;
 }
 void RecordAudioMiss(int id, long long start) {
     if (!start || !active) return;
@@ -740,8 +811,8 @@ void Finish() {
     if (r.hudTick) r.AppendCadence();
     SlowFrame* detail = nullptr;
     if ((r.Micros(FrameSpan) > SlowUs || r.Micros(HudInterval) > SlowUs ||
-        r.Micros(PresentInterval) > SlowUs) && r.used < std::size(r.slow)) {
-        detail = &r.slow[r.used++];
+        r.Micros(PresentInterval) > SlowUs) && r.live->used < std::size(r.live->slow)) {
+        detail = &r.live->slow[r.live->used++];
         *detail = {};
         detail->batch = r.match + 1;
         detail->frame = r.frame;
@@ -765,7 +836,7 @@ void Finish() {
         while (bits) {
             const auto s = static_cast<Stage>(word * 64 + std::countr_zero(bits));
             const unsigned us = r.Micros(s);
-            r.data[r.group][s].Record(us);
+            r.live->data[r.group][s].Record(us);
             if (detail) detail->us[s] = us;
             r.ticks[s] = 0;
             bits &= bits - 1;
@@ -773,10 +844,13 @@ void Finish() {
     }
     std::fill_n(metrics, MetricCount, 0u);
     if (r.fileCount) r.WriteFiles();
-    if (detail && r.used == std::size(r.slow)) r.WriteDetails();
+    if (detail && r.live->used == std::size(r.live->slow) && r.untilFlush != 1) r.Dispatch(false);
     if (r.untilFlush && --r.untilFlush == 0) {
         r.untilFlush = 1800;
-        Flush();
+        if (diagnostics.Enabled()) diagnostics.Emit(GetTickCount64());
+        if (YR::DebugLog::flushAudio) YR::DebugLog::flushAudio();
+        r.live->number = ++r.match;
+        r.Dispatch(true);
     }
 }
 void Flush() {
@@ -784,29 +858,39 @@ void Flush() {
     if (!report || !report->frequency) return;
     if (active) Finish();
     if (YR::DebugLog::flushAudio) YR::DebugLog::flushAudio();
-    YR::DebugLog::Section block;
-    report->WriteDetails();
+    // Explicit flush is a barrier before rotation, result publication or exit.
+    report->Drain();
     report->WriteFiles();
-    report->WriteCadence();
+    auto& batch = *report->live;
+    report->WriteDetails(batch);
+    report->WriteCadence(batch);
+    batch.number = report->match + 1;
+    report->WriteSummary(batch);
+    if (batch.number) ++report->match;
+}
+
+void Report::WriteSummary(Batch& batch) const {
+    YR::DebugLog::Section block;
     FILE* file = nullptr;
     for (unsigned g = 0; g < 3; ++g) {
         for (int i = 0; i < Count; ++i) {
-            auto& d = report->data[g][i];
+            auto& d = batch.data[g][i];
             if (!d.samples) continue;
             if (!file) {
-                if (report->unified ? !(file=block.Open("frame-cost")) : _wfopen_s(&file, report->path, L"a") != 0) {
+                if (unified ? !(file=block.Open("frame-cost")) : _wfopen_s(&file, path, L"a") != 0) {
                     OutputDebugStringA("YR_X64_FRAME_COST: cannot append report\n");
+                    for (auto& groupData : batch.data) for (auto& item : groupData) item = {};
                     return;
                 }
                 fseek(file, 0, SEEK_END);
-                if (report->unified || ftell(file) == 0) std::fputs(Header, file);
-                ++report->match;
+                if (unified || ftell(file) == 0) std::fputs(Header, file);
             }
-            fprintf(file, "%lu,%u,%s,%s,%u,%llu,%u,%u,%u\n", GetCurrentProcessId(), report->match, groups[g], names[i], d.samples,
+            fprintf(file, "%lu,%u,%s,%s,%u,%llu,%u,%u,%u\n", GetCurrentProcessId(), batch.number, groups[g], names[i], d.samples,
                     d.total / d.samples, d.Percentile(95), d.Percentile(99), d.worst);
             d = {};
         }
     }
-    if (file && !report->unified) fclose(file);
+    if (!file) batch.number = 0;
+    if (file && !unified) fclose(file);
 }
 }

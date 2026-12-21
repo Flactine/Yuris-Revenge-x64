@@ -2,6 +2,8 @@
 #include "dx11_presenter.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
+#include "../game/performance_hud.h"
+#include <chrono>
 #endif
 
 #include "dx11_frame_renderer.h"
@@ -19,6 +21,21 @@ namespace YR::Display {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+HRESULT SubmitFrame(IDXGISwapChain& chain)
+{
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    auto& sample = PerfHud::presentation;
+    if (sample.drawing && sample.stamp < 0) {
+        using namespace std::chrono;
+        const auto start = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+        const HRESULT status = chain.Present(1, 0);
+        sample.Submitted(start, status == S_OK);
+        return status;
+    }
+#endif
+    return chain.Present(1, 0);
+}
 
 HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID3D11DeviceContext** context)
 {
@@ -379,7 +396,7 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
     if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
     FrameCost::Timer present_cost(FrameCost::Present);
 #endif
-    return swapChain->Present(1, 0);
+    return SubmitFrame(*swapChain.Get());
 }
 
 HRESULT Dx11Presenter::Redraw()
@@ -417,7 +434,7 @@ HRESULT Dx11Presenter::Redraw()
     if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
     FrameCost::Timer present_cost(FrameCost::Present);
 #endif
-    return state->swapChain->Present(1, 0);
+    return SubmitFrame(*state->swapChain.Get());
 }
 
 bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept

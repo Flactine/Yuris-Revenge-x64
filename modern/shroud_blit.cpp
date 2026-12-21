@@ -9,6 +9,7 @@
 #include "abuffer.h"
 #include "msanim.h"
 #include "shroud_blit.h"
+#include "simd/raster.h"
 
 namespace {
 
@@ -17,6 +18,11 @@ thread_local const Raster::ShroudMaskScope* activeMask = nullptr;
 template<Raster::ShroudOp op>
 void WriteAlphaSpan(unsigned short* dest, const unsigned char* source, std::size_t count)
 {
+    // SHP pixels are separate from the alpha ring. Respect the ring seam.
+    if (count >= 32) {
+        const auto stamp = op == Raster::ShroudOp::Replace ? YR::Simd::raster.replace : YR::Simd::raster.darken;
+        if (stamp) return stamp(dest, source, count);
+    }
     for (std::size_t i = 0; i < count; ++i) {
         if constexpr (op == Raster::ShroudOp::Replace) {
             if (source[i] != 0xFE) {

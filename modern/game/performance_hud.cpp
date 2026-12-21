@@ -236,6 +236,7 @@ struct Sampler {
 };
 Mode mode = Mode::Hidden;
 Frames frames;
+std::int64_t lastInput = -1;
 Sampler sampler;
 std::int64_t nextSample = 0;
 Panel panel;
@@ -247,6 +248,8 @@ const Panel& Read() { return panel; }
 
 void Pause()
 {
+    lastInput = -1;
+    presentation.Take();
     frames.last = -1;
     sampler.reset = true;
     changed = true;
@@ -271,8 +274,18 @@ std::int64_t Tick(double target)
 {
     using namespace std::chrono;
     const auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
-    const auto interval = frames.last >= 0 && now > frames.last ? now - frames.last : 0;
-    const bool refresh = frames.Sample(now);
+    const auto interval = lastInput >= 0 && now > lastInput ? now - lastInput : 0;
+    lastInput = now;
+#if defined(YR_X64_DX11)
+    // A missed submission leaves the previous baseline intact. The next
+    // successful present includes that gap, even if logic kept advancing.
+    const auto stamp = presentation.Take();
+    constexpr const char* clockName = "present";
+#else
+    const auto stamp = now;
+    constexpr const char* clockName = "input";
+#endif
+    const bool refresh = stamp >= 0 && frames.Sample(stamp);
     if (mode == Mode::Hardware || DebugLog::enabled) {
         if (changed) {
             nextSample = frames.elapsed;
@@ -283,11 +296,11 @@ std::int64_t Tick(double target)
             WideCharToMultiByte(CP_UTF8,0,sampler.adapter.Description,-1,gpu,sizeof gpu,nullptr,nullptr);
             const auto& load = sampler.result;
             DebugLog::Write("process: fps=%.2f avg_fps=%.2f low_1pct=%.2f target=%.2f cpu_pct=%.2f "
-                "working_set_mib=%.2f gpu_pct=%.2f cpu=\"%s\" gpu=\"%s\" "
+                "working_set_mib=%.2f gpu_pct=%.2f fps_clock=%s cpu=\"%s\" gpu=\"%s\" "
                 "bloom=%d water=%d reflections=%.2f local_lights=%d daylight=%d shadows=%d time_min=%d "
                 "relief=%.2f terrain_ao=%.2f clouds=%.2f voxel_gloss=%.2f smaa=%d",
                 frames.fps, frames.Average(), frames.Low(), target, load.cpu,
-                load.workingSet / 1048576.0, load.gpu, Get_CPU_Type_Name(), gpu,
+                load.workingSet / 1048576.0, load.gpu, clockName, Get_CPU_Type_Name(), gpu,
                 int(Display::bloomSettings.enabled.load()), int(Display::waterSettings.enabled.load()),
                 Display::waterSettings.reflection.load(), int(Display::lightingPanel.local),
                 int(Display::sunLight.enabled), int(Display::sunLight.shadows), Display::sunLight.minutes,

@@ -227,10 +227,16 @@ bool BalanceCheck(Pair& pair)
 bool Verify(Pair& pair)
 {
     Output ref, out;
+    std::vector<std::uint16_t> compact;
+    std::vector<CommandBin> bins;
     Cursors scratch;
     const auto test = [&](unsigned w, unsigned h, const Commands& c, bool init) {
         Grid grid(w, h);
         CHECK(Baseline(grid, c, ref, init));
+        CHECK(Serial(grid, c, bins, compact, [](unsigned, const auto&) { return true; }));
+        CHECK(std::equal(compact.begin(), compact.end(), ref.indices.begin(), ref.indices.end()));
+        CHECK(std::equal(bins.begin(), bins.end(), ref.bins.begin(), ref.bins.end(),
+            [](CommandBin a, CommandBin b) { return a.first == b.first && a.count == b.count; }));
         const auto cut = static_cast<unsigned>(c.size() / 2);
         const auto mode = Partition(pair, grid, c, init, out, scratch, cut);
         const bool parallel = pair.Enabled() && c.size() > 1 && grid.size <= Cursors::Limit;
@@ -272,6 +278,14 @@ bool Verify(Pair& pair)
     CHECK(Serial(grid, special, ref.bins, ref.indices, [&](unsigned i, const auto&) { return seen++ == i; }));
     CHECK(seen == 5 && ref.indices.size() == 2 && ref.indices[0] == 0 && ref.indices[1] == 4);
     CHECK(!Serial(grid, special, ref.bins, ref.indices, [](unsigned i, const auto&) { return i != 1; }));
+    const auto accept = [](unsigned, const auto&) { return true; };
+    CHECK(Serial(grid, special, bins, compact, accept));
+    CHECK(compact.size() == 2 && compact[0] == 0 && compact[1] == 4);
+    Commands dense(65537, SpriteRasterCommand{0,0,1,1});
+    CHECK(Serial(grid, std::span(dense).first(65536), bins, compact, accept));
+    CHECK(bins.front().count == 65536 && compact.back() == 65535);
+    CHECK(!Serial(grid, dense, bins, compact, accept));
+    CHECK(Serial(grid, dense, ref.bins, ref.indices, accept) && ref.indices.back() == 65536);
     std::stop_source cancelled;
     cancelled.request_stop();
     scratch.schedule.commands = 8192;
@@ -430,6 +444,45 @@ bool Measure(const char* mode, unsigned trial, unsigned n, std::size_t refs, uns
     return true;
 }
 
+// Alternate two independently generated layouts. Include counting, resizing,
+// ordered fill and work classification, but no driver calls or input generation.
+bool BenchmarkWidths()
+{
+    std::puts("mode,trial,commands,indices,samples,p50_us,p95_us,p99_us,process_cpu_us_per_run,parallel_batches");
+    const Grid grid(1920, 1080);
+    for (const auto n : {2048u, 8192u, 32768u}) {
+        const Commands frames[] = {Generate(1920, 1080, n, 96, 382), Generate(1920, 1080, n, 96, 383)};
+        std::vector<std::uint16_t> compact;
+        std::vector<unsigned> wide;
+        std::vector<CommandBin> bins;
+        RasterWork work;
+        unsigned frame = 0;
+        auto run = [&](auto& indices) {
+            work = {};
+            return Serial(grid, frames[frame++ % 2], bins, indices, [&](unsigned, const auto& c) {
+                work.Include(c, false);
+                return true;
+            });
+        };
+        auto narrowRun = [&] { return run(compact); };
+        auto wideRun = [&] { return run(wide); };
+        CHECK(narrowRun());
+        const auto firstRefs = compact.size();
+        CHECK(narrowRun());
+        const auto refs = (firstRefs + compact.size()) / 2;
+        for (int i = 0; i < 6; ++i) CHECK(narrowRun() && narrowRun() && wideRun() && wideRun());
+        for (unsigned trial = 0; trial < 8; ++trial) {
+            for (unsigned step = 0; step < 2; ++step) {
+                CHECK((trial + step) % 2
+                    ? Measure("serial32", trial, n, refs, 200, wideRun, 0)
+                    : Measure("serial16", trial, n, refs, 200, narrowRun, 0));
+            }
+            CHECK(work.direct && std::equal(compact.begin(), compact.end(), wide.begin(), wide.end()));
+        }
+    }
+    return true;
+}
+
 bool Benchmark(Pair& pair)
 {
     CHECK(pair.Enabled());
@@ -549,12 +602,13 @@ bool Replay(Pair& pair, const char* path)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--bench-widths") return BenchmarkWidths() ? 0 : 1;
     Pair pair;
     if (argc == 3 && std::string_view(argv[1]) == "--replay") return Replay(pair, argv[2]) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--bench") return Benchmark(pair) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--profile") return Profile(pair) ? 0 : 1;
     if (argc != 1) {
-        std::fputs("usage: yr_parallel_bins_check [--bench | --profile | --replay FILE]\n", stderr);
+        std::fputs("usage: yr_parallel_bins_check [--bench | --bench-widths | --profile | --replay FILE]\n", stderr);
         return 2;
     }
     Pair serial(false);

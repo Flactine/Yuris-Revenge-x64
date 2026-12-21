@@ -633,8 +633,8 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 			for (int row = clipped.Top; row <= clipped.Bottom; ++row) {
 				auto* dst = reinterpret_cast<unsigned short*>(pGraphBuffer) + row * PitchDiv2;
 				const auto* src = data + (row - y) * pitch;
-				for (int col = clipped.Left; col <= clipped.Right; ++col)
-					dst[col] = YR::Text::Blend565(dst[col], color, src[col - x]);
+				YR::Text::BlendGlyphRow(dst + clipped.Left, src + (clipped.Left - x),
+					clipped.Right - clipped.Left + 1, color);
 			}
 		}
 		return State_2C + width + x;

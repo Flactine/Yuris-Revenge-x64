@@ -170,6 +170,27 @@ struct Fixture {
         borrower.join();
         ReleaseMutex(DAT_00B78168);
         if (!refused) return false;
+        const auto available=[] {
+            bool got=false;
+            std::thread poll([&] { got=bool(WindowPresentation::FrameMutex(DAT_00B78168)); });
+            poll.join();
+            return got;
+        };
+        if (BattleMouseHandoff::Offer(DAT_00B78168)) return false;
+        for (bool paint : {false,true}) {
+            {
+                BattleMouseHandoff local(true);
+                if (WaitForSingleObject(DAT_00B78168,0)!=WAIT_OBJECT_0 ||
+                    !BattleMouseHandoff::Offer(DAT_00B78168) || available()) return false;
+                if (paint) {
+                    allowBattleBorrowRetry=true;
+                    bool locked=false;
+                    if (!Read_Window_Frame([&](const auto&) { locked=!available(); }) ||
+                        !locked || !available()) return false;
+                }
+            }
+            if (!available()) return false;
+        }
         allowBattleBorrowRetry = true;
         if (!Read_Window_Frame([](const auto&) {}) || allowBattleBorrowRetry) return false;
         PaletteClass palette(RGBClass(0, 0, 0));

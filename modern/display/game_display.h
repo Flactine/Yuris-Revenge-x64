@@ -24,6 +24,37 @@ bool Handle_Game_Present_Timer(HWND window, WPARAM timer);
 // unrelated paints must never wait for the polling thread.
 inline thread_local bool allowBattleBorrowRetry = false;
 
+// Bridge only the synchronous local Render -> WM_PAINT gap. Transfer the
+// existing recursive mutex acquisition, never a surface or cursor pointer.
+// Nested paints cannot take the outer render's handoff.
+class BattleMouseHandoff {
+    inline static thread_local BattleMouseHandoff* current{};
+    HANDLE held{};
+public:
+    explicit BattleMouseHandoff(bool local) noexcept {
+        if (local && !current) current=this;
+    }
+    BattleMouseHandoff(const BattleMouseHandoff&)=delete;
+    BattleMouseHandoff& operator=(const BattleMouseHandoff&)=delete;
+    static bool Offer(HANDLE mutex) noexcept {
+        if (!current || current->held || !mutex) return false;
+        current->held=mutex;
+        return true;
+    }
+    static void Borrowed(HANDLE mutex) noexcept {
+        if (current && mutex && current->held==mutex) {
+            current->held=nullptr;
+            ReleaseMutex(mutex);
+        }
+    }
+    ~BattleMouseHandoff() {
+        if (current==this) {
+            current=nullptr;
+            if (held) ReleaseMutex(held); // no paint, focus loss or interrupted frame
+        }
+    }
+};
+
 // The main window thread owns both the input message pump and presentation.
 class BattlePresentScope {
     HWND window{};
@@ -32,6 +63,7 @@ public:
     BattlePresentScope(const BattlePresentScope&) = delete;
     BattlePresentScope& operator=(const BattlePresentScope&) = delete;
     ~BattlePresentScope();
+    bool Local() const noexcept { return window!=nullptr; }
     void Present() const;
 };
 void Prepare_Game_Dialog_Window();

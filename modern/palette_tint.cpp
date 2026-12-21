@@ -3,6 +3,7 @@
 // Derived from the ADJUST_COLOR macro in src/winasm.asm. EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "palette_tint.h"
+#include "simd/raster.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -46,6 +47,15 @@ void WritePalette(const PaletteClass& palette, unsigned short* translator,
     if constexpr (Mmx) {
         tint = {MmxFactor(tint.red), MmxFactor(tint.green), MmxFactor(tint.blue)};
         intensity = MmxFactor(intensity);
+        if constexpr (RedBits == 5 && GreenBits == 6 && BlueBits == 5) {
+            static_assert(sizeof(RGBClass) == 3 && PaletteClass::COLOR_COUNT == 256);
+            if (const auto tint565 = YR::Simd::raster.tint) {
+                tint565(reinterpret_cast<const unsigned char*>(&palette[0]), translator, mask,
+                    {static_cast<short>(tint.red), static_cast<short>(tint.green),
+                     static_cast<short>(tint.blue), static_cast<short>(intensity)});
+                return;
+            }
+        }
     }
     const Tint untinted{intensity, intensity, intensity};
     translator[0] = 0;

@@ -166,8 +166,8 @@ YR::Display::CursorView YR::Display::Get_Game_Cursor() noexcept
 
 bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 {
-	// The mouse worker can acquire the mutex just as SpriteFrameScope releases
-	// it. Give it one short turn only on the main loop's post-render paint.
+	// A local post-render paint normally owns the recursive mutex already.
+	// Preserve the bounded retry when rendering had no hardware sprite scope.
 	const bool retry = YR::Display::allowBattleBorrowRetry;
 	YR::Display::allowBattleBorrowRetry = false;
 	WindowPresentation::FrameMutex mouse(DAT_00B78168);
@@ -182,6 +182,8 @@ bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 		}
 		FrameCost::Add(FrameCost::BorrowRecovered);
 	}
+	// Leave the inner RAII lock as the sole owner through texture upload.
+	if (retry) YR::Display::BattleMouseHandoff::Borrowed(DAT_00B78168);
 
 	const auto* surface = static_cast<const DSurface*>(VisibleSurface);
 	if (!surface || !surface->Uses_Window_Presentation() || surface->Is_Direct_Draw()) return false;

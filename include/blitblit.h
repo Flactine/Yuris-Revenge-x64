@@ -13,6 +13,10 @@
 #include "zbuffer.h"
 
 #include <cstring>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "simd/raster.h"
+#include <type_traits>
+#endif
 
 template<class T>
 class BlitPlain : public Blitter {
@@ -68,6 +72,9 @@ class BlitTrans : public Blitter {
 	private:
 		static void CopyRow(void* dest, const void* source, int length, bool reverse)
 		{
+			if constexpr (std::is_same_v<T, unsigned char> || std::is_same_v<T, unsigned short>) {
+				if (YR::Simd::TryKeyCopy<sizeof(T)>(dest, source, length)) return;
+			}
 			auto* target = static_cast<unsigned char*>(dest);
 			const auto* input = static_cast<const unsigned char*>(source);
 			for (int i = 0; i < length; ++i) {

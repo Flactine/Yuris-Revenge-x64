@@ -30,6 +30,7 @@
 #include "display/local_lights.h"
 #include "display/water_settings.h"
 #include "display/building_shadow.h"
+#include "simd/planes.h"
 #include "game/building_shadow.h"
 
 #include <string>
@@ -434,7 +435,17 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         batch.rows.size(), batch.bytes.size(), 1000.0 * (after.QuadPart - before.QuadPart) / frequency.QuadPart);
     CHECK(!Begin_Terrain_Frame(view, false));
     const auto seed = batch.pending.front();
-    batch.pending.resize(batch.terrain.initialCommands + TerrainHistory::MaxExtraCommands + 1, seed);
+    TerrainHistory testBudget{};
+    testBudget.initialCommands=500;
+    CHECK(testBudget.GrowthLimit()==1024);
+    testBudget.initialCommands=2700;
+    CHECK(testBudget.GrowthLimit()==1350);
+    testBudget.New_Stream();
+    CHECK(testBudget.GrowthLimit()==1350);
+    CHECK(batch.terrain.GrowthLimit()==TerrainHistory::MaxExtraCommands);
+    batch.pending.resize(batch.terrain.initialCommands + TerrainHistory::MaxExtraCommands, seed);
+    CHECK(!batch.terrain.Pressure(batch));
+    batch.pending.push_back(seed);
     CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth);
     batch.terrain.Save(batch, &tile, &composite, view);
     CHECK(!batch.terrain.tile);
@@ -1662,15 +1673,19 @@ struct Fixture {
         CHECK(publish(initial) && published.prefix.id != prior);
         const auto stream = published.prefix;
         CHECK(stream.id && stream.rows == rows && stream.words && stream.tables);
+        CHECK(stream.commandId && stream.commands == batch.terrain.forwarded && stream.commands);
         CHECK(!Begin_Terrain_Frame(View, false) && batch.rows.size() == rows && batch.pending.size() == 2);
         CHECK(blit() && publish(initial));
         CHECK(published.prefix.id == stream.id && published.prefix.rows == rows);
+        CHECK(published.prefix.commandId == stream.commandId && published.prefix.commands == stream.commands);
         CHECK(batch.terrain.publishedPrefix && batch.terrain.forwarded == batch.terrain.publishedPrefix);
         // Removing the foreground cannot disturb the earlier terrain prefix.
         CHECK(!Begin_Terrain_Frame(View, false) && blit());
         CHECK(Try_Queue_Fill(*CompositeSurface, {12, 10, 1, 1}, 0x7be0));
         CHECK(publish(withForeground));
+        CHECK(published.prefix.commandId == stream.commandId && published.prefix.commands == stream.commands);
         CHECK(!Begin_Terrain_Frame(View, false) && blit() && publish(initial));
+        CHECK(published.prefix.commandId == stream.commandId);
         auto* oldTile = TileSurface;
         const auto pan = [&](int dx, int dy, const Pixels& expected, bool clippedEdge = false) {
             constexpr unsigned remaining = 2;
@@ -1692,7 +1707,9 @@ struct Fixture {
             CHECK(clippedEdge ? batch.rows.size() > rows : batch.rows.size() == rows);
             CHECK(batch.pending.front().dest == TileSurface);
             CHECK(!batch.terrain.publishedPrefix);
+            const auto beforePan = published.prefix.commandId;
             CHECK(publish(expected));
+            CHECK(!published.prefix.commands || published.prefix.commandId != beforePan);
             return true;
         };
         CHECK(pan(5, 2, moved) && TileSurface != oldTile);
@@ -1953,9 +1970,15 @@ struct Fixture {
             for (const char* id : {"NACNST","GAWEAP"}) {
                 const auto field=BuildingDepth::Find(atlas,id);
                 if (!field.pixels) continue;
-                FacadeLight morning, evening;
+                FacadeLight morning, evening, cached;
                 morning.Bake(field,420);
                 evening.Bake(field,1020);
+                FacadeNormals normals;
+                normals.Prepare(field);
+                cached.Bake(field,420,0.45f,&normals);
+                CHECK(cached.gain==morning.gain);
+                cached.Bake(field,1020,0.45f,&normals);
+                CHECK(cached.gain==evening.gain);
                 unsigned changed=0, lit=0, dark=0, jumps=0, pairs=0;
                 CHECK(morning.minutes==420 && evening.minutes==1020);
                 for (size_t i=0;i<morning.gain.size();++i) {
@@ -2050,6 +2073,7 @@ int main(int argc, char** argv)
 {
     if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    YR::Simd::Initialize("Auto");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");

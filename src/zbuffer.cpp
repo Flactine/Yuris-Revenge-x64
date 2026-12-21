@@ -92,17 +92,9 @@ bool YR::Display::DepthRingWrites::Read(const ZBuffer& ring)
 {
 	auto& surface = *static_cast<DepthSurface*>(ring.Get_Surface());
 	if (!surface.armed) return false;
-	ULONG_PTR n = Limit + 1;
-	DWORD bytes;
-	// Non-destructive: an outstanding non-far sample must survive ANY number
-	// of pans, missed submissions and raw writes between Pan and publication.
-	if (GetWriteWatch(0, surface.watched, ring.Get_Buffer_Width() * ring.Get_Buffer_Height() *
-		sizeof(unsigned short), pages, &n, &bytes) || n > Limit || bytes != PageBytes) {
-		surface.armed = false;
-		return false;
-	}
-	count = unsigned(n);
-	return true;
+	surface.armed = Query(surface.watched, ring.Get_Buffer_Width() * ring.Get_Buffer_Height() *
+		sizeof(unsigned short));
+	return surface.armed;
 }
 #endif
 

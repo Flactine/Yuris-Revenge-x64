@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     # An object snapshot can use link metadata from an equivalent x64 configuration.
     [string]$LinkMetadataDirectory = $BuildDirectory,
+    # Require the bytecode object from a matching Release build instead of compiling HLSL per device.
+    [switch]$UseGameShaders,
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
         'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check', 'fogged_sprite_check',
         'game_shroud_check', 'primitive_line_check', 'dx11_scene_planes_check')]
@@ -23,6 +25,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
     "/I$output", "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+if ($UseGameShaders) { $flags += '/DYR_PRECOMPILED_RASTER' }
 # A donor build may predate the x64 palette accessors.
 Copy-Item -LiteralPath "$repo/include/rlerle.h" -Destination "$output/rlerle.h"
 $fixtureObject = Join-Path $output "$Fixture.obj"

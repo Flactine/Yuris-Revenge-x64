@@ -68,6 +68,25 @@ struct SunLight {
 };
 inline thread_local SunLight sunLight;
 
+// Spend at most one facade and one stable pose on each of the last eleven
+// simulation ticks. A seek, manual change or missed slot is handled on demand.
+struct ShadowSchedule {
+    int frame{}, clock=-1, next=-1;
+    bool facade{}, pose{};
+    void Begin(const SunLight& sun) noexcept
+    {
+        const int current=sun.ShadowMinutes();
+        if (clock==current && frame==sun.lastFrame) return;
+        const bool consecutive=clock==current && static_cast<long long>(frame)+1==sun.lastFrame;
+        clock=current;
+        frame=sun.lastFrame;
+        const int remaining=(current+5-sun.minutes)*240-sun.fraction;
+        facade=pose=consecutive && sun.shadows && sun.opacity>0 && sun.automatic &&
+            sun.speed>0 && remaining<=11*sun.speed;
+        next=(current+5)%1440;
+    }
+};
+
 struct LightingPanel {
     struct Item { const wchar_t* name; int maximum; int scale; };
     static constexpr int rows = 8;

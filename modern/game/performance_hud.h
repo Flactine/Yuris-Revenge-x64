@@ -23,6 +23,26 @@ constexpr Level RateLevel(double rate, double target)
         rate < target * 0.9 ? Level::Warning : Level::Normal;
 }
 
+// The presenter also serves menus, the cursor timer and network waits.
+// Accept the first successful submission inside a battlefield draw only.
+struct Presentation {
+    bool drawing{};
+    std::int64_t stamp = -1;
+    void Submitted(std::int64_t start, bool shown) noexcept {
+        if (drawing && shown && stamp < 0) stamp = start;
+    }
+    std::int64_t Take() noexcept {
+        const auto result = stamp;
+        stamp = -1;
+        return result;
+    }
+};
+inline thread_local Presentation presentation;
+struct BattleDraw {
+    BattleDraw() { presentation.drawing = true; }
+    ~BattleDraw() { presentation.drawing = false; }
+};
+
 struct Frames {
     // Microseconds, counting only active game frames, independent of menu presents.
     static constexpr unsigned Capacity = 1000;
@@ -64,7 +84,7 @@ Mode Current();
 void Cycle();
 void Reset();
 void Pause();
-// Exact microseconds passed to the FPS history, zero for a new baseline.
+// Input-to-input interval for diagnostics, separate from the DX11 HUD history.
 std::int64_t Tick(double target);
 const Panel& Read();
 } // namespace YR::PerfHud

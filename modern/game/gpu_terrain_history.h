@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include "abuffer.h"
 #include "zbuffer.h"
 #include "game/gpu_shroud.h"
@@ -23,7 +24,13 @@ struct TerrainHistory {
     static constexpr std::size_t MaxWords = 1u << 21;
     static constexpr std::size_t MaxTables = 1u << 22;
     static constexpr std::size_t MaxLookups = 512;
-    static constexpr std::size_t MaxExtraCommands = 1024;
+    // A pan may expose hundreds of additional clipped draws. Allow up to
+    // half the original viewport, never ratchet on reuse or stream repacking.
+    static constexpr std::size_t MaxExtraCommands = 2048;
+    constexpr std::size_t GrowthLimit() const noexcept
+    {
+        return std::clamp(initialCommands/2, std::size_t{1024}, MaxExtraCommands);
+    }
     enum Budget : unsigned {
         Commands = 1, Growth = 2, Rows = 4, Words = 8, Tables = 16, Lookups = 32
     };
@@ -74,7 +81,7 @@ struct TerrainHistory {
     unsigned Pressure(const Stream& stream) const
     {
         return (stream.pending.size() > (1u << 18) ? Commands : 0u) |
-            (id && stream.pending.size() > initialCommands + MaxExtraCommands ? Growth : 0u) |
+            (id && stream.pending.size() > initialCommands + GrowthLimit() ? Growth : 0u) |
             (stream.rows.size() > MaxRows ? Rows : 0u) |
             (stream.bytes.size() > MaxWords ? Words : 0u) |
             (stream.tables.size() > MaxTables ? Tables : 0u) |

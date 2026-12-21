@@ -88,10 +88,10 @@ int CheckDepthRing(Device& owner, D3D_DRIVER_TYPE driver)
         published.changes = {0, revision};
         return result;
     };
-    const auto capture = [&](int dx = 0) {
+    const auto capture = [&](int dx = 0, int dy = 0) {
         Clear_Batch();
         batch.frameActive = true;
-        Set_Scene_Pan(-dx, 0);
+        Set_Scene_Pan(-dx, -dy);
         if (!Try_Queue_Spark(*src, scene.command.x, scene.command.y, SpriteZ, 255, 0, 0))
             return Fail("depth ring", "queue spark");
         SpriteCopyScope copy(dst.get(), full, src.get(), full);
@@ -124,6 +124,73 @@ int CheckDepthRing(Device& owner, D3D_DRIVER_TYPE driver)
     scene.depth[index - 4] = 0xffff;
     if (capture() || !published.depth.empty() || submit(replacement, "return to far", {})) return 1;
 
+    // One physical page contains both logical ends. Old aliases remain
+    // writable after the clear that arms write watch.
+    auto* rawAlpha = static_cast<unsigned short*>(alpha.Get_Surface()->Lock());
+    alpha.Get_Surface()->Unlock();
+    alpha.Pan(2, 0, 127);
+    if (!alpha.Fill(127)) return Fail("alpha ring", "neutral fill");
+    RingWritePages pages;
+    const bool alphaWatched = AlphaSurface::Read(alpha, pages);
+    if (alphaWatched && !pages.Empty()) return Fail("alpha ring", "baseline pages");
+    rawAlpha[1] = scene.alpha.back() = 13;
+    rawAlpha[2] = scene.alpha.front() = 17;
+    const auto checkAlpha = [&](int dy = 0) {
+        return capture(0, dy) || published.alpha != scene.alpha;
+    };
+    if (checkAlpha() || (alphaWatched && !published.alphaBands) ||
+        submit(replacement, "alpha spans seam", {2, 2}) || checkAlpha() ||
+        submit(replacement, "unchanged watched alpha", {})) return 1;
+    if (!alpha.Fill(127)) return Fail("alpha ring", "clear old bands");
+    scene.alpha.front() = scene.alpha.back() = 127;
+    constexpr int mid = h / 2 * w + w / 2;
+    rawAlpha[mid + 2] = scene.alpha[mid] = 5;
+    if (checkAlpha()) return Fail("alpha ring", "new location");
+    rawAlpha[mid + 2] = scene.alpha[mid] = 8;
+    if (checkAlpha() || submit(replacement, "missed sparse alpha", {2, 2, 2})) return 1;
+    alpha.Pan(0, 3, 127);
+    scene.alpha[mid] = 127;
+    scene.alpha[mid - 3 * w] = 8;
+    if (checkAlpha(3) || submit(replacement, "sparse alpha pan", {8})) return 1;
+    // More than 16 pages forces a dense copy. The next sparse snapshot
+    // must first erase every departed value, including outside its bands.
+    if (!alpha.Fill(51)) return Fail("alpha ring", "dense fill");
+    std::fill(scene.alpha.begin(), scene.alpha.end(), 51);
+    if (checkAlpha() || published.alphaBands) return Fail("alpha ring", "dense fallback");
+    if (!alpha.Fill(127)) return Fail("alpha ring", "re-arm");
+    std::fill(scene.alpha.begin(), scene.alpha.end(), 127);
+    rawAlpha[w * h - 1] = scene.alpha[w * h - 3 - 3 * w] = 9;
+    if (checkAlpha() || (alphaWatched && !published.alphaBands)) return Fail("alpha ring", "dense to sparse");
+    rawAlpha[w * h - 1] = 127;
+    if (capture() || !published.alpha.empty() || published.alphaBands) return Fail("alpha ring", "last edit gone");
+    {
+        // A page may extend beyond the bottom of a cropped mapping. An
+        // adjacent column must not participate in partial-width comparisons.
+        PublishedScene cropped;
+        cropped.width = w;
+        cropped.height = h;
+        cropped.alphaPatches.SetSize(w, h);
+        cropped.mapped = {0, 0, w, h - 2};
+        const auto first = alpha.Get_Buffer_Offset({0, 1});
+        auto* outside = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({0, h - 1}));
+        *outside = 81;
+        Publish_Alpha(cropped, first, {0, 1, w, h - 2});
+        if (!cropped.alpha.empty()) return Fail("alpha ring", "read past mapped rows");
+        auto* adjacent = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({w - 1, 1}));
+        *adjacent = 3;
+        cropped.mapped = {0, 0, w - 1, h - 2};
+        Publish_Alpha(cropped, first, {0, 1, w - 1, h - 2});
+        if (!cropped.alpha.empty()) return Fail("alpha ring", "read adjacent column");
+        *reinterpret_cast<unsigned short*>(first) = 69;
+        Publish_Alpha(cropped, first, {0, 1, w - 1, h - 2});
+        if (cropped.alphaBands || cropped.alpha.empty() || cropped.alpha.front() != 69 ||
+            cropped.alpha[w - 1] != 127 || cropped.changes.alpha.Area() != 1)
+            return Fail("alpha ring", "partial row fallback");
+        if (!alpha.Fill(127)) return Fail("alpha ring", "restore cropped test");
+    }
+    std::puts(alphaWatched ? "PASS alpha ring: write watch, seam, missed frame, pan, dense fallback and re-arm."
+                           : "PASS alpha ring: ordinary allocation fallback.");
+
     // One written page straddles logical rows h-1 and 0. A small wipe at the
     // end must preserve the first sample. The larger wipe then removes it.
     auto* base = static_cast<unsigned short*>(z.Get_Surface()->Lock());
@@ -147,5 +214,66 @@ int CheckDepthRing(Device& owner, D3D_DRIVER_TYPE driver)
         src->Get_Pixel({13, 3}) != 23 || z.Get_Scroll() != ZBUFFER_MAX + 3)
         return Fail("depth ring", "dense diagonal pan");
     std::puts("PASS depth ring: six borrowed aliases, Copy_To, sparse pan, missed frame, recovery and dense fallback.");
+    return 0;
+}
+
+// Compare the production publication paths on one allocation. A write of
+// 127 to 17 distinct pages exhausts the watch budget without changing the
+// logical image. A full clear restores the sparse path for the next sample.
+int BenchmarkAlpha()
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr int w = 1920, h = 1080;
+    const Rect full(0, 0, w, h);
+    ABuffer ring(full);
+    auto* prior = std::exchange(AlphaBuffer, &ring);
+    struct Restore {
+        ABuffer* value;
+        ~Restore() { AlphaBuffer = value; }
+    } restore{prior};
+    auto first = ring.Get_Buffer_Offset({0, 0});
+    auto* pixels = reinterpret_cast<unsigned short*>(first);
+    constexpr unsigned repeat = 64;
+    for (unsigned edits : {0u, 1u, 8u, 16u, 17u}) {
+        PublishedScene scenes[2];
+        double times[2][9]{};
+        for (unsigned round = 0; round <= 9; ++round) {
+            for (unsigned order = 0; order < 2; ++order) {
+                const unsigned id = order ^ (round & 1);
+                auto& scene = scenes[id];
+                scene.width = w;
+                scene.height = h;
+                scene.mapped = full;
+                scene.alphaPatches.SetSize(w, h);
+                if (!ring.Fill(127)) return Fail("bench alpha", "neutral fill");
+                RingWritePages pages;
+                if (!AlphaSurface::Read(ring, pages)) return Fail("bench alpha", "write watch unavailable");
+                if (!id) {
+                    for (unsigned p = 0; p <= RingWritePages::Limit; ++p)
+                        static_cast<volatile unsigned short*>(pixels)[p * RingWritePages::PageBytes / 2] = 127;
+                    if (AlphaSurface::Read(ring, pages)) return Fail("bench alpha", "expected dense path");
+                }
+                const auto stamp = [&](unsigned tick) {
+                    for (unsigned i = 0; i < edits; ++i) pixels[(100 + i * 53) * w + 600] = 8 + (tick & 1);
+                };
+                stamp(0);
+                Publish_Alpha(scene, first, full);
+                const auto start = Clock::now();
+                for (unsigned tick = 1; tick <= repeat; ++tick) {
+                    scene.changes.alpha = {};
+                    stamp(tick);
+                    Publish_Alpha(scene, first, full);
+                }
+                const auto duration = Clock::now() - start;
+                if (round) times[id][round - 1] = std::chrono::duration<double, std::micro>(duration).count() / repeat;
+                if (bool(scene.alphaBands) != (id && edits && edits <= RingWritePages::Limit))
+                    return Fail("bench alpha", "unexpected bands");
+            }
+            if (scenes[0].alpha != scenes[1].alpha || scenes[0].changes.alpha.Area() != scenes[1].changes.alpha.Area())
+                return Fail("bench alpha", "snapshot or damage mismatch");
+        }
+        for (auto& sample : times) std::sort(sample, sample + 9);
+        std::printf("Alpha edits=%u full=%.3f watch=%.3f us\n", edits, times[0][4], times[1][4]);
+    }
     return 0;
 }

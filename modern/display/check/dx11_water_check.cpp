@@ -419,6 +419,33 @@ int main(int argc, char** argv)
     panel.Layout(0,0,640,480,14);
     CHECK(!panel.Contains(0,0) && !sunLight.Tint());
     CHECK(panel.Count()==8 && panel.Contains(panel.End(),panel.Top()+7*panel.step));
+    {
+        SunLight clock;
+        clock.automatic = clock.shadows = true;
+        clock.SetSpeed(24);
+        clock.SetTime(1435);
+        clock.Begin(0);
+        ShadowSchedule plan;
+        unsigned slots = 0;
+        for (int frame = 0; frame <= 13; ++frame) {
+            clock.Update(frame);
+            plan.Begin(clock);
+            if (frame < 13) CHECK(plan.next == 0);
+            if (plan.facade) ++slots;
+            CHECK(plan.facade == plan.pose);
+            plan.facade = plan.pose = false;
+            plan.Begin(clock);
+            CHECK(!plan.facade && !plan.pose);
+        }
+        CHECK(slots == 11 && plan.clock == 0);
+        clock.Update(21);
+        plan.Begin(clock);
+        CHECK(!plan.facade && !plan.pose);
+        clock.automatic = false;
+        clock.Update(22);
+        plan.Begin(clock);
+        CHECK(!plan.facade && !plan.pose);
+    }
     sunLight.Begin(90);
     sunLight.Update(150);
     CHECK(!sunLight.automatic && sunLight.minutes==720);

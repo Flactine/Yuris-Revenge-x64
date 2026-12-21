@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "palette_tint.h"
+#include "simd/planes.h"
 
 #include <array>
 #include <cstddef>
@@ -38,6 +39,7 @@ extern "C" bool __cdecl Detect_MMX_Availability()
 
 int main()
 {
+    YR::Simd::Initialize("Auto");
     PaletteClass palette;
     palette[0] = RGBClass(255, 255, 255);
     palette[1] = RGBClass(250, 160, 16);

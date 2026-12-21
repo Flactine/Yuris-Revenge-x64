@@ -21,6 +21,7 @@ extern Rect TacticalDimensions;
 #include "game/gpu_chrono.h"
 #include <thread>
 #include "game/gpu_depth_ring.h"
+#include "game/gpu_alpha_surface.h"
 #include "game/gpu_scene_effects.h"
 #include "display/gpu_surface_trace.h"
 #include "display/dx11_presenter.h"
@@ -32,6 +33,7 @@ extern HANDLE DAT_00B78168;
 bool failReplayAllocation = false;
 #endif
 #include "../dx11_sprite_raster.h"
+#include "../../game/gpu_row_snapshot.h"
 #include "../dx11_scene_effects.h"
 
 #include <d3d11.h>
@@ -51,8 +53,12 @@ bool failReplayAllocation = false;
 #include <vector>
 
 namespace YR::Display {
+bool Check_Raster_Input(const SpriteRasterInput& input);
 void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool (*allocate)() noexcept) noexcept;
 void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
+void Set_Command_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
+void Set_Index_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
+void Set_Upload_Phase_Check(void (*mark)(unsigned phase) noexcept) noexcept;
 }
 
 namespace {
@@ -645,6 +651,15 @@ int CheckPublication(Device& owner)
     if (!paint(0, h - 1, 0x1717) || check("skip RGB565 submission", {}, false) ||
         !paint(w - 1, 0, 0xd6b5) || check("retain disjoint edits across missed RGB565 submission", {2, 2}) ||
         check("static nonuniform RGB565", {})) return 1;
+    // A 31-pixel gap stays inside the first upload. The next 32 equal
+    // pixels separate the last edit even though the row starts unaligned.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int x : {1, 33, 66}) {
+            if (!paint(x, 2, scene.color[2 * scene.stride + x] ^ 0x0101))
+                return Fail("RGB565 gap boundary", "write pixel");
+        }
+        if (check("RGB565 gap boundary", {66, 2})) return 1;
+    }
     z.Pan(-3, 0, 0xffff);
     z.Pan(0, -1, 0xffff);
     alpha.Pan(-5, 0, 127);
@@ -659,6 +674,16 @@ int CheckPublication(Device& owner)
     *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 56;
     if (check("dim spark at wrapped alpha", {2})) return 1;
     if (!alpha.Fill(127) || check("restore sparse alpha", {})) return 1;
+    auto* bottomAlpha = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({w - 1, h - 2}));
+    auto* topAlpha = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({3, 0}));
+    *bottomAlpha = 9;
+    if (check("fresh alpha with long neutral prefix", {2})) return 1;
+    *topAlpha = 42;
+    if (check("retained alpha adds top edit", {2})) return 1;
+    *topAlpha = 127;
+    if (check("clear old alpha inside neutral prefix", {2})) return 1;
+    *bottomAlpha = 127;
+    if (check("last alpha edit gone", {})) return 1;
     if (Clear_Depth_Rows(z.Get_Buffer_Offset({0, 0}), ring) != ring.Height)
         return Fail("pan", "clear prefix missed the wrap");
     z.Set(z.Get_Buffer_Offset({scene.command.x, scene.command.y - 1}), 1, 99);
@@ -851,6 +876,176 @@ int CheckBaseDispatch(Device& owner)
     return CheckPixels(owner, *view, scene, "fresh base after stale output");
 }
 
+// Exercise buffer growth and missed publications independently of row
+// storage. Inspect the actual upload sizes and read the GPU output back.
+int CheckRowSnapshots(Device& owner)
+{
+    Scene scene(11, 9, 0x1234);
+    constexpr unsigned count = 2050;
+    scene.command.firstRow = count - 1;
+    auto hidden = scene;
+    hidden.command.mode = SceneRasterMode::Solid;
+    auto input = scene.Native({1});
+    std::vector<SpriteRasterRow> snapshot, source(count, rows.front());
+    TerrainStreamPrefix prior{};
+    const auto publish = [&] {
+        TerrainStreamPrefix next{1, 1, 1, unsigned(tables.size())};
+        PublishSpriteRows(snapshot, source, prior, next);
+        input.planes.terrain = prior = next;
+    };
+    static unsigned uploaded;
+    Set_Terrain_Stream_Check([](unsigned n) noexcept { uploaded += n; });
+    struct Reset { ~Reset() { Set_Terrain_Stream_Check(nullptr); } } reset;
+    const auto render = [&](Dx11SpriteRaster& raster, unsigned changed, const Scene& expected,
+                            const char* stage, unsigned extra = 0) {
+        input.rows = snapshot;
+        uploaded = 0;
+        auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!view || uploaded != changed * sizeof(SpriteRasterRow) + extra)
+            return Fail(stage, "unexpected snapshot upload");
+        return CheckPixels(owner, *view, expected, stage);
+    };
+    constexpr unsigned art = sizeof(bytes) + sizeof(tables);
+    Dx11SpriteRaster raster;
+    publish();
+    if (!prior.rowSnapshotId || render(raster, count, scene, "first row snapshot", art)) return 1;
+    publish();
+    if (render(raster, 0, scene, "same row snapshot")) return 1;
+    source.back().baseZ = 10000;
+    publish();
+    if (render(raster, 1, hidden, "last row changed") ||
+        render(raster, 0, hidden, "same publication twice")) return 1;
+    ++source[1].baseZ;
+    publish(); // The device never saw this revision.
+    source.back().baseZ = SpriteZ;
+    publish();
+    if (render(raster, count - 1, scene, "missed changed prefix")) return 1;
+    snapshot.push_back(rows.front()); // Appended HUD forces buffer growth.
+    if (render(raster, count, scene, "grow past retained terrain") ||
+        render(raster, 1, scene, "HUD stays transient")) return 1;
+    publish();
+    if (snapshot.size() != count || render(raster, 0, scene, "drop HUD")) return 1;
+    Dx11SpriteRaster replacement;
+    if (render(replacement, count, scene, "replace row buffers", art)) return 1;
+    const auto reject = [&] {
+        RasterFailure reason{};
+        auto* view = raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, reason);
+        input.planes.terrain = prior;
+        return !view && reason == RasterFailure::InvalidInput;
+    };
+    ++input.planes.terrain.snapshotRows;
+    if (!reject()) return Fail("row snapshot", "oversized snapshot");
+    ++input.planes.terrain.matchingRows;
+    if (!reject()) return Fail("row snapshot", "oversized match");
+    input.planes.terrain.previousRowSnapshotId = 0;
+    if (!reject()) return Fail("row snapshot", "missing predecessor");
+    prior = {};
+    publish();
+    return render(raster, count - 1, scene, "lost CPU history");
+}
+
+int CheckIndexWidths(Device& owner)
+{
+    // One command per pixel, with overlaps that take the final bin's offset
+    // beyond 65535 even before the first 32-bit command number is needed.
+    Scene scene(256, 256, 0x4210);
+    auto expected = scene;
+    expected.command.mode = SceneRasterMode::Solid;
+    constexpr std::array rectangle{SpriteRasterRow{}};
+    auto input = scene.Native({1});
+    input.rows = rectangle;
+    std::vector<SpriteRasterCommand> commands;
+    commands.reserve(65537);
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            const auto tint = unsigned(y * 256 + x);
+            const int width = x == 0 || tint == 1 ? 17 : 1;
+            commands.push_back({x, y, width, 1, 0, 0, 0, 0, tint, SceneRasterMode::Solid, 0});
+            expected.color[y * scene.stride + x] = static_cast<unsigned short>(tint);
+        }
+    }
+    commands.push_back(commands.back());
+    commands.back().tint = 0x1234;
+    Dx11SpriteRaster raster;
+    static unsigned uploaded;
+    Set_Index_Upload_Check([](unsigned bytes) noexcept { uploaded += bytes; });
+    struct Reset { ~Reset() { Set_Index_Upload_Check(nullptr); } } reset;
+    for (const auto count : {65536u, 65537u, 65536u, 65537u}) {
+        uploaded = 0;
+        input.commands = std::span(commands).first(count);
+        expected.color[255 * scene.stride + 255] = count == 65536 ? 0xffff : 0x1234;
+        auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!view || uploaded != (count + 257) * (count == 65536 ? 2u : 4u))
+            return Fail("bin index width", "incorrect index transfer at 16-bit limit");
+        if (CheckPixels(owner, *view, expected, "bin index width and draw order")) return 1;
+    }
+    return 0;
+}
+
+int CheckTerrainCommands(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(9, 5, 0x2244);
+    const SpriteRasterCommand tile{0, 0, 2, 1, 0, 0, 256, 10, 0, SceneRasterMode::Terrain, 0};
+    std::array commands{tile, tile, scene.command};
+    commands[1].x = 3;
+    commands[2].firstRow = 1;
+    const std::array spans{SpriteRasterRow{0, 1, SpriteRasterRow::FlatDepth, 0, 0, 1, 1}, rows.front()};
+    auto input = scene.Native({1});
+    input.rows = spans;
+    input.planes.terrain = {7, 1, 1, unsigned(tables.size()), 1, 10};
+    auto& prefix = input.planes.terrain;
+    auto expected = scene;
+    expected.command.mode = SceneRasterMode::Solid;
+    expected.color[1] = Unlit;
+    static unsigned uploaded;
+    Set_Command_Upload_Check([](unsigned bytes) noexcept { uploaded += bytes; });
+    struct Reset { ~Reset() { Set_Command_Upload_Check(nullptr); } } reset;
+    const auto check = [&](Dx11SpriteRaster& target, unsigned count, unsigned changed, const char* stage) {
+        uploaded = 0;
+        input.commands = std::span(commands).first(count);
+        auto* output = target.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!output || uploaded != changed * sizeof(SpriteRasterCommand))
+            return Fail(stage, "unexpected command transfer");
+        return CheckPixels(owner, *output, expected, stage);
+    };
+    if (check(raster, 1, 1, "first tile") || check(raster, 1, 0, "all terrain retained")) return 1;
+    expected.color[4] = Unlit;
+    if (check(raster, 2, 1, "grow past retained tile")) return 1;
+    prefix.commands = 2;
+    expected.command = scene.command;
+    if (check(raster, 3, 2, "extend retained tiles and append sprite")) return 1;
+    --commands[2].x;
+    --expected.command.x;
+    if (check(raster, 3, 1, "move transient foreground")) return 1;
+    // Same rows and tables, different coordinates. Skip a generation.
+    commands[0].x = 1;
+    expected.color[1] = scene.color[1];
+    expected.color[2] = Unlit;
+    prefix.commandId += 2;
+    if (check(raster, 3, 3, "move tile without changing row stream")) return 1;
+    Dx11SpriteRaster replacement;
+    if (check(replacement, 3, 3, "new device buffer needs all commands")) return 1;
+    const auto rejected = [&] {
+        RasterFailure reason{};
+        uploaded = 0;
+        return !raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, reason)
+            && reason == RasterFailure::InvalidInput && !uploaded;
+    };
+    prefix.commands = 4;
+    if (!rejected()) return Fail("command prefix", "out of range");
+    prefix.commands = 3;
+    if (!rejected()) return Fail("command prefix", "accepted transient sprite");
+    prefix.commands = 2;
+    prefix.commandId = 0;
+    if (!rejected()) return Fail("command prefix", "missing identity");
+    prefix.commands = 0;
+    if (check(raster, 3, 3, "untracked command fallback")) return 1;
+    prefix.commands = 2;
+    prefix.commandId = 12;
+    return check(raster, 3, 3, "untracked submission invalidates old identity");
+}
+
 int CheckSharedTerrainRows(Device& owner)
 {
     Dx11SpriteRaster raster;
@@ -895,6 +1090,60 @@ int CheckSharedTerrainRows(Device& owner)
     spans[0].rleOffset = 0;
     view = render();
     return view ? CheckPixels(owner, *view, expected, "retry shared TMP rows") : 1;
+}
+
+int CheckRowValidation()
+{
+    using M = SceneRasterMode;
+    Scene scene(32, 32, 0x4210);
+    std::array<unsigned, 8> data{};
+    std::array<SpriteRasterRow, 2> spans{};
+    auto input = scene.Native({});
+    input.bytes = data;
+    input.rows = spans;
+    auto& command = scene.command;
+    for (const auto mode : {M::LitSprite, M::ShadowSprite, M::Blend50, M::IndexedSprite, M::GlyphAlpha,
+                            M::GlyphMask, M::HudImage, M::Spotlight, M::TerrainDepth}) {
+        command = {1, 1, 8, 2, 0, 0, mode == M::HudImage ? 0u : 256u, 0, 0, mode, mode == M::TerrainDepth};
+        const unsigned n = mode == M::HudImage ? 16 : mode == M::GlyphMask ? 1 : 8;
+        spans.fill({32 - n, n, SpriteRasterRow::FlatDepth});
+        if (mode == M::TerrainDepth) {
+            spans[1].depthOffset = 24;
+            spans[1].pixelCount = 8;
+        }
+        const auto good = command;
+        const auto row = spans[1];
+        const auto reject = [&] {
+            const bool accepted = Check_Raster_Input(input);
+            spans[1] = row;
+            command = good;
+            return !accepted;
+        };
+        if (!Check_Raster_Input(input)) return Fail("validation", "exact byte extent");
+        command.firstRow = 1;
+        if (!reject()) return Fail("validation", "short row span");
+        command.depthWrite = 2;
+        if (!reject()) return Fail("validation", "depth flag");
+        spans[1].rleOffset = UINT_MAX;
+        if (!reject()) return Fail("validation", "wrapped byte offset");
+        if (mode == M::LitSprite || mode == M::ShadowSprite || mode == M::Blend50) {
+            spans[1].rleSize = 0;
+            if (!reject()) return Fail("validation", "empty RLE row");
+            spans[1].depthOffset = 23;
+            spans[1].firstColumn = 1;
+            if (!Check_Raster_Input(input)) return Fail("validation", "exact depth extent");
+            ++spans[1].firstColumn;
+            if (!reject()) return Fail("validation", "short depth plane");
+            spans[1].depthOffset = 0;
+            spans[1].firstColumn = UINT_MAX;
+            if (!reject()) return Fail("validation", "wrapped column");
+        } else {
+            command.voxelSlot = 0;
+            if (!reject()) return Fail("validation", "unexpected projection");
+        }
+        if (!Check_Raster_Input(input)) return Fail("validation", "retry");
+    }
+    return 0;
 }
 
 int CheckFlatRows(Device& owner)
@@ -1010,13 +1259,114 @@ int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, const SpriteRasterInp
     if (recorded != samples) return Fail("timing", "insufficient valid timestamps");
     std::sort(cpu.begin(), cpu.end());
     std::sort(gpu.begin(), gpu.end());
-    std::printf("commands=%zu samples=%u submit_us_p50=%.1f submit_us_p95=%.1f gpu_us_p50=%.1f gpu_us_p95=%.1f\n",
-        input.commands.size(), samples, cpu[samples / 2], cpu[samples * 95 / 100],
+    std::printf("commands=%zu retained=%u samples=%u submit_us_p50=%.1f submit_us_p95=%.1f gpu_us_p50=%.1f gpu_us_p95=%.1f\n",
+        input.commands.size(), input.planes.terrain.commands, samples, cpu[samples / 2], cpu[samples * 95 / 100],
         gpu[samples / 2], gpu[samples * 95 / 100]);
     return 0;
 }
 
-int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0)
+int MeasureValidation(const SpriteRasterInput& input)
+{
+    using Clock = std::chrono::steady_clock;
+    std::array<double, 401> us;
+    for (unsigned i = 0; i < 16 + us.size(); ++i) {
+        const auto start = Clock::now();
+        if (!Check_Raster_Input(input)) return Fail("validation", "rejected benchmark input");
+        if (i >= 16) us[i - 16] = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+    }
+    std::sort(us.begin(), us.end());
+    std::printf("commands=%zu rows=%zu validation_p50=%.2f validation_p95=%.2f\n",
+        input.commands.size(), input.rows.size(), us[us.size() / 2], us[us.size() * 95 / 100]);
+    return 0;
+}
+
+// Offscreen throughput test. Wait only when recycling the oldest of three
+// event slots. Keep driver submission, waiting and readback separate.
+int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput input,
+    const Scene& expected, unsigned samples, bool reuse, unsigned change)
+{
+    using Clock = std::chrono::steady_clock;
+    using Times = std::vector<double>;
+    Times publish(samples), submit(samples), upload(samples), row(samples), wait(samples), interval(samples);
+    std::vector<SpriteRasterRow> snapshot, source(input.rows.begin(), input.rows.end());
+    const auto initial = input.planes.terrain;
+    TerrainStreamPrefix prior{};
+    std::array<ComPtr<ID3D11Query>, 3> events;
+    const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT};
+    for (auto& event : events) {
+        if (FAILED(owner.device->CreateQuery(&desc, event.GetAddressOf()))) return Fail("queue", "event");
+    }
+    static thread_local Clock::time_point marks[4];
+    Set_Upload_Phase_Check([](unsigned phase) noexcept { marks[phase] = Clock::now(); });
+    struct Reset { ~Reset() { Set_Upload_Phase_Check(nullptr); } } reset;
+    const auto micros = [](auto elapsed) { return std::chrono::duration<double, std::micro>(elapsed).count(); };
+    constexpr unsigned warmup = 12;
+    ID3D11ShaderResourceView* output = nullptr;
+    auto previous = Clock::now();
+    for (unsigned i = 0; i < warmup + samples; ++i) {
+        auto* event = events[i % events.size()].Get();
+        const auto before = Clock::now();
+        if (i >= events.size()) {
+            HRESULT result;
+            while ((result = owner.context->GetData(event, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH)) == S_FALSE) {
+                if (Clock::now() - before > std::chrono::seconds(5)) return Fail("queue", "timeout");
+                Sleep(0);
+            }
+            if (result != S_OK) return Fail("queue", "event read");
+        }
+        const auto start = Clock::now();
+        // Alternate one row at the end or at the first sprite. Keep the
+        // sprite in front of the ground, so the same pixel oracle applies.
+        if (change == 1) source.back().baseZ = i & 1;
+        if (change == 2) source[initial.rows].baseZ = SpriteZ + int(i & 1);
+        auto next = initial;
+        if (reuse) PublishSpriteRows(snapshot, source, prior, next);
+        else {
+            snapshot.resize(prior.rows);
+            snapshot.insert(snapshot.end(), source.begin() + prior.rows, source.end());
+        }
+        prior = next;
+        input.planes.terrain = next;
+        input.rows = snapshot;
+        const auto published = Clock::now();
+        output = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+        const auto end = Clock::now();
+        if (!output) return Fail("queue", "render");
+        owner.context->End(event);
+        owner.context->Flush(); // No Present in this test. Submit without waiting.
+        const auto sent = Clock::now();
+        if (i >= warmup) {
+            const auto j = i - warmup;
+            wait[j] = micros(start - before);
+            publish[j] = micros(published - start);
+            submit[j] = micros(end - start);
+            upload[j] = micros(marks[3] - marks[0]);
+            row[j] = micros(marks[2] - marks[1]);
+            interval[j] = micros(sent - previous);
+        }
+        previous = sent;
+    }
+    if (!output || CheckPixels(owner, *output, expected, "queued layers")) return 1;
+    std::printf("commands=%zu samples=%u reuse=%u change=%u", input.commands.size(), samples,
+        unsigned(reuse), unsigned(change));
+    const auto report = [&](const char* name, Times& times) {
+        std::sort(times.begin(), times.end());
+        std::printf(" %s_p50=%.2f %s_p95=%.2f", name, times[samples / 2], name, times[samples * 95 / 100]);
+    };
+    report("publish", publish);
+    report("row", row);
+    report("upload", upload);
+    report("submit", submit);
+    report("wait", wait);
+    report("interval", interval);
+    std::putchar('\n');
+    return 0;
+}
+
+enum class LayerTest { Submit, Validate, Queue };
+
+int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool retainedFirst = false,
+    LayerTest test = LayerTest::Submit)
 {
     using M = SceneRasterMode;
     const int w = samples ? 1600 : 113, h = samples ? 900 : 61;
@@ -1041,6 +1391,7 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0)
             commands.push_back({x, y, 60, 30, 0, 0, 256, 400, 0, M::TerrainDepth, 1});
         }
     }
+    const unsigned tiles = unsigned(commands.size());
     std::mt19937 rng(382);
     for (unsigned i = 0; i < sprites; ++i) {
         const int x = rng() % (w - 47), y = rng() % (h - 31);
@@ -1085,14 +1436,51 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0)
     input.rows = descriptors;
     input.bytes = stream;
     Dx11SpriteRaster raster;
+    if (test != LayerTest::Submit) {
+        input.planes.terrain.commands = tiles;
+        input.planes.terrain.commandId = 1;
+        if (test == LayerTest::Queue) {
+            for (unsigned change : {0u, 1u, 2u}) {
+                if (MeasureQueue(owner, raster, input, expected, samples, retainedFirst, change) ||
+                    MeasureQueue(owner, raster, input, expected, samples, !retainedFirst, change)) return 1;
+            }
+            return 0;
+        }
+        return MeasureValidation(input);
+    }
     auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
     if (!view || CheckPixels(owner, *view, expected, "layered sprites")) return Fail("layers", "render or comparison");
-    return samples ? MeasureSubmit(owner, raster, input, samples) : 0;
+    const auto trial = [&](bool retain) {
+        auto& terrain = input.planes.terrain;
+        terrain.commands = retain ? tiles : 0;
+        terrain.commandId = retain ? 1 : 0;
+        static unsigned transferred, indexBytes;
+        Set_Index_Upload_Check([](unsigned n) noexcept { indexBytes += n; });
+        Set_Command_Upload_Check([](unsigned n) noexcept { transferred += n; });
+        struct Reset { ~Reset() { Set_Command_Upload_Check(nullptr); Set_Index_Upload_Check(nullptr); } } reset;
+        for (unsigned i = 0; i < 2; ++i) {
+            transferred = 0;
+            indexBytes = 0;
+            view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+            const auto skip = i && retain ? tiles : 0;
+            if (!view || transferred != (commands.size() - skip) * sizeof(SpriteRasterCommand))
+                return Fail("layered sprites", "unexpected command upload size");
+        }
+        if (CheckPixels(owner, *view, expected, "resident layered sprites")) return 1;
+        Set_Command_Upload_Check(nullptr);
+        Set_Index_Upload_Check(nullptr);
+        if (!samples) return 0;
+        std::printf("index_upload_bytes=%u ", indexBytes);
+        std::printf("tiles=%u command_upload_bytes=%u ", tiles, transferred);
+        return MeasureSubmit(owner, raster, input, samples);
+    };
+    return trial(retainedFirst) || trial(!retainedFirst);
 }
 
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
-    if (CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner) || CheckFlatRows(owner)) return 1;
+    if (CheckRowValidation() || CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner) || CheckFlatRows(owner) ||
+        CheckTerrainCommands(owner) || CheckIndexWidths(owner) || CheckRowSnapshots(owner)) return 1;
     if (CheckWideRle(owner) || CheckLayers(owner, 512)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
@@ -1181,21 +1569,35 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 
 int main(int argc, char** argv)
 {
-    const bool bench = argc == 3 && std::strcmp(argv[2], "--bench") == 0;
-    const bool hardware = argc >= 2 && std::strcmp(argv[1], "hardware") == 0;
-    if ((!bench && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
-        return Fail("dx11_scene_planes_check", "expected warp or hardware, optionally followed by --bench");
-    }
+#ifdef YR_MODERN_BUILD
+    YR::Simd::Initialize("Auto");
+    if (argc == 2 && std::strcmp(argv[1], "bench-alpha") == 0) return BenchmarkAlpha();
+#endif
     Device owner;
+    if (argc == 2 && std::strcmp(argv[1], "--bench-validation") == 0)
+        return CheckLayers(owner, 192, 1, false, LayerTest::Validate) || CheckLayers(owner, 4096, 1, false, LayerTest::Validate);
+    const bool reuseFirst = argc == 3 && std::strcmp(argv[2], "--bench-queue-first") == 0;
+    const bool queue = reuseFirst || (argc == 3 && std::strcmp(argv[2], "--bench-queue") == 0);
+    const bool retainedFirst = argc == 3 && std::strcmp(argv[2], "--bench-retained-first") == 0;
+    const bool bench = retainedFirst || (argc == 3 && std::strcmp(argv[2], "--bench") == 0);
+    const bool hardware = argc >= 2 && std::strcmp(argv[1], "hardware") == 0;
+    if ((!bench && !queue && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
+        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--bench | --bench-retained-first | --bench-queue | --bench-queue-first]");
+    }
     const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
     const auto status = owner.Create(driver);
     if (FAILED(status)) {
         std::fprintf(stderr, "D3D11CreateDevice: 0x%08lX\n", static_cast<unsigned long>(status));
         return hardware ? 77 : 1;
     }
+    if (queue) {
+        const unsigned samples = hardware ? 201 : 41;
+        return CheckLayers(owner, 192, samples, reuseFirst, LayerTest::Queue) ||
+            CheckLayers(owner, 4096, samples, reuseFirst, LayerTest::Queue);
+    }
     if (bench) {
         const unsigned samples = hardware ? 201 : 41;
-        return CheckLayers(owner, 192, samples) || CheckLayers(owner, 4096, samples);
+        return CheckLayers(owner, 192, samples, retainedFirst) || CheckLayers(owner, 4096, samples, retainedFirst);
     }
     return CheckPlanes(owner, driver);
 }

@@ -1170,16 +1170,20 @@ bool Main_Loop(void)
 			input_part.Stop();
 			input_cost.Stop();
 			FrameCost::Timer render_cost(FrameCost::Render);
+			YR::PerfHud::BattleDraw measureBattle;
 #endif
 #if defined(YR_X64_DX11)
 			YR::Display::Apply_Battlefield_Zoom();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Display::BattleMouseHandoff handoff(battlePresent.Local());
+#endif
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!replay || replay_view.DrawThisTick())
 #endif
 				Map.Render();
 #if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
-			// Render has published the scene and released the sprite/mouse locks.
+			// The frame borrow will release the mouse handoff before DXGI Present.
 			render_cost.Stop();
 			if (GameInFocus && SpecialDialog == SDLG_NONE && GameActive && ScenarioActive && TacticalActive)
 				battlePresent.Present();

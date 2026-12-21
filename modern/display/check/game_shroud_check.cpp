@@ -14,6 +14,7 @@
 #include "rlerle.h"
 #include "blitblit.h"
 #include "game/gpu_shroud.h"
+#include "simd/planes.h"
 #include "terrain/dx11_tile.h"
 #include "display/dx11_presenter.h"
 #include "abuffer.h"
@@ -696,6 +697,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    YR::Simd::Initialize("Auto");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");

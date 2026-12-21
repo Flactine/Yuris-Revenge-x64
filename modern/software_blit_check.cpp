@@ -7,6 +7,7 @@
 #include "always.h"
 #include "blit.h"
 #include "bsurface.h"
+#include "simd/planes.h"
 
 namespace {
 
@@ -86,6 +87,33 @@ bool CheckCopy(const CopyCase& test, int bpp, int pitch, bool transparent)
     return true;
 }
 
+bool CheckWideCopy(int bpp, bool negative, bool shared, int shift)
+{
+    constexpr int w = 139, h = 4;
+    const int bytes = w * bpp + 5;
+    const int pitch = negative ? -bytes : bytes;
+    const int start = 1 + (negative ? bytes * (h - 1) : 0);
+    std::array<unsigned char, (2 * w + 5) * h + 2> a{}, b{};
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        a[i] = static_cast<unsigned char>(i % 7 < 3 ? 0 : i * 19);
+        b[i] = static_cast<unsigned char>(i % 9 < 4 ? 0 : i * 71);
+    }
+    auto expected = a;
+    const auto& source = shared ? a : b;
+    const int first = shift < 0 ? -shift : 0;
+    const int count = w - (shift < 0 ? -shift : shift);
+    for (int y = 0; y < h; ++y) {
+        for (int x = first; x < first + count; ++x) {
+            const int i = start + y * pitch + x * bpp;
+            if (source[i] || (bpp == 2 && source[i + 1]))
+                std::memcpy(expected.data() + i + shift * bpp, source.data() + i, bpp);
+        }
+    }
+    PitchedSurface dst(w,h,bpp,pitch,a.data() + start), src(w,h,bpp,pitch,b.data() + start);
+    return dst.Blit_From(Rect(first + shift,0,count,h), shared ? dst : src, Rect(first,0,count,h), true)
+        && a == expected && !dst.Is_Locked() && !src.Is_Locked();
+}
+
 bool CheckIndexedRows()
 {
     std::array<unsigned char, 8> input{1, 2, 90, 91, 3, 4, 92, 93};
@@ -109,6 +137,20 @@ bool CheckIndexedRows()
 
 int main()
 {
+    YR::Simd::Initialize("Auto");
+    for (int bpp : {1, 2}) {
+        for (bool negative : {false, true}) {
+            for (bool shared : {false, true}) {
+                for (int shift : {-67, -3, 0, 1, 71}) {
+                    if (!CheckWideCopy(bpp, negative, shared, shift)) {
+                        std::fprintf(stderr, "wide transparent copy bpp=%d negative=%d shared=%d shift=%d\n",
+                            bpp, negative, shared, shift);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
     const CopyCase cases[] = {
         {"right overlap", {1, 0, 5, 5}, {0, 1, 5, 3}, whole, {0, 1, 5, 3}, true},
         {"left overlap", whole, {0, 1, 5, 3}, {1, 0, 5, 5}, {0, 1, 5, 3}, true},

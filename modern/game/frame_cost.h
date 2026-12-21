@@ -25,7 +25,8 @@ enum Stage {
     SaveCapture, SavePolicy, SaveObjects, SaveCheckpoint,
     EffectDisks, EffectSpotlights, EffectLasers, EffectNuke, EffectDominator, EffectChrono, EffectStorm,
     EffectRadiation, TintSources, TintTiles, TintSchemes, TintHash, TintCells, TerrainCompact,
-    BuildingReplay, OtherReplay, RasterShroud, Count
+    BuildingReplay, OtherReplay, RasterShroud, RasterUploadCommands, RasterUploadRows,
+    RasterUploadArt, RasterUploadBins, FacadeBake, ShadowProject, FacadeWarm, ShadowWarm, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -46,7 +47,7 @@ enum Metric {
     BorrowBusy, BorrowRecovered, BorrowTimeout, PrimaryBusy, SourceFailed, DrawSkipped, ShakeFrames,
     TerrainPressure, TerrainCompactions, TerrainCommands, TerrainGrowth, TerrainRows, TerrainWords,
     TerrainTables, TerrainLookups, TerrainReclaimedRows, TerrainReclaimedWords,
-    PeakOtherRtti, PeakOtherUs, IndexedDepthQueued, MetricCount
+    PeakOtherRtti, PeakOtherUs, IndexedDepthQueued, RasterRowBytes, MetricCount
 };
 constexpr unsigned SlowUs = 20000;
 enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };

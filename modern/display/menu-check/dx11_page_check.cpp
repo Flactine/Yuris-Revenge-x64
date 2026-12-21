@@ -18,6 +18,8 @@
 #include "ramfile.h"
 #include "srfcache.h"
 #include "game/gpu_page_art.h"
+#include "simd/planes.h"
+#include "display/battle_presentation.h"
 #include "game/loading_bar.h"
 #include "game/sidebar_modules.h"
 #include "game/brief_format.h"
@@ -1100,18 +1102,31 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
         times.fps = 60;
         scratch.Fill(0xffff);
         const Rect view(0, 0, 632, 568);
+        // DX11 publishes a separate performance layer. Supply the native
+        // dimensions normally installed by the frame owner.
+        Clear_Battle_Hud();
+        battleHud.native = page.size;
         hud.Format(Mode::Hardware, 60, times);
         hud.UpdateLoad({2.5, 4.0, 7.5, 768ull * 1024 * 1024}, L"NVIDIA GeForce RTX 5060 Laptop GPU");
         const Rect area = hud.Draw(scratch, view, 24);
-        const int shade = scratch.Get_Pixel(Point2D(area.X, area.Y));
+        const auto& overlay = battleHud.layers[BattleHud::PerformanceSlot];
+        const RECT bounds{area.X, area.Y, area.X + area.Width, area.Y + area.Height};
         Check(area.Width > 180 && area.X + area.Width < view.Width && area.Y + area.Height <= 544 &&
-              shade == 0x7bef && scratch.Get_Pixel(Point2D(area.X - 1, area.Y)) == 0xffff,
-              "process HUD fits models and applies 50 percent black inside its bounds");
+              (battleHud.mask & (1u << BattleHud::PerformanceSlot)) && overlay.data &&
+              EqualRect(&overlay.bounds, &bounds) && overlay.backdropOpacity == 50 && !overlay.backdropRGB &&
+              scratch.Get_Pixel(Point2D(area.X, area.Y)) == 0xffff,
+              "process HUD publishes separate 50 percent black backdrop within view");
+        Check(scratch.Fill_Rect_Trans(area, RGBClass(0,0,0), 50) &&
+              scratch.Get_Pixel(Point2D(area.X, area.Y)) == 0x7bef &&
+              scratch.Get_Pixel(Point2D(area.X - 1, area.Y)) == 0xffff, "CPU shade and boundary");
         hud.Format(Mode::Basic, 60, times);
         const Rect basic = hud.Draw(scratch, view, 24);
         Check(basic.Width < area.Width && basic.Height < area.Height, "HUD resizes after leaving hardware mode");
         hud.Format(Mode::Hidden, 60, times);
-        Check(!hud.Draw(scratch, view, 24).Is_Valid(), "hidden HUD emits no background");
+        Clear_Battle_Hud();
+        battleHud.native = page.size;
+        Check(!hud.Draw(scratch, view, 24).Is_Valid() && !battleHud.mask, "hidden HUD emits no background");
+        Clear_Battle_Hud();
         std::puts("PASS GAME.FNT hardware names, process HUD shade, layout and hide");
     }
     auto palette = Load("MPLSU.PAL");
@@ -1607,6 +1622,7 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
 int main(int argc, char** argv)
 {
     Check(argc == 3, "driver and MIX directory");
+    YR::Simd::Initialize("Auto");
     const bool hardware = std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

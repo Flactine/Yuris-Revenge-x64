@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bsurface.h"
+#include "abuffer.h"
 #include "display/gpu_surface_trace.h"
 #include "game/gpu_depth_ring.h"
 #include "game/gpu_sprite_batch.h"
@@ -12,8 +13,7 @@ namespace YR::Display {
 // The GPU shroud already starts at 127. Its CPU ring must still be immediately
 // readable through any earlier Lock or Get_Buffer_Offset, even after a pan.
 class AlphaSurface final : public BSurface {
-    static constexpr unsigned PageBytes = DepthRingWrites::PageBytes;
-    static constexpr unsigned Limit = DepthRingWrites::Limit;
+    static constexpr unsigned MinBytes = 4 * RingWritePages::Limit * RingWritePages::PageBytes;
     static constexpr unsigned short Clear = 127;
 
     AlphaSurface(int width, int height, void* storage)
@@ -26,10 +26,19 @@ public:
     static BSurface* Create(int width, int height, unsigned bytes)
     {
         // Use the same bound as the depth ring. Never track small surfaces.
-        if (bytes < 4 * Limit * PageBytes) return new BSurface(width, height, sizeof(Clear));
         // A null allocation selects BSurface's ordinary owned buffer.
-        return new AlphaSurface(width, height,
+        return new AlphaSurface(width, height, bytes < MinBytes ? nullptr :
             VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE));
+    }
+
+    // ABuffer always owns the surface created above. A failed or dense
+    // report falls back until the next successful full neutral clear.
+    static bool Read(const ABuffer& ring, RingWritePages& pages)
+    {
+        auto& surface = *static_cast<AlphaSurface*>(ring.Get_Surface());
+        if (!surface.armed) return false;
+        surface.armed = pages.Query(surface.watched, surface.Buff.Get_Size());
+        return surface.armed;
     }
 
     ~AlphaSurface() override
@@ -44,21 +53,17 @@ public:
         const unsigned bytes = Buff.Get_Size();
         if (armed) {
             const SpriteAccessScope access(this, area);
-            void* pages[Limit + 1];
-            ULONG_PTR count = Limit + 1;
-            DWORD granularity;
+            RingWritePages pages;
             // One non-destructive query per full clear. A spare slot detects
             // truncation. Write only reported pages, including a short tail.
-            if (!GetWriteWatch(0, watched, bytes, pages, &count, &granularity) &&
-                count <= Limit && granularity == PageBytes) {
-                if (!count) return true;
-                const auto* end = static_cast<unsigned short*>(watched) + bytes / sizeof(Clear);
-                for (unsigned i = 0; i < count; ++i) {
-                    auto* start = static_cast<unsigned short*>(pages[i]);
-                    const auto words = (std::min)(std::size_t(end - start), PageBytes / sizeof(Clear));
-                    std::fill_n(start, words, Clear);
-                    if (surfaceWork) surfaceWork->fill.Add(int(words), 1);
-                }
+            if (pages.Query(watched, bytes)) {
+                if (pages.Empty()) return true;
+                const auto first = reinterpret_cast<RasterBufferAddress>(watched);
+                pages.VisitSpans(first + bytes, bytes / sizeof(Clear), first,
+                    [](unsigned short* start, unsigned, unsigned words) {
+                        std::fill_n(start, words, Clear);
+                        if (surfaceWork) surfaceWork->fill.Add(int(words), 1);
+                    });
                 armed = ResetWriteWatch(watched, bytes) == 0;
                 return true;
             }
