@@ -498,17 +498,22 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
         if (!Read(*LogicalSurface, expected) || !draw() ||
             !Check_Submission(device, context, raster, blank, expected, hour ? 2 : 1)) return false;
         if (!hour) { bare = expected; continue; }
-        int exposed = 0, offset = 0;
+        int exposed = 0, offset = 0, contact = 0;
         for (int i = 0; i < Width*Height; ++i) {
             if (bare[i] == expected[i]) continue;
             if ((bare[i] & 65535) != Background || (bare[i] >> 16) != (expected[i] >> 16)) return false;
             if (i%Width==32) return false;
             ++exposed;
             offset += i%Width - 48;
+            if (i>=Width && (bare[i-Width]&65535)!=Background) ++contact;
         }
         std::printf("VXL sun %02d:00 exposed %d pixels, mean x offset %.1f\n",
             hour, exposed, double(offset)/(exposed ? exposed : 1));
         if (exposed < 50 || (hour != 12 && (hour == 6 ? offset : -offset) < 5*exposed)) return false;
+        if (hour==12 && (contact<8 || offset>16*exposed)) {
+            std::fprintf(stderr,"Noon track contact %d, offset %.1f\n",contact,double(offset)/exposed);
+            return false;
+        }
     }
     sunLight = saved;
     cell.IsMapped = mapped;

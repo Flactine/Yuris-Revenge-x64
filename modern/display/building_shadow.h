@@ -85,11 +85,11 @@ struct SunRay {
     }
     static SunRay Vehicle(int minutes) noexcept
     {
-        // Low chassis otherwise project almost entirely inside their tracks.
-        // Preserve the azimuth and the vertical 30-degree foreshortening.
+        // Keep a visible cast on low hulls, but let the noon shadow contract
+        // under the tracks. Scale both axes together after foreshortening.
         const auto ray=At(minutes);
         const float length=std::sqrt(ray.x*ray.x+4*ray.y*ray.y);
-        const float scale=1.35f+1.25f/length;
+        const float scale=1.08f+0.40f/length;
         return {ray.x*scale,ray.y*scale};
     }
 };
