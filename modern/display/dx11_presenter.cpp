@@ -418,7 +418,8 @@ HRESULT Dx11Presenter::Redraw()
                 state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight,
                 Frame_Layout(), bloomSettings.enabled ? state->bloom : nullptr, state->bloomWorld, bloomSettings.intensity,
                 state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
-                state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water)) {
+                state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,
+                state->spriteRaster.Reflection_View())) {
             return E_FAIL;
         }
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),

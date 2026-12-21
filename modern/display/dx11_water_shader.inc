@@ -31,7 +31,7 @@ float BankNear(uint2 at, uint distance) {
 float3 WallNeighbor(int2 at, float3 fallback) {
     if (at.x < int(bloomWorld.x) || at.x >= int(bloomWorld.z)) return fallback;
     uint i = at.y * frameSize.x + at.x;
-    uint row = waterPlane[frameSize.x * frameSize.y + i];
+    uint row = reflectionRows[i];
     [branch] if (row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
         uint2 src = uint2(at.x, row - 1u);
         uint source = waterPlane[src.y * frameSize.x + src.x];
@@ -41,10 +41,7 @@ float3 WallNeighbor(int2 at, float3 fallback) {
     return fallback;
 }
 
-float3 ApplyWater(float3 base, float2 pixel) {
-    uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
-    uint tag = waterPlane[at.y * frameSize.x + at.x];
-    [branch] if (!(tag & 0x80000000u)) return base;
+float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
     float2 p = pixel + float2(waterOrigin);
     float3 swell = WaterBand(float2(p.x * 0.016, p.y * 0.039 + p.x * 0.008) + waterTime * float2(0.17,-0.28));
     float3 wind = WaterBand(float2(p.x * 0.063, p.y * 0.18 - p.x * 0.038)
@@ -65,7 +62,7 @@ float3 ApplyWater(float3 base, float2 pixel) {
         int2 sampleAt = int2(at) + int2(round(clamp(distortion, -5, 5)));
         [branch] if (all(sampleAt >= int2(bloomWorld.xy)) && all(sampleAt < int2(bloomWorld.zw))) {
             uint i = sampleAt.y * frameSize.x + sampleAt.x;
-            uint row = waterPlane[frameSize.x * frameSize.y + i];
+            uint row = reflectionRows[i];
             [branch] if (row && row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
                 uint2 src = uint2(sampleAt.x, row - 1u);
                 // Reject occluded sources, including later HUD and shroud draws.

@@ -26,7 +26,8 @@ public:
         ID3D11ShaderResourceView* bloom = nullptr, RECT bloomWorld = {}, float bloomIntensity = 0,
         ID3D11ShaderResourceView* emissionMask = nullptr, float exposure = 1, unsigned debug = 0,
         ID3D11ShaderResourceView* visibility = nullptr,
-        ID3D11ShaderResourceView* water = nullptr, WaterView camera = {}) const;
+        ID3D11ShaderResourceView* water = nullptr, WaterView camera = {},
+        ID3D11ShaderResourceView* reflectionRows = nullptr) const;
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight);
 

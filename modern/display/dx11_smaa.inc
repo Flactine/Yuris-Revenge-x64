@@ -82,7 +82,7 @@ bool Smaa::Prepare(ID3D11DeviceContext& context, UINT w, UINT h)
     return false;
 }
 
-void Smaa::Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, const RECT& world)
+void Smaa::Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, const RECT& world, bool fullViewport)
 {
     // Reuse the scene's full-screen triangle and fitted viewport. Letterboxing
     // stays black. The HUD, menus and cursor are composed separately.
@@ -93,9 +93,13 @@ void Smaa::Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, c
     ID3D11SamplerState* samplers[]{linear.Get(),point.Get()};
     context.PSSetSamplers(0,2,samplers);
     const float black[]{0,0,0,1};
-    context.ClearRenderTargetView(&output,black);
+    // Search writes zero for non-edges and Blend returns a color everywhere.
+    // Only Detect discards. Preserve black bars outside the fitted viewport.
+    if (!fullViewport) {
+        context.ClearRenderTargetView(&output,black);
+        context.ClearRenderTargetView(weights.target.Get(),black);
+    }
     context.ClearRenderTargetView(edges.target.Get(),black);
-    context.ClearRenderTargetView(weights.target.Get(),black);
     context.OMSetRenderTargets(1,edges.target.GetAddressOf(),nullptr);
     context.PSSetShaderResources(0,1,scene.input.GetAddressOf());
     context.PSSetShader(detect.Get(),nullptr,0);

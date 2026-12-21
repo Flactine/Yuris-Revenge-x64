@@ -1247,9 +1247,9 @@ bool Check_Yard_Water(ID3D11Device& device, ID3D11DeviceContext& context,
     auto capture = [&](float strength, std::vector<unsigned>& pixels) {
         input.water = {0,0,1,1,strength,true};
         auto* scene = raster.Render(device, context, input);
-        if (!scene || !raster.Water_View() ||
+        if (!scene || !raster.Water_View() || bool(raster.Reflection_View()) != (strength > 0) ||
             !renderer.Draw_Sprite_Scene(context, *view.Get(), w, h, *scene, w, h, {}, nullptr,
-                {0,0,w,h}, 0, nullptr, 1, 0, nullptr, raster.Water_View(), input.water)) return false;
+                {0,0,w,h}, 0, nullptr, 1, 0, nullptr, raster.Water_View(), input.water, raster.Reflection_View())) return false;
         context.OMSetRenderTargets(0, nullptr, nullptr);
         context.CopyResource(staging.Get(), output.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1535,7 +1535,9 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                         }
                         SpriteRasterInput input{w, h, base, lighting, commands, batch.rows, batch.bytes, batch.tables};
                         input.water = {0, 0, 1, 1, 0.55f, true};
-                        if (!raster.Render(device, context, input) || !raster.Emission_View() || !raster.Water_View()) return false;
+                        // This isolated animation has no water tiles, even if its body has a mirror axis.
+                        if (!raster.Render(device, context, input) || !raster.Emission_View() ||
+                            raster.Water_View() || raster.Reflection_View()) return false;
                         ComPtr<ID3D11Resource> resource; raster.Emission_View()->GetResource(&resource);
                         ComPtr<ID3D11Buffer> buffer, staging;
                         if (FAILED(resource.As(&buffer))) return false;

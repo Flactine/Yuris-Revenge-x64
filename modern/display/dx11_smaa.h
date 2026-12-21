@@ -18,6 +18,6 @@ struct Smaa {
     bool attempted{}, ready{};
     bool Initialize(ID3D11Device& device);
     bool Prepare(ID3D11DeviceContext& context, UINT w, UINT h);
-    void Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, const RECT& world);
+    void Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, const RECT& world, bool fullViewport);
 };
 }

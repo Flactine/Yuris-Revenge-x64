@@ -16,14 +16,17 @@ using Microsoft::WRL::ComPtr;
 int main(int argc, char** argv)
 {
     const bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
-    const bool benchmark = argc > 2 && std::strcmp(argv[2], "bench") == 0;
+    const bool dry = argc > 2 && std::strcmp(argv[2], "surface-dry") == 0;
+    const bool reflect = argc > 2 && std::strcmp(argv[2], "surface-reflections") == 0;
+    const bool surface = dry || reflect || (argc > 2 && std::strcmp(argv[2], "surface") == 0);
+    const bool benchmark = surface || (argc > 2 && std::strcmp(argv[2], "bench") == 0);
     const char* kind = argc > 5 ? argv[5] : argc > 2 ? argv[2] : "animation";
     const bool combat = std::strcmp(kind, "combat") == 0;
     const bool bright = std::strcmp(kind, "bright") == 0;
     const bool building = std::strcmp(kind, "building") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    // hardware bench [DXGI index] allows repeatable comparisons on hybrid laptops.
+    // hardware bench|surface [DXGI index] allows repeatable comparisons on hybrid laptops.
     ComPtr<IDXGIAdapter1> selected;
     if (hardware && benchmark && argc == 4) {
         char* end = nullptr;
@@ -67,6 +70,19 @@ int main(int argc, char** argv)
     Set_Bloom_Settings(settings);
     settings = Get_Bloom_Settings();
     std::vector<SpriteRasterCommand> commands;
+    // Keep the TMP artwork identical across all three surface runs. Change only
+    // the material on the left third and whether sprites have a mirror axis.
+    if (surface) {
+        const unsigned stride = width / 3;
+        const unsigned offset = unsigned(bytes.size() * 4);
+        bytes.resize(bytes.size() + stride / 4, 0xffffffff);
+        palette.resize(768);
+        palette[767] = 0x2210;
+        commands.push_back({0, 0, int(stride), int(height), unsigned(rows.size()), 0, 512, 10,
+            SpriteRasterCommand::Tile_Material(dry ? 0 : 9), SceneRasterMode::Terrain, 0});
+        rows.insert(rows.end(), height, {offset, stride, SpriteRasterRow::FlatDepth, 10, 0, 0, stride});
+        rows.insert(rows.end(), spriteSize, {offset, spriteSize, SpriteRasterRow::FlatDepth, 10, 0, 0, spriteSize});
+    }
     const unsigned count = benchmark ? 1024 : 2;
     for (unsigned i = 0; i < count; ++i) {
         SpriteRasterCommand c{};
@@ -79,6 +95,16 @@ int main(int argc, char** argv)
         c.depthWrite = 0;
         c.emission = building ? Building_Bloom_Emission(true, true) : Animation_Bloom_Emission(-1, bright, true, combat || bright);
         if (building) c.emissionPaletteOffset = c.paletteOffset | SpriteRasterCommand::BuildingEmission;
+        if (surface && i % 4 == 0) {
+            auto shadow = c;
+            shadow.mode = SceneRasterMode::ShadowSprite;
+            shadow.tint = 128u << 16;
+            shadow.emission = 0;
+            shadow.x += (shadow.x >= 10 ? -10 : 10);
+            shadow.firstRow = unsigned(rows.size()) - spriteSize;
+            commands.push_back(shadow);
+        }
+        if (reflect && i % 5 == 0) c.Set_Water_Line(spriteSize - 1);
         commands.push_back(c);
     }
     SpriteRasterCommand hud{};
@@ -87,6 +113,9 @@ int main(int argc, char** argv)
     hud.mode = SceneRasterMode::Solid; hud.tint = 31; hud.depthWrite = 0;
     commands.push_back(hud);
     SpriteRasterInput input{width, height, {}, {}, commands, rows, bytes, palette};
+    if (surface) {
+        input.water = {0, 0, 2.f, 1.f, 0.55f, true};
+    }
     input.planes.color = background.data();
     input.planes.pitch = width * sizeof(unsigned short);
     input.planes.world = {0, 0, unsigned(world.right), height};
@@ -104,17 +133,18 @@ int main(int argc, char** argv)
     if (FAILED(device->CreateTexture2D(&td, nullptr, &target)) ||
         FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &targetView))) return 1;
     const auto draw = [&](bool enabled, unsigned debug) {
-        settings.enabled = enabled;
+        settings.enabled = enabled && !surface;
+        input.water.surface.smaa = enabled && surface;
         Set_Bloom_Settings(settings);
         RasterFailure failure{};
         auto* scene = raster.Render_Checked(*device.Get(), *context.Get(), input, failure);
         if (!scene) { std::fprintf(stderr, "FAIL: HDR fixture raster %u\n", unsigned(failure)); return false; }
         auto* emission = raster.Emission_View();
         auto* glow = emission ? bloom.Build(*device.Get(), *context.Get(), *emission, width, height, world, settings) : nullptr;
-        if (enabled && !glow) { std::fputs("FAIL: HDR fixture bloom\n", stderr); return false; }
+        if (settings.enabled && !glow) { std::fputs("FAIL: HDR fixture bloom\n", stderr); return false; }
         const bool ok = renderer.Draw_Sprite_Scene(*context.Get(), *targetView.Get(), width, height,
             *scene, width, height, {}, glow, world, settings.intensity, emission, settings.exposure, debug,
-            raster.Bloom_Visibility_View());
+            raster.Bloom_Visibility_View(), raster.Water_View(), input.water, raster.Reflection_View());
         context->OMSetRenderTargets(0, nullptr, nullptr);
         return ok;
     };
@@ -154,8 +184,10 @@ int main(int argc, char** argv)
                 std::fputs("Invalid GPU timestamp interval\n", stderr);
                 return 1;
             }
-            std::printf("1920x1080, %u indexed 32x32 animation commands, Bloom %s: submission %.3f ms/frame, GPU timestamp span %.3f ms/frame\n",
-                count, enabled ? "on" : "off", std::chrono::duration<double, std::milli>(submitted - begin).count() / frames,
+            const char* effect = dry ? "land + shadows, SMAA" : reflect ? "reflections + shadows, SMAA" :
+                surface ? "water + shadows, SMAA" : "Bloom";
+            std::printf("1920x1080, %u indexed 32x32 animation commands, %s %s: submission %.3f ms/frame, GPU timestamp span %.3f ms/frame\n",
+                count, effect, enabled ? "on" : "off", std::chrono::duration<double, std::milli>(submitted - begin).count() / frames,
                 double(b - a) * 1000 / double(clock.Frequency) / frames);
         }
         return 0;

@@ -198,9 +198,11 @@ int main(int argc, char** argv)
         RasterFailure error{};
         auto* scene = raster.Render_Checked(*device.Get(), *context.Get(), input, error);
         if (!scene) { std::fprintf(stderr, "raster error %u\n", unsigned(error)); return false; }
-        if (bool(raster.Water_View()) != camera.NeedsPlane()) return false;
+        if (camera.surface.Ground() && !raster.Water_View()) return false;
+        if (!camera.NeedsPlane() && raster.Water_View()) return false;
+        if (raster.Reflection_View() && (!raster.Water_View() || camera.reflection <= 0)) return false;
         if (!renderer.Draw_Sprite_Scene(*context.Get(), *view.Get(), w, h, *scene, w, h, {}, nullptr, world,
-                0, nullptr, 1, 0, nullptr, raster.Water_View(), camera)) return false;
+                0, nullptr, 1, 0, nullptr, raster.Water_View(), camera, raster.Reflection_View())) return false;
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->CopyResource(staging.Get(), output.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
@@ -329,6 +331,9 @@ int main(int argc, char** argv)
         CHECK(pan[j*w+w-1]==off[j*w+w-1]);
     }
     CHECK(blended);
+    // Search must replace prior non-zero weights even when this frame is flat.
+    input.commands = std::span(&draws[0], 1);
+    CHECK(capture(detail,pan) && capture({},off) && pan == off);
     rows=savedRows;
     draws=savedDraws;
     input.rows=rows;
@@ -341,6 +346,24 @@ int main(int argc, char** argv)
     input.bytes = bytes;
     for (unsigned i=0;i<40;++i) rows[draws[draws.size()-2].firstRow+i].rleOffset=coverage;
     shadowTint |= 128u<<16;
+    // Revisit a receiver exactly when its first stamp would alias. The new
+    // base is deliberately the old shaded color, so RGB alone cannot reject it.
+    {
+        auto cast = draws[draws.size()-2];
+        input.commands = std::span(&cast, 1);
+        const auto pixel = 60*w + 220;
+        background[pixel] = 0xffff;
+        CHECK(capture({},off));
+        const auto once = off[pixel];
+        cast.x = 100;
+        for (unsigned i=1; i<127; ++i)
+            CHECK(raster.Render(*device.Get(), *context.Get(), input));
+        cast.x = 212;
+        background[pixel] = Shadow565(0xffff,cast.tint);
+        CHECK(capture({},off) && off[pixel] != once);
+        background[pixel] = 0;
+        input.commands = draws;
+    }
     CHECK(capture({}, off) && off == original);
     // A weaker, stronger or identical second caster cannot multiply
     // the receiver again. Reversing submission order must be bit-exact.
@@ -556,7 +579,17 @@ int main(int argc, char** argv)
     CHECK(capture(waterSettings.Camera(0,0,90), animated));
     CHECK(capture(waterSettings.Camera(7,4,60), pan));
     waterSettings.Configure(true, 1, 1, 0.7f);
-    CHECK(capture(waterSettings.Camera(0,0,60), reflected));
+    CHECK(capture(waterSettings.Camera(0,0,60), reflected) && raster.Reflection_View());
+    // Switching to open water must not reuse the previous frame's scattered rows.
+    const auto casterTint = draws[4].tint;
+    draws[4].tint = 0;
+    CHECK(capture(waterSettings.Camera(0,0,60), off) && off == waves);
+    CHECK(raster.Water_View() && !raster.Reflection_View());
+    draws[4].tint = casterTint;
+    input.commands = std::span(&draws[1], 1);
+    CHECK(capture(waterSettings.Camera(0,0,60), off) && !raster.Water_View() && !raster.Reflection_View());
+    input.commands = draws;
+    CHECK(capture(waterSettings.Camera(0,0,60), off) && off == reflected && raster.Reflection_View());
     auto mixed=waterSettings.Camera(0,0,60);
     mixed.surface.ao=1;
     mixed.surface.relief=1;

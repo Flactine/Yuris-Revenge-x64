@@ -141,12 +141,13 @@ StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 RWStructuredBuffer<uint2> emissionPlane : register(u2);
-// First half is owned by the ordinary raster thread. Bits 31/30 indicate
+// Each pixel is owned by its ordinary raster thread. Bits 31/30 indicate
 // water/coast, low bytes hold biased wave slopes or the mirror target row + 1.
 // For mirrored buildings bits 16..23 hold the projected reach + 1.
-// Second half resolves competing reflections to the frontmost row.
 RWStructuredBuffer<uint> waterPlane : register(u3);
-// Per receiver: original RGB565 and maximum effective alpha (0..256).
+// Optional scatter target for the frontmost reflected row. No UAV on open water.
+RWStructuredBuffer<uint> reflectionRows : register(u5);
+// Per receiver: original RGB565, 9-bit max alpha and 7-bit generation.
 // Span ownership already serializes overlapping writes, even across passes.
 RWStructuredBuffer<uint> sunPlane : register(u4);
 )"
@@ -354,12 +355,14 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             uint previous = 0u;
             [branch] if (!hidden && (nativePlanes & 128u)) {
                 uint prior = sunPlane[offset];
-                if (prior && ShadeSun(prior,prior >> 16) == base) {
-                    previous = prior >> 16;
+                uint generation = nativePlanes & 0xfe000000u;
+                uint alpha = (prior >> 16) & 511u;
+                if ((prior & 0xfe000000u) == generation && ShadeSun(prior,alpha) == base) {
+                    previous = alpha;
                     if (previous >= opacity) return true;
                     base = prior & 65535u;
                 }
-                sunPlane[offset] = base | (opacity << 16);
+                sunPlane[offset] = base | (opacity << 16) | generation;
             }
             shadowTransmission = float(256u-opacity)/float(256u-previous);
             color = ShadeSun(base,opacity);
@@ -458,7 +461,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
                 int mirror = y + 2 * distance + 1 - shift;
                 if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
                     tag = (uint(mirror) + 1u) | buildingHeight;
-                    InterlockedMax(waterPlane[width * height + offset + uint(mirror - y) * width], uint(y) + 1u);
+                    InterlockedMax(reflectionRows[offset + uint(mirror - y) * width], uint(y) + 1u);
                 }
             }
             waterPlane[offset] = tag;
@@ -1575,8 +1578,12 @@ struct OrderedBreak {
     UINT command, row;
 };
 
+struct SceneEffectsUsed {
+    bool sun{}, wet{}, caster{};
+};
+
 bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle,
-    std::vector<OrderedBreak>& breaks, bool* sun = nullptr)
+    std::vector<OrderedBreak>& breaks, SceneEffectsUsed* effects = nullptr)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -1649,7 +1656,15 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         if (&command < terrainEnd && !terrain) return false;
         const bool ordered = command.Ordered_RLE();
         unsigned walkWidth = command.width, walkHeight = command.height, pitch = command.voxelX, hidden = 0;
-        if (sun && command.mode==SceneRasterMode::ShadowSprite && (command.tint>>16)) *sun=true;
+        // Fold into the required command validation pass. Match the material
+        // and mirror predicates in RasterSpan and CompositePixel.
+        if (effects) {
+            if (command.mode == SceneRasterMode::ShadowSprite && (command.tint >> 16)) effects->sun = true;
+            if (terrain) {
+                const unsigned material = command.tint >> 16;
+                if (material >= 7 && material <= 10) effects->wet = true;
+            } else if ((command.tint & 0x80000000u) && command.Can_Reflect()) effects->caster = true;
+        }
         if (ordered) {
             constexpr unsigned maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
             if (command.Cropped_RLE()) {
@@ -2064,7 +2079,8 @@ struct Dx11SpriteRaster::State {
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT capacity = 0;
         bool ready = false;
-    } light, water, sun;
+    } light, water, reflection, sun;
+    unsigned sunGeneration = 0;
 
     bool EnsurePlane(AuxiliaryPlane& plane, UINT elements, UINT stride)
     {
@@ -2373,6 +2389,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept
     return state && state->light.ready ? state->light.view.Get() : nullptr;
 }
 
+ID3D11ShaderResourceView* Dx11SpriteRaster::Reflection_View() const noexcept
+{
+    return state && state->reflection.ready ? state->reflection.view.Get() : nullptr;
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Water_View() const noexcept
 {
     return state && state->water.ready ? state->water.view.Get() : nullptr;
@@ -2394,7 +2415,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const SpriteRasterInput& input, RasterFailure& failure)
 {
     if (state) {
-        state->light.ready = state->water.ready = false;
+        state->light.ready = state->water.ready = state->reflection.ready = false;
         state->bloomVisibility.Reset();
     }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -2406,13 +2427,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         return nullptr;
     };
     UINT warpPixels = 0;
-    bool hasAA = false, sun = false;
+    bool hasAA = false;
+    SceneEffectsUsed effects;
     bool chrono = false;
     bool orderedRle = false;
     std::vector<OrderedBreak> breaks;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return fail(RasterFailure::UnsupportedDevice);
-    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks, &sun)) return fail(RasterFailure::InvalidInput);
+    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks, &effects)) return fail(RasterFailure::InvalidInput);
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -2517,21 +2539,35 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
         bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
-    if (sun) {
-        if (!batch.EnsurePlane(batch.sun, input.width*input.height, 4)) return fail(RasterFailure::Allocation);
-        constants.nativePlanes |= 128u;
-        constexpr UINT zero[4]{};
-        context.ClearUnorderedAccessViewUint(batch.sun.output.Get(), zero);
+    const UINT pixels = input.width * input.height;
+    constexpr UINT zero[4]{};
+    if (effects.sun) {
+        const bool growing = batch.sun.capacity < pixels;
+        if (!batch.EnsurePlane(batch.sun, pixels, 4)) return fail(RasterFailure::Allocation);
+        // Generation zero is invalid. Clear on allocation or before reusing a
+        // stamp. All dispatches of this scene share one generation.
+        if (growing || batch.sunGeneration == 127) {
+            context.ClearUnorderedAccessViewUint(batch.sun.output.Get(), zero);
+            batch.sunGeneration = 0;
+        }
+        constants.nativePlanes |= 128u | (++batch.sunGeneration << 25);
         context.CSSetUnorderedAccessViews(4, 1, batch.sun.output.GetAddressOf(), nullptr);
     }
-    const bool water = input.water.NeedsPlane() && batch.EnsurePlane(batch.water,
-        input.width * input.height * (input.water.reflection > 0 ? 2u : 1u), 4);
+    const bool waves = input.water.enabled && effects.wet;
+    const bool ground = input.water.surface.Ground();
+    const bool water = (waves || ground) && batch.EnsurePlane(batch.water, pixels, 4);
+    const bool reflection = water && waves && effects.caster && input.water.reflection > 0 &&
+        batch.EnsurePlane(batch.reflection, pixels, 4);
     if (water) {
-        constants.nativePlanes |= input.water.reflection > 0 ? 48u : 16u;
-        if (input.water.surface.Ground()) constants.nativePlanes |= 64u;
-        constexpr UINT zero[4]{};
+        constants.nativePlanes |= 16u;
+        if (ground) constants.nativePlanes |= 64u;
         context.ClearUnorderedAccessViewUint(batch.water.output.Get(), zero);
         context.CSSetUnorderedAccessViews(3, 1, batch.water.output.GetAddressOf(), nullptr);
+    }
+    if (reflection) {
+        constants.nativePlanes |= 32u;
+        context.ClearUnorderedAccessViewUint(batch.reflection.output.Get(), zero);
+        context.CSSetUnorderedAccessViews(5, 1, batch.reflection.output.GetAddressOf(), nullptr);
     }
     const bool emission = bloomSettings.enabled && batch.EnsurePlane(batch.light, input.width * input.height, 8);
     if (emission) {
@@ -2540,7 +2576,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         // tint is the ungraded scene (including the noon fast path).
         if (input.water.daylight)
             constants.night = std::clamp((245.f - float(input.water.daylight >> 16)) / 150.f, 0.f, 1.f);
-        constexpr UINT zero[4]{};
         context.ClearUnorderedAccessViewUint(batch.light.output.Get(), zero);
         context.CSSetUnorderedAccessViews(2, 1, batch.light.output.GetAddressOf(), nullptr);
     }
@@ -2702,7 +2737,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
     context.CSSetUnorderedAccessViews(2, 1, &nullUav, nullptr);
     if (water) context.CSSetUnorderedAccessViews(3, 1, &nullUav, nullptr);
-    if (sun) context.CSSetUnorderedAccessViews(4, 1, &nullUav, nullptr);
+    if (effects.sun) context.CSSetUnorderedAccessViews(4, 1, &nullUav, nullptr);
+    if (reflection) context.CSSetUnorderedAccessViews(5, 1, &nullUav, nullptr);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
@@ -2711,6 +2747,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (!complete) return fail(RasterFailure::Projection);
     batch.light.ready = emission;
     batch.water.ready = water;
+    batch.reflection.ready = reflection;
     if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
     return batch.sceneView.Get();
 }
