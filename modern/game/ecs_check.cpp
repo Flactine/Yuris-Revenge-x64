@@ -25,6 +25,7 @@
 #include "game/ecs/shield_deadlines.h"
 #include "game/ecs/threat_query.h"
 #include "game/ecs/threat_batch.h"
+#include "game/ecs/railgun_batch.h"
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -345,6 +346,8 @@ void GlobalTargets() {
     std::puts("PASS E4 global target policy, weapon changes, ownership and order");
 }
 
+#include "ecs/railgun_check.inc"
+
 void Lifecycle() {
     Check(Membership::Install(20) && !Membership::Install(21), "install exactly once");
     Engine::Transition start(Phase::Initializing);
@@ -594,6 +597,7 @@ int main() {
     ThreatBounds();
     GlobalTargets();
     YR::Tests::AStarCapacity::Regular(Check);
+    CompareRailgun();
     Lifecycle();
     TimerChanges();
     CompareTimers();

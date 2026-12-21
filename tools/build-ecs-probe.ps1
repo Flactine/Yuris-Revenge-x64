@@ -2,9 +2,9 @@
 # Link a private diagnostic executable. Do not replace the game or its objects.
 [CmdletBinding()]
 param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild,
-    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous','threat-packed','threat-sse2','threat-simd','path','path-baseline')][string]$Experiment = 'shield',
+    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous','threat-packed','threat-sse2','threat-simd','path','path-baseline','railgun','railgun-packed','railgun-baseline')][string]$Experiment = 'shield',
     [string]$SimdCore,
-    [switch]$TraceTargets, [switch]$TracePaths)
+    [switch]$TraceTargets, [switch]$TracePaths, [switch]$TraceRailgun)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (![IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
@@ -24,6 +24,7 @@ $objects = @(Get-X64GameObjects $BuildDir Release)
 $source = 'src/techno.cpp'
 $stem = 'effects_game'
 $define = ''
+if ($TraceRailgun -and $Experiment -notlike 'railgun*') { throw 'TraceRailgun requires a railgun experiment' }
 if ($TracePaths -and $Experiment -notlike 'path*') { throw 'TracePaths requires a path experiment' }
 if ($TraceTargets -and $Experiment -notlike 'threat*') { throw 'TraceTargets requires a threat experiment' }
 if ($Experiment -eq 'shield') {
@@ -36,6 +37,15 @@ if ($Experiment -eq 'shield') {
 } elseif ($Experiment -eq 'baseline') {
     $stem = 'effects_baseline'
     $define = '/DYR_ECS_EFFECT_BASELINE'
+} elseif ($Experiment -like 'railgun*') {
+    $source = 'src/partsys.cpp'
+    $stem = $Experiment
+    if ($Experiment -eq 'railgun') { $define = '/DYR_ECS_RAILGUN_BATCH=1' }
+    if ($Experiment -eq 'railgun-packed') { $define = '/DYR_ECS_RAILGUN_BATCH=0' }
+    if ($TraceRailgun) {
+        $stem += '-trace'
+        $define += ' /DYR_ECS_RAILGUN_TRACE'
+    }
 } elseif ($Experiment -like 'path*') {
     $source = 'src/astar.cpp'
     $stem = $Experiment

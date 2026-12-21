@@ -28,6 +28,12 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "game/particle_cost.h"
+#ifdef YR_ECS_RAILGUN_TRACE
+#include "game/ecs/railgun_probe.h"
+#endif
+#ifdef YR_ECS_RAILGUN_BATCH
+#include "game/ecs/railgun_batch.h"
+#endif
 #endif
 #include "techno.h"
 #include "tracker.h"
@@ -356,6 +362,15 @@ static void Update_Held_Particles(ParticleSystemClass &system, DynamicVectorClas
 	const int id = system.Class->HoldsWhat;
 	const auto *held = id >= 0 && id < ParticleTypes.Count() ? ParticleTypes[id] : nullptr;
 	const bool direct = held && held->BehavesLike == Behavior && !held->AlphaImageData && !held->UseLineTrail;
+#ifdef YR_ECS_RAILGUN_BATCH
+	if constexpr (Behavior == BEHAVIOR_RAILGUN) {
+		if (direct && particles.Count() >= 4) {
+			// Probe only: 0 packs the same four lanes in C++, 1 uses SSE2.
+			YR::ECS::Railgun::Update<YR_ECS_RAILGUN_BATCH != 0>(particles, held);
+			return;
+		}
+	}
+#endif
 	for (int i = 0; i < particles.Count(); ++i) {
 		auto *particle = particles[i];
 		if (direct && particle->Class == held) {
@@ -654,6 +669,10 @@ void ParticleSystemClass::Railgun_AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Held_Particles<BEHAVIOR_RAILGUN, &ParticleClass::Railgun_Behavior_AI>(*this, SystemParticles);
+#ifdef YR_ECS_RAILGUN_TRACE
+	YR::ECS::RailProbe::trace.Record(SystemParticles, YR::ECS::RailProbe::processed);
+	YR::ECS::RailProbe::processed = 0;
+#endif
 #else
 	for (i = 0; i < SystemParticles.Count(); i++) {
 		SystemParticles[i]->Behavior_AI();

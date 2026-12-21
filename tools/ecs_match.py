@@ -14,7 +14,7 @@ import yrpp_s0 as s0
 
 
 def scenario(source, infantry, combat, effects=False, hunt=False, sustained=False, engagement=False,
-             interleave=False):
+             interleave=False, railgun=False):
     data = source.read_bytes()
     if s0.digest(source) != "ed03104cb8ac77edecd0c59b5bd08e6bef1b952111932e332aa9c53a36b35b00":
         raise ValueError("expected the S0 aitest.yrm")
@@ -48,6 +48,18 @@ ArmorMultiplier=1.001
         rules += "\n[M60]\nWarhead=SAFlame\n[SAFlame]\nVerses=" + ",".join(["1%"] * 11) + "\n"
         if engagement:
             rules = rules.replace("[E1]\n", "[E1]\nCivilianEnemy=yes\n")
+    if railgun:
+        rules += """
+[M1Carbine]
+Damage=1
+IsRailgun=yes
+AttachedParticleSystem=SmallRailgunSys
+[SmallRailgunSys]
+ParticlesPerCoord=.025
+Laser=no
+[SmallRailgunPart]
+MaxEC=22
+"""
     if infantry:
         rules += "\n[Infantry]\n"
         mission = "Hunt" if hunt else "Guard"
@@ -92,7 +104,7 @@ def match(args, folder, mode, label, trace, plugins="P"):
         (args.out / (label + ".log")).rename(args.out / (label + ".rejected.log"))
         (args.out / (label + ".rejected.txt")).write_text(str(exc))
         row = s0.run(args, folder, plugins, label, False)
-    if (args.paths or args.threat) and not trace:
+    if (args.paths or args.threat or args.railgun) and not trace:
         # Match by process, not timestamp. The second flush is the same
         # 1800-frame window as the cadence distribution in yrpp_s0.run.
         with (args.out / (label + ".csv")).open(newline="") as stream:
@@ -102,8 +114,9 @@ def match(args, folder, mode, label, trace, plugins="P"):
             window = [r for r in csv.DictReader(stream) if r["match"] == "2"]
         if sum(int(r["n"]) for r in window if r["stage"] == "logic") != 1800:
             raise RuntimeError(f"{label}: incomplete post-warmup stage report")
-        stage = "path_search" if args.paths else "threat_scan"
-        metric = "path_us_per_frame" if args.paths else "threat_us_per_frame"
+        stage, metric = stage_metric(args)
+        if args.railgun and sum(int(r["n"]) for r in window if r["stage"] == stage) != 1800:
+            raise RuntimeError(f"{label}: incomplete particle timing window")
         row[metric] = sum(int(r["mean_us"]) * int(r["n"]) for r in window
                           if r["stage"] == stage) / 1800
         report.rename(args.out / (label + ".stages.csv"))
@@ -126,7 +139,15 @@ def match(args, folder, mode, label, trace, plugins="P"):
     return row
 
 
-def compare_search(args, folder):
+def stage_metric(args):
+    if args.railgun:
+        return "ai_particles", "particle_us_per_frame"
+    if args.paths:
+        return "path_search", "path_us_per_frame"
+    return "threat_scan", "threat_us_per_frame"
+
+
+def compare_kernels(args, folder):
     args.candidate = args.exe
     results = {}
     reference = None
@@ -135,7 +156,7 @@ def compare_search(args, folder):
         results[label], _ = match(args, folder, mode, label, True)
         traced = copy.copy(args)
         setattr(traced, mode, target_probe(getattr(args, mode)))
-        kind = "paths" if args.paths else "targets"
+        kind = "railgun" if args.railgun else "paths" if args.paths else "targets"
         name = label + "-" + kind
         results[name], _ = match(traced, folder, mode, name, True)
         if any(row["sha256"] != results["trace-release"]["sha256"] for row in results.values()):
@@ -146,6 +167,15 @@ def compare_search(args, folder):
             rows = list(csv.DictReader(stream))[:2400]
         if len(rows) != 2400 or any(int(r["frame"]) != i for i, r in enumerate(rows)):
             raise RuntimeError(f"incomplete {kind} probe")
+        if args.railgun:
+            batched = [int(r.pop("batched")) for r in rows]
+            counts = {key: sum(int(r[key]) for r in rows[600:])
+                      for key in ("systems", "particles", "expired")}
+            counts["batched"] = sum(batched[600:])
+            if not counts["expired"] or bool(counts["batched"]) != (mode == "candidate"):
+                raise RuntimeError(f"invalid railgun workload: {counts}")
+            results[name].update(counts)
+            print(name, "post-warmup", counts, flush=True)
         if "batches" in rows[0]:
             for key in ("batches", "skipped"):
                 counts = [int(r.pop(key)) for r in rows]
@@ -159,6 +189,8 @@ def compare_search(args, folder):
         for i, (a, b) in enumerate(zip(reference, rows)):
             if a != b:
                 raise RuntimeError(f"{kind} divergence frame {i}: {a} vs {b}")
+        if args.railgun:
+            continue
         if args.paths:
             counts = {key: sum(int(r[key]) for r in rows[600:])
                       for key in ("calls", "routes", "nodes", "checks", "avoidance", "blocks")}
@@ -276,8 +308,8 @@ def measure(args, folder, modes, results):
             rows = [results[f"cost{i}-{mode}"] for i in range(5)]
             for field in ("logic_us", "frame_us"):
                 print(mode, field, [statistics.median(r[field][j] for r in rows) for j in range(3)])
-            if args.paths or args.threat:
-                metric = "path_us_per_frame" if args.paths else "threat_us_per_frame"
+            if args.paths or args.threat or args.railgun:
+                _, metric = stage_metric(args)
                 print(mode, metric, statistics.median(r[metric] for r in rows))
 
 
@@ -286,6 +318,7 @@ def main():
     for name in ("exe", "release", "phobos", "assets", "map", "out"):
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--trace-only", action="store_true")
+    parser.add_argument("--railgun", action="store_true", help="compare native and batched railgun particle updates")
     parser.add_argument("--combat", action="store_true")
     parser.add_argument("--hunt", action="store_true", help="exercise global targeting with Hunt orders")
     parser.add_argument("--sustained", action="store_true", help="keep Hunt searches active after warmup")
@@ -301,6 +334,10 @@ def main():
                         help="also check E3 without DLLs, with K only and in both paired orders")
     parser.add_argument("--infantry", type=int, choices=(0, 300), default=300)
     args = parser.parse_args()
+    if args.railgun:
+        if args.paths or args.threat or args.candidate:
+            parser.error("--railgun requires its own --exe and --release pair")
+        args.engagement = True
     if args.engagement:
         args.sustained = True
     if args.interleave and not args.sustained:
@@ -310,7 +347,7 @@ def main():
     if args.paths and (args.threat or args.candidate or args.sustained or not (args.hunt or args.combat)):
         parser.error("--paths requires its own --exe and --release pair with --hunt or --combat")
     if args.hunt:
-        if not (args.threat or args.paths):
+        if not (args.threat or args.paths or args.railgun):
             parser.error("--hunt requires --threat or --paths")
         args.combat = True
     if args.combat and not args.infantry:
@@ -327,19 +364,20 @@ def main():
             shutil.copyfile(args.assets / (name + ".mix"), folder / (name + ".mix"))
         (folder / "spawnmap.ini").write_bytes(scenario(
             args.map, args.infantry, args.combat, effects=bool(args.candidate),
-            hunt=args.hunt, sustained=args.sustained, engagement=args.engagement, interleave=args.interleave))
+            hunt=args.hunt, sustained=args.sustained, engagement=args.engagement,
+            interleave=args.interleave, railgun=args.railgun))
         hashes = {path.name: s0.digest(path) for path in
                   (args.exe, args.release, args.phobos, args.map, folder / "spawnmap.ini", *folder.glob("*.mix"))}
         if args.candidate:
             hashes[args.candidate.name] = s0.digest(args.candidate)
         if args.kaleidoscope:
             hashes[args.kaleidoscope.name] = s0.digest(args.kaleidoscope)
-        if args.threat or args.paths:
+        if args.threat or args.paths or args.railgun:
             for path in (target_probe(args.release), target_probe(args.exe)):
                 hashes[path.name] = s0.digest(path)
         (args.out / "inputs.json").write_text(json.dumps(hashes, indent=2))
-        if args.threat or args.paths:
-            compare_search(args, folder)
+        if args.threat or args.paths or args.railgun:
+            compare_kernels(args, folder)
         else:
             compare(args, folder)
 
