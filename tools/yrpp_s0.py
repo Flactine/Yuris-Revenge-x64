@@ -92,9 +92,37 @@ class Child(c.Structure):
         return None if code.value == 259 else code.value
 
 
+class StartupEx(Startup):
+    _fields_ = [("attributes", c.c_void_p)]
+
+
 kernel = c.WinDLL("kernel32", use_last_error=True)
 user = c.WinDLL("user32", use_last_error=True)
 user.CreateDesktopW.restype = c.c_void_p
+
+
+@contextmanager
+def desktop_startup(desk):
+    # Opening a private desktop by name can fail in user32 initialization
+    # (0xc0000142). Inherit only the desktop we created. An empty desktop
+    # string selects inherited handles, whereas NULL selects the parent desktop.
+    handle = c.c_void_p(desk)
+    if not kernel.SetHandleInformation(handle, 1, 1):
+        raise c.WinError(c.get_last_error())
+    size = c.c_size_t()
+    kernel.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
+    attrs = c.create_string_buffer(size.value)
+    if not kernel.InitializeProcThreadAttributeList(attrs, 1, 0, c.byref(size)):
+        raise c.WinError(c.get_last_error())
+    try:
+        # PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+        if not kernel.UpdateProcThreadAttribute(attrs, 0, 0x20002, c.byref(handle),
+                                                c.sizeof(handle), None, None):
+            raise c.WinError(c.get_last_error())
+        yield StartupEx(cb=c.sizeof(StartupEx), desktop="", attributes=c.addressof(attrs))
+    finally:
+        kernel.DeleteProcThreadAttributeList(attrs)
+        kernel.SetHandleInformation(handle, 1, 0)
 
 
 @contextmanager
@@ -106,16 +134,17 @@ def isolated_game(exe, directory, env):
     if not desk:
         raise c.WinError(c.get_last_error())
     try:
-        si = Startup(cb=c.sizeof(Startup), desktop=name)
         proc = Child()
         cmd = c.create_unicode_buffer(subprocess.list2cmdline([str(exe), "-SPAWN", "-WIN"]))
         block = c.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(env.items())))
-        if not kernel.CreateProcessW(str(exe), cmd, None, None, False, 0x400, block,
-                                     str(directory), c.byref(si), c.byref(proc)):
-            raise c.WinError(c.get_last_error())
+        with desktop_startup(desk) as si:
+            if not kernel.CreateProcessW(str(exe), cmd, None, None, True, 0x80400, block,
+                                         str(directory), c.byref(si), c.byref(proc)):
+                raise c.WinError(c.get_last_error())
         kernel.CloseHandle(c.c_void_p(proc.thread))
         handle = c.c_void_p(proc.handle)
         try:
+            proc.desktop = desk
             yield proc
         finally:
             if proc.poll() is None:
@@ -127,6 +156,17 @@ def isolated_game(exe, directory, env):
 
 
 def inspect_process(proc, expected):
+    # Verify the actual game's window on our private desktop once per run.
+    owners = set()
+    @c.WINFUNCTYPE(c.c_int, c.c_void_p, c.c_ssize_t)
+    def window_owner(window, _):
+        pid = c.c_ulong()
+        user.GetWindowThreadProcessId(c.c_void_p(window), c.byref(pid))
+        owners.add(pid.value)
+        return 1
+
+    if not user.EnumDesktopWindows(c.c_void_p(proc.desktop), window_owner, 0) or proc.pid not in owners:
+        raise RuntimeError("game did not run on its private desktop")
     # Match actual loaded filenames to detect partial group rollback.
     ps = c.WinDLL("psapi")
     handle = c.c_void_p(proc.handle)
