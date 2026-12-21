@@ -58,6 +58,7 @@ struct VoxelProjectionInput {
     std::uint8_t normalType{};
     VoxelIncidentLight incident{}; // Publication only, independent of cached poses.
     VoxelGloss gloss{};
+    unsigned shadowRadius{}; // Filter the complete translated pose before any scene clipping.
 };
 
 // A first shadow owns its original mask inputs, including the pose that

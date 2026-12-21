@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
+#include "voxel_pose.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
 #endif
@@ -1513,10 +1514,8 @@ struct ProjectionRange {
 
 ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UINT first)
 {
-    constexpr std::size_t byteBudget = 32u * 1024 * 1024;
     ProjectionRange range{first};
-    unsigned layers = 0;
-    std::size_t bytes = 0;
+    VoxelWindow window;
     // Size each submitted projection once per range. Shared transforms cost
     // a dispatch each, but only one model snapshot per part (at most three).
     for (const auto& input : inputs.subspan(first)) {
@@ -1527,12 +1526,8 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
             nextLayers += 1 + part.extra.count;
             nextBytes += part.layer.bytes.size();
         }
-        if (range.count && (layers + nextLayers > Dx11VoxelRaster::MaxLayers
-            || bytes + nextBytes > byteBudget)) break;
+        if (!window.Append(nextLayers, nextBytes)) break;
         ++range.count;
-        layers += nextLayers;
-        bytes += nextBytes;
-        if (layers >= Dx11VoxelRaster::MaxLayers || bytes >= byteBudget) break;
     }
     return range;
 }

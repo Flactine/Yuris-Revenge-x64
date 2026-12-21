@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
 #include "dx11_voxel_raster.h"
+#include "voxel_pose.h"
 #include "voxel_raster.h"
 
 #include <d3d11.h>
@@ -778,6 +779,70 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
     return verify(right,11,11);
 }
 
+bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    Fixture hull{1, 1, 3, false, false};
+    hull.input.origin = FixedXY(20 << 8, 70 << 8);
+    hull.input.stepZ = FixedXY(0x100, 0);
+    hull.AddColumn(0, {0, 3, 11, 0, 12, 0, 13, 0, 3});
+    VoxelProjectionPart p{hull.View(),20,70,3,1,0,0};
+    std::array parts{p,p,p};
+    parts[1].destX=15; parts[1].destY=16;
+    parts[2].destX=253; parts[2].destY=255;
+    std::array<std::uint8_t,256> translation{};
+    translation[11]=255;
+    translation[12]=126;
+    translation[13]=81;
+    VoxelProjectionInput raw{};
+    raw.parts=parts;
+    raw.indexTranslation=translation;
+    Output original{}, replay{};
+    Replay_Voxel_Projection(raw, original);
+    if (!original[0] || !original.back()) return false;
+
+    auto copy = parts;
+    auto other = raw;
+    other.parts = copy;
+    if (!VoxelPose::Same(raw,other,0) || VoxelPose::Same(raw,other,1)) return false;
+    ++copy[1].layer.origin;
+    if (VoxelPose::Same(raw,other,0)) return false;
+    copy = parts;
+    auto edited = hull.data;
+    edited.back() ^= 1;
+    copy[2].layer.bytes = edited;
+    if (VoxelPose::Same(raw,other,0)) return false;
+    VoxelWindow window;
+    if (!window.Append(63,1) || window.Append(2,1) || !window.Append(1,1) || window.Append(1,0)) return false;
+    window = {};
+    if (!window.Append(1,VoxelWindow::MaxBytes) || window.Append(1,0)) return false;
+
+    Dx11VoxelRaster raster;
+    for (int r=1; r<=3; ++r) {
+        auto filtered = raw;
+        filtered.shadowRadius = r;
+        // Independent 2-D reference: do not round either intermediate pass.
+        Output expected{};
+        const int side = r+1, divisor = side*side*side*side;
+        for (int y=0; y<256; ++y) for (int x=0; x<256; ++x) {
+            int sum = 0;
+            for (int j=-r; j<=r; ++j) for (int i=-r; i<=r; ++i)
+                if (unsigned(x+i)<256 && unsigned(y+j)<256)
+                    sum += original[(y+j)*256+x+i]*(side-std::abs(i))*(side-std::abs(j));
+            expected[y*256+x] = std::uint8_t((sum+divisor/2)/divisor);
+        }
+        Replay_Voxel_Projection(filtered,replay);
+        if (replay != expected) return false;
+        // Check stale scratch between a filtered shadow and an ordinary body.
+        const std::array pair{filtered,raw};
+        const std::array outputs{expected,original};
+        auto* view = raster.Project(device,context,pair);
+        if (!view || !Compare(device,context,*view,outputs)) return false;
+    }
+    raw.shadowRadius = 4;
+    return !Is_Valid_Voxel_Projection(raw);
+}
+
 bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     using namespace YR::Display;
@@ -928,6 +993,10 @@ int main(int argc, char** argv)
     }
     if (!CheckLocalLighting(*device.Get(), *context.Get())) {
         std::fputs("Local VXL direction, coverage or transient pose mismatch\n", stderr);
+        return 1;
+    }
+    if (!CheckFilteredPoses(*device.Get(), *context.Get())) {
+        std::fputs("Voxel pose or filtered projection mismatch\n", stderr);
         return 1;
     }
     if (!CheckShadows(*device.Get(), *context.Get())) {

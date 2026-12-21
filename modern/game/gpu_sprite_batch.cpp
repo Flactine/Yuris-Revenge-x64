@@ -2257,6 +2257,9 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         const float inv = 1.f/std::sqrt(x*x+y*y+hz*hz);
         gloss = {x*inv,y*inv,hz*inv,view.surface.metal*view.sunStrength};
     }
+    VoxelWindow window;
+    unsigned firstSlot = 0;
+    std::array<unsigned, VoxelPose::Buckets> slots{};
     bool lightsPending = localLights.count != 0 && DepthBuffer;
     const auto publishLights = [&] {
         lightsPending = false;
@@ -2273,10 +2276,10 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
         if (pending.voxel) {
-            command.Bind_Voxel(unsigned(published.voxels.size()), pending.voxel->x, pending.voxel->y);
-            published.voxels.push_back(pending.voxel);
-            published.projections.push_back(pending.voxel->projection);
-            if (command.mode == SceneRasterMode::Voxel) published.projections.back().gloss = gloss;
+            const auto& pose = *pending.voxel;
+            const auto& input = pose.projection;
+            const auto highlight = command.mode == SceneRasterMode::Voxel ? gloss : input.gloss;
+            auto incident = input.incident;
             // Sample once for the complete pose, before any GPU projection
             // splits. Never alter the cached body or its shadow contour.
             if (lightsPending && command.mode == SceneRasterMode::Voxel) {
@@ -2290,8 +2293,28 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
                 // Sub-half-step signals cannot change a VPL lookup. Leave
                 // these poses eligible for the static UseBuffer cache.
                 if (light.x*light.x + light.y*light.y + light.z*light.z >= 0.08f)
-                    published.projections.back().incident = light;
+                    incident = light;
             }
+            // Keep position, Z gradients, shade tables and draw order per
+            // instance. Only the projected index plane is shared. A pass that
+            // switches atlases cannot address slots from an earlier window.
+            auto& hint = slots[VoxelPose::Bucket(input, input.shadowRadius)];
+            unsigned slot = hint - 1;
+            if (slot < firstSlot || slot >= published.voxels.size() ||
+                published.voxels[slot] != pending.voxel || published.projections[slot].gloss != highlight ||
+                !VoxelPose::SameLight(published.projections[slot].incident, incident)) {
+                slot = unsigned(published.voxels.size());
+                if (!window.Append(pose.layerCount, pose.rawSize)) {
+                    firstSlot = slot;
+                    window = {pose.layerCount, pose.rawSize};
+                }
+                hint = slot + 1;
+                published.voxels.push_back(pending.voxel);
+                auto& projection = published.projections.emplace_back(input);
+                projection.gloss = highlight;
+                projection.incident = incident;
+            }
+            command.Bind_Voxel(slot, pose.x, pose.y);
         }
         published.commands.push_back(command);
         if (command.Has_Wake() && published.water.enabled) {
@@ -5422,10 +5445,20 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
     BatchAppend append;
     try {
-        auto voxel = std::make_shared<OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
-        // The owned snapshot copies one blob per part. Each additional layer
-        // sharing that blob consumes a separate projection dispatch.
-        voxel->layerCount = newLayers;
+        const unsigned radius = directional ? (dynamicShadowOpacity >> 9) & 3u : 0u;
+        auto& hint = batch.voxelHints[VoxelPose::Bucket(projection, radius)];
+        std::shared_ptr<const OwnedVoxelProjection> voxel;
+        if (!projection.shadow && hint < batch.pending.size()) {
+            const auto& prior = batch.pending[hint].voxel;
+            if (prior && prior->x == unsigned(sourceBounds.X) && prior->y == unsigned(sourceBounds.Y) &&
+                VoxelPose::Same(prior->projection, projection, radius)) voxel = prior;
+        }
+        if (!voxel) {
+            auto snapshot = std::make_shared<OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
+            snapshot->layerCount = newLayers;
+            snapshot->projection.shadowRadius = radius;
+            voxel = std::move(snapshot);
+        }
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         const auto pushRow = [&](int y, int z) {
@@ -5452,12 +5485,14 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         const auto palette = shadow ? 0 : Store_Table(draw.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
             append.firstRow, shade, palette, draw.baseZ,
-            draw.tint | (directional ? dynamicShadowOpacity << 16 : 0u),
+            // The atlas already contains the penumbra. Preserve only opacity.
+            draw.tint | (directional ? (dynamicShadowOpacity & 511u) << 16 : 0u),
             draw.mode == SceneRasterMode::LitSprite ? SceneRasterMode::Voxel : draw.mode, 0};
         PendingDraw pending{command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
         pending.voxel = std::move(voxel);
         batch.Queue(std::move(pending));
+        if (!projection.shadow) hint = unsigned(batch.pending.size()-1);
         FrameCost::Add(FrameCost::VoxelQueued);
         append.committed = true;
         return true;

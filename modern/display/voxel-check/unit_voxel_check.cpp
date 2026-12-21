@@ -966,10 +966,16 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     // Cross the 64-layer and 64-slot boundaries. The last cold pose must
     // reach a different location with both depth bands and no indexed fallback.
     constexpr auto draws = 2 * Dx11VoxelRaster::MaxLayers + 1;
-    const auto draw = [&] {
+    const auto draw = [&](bool cold = false) {
         ObjectTypeClass::Clear_Voxel_Indexes();
         SpriteBatchScope sprites(LogicalSurface);
-        for (unsigned i = 0; i < draws; ++i) unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0, unit.Class);
+        for (unsigned i = 0; i < draws; ++i) {
+            // Force independent snapshots in the second run so the old
+            // multi-atlas test still exercises all its projection splits.
+            if (cold) batch.voxelHints.fill(~0u);
+            unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0, unit.Class);
+        }
+        if (cold) batch.voxelHints.fill(~0u);
         ObjectTypeClass::Clear_Voxel_Indexes();
         unit.Unit_Draw_Voxel({72, 38}, Area, 1200, 0, unit.Class);
     };
@@ -983,6 +989,14 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     if (!Read(*LogicalSurface, blank)) return false;
     batch.frameActive = true;
     draw();
+    if (batch.pending.size() != draws + 1 || !batch.pending[draws].voxel ||
+        !batch.pending.front().voxel || batch.pending.front().voxel != batch.pending[draws-1].voxel)
+        return false;
+    const unsigned unique = batch.pending.front().voxel == batch.pending.back().voxel ? 1 : 2;
+    if (!Check_Submission(device, context, raster, blank, expected, unique)) return false;
+    LogicalSurface->Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    draw(true);
     cell.IsUnderBridge = false;
     return batch.pending.size() == draws + 1 && batch.pending[draws].voxel
         && Check_Submission(device, context, raster, blank, expected, draws + 1);

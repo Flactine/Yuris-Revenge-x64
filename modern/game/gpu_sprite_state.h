@@ -7,6 +7,7 @@
 #include "geometry.h"
 #include "game/gpu_sprite_batch.h"
 #include "display/local_lights.h"
+#include "display/voxel_pose.h"
 #include "game/frame_cost.h"
 #include "game/gpu_scene_effects.h"
 #include "game/gpu_chrono.h"
@@ -502,6 +503,8 @@ struct Batch {
     Microsoft::WRL::ComPtr<ID3D11Device> checkedDevice;
     bool hardware = false;
     std::vector<PendingDraw> pending;
+    // Non-owning index hints. Revalidate against the current vector on each hit.
+    std::array<unsigned, VoxelPose::Buckets> voxelHints{};
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
     std::vector<unsigned> tables;

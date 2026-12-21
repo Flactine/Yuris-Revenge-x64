@@ -318,7 +318,7 @@ cbuffer Composite : register(b0) {
     Part parts[3];
     uint4 bounds;
     uint count, slot;
-    uint2 padding;
+    uint radius, padding;
     uint4 translation[32];
 };
 RWStructuredBuffer<uint> outputImage : register(u0);
@@ -343,6 +343,49 @@ void Compose(uint3 thread : SV_DispatchThreadID) {
     uint word = translation[latest / 16][latest / 4 % 4];
     outputImage[slot * 65536 + pixel.y * 256 + pixel.x] = (word >> ((latest % 4) * 8)) & 255u;
 }
+
+// Each group owns a 16x16 output tile plus a three-pixel read halo.
+// Neighbouring groups share source pixels, so keep scratch read-only.
+groupshared uint maskTile[22 * 22];
+groupshared uint horizontal[22 * 16];
+
+[numthreads(16, 16, 1)]
+void ComposeShadow(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint lane : SV_GroupIndex) {
+    uint2 origin = bounds.xy + group.xy * 16;
+    for (uint k = lane; k < 22*22; k += 256) {
+        uint2 pixel = origin + uint2(k % 22, k / 22) - 3u;
+        uint latest = 0;
+        for (uint i = 0; i < count; ++i) {
+            Part part = parts[i];
+            uint2 local = pixel - part.dest.xy;
+            if (all(local < part.crop.zw)) {
+                uint2 p = local + part.crop.xy;
+                uint index = layers[i * 65536 + p.y * 256 + p.x] & 255u;
+                if (index) latest = index + part.dest.z;
+            }
+        }
+        uint word = translation[latest / 16][latest / 4 % 4];
+        maskTile[k] = latest ? (word >> ((latest % 4) * 8)) & 255u : 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint h = lane; h < 22*16; h += 256) {
+        uint at = (h / 16)*22 + (h % 16) + 3;
+        uint sum = maskTile[at] * (radius + 1);
+        [unroll] for (uint dx = 1; dx <= 3; ++dx)
+            sum += (maskTile[at-dx] + maskTile[at+dx]) * (max(radius+1,dx)-dx);
+        horizontal[h] = sum;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint2 dest = origin + tid.xy;
+    if (any(dest >= bounds.xy + bounds.zw)) return;
+    uint center = lane + 3*16;
+    uint alpha = horizontal[center] * (radius+1);
+    [unroll] for (uint dy = 1; dy <= 3; ++dy)
+        alpha += (horizontal[center-dy*16] + horizontal[center+dy*16]) * (max(radius+1,dy)-dy);
+    uint side = radius+1;
+    uint divisor = side*side*side*side;
+    outputImage[slot*65536 + dest.y*256 + dest.x] = (alpha + divisor/2)/divisor;
+}
 )";
 
 #endif
@@ -354,7 +397,7 @@ struct CompositeConstants {
     };
     Part parts[Dx11VoxelRaster::MaxParts];
     unsigned left, top, width, height;
-    unsigned count, slot, padding[2];
+    unsigned count, slot, radius, padding;
     std::uint8_t translation[512];
 };
 static_assert(sizeof(CompositeConstants) == 640);
@@ -391,12 +434,13 @@ unsigned LayerVolume(const VoxelProjectionInput& layer)
 #ifndef YR_PRECOMPILED_RASTER
 bool CompileVoxelProgram(const char* entry, ID3DBlob** code)
 {
-    return CompileRasterProgram(std::string_view(entry) == "Compose" ? composeShader : shader, entry, code);
+    return CompileRasterProgram(std::string_view(entry).starts_with("Compose") ? composeShader : shader, entry, code);
 }
 #endif
 
 bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* layers)
 {
+    if (input.shadowRadius > 3 || (input.shadowRadius && input.indexTranslation.empty())) return false;
     if (layers) *layers = 1;
     if (input.shadow) {
         const auto& s = *input.shadow;
@@ -576,13 +620,42 @@ void Replay_Voxel_Projection(const VoxelProjectionInput& input,
 
     std::ranges::fill(pixels, 0);
     std::array<std::uint8_t, Dx11VoxelRaster::Pixels> scratch;
+    int left = 256, top = 256, right = 0, bottom = 0;
     for (const auto& part : input.parts) {
+        left = (std::min)(left, int(part.destX));
+        top = (std::min)(top, int(part.destY));
+        right = (std::max)(right, int(part.destX + part.width));
+        bottom = (std::max)(bottom, int(part.destY + part.height));
         Replay_Part(part, scratch);
         for (unsigned row = 0; row < part.height; ++row) {
             const auto* source = scratch.data() + (part.sourceY + row) * Dx11VoxelRaster::Width + part.sourceX;
             auto* dest = pixels.data() + (part.destY + row) * Dx11VoxelRaster::Width + part.destX;
             for (unsigned x = 0; x < part.width; ++x) {
                 if (source[x]) dest[x] = input.indexTranslation[source[x] + (part.remapIndex ? 256 : 0)];
+            }
+        }
+    }
+    // Software replay and device recovery use the same integer tent, rounded
+    // only once. Limit both passes to the pose and its clipped halo.
+    if (const int r = int(input.shadowRadius)) {
+        static thread_local std::array<std::uint16_t, Dx11VoxelRaster::Pixels> horizontal;
+        const int side = r+1, divisor = side*side*side*side;
+        left = (std::max)(0, left-r);
+        right = (std::min)(256, right+r);
+        for (int y=top; y<bottom; ++y) {
+            for (int x=left; x<right; ++x) {
+                unsigned sum = 0;
+                for (int i=-r; i<=r; ++i)
+                    if (unsigned(x+i)<256) sum += pixels[y*256+x+i]*(side-std::abs(i));
+                horizontal[y*256+x] = std::uint16_t(sum);
+            }
+        }
+        for (int y=(std::max)(0,top-r); y<(std::min)(256,bottom+r); ++y) {
+            for (int x=left; x<right; ++x) {
+                unsigned sum = 0;
+                for (int j=-r; j<=r; ++j)
+                    if (y+j>=top && y+j<bottom) sum += horizontal[(y+j)*256+x]*(side-std::abs(j));
+                pixels[y*256+x] = std::uint8_t((sum+divisor/2)/divisor);
             }
         }
     }
@@ -620,7 +693,7 @@ struct Dx11VoxelRaster::State {
     ComPtr<ID3D11ShaderResourceView> lightingView;
     ComPtr<ID3D11UnorderedAccessView> output;
     ComPtr<ID3D11ShaderResourceView> outputView;
-    ComPtr<ID3D11ComputeShader> composeKernel;
+    ComPtr<ID3D11ComputeShader> composeKernel, shadowKernel;
     ComPtr<ID3D11Buffer> composeConstants;
     ComPtr<ID3D11UnorderedAccessView> scratch;
     static constexpr unsigned ShadowSlots = 32;
@@ -1009,6 +1082,8 @@ struct Dx11VoxelRaster::State {
     bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
         bool& scratchCleared)
     {
+        if (input.shadowRadius && !shadowKernel &&
+            !CreateRasterProgram<true>(*device.Get(), "ComposeShadow", shadowKernel.GetAddressOf())) return false;
         if (!MakeScratch()) return false;
         constexpr unsigned clear[4]{};
         auto* scratchTarget = scratch.Get();
@@ -1043,11 +1118,21 @@ struct Dx11VoxelRaster::State {
         ID3D11UnorderedAccessView* targets[]{output.Get(), scratchTarget};
         auto* composeParams = composeConstants.Get();
         context.CSSetUnorderedAccessViews(0, 2, targets, nullptr);
-        context.CSSetShader(composeKernel.Get(), nullptr, 0);
+        unsigned tile = 8;
+        if (const unsigned r = input.shadowRadius) {
+            params.radius = r;
+            params.left -= (std::min)(params.left, r);
+            params.top -= (std::min)(params.top, r);
+            params.width = (std::min)(Width, right + r) - params.left;
+            params.height = (std::min)(Height, bottom + r) - params.top;
+            tile = 16;
+            scratchCleared = false;
+        }
+        context.CSSetShader(params.radius ? shadowKernel.Get() : composeKernel.Get(), nullptr, 0);
         context.UpdateSubresource(composeParams, 0, nullptr, &params, 0, 0);
         context.CSSetConstantBuffers(0, 1, &composeParams);
-        context.Dispatch((params.width + 7) / 8, (params.height + 7) / 8, 1);
-        // Compose clears every projected pixel as it reads the scratch planes.
+        context.Dispatch((params.width + tile - 1) / tile, (params.height + tile - 1) / tile, 1);
+        // Only ordinary Compose clears the projected pixels as it reads them.
         ID3D11UnorderedAccessView* noScratch{};
         context.CSSetUnorderedAccessViews(1, 1, &noScratch, nullptr);
         auto* layerParams = constants.Get();
