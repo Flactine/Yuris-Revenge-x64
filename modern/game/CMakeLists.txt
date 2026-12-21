@@ -156,6 +156,10 @@ function(yr_use_game_raster target)
     target_compile_definitions(${target} PRIVATE YR_PRECOMPILED_RASTER)
 endfunction()
 yr_use_game_raster(yr_game_x64)
+option(YR_ZEP_BENCHMARK "Compile the offline ZEP stress test driver" OFF)
+if(YR_ZEP_BENCHMARK)
+    target_compile_definitions(yr_game_x64 PRIVATE YR_ZEP_BENCHMARK)
+endif()
 add_custom_command(TARGET yr_game_x64 POST_BUILD
     COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
         -File "${PROJECT_SOURCE_DIR}/tools/verify-game-x64.ps1"

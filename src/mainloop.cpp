@@ -917,6 +917,10 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 }
 #endif
 
+#if defined(YR_ZEP_BENCHMARK)
+#include "game/zep_benchmark.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x0055D360
 bool Main_Loop(void)
 {
@@ -1097,6 +1101,14 @@ bool Main_Loop(void)
 		replay_view.UpdateBar();
 		PresentReplayMessages(*request, data);
 	}
+#if defined(YR_ZEP_BENCHMARK)
+	if (!replay && ZepBenchmark::Tick()) {
+		FrameCost::Finish();
+		DAT_00ABCD58 = false;
+		GameActive = false;
+		return true;
+	}
+#endif
 	FrameCost::Begin(Frame, [](unsigned index) -> const char* {
 		if (index >= static_cast<unsigned>(AnimTypes.Count()) || !AnimTypes[index]) return nullptr;
 		return AnimTypes[index]->IniName;

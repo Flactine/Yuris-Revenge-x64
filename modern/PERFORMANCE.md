@@ -1,5 +1,25 @@
 # 原版热点性能改进计划
 
+## 千艇同帧起飞压测
+
+使用独立构建目录。常规版关闭 `YR_ZEP_BENCHMARK`，不会编译测试入口。以下命令在仓库根目录运行，按本机情况补上平时配置时用的 TIBSUN_CODE_DIR 和 FFmpeg_ROOT。
+
+```powershell
+cmake --preset v145-x64 -B build/zep-perf -DYR_ZEP_BENCHMARK=ON
+cmake --build build/zep-perf --config Release --target yr_game_x64
+$exe = 'build/zep-perf/modern/game/Release/gamemd_x64.exe'
+python tools/bench-zep.py --game D:\YURI --exe $exe --count 1000
+python tools/bench-zep.py --game D:\YURI --exe $exe --count 1000 --no-shadows
+```
+
+请使用原版 YR 数据。脚本在游戏目录的父目录创建临时目录，尽可能硬链接只读使用的 MIX，单独复制散装规则、字符串表和媒体库。结束后自动清理。使用 -SPAWN -LOG -WIN 启动单人任务，游戏速度 5，种子 382，固定日照 10 点，开启 Bloom、动态光照和 SMAA。测试时保持窗口在前台，避免移动镜头、切换窗口或操作游戏。
+
+200×200 平地上预放 25 列错位的 ZEP。首个逻辑帧调用原生命令执行函数，向每艘艇下达移动命令，目标均沿地图两轴各偏移 20 格。各艇保持独立目标，避免拥挤争用一个终点。测试覆盖命令执行、升空、移动和绘制，跳过鼠标选择、网络和事件入队。没有敌人、战斗和地面寻路负载。只在开局收集一次单位，之后在固定检查点按目标 ID 核实存活、高度、水平位移和屏幕内的中心点数。
+
+默认 100 艘、30 帧，仅检查起飞。可用 `--count` 设置 1 至 1000 艘，`--frames` 设置 30 至 1200 帧。用 `--frames 280` 检查巡航和位移。可用 `--width` 和 `--height` 调整默认的 1920×1080，`--timeout` 设置超时秒数。可选 `--min-fps 10` 在每个约 4 秒的采样窗口检查实际呈现率，低于 10 FPS 就提前结束。脚本保留最近一次写出的数据，提前退出的结果只供诊断。比较不同版本时保持参数、电源模式、游戏数据和视野一致。
+
+结果在 `build/zep-results` 下按次保存。summary.json 单列首帧和下令耗时，分段统计第 2 至 160 帧与后续巡航。simulation 统计主循环间隔，display 只用各阶段内成功提交的战场画面间隔。slowest_1pct_rate 为最慢 1% 间隔均值的倒数，短测易受单帧影响。stages 从 debug.log 按样本数合并全局耗时，GPU 场景时间为异步抽样，各阶段可能嵌套或重叠。zep-frames.csv 和 zep-checkpoints.csv 保留逐帧及检查点数据。
+
 以 main 的 1.001 逻辑为参照，在 modern/x64 实施。目标是降低大地图、多 AI 和密集特效场景的长帧，同时保持逻辑帧顺序、随机数消耗、候选顺序、绘制遮挡和存档语义。保留旧 x86 路径，不改并行开发的 Ares 功能。
 
 [CPU 多核并行化审查与开发计划](CPU-PARALLELISM.md) 列出各阶段能交给工作线程的计算、必须保序的操作，以及串行对照和性能验收方法。

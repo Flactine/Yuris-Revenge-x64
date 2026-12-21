@@ -1,0 +1,247 @@
+"""Run a local, offline 200x200 ZEP stress mission with a benchmark build."""
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import re
+import statistics
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+
+def mission(count):
+    rows = []
+    # Stagger adjacent rows in isometric space. 25 x 40 centers fit in a
+    # 1500 x 600 pixel footprint, leaving room for the climb at 1080p.
+    for i in range(count):
+        row, col = divmod(i, 25)
+        offset = row - (count - 1) // 50
+        x = 200 + col - 12 + offset // 2
+        y = 200 - col + 12 + (offset + 1) // 2
+        rows.append(f"{i}=Russians,ZEP,256,{x},{y},128,Guard,None,0,-1,0,-1,0,0")
+    return """[Basic]
+Name=ZEP benchmark
+NewINIFormat=4
+Player=Russians
+MultiplayerOnly=no
+Official=no
+SkipScore=yes
+
+[Map]
+Size=0,0,200,200
+LocalSize=2,4,196,190
+Theater=TEMPERATE
+
+[Houses]
+0=Russians
+1=Neutral
+2=Special
+
+[Russians]
+Country=Russians
+PlayerControl=yes
+Color=DarkRed
+IQ=0
+
+[Neutral]
+Country=Neutral
+Color=Grey
+
+[Special]
+Country=Special
+Color=Grey
+
+[Waypoints]
+0=200200
+98=200200
+
+[Units]
+""" + "\n".join(rows) + "\n"
+
+
+def setup(args, root):
+    for src in args.game.iterdir():
+        if not src.is_file():
+            continue
+        dst = root / src.name
+        name = src.name.lower()
+        if name.endswith(".mix"):
+            # Only immutable game archives are shared. Never link settings,
+            # executables, saves, logs or generated map files.
+            if os.access(src, os.W_OK):
+                try:
+                    os.link(src, dst)
+                    continue
+                except OSError:
+                    pass
+            shutil.copyfile(src, dst)
+        elif name in ("rulesmd.ini", "thememd.ini", "avcodec-62.dll", "avformat-62.dll",
+                      "avutil-60.dll", "swresample-6.dll", "swscale-9.dll") or name.endswith(".csf"):
+            shutil.copyfile(src, dst)
+    shutil.copyfile(args.exe, root / "gamemd_x64.exe")
+    (root / "ZEPBENCH.MAP").write_text(mission(args.count), encoding="ascii")
+    (root / "spawn.ini").write_text(
+        "[Settings]\nScenario=ZEPBENCH.MAP\nIsSinglePlayer=Yes\nCampaignID=-1\nSeed=382\nDisableSaveLoad=yes\nGameSpeed=1\n",
+        encoding="ascii")
+    shadows = "no" if args.no_shadows else "yes"
+    (root / "ra2md.ini").write_text(f"""[Video]
+Renderer=GPU
+ScreenWidth={args.width}
+ScreenHeight={args.height}
+Video.Windowed=yes
+Bloom=yes
+Daylight=yes
+Daylight.Hour=10
+DynamicLighting=yes
+DynamicBuildingShadows={shadows}
+SMAA=yes
+[Options]
+GameSpeed=1
+DetailLevel=2
+""", encoding="ascii")
+
+
+def read_csv(path):
+    with path.open(encoding="ascii", newline="") as stream:
+        return [{key: int(value) for key, value in row.items()} for row in csv.DictReader(stream)]
+
+
+def stats(values, unit="ticks"):
+    values = sorted(values)
+    n = len(values)
+    slow = values[-math.ceil(n / 100):]
+    return {unit: n, ("fps" if unit == "intervals" else "ticks_per_second"): round(n * 1e6 / sum(values), 2),
+            "slowest_1pct_rate": round(len(slow) * 1e6 / sum(slow), 2),
+            "p95_ms": values[math.ceil(n * .95) - 1] / 1000, "worst_ms": values[-1] / 1000}
+
+
+def phase(frames):
+    if not frames:
+        return None
+    stamps = [row["present_start_us"] for row in frames if row["present_start_us"] >= 0]
+    intervals = [b - a for a, b in zip(stamps, stamps[1:])]
+    return dict(simulation=stats([row["frame_us"] for row in frames]),
+                display=stats(intervals, "intervals") if intervals else None)
+
+
+def process_stats(log):
+    result = {}
+    for name in ("cpu", "gpu"):
+        match = re.search(fr' {name}="([^"]+)"', log)
+        if match:
+            result[name] = match[1]
+    for metric in ("gpu_pct", "cpu_pct", "working_set_mib"):
+        samples = [float(v) for v in re.findall(fr" {metric}=([0-9.]+)", log)]
+        if samples:
+            result[metric] = dict(samples=len(samples), median=round(statistics.median(samples), 2),
+                                  peak=max(samples))
+    return result
+
+
+def stages(log):
+    totals = {}
+    for line in log.splitlines():
+        fields = line.split(",")
+        if len(fields) != 9 or not fields[0].isdigit():
+            continue
+        stage = fields[3]
+        if stage in ("logic", "render", "draw_units", "frame", "work_thread_cpu",
+                     "objects", "present", "gpu_scene_sample", "ai_units", "scene_raster"):
+            count, mean = map(int, fields[4:6])
+            row = totals.setdefault(stage, [0, 0])
+            row[0] += count
+            row[1] += count * mean
+    return {k: dict(samples=n, mean_ms=round(total / n / 1000, 3)) for k, (n, total) in totals.items() if n}
+
+
+def report(args, out, stopped=None):
+    for name in ("debug.log", "zep-checkpoints.csv", "zep-frames.csv"):
+        if not (out / name).exists():
+            raise SystemExit(f"{stopped or 'Stopped'} before {name} was saved. See {out}")
+    checkpoints = read_csv(out / "zep-checkpoints.csv")
+    frames = read_csv(out / "zep-frames.csv")
+    log = (out / "debug.log").read_text(encoding="utf8", errors="replace")
+    costs = stages(log)
+    if not frames or not checkpoints:
+        raise SystemExit(f"Incomplete checkpoint. See {out}")
+    if not stopped and len(frames) != args.frames:
+        stopped = "FPS limit" if "ZEP benchmark: below" in log else "Interrupted"
+    result = dict(status=stopped or "finished", requested_ticks=args.frames,
+                  saved_ticks=len(frames), count=args.count, size=[args.width, args.height], shadows=not args.no_shadows,
+                  exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
+                  checkpoints=checkpoints, first_tick_ms=frames[0]["frame_us"] / 1000,
+                  order_ms=frames[0]["order_us"] / 1000, process=process_stats(log),
+                  climb=phase(frames[1:160]), flight=phase(frames[160:]), stages=costs)
+    print(json.dumps(result, indent=2))
+    (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="ascii")
+    if stopped:
+        raise SystemExit(f"{stopped}. Partial results saved to {out}")
+    last = checkpoints[-1]
+    if (checkpoints[0]["airborne"] or checkpoints[0]["live"] != args.count or
+            len(checkpoints) < 2 or checkpoints[1]["orders"] != args.count or
+            last["tick"] != args.frames or last["live"] != args.count or last["airborne"] != args.count or
+            (args.frames >= 160 and (last["at_750"] != args.count or last["moved_xy"] != args.count))):
+        raise SystemExit("Invalid run: check ZEP placement, takeoff and movement in zep-checkpoints.csv")
+    if f"resolution={args.width}x{args.height} " not in log:
+        raise SystemExit("Requested resolution not applied. Check debug.log.")
+    if (not costs.get("gpu_scene_sample") or not costs.get("present") or
+            not result["climb"]["display"]):
+        raise SystemExit("Missing GPU timings or presents. Keep the game visible and focused.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", type=Path, required=True, help="stock YR data directory")
+    parser.add_argument("--exe", type=Path, required=True, help="YR_ZEP_BENCHMARK=ON executable")
+    parser.add_argument("--count", type=int, default=100, help="1..1000 (default 100)")
+    parser.add_argument("--frames", type=int, default=30, help="30..1200 (default 30 for takeoff only)")
+    parser.add_argument("--min-fps", type=int, default=0, help="stop below this FPS over 4s (0 disables)")
+    parser.add_argument("--width", type=int, default=1920)
+    parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--no-shadows", action="store_true")
+    parser.add_argument("--output", type=Path, default=Path("build/zep-results"))
+    parser.add_argument("--timeout", type=int, default=420)
+    args = parser.parse_args()
+    if not 1 <= args.count <= 1000 or not 30 <= args.frames <= 1200:
+        parser.error("expected 1..1000 ZEP and 30..1200 frames")
+    if not 0 <= args.min_fps <= 60:
+        parser.error("expected --min-fps 0..60")
+    if args.width < 800 or args.height < 600 or args.timeout <= 0:
+        parser.error("minimum resolution is 800x600 and timeout must be positive")
+    if not (args.game / "ra2md.mix").is_file() or not args.exe.is_file():
+        parser.error("check --game and --exe")
+    if b"YR_ZEP_BENCH_FRAMES" not in args.exe.read_bytes():
+        parser.error("rebuild with -DYR_ZEP_BENCHMARK=ON")
+    out = args.output.resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.count}-{os.getpid()}"
+    out.mkdir(parents=True)
+    print(f"Results: {out}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="yr-zep-", dir=args.game.resolve().parent) as tmp:
+        root = Path(tmp)
+        setup(args, root)
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YR_")}
+        env["YR_ZEP_BENCH_FRAMES"] = str(args.frames)
+        env["YR_ZEP_BENCH_MIN_FPS"] = str(args.min_fps)
+        stopped = None
+        try:
+            subprocess.run([str(root / "gamemd_x64.exe"), "-SPAWN", "-LOG", "-WIN", "-NOLOGO"],
+                           cwd=root, env=env, timeout=args.timeout, check=True)
+        except subprocess.TimeoutExpired:
+            stopped = "Timeout"
+        except subprocess.CalledProcessError as exc:
+            stopped = f"Exit code {exc.returncode}"
+        except KeyboardInterrupt:
+            stopped = "Cancelled"
+        finally:
+            for name in ("Debug/debug.log", "zep-checkpoints.csv", "zep-frames.csv", "except.txt"):
+                if (root / name).is_file():
+                    shutil.copyfile(root / name, out / Path(name).name)
+    report(args, out, stopped)
+
+
+if __name__ == "__main__":
+    main()
