@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Link a private diagnostic executable. Do not replace the game or its objects.
+[CmdletBinding()]
+param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (![IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
+$BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
+. (Join-Path $root 'modern/game/x64_regression_dependencies.ps1')
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vs) { throw 'Missing x64 C++ build tools' }
+$dev = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+if (!$SkipBuild) {
+    $cmake = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+    & $cmake --build $BuildDir --config Release --target yr_game_x64 --parallel 5
+    if ($LASTEXITCODE) { throw 'Release build failed' }
+}
+$deps = Get-X64RegressionDependencies $BuildDir Release
+$objects = @(Get-X64GameObjects $BuildDir Release)
+if (@($objects | Where-Object Name -eq 'rules_session.obj').Count -ne 1) { throw 'Expected one rules_session.obj' }
+$dir = Join-Path $BuildDir 'ecs-probe'
+[IO.Directory]::CreateDirectory($dir) | Out-Null
+$flags = '/nologo /c /std:c++20 /EHsc /MD /O2 /DNDEBUG /Zc:strictStrings- /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL /DYR_ECS_SHIELD_PROBE /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS'
+if ($deps.RuntimeDirectory) { $flags += ' /DYR_HAVE_AUDIO_OGG' }
+$compile = @($flags, "/I""$BuildDir/legacy-headers"" /I""$root/modern""",
+    "/Fo""$dir/probe.obj"" ""$root/modern/game/extensions/rules_session.cpp""")
+$link = @('/NOLOGO /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF',
+    "/OUT:""$dir/ecs_probe.exe"" ""$dir/probe.obj"" ""$BuildDir/Release/yr_modern_core.lib""",
+    """$BuildDir/modern/game/yr_game_x64.dir/Release/gamemd.res""")
+$link += $objects | Where-Object Name -ne 'rules_session.obj' | ForEach-Object { '"' + $_.FullName + '"' }
+$link += $deps.Libraries
+[IO.File]::WriteAllLines("$dir/compile.rsp", [string[]]$compile, [Text.Encoding]::Unicode)
+[IO.File]::WriteAllLines("$dir/link.rsp", [string[]]$link, [Text.Encoding]::Unicode)
+[IO.File]::WriteAllLines("$dir/build.cmd", @(
+    '@echo off', 'call "%~1" -no_logo -arch=x64 -host_arch=x64',
+    'if errorlevel 1 exit /b %errorlevel%', 'cl @"%~dp0compile.rsp"',
+    'if errorlevel 1 exit /b %errorlevel%', 'link @"%~dp0link.rsp"', 'exit /b %errorlevel%'
+), [Text.Encoding]::ASCII)
+& "$dir/build.cmd" $dev
+if ($LASTEXITCODE) { throw 'ECS probe build failed' }
+Write-Output "$dir/ecs_probe.exe"

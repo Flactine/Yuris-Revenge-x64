@@ -7,6 +7,9 @@
 #include <map>
 #include <string>
 #include <set>
+#ifdef YR_ECS_SHIELD_PROBE
+#include "game/ecs/shield_probe.h"
+#endif
 namespace GameExtensions::Shield {
 namespace {
 struct Profile {
@@ -118,6 +121,9 @@ void Bind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& t) {
     enabled=true;
 }
 void Tick(TechnoClass& u) {
+#ifdef YR_ECS_SHIELD_PROBE
+    YR::ECS::Probe::Call observation(u, false);
+#endif
     if (u.IsInLimbo || u.Strength<=0 || !RulesActive()) return;
     const auto* t=u.Techno_Type_Class();
     if (!t) return;
@@ -128,6 +134,9 @@ void Tick(TechnoClass& u) {
     if (auto* p=Update(u,key);p && !OfflineShield(u,*p)) Recover(p->rule,Frame,u.ShieldPoints,u.ShieldDue);
 }
 bool Damage(TechnoClass& u,int& hit,int raw,int distance,const WarheadTypeClass* warhead) {
+#ifdef YR_ECS_SHIELD_PROBE
+    YR::ECS::Probe::Call observation(u, true);
+#endif
     if (!RulesActive() || !u.Techno_Type_Class()) return false;
     const auto* p=Update(u,Key(*u.Techno_Type_Class()));
     if (!p || !u.ShieldPoints || !warhead || OfflineShield(u,*p)) return false;
