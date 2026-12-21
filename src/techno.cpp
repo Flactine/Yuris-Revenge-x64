@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #include "game/frame_cost.h"
+#include "game/ecs/threat_query.h"
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/health_bar.h"
 #include "game/extensions/shields.h"
@@ -844,6 +845,20 @@ int TechnoClass::Combat_Damage(int which) const
 			value += weapon->AmbientDamage;
 			divisor = 1;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_ECS_THREAT_BASELINE)
+			// These properties resolve virtual weapon slots. Read each once,
+			// before resolving another slot can replace borrowed weapon data.
+			if (auto const* primary = PrimaryWeapon) {
+				value += primary->Attack;
+				value += primary->AmbientDamage;
+				divisor = 1;
+			}
+			if (auto const* secondary = SecondaryWeapon) {
+				value += secondary->Attack;
+				value += secondary->AmbientDamage;
+				divisor += 1;
+			}
+#else
 			if (PrimaryWeapon != NULL) {
 				value += PrimaryWeapon->Attack;
 				value += PrimaryWeapon->AmbientDamage;
@@ -854,6 +869,7 @@ int TechnoClass::Combat_Damage(int which) const
 				value += SecondaryWeapon->AmbientDamage;
 				divisor += 1;
 			}
+#endif
 		}
 		if (divisor > 0) {
 			return(value / divisor);
@@ -2578,6 +2594,10 @@ double TechnoClass::Area_Modify(Cell const & cell) const
 	return(odds);
 }
 
+#ifdef YR_ECS_THREAT_TRACE
+#include "game/ecs/threat_probe.h"
+#endif
+
 // FUNCTION: GAMEMD 0x006F7CA0
 bool TechnoClass::CanAutoTargetObject(
 	ThreatType method, int mask, int range,
@@ -2586,6 +2606,12 @@ bool TechnoClass::CanAutoTargetObject(
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Add(FrameCost::ThreatCandidates);
+#ifdef YR_ECS_THREAT_TRACE
+	auto& trace = YR::ECS::ThreatProbe::trace;
+	trace.Tick();
+	++trace.candidates;
+	trace.Add(object->Fetch_ID());
+#endif
 #endif
 	bool engineer = Is_Renovator();
 	int which = What_Weapon_Should_I_Use((TechnoClass *)object);
@@ -2831,6 +2857,10 @@ bool TechnoClass::CanAutoTargetObject(
 		value = MAX(1, value);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		value = GameExtensions::Aiming::Score(*this,*object,weapon,value);
+#ifdef YR_ECS_THREAT_TRACE
+		++trace.hits;
+		trace.Add(value);
+#endif
 #endif
 		return(true);
 	}
@@ -2842,6 +2872,13 @@ bool TechnoClass::CanAutoTargetObject(
 static ObjectClass const * First_Target_Occupant(CellClass const & tile)
 {
 	FrameCost::Add(FrameCost::ThreatCells);
+#ifdef YR_ECS_THREAT_TRACE
+	auto& trace = YR::ECS::ThreatProbe::trace;
+	trace.Tick();
+	++trace.cells;
+	trace.Add(tile.CellID.X);
+	trace.Add(tile.CellID.Y);
+#endif
 	// Bridge occupancy takes precedence even if its chain has no valid target.
 	auto * bridge = tile.Cell_Occupier(true);
 	return bridge ? bridge : tile.Cell_Occupier(false);
@@ -2979,6 +3016,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 	int bestval = -1;
 	int zone = -1;
 
+#ifdef YR_ECS_THREAT_TRACE
+	YR::ECS::ThreatProbe::Scan scan(Fetch_ID(), method, bestobject, bestval);
+#endif
 	TargetScan++;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3123,16 +3163,27 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		int bestcellvalue = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const bool score_walls = !House->Is_Human_Player() && Rule->Diff[House->Difficulty].IsWallDestroyer;
+#if !defined(YR_ECS_THREAT_BASELINE)
+		const YR::ECS::ThreatWindow window(Map, cell, crange);
+#endif
 #endif
 		const auto consider = [&](Cell const & newcell) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_ECS_THREAT_BASELINE)
+			auto const *live = window.Lookup(Map, newcell);
+			if (!live) return;
+			auto const & tile = *live;
+#else
 			if (!Map.In_Radar(newcell)) return;
+#endif
 
 			TechnoClass const * object;
 			int value;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Use the live lists, not cached type/visibility flags. Empty cells can
 			// still contain walls. Only skip wall evaluation when there is no overlay.
+#ifdef YR_ECS_THREAT_BASELINE
 			auto const & tile = Map[newcell];
+#endif
 			auto const * first = First_Target_Occupant(tile);
 			const bool found = first && TryAutoTargetOccupant(method, mask, newcell, range, &object, value, zone, first);
 #else
@@ -3183,6 +3234,10 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 				}
 			}
 			if (bestcell != CELL_NONE) {
+#ifdef YR_ECS_THREAT_TRACE
+				YR::ECS::ThreatProbe::trace.Add(bestcell.X);
+				YR::ECS::ThreatProbe::trace.Add(bestcell.Y);
+#endif
 				return(&Map[bestcell]);
 			}
 		}
@@ -3209,14 +3264,34 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			mask |= (1 << RTTI_AIRCRAFT);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_ECS_THREAT_BASELINE)
+		// The scanner's allied-target policy is invariant for this synchronous
+		// search. Resolve it lazily. Ownership and target state stay live.
+		bool checked_allies = false;
+		bool allow_allies = false;
+#endif
 		for (index = 0; index < Technos.Count(); index++) {
 			TechnoClass * object = Technos[index];
 			int value = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_ECS_THREAT_BASELINE)
+			if (object->Layer != LAYER_GROUND) continue;
+			if (House->Is_Ally(object)) {
+				if (!checked_allies) {
+					allow_allies = Combat_Damage(-1) < 0 ||
+						(!House->Is_Human_Player() && RTTI == RTTI_INFANTRY && static_cast<InfantryClass const *>(this)->Class->IsEngineer) ||
+						fireType->AttackFriendlies || Berzerk || controlled;
+					checked_allies = true;
+				}
+				if (!allow_allies) continue;
+			}
+			if ((!onlyenemy || object->House->HeapID == House->Enemy) &&
+#else
 			if ((!House->Is_Ally(object) || Combat_Damage(-1) < 0 ||
 				(!House->Is_Human_Player() && this != NULL && RTTI == RTTI_INFANTRY && ((InfantryClass const *)((RTTI == RTTI_INFANTRY) ? this : NULL))->Class->IsEngineer) ||
 				Techno_Type_Class()->AttackFriendlies || Berzerk || controlled) &&
 				object->Layer == LAYER_GROUND &&
 				(!onlyenemy || object->House->HeapID == House->Enemy) &&
+#endif
 				(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) &&
 				CanAutoTargetObject(method, mask, -1, object, value, zone, coord)) {
 				if (value > bestval) {

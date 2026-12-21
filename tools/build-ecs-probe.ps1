@@ -2,7 +2,8 @@
 # Link a private diagnostic executable. Do not replace the game or its objects.
 [CmdletBinding()]
 param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild,
-    [ValidateSet('shield','effects','candidate','baseline')][string]$Experiment = 'shield')
+    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline')][string]$Experiment = 'shield',
+    [switch]$TraceTargets)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (![IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
@@ -32,6 +33,13 @@ if ($Experiment -eq 'shield') {
 } elseif ($Experiment -eq 'baseline') {
     $stem = 'effects_baseline'
     $define = '/DYR_ECS_EFFECT_BASELINE'
+} elseif ($Experiment -like 'threat*') {
+    $stem = $Experiment
+    if ($Experiment -eq 'threat-baseline') { $define = '/DYR_ECS_THREAT_BASELINE' }
+    if ($TraceTargets) {
+        $stem += '-trace'
+        $define += ' /DYR_ECS_THREAT_TRACE'
+    }
 }
 $objectName = [IO.Path]::GetFileNameWithoutExtension($source) + '.obj'
 if (@($objects | Where-Object Name -eq $objectName).Count -ne 1) { throw "Expected one $objectName" }

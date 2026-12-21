@@ -13,10 +13,14 @@
 #include "session.h"
 #include "unit.h"
 #include "unittype.h"
+#include "building.h"
+#include "builtype.h"
+#include "weapon.h"
 #include "game/engine_scenario.h"
 #include "game/engine_lifetime.h"
 #include "game/ecs/lifetime.h"
 #include "game/ecs/shield_deadlines.h"
+#include "game/ecs/threat_query.h"
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -57,6 +61,102 @@ void Leave(UnitClass& unit) {
     Engine::WorldChange exit(unit, ObjectEvent::LeftWorld);
     unit.IsInLimbo = true;
     exit.Commit();
+}
+
+void ThreatBounds() {
+    const auto previous = Map.PlayRect;
+    const int length = Map.Array.Length();
+    Map.Array.Resize(MAP_CELL_TOTAL);
+    // Exhaustively compare small rectangular theaters with the native
+    // diamond predicate. Only the four extrema are needed for each square.
+    for (Rect rect : {Rect(0,0,16,9), Rect(0,0,13,19)}) {
+        Map.PlayRect = rect;
+        for (int y = -1; y <= 34; ++y) for (int x = -1; x <= 34; ++x) {
+            for (int r = 0; r <= 10; ++r) {
+                bool inside = true;
+                for (int dx : {-r, r}) for (int dy : {-r, r})
+                    inside &= Map.In_Radar(Cell(x + dx, y + dy));
+                Check(ThreatWindow::Interior(Map, Cell(x,y), r + 1) == inside,
+                    "range boundaries match native radar including asymmetric edges");
+            }
+        }
+    }
+    const Cell center(10,10);
+    Check(!ThreatWindow::Interior(Map, center, 0) && !ThreatWindow::Interior(Map, center, INT_MAX),
+        "degenerate and oversized ranges cannot index the grid directly");
+    const int slot = center.X + center.Y * MAP_CELL_H;
+    auto* saved = slot < length ? Map.Array[slot] : nullptr;
+    const Cell invalid = InvalidCell.CellID;
+    CellClass tile;
+    tile.CellID = center;
+    const ThreatWindow window(Map, center, 2);
+    Map.Array[slot] = &tile;
+    Check(window.Lookup(Map, center) == &tile, "interior lookup sees live cell");
+    Map.Array[slot] = nullptr;
+    Check(window.Lookup(Map, center) == &InvalidCell && InvalidCell.CellID == center,
+        "sparse map retains native invalid cell semantics");
+    const ThreatWindow edge(Map, Cell(6,7), 2);
+    Check(!edge.Lookup(Map, Cell(6,7)), "outside diamond has no target");
+    Map.Array[slot] = saved;
+    InvalidCell.CellID = invalid;
+    Map.Array.Resize(length);
+    Map.PlayRect = previous;
+    std::puts("PASS E4 targeting bounds and live cell fallback");
+}
+
+void GlobalTargets() {
+    HouseTypeClass country("E4_COUNTRY");
+    HouseClass owner(&country), opponent(&country);
+    owner.Enemy = opponent.HeapID;
+    BuildingTypeClass type("E4_SCANNER");
+    WeaponTypeClass weapon("E4_WEAPON");
+    type.Weapons[0].Weapon = &weapon;
+    struct Scanner final : BuildingClass {
+        mutable int candidates{}, reads{};
+        mutable AbstractClass* last{};
+        int What_Weapon_Should_I_Use(AbstractClass* target) const override {
+            ++candidates;
+            last = target;
+            return 0;
+        }
+        WeaponDataStruct const* Get_Class_Weapon_Data(int slot) const override {
+            ++reads;
+            return BuildingClass::Get_Class_Weapon_Data(slot);
+        }
+        int GetFireErrorWithoutRange(AbstractClass*, int) const override { return 5; }
+        ~Scanner() override { House = nullptr; Class = nullptr; IsInLimbo = true; }
+    } scanner;
+    scanner.House = &owner;
+    scanner.Class = &type;
+    scanner.Layer = LAYER_NONE;
+    UnitClass first, hostile, last;
+    first.House = last.House = &owner;
+    hostile.House = &opponent;
+    first.Layer = hostile.Layer = last.Layer = LAYER_GROUND;
+    const auto scan = [&](int expected, AbstractClass* target, bool onlyEnemy = false) {
+        scanner.candidates = scanner.reads = 0;
+        scanner.last = nullptr;
+        scanner.TechnoClass::Greatest_Threat(THREAT_VEHICLES, COORD_NONE, onlyEnemy);
+        return scanner.candidates == expected && scanner.last == target;
+    };
+    weapon.Attack = 20;
+    weapon.AmbientDamage = 0;
+    Check(scan(1, &hostile), "global offensive search excludes allies");
+    const int reads = scanner.reads;
+    last.Layer = LAYER_NONE;
+    Check(scan(1, &hostile) && reads == scanner.reads, "allies share one damage lookup within this search");
+    last.Layer = LAYER_GROUND;
+    weapon.Attack = -20;
+    Check(scan(3, &last) && scan(1, &hostile, true), "repair and only-enemy policy are live on the next search");
+    weapon.Attack = 20;
+    type.AttackFriendlies = true;
+    Check(scan(3, &last), "friendly fire preserves native candidate order");
+    type.AttackFriendlies = false;
+    first.House = &opponent;
+    Check(scan(2, &hostile), "ownership change needs no index invalidation");
+    first.House = hostile.House = last.House = nullptr;
+    first.Layer = hostile.Layer = last.Layer = LAYER_NONE;
+    std::puts("PASS E4 global target policy, weapon changes, ownership and order");
 }
 
 void Lifecycle() {
@@ -305,6 +405,8 @@ int main() {
     Rule = &rules;
     ScenarioClass scenario;
     Scen = &scenario;
+    ThreatBounds();
+    GlobalTargets();
     Lifecycle();
     TimerChanges();
     CompareTimers();

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare real x64 shield or attach-effect ticks on private S0 matches."""
+"""Compare x64 shield, attach-effect or targeting work on private S0 matches."""
 import argparse
 import copy
 import csv
@@ -13,7 +13,7 @@ import tempfile
 import yrpp_s0 as s0
 
 
-def scenario(source, infantry, combat, effects=False):
+def scenario(source, infantry, combat, effects=False, hunt=False):
     data = source.read_bytes()
     if s0.digest(source) != "ed03104cb8ac77edecd0c59b5bd08e6bef1b952111932e332aa9c53a36b35b00":
         raise ValueError("expected the S0 aitest.yrm")
@@ -43,6 +43,7 @@ ArmorMultiplier=1.001
         rules = rules.replace("AttachEffect.AttachTypes=S0Effect", "AttachEffect.AttachTypes=" + ",".join(names))
     if infantry:
         rules += "\n[Infantry]\n"
+        mission = "Hunt" if hunt else "Guard"
         for i in range(infantry):
             # Infantry lookup uses HouseClass::IniName. Both AI slots are
             # named Computer. Deploy a squad near each start to provoke fire.
@@ -50,7 +51,7 @@ ArmorMultiplier=1.001
             x, y = (32, 78) if i < 150 else (92, 102)
             if not combat:
                 x, y = 61, 70
-            rules += f"{i}={owner},E1,256,{x + i % 20},{y + i // 20},0,Guard,0,None,0,-1,0,0,0\n"
+            rules += f"{i}={owner},E1,256,{x + i % 20},{y + i // 20},0,{mission},0,None,0,-1,0,0,0\n"
     for line in rules.splitlines():
         if line.startswith("[") and line.lower().encode() in data.lower():
             raise ValueError(f"unexpected existing section {line}")
@@ -92,6 +93,63 @@ def match(args, folder, mode, label, trace, plugins="P"):
         print(label, row, flush=True)
         return row, samples
     return row
+
+
+def compare_targets(args, folder):
+    args.candidate = args.exe
+    results = {}
+    reference = None
+    for mode in ("release", "candidate"):
+        label = "trace-" + mode
+        results[label], _ = match(args, folder, mode, label, True)
+        traced = copy.copy(args)
+        setattr(traced, mode, target_probe(getattr(args, mode)))
+        name = label + "-targets"
+        results[name], _ = match(traced, folder, mode, name, True)
+        if any(row["sha256"] != results["trace-release"]["sha256"] for row in results.values()):
+            raise RuntimeError(f"{mode}: world trace mismatch")
+        path = args.out / (name + ".csv")
+        (folder / "targets.csv").rename(path)
+        with path.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))[:2400]
+        if len(rows) != 2400 or any(int(r["frame"]) != i for i, r in enumerate(rows)):
+            raise RuntimeError("incomplete threat probe")
+        if reference is None:
+            reference = rows
+        for i, (a, b) in enumerate(zip(reference, rows)):
+            if a != b:
+                raise RuntimeError(f"targeting divergence frame {i}: {a} vs {b}")
+        counts = {key: sum(int(r[key]) for r in rows)
+                  for key in ("local", "global", "cells", "candidates", "hits")}
+        print(name, counts, flush=True)
+        if (not counts["cells"] or (args.combat and not counts["candidates"]) or
+                (args.hunt and not counts["global"])):
+            raise RuntimeError("inactive threat workload")
+        results[name].update(counts)
+    measure(args, folder, ("release", "candidate"), results)
+    if args.hunt and not args.trace_only:
+        summarize_hunt(args.out, reference, results)
+
+
+def summarize_hunt(out, reference, results):
+    # Hunt orders can all resolve before the standard 600-frame warmup ends.
+    # Keep the normal distributions and separately report the same set of
+    # frame numbers in each run. These totals include all work in Logic.
+    frames = [i for i, row in enumerate(reference) if int(row["global"])]
+    totals = {}
+    for mode in ("release", "candidate"):
+        totals[mode] = []
+        for i in range(5):
+            with (out / f"cost{i}-{mode}.csv").open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            totals[mode].append(sum(int(rows[f]["logic_us"]) for f in frames))
+    results["global_search_frames"] = {"frames": frames, "total_logic_us": totals}
+    print("frames with global searches", len(frames), totals)
+    (out / "measurements.json").write_text(json.dumps(results, indent=2))
+
+
+def target_probe(path):
+    return path.with_name(path.stem + "-trace.exe")
 
 
 def compare(args, folder):
@@ -141,9 +199,13 @@ def compare(args, folder):
                 base = "trace-PK-native" if paired else f"trace-{plugins}-release"
                 if row["sha256"] != results[base]["sha256"]:
                     raise RuntimeError(f"{label}: world trace mismatch")
-    (args.out / "measurements.json").write_text(json.dumps(results, indent=2))
     if args.candidate:
         modes = ("release", "candidate")  # Time only uninstrumented binaries.
+    measure(args, folder, modes, results)
+
+
+def measure(args, folder, modes, results):
+    (args.out / "measurements.json").write_text(json.dumps(results, indent=2))
     for i in range(0 if args.trace_only else 5):
         order = modes[i % len(modes):] + modes[:i % len(modes)]
         for mode in order:
@@ -163,14 +225,23 @@ def main():
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--trace-only", action="store_true")
     parser.add_argument("--combat", action="store_true")
+    parser.add_argument("--hunt", action="store_true", help="exercise global targeting with Hunt orders")
+    parser.add_argument("--threat", action="store_true",
+                        help="compare targeting and the corresponding -trace.exe builds")
     parser.add_argument("--candidate", type=lambda s: Path(s).resolve(),
                         help="run E3 with --exe effects_probe.exe and an uninstrumented candidate")
     parser.add_argument("--kaleidoscope", type=lambda s: Path(s).resolve(),
                         help="also check E3 without DLLs, with K only and in both paired orders")
     parser.add_argument("--infantry", type=int, choices=(0, 300), default=300)
     args = parser.parse_args()
+    if args.hunt:
+        if not args.threat:
+            parser.error("--hunt requires --threat")
+        args.combat = True
     if args.combat and not args.infantry:
         parser.error("--combat requires the infantry load")
+    if args.threat and args.candidate:
+        parser.error("--threat uses --exe as the candidate")
     if args.kaleidoscope and not args.candidate:
         parser.error("--kaleidoscope requires --candidate")
     args.out.mkdir(parents=True, exist_ok=False)
@@ -179,15 +250,21 @@ def main():
         (folder / "YR-Performance").mkdir()
         for name in s0.MIX:
             shutil.copyfile(args.assets / (name + ".mix"), folder / (name + ".mix"))
-        (folder / "spawnmap.ini").write_bytes(scenario(args.map, args.infantry, args.combat, bool(args.candidate)))
+        (folder / "spawnmap.ini").write_bytes(scenario(args.map, args.infantry, args.combat, bool(args.candidate), args.hunt))
         hashes = {path.name: s0.digest(path) for path in
                   (args.exe, args.release, args.phobos, args.map, folder / "spawnmap.ini", *folder.glob("*.mix"))}
         if args.candidate:
             hashes[args.candidate.name] = s0.digest(args.candidate)
         if args.kaleidoscope:
             hashes[args.kaleidoscope.name] = s0.digest(args.kaleidoscope)
+        if args.threat:
+            for path in (target_probe(args.release), target_probe(args.exe)):
+                hashes[path.name] = s0.digest(path)
         (args.out / "inputs.json").write_text(json.dumps(hashes, indent=2))
-        compare(args, folder)
+        if args.threat:
+            compare_targets(args, folder)
+        else:
+            compare(args, folder)
 
 
 if __name__ == "__main__":
