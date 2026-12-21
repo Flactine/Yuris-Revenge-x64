@@ -24,6 +24,7 @@
 #include "game/ecs/lifetime.h"
 #include "game/ecs/shield_deadlines.h"
 #include "game/ecs/threat_query.h"
+#include "game/ecs/threat_batch.h"
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -210,6 +211,24 @@ void ThreatBounds() {
 }
 
 void GlobalTargets() {
+    namespace Batch = YR::ECS::ThreatBatch;
+    // Cover every first mismatch, including unequal upper address halves.
+    constexpr Batch::Key same = 0xabcd0123fedc7654ull;
+    Batch::Key keys[Batch::Width];
+    for (unsigned pattern = 0; pattern < (1u << Batch::Width); ++pattern) {
+        for (const int shift : {0, 32}) {
+            for (int i = 0; i < Batch::Width; ++i)
+                keys[i] = same ^ (Batch::Key((pattern >> i) & 1u) << shift);
+            const int expected = Batch::Scalar(keys, same);
+            Check(Batch::Sse2(keys, same) == expected, "SSE2 preserves first mismatch");
+#ifdef YR_ECS_THREAT_DISPATCH
+            if (Batch::useAvx2) Check(Batch::Avx2(keys, same) == expected, "AVX2 preserves first mismatch");
+#endif
+        }
+    }
+#ifdef YR_ECS_THREAT_DISPATCH
+    std::printf("PASS E4 owner prefix dispatch %s\n", Batch::useAvx2 ? "AVX2" : "SSE2");
+#endif
     HouseTypeClass country("E4_COUNTRY");
     HouseClass owner(&country), opponent(&country);
     owner.Enemy = opponent.HeapID;
@@ -220,9 +239,11 @@ void GlobalTargets() {
         mutable int candidates{}, reads{}, fireChecks{};
         int selected{};
         mutable AbstractClass* last{};
+        UnitClass* capture{};
         int What_Weapon_Should_I_Use(AbstractClass* target) const override {
             ++candidates;
             last = target;
+            if (capture) capture->House = target->Owner_HouseClass();
             return selected;
         }
         WeaponDataStruct const* Get_Class_Weapon_Data(int slot) const override {
@@ -297,6 +318,30 @@ void GlobalTargets() {
     std::puts("PASS E4 passive targeting, selected slot, health and counter ordering");
     first.House = hostile.House = last.House = nullptr;
     first.Layer = hostile.Layer = last.Layer = LAYER_NONE;
+    scanner.selected = 0;
+    UnitClass group[19];
+    for (auto& u : group) {
+        u.House = &owner;
+        u.Layer = LAYER_GROUND;
+    }
+    for (int i = 0; i < 19; ++i) {
+        group[i].House = &opponent;
+        Check(scan(1, &group[i]), "global search keeps hostile at every lane and tail");
+        group[i].House = &owner;
+    }
+    group[2].House = &opponent;
+    scanner.capture = &group[6];
+    Check(scan(2, &group[6]), "scoring can change a later owner in the same batch");
+    scanner.capture = nullptr;
+    group[2].Layer = LAYER_NONE;
+    Check(scan(1, &group[6], true), "ground filter and enemy-only scan after capture");
+    weapon.Attack = -20;
+    Check(scan(18, &group[18]), "repair scan preserves all eligible allies");
+    for (auto& u : group) {
+        u.House = nullptr;
+        u.Layer = LAYER_NONE;
+    }
+    std::puts("PASS E4 owner prefix lanes, tail and same-search capture");
     std::puts("PASS E4 global target policy, weapon changes, ownership and order");
 }
 

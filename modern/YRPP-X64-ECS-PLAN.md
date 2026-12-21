@@ -230,6 +230,38 @@ $params = @('--paths', '--exe', "$probe/path.exe", '--release', "$probe/path-bas
 python -B tools/ecs_match.py @params --hunt --out "$probe/path-hunt"
 ```
 
+### E4 全局索敌的 SIMD 对照
+
+仅在隔离实验程序中定义 `YR_ECS_THREAT_BATCH`。正常构建保留逐个判断，SDK、存档、对象布局与插件无变化。一次全局搜索排除某个盟友时，原流程已经确认当前单位不能攻击盟友。若下一项也属于刚排除的同一所属方，则从现有 Technos 列表收集后续 8 个所属方指针，在栈上连续比较。只跳过开头连续相同的项。地面目标会被相同的盟友策略排除，其他层原本就跳过。仅用指针判等，不按地址排序。
+
+先检查余量，末尾不足 8 项仍走原流程。首个不同所属方起重新读取实时状态，防止选武器时修改了后续单位的所属方。保留原有武器槽、弹头、伪装随机数、计数器回调和同分顺序。局部格子、墙体和飞机专门查询不变。批内固定读取 8 项用于取得完整比较掩码，未新增全局扫描或跨帧缓存。计时包含收集成本。原生用例覆盖高低半部不同的全部 512 种组合、19 个候选中敌人的所有位置、同次查询中途换主和维修单位。
+
+实验使用固定种子 12345 和两组各 150 名步兵。交错组只改变创建顺序，保留各单位的位置和指令。同一场景每对程序对比 2400 帧世界和索敌摘要，计时版不编入诊断逻辑。剔除前 600 帧，按第二批阶段日志的帧数加权，取五轮交替对照的中位数。阶段日志的组均值只有整数微秒精度，表中保留一位小数便于核对加权结果。表内耗时均为微秒。
+
+| 场景 | 对照 → 自动版（本机 AVX2） | 平均每帧索敌 | 逻辑帧中位数 | 逻辑帧 P99 |
+| --- | --- | ---: | ---: | ---: |
+| 持续索敌 | 同样收集 8 项的标量版 → 自动版 | 30.0 → 31.1 | 237 → 240.5 | 571 → 620 |
+| 双方交错 | 原生 → 自动版 | 31.0 → 31.9 | 260 → 262 | 781 → 784 |
+| 近距离交火 | 原生 → 自动版 | 25.9 → 25.9 | 565 → 573 | 1289 → 1336 |
+
+最初未检查下一项时，交错组 2512795 批只跳过 331450 项，索敌从 31.0 增至 40.8 微秒。加入前置判断后只处理 134627 批，跳过的项数相同。持续组 322056 批跳过 2504880 项，标量批处理与自动版的每帧批数及跳过数量也完全一致。
+
+三组各自的逐帧世界与索敌摘要均一致，交火组预热后有 3270 次成功评分。持续组五轮标量批处理的索敌耗时均低于 AVX2。交错组和交火组也没有稳定的逻辑帧收益，故不启用此实验。读取分散对象的成本无法靠比较 8 个指针消除。后续优先测试已有连续数组的计算，不为索敌单独维护全局所属方副本。本批未做真人联机和 MOD 长局测试。
+
+复现时先构建当前 Release。沿用上文的 `$probe`、`$game` 和运行库路径。普通版、标量批处理和 SSE2 无需 SIMD 子目录。自动版使用 `modern/simd/dispatch.h` 和 `YR::Simd::HostMask()`，仅在硬件和操作系统均支持时调用独立的 AVX2 函数，否则使用 SSE2。若 SIMD 尚未合入主线，可先只测前三种。有本地分派源码但当前核心库未包含分派器时，仅给自动版传入同版本含分派实现的 `-SimdCore` 静态库路径。
+
+```powershell
+foreach ($mode in 'threat','threat-packed','threat-sse2','threat-simd') {
+    ./tools/build-ecs-probe.ps1 -SkipBuild -Experiment $mode
+    ./tools/build-ecs-probe.ps1 -SkipBuild -Experiment $mode -TraceTargets
+}
+$params = @('--threat', '--exe', "$probe/threat-simd.exe", '--phobos', "$game/Phobos-x64.dll",
+    '--assets', 'D:\YURI', '--map', 'D:\YURI\aitest.yrm')
+python -B tools/ecs_match.py @params --release "$probe/threat.exe" --sustained --interleave --out "$probe/mixed"
+python -B tools/ecs_match.py @params --release "$probe/threat-packed.exe" --sustained --out "$probe/packed"
+python -B tools/ecs_match.py @params --release "$probe/threat.exe" --engagement --out "$probe/battle"
+```
+
 ## 4. 怎样判断值得继续
 
 **复用实验。** 固定一个旧函数和同一组行为用例。按实际调用点列出“原写法、SDK 写法、能否保持语义、缺失原因”。单列新增的宿主接点、专用回调和重复适配代码。若只把重写工作转移到包装层，缩小接口范围。禁止用提交数、标题数或总行数估算兼容率。

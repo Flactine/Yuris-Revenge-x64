@@ -2,7 +2,8 @@
 # Link a private diagnostic executable. Do not replace the game or its objects.
 [CmdletBinding()]
 param([string]$BuildDir = 'build/v145-x64', [switch]$SkipBuild,
-    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous','path','path-baseline')][string]$Experiment = 'shield',
+    [ValidateSet('shield','effects','candidate','baseline','threat','threat-baseline','threat-previous','threat-packed','threat-sse2','threat-simd','path','path-baseline')][string]$Experiment = 'shield',
+    [string]$SimdCore,
     [switch]$TraceTargets, [switch]$TracePaths)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -47,6 +48,14 @@ if ($Experiment -eq 'shield') {
     $stem = $Experiment
     if ($Experiment -eq 'threat-baseline') { $define = '/DYR_ECS_THREAT_BASELINE' }
     if ($Experiment -eq 'threat-previous') { $define = '/DYR_ECS_THREAT_PREVIOUS' }
+    if ($Experiment -in 'threat-packed','threat-sse2','threat-simd') {
+        $define = '/DYR_ECS_THREAT_BATCH'
+        if ($Experiment -eq 'threat-packed') { $define += ' /DYR_ECS_THREAT_PACKED' }
+        if ($Experiment -eq 'threat-simd') {
+            if (!(Test-Path "$root/modern/simd/dispatch.h")) { throw 'SIMD dispatch unavailable. Use threat-sse2.' }
+            $define += ' /DYR_ECS_THREAT_DISPATCH'
+        }
+    }
     if ($TraceTargets) {
         $stem += '-trace'
         $define += ' /DYR_ECS_THREAT_TRACE'
@@ -65,6 +74,10 @@ $link = @('/NOLOGO /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF',
     """$BuildDir/modern/game/yr_game_x64.dir/Release/gamemd.res""")
 $link += $objects | Where-Object Name -ne $objectName | ForEach-Object { '"' + $_.FullName + '"' }
 $link += $deps.Libraries
+if ($SimdCore) {
+    if ($Experiment -ne 'threat-simd') { throw 'SimdCore is only for threat-simd' }
+    $link += '"' + (Resolve-Path -LiteralPath $SimdCore).Path + '"'
+}
 [IO.File]::WriteAllLines("$dir/compile.rsp", [string[]]$compile, [Text.Encoding]::Unicode)
 [IO.File]::WriteAllLines("$dir/link.rsp", [string[]]$link, [Text.Encoding]::Unicode)
 [IO.File]::WriteAllLines("$dir/build.cmd", @(

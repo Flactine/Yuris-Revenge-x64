@@ -2604,6 +2604,9 @@ double TechnoClass::Area_Modify(Cell const & cell) const
 #ifdef YR_ECS_THREAT_TRACE
 #include "game/ecs/threat_probe.h"
 #endif
+#ifdef YR_ECS_THREAT_BATCH
+#include "game/ecs/threat_batch.h"
+#endif
 
 // FUNCTION: GAMEMD 0x006F7CA0
 bool TechnoClass::CanAutoTargetObject(
@@ -3305,7 +3308,21 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 						fireType->AttackFriendlies || Berzerk || controlled;
 					checked_allies = true;
 				}
-				if (!allow_allies) continue;
+				if (!allow_allies) {
+#ifdef YR_ECS_THREAT_BATCH
+					// Non-ground entries would also be skipped. No callbacks,
+					// object mutations or scores occur in this rejected prefix.
+					if (Technos.Count() - index > YR::ECS::ThreatBatch::Width &&
+						Technos[index + 1]->House == object->House) {
+						const int skip = YR::ECS::ThreatBatch::Prefix(&Technos[index + 1], object->House);
+#ifdef YR_ECS_THREAT_TRACE
+						YR::ECS::ThreatProbe::Batch(skip);
+#endif
+						index += skip;
+					}
+#endif
+					continue;
+				}
 			}
 			if ((!onlyenemy || object->House->HeapID == House->Enemy) &&
 #else

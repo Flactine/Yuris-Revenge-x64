@@ -13,7 +13,8 @@ import tempfile
 import yrpp_s0 as s0
 
 
-def scenario(source, infantry, combat, effects=False, hunt=False, sustained=False, engagement=False):
+def scenario(source, infantry, combat, effects=False, hunt=False, sustained=False, engagement=False,
+             interleave=False):
     data = source.read_bytes()
     if s0.digest(source) != "ed03104cb8ac77edecd0c59b5bd08e6bef1b952111932e332aa9c53a36b35b00":
         raise ValueError("expected the S0 aitest.yrm")
@@ -50,7 +51,9 @@ ArmorMultiplier=1.001
     if infantry:
         rules += "\n[Infantry]\n"
         mission = "Hunt" if hunt else "Guard"
-        for i in range(infantry):
+        for slot in range(infantry):
+            # Vary creation order without moving either squad or changing its orders.
+            i = slot // 2 + (slot % 2) * 150 if interleave else slot
             # Infantry lookup uses HouseClass::IniName. Both AI slots are
             # named Computer. Deploy a squad near each start to provoke fire.
             owner = "Computer" if combat else "Neutral"
@@ -64,7 +67,7 @@ ArmorMultiplier=1.001
             if not combat:
                 x, y = 61, 70
             unit = "E2" if sustained and i >= 150 else "E1"
-            rules += f"{i}={owner},{unit},256,{x + i % 20},{y + i // 20},0,{mission},0,None,0,-1,0,0,0\n"
+            rules += f"{slot}={owner},{unit},256,{x + i % 20},{y + i // 20},0,{mission},0,None,0,-1,0,0,0\n"
     for line in rules.splitlines():
         if line.startswith("[") and line.lower().encode() in data.lower():
             raise ValueError(f"unexpected existing section {line}")
@@ -89,7 +92,7 @@ def match(args, folder, mode, label, trace, plugins="P"):
         (args.out / (label + ".log")).rename(args.out / (label + ".rejected.log"))
         (args.out / (label + ".rejected.txt")).write_text(str(exc))
         row = s0.run(args, folder, plugins, label, False)
-    if args.paths and not trace:
+    if (args.paths or args.threat) and not trace:
         # Match by process, not timestamp. The second flush is the same
         # 1800-frame window as the cadence distribution in yrpp_s0.run.
         with (args.out / (label + ".csv")).open(newline="") as stream:
@@ -98,9 +101,11 @@ def match(args, folder, mode, label, trace, plugins="P"):
         with report.open(newline="") as stream:
             window = [r for r in csv.DictReader(stream) if r["match"] == "2"]
         if sum(int(r["n"]) for r in window if r["stage"] == "logic") != 1800:
-            raise RuntimeError(f"{label}: incomplete post-warmup path report")
-        row["path_us_per_frame"] = sum(int(r["mean_us"]) * int(r["n"]) for r in window
-                                       if r["stage"] == "path_search") / 1800
+            raise RuntimeError(f"{label}: incomplete post-warmup stage report")
+        stage = "path_search" if args.paths else "threat_scan"
+        metric = "path_us_per_frame" if args.paths else "threat_us_per_frame"
+        row[metric] = sum(int(r["mean_us"]) * int(r["n"]) for r in window
+                          if r["stage"] == stage) / 1800
         report.rename(args.out / (label + ".stages.csv"))
     if mode in ("release", "candidate"):
         return (row, None) if trace else row
@@ -141,6 +146,14 @@ def compare_search(args, folder):
             rows = list(csv.DictReader(stream))[:2400]
         if len(rows) != 2400 or any(int(r["frame"]) != i for i, r in enumerate(rows)):
             raise RuntimeError(f"incomplete {kind} probe")
+        if "batches" in rows[0]:
+            for key in ("batches", "skipped"):
+                counts = [int(r.pop(key)) for r in rows]
+                total = sum(counts[600:] if args.sustained else counts)
+                results[name][key] = total
+                print(name, key, total, flush=True)
+                if args.sustained and not args.interleave and not total:
+                    raise RuntimeError(f"inactive batch probe: {key}")
         if reference is None:
             reference = rows
         for i, (a, b) in enumerate(zip(reference, rows)):
@@ -263,8 +276,9 @@ def measure(args, folder, modes, results):
             rows = [results[f"cost{i}-{mode}"] for i in range(5)]
             for field in ("logic_us", "frame_us"):
                 print(mode, field, [statistics.median(r[field][j] for r in rows) for j in range(3)])
-            if args.paths:
-                print(mode, "path_us_per_frame", statistics.median(r["path_us_per_frame"] for r in rows))
+            if args.paths or args.threat:
+                metric = "path_us_per_frame" if args.paths else "threat_us_per_frame"
+                print(mode, metric, statistics.median(r[metric] for r in rows))
 
 
 def main():
@@ -276,6 +290,7 @@ def main():
     parser.add_argument("--hunt", action="store_true", help="exercise global targeting with Hunt orders")
     parser.add_argument("--sustained", action="store_true", help="keep Hunt searches active after warmup")
     parser.add_argument("--engagement", action="store_true", help="sustained searches under nearby enemy fire")
+    parser.add_argument("--interleave", action="store_true", help="alternate the two sustained squads in the roster")
     parser.add_argument("--threat", action="store_true",
                         help="compare targeting and the corresponding -trace.exe builds")
     parser.add_argument("--paths", action="store_true",
@@ -288,6 +303,8 @@ def main():
     args = parser.parse_args()
     if args.engagement:
         args.sustained = True
+    if args.interleave and not args.sustained:
+        parser.error("--interleave requires --sustained or --engagement")
     if args.sustained:
         args.hunt = True
     if args.paths and (args.threat or args.candidate or args.sustained or not (args.hunt or args.combat)):
@@ -310,7 +327,7 @@ def main():
             shutil.copyfile(args.assets / (name + ".mix"), folder / (name + ".mix"))
         (folder / "spawnmap.ini").write_bytes(scenario(
             args.map, args.infantry, args.combat, effects=bool(args.candidate),
-            hunt=args.hunt, sustained=args.sustained, engagement=args.engagement))
+            hunt=args.hunt, sustained=args.sustained, engagement=args.engagement, interleave=args.interleave))
         hashes = {path.name: s0.digest(path) for path in
                   (args.exe, args.release, args.phobos, args.map, folder / "spawnmap.ini", *folder.glob("*.mix"))}
         if args.candidate:
