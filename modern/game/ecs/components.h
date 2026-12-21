@@ -38,8 +38,17 @@ protected:
         slots.find(dense[j].entity.id)->second = j;
     }
 
-    size_t Upsert(Entity e, T value) {
-        if (!Common::Resolve(e).object) return dense.size();
+    void RemoveAt(size_t i) noexcept {
+        const int id = dense[i].entity.id;
+        if (i + 1 != dense.size()) {
+            dense[i] = dense.back();
+            slots.find(dense[i].entity.id)->second = i;
+        }
+        dense.pop_back();
+        slots.erase(id);
+    }
+
+    size_t StoreResolved(Entity e, T value) {
         const auto [it, added] = slots.try_emplace(e.id, dense.size());
         if (added) {
             try {
@@ -60,8 +69,9 @@ public:
     void Clear() noexcept { slots.clear(); dense.clear(); }
 
     bool Set(Entity e, T value) {
-        const auto i = Upsert(e, value);
-        return i < dense.size();
+        if (!Common::Resolve(e).object) return false;
+        StoreResolved(e, value);
+        return true;
     }
 
     // Borrowed until the next mutation. Revalidate even after silent tracker reuse.
@@ -74,9 +84,7 @@ public:
     bool Erase(Entity e) noexcept {
         const auto i = Position(e);
         if (i == dense.size()) return false;
-        if (i + 1 != dense.size()) Exchange(i, dense.size() - 1);
-        dense.pop_back();
-        slots.erase(e.id);
+        RemoveAt(i);
         return true;
     }
 };

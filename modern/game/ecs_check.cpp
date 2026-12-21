@@ -15,6 +15,10 @@
 #include "game/engine_scenario.h"
 #include "game/engine_lifetime.h"
 #include "game/ecs/lifetime.h"
+#include "game/ecs/shield_deadlines.h"
+#include <algorithm>
+#include <chrono>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 
@@ -33,6 +37,13 @@ struct TestIndex : Components<int> {
     void Sync(Entity e, const TechnoClass&) { Set(e, e.id); }
 } members;
 using Membership = Lifetime<members>;
+
+int otherNotices = 0;
+void OtherObject(const ObjectNotice&) noexcept { ++otherNotices; }
+void OtherSystem(const ScenarioNotice& n) noexcept {
+    if (n.event == ScenarioEvent::Ready)
+        Check(ObserveSimulationObjects(20, OtherObject), "existing system owns object slot");
+}
 
 void Enter(UnitClass& unit) {
     unit.IsActive = true;
@@ -96,7 +107,162 @@ void Lifecycle() {
               "failed restore leaves no components");
     }
     Check(Membership::Uninstall(), "detach scenario observer");
+    Check(ObserveScenario(19, OtherSystem) && Membership::Install(20), "install competing observers");
+    Engine::Transition clash(Phase::Initializing);
+    Check(clash.Begin(GAME_NORMAL), "begin competing scenario");
+    clash.Commit();
+    Check(!Membership::Active() && Membership::Uninstall(), "occupied object slot disables index");
+    { UnitClass unit; }
+    Check(otherNotices == 2 && !members.Size(), "failed install preserves existing observer");
+    Check(StopObservingScenario(19, OtherSystem), "detach competing observer");
+    Engine::Retire();
     std::puts("PASS ECS lifetime and compact component storage");
+}
+ShieldDeadlines deadlines;
+using TimerLifetime = Lifetime<deadlines>;
+
+void TimerChanges() {
+    Check(TimerLifetime::Install(20), "attach timer observer");
+    Engine::Transition start(Phase::Initializing);
+    Check(start.Begin(GAME_NORMAL), "begin timer scenario");
+    start.Commit();
+    Check(TimerLifetime::Active(), "timer observer active");
+    {
+        UnitClass unit;
+        const auto ref = Reference(unit);
+        unit.Strength = 10;
+        unit.ShieldDue = 100;
+        unit.IsInLimbo = true;
+        Enter(unit);
+        Check(deadlines.Size() == 1, "entry restores timer");
+        Leave(unit);
+        Check(!deadlines.Size(), "suspend while absent");
+        Enter(unit);
+        int seen = 0;
+        const auto note = [&](Entity e) { Check(Same(e, ref), "timer owner"); ++seen; };
+        deadlines.VisitDue(99, note);
+        Check(!seen, "early timer");
+        deadlines.VisitDue(100, note);
+        Check(seen == 1, "due on reentry");
+        unit.ShieldDue = 150;
+        deadlines.VisitDue(100, note);
+        Check(seen == 1, "ignore stale cached deadline");
+        for (int i = 0; i < 10000; ++i) {
+            unit.ShieldDue = i + 1;
+            deadlines.Sync(ref, unit);
+        }
+        Check(deadlines.Size() == 1, "repeated hits have bounded storage");
+        unit.ShieldDue = 0;
+        deadlines.Sync(ref, unit);
+        Check(!deadlines.Size(), "cancel full shield");
+        unit.ShieldDue = INT_MAX;
+        deadlines.Sync(ref, unit);
+        deadlines.VisitDue(INT_MAX, note);
+        Check(seen == 2, "saturated deadline");
+    }
+    Check(!deadlines.Size(), "remove pending timer on destruction");
+    Check(TimerLifetime::Uninstall(), "remove live timer observer");
+    Engine::Retire();
+}
+
+// Replay identical writes in each strategy. There is no second simulation.
+// The full pass deliberately isolates the timer check from an existing unit
+// tick. Its cost is not the incremental saving available in a live game.
+constexpr int population = 2048, frames = 1800;
+struct Change { int unit, due; };
+using Trace = std::vector<std::vector<Change>>;
+using Output = std::vector<std::vector<int>>;
+
+Trace MakeTrace(int active, bool burst) {
+    Trace trace(frames);
+    for (int i = 0; i < active; ++i) {
+        int due = 1 + (burst ? 0 : i % 45);
+        trace[0].push_back({i, due});
+        // Mix simultaneous expirations, early restarts, cancellations and
+        // reinstallations. Changes occur before each frame's candidate read.
+        for (int f = due + 1; f < frames; f += 45) {
+            trace[f].push_back({i, f + 44});
+            if (i % 5 == 0 && f + 9 < frames) trace[f + 9].push_back({i, f + 46});
+            if (i % 7 == 0 && f + 17 < frames) trace[f + 17].push_back({i, 0});
+        }
+    }
+    return trace;
+}
+
+struct FullPass {};
+template<class Strategy>
+double Replay(UnitClass* units, const std::vector<Entity>& refs, const Trace& trace, Output& out) {
+    constexpr bool full = std::is_same_v<Strategy, FullPass>;
+    Strategy timers;
+    for (auto& row : out) row.clear();
+    const auto start = std::chrono::steady_clock::now();
+    for (int f = 0; f < frames; ++f) {
+        for (const auto& change : trace[f]) {
+            auto& u = units[change.unit];
+            u.ShieldDue = change.due;
+            if constexpr (!full) timers.Sync(refs[change.unit], u);
+        }
+        if constexpr (full) {
+            for (int i = 0; i < population; ++i) {
+                const auto& u = units[i];
+                if (!u.IsInLimbo && u.Strength > 0 && u.ShieldDue && u.ShieldDue <= f)
+                    out[f].push_back(refs[i].id);
+            }
+        } else {
+            timers.VisitDue(f, [&](Entity e) { out[f].push_back(e.id); });
+        }
+    }
+    const auto end = std::chrono::steady_clock::now();
+    // Sorting is for exact, order-independent test comparison only.
+    for (auto& row : out) std::sort(row.begin(), row.end());
+    return std::chrono::duration<double, std::micro>(end - start).count() / frames;
+}
+
+void CompareTimers() {
+    Engine::Transition start(Phase::Initializing);
+    Check(start.Begin(GAME_NORMAL), "begin comparison");
+    start.Commit();
+    auto units = std::make_unique<UnitClass[]>(population);
+    std::vector<Entity> refs(population);
+    for (int i = 0; i < population; ++i) {
+        auto& unit = units[i];
+        refs[i] = Reference(unit);
+        Check(refs[i].registration != 0, "benchmark registration");
+        unit.IsInLimbo = false;
+        unit.Strength = 10;
+        unit.ShieldDue = 0;
+    }
+    struct Case { int active; bool burst; };
+    for (const auto [active, burst] : {Case{0,false}, Case{32,false}, Case{1024,false}, Case{1024,true}}) {
+        const auto trace = MakeTrace(active, burst);
+        Output expected(frames), actual(frames);
+        // Warm all strategies and retain only the output buffers. Each timed
+        // run builds its own empty index, including insertion and resize costs.
+        Replay<FullPass>(units.get(), refs, trace, expected);
+        Replay<ShieldTimers<false>>(units.get(), refs, trace, actual);
+        Check(actual == expected, "compact warmup");
+        Replay<ShieldDeadlines>(units.get(), refs, trace, actual);
+        Check(actual == expected, "heap warmup");
+        double full[5], list[5], heap[5];
+        for (int run = 0; run < 5; ++run) {
+            for (int step = 0; step < 3; ++step) {
+                switch ((run + step) % 3) {
+                case 0: full[run] = Replay<FullPass>(units.get(), refs, trace, actual); break;
+                case 1: list[run] = Replay<ShieldTimers<false>>(units.get(), refs, trace, actual); break;
+                case 2: heap[run] = Replay<ShieldDeadlines>(units.get(), refs, trace, actual); break;
+                }
+                Check(actual == expected, "candidate identities and multiplicity match every frame");
+            }
+        }
+        const auto median = [](double (&samples)[5]) {
+            std::sort(samples, samples + 5);
+            return samples[2];
+        };
+        std::printf("PASS ECS %d units, %d timers (%s), %d frames, median us/frame: full %.3f list %.3f heap %.3f\n",
+            population, active, burst ? "burst" : "spread", frames, median(full), median(list), median(heap));
+    }
+    units.reset();
+    Engine::Retire();
 }
 } // namespace
 
@@ -106,5 +272,7 @@ int main() {
     ScenarioClass scenario;
     Scen = &scenario;
     Lifecycle();
+    TimerChanges();
+    CompareTimers();
     return 0;
 }

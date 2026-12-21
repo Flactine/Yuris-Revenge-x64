@@ -4,6 +4,8 @@
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/attach_runtime.h"
 #include "game/extensions/shields.h"
+#include "game/ecs/shield_deadlines.h"
+#include "warhead.h"
 #include "game/extensions/observation_runtime.h"
 #include "game/extensions/map_events.h"
 #include "game/extensions/techno_ref.h"
@@ -184,6 +186,9 @@ static void CheckSimulationBridge(HouseClass& player)
     map.Put_String("S0Shield","InitialStrength","10");
     map.Put_String("S0Shield","SelfHealing","5");
     map.Put_String("S0Shield","SelfHealing.Rate","0.05");
+    map.Put_String("S0Shield","Powered","yes");
+    map.Put_String("S0Shield","Respawn","20");
+    map.Put_String("S0Shield","Respawn.Rate","0.1");
     map.Put_String("SIM_TEST","ShieldType","S0Shield");
     rules.Put_String("AttachmentTypes","0","SIM_ATTACH");
     rules.Put_String("SIM_ATTACH","RespawnDelay","120");
@@ -387,15 +392,78 @@ static void CheckSimulationBridge(HouseClass& player)
         Shield::Tick(actor);
         Verify(actor.ShieldPoints == 10 && actor.ShieldDue == startFrame + 45,
             "S0 map shield binds initial points and deadline");
+        YR::ECS::ShieldDeadlines timers;
+        const auto entity = Native::Reference(actor);
+        timers.Sync(entity, actor);
+        const auto due = [&] {
+            int count = 0;
+            timers.VisitDue(Frame, [&](YR::ECS::Entity e) {
+                Verify(YR::ECS::Same(e, entity), "E1 native shield identity");
+                ++count;
+            });
+            return count;
+        };
         Frame += 44;
+        Verify(timers.Size() == 1 && !due(), "E1 no premature candidate");
         Shield::Tick(actor);
         Verify(actor.ShieldPoints == 10 && actor.ShieldDue == startFrame + 45,
             "S0 shield remains unchanged before deadline");
         ++Frame;
+        Verify(due() == 1, "E1 native shield reaches deadline");
         Shield::Tick(actor);
+        timers.Sync(entity, actor);
+        Verify(!due(), "E1 repeated native tick cannot consume old deadline");
         Shield::Tick(actor);
         Verify(actor.ShieldPoints == 15 && actor.ShieldDue == startFrame + 90,
             "S0 shield heals once on deadline even on repeated tick");
+        Frame = actor.ShieldDue;
+        actor.Deactivated = true;
+        Shield::Tick(actor);
+        Verify(due() == 1 && actor.ShieldPoints == 15 && actor.ShieldDue == Frame,
+            "E1 offline shield retains its overdue timer");
+        ++Frame;
+        actor.Deactivated = false;
+        Shield::Tick(actor);
+        timers.Sync(entity, actor);
+        Verify(!due() && actor.ShieldPoints == 20 && actor.ShieldDue == Frame + 45,
+            "E1 online recovery uses the current frame");
+        WarheadTypeClass hitType("E1HIT");
+        Frame = actor.ShieldDue;
+        Verify(due() == 1, "E1 due before damage");
+        for (int i = 0; i < 2; ++i) {
+            int hit = 2;
+            Shield::Damage(actor, hit, hit, 0, &hitType);
+            timers.Sync(entity, actor);
+            Shield::Tick(actor);
+            Verify(!due() && timers.Size() == 1 && actor.ShieldPoints == 18 - i * 2 &&
+                   actor.ShieldDue == Frame + 45, "E1 damage precedes tick and restarts healing");
+            ++Frame;
+        }
+        int fatal = 100;
+        Verify(Shield::Damage(actor, fatal, fatal, 0, &hitType), "E1 shield breaks");
+        timers.Sync(entity, actor);
+        Frame += 89;
+        Verify(!due() && actor.ShieldDue == Frame + 1, "E1 respawn replaces healing");
+        ++Frame;
+        Verify(due() == 1, "E1 respawn candidate");
+        Shield::Tick(actor);
+        timers.Sync(entity, actor);
+        Verify(!due() && actor.ShieldPoints == 20, "E1 native respawn");
+        UnitTypeClass plain("E1PLAIN");
+        actor.Class = &plain;
+        Shield::Tick(actor);
+        timers.Sync(entity, actor);
+        Verify(!timers.Size() && !actor.ShieldDue && !actor.ShieldPoints,
+            "E1 unshielded conversion cancels timer");
+        actor.Class = &type;
+        Frame = startFrame;
+        Shield::Tick(actor);
+        timers.Sync(entity, actor);
+        Verify(timers.Size() == 1 && actor.ShieldPoints == 10 && actor.ShieldDue == Frame + 45,
+            "E1 conversion back binds the original profile");
+        // Leave the rest of the bridge fixture at its original S0 checkpoint.
+        Frame += 45;
+        Shield::Tick(actor);
         Frame = startFrame;
         Verify(ApplyPhobosEffect(actor,"FX",30,nullptr,1) &&
             ApplyPhobosEffect(actor,"FX",30,nullptr,2) &&
