@@ -518,7 +518,8 @@ uint BatchPixel(uint job, uint2 pixel) {
         [branch] if (item.lit == 2u) {
             // Project already evaluated the normal, incident light and gloss.
             uint index = layers[item.offset + pos.y * item.shape.crop.z + pos.x] & 255u;
-            return index ? Lookup(jobs[job].remap, index + item.shape.dest.z) : 0;
+            if (index) return Lookup(jobs[job].remap, index + item.shape.dest.z);
+            continue; // A transparent turret texel exposes the hull below it.
         }
         uint2 local = pos + item.shape.crop.xy - item.rect.xy;
         if (any(local >= item.rect.zw)) continue;
@@ -1379,7 +1380,7 @@ struct Dx11VoxelRaster::State {
         ComPtr<ID3D11ComputeShader> kernel, filtered, batchKernel;
     };
     struct BakeParams {
-        // Matches BatchPixel. Transient jobs have exactly one part.
+        // Matches BatchPixel. Each part selects its own storage.
         static constexpr unsigned Relight = 1, Transient = 2;
         struct Part {
             unsigned left, top, width, height;
@@ -1615,13 +1616,20 @@ struct Dx11VoxelRaster::State {
         return true;
     }
 
-    bool QueueBatch(ID3D11DeviceContext& context, Run& run, const CompositeConstants& params,
-        const BakeParams& baked, const VoxelProjectionInput* light, std::span<const std::uint8_t> translation)
+    // Reserve the entire composite before writing its first part. A VPL
+    // change can drain the run too, so it must precede all offset assignment.
+    bool ReserveBatch(ID3D11DeviceContext& context, Run& run, const VoxelProjectionInput* light, unsigned pixels)
     {
-        if (run.count == BatchSize || (run.light && light && run.light->palette.data() != light->palette.data()
-            && std::memcmp(run.light->palette.data(), light->palette.data(), paletteSize))) {
-            if (!FlushBatch(context, run)) return false;
-        }
+        if (run.count == BatchSize || pixels > Pixels - run.transientPixels ||
+            (run.light && light && run.light->palette.data() != light->palette.data() &&
+             std::memcmp(run.light->palette.data(), light->palette.data(), paletteSize)))
+            return FlushBatch(context, run);
+        return true;
+    }
+
+    void QueueBatch(Run& run, const CompositeConstants& params, const BakeParams& baked,
+        const VoxelProjectionInput* light, std::span<const std::uint8_t> translation)
+    {
         if (light) run.light = light;
         auto& data = atlas->batch;
         const auto table = [&](unsigned key, const std::uint8_t* src, unsigned bytes) {
@@ -1652,8 +1660,20 @@ struct Dx11VoxelRaster::State {
         }
         run.width = (std::max)(run.width, params.width);
         run.height = (std::max)(run.height, params.height);
-        YR_VXL_ADD(baked_parts,baked.parts[0].lit == BakeParams::Transient ? 0u : params.count);
-        return true;
+    }
+
+    static unsigned CompactPixels(const VoxelProjectionInput& input, unsigned mask)
+    {
+        unsigned pixels = 0;
+        for (unsigned i = 0; i < input.parts.size(); ++i) {
+            if (mask & (1u << i)) continue;
+            const auto& part = input.parts[i];
+            // Buffered neighbours and multilayer order resets address a
+            // full plane. Leave the entire composite on scratch in that case.
+            if (part.extra.count || part.layer.depth.enabled || !part.layer.SourceModel()) return 0;
+            pixels += part.width * part.height;
+        }
+        return pixels <= Pixels ? pixels : 0;
     }
 
     bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
@@ -1663,33 +1683,23 @@ struct Dx11VoxelRaster::State {
         const VoxelProjectionInput* light = nullptr;
         const unsigned mask = budget ? PrepareAtlas(context, input, *budget, baked, light) : 0;
         const bool allBaked = mask == (1u << input.parts.size()) - 1;
-        // Preserve exact animated transforms even after the bake budget runs
-        // out. One compact UAV per device, recycled only after its readers run.
-        // Depth writes can escape the crop and still require the scratch path.
-        const auto& first = input.parts.front();
-        if (!allBaked && budget && run && atlas && !atlasFailed && !atlas->transientFailed &&
-            input.parts.size() == 1 && !first.extra.count && !first.layer.depth.enabled && first.layer.SourceModel()) {
-            if (!atlas->transient && !MakeProjectionBuffer(Pixels, atlas->transient, nullptr)) {
+        unsigned compact = 0;
+        if (!allBaked && budget && run && atlas && !atlasFailed && !atlas->transientFailed) {
+            compact = CompactPixels(input, mask);
+            if (compact && !atlas->transient && !MakeProjectionBuffer(Pixels, atlas->transient, nullptr)) {
                 atlas->transientFailed = true;
-            } else {
-                const unsigned pixels = first.width * first.height;
-                if ((run->count == BatchSize || pixels > Pixels - run->transientPixels) &&
-                    !FlushBatch(context, *run)) return false;
-                const unsigned offset = run->transientPixels;
-                if (!offset) {
-                    constexpr unsigned zero[4]{};
-                    context.ClearUnorderedAccessViewUint(atlas->transient.Get(), zero);
-                }
-                context.CSSetUnorderedAccessViews(0, 1, atlas->transient.GetAddressOf(), nullptr);
-                const bool ok = ProjectLayer(context, first.layer, offset, input.incident, input.gloss, {}, &first, true);
-                context.CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
-                if (!ok) return false;
-                run->transientPixels += pixels;
-                baked.parts[0].offset = offset;
-                baked.parts[0].lit = BakeParams::Transient; // Pre-shaded, no VPL or shade table dependency.
+                compact = 0;
             }
         }
-        const bool batched = allBaked || baked.parts[0].lit == BakeParams::Transient;
+        const bool batched = allBaked || compact;
+        if (batched && !ReserveBatch(context, *run, light, compact)) return false;
+        if (compact) {
+            if (!run->transientPixels) {
+                constexpr unsigned zero[4]{};
+                context.ClearUnorderedAccessViewUint(atlas->transient.Get(), zero);
+            }
+            context.CSSetUnorderedAccessViews(0, 1, atlas->transient.GetAddressOf(), nullptr);
+        }
         if (!batched) {
             // Scratch is independent of queued atlas jobs, which only write
             // their own final slots. Project flushes before any contour read.
@@ -1710,7 +1720,13 @@ struct Dx11VoxelRaster::State {
         VoxelPose::CompositeRect area;
         for (const auto& part : input.parts) {
             const unsigned cached = (mask >> params.count) & 1u;
-            if (!batched && !cached) {
+            if (!cached && compact) {
+                auto& item = baked.parts[params.count];
+                item.offset = run->transientPixels;
+                item.lit = BakeParams::Transient;
+                if (!ProjectLayer(context, part.layer, item.offset, input.incident, input.gloss, {}, &part, true)) return false;
+                run->transientPixels += part.width * part.height;
+            } else if (!cached) {
                 if (!ProjectLayer(context, part.layer, params.count, input.incident, input.gloss, part.extra.View(), &part)) return false;
                 // Buffered projection may write outside the crop.
                 if (part.layer.depth.enabled) scratchCleared = false;
@@ -1730,7 +1746,12 @@ struct Dx11VoxelRaster::State {
             tile = 16;
             if (!batched) scratchCleared = false;
         }
-        if (batched) return QueueBatch(context, *run, params, baked, light, input.indexTranslation);
+        if (batched) {
+            if (compact) context.CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
+            YR_VXL_ADD(baked_parts,(mask & 1u) + ((mask >> 1) & 1u) + (mask >> 2));
+            QueueBatch(*run, params, baked, light, input.indexTranslation);
+            return true;
+        }
 
         std::memcpy(params.translation, input.indexTranslation.data(), input.indexTranslation.size());
 

@@ -443,8 +443,42 @@ bool CheckTransientBatch(ID3D11Device& device, ID3D11DeviceContext& context, boo
         cached.Get_Residency_Stats().atlasDispatches != after + 2 ||
         cached.Get_Residency_Stats().atlasHits != 2) return false;
     parts[10] = {parts[10].layer, 0, 0, 256, 256, 0, 0};
-    return CheckResidentProjection(cached, device, context, inputs, "full plane between compact jobs") &&
-        cached.Get_Residency_Stats().atlasDispatches == after + 5;
+    if (!CheckResidentProjection(cached, device, context, inputs, "full plane between compact jobs") ||
+        cached.Get_Residency_Stats().atlasDispatches != after + 5) return false;
+
+    // Each tank needs three 4480-pixel crops. Four tanks fit per plane,
+    // but there isn't room for the fifth even though its hull would fit.
+    std::array<std::array<VoxelProjectionPart, 3>, 24> tanks{};
+    remap[256 + 7] = 0; // A remapped zero hides the lower part. Raw zero exposes it.
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+        for (unsigned j = 0; j < 3; ++j) {
+            auto& part = tanks[i][j];
+            part = seed;
+            part.layer.stepX += FixedXY(i + 1 + j, i);
+            part.destX += j * 5;
+            part.destY += j * 3;
+            part.remapIndex = j == 1;
+        }
+        inputs[i].parts = tanks[i];
+        inputs[i].shadowRadius = i % 4;
+    }
+    const auto start = cached.Get_Residency_Stats().atlasDispatches;
+    if (!CheckResidentProjection(cached, device, context, inputs, "overlapping hull turret barrel") ||
+        cached.Get_Residency_Stats().atlasDispatches != start + 6) return false;
+    if (timing) {
+        for (unsigned i = 0; i < 8; ++i) {
+            const bool batch = i % 4 == 1 || i % 4 == 2;
+            if (!TimeTransient(device, context, batch ? cached : scratch, inputs,
+                batch ? "tank batch" : "tank scratch")) return false;
+        }
+    }
+    const auto mixedStart = cached.Get_Residency_Stats().atlasDispatches;
+    for (unsigned i = 0; i < inputs.size(); ++i) tanks[i][i % 3] = seed;
+    if (!CheckResidentProjection(cached, device, context, inputs, "cached part at every depth") ||
+        cached.Get_Residency_Stats().atlasDispatches != mixedStart + 4) return false;
+    tanks[1][0] = parts[10]; // One full plane plus another miss forces scratch.
+    return CheckResidentProjection(cached, device, context, std::span(inputs).first(3), "oversized tank in batch") &&
+        cached.Get_Residency_Stats().mixedCompositions == 1;
 }
 
 bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -518,6 +552,24 @@ bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
     cached.Begin_Atlas_Scene();
     if (!CheckResidentProjection(cached, device, context, {&input, 1}, "mixed palettes") ||
         cached.Get_Residency_Stats().mixedCompositions != 2) return false;
+    // Flush the old palette before assigning offsets for the new hull.
+    // The turret is uncached and changes the bound lighting table.
+    {
+        auto cold = other;
+        cold.destX = 22;
+        cold.layer.depth = {};
+        cold.layer.palette = palette;
+        std::array first{part, cold};
+        std::array next{pair[1], cold};
+        std::array changes{input, input, input};
+        changes[0].parts = first;
+        changes[1].parts = next;
+        changes[2].parts = first;
+        const auto count = cached.Get_Residency_Stats().atlasDispatches;
+        cached.Begin_Atlas_Scene(0);
+        if (!CheckResidentProjection(cached, device, context, changes, "compact palette rollover") ||
+            cached.Get_Residency_Stats().atlasDispatches != count + 3) return false;
+    }
     input.parts = {&part, 1};
     translation[256 + 48] = 57;
     if (!CheckResidentProjection(cached, device, context, {&input, 1}, "changed remap")) return false;
