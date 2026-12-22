@@ -1239,10 +1239,11 @@ bool Main_Loop(void)
 			// Count game frames once, excluding extra network wait redraws and menu presents.
 			const bool netRate = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2;
 			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
-				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
+				: YR::PerfHud::SpeedTarget(Options.GameSpeed);
 #if defined(YR_X64_DX11)
 			auto& renderEstimate=YR::Display::renderBudget;
-			if (renderEstimate.observing) renderEstimate.SetTarget(replay ? replay_view.fps : targetFps);
+			if (renderEstimate.observing) renderEstimate.SetTarget(replay ? replay_view.fps : targetFps,
+				!replay && !netRate && Options.GameSpeed == 0);
 #endif
 			const auto hudInterval = YR::PerfHud::Tick(replay ? replay_view.fps : targetFps);
 			if (FrameCost::active) FrameCost::RecordHud(hudInterval);

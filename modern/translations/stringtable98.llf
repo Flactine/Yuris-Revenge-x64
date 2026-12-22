@@ -1,0 +1,48 @@
+# 简体中文 · 光影设置面板 (Home)
+# 可使用任意空闲的 stringtable00.llf 至 stringtable99.llf 文件名。
+YRHUD:TitleGPU: 光影设置   GPU
+YRHUD:TitleCPU: 光影设置   CPU
+YRHUD:Reset: 重置
+YRHUD:Close: ×
+YRHUD:Scene: 场景
+YRHUD:Detail: 细节
+YRHUD:High: 需要高画质
+YRHUD:Medium: 需要中等以上画质
+YRHUD:GPU: 仅限 GPU 渲染
+YRHUD:On: 开
+YRHUD:Off: 关
+YRHUD:Locked: 当前画质下不可用
+YRHUD:NeedsGPU: 需要 GPU 渲染
+YRHUD:Unknown: 暂无渲染负载估算
+YRHUD:Current: 当前负载
+YRHUD:IfOn: 开启后
+YRHUD:IfOff: 关闭后
+YRHUD:Saves: 预计节省
+YRHUD:Adds: 预计增加
+YRHUD:Over: 超出预算
+YRHUD:Reference: 参考
+YRHUD:Target: 目标
+YRHUD:FPS: 帧/秒
+YRHUD:Lights: 局部光照
+YRHUD:Strength: 光照强度
+YRHUD:Daylight: 日照
+YRHUD:Time: 时间
+YRHUD:Shadows: 动态阴影
+YRHUD:Opacity: 阴影浓度
+YRHUD:AutoTime: 时间流逝
+YRHUD:TimeSpeed: 流逝速度
+YRHUD:Bloom: 泛光
+YRHUD:Intensity: 泛光强度
+YRHUD:Threshold: 亮度阈值
+YRHUD:Knee: 柔和过渡
+YRHUD:Exposure: 曝光
+YRHUD:Levels: 层数
+YRHUD:Water: 动态水面
+YRHUD:Waves: 波浪强度
+YRHUD:Speed: 波浪速度
+YRHUD:Reflection: 水面倒影
+YRHUD:Relief: 地形起伏
+YRHUD:AO: 地形遮蔽
+YRHUD:Clouds: 云影
+YRHUD:Gloss: 载具光泽
+YRHUD:SMAA: 抗锯齿

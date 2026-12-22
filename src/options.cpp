@@ -79,6 +79,7 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_movies.h"
 #include "game/sidebar_scale.h"
+#include "game/performance_hud.h"
 #include "display/bloom_settings.h"
 #include "display/lighting_controls.h"
 #include "display/game_display.h"
@@ -395,7 +396,7 @@ void OptionsClass::Load_Settings(void)
 	RA2MDINI.Get_String("Video","Renderer","Auto",renderer,sizeof renderer);
 	auto& budget=YR::Display::renderBudget;
 	budget.requested=YR::Display::ParseRenderer(renderer);
-	budget.SetTarget(60.0 / (GameSpeed>0 ? GameSpeed : 1));
+	budget.SetTarget(YR::PerfHud::SpeedTarget(GameSpeed));
 	YR::Display::Configure_Battle_Renderer(ScreenWidth>0 ? ScreenWidth : VisibleRect.Width,
 		ScreenHeight>0 ? ScreenHeight : VisibleRect.Height);
 	YR::Display::savedLighting=YR::Display::lightingPanel.Current();

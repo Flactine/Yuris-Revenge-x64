@@ -54,10 +54,12 @@ struct RenderBudget {
     RenderProfile profile;
     RenderMode requested = RenderMode::Auto;
     bool useGPU = true, actualGPU = true, observing{};
+    bool uncapped{};
     float budget = 1000.f/60, measured{};
     unsigned revision{}, samples{};
     int width{}, height{};
-    void SetTarget(double fps) {
+    void SetTarget(double fps, bool unlimited=false) {
+        uncapped=unlimited;
         budget = float(1000 / (fps > 0 && std::isfinite(fps) ? std::clamp(fps,1.,1000.) : 60.));
     }
     void Restart() { measured=0; samples=0; ++revision; }
@@ -73,21 +75,33 @@ struct RenderBudget {
     float Cost(Effect e) const {
         return actualGPU ? profile.cost[int(e)] : e==Effect::Shadows ? profile.shadow : 0;
     }
+    // Only the HUD converts the prediction to a fraction of the frame budget.
+    // Keep the cached raster stable across sub-percentage changes in live timings.
     struct Estimate {
-        int extra=-1, total=-1, limit{};
-        bool warning{};
+        int current=-1, projected=-1, changeTenths{}, target{};
+        bool disabling{}, warning{}, unlimited{};
         bool operator==(const Estimate&) const = default;
     };
-    // Tenths of a millisecond. Already enabled effects are in the live sample.
     Estimate Predict(Effect e, bool enabled, bool water, bool reflects, float configured) const {
+        float cost=Cost(e);
+        // Water includes its retained reflection setting in both directions.
+        // Turning off reflection alone leaves the water pass in place.
+        if (e==Effect::Reflection && !water) cost+=Cost(Effect::Water);
+        if (e==Effect::Water && reflects) cost+=Cost(Effect::Reflection);
+        return Preview(enabled,cost,configured);
+    }
+    Estimate Preview(bool enabled, float cost, float configured) const {
         const float base=actualGPU ? profile.gpu : profile.cpu;
-        const float live=samples>=3 ? measured : base+configured;
-        float extra=Cost(e);
-        if (e==Effect::Reflection && !water) extra+=Cost(Effect::Water);
-        if (e==Effect::Water && !enabled && reflects) extra+=Cost(Effect::Reflection);
         if (base<=0) return {};
-        const float projected=live+(enabled ? 0 : extra);
-        return {int(extra*10+.5f),int(projected*10+.5f),int(budget*10+.5f),projected>budget};
+        const float live=samples>=3 ? measured : base+configured;
+        const float change=enabled ? -(std::min)(live,cost) : cost;
+        const float after=live+change;
+        const auto percent=[&](float ms) {
+            const int rounded=int(ms*100/budget+.5f);
+            return ms>budget ? (std::max)(101,rounded) : rounded;
+        };
+        return {percent(live),percent(after),int(std::round(change*1000/budget)),
+            int(1000/budget+.5f),enabled,after>budget,uncapped};
     }
 };
 inline thread_local RenderBudget renderBudget;

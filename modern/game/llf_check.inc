@@ -77,7 +77,7 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
     CD::Set_Required_Disk(DISK_LOCAL);
     if (write("base.csf", base) && write("stringtable99.csf", patch) &&
         write("stringtable00.llf", std::string("Name:Base: LLF\nWinner: low")) &&
-        write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta")) &&
+        write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta\nYRHUD:Reset: test\nYRHUD:Off: ")) &&
         write("language-test.mix", mix)) {
         MixFileClass archive("language-test.mix", nullptr);
         auto lookup = [](const char* key) {
@@ -87,7 +87,15 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
             lookup("FromMix") == L"loaded" && lookup("winner") == L"high" &&
             AresReleaseNote && !wcscmp(AresReleaseNote, L"beta"),
             "LLF 00 overrides CSF 99, sparse MIX and loose LLF overlay in numeric order");
+        const auto revision = AresCSF::TextRevision();
+        Check(!wcscmp(AresCSF::OptionalText("YRHUD:Reset", L"Reset"), L"test") &&
+            !wcscmp(AresCSF::OptionalText("YRHUD:Off", L"OFF"), L"OFF") &&
+            !wcscmp(AresCSF::OptionalText("YRHUD:On", L"ON"), L"ON"),
+            "HUD uses LLF entries and English for missing or empty labels");
         StringTable::Unload();
+        Check(revision != AresCSF::TextRevision() &&
+            !wcscmp(AresCSF::OptionalText("YRHUD:Reset", L"Reset"), L"Reset"),
+            "HUD pixels expire with the language table");
         DeleteFileA("stringtable00.llf");
         DeleteFileA("stringtable99.llf");
         Check(StringTable::LoadFile("base.str") && lookup("Name:Base") == L"New" &&

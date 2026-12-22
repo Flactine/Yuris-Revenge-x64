@@ -246,6 +246,10 @@ FFmpeg SDK: $sdkName
    your legally installed Yuri's Revenge game directory.
 3. Open that test directory in File Explorer and double-click gamemd_x64.exe.
 
+Optional Simplified Chinese lighting HUD (Home): copy zh-CN/stringtable98.llf
+into the game directory. If occupied, use another free stringtable00.llf to
+stringtable99.llf slot. Missing labels use built-in English.
+
 Keep the bundled AMD64 FFmpeg DLLs alongside gamemd_x64.exe for Bink playback.
 See FFmpeg-LICENSE.txt for the license included with the FFmpeg SDK.
 "@
@@ -294,6 +298,12 @@ try {
                 } finally {
                     $license.Dispose()
                 }
+            }
+            $translation = [IO.File]::OpenRead((Join-Path $PSScriptRoot 'translations/stringtable98.llf'))
+            try {
+                $expected['zh-CN/stringtable98.llf'] = Add-CheckedEntry $archive 'zh-CN/stringtable98.llf' $translation
+            } finally {
+                $translation.Dispose()
             }
             $instructions = [IO.MemoryStream]::new($readmeBytes)
             try {

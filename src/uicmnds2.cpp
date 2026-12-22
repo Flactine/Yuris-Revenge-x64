@@ -103,6 +103,7 @@ struct DynamicHash {
 	using is_transparent = void;
 	size_t operator()(std::string_view text) const noexcept { return std::hash<std::string_view>{}(text); }
 };
+unsigned textRevision{};
 struct LocalizedText {
 	AresCSF::Table Table;
 	std::unordered_map<std::string, std::wstring, DynamicHash, std::equal_to<>> Dynamic;
@@ -161,6 +162,14 @@ void Load_LLF_Tables(AresCSF::Table &table)
 }
 }
 
+unsigned AresCSF::TextRevision() { return textRevision; }
+
+const wchar_t *AresCSF::OptionalText(const char *label, const wchar_t *fallback)
+{
+	auto *entry = Current_Text().Table.Find(label);
+	return entry && !entry->Text.empty() ? entry->Text.c_str() : fallback;
+}
+
 const wchar_t *AresCSF::CommandText(const char *label, const wchar_t *english, const wchar_t *chinese)
 {
 	// Stock CSF files need not contain the additional Ares command labels.
@@ -192,6 +201,7 @@ int StringTable::ReadTable(char const *name, bool archiveFallback)
 
 void StringTable::PublishTable()
 {
+	++textRevision;
 	auto &table = Current_Text().Table;
 	AresReleaseNote = table.HasReleaseNote ? table.Find("TXT_RELEASE_NOTE")->Text.c_str() : nullptr;
 	LabelCount = table.Count();
@@ -242,6 +252,7 @@ int __fastcall StringTable::LoadFile(char const *filename)
 void StringTable::Unload(void)
 {
 	AresReleaseNote = nullptr;
+	++textRevision;
 	Current_Text() = LocalizedText{};
 	LabelCount = ValueCount = MaxLabelLen = IsLoaded = 0;
 	Language = CSF_UNKNOWN;

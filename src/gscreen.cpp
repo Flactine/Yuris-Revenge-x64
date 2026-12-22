@@ -67,6 +67,7 @@ extern bool Debug_Map;
 #if defined(YR_X64_DX11)
 #include "display/battle_presentation.h"
 #include "display/lighting_controls.h"
+#include "game/ares_csf.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
 #include "scenario.h"
@@ -384,13 +385,14 @@ void Draw_Lighting_Panel(const Rect& view)
 		int detail;
 		bool hardware;
 		RenderBudget::Estimate cost;
+		unsigned languageRevision;
 		float values[LightingPanel::rows]{};
 		bool operator==(const PanelState&) const = default;
 	};
 	static thread_local PanelState previous{};
 	static thread_local std::vector<unsigned short> pixels;
 	PanelState state{font->InternalPTR,p.x,p.y,p.width,p.height,p.page,p.row,
-		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing(),p.detail,p.hardware,p.EstimateCost()};
+		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing(),p.detail,p.hardware,p.EstimateCost(),AresCSF::TextRevision()};
 	// At most eight visible controls. Retain both the raster and its GPU upload when idle.
 	for (int i=0;i<p.Count();++i) state.values[i] = p.Value(i);
 	if (state == previous && !pixels.empty() && battleHud.layers[slot].data == pixels.data()) {
@@ -421,10 +423,15 @@ void Draw_Lighting_Panel(const Rect& view)
 		BitText::Instance->DrawShadow(font,&hud,text,x,y,w,font->field_1C+1,0,0,0);
 	};
 	const int end = p.x+p.width;
-	label(p.hardware ? L"LIGHTING   GPU" : L"LIGHTING   CPU",p.x+12,p.y,end-119,white);
-	label(L"Reset",end-96,p.y,60,gold);
-	label(L"X",end-23,p.y,18,dim);
-	const wchar_t* tabs[] = {L"Scene",L"Bloom",L"Water",L"Detail"};
+	const auto tr = AresCSF::OptionalText;
+	const auto cost = state.cost;
+	const auto title = p.hardware ? tr("YRHUD:TitleGPU",L"Lighting   GPU") : tr("YRHUD:TitleCPU",L"Lighting   CPU");
+	const bool showWarning=cost.warning && end>=320;
+	label(title,p.x+12,p.y,end-(showWarning ? 224 : 119),white);
+	label(tr("YRHUD:Reset",L"Reset"),end-96,p.y,60,gold);
+	label(tr("YRHUD:Close",L"X"),end-23,p.y,18,dim);
+	const wchar_t* tabs[] = {tr("YRHUD:Scene",L"Scene"),tr("YRHUD:Bloom",L"Bloom"),
+		tr("YRHUD:Water",L"Water"),tr("YRHUD:Detail",L"Detail")};
 	for (int i=0;i<p.tabs;++i) {
 		const int x = p.x + i*p.width/p.tabs;
 		const int w = p.width/p.tabs;
@@ -442,17 +449,18 @@ void Draw_Lighting_Panel(const Rect& view)
 		if (i == p.row) hud.Fill_Rect(Rect(p.x+1,y,p.width-2,p.step),selected);
 		const auto effect=ControlEffect(p.page*p.rows+i);
 		if (!p.Allowed(effect)) {
-			label(item.name,p.x+12,y,99,dim);
-			label(p.detail<RequiredDetail(effect) ? (RequiredDetail(effect)==2 ? L"High detail" : L"Med+ detail")
-				: L"GPU only",p.Track(),y,end-p.Track()-6,dim);
+			label(tr(item.key,item.name),p.x+12,y,99,dim);
+			label(p.detail<RequiredDetail(effect) ? (RequiredDetail(effect)==2 ? tr("YRHUD:High",L"High detail") : tr("YRHUD:Medium",L"Med+ detail"))
+				: tr("YRHUD:GPU",L"GPU only"),p.Track(),y,end-p.Track()-6,dim);
 			continue;
 		}
-		label(item.name,p.x+12,y,99,white);
+		label(tr(item.key,item.name),p.x+12,y,99,white);
 		wchar_t number[16];
 		if (item.maximum == 1) {
 			hud.Fill_Rect(Rect(p.Track(),mid-5,28,10),value ? ice : line);
 			hud.Fill_Rect(Rect(p.Track()+(value ? 16 : 0),mid-7,12,14),white);
-			swprintf_s(number,L"%ls",value ? L"ON" : L"OFF");
+			label(value ? tr("YRHUD:On",L"ON") : tr("YRHUD:Off",L"OFF"),end-61,y,58,i == p.row ? gold : ice);
+			continue;
 		} else {
 			const int span = p.End()-p.Track();
 			const int level = value*span/item.maximum;
@@ -468,19 +476,38 @@ void Draw_Lighting_Panel(const Rect& view)
 	}
 	const int footer=p.y+p.step*(p.rows+2);
 	const auto effect=ControlEffect(p.page*p.rows+p.row);
-	const auto cost=state.cost;
+	hud.Fill_Rect(Rect(1,footer,end-2,1),line);
 	if (!p.Allowed(effect)) {
-		label(p.detail<RequiredDetail(effect) ? L"Locked by visual detail" : L"Requires GPU rendering",
-			p.x+12,footer,p.width-24,dim);
-	} else if (cost.extra<0) {
-		label(L"Render estimate unavailable",p.x+12,footer,p.width-24,dim);
+		label(p.detail<RequiredDetail(effect) ? tr("YRHUD:Locked",L"Locked by visual detail")
+			: tr("YRHUD:NeedsGPU",L"Requires GPU rendering"),12,footer,end-24,dim);
+	} else if (cost.current<0) {
+		label(tr("YRHUD:Unknown",L"Render estimate unavailable"),12,footer,end-24,dim);
 	} else {
-		wchar_t text[72];
-		if (cost.extra) swprintf_s(text,L"%ls  ~+%.1f ms",p.pages[p.page][p.row].name,cost.extra/10.);
-		else swprintf_s(text,L"%ls  <0.1 ms",p.pages[p.page][p.row].name);
-		label(text,p.x+12,footer,p.width-24,ice);
-		swprintf_s(text,L"%ls  %.1f / %.1f ms",cost.warning ? L"Over budget!" : L"Estimated",cost.total/10.,cost.limit/10.);
-		label(text,p.x+12,footer+p.step,p.width-24,cost.warning ? rgb(255,135,91) : white);
+		const auto red = rgb(255,135,91), green = rgb(106,226,162);
+		const auto meter = [&](const wchar_t* caption, int y, int percent) {
+			const int span=p.End()-p.Track();
+			const int fill=((std::min)(100,percent)*span+50)/100;
+			const auto ink=percent>100 ? red : percent>=85 ? gold : green;
+			label(caption,12,y,99,white);
+			hud.Fill_Rect(Rect(p.Track(),y+p.step/2-3,span,6),line);
+			if (fill) hud.Fill_Rect(Rect(p.Track(),y+p.step/2-3,fill,6),ink);
+			wchar_t value[16];
+			swprintf_s(value,L"%d%%",percent);
+			label(value,end-64,y,61,ink);
+		};
+		meter(tr("YRHUD:Current",L"Current"),footer,cost.current);
+		meter(cost.disabling ? tr("YRHUD:IfOff",L"If disabled") : tr("YRHUD:IfOn",L"If enabled"),
+			footer+p.step,cost.projected);
+		const int bottom=footer+2*p.step;
+		wchar_t change[24], target[24];
+		swprintf_s(change,L"%.1f%%",std::abs(cost.changeTenths)/10.);
+		swprintf_s(target,L"%d %.12ls",cost.target,tr("YRHUD:FPS",L"FPS"));
+		label(cost.disabling ? tr("YRHUD:Saves",L"Saves") : tr("YRHUD:Adds",L"Adds"),12,bottom,70,dim);
+		label(change,84,bottom,end/2-85,cost.disabling ? green : gold);
+		label(cost.unlimited ? tr("YRHUD:Reference",L"Ref.") : tr("YRHUD:Target",L"Target"),
+			end/2,bottom,end-end/2-67,dim);
+		label(target,end-65,bottom,62,white);
+		if (showWarning) label(tr("YRHUD:Over",L"Over budget!"),end-210,p.y,100,red);
 	}
 	font->Set_Tab_Origin(origin);
 	font->SetColor(color);

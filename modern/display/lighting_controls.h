@@ -89,15 +89,15 @@ struct ShadowSchedule {
 };
 
 struct LightingPanel {
-    struct Item { const wchar_t* name; int maximum; int scale; };
+    struct Item { const char* key; const wchar_t* name; int maximum; int scale; };
     static constexpr int rows = 8;
     static constexpr Item pages[][rows] = {
-        {{L"Local lights",1,1},{L"Strength",60,20},{L"Daylight",1,1},{L"Time",95,4},
-         {L"Shadows",1,1},{L"Opacity",20,20},{L"Auto time",1,1},{L"Time speed",SunLight::maxSpeed-1,4}},
-        {{L"Bloom",1,1},{L"Intensity",80,20},{L"Threshold",320,20},{L"Knee",160,20},
-         {L"Exposure",160,20},{L"Levels",5,1}},
-        {{L"Water",1,1},{L"Waves",40,20},{L"Speed",80,20},{L"Reflection",20,20}},
-        {{L"Relief",20,20},{L"Terrain AO",20,20},{L"Clouds",20,20},{L"VXL gloss",20,20},{L"SMAA",1,1}}
+        {{"YRHUD:Lights",L"Local lights",1,1},{"YRHUD:Strength",L"Strength",60,20},{"YRHUD:Daylight",L"Daylight",1,1},{"YRHUD:Time",L"Time",95,4},
+         {"YRHUD:Shadows",L"Shadows",1,1},{"YRHUD:Opacity",L"Opacity",20,20},{"YRHUD:AutoTime",L"Auto time",1,1},{"YRHUD:TimeSpeed",L"Time speed",SunLight::maxSpeed-1,4}},
+        {{"YRHUD:Bloom",L"Bloom",1,1},{"YRHUD:Intensity",L"Intensity",80,20},{"YRHUD:Threshold",L"Threshold",320,20},{"YRHUD:Knee",L"Knee",160,20},
+         {"YRHUD:Exposure",L"Exposure",160,20},{"YRHUD:Levels",L"Levels",5,1}},
+        {{"YRHUD:Water",L"Water",1,1},{"YRHUD:Waves",L"Waves",40,20},{"YRHUD:Speed",L"Speed",80,20},{"YRHUD:Reflection",L"Reflection",20,20}},
+        {{"YRHUD:Relief",L"Relief",20,20},{"YRHUD:AO",L"Terrain AO",20,20},{"YRHUD:Clouds",L"Clouds",20,20},{"YRHUD:Gloss",L"VXL gloss",20,20},{"YRHUD:SMAA",L"SMAA",1,1}}
     };
     static constexpr int tabs = 4;
     bool open{}, held{}, dragging{};
@@ -171,6 +171,12 @@ struct LightingPanel {
         // Fixed UI controls only, until live frame samples are ready.
         if (renderBudget.samples<3)
             for (int i=0;i<EffectCount;++i) if (enabled[i]) sum+=renderBudget.Cost(Effect(i));
+        // Stopping the clock leaves daylight and shadows running. Starting
+        // it only brings up the daylight pass if neither is already active.
+        if (page==0 && row>=6) {
+            const bool activate=!sunLight.automatic && !sunLight.enabled && !sunLight.shadows;
+            return renderBudget.Preview(sunLight.automatic,activate ? renderBudget.Cost(Effect::Day) : 0,sum);
+        }
         return renderBudget.Predict(effect,enabled[int(effect)],water,reflects,sum);
     }
     using Clock = std::chrono::steady_clock;
@@ -246,8 +252,11 @@ struct LightingPanel {
     {
         step = std::clamp(font + 9, 23, 38);
         width = (std::min)(344,w - 20);
-        height = (rows+4)*step + 4;
-        if (width < 252 || height > h-16) { width = height = 0; return; }
+        // Use an extra footer row when there is space, without losing the
+        // controls at 640x480 with a large font.
+        step = (std::min)(step,(h-20)/(rows+5));
+        height = (rows+5)*step + 4;
+        if (width < 252 || step < (std::max)(16,font+1) || height > h-16) { width = height = 0; return; }
         x = left + 10;
         y = top + (h-height)/2;
     }

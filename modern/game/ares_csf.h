@@ -11,6 +11,8 @@
 #include <unordered_map>
 
 namespace AresCSF {
+unsigned TextRevision();
+const wchar_t *OptionalText(const char *label, const wchar_t *fallback);
 const wchar_t *CommandText(const char *label, const wchar_t *english, const wchar_t *chinese);
 
 // The executable uses only the first value of each CSF label. Validate

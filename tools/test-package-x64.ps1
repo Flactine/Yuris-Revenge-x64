@@ -14,6 +14,24 @@ $scratch = Join-Path $repo ('build/package check ' + [guid]::NewGuid().ToString(
 $bin = Join-Path $scratch 'bin'
 $output = Join-Path $scratch 'output'
 
+# Check the optional language pack at packaging time, not on every game start.
+$labels = @{}
+foreach ($source in 'src/gscreen.cpp','modern/display/lighting_controls.h') {
+    $text = [IO.File]::ReadAllText((Join-Path $repo $source))
+    foreach ($match in [regex]::Matches($text, '"(YRHUD:[A-Za-z0-9]+)"')) {
+        $labels[$match.Groups[1].Value] = $true
+    }
+}
+$llf = Join-Path $repo 'modern/translations/stringtable98.llf'
+foreach ($line in [IO.File]::ReadAllLines($llf, [Text.UTF8Encoding]::new($false,$true))) {
+    if (!$line -or $line.StartsWith('#')) { continue }
+    if ($line -notmatch '^(YRHUD:[A-Za-z0-9]+): [^#\s]' -or !$labels.ContainsKey($Matches[1])) {
+        throw "Invalid, duplicate or unknown HUD translation: $line"
+    }
+    $labels.Remove($Matches[1])
+}
+if ($labels.Count) { throw "Missing HUD translations: $($labels.Keys -join ', ')" }
+
 function Assert-PackageRejected([string]$Expected, [string]$Image = $ExecutablePath) {
     try {
         & $package -ExecutablePath $Image -FFmpegRoot $scratch -OutputDirectory $output | Out-Null

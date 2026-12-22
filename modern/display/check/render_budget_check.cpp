@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../render_probe.h"
 #include "../lighting_controls.h"
+#include "../../game/performance_hud.h"
 using namespace YR::Display;
 #define REQUIRE(test) do { if (!(test)) { std::fprintf(stderr,"FAIL %d %s\n",__LINE__,#test); return 1; } } while (false)
 int main(int argc,char** argv) {
@@ -12,6 +13,32 @@ int main(int argc,char** argv) {
     REQUIRE(slow.ChooseGPU(RenderMode::GPU,true,16));
     REQUIRE(!slow.ChooseGPU(RenderMode::CPU,true,16));
     REQUIRE(slow.ChooseGPU(RenderMode::Auto,true,33));
+    RenderBudget budget;
+    REQUIRE(budget.Predict(Effect::Water,false,false,true,0).current<0);
+    budget.profile.gpu=5;
+    budget.profile.cost[int(Effect::Water)]=2;
+    budget.profile.cost[int(Effect::Reflection)]=3;
+    budget.SetTarget(YR::PerfHud::SpeedTarget(1));
+    auto on=budget.Predict(Effect::Water,false,false,true,0);
+    REQUIRE(on.current==30 && on.projected==60 && on.changeTenths==300 && !on.disabling && on.target==60);
+    REQUIRE(budget.Predict(Effect::Reflection,false,false,false,0)==on);
+    auto off=budget.Predict(Effect::Water,true,true,true,5);
+    REQUIRE(off.current==60 && off.projected==30 && off.changeTenths==-300 && off.disabling);
+    REQUIRE(budget.Predict(Effect::Reflection,true,true,true,5).projected==42);
+    budget.SetTarget(YR::PerfHud::SpeedTarget(2));
+    REQUIRE(budget.Predict(Effect::Water,true,true,true,5).current==30);
+    budget.Sample(20); budget.Sample(20); budget.Sample(20);
+    budget.SetTarget(45);
+    auto net=budget.Predict(Effect::Water,false,false,true,0);
+    REQUIRE(net.current==90 && net.target==45 && net.warning && net.projected>100);
+    budget.SetTarget(43);
+    REQUIRE(budget.Predict(Effect::Water,true,true,true,0).current==86);
+    budget.SetTarget(YR::PerfHud::SpeedTarget(0),true);
+    REQUIRE(budget.Predict(Effect::Water,true,true,true,0).unlimited);
+    budget.Restart();
+    budget.Sample(1); budget.Sample(1); budget.Sample(1);
+    auto clipped=budget.Predict(Effect::Water,true,true,true,5);
+    REQUIRE(clipped.projected==0 && clipped.changeTenths==-60);
     LightingPanel panel;
     panel.Configure(true,1);
     sunLight.enabled=sunLight.shadows=sunLight.automatic=true;
@@ -39,16 +66,26 @@ int main(int argc,char** argv) {
     REQUIRE(panel.local && sunLight.enabled && sunLight.shadows && sunLight.automatic && waterSettings.enabled);
     REQUIRE(surfaceSettings.clouds && surfaceSettings.Ground() && bloomSettings.enabled);
     renderBudget.profile=slow;
+    renderBudget.profile.cost[int(Effect::Day)]=2;
+    panel.page=0; panel.row=6;
+    REQUIRE(panel.EstimateCost().disabling && !panel.EstimateCost().changeTenths);
+    panel.Set(0);
+    REQUIRE(!panel.EstimateCost().disabling && !panel.EstimateCost().changeTenths);
+    sunLight.enabled=sunLight.shadows=false;
+    REQUIRE(panel.EstimateCost().changeTenths==120);
+    panel.Set(1);
+    REQUIRE(sunLight.enabled);
+    sunLight.shadows=true;
     renderBudget.profile.cost[int(Effect::Bloom)]=8;
     panel.page=1; panel.row=0; panel.Set(0);
-    REQUIRE(panel.EstimateCost().warning);
+    REQUIRE(panel.EstimateCost().warning && panel.EstimateCost().changeTenths==480);
     panel.Set(1);
-    REQUIRE(bloomSettings.enabled && panel.EstimateCost().warning);
+    REQUIRE(bloomSettings.enabled && panel.EstimateCost().warning && panel.EstimateCost().changeTenths==-480);
     renderBudget.Path(false);
     panel.ApplyLimits(2,false);
     REQUIRE(!bloomSettings.enabled && !surfaceSettings.smaa && sunLight.shadows);
     panel.page=0; panel.row=4;
-    REQUIRE(panel.EstimateCost().extra==10 && !panel.EstimateCost().warning);
+    REQUIRE(panel.EstimateCost().changeTenths==-60 && !panel.EstimateCost().warning);
     panel.ApplyLimits(2,true);
     REQUIRE(bloomSettings.enabled && surfaceSettings.smaa);
     panel.Toggle();

@@ -7,6 +7,9 @@ class Surface;
 template<class T> class TRect;
 
 namespace YR::PerfHud {
+// The speed slider stores 6 - speed. Uncapped play uses 60 as the HUD reference.
+constexpr double SpeedTarget(int delay) { return 60.0 / (delay > 0 ? delay : 1); }
+
 enum class Mode { Hidden, Basic, Lows, Hardware };
 enum class Level { Normal, Warning, Critical, Unknown };
 
