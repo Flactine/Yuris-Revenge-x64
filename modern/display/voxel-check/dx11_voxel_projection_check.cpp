@@ -1017,6 +1017,42 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
     if (!verify({},11,12)) return false;
     layer.gloss={};
     if (!verify({},11,11)) return false;
+    // Naval combat peaked at 112 planes. Vary per-draw illumination across
+    // all reset words without regenerating geometry or sharing final colors.
+    {
+        VoxelProjectionPart part{layer, 20, 40, 2, 4, 20, 40};
+        part.layer.bytes = source->Bytes();
+        part.layer.model = &source;
+        std::vector<VoxelProjectionInput> ships(112);
+        // Software replay contains the base palette only. Check the same
+        // directional colors as the individual GPU draws above.
+        std::vector<Output> expected(ships.size());
+        for (unsigned i = 0; i < ships.size(); ++i) {
+            auto& ship = ships[i];
+            ship.parts = {&part, 1};
+            ship.indexTranslation = translation;
+            if (i % 4 == 0) ship.gloss = {1,0,0,1};
+            else if (i % 4 == 1) ship.incident = left;
+            else if (i % 4 == 2) ship.incident = right;
+            for (unsigned x : {20u, 21u}) {
+                expected[i][40*256+x] = (i & 1) ? 11 : 12;
+                expected[i][41*256+x] = i % 4 == 1 ? 12 : 11;
+                expected[i][43*256+x] = 13;
+            }
+        }
+        Dx11VoxelRaster fleet;
+        fleet.Begin_Atlas_Scene(1);
+        // Growing from 70 to 79 must reuse the same output allocation.
+        const auto draw = [&](unsigned count) {
+            return fleet.Project(device, context, std::span{ships}.first(count));
+        };
+        ComPtr<ID3D11ShaderResourceView> first = draw(70);
+        if (!first || draw(79) != first.Get()) return false;
+        auto* view = draw(unsigned(ships.size()));
+        if (!view || view == first.Get() || !Compare(device, context, *view, expected)) return false;
+        const auto stats = fleet.Get_Residency_Stats();
+        if (stats.atlasBakes != 1 || stats.atlasHits != 70 + 79 + ships.size()-1) return false;
+    }
     layer.normalType = 0;
     return verify(right,11,11) && cached.Get_Residency_Stats().atlasHits >= 8;
 }
@@ -1190,32 +1226,30 @@ bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
     const std::array detachedExpected{filled, expected};
     view = rebuilt.Project(device, context, separate);
     if (!view || !Compare(device, context, *view, detachedExpected)) return false;
-    // Poison every plane, including spare 64. A detached contour must not
-    // inherit data from either mask word or the previous spare. Check both
-    // sides of the bit-31 boundary and verify an untouched gap stays dirty.
+    // Poison every plane, including the spare beyond the four reset words.
+    // Check both sides of each word boundary and an untouched gap.
     Dx11VoxelRaster selective;
     auto uncached = std::make_shared<VoxelShadowProjection>(*mask);
     uncached->reusable = false;
-    std::vector<VoxelProjectionInput> window(64, *body);
+    std::vector<VoxelProjectionInput> window(Dx11VoxelRaster::MaxSlots, *body);
     window[0].shadow = uncached;
     window[0].parts = {};
     window[0].indexTranslation = {};
-    window[31] = plainInput;
-    window[32] = plainInput;
-    window[63] = window[0];
+    for (unsigned i : {31u,32u,63u,64u,95u,96u}) window[i] = plainInput;
+    window.back() = window[0];
     view = selective.Project(device, context, window);
     if (!view) return false;
     ComPtr<ID3D11Resource> resource;
     view->GetResource(resource.GetAddressOf());
     constexpr unsigned size = Dx11VoxelRaster::Pixels;
-    std::vector<unsigned> stale(65 * size, ~0u);
+    std::vector<unsigned> stale((window.size() + 1) * size, ~0u);
     context.UpdateSubresource(resource.Get(), 0, nullptr, stale.data(), 0, 0);
     view = selective.Project(device, context, window, Dx11VoxelRaster::Reads::CompositeBounds);
     if (!view || !Check_Staging(device, context, *view, [&](std::span<const std::uint32_t> pixels) {
         if (pixels.size() < stale.size() || pixels[size] != ~0u) return false;
-        for (unsigned slot : {0u, 31u, 32u, 62u, 63u, 64u}) {
-            const auto& ref = slot == 31 || slot == 32 ? filled :
-                (slot == 62 || slot == 64 ? pairExpected[0] : expected);
+        for (unsigned slot : {0u, 31u, 32u, 63u, 64u, 95u, 96u, 126u, 127u, 128u}) {
+            const auto& ref = slot == 0 || slot == 127 ? expected :
+                (slot == 126 || slot == 128 ? pairExpected[0] : filled);
             for (unsigned i = 0; i < size; ++i)
                 if ((pixels[slot * size + i] & 255u) != ref[i]) return false;
         }
@@ -1266,7 +1300,7 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
     YR::Display::Replay_Voxel_Projection(frontView, replay);
     if (frontExpected != replay) return false;
 
-    // Fill all 64 slots with 128 layers. Exercise the baked path across
+    // Fill the layer budget with 64 two-part slots. Exercise the baked path across
     // several dispatches, including a hole and a winning remap to zero.
     {
         auto body = Freeze(hullPart.layer.bytes);
@@ -1278,7 +1312,7 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
         pair[1].layer.model = &top;
         auto two = frontView;
         two.parts = pair;
-        std::vector<VoxelProjectionInput> full(Dx11VoxelRaster::MaxSlots, two);
+        std::vector<VoxelProjectionInput> full(Dx11VoxelRaster::MaxLayers / 2, two);
         Dx11VoxelRaster cached;
         cached.Begin_Atlas_Scene();
         if (!CheckResidentProjection(cached, device, context, full, "two-part full window")
@@ -1286,7 +1320,7 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
         full.back() = rearView;
         if (cached.Project(device, context, full)) return false; // 129 layers.
         full.assign(Dx11VoxelRaster::MaxSlots + 1, turret.View());
-        if (cached.Project(device, context, full)) return false; // 65 slots.
+        if (cached.Project(device, context, full)) return false; // Over the slot limit.
     }
     Dx11VoxelRaster raster;
     const auto inputs = std::array{frontView, turret.View(), rearView, frontView};
@@ -1298,7 +1332,13 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
     // Even if the scene only reads composite crops, the raw turret needs
     // a zero-filled plane. Reuse a slot previously populated by a hull.
     const std::array direct{turret.View(), rearView};
-    const std::array directExpected{turret.Software(), rearExpected};
+    // One raw plane out of four allocated uses the sparse reset. Slot 1
+    // overwrites its entire composite bounds, leaving the preceding turret
+    // outside that rectangle untouched. The FullSlot call below must erase it.
+    auto croppedRear = rearExpected;
+    croppedRear[67 * Dx11VoxelRaster::Width + 18] = 21;
+    croppedRear[67 * Dx11VoxelRaster::Width + 20] = 22;
+    const std::array directExpected{turret.Software(), croppedRear};
     texture = raster.Project(device, context, direct, Dx11VoxelRaster::Reads::CompositeBounds);
     if (!texture || !Compare(device, context, *texture, directExpected)) return false;
     texture = raster.Project(device, context, reversed);

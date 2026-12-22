@@ -555,7 +555,7 @@ int main(int argc, char** argv)
         CHECK(off[centre]!=original[centre] && off[centre+2]==original[centre+2]);
         const auto core=off[centre]&0xffffffu;
         {
-            // After 64 slots the projection shader temporarily owns sprite
+            // At the slot limit the projection shader temporarily owns sprite
             // SRVs. A palette-backed strip across the sidebar must survive.
             auto commands = pair;
             auto strip = draws[4];

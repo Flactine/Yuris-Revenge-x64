@@ -236,10 +236,10 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
     if ((flags & 8u) != 0) {
         if (flags & 256u) {
             // One dispatch for a sparse set of planes. Reject whole rows
-            // of groups before touching memory. Plane 64 is the spare.
+            // of groups before touching memory. Only a spare can reach 128.
             uint plane = dispatch.y;
-            uint mask = plane < 32u ? xCount : (plane < 64u ? yCount : zCount);
-            if (mask & (1u << (plane & 31u))) {
+            uint4 masks = uint4(xCount, yCount, zCount, byteCount);
+            if (plane == 128u || (masks[(plane >> 5) & 3u] & (1u << (plane & 31u)))) {
                 [unroll] for (uint i = 0; i < 65536u; i += 4096u)
                     projected[plane * 65536u + lane + i] = 0;
             }
@@ -1025,7 +1025,17 @@ struct Dx11VoxelRaster::State {
     bool MakeOutput(unsigned elements)
     {
         if (elements <= outputCapacity) return true;
-        if (!MakeProjectionBuffer(elements, output, &outputView)) return false;
+        // DX11 can retain each replaced UAV while queued frames still use it.
+        // Above the old 64-plane ceiling, grow by at most 15 extra planes.
+        // Never round up the detached contour beyond the last slot.
+        constexpr unsigned step = 16 * Pixels;
+        const unsigned capacity = elements > 64 * Pixels && elements <= MaxSlots * Pixels
+            ? (elements + step - 1) / step * step : elements;
+        if (MakeProjectionBuffer(capacity, output, &outputView)) {
+            outputCapacity = capacity;
+            return true;
+        }
+        if (capacity == elements || !MakeProjectionBuffer(elements, output, &outputView)) return false;
         outputCapacity = elements;
         return true;
     }
@@ -1738,20 +1748,23 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
 ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections, Reads reads)
 {
-    static_assert(MaxSlots == 64);
-    std::uint64_t clearMask = 0;
+    static_assert(MaxSlots == 128);
+    std::uint32_t clearMask[4]{};
+    const auto mark = [&](unsigned plane) {
+        clearMask[plane >> 5] |= 1u << (plane & 31u);
+    };
     unsigned layers = 0;
     bool needsSpare = false;
     const auto valid = [&](const VoxelProjectionInput& input) {
         unsigned count;
         if (!Is_Valid_Voxel_Projection(input, &count)) return false;
         if (input.indexTranslation.empty()) {
-            const auto index = &input - projections.data();
-            clearMask |= std::uint64_t{1} << index;
+            const auto index = unsigned(&input - projections.data());
+            mark(index);
             if (input.shadow && input.shadow->contour) {
                 // A mask may sample anywhere in the previous slot or
                 // reconstruct the contour in a dedicated spare plane.
-                if (index) clearMask |= std::uint64_t{1} << (index - 1);
+                if (index) mark(index - 1);
                 needsSpare = true;
             }
         }
@@ -1778,8 +1791,11 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     const auto spare = static_cast<unsigned>(projections.size());
     if (!state->MakeOutput((spare + unsigned(needsSpare)) * Pixels)) return nullptr;
     const auto planes = spare + unsigned(needsSpare);
-    const unsigned dirty = std::popcount(clearMask) + unsigned(needsSpare);
-    const bool full = reads == Reads::FullSlot || dirty * 2 >= planes;
+    const unsigned dirty = std::popcount(clearMask[0]) + std::popcount(clearMask[1]) +
+        std::popcount(clearMask[2]) + std::popcount(clearMask[3]) + unsigned(needsSpare);
+    // The UAV keeps its high-water allocation. A tiny tail after a full
+    // window should not clear all 32 MiB again.
+    const bool full = reads == Reads::FullSlot || dirty * 2 * Pixels >= state->outputCapacity;
     if (full) {
         constexpr unsigned clear[4]{};
         context.ClearUnorderedAccessViewUint(state->output.Get(), clear);
@@ -1795,10 +1811,11 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     if (!full && dirty) {
         Constants reset{};
         reset.flags = 8u | 256u;
-        if (needsSpare && spare < 64) clearMask |= std::uint64_t{1} << spare;
-        reset.xCount = unsigned(clearMask);
-        reset.yCount = unsigned(clearMask >> 32);
-        reset.zCount = unsigned(needsSpare && spare == 64);
+        if (needsSpare && spare < MaxSlots) mark(spare);
+        reset.xCount = clearMask[0];
+        reset.yCount = clearMask[1];
+        reset.zCount = clearMask[2];
+        reset.byteCount = clearMask[3];
         context.UpdateSubresource(state->constants.Get(), 0, nullptr, &reset, 0, 0);
         YR_VXL_ADD(constant_upload_bytes, sizeof(reset));
         YR_VXL_ADD(reset_dispatch, 1);

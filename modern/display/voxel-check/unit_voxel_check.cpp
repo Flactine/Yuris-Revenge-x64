@@ -1312,7 +1312,7 @@ bool Check_Clipped_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx
 
 bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
-    // Cross the 128-layer and 64-slot boundaries. The last cold pose must
+    // Cross both layer and projection slot boundaries. The last cold pose must
     // reach a different location with both depth bands and no indexed fallback.
     constexpr auto draws = 2 * Dx11VoxelRaster::MaxSlots + 1;
     const auto draw = [&](bool cold = false) {
