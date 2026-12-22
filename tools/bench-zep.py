@@ -137,7 +137,7 @@ SMAA=yes
 DisableEdgeScrolling=yes
 GameSpeed=1
 DetailLevel=2
-""", encoding="ascii")
+""" + ("[Audio]\nBattlefieldCompression=no\n" if getattr(args, "uncompressed_effects", False) else ""), encoding="ascii")
 
 
 def read_csv(path):
@@ -276,7 +276,7 @@ def report(args, out, stopped=None):
         stopped = "FPS limit" if "ZEP benchmark: below" in log else "Interrupted"
     counters = read_csv(out / "vxl-counters.csv") if (out / "vxl-counters.csv").exists() else []
     result = dict(scene=args.scene, gpu_preference=args.gpu, share_models=args.share_models, atlas=args.atlas,
-                  engine_defaults=args.engine_defaults,
+                  engine_defaults=args.engine_defaults, uncompressed_effects=args.uncompressed_effects,
                   status=stopped or "finished", requested_ticks=args.frames,
                   saved_ticks=len(frames), count=args.count, size=[args.width, args.height], shadows=not args.no_shadows,
                   exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
@@ -416,6 +416,8 @@ def main():
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--no-shadows", action="store_true")
+    parser.add_argument("--uncompressed-effects", action="store_true",
+                        help="disable battlefield effect compression only in the temporary game directory")
     parser.add_argument("--output", type=Path, default=Path("build/zep-results"))
     parser.add_argument("--timeout", type=int, default=420)
     args = parser.parse_args()

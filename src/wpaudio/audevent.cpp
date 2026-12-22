@@ -5,6 +5,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "audio_event_cost.h"
+#include "unit_voice.h"
 #include "audio_prefetch.h"
 static bool prefetchSamples, prefetchEvents;
 #endif
@@ -1128,7 +1129,14 @@ static int audioEventPrep(AudioEvent * event)
 	event->channel->CB_Stop = audioEventStop;
 	event->state = AUDIO_EVENT_START_PLAYING;
 	event->channel->SfxAttribs = &event->attribs;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the requested gain, positional attenuation, user volume and fades.
+	// Only battlefield effects share the simultaneous-event compressor.
+	event->channel->CompAttribs = BattleAudio::compressEffects && !UnitVoice::Protected(*event)
+		? &audioCompressionAttribs : nullptr;
+#else
 	event->channel->CompAttribs = &audioCompressionAttribs;
+#endif
 	event->channel->FadeAttribs = AudioGroupAttribs1;
 	if (eclass->Control & (AUDIO_EVENT_CTRL_PREDELAY | AUDIO_EVENT_CTRL_AMBIENT)) {
 		delay = AudioRandomPick((eclass->Control & AUDIO_EVENT_CTRL_AMBIENT) ? EVENT_MIN_DELAY : eclass->MinDelay, eclass->MaxDelay);

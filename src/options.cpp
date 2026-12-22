@@ -35,6 +35,9 @@
 #include "theme.h"
 #include "vector.h"
 #include "vox.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "wpaudio/unit_voice.h"
+#endif
 #include "diff.hh"
 #undef LoadString
 #include <stddef.h>
@@ -390,6 +393,9 @@ void OptionsClass::Load_Settings(void)
 #endif
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BattleAudio::compressEffects = RA2MDINI.Get_Bool("Audio", "BattlefieldCompression", true);
+#endif
 	Set_Sound_Volume(RA2MDINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);
 	Set_Voice_Volume(RA2MDINI.Get_Float("Audio", "VoiceVolume", VoiceVolume), false);
 	Set_Score_Volume(RA2MDINI.Get_Float("Audio", "ScoreVolume", ScoreVolume), false);

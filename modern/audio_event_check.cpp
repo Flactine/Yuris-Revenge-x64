@@ -4,6 +4,7 @@
 #include "audcache.h"
 #include "audio_prefetch.h"
 #include "voc.h"
+#include "unit_voice.h"
 #include "random.h"
 #include <cstdio>
 #include <cstdlib>
@@ -475,12 +476,14 @@ void CheckEvents(bool capture, const wchar_t* file)
     type.MaxFDelta = 2;
     type.VShift = 10;
     AudioLevelInit(&type.Volume, AUDIO_LEVEL_MAX);
-    auto request = [&](int adjustment, const char* trace) {
+    enum class Kind { Effect, PositionalVoice, Response };
+    auto request = [&](int adjustment, const char* trace, Kind kind = Kind::Effect) {
         buffer.count = 0;
         buffer.trace[0] = 0;
         auto* event = AudioEventCreate(&type);
         Require(event, "create event");
         event->adjustPriority = adjustment;
+        if (kind != Kind::Effect) UnitVoice::Mark(event, kind == Kind::Response);
         AudioEventSetVolume(event, AUDIO_LEVEL_MAX);
         AudioServiceAllEvents();
         Require(!AudioEventCost::current && !std::strcmp(buffer.trace, trace), "DS call order and capture lifetime");
@@ -516,6 +519,23 @@ void CheckEvents(bool capture, const wchar_t* file)
         for (unsigned i = 0; i < 130; ++i) request(0, "TSGGLUVAFP");
         FrameCost::active = false;
     }
+    // Saturate the single channel with one shared sample definition. Only
+    // the specific voice event bypasses compression, including after reuse.
+    Require(channel->CompAttribs != nullptr, "effects use compression");
+    request(0, "TSGGLUVAFP", Kind::PositionalVoice);
+    Require(!channel->CompAttribs && channel->Control.Priority == 2, "positional voice gain");
+    request(0, "TSGGLUVAFP");
+    Require(channel->CompAttribs != nullptr, "effect restores compression");
+    BattleAudio::compressEffects = false;
+    request(0, "TSGGLUVAFP");
+    Require(!channel->CompAttribs && channel->SfxAttribs && channel->Control.Priority == 2,
+        "uncompressed effect retains its own controls and priority");
+    BattleAudio::compressEffects = true;
+    request(0, "TSGGLUVAFP", Kind::Response);
+    auto* response = channel->Data;
+    Require(response && !channel->CompAttribs && channel->Control.Priority > 4, "protected response");
+    request(2, "");
+    Require(channel->Data == response && type.Priority == 2, "critical effect cannot steal response");
     type.NumSamples = 1;
     Require(AudioEventCreate(&type) && hintedId == -1, "already cached sample needs no hint");
     type.SampleIndex[0] = 0;

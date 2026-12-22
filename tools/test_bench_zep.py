@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location("bench_zep", Path(__file__).with_name("bench-zep.py"))
@@ -10,6 +11,24 @@ spec.loader.exec_module(bench)
 
 
 class VxlBenchmarkTests(unittest.TestCase):
+    def test_effect_mix_is_local_to_benchmark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            game = Path(folder)
+            exe = game / "dummy.exe"
+            exe.touch()
+            original = game / "ra2md.ini"
+            original.write_text("[Audio]\nSoundVolume=0.4\n", encoding="ascii")
+            args = SimpleNamespace(game=game, exe=exe, count=100, scene="combat",
+                                   no_shadows=False, width=1920, height=1080)
+            for option in (False, True):
+                out = game / str(option)
+                out.mkdir()
+                args.uncompressed_effects = option
+                bench.setup(args, out)
+                ini = (out / "ra2md.ini").read_text(encoding="ascii")
+                self.assertEqual("[Audio]\nBattlefieldCompression=no\n" in ini, option)
+                self.assertEqual(original.read_text(encoding="ascii"), "[Audio]\nSoundVolume=0.4\n")
+
     def test_roster(self):
         for scene in bench.SCENES:
             if scene in ("patrol", "combat"):

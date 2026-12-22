@@ -94,6 +94,7 @@
 #include "unittype.h"
 #include "vein.h"
 #include "voc.h"
+#include "wpaudio/unit_voice.h"
 #include "vox.h"
 #include "warhead.h"
 #include "waypoint.h"
@@ -3036,7 +3037,7 @@ walked:
 		if (IsFalling != IsABomb) {
 			if (IsFalling) {
 				if (Techno_Type_Class()->VoiceFalling != -1 && IsToExplode) {
-					VocClass::PlayAt(Techno_Type_Class()->VoiceFalling, PositionCoord, NULL);
+					UnitVoice::PlayAt(Techno_Type_Class()->VoiceFalling, PositionCoord, NULL);
 				}
 			}
 			IsABomb = IsFalling;
@@ -3045,7 +3046,7 @@ walked:
 		if (IsSinking != WasSinkingAlready) {
 			if (IsSinking) {
 				if (Techno_Type_Class()->VoiceSinking != -1) {
-					VocClass::PlayAt(Techno_Type_Class()->VoiceSinking, PositionCoord, NULL);
+					UnitVoice::PlayAt(Techno_Type_Class()->VoiceSinking, PositionCoord, NULL);
 				}
 				if (Techno_Type_Class()->SinkingSound != -1) {
 					VocClass::PlayAt(Techno_Type_Class()->SinkingSound, PositionCoord, &MoveSoundAudioController);
@@ -3062,7 +3063,7 @@ walked:
 			if (IsCrashing) {
 				MoveSoundAudioController.EndLooping();
 				if (Techno_Type_Class()->VoiceCrashing != -1 && House->Is_Player_Control()) {
-					VocClass::PlayAt(Techno_Type_Class()->VoiceCrashing, PositionCoord, NULL);
+					UnitVoice::PlayAt(Techno_Type_Class()->VoiceCrashing, PositionCoord, NULL);
 				}
 				if (Techno_Type_Class()->CrashingSound != -1) {
 					VocClass::PlayAt(Techno_Type_Class()->CrashingSound, PositionCoord, &MoveSoundAudioController);

@@ -11,6 +11,7 @@
 #endif
 #include "geometry.h"
 #include "infantry.h"
+#include "wpaudio/unit_voice.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
 #include "game/ares_hijack.h"
@@ -1030,7 +1031,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 				}
 				if (Techno_Type_Class()->VoiceDie.Count() > 0 && House->Is_Player_Control()) {
-					VocClass::PlayAt(Techno_Type_Class()->VoiceDie.Pick(NonCriticalRandomNumber()), PositionCoord, 0);
+					UnitVoice::PlayAt(Techno_Type_Class()->VoiceDie.Pick(NonCriticalRandomNumber()), PositionCoord, 0);
 				}
 				if (Techno_Type_Class()->DieSound.Count() > 0) {
 					VocClass::PlayAt(Techno_Type_Class()->DieSound.Pick(NonCriticalRandomNumber()), PositionCoord, 0);
@@ -1382,7 +1383,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			Transmit_Message(RADIO_UNLOADED);
 
 			if (Class->VoiceComment.Count() > 1) {
-				VocClass::PlayAt(Class->VoiceComment[1], PositionCoord, 0);
+				UnitVoice::PlayAt(Class->VoiceComment[1], PositionCoord, 0);
 			}
 
 			if (IsOnBridge) {
@@ -2430,7 +2431,7 @@ bool InfantryClass::Random_Animate(void)
 			case 7:
 				Do_Action(DO_IDLE2);
 				if (!IsSelected && House->Is_Player_Control() && Class->VoiceComment.Count() > 0 && Sim_Random_Pick(0, 2) == 0) {
-					VocClass::PlayAt(Class->VoiceComment[0], PositionCoord);
+					UnitVoice::PlayAt(Class->VoiceComment[0], PositionCoord);
 				}
 				break;
 

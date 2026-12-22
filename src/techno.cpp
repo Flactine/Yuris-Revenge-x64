@@ -168,6 +168,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "vanim.h"
 #include "vein.h"
 #include "voc.h"
+#include "wpaudio/unit_voice.h"
 #include "vox.h"
 #include "voxdrsys.h"
 #include "stbuffer.h"
@@ -3410,7 +3411,7 @@ void TechnoClass::AI(void)
 	if (QueuedVoiceIndex != -1) {
 		if (!QueuedVoiceSoundController.GetEvent()) {
 			PlayingVoiceIndex = QueuedVoiceIndex;
-			VocClass::PlayGlobal(PlayingVoiceIndex, 1.0f, 0x2000, &QueuedVoiceSoundController);
+			UnitVoice::PlayGlobal(PlayingVoiceIndex, 1.0f, 0x2000, &QueuedVoiceSoundController);
 			QueuedVoiceIndex = -1;
 		} else if (PlayingVoiceIndex == QueuedVoiceIndex) {
 			QueuedVoiceIndex = -1;
@@ -7005,13 +7006,13 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				const int voice = warhead ? warhead->VoiceOverride : -2;
 				const int sound = warhead ? warhead->DieOverride : -2;
 				if (voice != -1 && deathType->VoiceDie.Count() && House->Is_Player_Control())
-					VocClass::PlayAt(voice == -2 ? deathType->VoiceDie.Pick(NonCriticalRandomNumber()) : voice, PositionCoord);
+					UnitVoice::PlayAt(voice == -2 ? deathType->VoiceDie.Pick(NonCriticalRandomNumber()) : voice, PositionCoord);
 				if (sound != -1 && deathType->DieSound.Count())
 					VocClass::PlayAt(sound == -2 ? deathType->DieSound.Pick(NonCriticalRandomNumber()) : sound, PositionCoord);
 			}
 #else
 			if (Techno_Type_Class()->VoiceDie.Count() > 0 && House->Is_Player_Control()) {
-				VocClass::PlayAt(Techno_Type_Class()->VoiceDie.Pick(NonCriticalRandomNumber()), PositionCoord);
+				UnitVoice::PlayAt(Techno_Type_Class()->VoiceDie.Pick(NonCriticalRandomNumber()), PositionCoord);
 			}
 			if (Techno_Type_Class()->DieSound.Count() > 0) {
 				VocClass::PlayAt(Techno_Type_Class()->DieSound.Pick(NonCriticalRandomNumber()), PositionCoord);
@@ -7080,7 +7081,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			TechnoTypeClass const * ttype = Techno_Type_Class();
 			if (ttype->VoiceFeedback.Count() > 0 && NonCriticalRandomNumber(0, 99) < 30 && House->Is_Player_Control()) {
 				int pick = NonCriticalRandomNumber();
-				VocClass::PlayAt(ttype->VoiceFeedback.Pick(pick), Center_Coord());
+				UnitVoice::PlayAt(ttype->VoiceFeedback.Pick(pick), Center_Coord());
 			}
 			break;
 		}
