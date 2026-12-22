@@ -578,11 +578,11 @@ int main(int argc, char** argv)
             VoxelProjectionPart part{layer, 128, 128, 1, 1, 128, 128};
             std::array<std::uint8_t, 256> identity{};
             identity[255] = 255;
-            std::vector<VoxelProjectionInput> poses(Dx11VoxelRaster::MaxLayers + 1, dot);
+            std::vector<VoxelProjectionInput> poses(Dx11VoxelRaster::MaxSlots + 1, dot);
             poses.back() = {};
             poses.back().parts = {&part, 1};
             poses.back().indexTranslation = identity;
-            commands[pair.size() - 1].Bind_Voxel(Dx11VoxelRaster::MaxLayers, 124, 124);
+            commands[pair.size() - 1].Bind_Voxel(Dx11VoxelRaster::MaxSlots, 124, 124);
             input.voxels = poses;
             CHECK(capture({}, split) && split == reference);
             // A new 1x1 crop leaves the old dot outside its write area.

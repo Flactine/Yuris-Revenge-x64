@@ -505,9 +505,10 @@ uint Lookup(uint start, uint index) {
     return (word >> ((index % 4) * 8)) & 255u;
 }
 uint BatchPixel(uint job, uint2 pixel) {
-    uint latest = 0;
-    for (uint i = 0; i < jobs[job].numParts; ++i) {
-        BatchPart item = jobs[job].items[i];
+    // Opaque, last nonzero shaded index wins. Stop before reading covered
+    // parts. A remap to zero still hides the underlying index.
+    for (uint i = jobs[job].numParts; i > 0; --i) {
+        BatchPart item = jobs[job].items[i - 1];
         uint2 pos = pixel - item.shape.dest.xy;
         if (any(pos >= item.shape.crop.zw)) continue;
         uint2 local = pos + item.shape.crop.xy - item.rect.xy;
@@ -520,9 +521,9 @@ uint BatchPixel(uint job, uint2 pixel) {
             uint shade = Lookup(item.shape.dest.w, n);
             color = ShadeIndex(color, n, min(shade, 31u), item.normalBase, item.light, item.halfVector);
         }
-        if (color) latest = color + item.shape.dest.z;
+        if (color) return Lookup(jobs[job].remap, color + item.shape.dest.z);
     }
-    return latest ? Lookup(jobs[job].remap, latest) : 0;
+    return 0;
 }
 [numthreads(16, 16, 1)]
 void ComposeBatch(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint lane : SV_GroupIndex) {
@@ -1737,7 +1738,7 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
 ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections, Reads reads)
 {
-    static_assert(MaxLayers == 64);
+    static_assert(MaxSlots == 64);
     std::uint64_t clearMask = 0;
     unsigned layers = 0;
     bool needsSpare = false;
@@ -1761,7 +1762,7 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     };
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || projections.empty()
-        || projections.size() > MaxLayers || !std::ranges::all_of(projections, valid)) return nullptr;
+        || projections.size() > MaxSlots || !std::ranges::all_of(projections, valid)) return nullptr;
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());

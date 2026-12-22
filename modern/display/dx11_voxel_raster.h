@@ -166,7 +166,10 @@ public:
     static constexpr unsigned Width = 256;
     static constexpr unsigned Height = 256;
     static constexpr unsigned Pixels = Width * Height;
-    static constexpr unsigned MaxLayers = 64;
+    // Each projection occupies one output slot, regardless of how many
+    // body, turret and barrel layers are combined into it.
+    static constexpr unsigned MaxSlots = 64; // One bit per slot in the reset mask.
+    static constexpr unsigned MaxLayers = 128; // At most one atlas page per layer.
     static constexpr unsigned MaxParts = 3;
     static constexpr unsigned MaxResidentModels = 256;
     static constexpr unsigned MaxResidentModelBytes = 64 * 1024 * 1024;

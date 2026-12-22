@@ -2306,7 +2306,8 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
                 slot = unsigned(published.voxels.size());
                 if (!window.Append(pose.layerCount, pose.rawSize)) {
                     firstSlot = slot;
-                    window = {pose.layerCount, pose.rawSize};
+                    window = {};
+                    window.Append(pose.layerCount, pose.rawSize);
                 }
                 hint = slot + 1;
                 published.voxels.push_back(pending.voxel);

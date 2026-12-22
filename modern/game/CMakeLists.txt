@@ -214,6 +214,21 @@ if(BUILD_TESTING)
     add_test(NAME yr_game_raster_hardware COMMAND yr_game_raster_check hardware)
     set_tests_properties(yr_game_raster_hardware PROPERTIES SKIP_RETURN_CODE 77)
 
+    # Replay the voxel fixtures against the linked DXBC as well as the
+    # independent source-compiled target in display/voxel-check.
+    add_executable(yr_game_voxel_check ../display/voxel-check/dx11_voxel_projection_check.cpp
+        ../display/dx11_sprite_raster.cpp ../display/dx11_voxel_raster.cpp ../voxel_raster.cpp)
+    yr_use_game_raster(yr_game_voxel_check)
+    target_include_directories(yr_game_voxel_check PRIVATE ../display .. "${legacy_headers}")
+    target_compile_features(yr_game_voxel_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_game_voxel_check PRIVATE WIN32_LEAN_AND_MEAN NDEBUG
+        YR_MODERN_BUILD NO_BLOWFISH_DLL YR_DX11_VOXEL_CHECK)
+    target_compile_options(yr_game_voxel_check PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/Zc:strictStrings->)
+    target_link_libraries(yr_game_voxel_check PRIVATE d3d11)
+    add_test(NAME yr_game_voxel_warp COMMAND yr_game_voxel_check warp)
+    add_test(NAME yr_game_voxel_hardware COMMAND yr_game_voxel_check hardware)
+    set_tests_properties(yr_game_voxel_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
     add_executable(yr_game_bloom_check ../display/check/dx11_bloom_check.cpp)
     yr_use_game_raster(yr_game_bloom_check)
     target_compile_features(yr_game_bloom_check PRIVATE cxx_std_20)

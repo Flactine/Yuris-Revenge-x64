@@ -567,8 +567,8 @@ bool CheckModelCountLimit(ID3D11Device& device, ID3D11DeviceContext& context, bo
 
     Dx11VoxelRaster raster;
     const auto slots = std::span{inputs};
-    for (unsigned i = 0; i < limit; i += Dx11VoxelRaster::MaxLayers) {
-        const auto count = (std::min)(limit - i, Dx11VoxelRaster::MaxLayers);
+    for (unsigned i = 0; i < limit; i += Dx11VoxelRaster::MaxSlots) {
+        const auto count = (std::min)(limit - i, Dx11VoxelRaster::MaxSlots);
         if (!CheckResidentProjection(raster, device, context, slots.subspan(i, count), "filling the model cache")) return false;
     }
     if (!CheckResidencyStats(raster, limit, limit * aligned, limit, limit * aligned, "model count at capacity")) return false;
@@ -684,7 +684,7 @@ bool CheckScene(ID3D11Device& device, ID3D11DeviceContext& context)
     // snapshot of the preceding draw, then re-use an earlier atlas slot.
     std::vector<std::uint8_t> padded(1024 * 1024);
     std::ranges::copy(voxels.data, padded.begin());
-    std::vector<VoxelProjectionInput> many(2 * Dx11VoxelRaster::MaxLayers + 1, inputs[0]);
+    std::vector<VoxelProjectionInput> many(2 * Dx11VoxelRaster::MaxSlots + 1, inputs[0]);
     for (unsigned i = 0; i < 33; ++i) many[i].bytes = padded;
     std::vector<SpriteRasterCommand> ordered{commands[0]};
     for (unsigned i = 0; i < many.size(); ++i) {
@@ -1056,7 +1056,13 @@ bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
     copy[2].layer.bytes = edited;
     if (VoxelPose::Same(raw,other,0)) return false;
     VoxelWindow window;
-    if (!window.Append(63,1) || window.Append(2,1) || !window.Append(1,1) || window.Append(1,0)) return false;
+    if (!window.Append(127,1) || window.Append(2,1) || !window.Append(1,1) || window.Append(1,0)) return false;
+    window = {};
+    if (!window.Append(192,1) || window.Append(1,1)) return false;
+    window = {};
+    for (unsigned slot=0; slot<Dx11VoxelRaster::MaxSlots; ++slot)
+        if (!window.Append(1,1)) return false;
+    if (window.Append(1,1)) return false;
     window = {};
     if (!window.Append(1,VoxelWindow::MaxBytes) || window.Append(1,0)) return false;
 
@@ -1237,6 +1243,28 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
     YR::Display::Replay_Voxel_Projection(frontView, replay);
     if (frontExpected != replay) return false;
 
+    // Fill all 64 slots with 128 layers. Exercise the baked path across
+    // several dispatches, including a hole and a winning remap to zero.
+    {
+        auto body = Freeze(hullPart.layer.bytes);
+        auto top = Freeze(turretPart.layer.bytes);
+        std::array pair{hullPart, turretPart};
+        pair[0].layer.bytes = body->Bytes();
+        pair[0].layer.model = &body;
+        pair[1].layer.bytes = top->Bytes();
+        pair[1].layer.model = &top;
+        auto two = frontView;
+        two.parts = pair;
+        std::vector<VoxelProjectionInput> full(Dx11VoxelRaster::MaxSlots, two);
+        Dx11VoxelRaster cached;
+        cached.Begin_Atlas_Scene();
+        if (!CheckResidentProjection(cached, device, context, full, "two-part full window")
+            || !cached.Get_Residency_Stats().atlasDispatches) return false;
+        full.back() = rearView;
+        if (cached.Project(device, context, full)) return false; // 129 layers.
+        full.assign(Dx11VoxelRaster::MaxSlots + 1, turret.View());
+        if (cached.Project(device, context, full)) return false; // 65 slots.
+    }
     Dx11VoxelRaster raster;
     const auto inputs = std::array{frontView, turret.View(), rearView, frontView};
     const std::array expected{frontExpected, turret.Software(), rearExpected, frontExpected};

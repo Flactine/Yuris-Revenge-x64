@@ -11,12 +11,14 @@ namespace YR::Display {
 // residency window. A single oversized composite streams through scratch.
 struct VoxelWindow {
     static constexpr std::size_t MaxBytes = 32u * 1024 * 1024;
-    unsigned layers{};
+    unsigned slots{}, layers{};
     std::size_t bytes{};
 
     bool Append(unsigned count, std::size_t size) {
-        if (layers && (layers >= Dx11VoxelRaster::MaxLayers || bytes >= MaxBytes ||
+        if (slots >= Dx11VoxelRaster::MaxSlots) return false;
+        if (slots && (layers >= Dx11VoxelRaster::MaxLayers || bytes >= MaxBytes ||
             count > Dx11VoxelRaster::MaxLayers - layers || size > MaxBytes - bytes)) return false;
+        ++slots;
         layers += count;
         bytes += size;
         return true;
