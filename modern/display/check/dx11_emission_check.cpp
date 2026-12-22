@@ -165,6 +165,20 @@ int main(int argc, char** argv)
         return valid;
     };
     if (!check(4, "Visible spark")) return 1;
+    commands[0] = cover;
+    if (!raster.Render(*device.Get(), *context.Get(), input) || raster.Emission_View() ||
+        raster.Bloom_Visibility_View()) return 1;
+    auto emptySettings = legacyEnergy;
+    emptySettings.exposure = 1.25f;
+    Set_Bloom_Settings(emptySettings);
+    if (!check(0, "Empty scene still applies exposure and HUD mask", 1)) return 1;
+    emptySettings.exposure = 1;
+    emptySettings.debug = 1;
+    Set_Bloom_Settings(emptySettings);
+    if (!check(0, "Empty debug view keeps HUD mask", 1)) return 1;
+    Set_Bloom_Settings(legacyEnergy);
+    commands[0] = spark;
+    if (!check(4, "Emission resumes after empty frames")) return 1;
     commands.push_back(cover);
     if (!check(0, "Later opaque occlusion", 1)) return 1;
     cover.shadeOffset = 129;
@@ -264,7 +278,11 @@ int main(int argc, char** argv)
     cover.x = cover.y = 0;
     cover.shadeOffset = 0;
     commands = {cover};
-    if (!check(0, "No stale light next frame")) return 1;
+    input.commands = commands;
+    if (!raster.Render(*device.Get(), *context.Get(), input) || raster.Emission_View() ||
+        raster.Bloom_Visibility_View()) return 1;
+    Set_Bloom_Settings(emptySettings);
+    if (!check(0, "No stale light when the debug mask returns")) return 1;
     Set_Bloom_Settings({true});
     commands = {spark};
     if (!check(4, "Default ceiling never amplifies unit-range source")) return 1;

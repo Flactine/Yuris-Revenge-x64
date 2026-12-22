@@ -220,6 +220,55 @@ int main(int argc, char** argv)
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
     {
+        // An unchanged solid outside the sidebar forces the reference
+        // through the general painter, even with the same overlapping art.
+        auto hud = draws;
+        auto lines = rows;
+        auto art = bytes;
+        auto tile = draws[4];
+        tile.x = 233;
+        tile.y = 223;
+        tile.baseZ = -1;
+        tile.tint = 0;
+        tile.shadeOffset = SpriteRasterCommand::NoShade;
+        hud.insert(hud.end(), 32, tile);
+        tile.paletteOffset = 768;
+        tile.firstRow = unsigned(lines.size());
+        lines.insert(lines.end(), tile.height, {unsigned(art.size()*4),64,SpriteRasterRow::FlatDepth,10});
+        art.insert(art.end(), 16, 0x01000100u);
+        hud.push_back(tile);
+        auto glyph = tile;
+        glyph.mode = SceneRasterMode::GlyphMask;
+        glyph.tint = 0xf800;
+        glyph.width = 12;
+        glyph.height = 1;
+        glyph.firstRow = unsigned(lines.size());
+        lines.push_back({unsigned(art.size()*4),2,SpriteRasterRow::FlatDepth,-1,3});
+        art.push_back(0x0000ff10u);
+        hud.push_back(glyph);
+        auto reference = hud;
+        reference.push_back(draws.back());
+        std::vector<unsigned short> depth(w*h,65535);
+        const unsigned first = tile.y*w + tile.x;
+        depth[first+2] = 9;
+        input.planes.depth = depth;
+        input.rows = lines;
+        input.bytes = art;
+        static unsigned suffix;
+        Set_Raster_Span_Check([](UINT span) noexcept { suffix += span == 5; });
+        input.commands = reference;
+        CHECK(capture({},off) && !suffix);
+        input.commands = hud;
+        CHECK(capture({},pan) && suffix == 1 && pan == off);
+        CHECK(pan[first] != pan[first+1] && pan[first+1] != pan[first+4]);
+        CHECK(pan[first+2] == original[first+2]);
+        Set_Raster_Span_Check(nullptr);
+        input.commands = draws;
+        input.rows = rows;
+        input.bytes = bytes;
+        input.planes.depth = {};
+    }
+    {
         // Reflection-tagged draws stay on the general path. With water
         // disabled, this changes no visible pixels or draw boundaries.
         auto art = bytes;

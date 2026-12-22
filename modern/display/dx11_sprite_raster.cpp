@@ -665,6 +665,37 @@ uint SunVoxel(uint source, int radius) {
     return (sum+divisor/2u)/divisor;
 }
 
+// Terminal unlit indexed art and monochrome glyphs never write Z.
+// The first non-transparent sample in reverse order owns this pixel.
+// No later scene command can consult the sun accumulator.
+[numthreads(16, 8, 1)]
+void RasterizeHud(uint3 thread : SV_DispatchThreadID) {
+    uint2 p = thread.xy + threadOrigin;
+    if (p.x >= width || p.y >= height) return;
+    uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
+    uint offset = p.y * width + p.x;
+    [loop] for (uint i = bin.y; i > 0; --i) {
+        uint id = binIndices[bin.x + i - 1u];
+        if (id < commandBegin) break;
+        Command cmd = commands[id];
+        uint2 local = p - uint2(cmd.x, cmd.y);
+        if (local.x >= uint(cmd.width) || local.y >= uint(cmd.height)) continue;
+        Row data = rows[cmd.firstRow + local.y];
+        uint color = cmd.tint;
+        if (cmd.mode == GlyphMode) {
+            uint bit = uint(data.leadSkip) + local.x;
+            if (!(ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u)))) continue;
+        } else {
+            uint index = ReadByte(data.rleOffset + local.x);
+            if (!index || data.baseZ >= int(colorDepth[offset] >> 16)) continue;
+            color |= tables[cmd.paletteOffset + index];
+        }
+        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | (color & 65535u);
+        BlockBloom(offset, 0);
+        break;
+    }
+}
+
 // Each 16 x 8 group owns one bin. Only opaque bodies and projected
 // shadows that never change Z are admitted. A body replaces colour, sun,
 // water and emission. Reflection scatter is excluded by the CPU.
@@ -1864,7 +1895,7 @@ RECT CommandRect(const SpriteRasterCommand& command)
 
 template<class Index>
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas, UINT terrainEnd)
+    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas, UINT terrainEnd, UINT hudBegin)
 {
     SceneWork::Candidates candidate{};
     trailing = {};
@@ -1886,7 +1917,7 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             trailing = {};
             return true;
         }
-        if (i < terrainEnd) return true;
+        if (i < terrainEnd || i >= hudBegin) return true;
         trailing.Consider(candidate, i, command, atlas);
         trailing.Include(command, !terrainEnd && input.planes.color && (!passes || passes->empty()));
         return true;
@@ -1898,7 +1929,9 @@ struct OrderedBreak {
 };
 
 struct SceneEffectsUsed {
-    bool sun{}, wet{}, caster{};
+    bool sun{}, wet{}, caster{}, emits{};
+    UINT hudCount{};
+    RasterWork hud{};
     UINT terrainEnd{};
     std::uint64_t terrainArea{};
 };
@@ -1980,6 +2013,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         // Fold into the required command validation pass. Match the material
         // and mirror predicates in RasterSpan and CompositePixel.
         if (effects) {
+            // Local lights use emission as a gain for RGB565 only. All HDR
+            // sources, including effect lines, require a positive strength.
+            if (command.emission > 0 && command.mode != SceneRasterMode::LocalLight) effects->emits = true;
             if (command.mode == SceneRasterMode::ShadowSprite && (command.tint >> 16)) effects->sun = true;
             if (terrain) {
                 if (&command == input.commands.data() + effects->terrainEnd) {
@@ -2036,6 +2072,16 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
         const bool isImage = command.mode == SceneRasterMode::HudImage;
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
+        // Only an opaque suffix can be resolved back-to-front without
+        // changing a later blend, projection window or depth consumer.
+        if (effects) {
+            if (!ordered && (isGlyph || (isIndexed && Is_Hud_Art(command) &&
+                    !command.voxelX && !command.lightStride && !(command.tint & 0x80000000u)))) {
+                if (!effects->hudCount) effects->hud = {};
+                ++effects->hudCount;
+                effects->hud.Include(command, false);
+            } else effects->hudCount = 0;
+        }
         if (terrain || isIndexed || isGlyph || isImage ||
             command.mode == SceneRasterMode::GlyphAlpha || command.mode == SceneRasterMode::Spotlight) {
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.firstRow >= input.rows.size()
@@ -2364,6 +2410,8 @@ struct Dx11SpriteRaster::State {
     bool triedVehicles{};
     ComPtr<ID3D11ComputeShader> mixedShader;
     bool triedMixed{};
+    ComPtr<ID3D11ComputeShader> hudShader;
+    bool triedHud{};
     ComPtr<ID3D11ComputeShader> spritesShader;
     bool triedSprites{};
     bool triedFineShader = false;
@@ -2548,7 +2596,7 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range, bool atlas, UINT terrainEnd)
+    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range, bool atlas, UINT terrainEnd, UINT hudBegin)
     {
         // Each width owns a lazily allocated buffer pair so crossing the limit
         // repeatedly cannot cause a reallocation every frame.
@@ -2558,7 +2606,7 @@ struct Dx11SpriteRaster::State {
             FrameCost::Timer cost(split ? FrameCost::SplitBins : FrameCost::CommandBins);
 #endif
             const auto build = [&](auto& indices) {
-                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range, atlas, terrainEnd);
+                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range, atlas, terrainEnd, hudBegin);
             };
             const bool ok = narrow ? build(narrowIndices) : build(wideIndices);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -2821,7 +2869,17 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         }
         if (batch.terrainShader) terrainEnd = effects.terrainEnd;
     }
-    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd)) return fail(RasterFailure::Inputs);
+    UINT count = static_cast<UINT>(input.commands.size());
+    const auto& hud = effects.hud;
+    if (effects.hudCount >= 32 && hud.direct >= 32768 &&
+        hud.direct * 2 >= std::uint64_t(hud.bounds.right - hud.bounds.left) * (hud.bounds.bottom - hud.bounds.top)) {
+        if (!batch.triedHud) {
+            batch.triedHud = true;
+            CreateRasterProgram<false>(device, "RasterizeHud", batch.hudShader.GetAddressOf());
+        }
+        if (batch.hudShader) count -= effects.hudCount;
+    }
+    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd, count)) return fail(RasterFailure::Inputs);
     if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return fail(RasterFailure::Radar);
 
@@ -2933,7 +2991,13 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.ClearUnorderedAccessViewUint(batch.reflection.output.Get(), zero);
         context.CSSetUnorderedAccessViews(5, 1, batch.reflection.output.GetAddressOf(), nullptr);
     }
-    const bool emission = bloomSettings.enabled && batch.EnsurePlane(batch.light, input.width * input.height, 8);
+    // With no emitters, neutral exposure and no debug overlay the final
+    // compositor returns the scene unchanged. Do not publish a previous
+    // frame's mask or build the blur pyramid on these frames.
+    const bool emission = bloomSettings.enabled.load(std::memory_order_relaxed) &&
+        (effects.emits || bloomSettings.exposure.load(std::memory_order_relaxed) != 1.f ||
+            bloomSettings.debug.load(std::memory_order_relaxed)) &&
+        batch.EnsurePlane(batch.light, pixels, 8);
     if (emission) {
         constants.nativePlanes |= 8u;
         // SunLight::Tint ranges from 245 red at dusk to 95 at night. A zero
@@ -3068,7 +3132,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         }
         ordinary(run.end, last, work.tail);
     };
-    const auto count = static_cast<UINT>(input.commands.size());
     bool complete = true;
     if (!split) {
         dispatch(terrainEnd, count, batch.trailing);
@@ -3184,6 +3247,25 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             first = i + 1;
         }
         if (complete) dispatch(first, count, batch.trailing);
+    }
+    if (complete && count < input.commands.size()) {
+        const auto& area = hud.bounds;
+        const UINT gx = area.left / BinWidth, gy = area.top / GroupHeight;
+        constants.commandBegin = count;
+        constants.commandEnd = static_cast<UINT>(input.commands.size());
+        constants.threadOrigin[0] = gx * BinWidth;
+        constants.threadOrigin[1] = gy * GroupHeight;
+        context.CSSetShader(batch.hudShader.Get(), nullptr, 0);
+        context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+#ifndef YR_MODERN_BUILD
+        if (spanCheck) spanCheck(5); // Terminal indexed HUD.
+#endif
+#ifdef YR_ZEP_BENCHMARK
+        VxlBench::StageScope timing(device, context, VxlBench::Stage::Hud);
+#endif
+        YR_VXL_ADD(hud_dispatch,1);
+        YR_VXL_ADD(hud_draws,effects.hudCount);
+        context.Dispatch(RoundUpGroups(area.right, BinWidth) - gx, RoundUpGroups(area.bottom, GroupHeight) - gy, 1);
     }
 
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};
