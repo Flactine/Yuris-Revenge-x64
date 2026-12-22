@@ -241,7 +241,14 @@ static void Offset_Air_Shadow(Point2D& point,int altitude)
 bool Jumpjet_Caster(const UnitClass& unit)
 {
 	const auto& type=*unit.Class;
-	return type.JumpJet || type.BalloonHover || IsEqualCLSID(type.Locomotor,CLSID_JumpjetLocomotion);
+	if (type.JumpJet || type.BalloonHover || IsEqualCLSID(type.Locomotor,CLSID_JumpjetLocomotion))
+		return true;
+
+	// ImbueLocomotor replaces the instance's locomotor, not the type.
+	// ReleaseLocomotor clears the source before the victim falls. Keep the
+	// airborne cast through descent, but not on the ground or in legacy mode.
+	return sunLight.shadows && (unit.IsAttackedByLocomotor || unit.IsBeingManipulated) &&
+		unit.Get_Height_AGL() > 0;
 }
 
 int Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)

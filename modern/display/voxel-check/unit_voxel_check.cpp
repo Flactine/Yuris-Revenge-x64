@@ -15,6 +15,7 @@
 #include "cd.h"
 #include "cell.h"
 #include "drive.h"
+#include "jumpjet.h"
 #include "fly.h"
 #include "ilocos.h"
 #include "house.h"
@@ -141,7 +142,9 @@ struct Vehicle : UnitClass {
     {
         Class = &type;
         House = &owner;
-        Locomotion.Attach(new DriveLocomotionClass);
+        // New locomotors start with zero references. Take ownership before
+        // a temporary locomotor can replace and then restore this one.
+        Locomotion = static_cast<ILocomotion*>(new DriveLocomotionClass);
         Locomotion->Link_To_Object(this);
         PositionCoord = Coord(1664, 1664, 0);
         PrimaryFacing.Set(DirType(DIR_E << 8));
@@ -643,6 +646,7 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     cell.IsMapped = true;
     sunLight.shadows = true;
     Pixels bare, expected, blank;
+    int liftHeight = 0;
     auto draw = [&] {
         LogicalSurface->Fill_Rect(Area, Background);
         // A snow tile already occupies the ground plane. A clear depth
@@ -656,7 +660,7 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
         if (!Read(*LogicalSurface, blank)) return false;
         batch.frameActive = true;
         SpriteBatchScope sprites(LogicalSurface);
-        unit.Unit_Draw_Voxel({48, 40}, Area, 1200, 0, unit.Class);
+        unit.Unit_Draw_Voxel({48, 40 - Tactical::Z_Lepton_To_Pixel(liftHeight)}, Area, 1200, 0, unit.Class);
         return true;
     };
     for (const int hour : {0, 6, 12, 18}) {
@@ -697,6 +701,54 @@ bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
             return false;
         }
     }
+    // Install the temporary locomotor on the same ground type and pose.
+    // In particular the source link is already gone during the drop.
+    const auto start = unit.PositionCoord;
+    const int floor = Map.Get_Height_GL(start);
+    const auto drive = unit.Locomotion;
+    if (Jumpjet_Caster(unit)) return false;
+    auto* jet = new JumpjetLocomotionClass;
+    ILocomotionPtr lift(static_cast<ILocomotion*>(jet));
+    if (FAILED(jet->Link_To_Object(&unit)) || FAILED(jet->Begin_Piggyback(drive))) return false;
+    unit.Locomotion = lift;
+    unit.IsAttackedByLocomotor = true;
+    for (const int hour : {6, 18}) {
+        sunLight.SetTime(hour * 60);
+        int previous = 0;
+        int previousHeight = 0;
+        for (int height : {48, 128, 48, 0}) {
+            liftHeight = height;
+            unit.PositionCoord = Coord(start.X, start.Y, floor + height);
+            const bool falling = height < previousHeight;
+            unit.IsBeingManipulated = unit.IsCrashing = falling;
+            sunLight.shadows = false;
+            if (Jumpjet_Caster(unit)) return false;
+            sunLight.shadows = true;
+            if (Jumpjet_Caster(unit) != (height > 0) || !draw() || batch.pending.size() != 2) return false;
+            const auto& shadow = batch.pending.front();
+            if (!shadow.voxel || shadow.voxel->projection.parts.size() != 3 ||
+                shadow.command.mode != SceneRasterMode::ShadowSprite || !(shadow.command.tint >> 16)) return false;
+            const int center = shadow.command.x + shadow.command.width / 2;
+            const int delta = hour == 6 ? center - previous : previous - center;
+            if (previousHeight && (falling ? delta >= 0 : delta <= 0)) {
+                std::fprintf(stderr, "Lift shadow failed at %d h, height %d, center %d -> %d\n",
+                    hour, height, previous, center);
+                return false;
+            }
+            previous = center;
+            previousHeight = height;
+            Flush_Sprite_Batch();
+            batch.frameActive = false;
+            Clear_Batch();
+            if (!Read(*LogicalSurface, expected) || !draw() ||
+                !Check_Submission(device, context, raster, blank, expected, 2)) return false;
+        }
+    }
+    unit.IsBeingManipulated = unit.IsCrashing = false;
+    if (jet->End_Piggyback(&unit.Locomotion) != S_OK || unit.Locomotion.GetInterfacePtr() != drive.GetInterfacePtr() ||
+        unit.IsAttackedByLocomotor || Jumpjet_Caster(unit)) return false;
+    unit.PositionCoord = start;
+    std::puts("PASS magnetic lift: ground vehicle, directional climb, release, landing and replay.");
     sunLight = saved;
     cell.IsMapped = mapped;
     return true;
