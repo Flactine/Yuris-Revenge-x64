@@ -283,7 +283,11 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
             if ((flags & 4u) != 0 && any(xy - crop.xy >= crop.zw)) continue;
             // One packed atomic preserves the original last writer when columns
             // project over the same pixel. Zero is also a possible palette index.
-            InterlockedMax(projected[slot * 65536 + xy.y * 256 + xy.x], orderedColor);
+            // Cropped batch misses share one plane. In this mode slot is
+            // the first texel of this crop, not a full plane number.
+            uint at = (flags & 32u) ? slot + (xy.y - crop.y) * crop.z + (xy.x - crop.x)
+                                    : slot * 65536u + xy.y * 256u + xy.x;
+            InterlockedMax(projected[at], orderedColor);
         }
         if (reverse && skip < zCount) position += SkipStep(skip);
         cursor = reverse ? cursor - runBytes : cursor + runBytes;
@@ -511,6 +515,11 @@ uint BatchPixel(uint job, uint2 pixel) {
         BatchPart item = jobs[job].items[i - 1];
         uint2 pos = pixel - item.shape.dest.xy;
         if (any(pos >= item.shape.crop.zw)) continue;
+        [branch] if (item.lit == 2u) {
+            // Project already evaluated the normal, incident light and gloss.
+            uint index = layers[item.offset + pos.y * item.shape.crop.z + pos.x] & 255u;
+            return index ? Lookup(jobs[job].remap, index + item.shape.dest.z) : 0;
+        }
         uint2 local = pos + item.shape.crop.xy - item.rect.xy;
         if (any(local >= item.rect.zw)) continue;
         uint value = PoseTexel(item.offset + local.y * item.rect.z + local.x);
@@ -1116,7 +1125,8 @@ struct Dx11VoxelRaster::State {
     }
 
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        VoxelIncidentLight incident, VoxelGloss gloss, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
+        VoxelIncidentLight incident, VoxelGloss gloss, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr,
+        bool compact = false)
     {
         if (input.depth.enabled && !depthKernel) {
             if (!CreateRasterProgram<true>(*device.Get(), "ProjectDepth", depthKernel.GetAddressOf())) return false;
@@ -1167,7 +1177,7 @@ struct Dx11VoxelRaster::State {
                 return;
             }
             if (crop) {
-                params.flags |= 4u;
+                params.flags |= 4u | (compact ? 32u : 0u);
                 params.sourceX = crop->sourceX;
                 params.sourceY = crop->sourceY;
                 params.width = crop->width;
@@ -1314,7 +1324,7 @@ struct Dx11VoxelRaster::State {
     };
     static_assert(sizeof(BatchData::Job) == 320 && sizeof(BatchData) == 25600);
     struct Run {
-        unsigned count{}, width{}, height{}, bytes{};
+        unsigned count{}, width{}, height{}, bytes{}, transientPixels{};
         const VoxelProjectionInput* light{};
         bool normals{};
         // One preceding pair of remaps (256/512) and one shade table per
@@ -1323,6 +1333,8 @@ struct Dx11VoxelRaster::State {
     };
     struct Atlas {
         BatchData batch;
+        ComPtr<ID3D11UnorderedAccessView> transient;
+        bool transientFailed{};
         static constexpr unsigned SmallPixels = 2048, SmallPages = 1024;
         static constexpr unsigned LargePixels = 16384, LargePages = 128;
         static constexpr unsigned Split = SmallPages * SmallPixels;
@@ -1367,6 +1379,8 @@ struct Dx11VoxelRaster::State {
         ComPtr<ID3D11ComputeShader> kernel, filtered, batchKernel;
     };
     struct BakeParams {
+        // Matches BatchPixel. Transient jobs have exactly one part.
+        static constexpr unsigned Relight = 1, Transient = 2;
         struct Part {
             unsigned left, top, width, height;
             unsigned offset, lit, reserved[2];
@@ -1580,8 +1594,13 @@ struct Dx11VoxelRaster::State {
         if (run.normals) EnsureNormals(context);
         BindAtlas(context, true);
         context.CSSetConstantBuffers(2, 1, a.batchConstants.GetAddressOf());
+        if (run.transientPixels) context.CSSetUnorderedAccessViews(1, 1, a.transient.GetAddressOf(), nullptr);
         context.CSSetShader(a.batchKernel.Get(), nullptr, 0);
         context.Dispatch((run.width + 15) / 16, (run.height + 15) / 16, run.count);
+        if (run.transientPixels) {
+            ID3D11UnorderedAccessView* none = nullptr;
+            context.CSSetUnorderedAccessViews(1, 1, &none, nullptr);
+        }
         YR_VXL_ADD(constant_upload_bytes,jobBytes + run.bytes);
         YR_VXL_ADD(batch_dispatch,1);
         YR_VXL_ADD(batch_slots,run.count);
@@ -1627,13 +1646,13 @@ struct Dx11VoxelRaster::State {
             const auto& part = baked.parts[i];
             auto& item = job.items[i];
             item.shape = params.parts[i];
-            item.shape.baked = part.lit ? table(2 + i, part.shades, normalsSize) : 0;
+            item.shape.baked = part.lit == BakeParams::Relight ? table(2 + i, part.shades, normalsSize) : 0;
             std::memcpy(item.pose, &part, sizeof(item.pose));
             run.normals |= part.normalBase != 0;
         }
         run.width = (std::max)(run.width, params.width);
         run.height = (std::max)(run.height, params.height);
-        YR_VXL_ADD(baked_parts,params.count);
+        YR_VXL_ADD(baked_parts,baked.parts[0].lit == BakeParams::Transient ? 0u : params.count);
         return true;
     }
 
@@ -1644,7 +1663,34 @@ struct Dx11VoxelRaster::State {
         const VoxelProjectionInput* light = nullptr;
         const unsigned mask = budget ? PrepareAtlas(context, input, *budget, baked, light) : 0;
         const bool allBaked = mask == (1u << input.parts.size()) - 1;
-        if (!allBaked) {
+        // Preserve exact animated transforms even after the bake budget runs
+        // out. One compact UAV per device, recycled only after its readers run.
+        // Depth writes can escape the crop and still require the scratch path.
+        const auto& first = input.parts.front();
+        if (!allBaked && budget && run && atlas && !atlasFailed && !atlas->transientFailed &&
+            input.parts.size() == 1 && !first.extra.count && !first.layer.depth.enabled && first.layer.SourceModel()) {
+            if (!atlas->transient && !MakeProjectionBuffer(Pixels, atlas->transient, nullptr)) {
+                atlas->transientFailed = true;
+            } else {
+                const unsigned pixels = first.width * first.height;
+                if ((run->count == BatchSize || pixels > Pixels - run->transientPixels) &&
+                    !FlushBatch(context, *run)) return false;
+                const unsigned offset = run->transientPixels;
+                if (!offset) {
+                    constexpr unsigned zero[4]{};
+                    context.ClearUnorderedAccessViewUint(atlas->transient.Get(), zero);
+                }
+                context.CSSetUnorderedAccessViews(0, 1, atlas->transient.GetAddressOf(), nullptr);
+                const bool ok = ProjectLayer(context, first.layer, offset, input.incident, input.gloss, {}, &first, true);
+                context.CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
+                if (!ok) return false;
+                run->transientPixels += pixels;
+                baked.parts[0].offset = offset;
+                baked.parts[0].lit = BakeParams::Transient; // Pre-shaded, no VPL or shade table dependency.
+            }
+        }
+        const bool batched = allBaked || baked.parts[0].lit == BakeParams::Transient;
+        if (!batched) {
             // Scratch is independent of queued atlas jobs, which only write
             // their own final slots. Project flushes before any contour read.
             if (input.shadowRadius && !shadowKernel &&
@@ -1653,18 +1699,18 @@ struct Dx11VoxelRaster::State {
         }
         constexpr unsigned clear[4]{};
         auto* scratchTarget = scratch.Get();
-        if (!scratchCleared && !allBaked) {
+        if (!scratchCleared && !batched) {
             context.ClearUnorderedAccessViewUint(scratchTarget, clear);
             scratchCleared = true;
         }
-        if (!allBaked) context.CSSetUnorderedAccessViews(0, 1, &scratchTarget, nullptr);
+        if (!batched) context.CSSetUnorderedAccessViews(0, 1, &scratchTarget, nullptr);
 
         CompositeConstants params{};
         params.slot = slot;
         VoxelPose::CompositeRect area;
         for (const auto& part : input.parts) {
             const unsigned cached = (mask >> params.count) & 1u;
-            if (!cached) {
+            if (!batched && !cached) {
                 if (!ProjectLayer(context, part.layer, params.count, input.incident, input.gloss, part.extra.View(), &part)) return false;
                 // Buffered projection may write outside the crop.
                 if (part.layer.depth.enabled) scratchCleared = false;
@@ -1682,9 +1728,9 @@ struct Dx11VoxelRaster::State {
         if (const unsigned r = input.shadowRadius) {
             params.radius = r;
             tile = 16;
-            if (!allBaked) scratchCleared = false;
+            if (!batched) scratchCleared = false;
         }
-        if (allBaked) return QueueBatch(context, *run, params, baked, light, input.indexTranslation);
+        if (batched) return QueueBatch(context, *run, params, baked, light, input.indexTranslation);
 
         std::memcpy(params.translation, input.indexTranslation.data(), input.indexTranslation.size());
 

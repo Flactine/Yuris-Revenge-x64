@@ -28,7 +28,7 @@ target_compile_definitions(yr_dx11_voxel_projection_check PRIVATE
     WIN32_LEAN_AND_MEAN NDEBUG YR_MODERN_BUILD NO_BLOWFISH_DLL YR_DX11_VOXEL_CHECK)
 target_compile_options(yr_dx11_voxel_projection_check PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/Zc:strictStrings->)
-target_link_libraries(yr_dx11_voxel_projection_check PRIVATE d3d11 d3dcompiler)
+target_link_libraries(yr_dx11_voxel_projection_check PRIVATE d3d11 dxgi d3dcompiler)
 
 add_test(NAME voxel_projection_warp COMMAND yr_dx11_voxel_projection_check warp)
 add_test(NAME voxel_projection_hardware COMMAND yr_dx11_voxel_projection_check hardware)

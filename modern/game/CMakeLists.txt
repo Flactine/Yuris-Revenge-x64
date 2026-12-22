@@ -232,7 +232,7 @@ if(BUILD_TESTING)
     target_compile_definitions(yr_game_voxel_check PRIVATE WIN32_LEAN_AND_MEAN NDEBUG
         YR_MODERN_BUILD NO_BLOWFISH_DLL YR_DX11_VOXEL_CHECK)
     target_compile_options(yr_game_voxel_check PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/Zc:strictStrings->)
-    target_link_libraries(yr_game_voxel_check PRIVATE d3d11)
+    target_link_libraries(yr_game_voxel_check PRIVATE d3d11 dxgi)
     add_test(NAME yr_game_voxel_warp COMMAND yr_game_voxel_check warp)
     add_test(NAME yr_game_voxel_hardware COMMAND yr_game_voxel_check hardware)
     set_tests_properties(yr_game_voxel_hardware PROPERTIES SKIP_RETURN_CODE 77)

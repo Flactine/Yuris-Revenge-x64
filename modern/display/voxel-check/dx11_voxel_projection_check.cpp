@@ -6,6 +6,7 @@
 #include "voxel_raster.h"
 
 #include <d3d11.h>
+#include <dxgi1_6.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -344,6 +345,106 @@ bool CheckBakedPart(ID3D11Device& device, ID3D11DeviceContext& context, YR::Disp
     std::vector<Texel> atlas;
     Tile tile;
     return workspace.Bake(part, atlas, tile) && oracle.Part(device, context, atlas, tile, part);
+}
+
+// Optional offscreen comparison. Timestamp complete submissions without
+// including a staging copy or a CPU wait between projections.
+bool TimeTransient(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11VoxelRaster& raster, std::span<const VoxelProjectionInput> inputs, const char* label)
+{
+    ComPtr<ID3D11Query> interval, start, end;
+    D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT};
+    if (FAILED(device.CreateQuery(&desc, interval.GetAddressOf()))) return false;
+    desc.Query = D3D11_QUERY_TIMESTAMP;
+    if (FAILED(device.CreateQuery(&desc, start.GetAddressOf())) ||
+        FAILED(device.CreateQuery(&desc, end.GetAddressOf()))) return false;
+    constexpr unsigned samples = 48;
+    context.Begin(interval.Get());
+    context.End(start.Get());
+    for (unsigned i = 0; i < samples; ++i)
+        if (!raster.Project(device, context, inputs, Dx11VoxelRaster::Reads::CompositeBounds)) return false;
+    context.End(end.Get());
+    context.End(interval.Get());
+    context.Flush();
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+    UINT64 t0{}, t1{};
+    const auto wait = [&](ID3D11Query* query, auto& result) {
+        for (unsigned i = 0; i < 5000; ++i) {
+            const auto hr = context.GetData(query, &result, sizeof(result), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (hr != S_FALSE) return hr == S_OK;
+            Sleep(1);
+        }
+        return false;
+    };
+    if (!wait(interval.Get(), clock) || clock.Disjoint || !clock.Frequency ||
+        !wait(start.Get(), t0) || !wait(end.Get(), t1)) return false;
+    std::printf("%s: %.2f us per %zu projections\n", label, 1e6 * (t1 - t0) / clock.Frequency / samples, inputs.size());
+    return true;
+}
+
+bool CheckTransientBatch(ID3D11Device& device, ID3D11DeviceContext& context, bool timing)
+{
+    using namespace YR::Display;
+    Fixture model{36, 36, 4, false, false};
+    for (unsigned i = 0; i < 36*36; ++i)
+        model.AddColumn(i, {0, 4, 2, 1, 4, 1, 5, 1, std::uint8_t(i % 5 ? 7 : 0), 1, 4});
+    auto layer = model.View();
+    auto source = Freeze(layer.bytes);
+    layer.model = &source;
+    layer.bytes = source->Bytes();
+    layer.origin = FixedXY(86 << 8, 90 << 8);
+    layer.stepX = FixedXY(256, 128);
+    layer.stepY = FixedXY(0xff00, 128);
+    layer.stepZ = FixedXY(0, 0xff00);
+    std::array<std::uint8_t, 512> remap{};
+    for (unsigned i = 0; i < remap.size(); ++i) remap[i] = std::uint8_t(29 + (i >> 8) + 3 * i);
+    std::array<VoxelProjectionPart, 24> parts{};
+    std::array<VoxelProjectionInput, 24> inputs{};
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+        auto& part = parts[i];
+        part = {layer, 45, 78, 80, 56, 9 + i, 20 + i};
+        part.layer.stepX += FixedXY(i + 1, i);
+        part.remapIndex = (i & 1) != 0;
+        inputs[i].parts = {&part, 1};
+        inputs[i].indexTranslation = remap;
+        inputs[i].shadowRadius = i % 4;
+    }
+    Dx11VoxelRaster cached, scratch;
+    auto seed = parts.front();
+    seed.layer = layer;
+    auto warm = inputs.front();
+    warm.parts = {&seed, 1};
+    cached.Begin_Atlas_Scene(1);
+    if (!CheckResidentProjection(cached, device, context, {&warm, 1}, "seed page") ||
+        cached.Get_Residency_Stats().atlasBakes != 1) return false;
+    cached.Begin_Atlas_Scene(0);
+    const auto before = cached.Get_Residency_Stats().atlasDispatches;
+    // 14 crops fit in a plane. The 15th must drain earlier readers.
+    if (!CheckResidentProjection(cached, device, context, inputs, "compact plane rollover") ||
+        cached.Get_Residency_Stats().atlasDispatches != before + 2) return false;
+    if (timing) {
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC info{};
+        if (FAILED(device.QueryInterface(IID_PPV_ARGS(dxgi.GetAddressOf()))) ||
+            FAILED(dxgi->GetAdapter(adapter.GetAddressOf())) || FAILED(adapter->GetDesc(&info))) return false;
+        std::printf("Adapter: %ls\n", info.Description);
+        if (!CheckResidentProjection(scratch, device, context, inputs, "scratch baseline")) return false;
+        for (unsigned i = 0; i < 8; ++i) {
+            const bool batch = (i % 4 == 1 || i % 4 == 2);
+            if (!TimeTransient(device, context, batch ? cached : scratch, inputs, batch ? "batch" : "scratch")) return false;
+        }
+    }
+    const auto after = cached.Get_Residency_Stats().atlasDispatches;
+    // Combine hits and misses, overflowing the job count before the plane.
+    for (auto& part : parts) part.width = 57;
+    inputs[2] = inputs[17] = warm;
+    if (!CheckResidentProjection(cached, device, context, inputs, "mixed hit and compact") ||
+        cached.Get_Residency_Stats().atlasDispatches != after + 2 ||
+        cached.Get_Residency_Stats().atlasHits != 2) return false;
+    parts[10] = {parts[10].layer, 0, 0, 256, 256, 0, 0};
+    return CheckResidentProjection(cached, device, context, inputs, "full plane between compact jobs") &&
+        cached.Get_Residency_Stats().atlasDispatches == after + 5;
 }
 
 bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -1002,6 +1103,13 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
         input.gloss = layer.gloss;
         cached.Begin_Atlas_Scene();
         view = cached.Project(device,context,{&input,1});
+        if (!view || !Compare(device,context,*view,{&expected,1})) return false;
+        if (layer.depth.enabled) return true;
+        // Different transform key, same one-column result. Force the compact
+        // projection path and verify that local light is applied exactly once.
+        part.layer.stepY += 7;
+        cached.Begin_Atlas_Scene(0);
+        view = cached.Project(device,context,{&input,1});
         return view && Compare(device,context,*view,{&expected,1});
     };
     if (!verify({},11,11) || !verify(right,12,11) || !verify(left,11,12)) return false;
@@ -1355,18 +1463,32 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) return 2;
+    const bool timing = argc == 3 && std::string_view(argv[2]) == "transient";
+    if (argc != 2 && !timing) return 2;
     const std::string_view driver = argv[1];
-    if (driver != "warp" && driver != "hardware") return 2;
-    const bool hardware = driver == "hardware";
-    const auto type = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+    const bool lowPower = driver == "power-saving";
+    if (driver != "warp" && driver != "hardware" && !lowPower) return 2;
+    const bool hardware = driver != "warp";
+    ComPtr<IDXGIAdapter1> preferred;
+    if (lowPower) {
+        ComPtr<IDXGIFactory6> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+                IID_PPV_ARGS(&preferred)))) return 77;
+    }
+    const auto type = lowPower ? D3D_DRIVER_TYPE_UNKNOWN : hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, type, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+    if (FAILED(D3D11CreateDevice(preferred.Get(), type, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
             device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
         return hardware ? 77 : 1;
     }
+    if (!CheckTransientBatch(*device.Get(), *context.Get(), timing)) {
+        std::fputs("Transient voxel batch mismatch\n", stderr);
+        return 1;
+    }
+    if (timing) return 0;
     if (!CheckProjection(*device.Get(), *context.Get())) return 1;
     if (!CheckColorOnly(*device.Get(), *context.Get())) {
         std::fputs("One-byte VXL projection mismatch\n", stderr);
