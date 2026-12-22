@@ -388,6 +388,9 @@ int main(int argc, char** argv)
         dot.xCount=dot.yCount=dot.zCount=1;
         dot.strideX=dot.strideY=1;
         dot.origin=(128u<<24)|(128u<<8);
+        // Enable before the first projection. The split below must exercise
+        // the same atlas shader and resource aliases as the game.
+        CHECK(SetEnvironmentVariableA("YR_X64_VXL_ATLAS", "1"));
         input.voxels={&dot,1};
         auto& cast=pair.back();
         cast.x=64;
@@ -399,6 +402,41 @@ int main(int argc, char** argv)
         const auto centre=68*w+68;
         CHECK(off[centre]!=original[centre] && off[centre+2]==original[centre+2]);
         const auto core=off[centre]&0xffffffu;
+        {
+            // After 64 slots the projection shader temporarily owns sprite
+            // SRVs. A palette-backed strip across the sidebar must survive.
+            auto commands = pair;
+            auto strip = draws[4];
+            strip.x = w - strip.width;
+            commands.push_back(strip);
+            // A uniform source at offset zero hides missing row bindings.
+            auto stripRows = rows;
+            stripRows[strip.firstRow].rleOffset = coverage - 16;
+            input.rows = stripRows;
+            input.commands = commands;
+            std::vector<unsigned> reference, split;
+            CHECK(capture({}, reference) && reference != off);
+            const auto model = VoxelModel::Read(unsigned(blob.size()), [&](auto* dest) {
+                std::memcpy(dest, blob.data(), blob.size());
+                return true;
+            });
+            auto layer = dot;
+            layer.bytes = model->Bytes();
+            layer.model = &model;
+            VoxelProjectionPart part{layer, 128, 128, 1, 1, 128, 128};
+            std::array<std::uint8_t, 256> identity{};
+            identity[255] = 255;
+            std::vector<VoxelProjectionInput> poses(Dx11VoxelRaster::MaxLayers + 1, dot);
+            poses.back() = {};
+            poses.back().parts = {&part, 1};
+            poses.back().indexTranslation = identity;
+            commands[pair.size() - 1].Bind_Voxel(Dx11VoxelRaster::MaxLayers, 124, 124);
+            input.voxels = poses;
+            CHECK(capture({}, split) && split == reference);
+            input.voxels = {&dot, 1};
+            input.commands = pair;
+            input.rows = rows;
+        }
         cast.tint=(3u<<25)|(256u<<16);
         CHECK(capture({},off));
         CHECK((off[centre]&0xffffffu)>core && off[centre+2]!=original[centre+2]);

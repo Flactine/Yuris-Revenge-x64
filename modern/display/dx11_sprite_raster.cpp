@@ -2666,8 +2666,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 }
                 constants.voxelBase = pass.projections.first;
                 context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
-                context.CSSetShaderResources(0, 2, views);
-                context.CSSetShaderResources(7, 1, views + 7);
+                // Atlas blocks alias the sprite rows, bytes, tables, bins
+                // and base planes. Restore the complete scene after a split.
+                context.CSSetShaderResources(0, ARRAYSIZE(views), views);
                 context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
                 first = i;
                 continue;

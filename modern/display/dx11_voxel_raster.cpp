@@ -345,13 +345,29 @@ struct BakedPart {
 cbuffer Bake : register(b1) {
     BakedPart baked[3];
 };
-ByteAddressBuffer poseAtlas : register(t0);
+ByteAddressBuffer poseAtlas[8] : register(t2);
+
+// Shader model 5.0 requires literal resource indices. Each part addresses
+// a single 16 MiB block. Unallocated blocks are never selected.
+uint PoseTexel(uint at) {
+    uint address = (at & 0x3fffffu) * 4;
+    [branch] switch (at >> 22) {
+        case 0: return poseAtlas[0].Load(address);
+        case 1: return poseAtlas[1].Load(address);
+        case 2: return poseAtlas[2].Load(address);
+        case 3: return poseAtlas[3].Load(address);
+        case 4: return poseAtlas[4].Load(address);
+        case 5: return poseAtlas[5].Load(address);
+        case 6: return poseAtlas[6].Load(address);
+        default: return poseAtlas[7].Load(address);
+    }
+}
 
 uint ReadBaked(uint i, uint2 source) {
     uint2 local = source - baked[i].rect.xy;
     if (any(local >= baked[i].rect.zw)) return 0;
     uint at = baked[i].offset + local.y * baked[i].rect.z + local.x;
-    uint value = poseAtlas.Load(at * 4);
+    uint value = PoseTexel(at);
     if (!(value & 0xff0000u)) return 0;
     uint color = value & 255u;
     if (!baked[i].lit) return color;
@@ -396,6 +412,27 @@ void ComposeBaked(uint3 thread : SV_DispatchThreadID) { ComposeParts(thread, tru
 groupshared uint maskTile[22 * 22];
 groupshared uint horizontal[22 * 16];
 
+void BlurTile(uint2 origin, uint3 tid, uint lane, uint4 area, uint r, uint targetSlot) {
+    GroupMemoryBarrierWithGroupSync();
+    for (uint h = lane; h < 22*16; h += 256) {
+        uint at = (h / 16)*22 + (h % 16) + 3;
+        uint sum = maskTile[at] * (r + 1);
+        [unroll] for (uint dx = 1; dx <= 3; ++dx)
+            sum += (maskTile[at-dx] + maskTile[at+dx]) * (max(r+1,dx)-dx);
+        horizontal[h] = sum;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint2 dest = origin + tid.xy;
+    if (any(dest >= area.xy + area.zw)) return;
+    uint center = lane + 3*16;
+    uint alpha = horizontal[center] * (r+1);
+    [unroll] for (uint dy = 1; dy <= 3; ++dy)
+        alpha += (horizontal[center-dy*16] + horizontal[center+dy*16]) * (max(r+1,dy)-dy);
+    uint side = r+1;
+    uint divisor = side*side*side*side;
+    outputImage[targetSlot*65536 + dest.y*256 + dest.x] = (alpha + divisor/2)/divisor;
+}
+
 void FilterParts(uint3 group, uint3 tid, uint lane, bool useAtlas) {
     uint2 origin = bounds.xy + group.xy * 16;
     for (uint k = lane; k < 22*22; k += 256) {
@@ -415,24 +452,7 @@ void FilterParts(uint3 group, uint3 tid, uint lane, bool useAtlas) {
         uint word = translation[latest / 16][latest / 4 % 4];
         maskTile[k] = latest ? (word >> ((latest % 4) * 8)) & 255u : 0u;
     }
-    GroupMemoryBarrierWithGroupSync();
-    for (uint h = lane; h < 22*16; h += 256) {
-        uint at = (h / 16)*22 + (h % 16) + 3;
-        uint sum = maskTile[at] * (radius + 1);
-        [unroll] for (uint dx = 1; dx <= 3; ++dx)
-            sum += (maskTile[at-dx] + maskTile[at+dx]) * (max(radius+1,dx)-dx);
-        horizontal[h] = sum;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    uint2 dest = origin + tid.xy;
-    if (any(dest >= bounds.xy + bounds.zw)) return;
-    uint center = lane + 3*16;
-    uint alpha = horizontal[center] * (radius+1);
-    [unroll] for (uint dy = 1; dy <= 3; ++dy)
-        alpha += (horizontal[center-dy*16] + horizontal[center+dy*16]) * (max(radius+1,dy)-dy);
-    uint side = radius+1;
-    uint divisor = side*side*side*side;
-    outputImage[slot*65536 + dest.y*256 + dest.x] = (alpha + divisor/2)/divisor;
+    BlurTile(origin, tid, lane, bounds, radius, slot);
 }
 
 [numthreads(16, 16, 1)]
@@ -443,6 +463,69 @@ void ComposeShadow(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint 
 [numthreads(16, 16, 1)]
 void ComposeBakedShadow(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint lane : SV_GroupIndex) {
     FilterParts(group, tid, lane, true);
+}
+
+// Each slice writes an independent ordered composite. Shadow and body
+// groups may share a dispatch, but never a filter tile or an output slot.
+struct BatchPart {
+    Part shape;
+    uint4 rect;
+    uint offset, lit;
+    uint2 reserved;
+    float3 light;
+    uint normalBase;
+    float4 halfVector;
+};
+struct Job {
+    uint4 area;
+    uint numParts, targetSlot, filterRadius, remap;
+    BatchPart items[3];
+};
+cbuffer Batch : register(b2) {
+    Job jobs[16];
+    uint4 tables[1280];
+};
+uint Lookup(uint start, uint index) {
+    uint word = tables[start + index / 16][index / 4 % 4];
+    return (word >> ((index % 4) * 8)) & 255u;
+}
+uint BatchPixel(uint job, uint2 pixel) {
+    uint latest = 0;
+    for (uint i = 0; i < jobs[job].numParts; ++i) {
+        BatchPart item = jobs[job].items[i];
+        uint2 pos = pixel - item.shape.dest.xy;
+        if (any(pos >= item.shape.crop.zw)) continue;
+        uint2 local = pos + item.shape.crop.xy - item.rect.xy;
+        if (any(local >= item.rect.zw)) continue;
+        uint value = PoseTexel(item.offset + local.y * item.rect.z + local.x);
+        if (!(value & 0xff0000u)) continue;
+        uint color = value & 255u;
+        if (item.lit) {
+            uint n = (value >> 8) & 255u;
+            uint shade = Lookup(item.shape.dest.w, n);
+            color = ShadeIndex(color, n, min(shade, 31u), item.normalBase, item.light, item.halfVector);
+        }
+        if (color) latest = color + item.shape.dest.z;
+    }
+    return latest ? Lookup(jobs[job].remap, latest) : 0;
+}
+[numthreads(16, 16, 1)]
+void ComposeBatch(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID, uint lane : SV_GroupIndex) {
+    uint job = group.z;
+    uint4 area = jobs[job].area;
+    if (any(group.xy * 16 >= area.zw)) return;
+    uint2 origin = area.xy + group.xy * 16;
+    uint targetSlot = jobs[job].targetSlot;
+    uint r = jobs[job].filterRadius;
+    if (!r) {
+        uint2 dest = origin + tid.xy;
+        if (all(dest < area.xy + area.zw))
+            outputImage[targetSlot * 65536 + dest.y * 256 + dest.x] = BatchPixel(job, dest);
+        return;
+    }
+    for (uint k = lane; k < 22*22; k += 256)
+        maskTile[k] = BatchPixel(job, origin + uint2(k % 22, k / 22) - 3u);
+    BlurTile(origin, tid, lane, area, r, targetSlot);
 }
 )";
 
@@ -1191,9 +1274,46 @@ struct Dx11VoxelRaster::State {
 
     // Fixed GPU offsets survive LRU reordering. The index never pins model
     // storage and the entire cache belongs to the current DX11 device.
+    static constexpr unsigned BatchSize = 16;
+    struct BatchData {
+        struct Job {
+            unsigned left, top, width, height;
+            unsigned count, slot, radius, remap;
+            struct Item {
+                CompositeConstants::Part shape;
+                std::uint8_t pose[64]; // BakeParams::Part up to shades
+            } items[MaxParts];
+        } jobs[BatchSize];
+        std::uint8_t tables[BatchSize * (512 + MaxParts * normalsSize)];
+    };
+    static_assert(sizeof(BatchData::Job) == 320 && sizeof(BatchData) == 25600);
+    struct Run {
+        unsigned count{}, width{}, height{}, bytes{};
+        const VoxelProjectionInput* light{};
+        bool normals{};
+        // One preceding pair of remaps (256/512) and one shade table per
+        // part. Constant-time reuse without a per-draw dictionary.
+        unsigned last[2 + MaxParts]{};
+    };
     struct Atlas {
-        static constexpr unsigned PagePixels = 16384, Pages = 256;
-        static constexpr unsigned Bytes = Pages * PagePixels * sizeof(VoxelBake::Texel);
+        BatchData batch;
+        static constexpr unsigned SmallPixels = 2048, SmallPages = 1024;
+        static constexpr unsigned LargePixels = 16384, LargePages = 128;
+        static constexpr unsigned Split = SmallPages * SmallPixels;
+        static constexpr unsigned Bytes = (Split + LargePages * LargePixels) * sizeof(VoxelBake::Texel);
+        static constexpr unsigned Blocks = 8, BlockPixels = Bytes / sizeof(VoxelBake::Texel);
+        static_assert(Bytes == 16 * 1024 * 1024 && Blocks * Bytes == 128 * 1024 * 1024);
+        struct Block {
+            ComPtr<ID3D11Buffer> buffer;
+            ComPtr<ID3D11ShaderResourceView> view;
+        };
+        Block storage[Blocks];
+        ID3D11ShaderResourceView* views[Blocks + 1]{}; // t1 lighting, t2..9 poses
+        unsigned allocated{};
+        bool full{};
+        // A run and the following candidate can only touch this many pages.
+        // None of the pending GPU offsets can be evicted before submission.
+        static_assert((BatchSize + 1) * MaxParts <= (std::min)(SmallPages, LargePages));
         struct Key {
             std::uintptr_t model;
             VoxelLayerTransform transform;
@@ -1212,13 +1332,12 @@ struct Dx11VoxelRaster::State {
             std::weak_ptr<const VoxelModel> source;
             unsigned offset{}, left{}, top{}, width{}, height{};
         };
-        std::list<Page> pages;
+        std::list<Page> compact, large;
         std::unordered_map<Key, std::list<Page>::iterator, Hash> index;
         VoxelBake::Workspace workspace;
         std::vector<VoxelBake::Texel> pixels;
-        ComPtr<ID3D11Buffer> buffer, constants;
-        ComPtr<ID3D11ShaderResourceView> view;
-        ComPtr<ID3D11ComputeShader> kernel, filtered;
+        ComPtr<ID3D11Buffer> constants, batchConstants;
+        ComPtr<ID3D11ComputeShader> kernel, filtered, batchKernel;
     };
     struct BakeParams {
         struct Part {
@@ -1235,13 +1354,36 @@ struct Dx11VoxelRaster::State {
     std::unique_ptr<Atlas> atlas;
     bool atlasFailed{};
 #ifdef YR_DX11_VOXEL_CHECK
-    std::uint64_t atlasBakes{}, atlasHits{}, mixedCompositions{};
+    std::uint64_t atlasBakes{}, atlasHits{}, mixedCompositions{}, atlasDispatches{};
 #endif
+
+    bool AddBlock(Atlas& a)
+    {
+        if (a.full || a.allocated == Atlas::Blocks) return false;
+        Atlas::Block next;
+        if (!MakeRawBuffer(Atlas::Bytes, nullptr, next.buffer) ||
+            !MakeRawView(*next.buffer.Get(), Atlas::Bytes, next.view)) {
+            a.full = true;
+            return false;
+        }
+        a.storage[a.allocated] = std::move(next);
+        a.views[1 + a.allocated] = a.storage[a.allocated].view.Get();
+        ++a.allocated;
+        YR_VXL_ADD(atlas_alloc_bytes,Atlas::Bytes);
+        return true;
+    }
+
+    void BindAtlas(ID3D11DeviceContext& context, bool enable)
+    {
+        ID3D11ShaderResourceView* empty[Atlas::Blocks + 1]{};
+        atlas->views[0] = lightingView.Get();
+        context.CSSetShaderResources(1, atlas->allocated + 1, enable ? atlas->views : empty);
+    }
 
     bool MakeAtlas()
     {
         auto next = std::make_unique<Atlas>();
-        next->index.reserve(Atlas::Pages);
+        next->index.reserve(Atlas::SmallPages + Atlas::LargePages);
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(BakeParams);
         desc.Usage = D3D11_USAGE_DEFAULT;
@@ -1249,8 +1391,12 @@ struct Dx11VoxelRaster::State {
         if (!CreateRasterProgram<true>(*device.Get(), "ComposeBaked", next->kernel.GetAddressOf())
             || !CreateRasterProgram<true>(*device.Get(), "ComposeBakedShadow", next->filtered.GetAddressOf())
             || FAILED(device->CreateBuffer(&desc, nullptr, &next->constants))
-            || !MakeRawBuffer(Atlas::Bytes, nullptr, next->buffer)
-            || !MakeRawView(*next->buffer.Get(), Atlas::Bytes, next->view)) return false;
+            || !CreateRasterProgram<true>(*device.Get(), "ComposeBatch", next->batchKernel.GetAddressOf())
+            || !AddBlock(*next)) return false;
+        desc.ByteWidth = sizeof(BatchData);
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &next->batchConstants))) return false;
         atlas = std::move(next);
         return true;
     }
@@ -1263,38 +1409,47 @@ struct Dx11VoxelRaster::State {
         const Atlas::Key key{reinterpret_cast<std::uintptr_t>(source.get()), VoxelLayerTransform::From(layer)};
         auto& a = *atlas;
         const auto found = a.index.find(key);
-        if (found != a.index.end() && !found->second->source.expired()) {
-            a.pages.splice(a.pages.begin(), a.pages, found->second);
-            if (!a.pages.front().width) return false;
+        auto current = found != a.index.end() ? found->second : a.compact.end();
+        if (found != a.index.end() && !current->source.expired()) {
+            auto& pool = current->offset % Atlas::BlockPixels < Atlas::Split ? a.compact : a.large;
+            pool.splice(pool.begin(), pool, current);
+            if (!current->width) return false;
             YR_VXL_ADD(baked_hits,1);
 #ifdef YR_DX11_VOXEL_CHECK
             ++atlasHits;
 #endif
         } else {
             YR_VXL_ADD(baked_misses,1);
-            if (!budget) return false;
-            --budget;
+            // Keep the old four-attempt worst case for expensive decodes.
+            const unsigned cost = LayerVolume(layer) > 128 * 1024 || layer.bytes.size() > 64 * 1024 ? 4 : 1;
+            if (budget < cost) return false;
+            budget -= cost;
             a.pixels.clear();
             VoxelBake::Tile tile;
-            const bool valid = a.workspace.Bake(part, a.pixels, tile) && a.pixels.size() <= Atlas::PagePixels;
+            const bool valid = a.workspace.Bake(part, a.pixels, tile) && a.pixels.size() <= Atlas::LargePixels;
             if (found != a.index.end()) {
-                // Same address after model destruction. Its generation is dead.
-                a.pages.splice(a.pages.begin(), a.pages, found->second);
-            } else {
-                // At most three touches before dispatch. A touched page cannot
-                // reach the back of this LRU during that composite.
-                static_assert(Atlas::Pages >= MaxParts);
-                if (a.pages.size() == Atlas::Pages) {
-                    a.index.erase(a.pages.back().key);
-                    a.pages.splice(a.pages.begin(), a.pages, std::prev(a.pages.end()));
-                } else {
-                    const auto offset = unsigned(a.pages.size()) * Atlas::PagePixels;
-                    a.pages.emplace_front();
-                    a.pages.front().offset = offset;
-                }
-                a.index.emplace(key, a.pages.begin());
+                // A new model at this address may need a different size class.
+                auto& old = current->offset % Atlas::BlockPixels < Atlas::Split ? a.compact : a.large;
+                old.splice(old.end(), old, current);
+                current->key = {};
+                a.index.erase(found);
             }
-            auto& page = a.pages.front();
+            const bool compact = !valid || a.pixels.size() <= Atlas::SmallPixels;
+            auto& pool = compact ? a.compact : a.large;
+            const unsigned perBlock = compact ? Atlas::SmallPages : Atlas::LargePages;
+            if ((!pool.empty() && !pool.back().key.model)
+                || (pool.size() == a.allocated * perBlock && !AddBlock(a))) {
+                if (pool.back().key.model) a.index.erase(pool.back().key);
+                pool.splice(pool.begin(), pool, std::prev(pool.end()));
+            } else {
+                const unsigned n = unsigned(pool.size());
+                pool.emplace_front();
+                pool.front().offset = n / perBlock * Atlas::BlockPixels + (compact ? 0 : Atlas::Split)
+                    + n % perBlock * (compact ? Atlas::SmallPixels : Atlas::LargePixels);
+            }
+            current = pool.begin();
+            a.index.emplace(key, current);
+            auto& page = *current;
             page.key = key;
             page.source = source;
             page.width = valid ? tile.width : 0;
@@ -1302,16 +1457,16 @@ struct Dx11VoxelRaster::State {
             page.left = tile.left;
             page.top = tile.top;
             page.height = tile.height;
-            const UINT begin = page.offset * 4;
+            const UINT begin = page.offset % Atlas::BlockPixels * 4;
             const UINT bytes = UINT(a.pixels.size()) * 4;
             const D3D11_BOX box{begin, 0, 0, begin + bytes, 1, 1};
-            context.UpdateSubresource(a.buffer.Get(), 0, &box, a.pixels.data(), 0, 0);
+            context.UpdateSubresource(a.storage[page.offset / Atlas::BlockPixels].buffer.Get(), 0, &box, a.pixels.data(), 0, 0);
             YR_VXL_ADD(baked_upload_bytes,bytes);
 #ifdef YR_DX11_VOXEL_CHECK
             ++atlasBakes;
 #endif
         }
-        const auto& page = a.pages.front();
+        const auto& page = *current;
         params.left = page.left;
         params.top = page.top;
         params.width = page.width;
@@ -1366,16 +1521,91 @@ struct Dx11VoxelRaster::State {
         return mask;
     }
 
-    bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        bool& scratchCleared, unsigned* budget = nullptr)
+    bool FlushBatch(ID3D11DeviceContext& context, Run& run)
     {
-        if (input.shadowRadius && !shadowKernel &&
-            !CreateRasterProgram<true>(*device.Get(), "ComposeShadow", shadowKernel.GetAddressOf())) return false;
-        if (!MakeScratch()) return false;
+        if (!run.count) return true;
+        auto& a = *atlas;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context.Map(a.batchConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        const auto jobBytes = run.count * sizeof(BatchData::Job);
+        std::memcpy(mapped.pData, a.batch.jobs, jobBytes);
+        std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + offsetof(BatchData, tables),
+            a.batch.tables, run.bytes);
+        context.Unmap(a.batchConstants.Get(), 0);
+        if (run.light) UpdateLighting(context, *run.light);
+        if (run.normals) EnsureNormals(context);
+        BindAtlas(context, true);
+        context.CSSetConstantBuffers(2, 1, a.batchConstants.GetAddressOf());
+        context.CSSetShader(a.batchKernel.Get(), nullptr, 0);
+        context.Dispatch((run.width + 15) / 16, (run.height + 15) / 16, run.count);
+        YR_VXL_ADD(constant_upload_bytes,jobBytes + run.bytes);
+        YR_VXL_ADD(batch_dispatch,1);
+        YR_VXL_ADD(batch_slots,run.count);
+#ifdef YR_DX11_VOXEL_CHECK
+        ++atlasDispatches;
+#endif
+        BindAtlas(context, false);
+        ID3D11Buffer* none = nullptr;
+        context.CSSetConstantBuffers(2, 1, &none);
+        context.CSSetShader(kernel.Get(), nullptr, 0);
+        run = {};
+        return true;
+    }
+
+    bool QueueBatch(ID3D11DeviceContext& context, Run& run, const CompositeConstants& params,
+        const BakeParams& baked, const VoxelProjectionInput* light, std::span<const std::uint8_t> translation)
+    {
+        if (run.count == BatchSize || (run.light && light && run.light->palette.data() != light->palette.data()
+            && std::memcmp(run.light->palette.data(), light->palette.data(), paletteSize))) {
+            if (!FlushBatch(context, run)) return false;
+        }
+        if (light) run.light = light;
+        auto& data = atlas->batch;
+        const auto table = [&](unsigned key, const std::uint8_t* src, unsigned bytes) {
+            auto& last = run.last[key];
+            if (!last || std::memcmp(data.tables + last - 1, src, bytes)) {
+                last = run.bytes + 1;
+                std::memcpy(data.tables + run.bytes, src, bytes);
+                run.bytes += bytes;
+            }
+            return (last - 1) / 16;
+        };
+        auto& job = data.jobs[run.count++];
+        job.left = params.left;
+        job.top = params.top;
+        job.width = params.width;
+        job.height = params.height;
+        job.slot = params.slot;
+        job.count = params.count;
+        job.radius = params.radius;
+        job.remap = table(translation.size() == 512, translation.data(), unsigned(translation.size()));
+        for (unsigned i = 0; i < params.count; ++i) {
+            const auto& part = baked.parts[i];
+            auto& item = job.items[i];
+            item.shape = params.parts[i];
+            item.shape.baked = part.lit ? table(2 + i, part.shades, normalsSize) : 0;
+            std::memcpy(item.pose, &part, sizeof(item.pose));
+            run.normals |= part.normalBase != 0;
+        }
+        run.width = (std::max)(run.width, params.width);
+        run.height = (std::max)(run.height, params.height);
+        YR_VXL_ADD(baked_parts,params.count);
+        return true;
+    }
+
+    bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
+        bool& scratchCleared, Run* run = nullptr, unsigned* budget = nullptr)
+    {
         BakeParams baked{};
         const VoxelProjectionInput* light = nullptr;
         const unsigned mask = budget ? PrepareAtlas(context, input, *budget, baked, light) : 0;
         const bool allBaked = mask == (1u << input.parts.size()) - 1;
+        if (!allBaked) {
+            if (run && !FlushBatch(context, *run)) return false;
+            if (input.shadowRadius && !shadowKernel &&
+                !CreateRasterProgram<true>(*device.Get(), "ComposeShadow", shadowKernel.GetAddressOf())) return false;
+            if (!MakeScratch()) return false;
+        }
         constexpr unsigned clear[4]{};
         auto* scratchTarget = scratch.Get();
         if (!scratchCleared && !allBaked) {
@@ -1406,11 +1636,6 @@ struct Dx11VoxelRaster::State {
         }
         params.width = right - params.left;
         params.height = bottom - params.top;
-        std::memcpy(params.translation, input.indexTranslation.data(), input.indexTranslation.size());
-
-        ID3D11UnorderedAccessView* targets[]{output.Get(), scratchTarget};
-        auto* composeParams = composeConstants.Get();
-        context.CSSetUnorderedAccessViews(0, 2, targets, nullptr);
         unsigned tile = 8;
         if (const unsigned r = input.shadowRadius) {
             params.radius = r;
@@ -1421,24 +1646,28 @@ struct Dx11VoxelRaster::State {
             tile = 16;
             if (!allBaked) scratchCleared = false;
         }
+        if (allBaked) return QueueBatch(context, *run, params, baked, light, input.indexTranslation);
+
+        std::memcpy(params.translation, input.indexTranslation.data(), input.indexTranslation.size());
+
+        ID3D11UnorderedAccessView* targets[]{output.Get(), scratchTarget};
+        auto* composeParams = composeConstants.Get();
+        context.CSSetUnorderedAccessViews(0, 2, targets, nullptr);
         if (mask) {
             if (light) {
                 UpdateLighting(context, *light);
                 if (input.incident.Active() || input.gloss.strength > 0) EnsureNormals(context);
             }
-            ID3D11ShaderResourceView* sources[]{atlas->view.Get(), lightingView.Get()};
-            context.CSSetShaderResources(0, 2, sources);
+            BindAtlas(context, true);
             context.UpdateSubresource(atlas->constants.Get(), 0, nullptr, &baked, 0, 0);
             context.CSSetConstantBuffers(1, 1, atlas->constants.GetAddressOf());
             context.CSSetShader(params.radius ? atlas->filtered.Get() : atlas->kernel.Get(), nullptr, 0);
             YR_VXL_ADD(constant_upload_bytes,sizeof(baked));
             YR_VXL_ADD(baked_parts,(mask & 1u) + ((mask >> 1) & 1u) + (mask >> 2));
-            if (!allBaked) {
-                YR_VXL_ADD(baked_mixed,1);
+            YR_VXL_ADD(baked_mixed,1);
 #ifdef YR_DX11_VOXEL_CHECK
-                ++mixedCompositions;
+            ++mixedCompositions;
 #endif
-            }
         } else {
             context.CSSetShader(params.radius ? shadowKernel.Get() : composeKernel.Get(), nullptr, 0);
         }
@@ -1451,9 +1680,8 @@ struct Dx11VoxelRaster::State {
 #endif
         context.Dispatch((params.width + tile - 1) / tile, (params.height + tile - 1) / tile, 1);
         if (mask) {
-            ID3D11ShaderResourceView* noSources[2]{};
             ID3D11Buffer* noParams{};
-            context.CSSetShaderResources(0, 2, noSources);
+            BindAtlas(context, false);
             context.CSSetConstantBuffers(1, 1, &noParams);
         }
         ID3D11UnorderedAccessView* noScratch{};
@@ -1475,7 +1703,7 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
     return {static_cast<unsigned>(state->models.size()), state->modelBytes,
         state->modelUploads, state->uploadedModelBytes,
         state->shadowProjections, state->shadowHits, state->contourReuses, state->depthHits,
-        state->atlasBakes, state->atlasHits, state->mixedCompositions};
+        state->atlasBakes, state->atlasHits, state->mixedCompositions, state->atlasDispatches};
 }
 #endif
 
@@ -1520,7 +1748,10 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
 
     unsigned slot = 0;
     bool scratchCleared = false, spareDirty = false;
+    State::Run run;
     for (const auto& input : projections) {
+        // A shadow may read its predecessor's contour from the output UAV.
+        if (input.indexTranslation.empty() && !state->FlushBatch(context, run)) break;
         if (input.shadow) {
             if (!state->ProjectShadow(context, input.shadow, slot, spare,
                     slot ? &projections[slot - 1] : nullptr, scratchCleared, spareDirty)) break;
@@ -1531,15 +1762,16 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
             // the final slot, without allocating scratch or dispatching Compose.
             const auto& part = input.parts.front();
             if (!state->ProjectLayer(context, part.layer, slot, input.incident, input.gloss, part.extra.View())) break;
-        } else if (!state->ProjectComposite(context, input, slot, scratchCleared, useAtlas ? &bakeBudget : nullptr)) break;
+        } else if (!state->ProjectComposite(context, input, slot, scratchCleared, &run, useAtlas ? &bakeBudget : nullptr)) break;
         ++slot;
     }
+    const bool success = slot == projections.size() && state->FlushBatch(context, run);
     ID3D11UnorderedAccessView* noOutput = nullptr;
     ID3D11Buffer* noConstants = nullptr;
     context.CSSetUnorderedAccessViews(0, 1, &noOutput, nullptr);
     context.CSSetConstantBuffers(0, 1, &noConstants);
     context.CSSetShader(nullptr, nullptr, 0);
-    return slot == projections.size() ? state->outputView.Get() : nullptr;
+    return success ? state->outputView.Get() : nullptr;
 }
 
 } // namespace YR::Display

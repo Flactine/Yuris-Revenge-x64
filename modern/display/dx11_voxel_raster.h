@@ -176,7 +176,7 @@ public:
 
     // One budget across every projection range in this scene submission.
     // Standalone projection and CPU reference checks default to no atlas.
-    void Begin_Atlas_Scene(unsigned budget = 4) { bakeBudget = budget; useAtlas = true; }
+    void Begin_Atlas_Scene(unsigned budget = 16) { bakeBudget = budget; useAtlas = true; }
 
     // One 256x256 slot per input. The palette index is in the low eight bits.
     // Uses one D3D11 immediate context. The view is borrowed until the next Project.
@@ -190,7 +190,7 @@ public:
         std::uint64_t uploads{};
         std::uint64_t uploadedBytes{};
         std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
-        std::uint64_t depthHits{}, atlasBakes{}, atlasHits{}, mixedCompositions{};
+        std::uint64_t depthHits{}, atlasBakes{}, atlasHits{}, mixedCompositions{}, atlasDispatches{};
     };
     ResidencyStats Get_Residency_Stats() const;
 #endif

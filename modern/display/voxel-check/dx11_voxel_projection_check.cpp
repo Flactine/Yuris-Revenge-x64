@@ -420,6 +420,26 @@ bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
     input.parts = {&part, 1};
     translation[256 + 48] = 57;
     if (!CheckResidentProjection(cached, device, context, {&input, 1}, "changed remap")) return false;
+    // Fill a run, change VPL mid-run, then force an ordinary scratch job.
+    // Vary radius, remap, destination and size within the same dispatch.
+    std::array<VoxelProjectionInput, 21> inputs;
+    std::array<VoxelProjectionPart, 21> parts;
+    auto changed = translation;
+    changed[256 + 48] = 77;
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+        parts[i] = part;
+        parts[i].destX = 11 * i;
+        parts[i].width = 1 + i;
+        if (i == 18) parts[i].layer.palette = alternate;
+        if (i == 19) parts[i].layer.model = nullptr;
+        inputs[i] = input;
+        inputs[i].parts = {&parts[i], 1};
+        if (i & 1) inputs[i].indexTranslation = changed;
+        inputs[i].shadowRadius = i % 4;
+    }
+    const auto before = cached.Get_Residency_Stats().atlasDispatches;
+    if (!CheckResidentProjection(cached, device, context, inputs, "batched remap and shadow")
+        || cached.Get_Residency_Stats().atlasDispatches != before + 4) return false;
     palette[4 * 256 + 10] = 0;
     if (!compare(0) || !CheckResidentProjection(cached, device, context, {&input, 1}, "transparent page")) return false;
 
@@ -440,9 +460,13 @@ bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
 bool CheckAtlasLifetime(ID3D11Device& device, ID3D11DeviceContext& context, D3D_DRIVER_TYPE driver)
 {
     using namespace YR::Display;
-    Fixture model{1, 1, 1, false, false};
+    // A 65 x 41 tile uses the large pool. Cross all eight blocks and
+    // read back a newly written page from each before forcing eviction.
+    Fixture model{2, 1, 1, false, false};
     model.AddColumn(0, {0, 1, 17, 0, 1});
+    model.AddColumn(1, {0, 1, 17, 0, 1});
     auto layer = model.View();
+    layer.stepX = FixedXY(64 << 8, 40 << 8);
     auto source = Freeze(layer.bytes);
     layer.bytes = source->Bytes();
     layer.model = &source;
@@ -454,15 +478,15 @@ bool CheckAtlasLifetime(ID3D11Device& device, ID3D11DeviceContext& context, D3D_
     input.parts = {&part, 1};
     Dx11VoxelRaster raster;
     const auto draw = [&](unsigned i) {
-        part.layer.origin = FixedXY(i % 256 << 8, i / 256 << 8);
+        part.layer.origin = FixedXY(i % 128 << 8, i / 128 << 8);
         raster.Begin_Atlas_Scene(1);
         return CheckResidentProjection(raster, device, context, {&input, 1}, "atlas page replacement");
     };
-    for (unsigned i = 0; i < 256; ++i) if (!draw(i)) return false;
+    for (unsigned i = 0; i < 1024; ++i) if (!draw(i)) return false;
     // Page zero was touched. Page one must be replaced by the next miss.
-    if (!draw(0) || !draw(256) || !draw(0) || !draw(1)) return false;
+    if (!draw(0) || !draw(1024) || !draw(0) || !draw(1)) return false;
     const auto stats = raster.Get_Residency_Stats();
-    if (stats.atlasBakes != 258 || stats.atlasHits != 2 || stats.uploads) return false;
+    if (stats.atlasBakes != 1026 || stats.atlasHits != 2 || stats.uploads) return false;
 
     ComPtr<ID3D11Device> replacement;
     ComPtr<ID3D11DeviceContext> other;
