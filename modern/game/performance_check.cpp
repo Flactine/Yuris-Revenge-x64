@@ -617,6 +617,25 @@ int main(int argc, char** argv) {
     }
     auto& s = ShroudChanges::state;
     s.BeginMap();
+    s.Include(63,64,false);
+    {
+        struct Tile { bool IsMapped = true, IsFogMapped = true; } tile;
+        struct Grid { std::vector<Tile*> Array; } grid{std::vector<Tile*>(512 * 512, &tile)};
+        const XY c{64,65}, adjacent{63,64}, distant{200,200};
+        auto seed = [&](XY pos) { return s.open.FullyMapped(grid, pos, &tile, 12); };
+        CHECK(seed(c) && seed(distant));
+        s.Changed(adjacent);
+        CHECK(!s.open.Known(c,12) && s.open.Known(distant,12));
+        CHECK(seed(adjacent));
+        s.open.ForgetAround(c);
+        CHECK(!s.open.Known(adjacent,12) && seed(c));
+        s.Reshroud();
+        CHECK(!s.open.Known(c,12) && seed(c));
+        s.Invalidate();
+        CHECK(!s.open.Known(c,12) && seed(c));
+        s.BeginMap();
+        CHECK(!s.open.Known(c,12));
+    }
     for (int y = 0; y < 512; ++y)
         for (int x = 0; x < 512; ++x) s.Include(x,y,x == y);
     int count = 0;

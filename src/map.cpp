@@ -1024,6 +1024,9 @@ void MapClass::RevealArea3(Coord const & coord, int height, int radius, int skip
 		while (count--) {
 			Cell cell = *ptr++ + center;
 			CellClass * cptr = &(*this)[cell];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (cptr->ShadowFrame == -1 && cptr->IsMapped && ShroudChanges::state.open.Known(cell, Frame)) continue;
+#endif
 			char occ = TacticalMap->Cell_Shadow(cell, false);
 			if (occ != cptr->ShadowFrame) {
 				cptr->ShadowFrame = occ;
@@ -6402,6 +6405,9 @@ void MapClass::FUN_00578100(void)
 #endif
 	while (cellptr != NULL) {
 		if (cellptr->IsToShroud) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			updates.open.ForgetAround(cellptr->CellID);
+#endif
 			cellptr->IsMapped = false;
 			cellptr->IsVisible = false;
 			cellptr->IsFogMapped = false;

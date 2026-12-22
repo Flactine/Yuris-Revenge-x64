@@ -894,6 +894,16 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 		cellptr->ReduceShroudCounter();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Always apply the counter transition above, even for overlapping sight disks.
+	static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512);
+	if (!changed && cellptr->ShadowFrame == -1 && cellptr->FogFrame == -1 &&
+		ShroudChanges::state.open.FullyMapped(Map, cell, cellptr, Frame)) {
+		cellptr->IsVisible = true;
+		cellptr->IsFogVisible = true;
+		return false;
+	}
+#endif
 	signed char sframe = TacticalMap->Cell_Shadow(cell, false);
 	if (sframe != cellptr->ShadowFrame) {
 		changed = true;
@@ -2762,6 +2772,9 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 		fog = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.open.ForgetAround(cell);
+#endif
 	cellptr->IsFogMapped = false;
 	cellptr->IsFogVisible = false;
 	cellptr->FogFrame = -2;

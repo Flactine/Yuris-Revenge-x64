@@ -61,18 +61,74 @@ struct Mask {
     }
 };
 
+// A fully mapped 3x3 has both shadow frames equal to -1. Cache only this
+// positive result, never a frontier, a hole or an InvalidCell lookup.
+// Per-block stamps avoid a full clear on every frame or map reset.
+struct OpenSight {
+    struct Block {
+        std::uint64_t bits;
+        int frame;
+        unsigned generation;
+    };
+    Block rows[512 * 8]{};
+    unsigned generation = 1;
+
+    void Reset() {
+        if (++generation == 0) {
+            std::memset(rows, 0, sizeof rows);
+            generation = 1;
+        }
+    }
+    template<class Cell>
+    void ForgetAround(Cell c) {
+        if (unsigned(c.X) >= 512 || unsigned(c.Y) >= 512) { Reset(); return; }
+        // Evict at most two whole words per affected row, including at x=63/64.
+        const int left = c.X == 0 ? 0 : (c.X - 1) >> 6;
+        const int right = c.X == 511 ? 7 : (c.X + 1) >> 6;
+        auto clear = [&](int y) {
+            rows[y * 8 + left].bits = rows[y * 8 + right].bits = 0;
+        };
+        if (c.Y) clear(c.Y - 1);
+        clear(c.Y);
+        if (c.Y < 511) clear(c.Y + 1);
+    }
+    template<class Cell>
+    bool Known(Cell c, int frame) const {
+        if (unsigned(c.X - 1) >= 510 || unsigned(c.Y - 1) >= 510) return false;
+        const auto& b = rows[c.Y * 8 + (c.X >> 6)];
+        return b.frame == frame && b.generation == generation && ((b.bits >> (c.X & 63)) & 1);
+    }
+    template<class Map, class Cell, class Tile>
+    bool FullyMapped(Map& map, Cell c, const Tile* center, int frame) {
+        if (unsigned(c.X - 1) >= 510 || unsigned(c.Y - 1) >= 510) return false;
+        const auto* p = &map.Array[c.Y * 512 + c.X];
+        if (!center || p[0] != center || !center->IsMapped || !center->IsFogMapped) return false;
+        if (Known(c, frame)) return true;
+        const auto open = [](const auto* t) { return t && t->IsMapped && t->IsFogMapped; };
+        if (!(open(p[-513]) && open(p[-512]) && open(p[-511]) && open(p[-1]) &&
+              open(p[1]) && open(p[511]) && open(p[512]) && open(p[513]))) return false;
+        auto& b = rows[c.Y * 8 + (c.X >> 6)];
+        if (b.frame != frame || b.generation != generation) b = {0, frame, generation};
+        b.bits |= std::uint64_t{1} << (c.X & 63);
+        return true;
+    }
+};
+
 struct State {
+    OpenSight open;
     Mask valid, pending, shadow;
     bool ready = false;
 
     static unsigned Key(int x, int y) { return (x + y) * 512 + x; }
-    void Invalidate() { ready = false; }
+    void Invalidate() { open.Reset(); ready = false; }
     // Action 51 rewrites mapped bits even without a shroud counter crossing.
     // The map diamond and pending counter transitions are still valid.
     void Reshroud() {
+        open.Reset();
         if (ready) shadow = valid;
     }
     void BeginMap() {
+        open.Reset();
         std::memset(&valid, 0, sizeof valid);
         std::memset(&pending, 0, sizeof pending);
         std::memset(&shadow, 0, sizeof shadow);
@@ -92,6 +148,7 @@ struct State {
     }
     template<class Cell>
     void Changed(Cell c) {
+        open.ForgetAround(c);
         if (!ready) return;
         if (unsigned(c.X) >= 512 || unsigned(c.Y) >= 512) { Invalidate(); return; }
         // The lookup at a map edge shares InvalidCell with other edges.

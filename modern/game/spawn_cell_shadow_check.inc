@@ -67,6 +67,42 @@ void SpawnCellShadowChecks(Tactical& view)
             InvalidCell.CellID == outside, fog ? "spawner shadow fog sparse and aliased coordinates" :
             "spawner shadow shroud sparse and aliased coordinates");
     }
+    // An overlapping sight disk may skip both neighbour masks, but must
+    // still update the coverage counter and restore visibility on every call.
+    auto& sight = ShroudChanges::state.open;
+    sight.Reset();
+    for (auto& t : tile) t.IsMapped = t.IsFogMapped = true;
+    auto& center = tile[4];
+    center.ShadowFrame = center.FogFrame = -1;
+    center.ShroudCounter = -2;
+    center.GapsCoveringThisCell = 1;
+    const bool first = Map.RevealFogShroud(origin, PlayerPtr, false);
+    const bool cached = sight.Known(origin, Frame);
+    center.IsToFog = true;
+    center.IsVisible = center.IsFogVisible = false;
+    const bool second = Map.RevealFogShroud(origin, PlayerPtr, true);
+    Check(!first && !second && cached && center.ShroudCounter == -2 && !center.IsToFog &&
+        center.IsVisible && center.IsFogVisible && !sight.Known(origin, Frame + 1),
+        "overlapping reveals retain counters and visibility, limited to one frame");
+    bool matches = true;
+    for (bool fog : {false, true}) {
+        for (unsigned mask = 0; mask < 256; ++mask) {
+            sight.ForgetAround(tile[0].CellID);
+            for (int i = 0; i < 8; ++i) {
+                auto& n = tile[slots[i]];
+                n.IsMapped = fog || !(mask & (1u << i));
+                n.IsFogMapped = !fog || !(mask & (1u << i));
+            }
+            matches &= sight.FullyMapped(Map, origin, &center, Frame) ==
+                (view.Cell_Shadow(origin, false) == -1 && view.Cell_Shadow(origin, true) == -1);
+        }
+    }
+    for (auto& t : tile) t.IsMapped = t.IsFogMapped = true;
+    Map.Array[slot(8)] = nullptr;
+    Check(matches && !sight.FullyMapped(Map, origin, &center, Frame) &&
+        !sight.FullyMapped(Map, Cell(0, 20), &center, Frame),
+        "open sight agrees with all shroud and fog masks, never caches missing or edge cells");
+    sight.Reset();
     InvalidCell.CellID = invalidId;
     InvalidCell.IsMapped = mapped;
     InvalidCell.IsFogMapped = fogged;
