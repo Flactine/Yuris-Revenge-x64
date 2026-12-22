@@ -544,6 +544,40 @@ int main(int argc, char** argv)
             input.commands = dense;
             CHECK(capture({}, actual) && specialized == 2 && actual == reference);
             input.planes.depth = {};
+            // A dispersed patrol has gaps between groups and little
+            // overdraw. Keep the ordinary reference broken up by a solid.
+            dense = generic = draws;
+            body.width = body.height = 48;
+            body.Bind_Voxel(0,104,104);
+            for (unsigned i = 0; i < 16; ++i) {
+                body.x = 6 + i % 5 * 60;
+                body.y = 128 + i / 5 * 55;
+                auto shade = body;
+                shade.mode = SceneRasterMode::ShadowSprite;
+                shade.x += 3;
+                shade.tint = (115u << 16) | 0x7befu;
+                dense.insert(dense.end(), {body, shade});
+                generic.insert(generic.end(), {body, shade, draws.back()});
+            }
+            input.commands = generic;
+            CHECK(capture({}, reference) && specialized == 2 && reference != original);
+            input.commands = dense;
+            CHECK(capture({}, actual) && specialized == 3 && actual == reference);
+            // Break the patrol in half with a lit SHP and its shadow.
+            // The whole stream must still match the original painter.
+            auto shp = draws[5], drop = draws[6];
+            shp.mode = SceneRasterMode::LitSprite;
+            shp.x = drop.x = 137;
+            shp.y = drop.y = 193;
+            shp.depthWrite = 1;
+            dense.insert(dense.begin() + draws.size() + 16, {shp, drop});
+            generic.insert(generic.begin() + draws.size() + 24, {shp, drop});
+            static unsigned mixed;
+            Set_Raster_Span_Check([](UINT span) noexcept { mixed += span == 3; });
+            input.commands = generic;
+            CHECK(capture({}, reference) && !mixed && reference != actual);
+            input.commands = dense;
+            CHECK(capture({}, actual) && mixed == 1 && actual == reference);
             Set_Raster_Span_Check(nullptr);
             tables[512 + 255] = 0;
             input.commands = pair;

@@ -40,7 +40,7 @@ struct SubmissionProgress {
     }
 };
 
-enum class Stage { Projection, Raster, Bloom, Terrain, Count };
+enum class Stage { Projection, Raster, Bloom, Terrain, Vehicles, Sprites, Count };
 struct ProjectionTiming {
     static constexpr unsigned MaxRanges = 256;
     Stage stages[MaxRanges]{};
@@ -102,7 +102,9 @@ struct ProjectionTiming {
         };
         row->gpu_projection_us += us(Stage::Projection);
         row->gpu_terrain_us += us(Stage::Terrain);
-        row->gpu_raster_us += us(Stage::Raster) + us(Stage::Terrain);
+        row->gpu_vehicle_us += us(Stage::Vehicles);
+        row->gpu_sprite_us += us(Stage::Sprites);
+        row->gpu_raster_us += us(Stage::Raster) + us(Stage::Terrain) + us(Stage::Vehicles) + us(Stage::Sprites);
         row->gpu_bloom_us += us(Stage::Bloom);
         row = nullptr;
     }

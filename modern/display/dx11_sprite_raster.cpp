@@ -673,6 +673,10 @@ void RasterizeVehicles(uint3 thread : SV_DispatchThreadID) {
     uint2 p = thread.xy + threadOrigin;
     if (p.x >= width || p.y >= height) return;
     uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
+    // A spread formation shares bins with terrain and UI. Reject whole
+    // groups outside this ordered run before fetching per-pixel depth.
+    if (!bin.y) return;
+    if (binIndices[bin.x + bin.y - 1u] < commandBegin || binIndices[bin.x] >= commandEnd) return;
     uint offset = p.y * width + p.x;
     int depth = int(colorDepth[offset] >> 16);
     uint start = bin.x + bin.y;
@@ -955,7 +959,7 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
     if ((nativePlanes & 16u) && tag && alpha) waterPlane[offset] = tag;
 }
 
-void RasterSpan(uint3 thread, uint spanWidth) {
+void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
     if (firstX >= width || thread.y >= height) return;
@@ -964,7 +968,7 @@ void RasterSpan(uint3 thread, uint spanWidth) {
     uint scanline = thread.y * width;
     // Each thread owns its entire span, even when its command bin is empty.
     // Restore the new frame under moving sprites before any depth tests.
-    if (initializeScene != 0u) {
+    if (!mixed && initializeScene != 0u) {
         for (uint column = firstX; column < lastX; ++column) {
             colorDepth[scanline + column] = NativePixel(column, thread.y, scanline);
         }
@@ -997,19 +1001,19 @@ void RasterSpan(uint3 thread, uint spanWidth) {
         const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
         const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
             command.mode == GlyphAlphaMode || constantRect || command.mode == HudImageMode;
-        if (command.mode == LocalLightMode) {
+        if (!mixed && command.mode == LocalLightMode) {
             for (uint column = max(firstX, x); column < end; ++column)
                 Illuminate(command, column, thread.y, scanline + column);
-        } else if (command.mode == WaterWakeMode) {
+        } else if (!mixed && command.mode == WaterWakeMode) {
             if (nativePlanes & 16u) {
                 for (uint column = max(firstX, x); column < end; ++column)
                     DisturbWater(scanline + column, float2(column, thread.y) -
                         float2(command.baseZ, asint(command.shadeOffset)), command.tint / 255.0, command.paletteOffset);
             }
-        } else if (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
+        } else if (!mixed && (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
             command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == RadarAlarmMode || command.mode == MidpointEllipseMode ||
-            command.mode == PingPongGradientMode || depthLine) {
+            command.mode == PingPongGradientMode || depthLine)) {
             if (IsSceneEffect(command.mode)) {
                 for (uint col = max(firstX, x); col < end; ++col) {
                     colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
@@ -1043,7 +1047,7 @@ void RasterSpan(uint3 thread, uint spanWidth) {
 
             const bool isTerrainExtra = command.mode == TerrainExtraMode || command.mode == TerrainExtraDepthMode;
             const bool writesTerrainZ = command.mode == TerrainDepthMode || command.mode == TerrainExtraDepthMode;
-            if (command.mode == TerrainMode || writesTerrainZ || isTerrainExtra) {
+            if (!mixed && (command.mode == TerrainMode || writesTerrainZ || isTerrainExtra)) {
                 const uint left = x + data.firstColumn;
                 const uint right = min(left + data.pixelCount, lastX);
                 for (uint column = max(firstX, left); column < right; ++column) {
@@ -1154,6 +1158,11 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 16u); }
 
 [numthreads(8, 8, 1)]
 void RasterizeFine(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u); }
+
+// Keep interleaved SHP and voxel draws in painter order. Compile out
+// initialization, terrain, primitives and effects from the same decoder.
+[numthreads(8, 8, 1)]
+void RasterizeMixed(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u, true); }
 )";
 
 constexpr char OrderedRleShader[] = R"(
@@ -1782,17 +1791,22 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
     return range;
 }
 
-// Find one high-overdraw run during bin construction. A split costs up
+// Find one suitable run during bin construction. A split costs up
 // to two extra dispatches, so leave sparse scenes on the original path.
 struct SceneWork : RasterWork {
     struct Run {
         UINT begin{}, end{};
         bool sprites{};
-        RasterWork area{};
+        RasterWork area{}, head{};
+        UINT interleaved{};
     } best{};
     RasterWork tail{};
 
-    void Consider(Run& candidate, UINT i, const SpriteRasterCommand& c, bool atlas)
+    struct Candidates {
+        Run sprite, vehicle;
+    };
+
+    void Consider(Candidates& runs, UINT i, const SpriteRasterCommand& c, bool atlas)
     {
         const bool sprites = (c.mode == SceneRasterMode::LitSprite || c.mode == SceneRasterMode::IndexedSprite) &&
             c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.voxelX && !(c.tint & 0x80000000u) &&
@@ -1801,24 +1815,37 @@ struct SceneWork : RasterWork {
             ((c.mode == SceneRasterMode::Voxel && !(c.tint & 0x80000000u)) ||
                 c.mode == SceneRasterMode::ShadowSprite) &&
             !(c.shadeOffset == SpriteRasterCommand::NoShade && c.baseZ == -1);
+        // Track SHP separately so a leading voxel cannot swallow a dense
+        // sprite run. Mixed runs use forward composition, including SHP Z writes.
+        const bool bridge = runs.vehicle.end && (sprites ||
+            (c.mode == SceneRasterMode::ShadowSprite && c.voxelSlot == SpriteRasterCommand::NoVoxel));
+        if (!sprites) runs.sprite.end = 0;
+        if (!vehicle && !bridge) runs.vehicle.end = 0;
+        const auto extend = [&](Run& run, bool isSprite) {
+            if (!run.end) run = {i, 0, isSprite, {}, *this};
+            run.end = i + 1;
+            run.area.Include(c, false);
+            if (c.mode == SceneRasterMode::LitSprite) run.area.direct += unsigned(c.width * c.height);
+        };
+        if (bridge) {
+            extend(runs.vehicle, false);
+            ++runs.vehicle.interleaved;
+        }
         if (sprites || vehicle) {
-            if (!candidate.end || candidate.sprites != sprites) {
-                candidate = {i, 0, sprites};
-            }
-            candidate.end = i + 1;
-            candidate.area.Include(c, false);
-            if (c.mode == SceneRasterMode::LitSprite) candidate.area.direct += unsigned(c.width * c.height);
+            auto& candidate = sprites ? runs.sprite : runs.vehicle;
+            extend(candidate, sprites);
             const auto& r = candidate.area.bounds;
-            if (candidate.end - candidate.begin >= (sprites ? 8u : 64u) &&
-                candidate.area.direct >= (sprites ? 65536u : 512u * 1024u) &&
-                candidate.area.direct >= best.area.direct &&
-                candidate.area.direct >= (sprites ? 3ull : 2ull) * (r.right - r.left) * (r.bottom - r.top)) {
+            // Voxel bodies and casts are cheap to reject per bin even
+            // when spread out. RLE sprites still need substantial overdraw.
+            const auto extent = std::uint64_t(r.right - r.left) * (r.bottom - r.top);
+            const auto count = candidate.end - candidate.begin;
+            if (count >= (sprites ? 8u : 24u) && candidate.interleaved <= count / 2 &&
+                candidate.area.direct >= 65536u && candidate.area.direct >= best.area.direct &&
+                (sprites ? candidate.area.direct >= 3 * extent : candidate.area.direct * 3 >= extent)) {
                 best = candidate;
                 tail = {};
                 return;
             }
-        } else if (candidate.end) {
-            candidate = {};
         }
         if (best.end) tail.Include(c, false);
     }
@@ -1839,7 +1866,7 @@ template<class Index>
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
     std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas, UINT terrainEnd)
 {
-    SceneWork::Run candidate{};
+    SceneWork::Candidates candidate{};
     trailing = {};
     if (passes) passes->clear();
     return RasterBins::Serial({input.width, input.height}, input.commands, bins, indices,
@@ -1860,8 +1887,8 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             return true;
         }
         if (i < terrainEnd) return true;
-        trailing.Include(command, !terrainEnd && input.planes.color && (!passes || passes->empty()));
         trailing.Consider(candidate, i, command, atlas);
+        trailing.Include(command, !terrainEnd && input.planes.color && (!passes || passes->empty()));
         return true;
     });
 }
@@ -2335,6 +2362,8 @@ struct Dx11SpriteRaster::State {
     bool triedTerrain{};
     ComPtr<ID3D11ComputeShader> vehiclesShader;
     bool triedVehicles{};
+    ComPtr<ID3D11ComputeShader> mixedShader;
+    bool triedMixed{};
     ComPtr<ID3D11ComputeShader> spritesShader;
     bool triedSprites{};
     bool triedFineShader = false;
@@ -2999,17 +3028,19 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const auto dispatch = [&](UINT first, UINT last, const SceneWork& work) {
         const auto& run = work.best;
         if (!run.end) return ordinary(first, last, work);
-        auto& tried = run.sprites ? batch.triedSprites : batch.triedVehicles;
-        auto& shader = run.sprites ? batch.spritesShader : batch.vehiclesShader;
+        auto& tried = run.interleaved ? batch.triedMixed : run.sprites ? batch.triedSprites : batch.triedVehicles;
+        auto& shader = run.interleaved ? batch.mixedShader : run.sprites ? batch.spritesShader : batch.vehiclesShader;
         if (!tried) {
             tried = true;
-            CreateRasterProgram<false>(device, run.sprites ? "RasterizeSprites" : "RasterizeVehicles", shader.GetAddressOf());
+            const char* name = run.interleaved ? "RasterizeMixed" : run.sprites ? "RasterizeSprites" : "RasterizeVehicles";
+            CreateRasterProgram<false>(device, name, shader.GetAddressOf());
         }
         if (!shader) return ordinary(first, last, work);
-        ordinary(first, run.begin, work);
+        ordinary(first, run.begin, run.head);
         const RECT& area = run.area.bounds;
-        const UINT threads = run.sprites ? 8u : BinWidth;
-        const UINT pixelsPerGroup = run.sprites ? 4u * threads : threads;
+        const bool spans = run.sprites || run.interleaved;
+        const UINT threads = spans ? GroupWidth : BinWidth;
+        const UINT pixelsPerGroup = spans ? FineSpan * threads : threads;
         const UINT gx = area.left / pixelsPerGroup, gy = area.top / 8u;
         constants.commandBegin = run.begin;
         constants.commandEnd = run.end;
@@ -3018,7 +3049,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.CSSetShader(shader.Get(), nullptr, 0);
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifndef YR_MODERN_BUILD
-        if (spanCheck) spanCheck(run.sprites ? 0u : 1u);
+        if (spanCheck) spanCheck(run.interleaved ? 3u : run.sprites ? 0u : 1u);
 #endif
         if (run.sprites) {
             YR_VXL_ADD(shp_dispatch,1);
@@ -3026,10 +3057,12 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         } else {
             YR_VXL_ADD(dense_dispatch,1);
             YR_VXL_ADD(dense_draws,run.end-run.begin);
+            YR_VXL_ADD(interleaved_draws,run.interleaved);
         }
         {
 #ifdef YR_ZEP_BENCHMARK
-            VxlBench::StageScope timing(device,context,VxlBench::Stage::Raster);
+            VxlBench::StageScope timing(device, context,
+                run.sprites ? VxlBench::Stage::Sprites : VxlBench::Stage::Vehicles);
 #endif
             context.Dispatch(RoundUpGroups(area.right, pixelsPerGroup) - gx, RoundUpGroups(area.bottom, 8u) - gy, 1);
         }
