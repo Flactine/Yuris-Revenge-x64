@@ -69,6 +69,11 @@
 #include "trajhelp.h"
 #include "unit.h"
 #include "voxdrsys.h"
+#if defined(YR_X64_DX11)
+#include "blit.h"
+#include "display/dx11_voxel_raster.h"
+#include "game/gpu_sprite_batch.h"
+#endif
 #include "warhead.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "suprtype.h"
@@ -1698,6 +1703,26 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 		VoxelDrawSystem::Prep_For_Object(voxlib, i, 0, VoxelCameraMatrix * matrix);
 	}
 
+#if defined(YR_X64_DX11)
+	// Keep bombs in painter order with the ships below them. Locking the
+	// destination for a software blit resolves earlier draws without water tags.
+	if (!Class->Flat && flags == SHAPE_ALPHA && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)) {
+		YR::Display::VoxelProjectionInput projection{};
+		SurfaceRegion projected;
+		if (VoxelDrawSystem::Prepare_Dx11_Projection(projection, projected)) {
+			auto* convert = ColorSchemes[Class->Color]->Converter;
+			const auto bounds = VoxelDrawSystem::Get_Surface()->Get_Rect();
+			Rect source = projected.Bounds;
+			Rect dest(projected.Point + drawpoint, source.Width, source.Height);
+			if (XSurface::Clip_Software_Copy(dest, cliprect, LogicalSurface->Get_Rect(), source, bounds, bounds)
+				&& Try_Queue_Voxel_Blit(*LogicalSurface, cliprect, dest.Top_Left(), source, projection,
+					convert->Blitter_From_Flags(flags), 0, ZGRAD_90DEG, brightness, 0)) {
+				convert->Set_Remap(nullptr);
+				return;
+			}
+		}
+	}
+#endif
 	SurfaceRegion region = VoxelDrawSystem::Render();
 	int extra = 0;
 	ShapeFlags_Type f = ShapeFlags_Type(flags & ~SHAPE_REMAP);

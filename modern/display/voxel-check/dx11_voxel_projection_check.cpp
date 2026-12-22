@@ -1055,6 +1055,29 @@ bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
     edited.back() ^= 1;
     copy[2].layer.bytes = edited;
     if (VoxelPose::Same(raw,other,0)) return false;
+    // Matching silhouettes alone cannot identify the projected ground mask.
+    {
+        auto first = std::make_shared<VoxelShadowProjection>();
+        first->columns = first->rows = 2;
+        first->endOffsets = {1,2,3,4};
+        first->contour = std::make_shared<VoxelProjectionInput>(raw);
+        auto second = std::make_shared<VoxelShadowProjection>(*first);
+        VoxelProjectionInput a{}, b{};
+        a.shadow = first;
+        b.shadow = second;
+        if (!VoxelPose::Same(a,b,0)) return false;
+        ++second->left;
+        if (VoxelPose::Same(a,b,0)) return false;
+        --second->left;
+        ++second->endOffsets.back();
+        if (VoxelPose::Same(a,b,0)) return false;
+        --second->endOffsets.back();
+        second->reusable = true;
+        if (VoxelPose::Same(a,b,0)) return false;
+        second->reusable = false;
+        second->contour = std::make_shared<VoxelProjectionInput>(other);
+        if (VoxelPose::Same(a,b,0)) return false;
+    }
     VoxelWindow window;
     if (!window.Append(127,1) || window.Append(2,1) || !window.Append(1,1) || window.Append(1,0)) return false;
     window = {};

@@ -5454,7 +5454,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         const unsigned radius = directional ? (dynamicShadowOpacity >> 9) & 3u : 0u;
         auto& hint = batch.voxelHints[VoxelPose::Bucket(projection, radius)];
         std::shared_ptr<const OwnedVoxelProjection> voxel;
-        if (!projection.shadow && hint < batch.pending.size()) {
+        if (hint < batch.pending.size()) {
             const auto& prior = batch.pending[hint].voxel;
             if (prior && prior->x == unsigned(sourceBounds.X) && prior->y == unsigned(sourceBounds.Y) &&
                 VoxelPose::Same(prior->projection, projection, radius)) voxel = prior;
@@ -5499,7 +5499,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
         pending.voxel = std::move(voxel);
         batch.Queue(std::move(pending));
-        if (!projection.shadow) hint = unsigned(batch.pending.size()-1);
+        hint = unsigned(batch.pending.size()-1);
         FrameCost::Add(FrameCost::VoxelQueued);
         append.committed = true;
         return true;

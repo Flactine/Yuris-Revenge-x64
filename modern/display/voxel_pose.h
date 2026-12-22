@@ -26,7 +26,10 @@ struct VoxelWindow {
 };
 
 namespace VoxelPose {
-constexpr unsigned Buckets = 128;
+// A body and its original shadow alternate in the queue. Keep the latter
+// out of the body's direct-mapped hints, including during publication.
+constexpr unsigned BodyBuckets = 128;
+constexpr unsigned Buckets = BodyBuckets + 32;
 
 // Shared by the scene read check and the composite dispatch. Match the
 // legacy Rect::Union growth rule: a part extending the right or bottom
@@ -54,6 +57,10 @@ struct CompositeRect {
 // partial replay. The complete snapshot must still compare equal.
 inline unsigned Bucket(const VoxelProjectionInput& in, unsigned radius)
 {
+    if (const auto* s = in.shadow.get()) {
+        const unsigned key = s->origin ^ (s->stepX * 31u + s->stepY) ^ unsigned(s->endOffsets.size());
+        return BodyBuckets + ((key * 2654435769u) >> 27);
+    }
     const auto& layer = in.parts.empty() ? in : in.parts.front().layer;
     const auto key = layer.origin ^ (layer.stepX * 31u + layer.stepY) ^ unsigned(layer.bytes.size());
     return ((key * 2654435769u) >> 25) ^ (radius * 19u);
@@ -84,7 +91,7 @@ inline bool SameLight(VoxelIncidentLight a, VoxelIncidentLight b)
 
 // Compare at most three parts of a validated candidate. Their model spans
 // can point to recycled or edited memory, so pointer equality is insufficient.
-inline bool Same(const VoxelProjectionInput& a, const VoxelProjectionInput& b, unsigned radius)
+inline bool SameBody(const VoxelProjectionInput& a, const VoxelProjectionInput& b, unsigned radius)
 {
     if (a.shadow || b.shadow || a.shadowRadius != radius || a.parts.size() != b.parts.size() ||
         !SameLight(a.incident, b.incident) || a.gloss != b.gloss ||
@@ -98,6 +105,22 @@ inline bool Same(const VoxelProjectionInput& a, const VoxelProjectionInput& b, u
             !std::ranges::equal(p.extra.View(), q.extra.View()) || !SameLayer(p.layer, q.layer)) return false;
     }
     return true;
+}
+
+inline bool Same(const VoxelProjectionInput& a, const VoxelProjectionInput& b, unsigned radius)
+{
+    if (!a.shadow || !b.shadow) return SameBody(a, b, radius);
+    // Only the immutable mask may be shared. Left/top position the excluded
+    // contour inside the mask, not the destination of the screen draw.
+    if (radius || a.shadowRadius || b.shadowRadius) return false;
+    if (a.shadow == b.shadow) return true;
+    const auto& x = *a.shadow;
+    const auto& y = *b.shadow;
+    if (x.origin != y.origin || x.stepX != y.stepX || x.stepY != y.stepY ||
+        x.columns != y.columns || x.rows != y.rows || x.left != y.left || x.top != y.top ||
+        x.reusable != y.reusable || !SameBytes(x.endOffsets, y.endOffsets)) return false;
+    if (x.contour == y.contour) return true;
+    return x.contour && y.contour && SameBody(*x.contour, *y.contour, 0);
 }
 }
 }

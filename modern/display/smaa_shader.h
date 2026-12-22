@@ -22,10 +22,24 @@ bool Interior(float2 p) {
 }
 float2 Detect(float4 p : SV_POSITION) : SV_TARGET {
     if (!Interior(p.xy)) discard;
-    float2 uv = p.xy * metrics.xy;
-    float4 offsets[3];
-    SMAAEdgeDetectionVS(uv, offsets);
-    return SMAALumaEdgeDetectionPS(uv, offsets, scene);
+    // SMAA 1x luma detection at exact texel centers. Interior guarantees
+    // the entire two-texel stencil lies inside the fitted battlefield.
+    const float3 luma = float3(0.2126, 0.7152, 0.0722);
+    int3 at = int3(p.xy, 0);
+    float center = dot(scene.Load(at).rgb, luma);
+    float2 adjacent = float2(dot(scene.Load(at, int2(-1,0)).rgb, luma),
+                         dot(scene.Load(at, int2(0,-1)).rgb, luma));
+    float2 delta = abs(center - adjacent);
+    float2 edgesHere = step(SMAA_THRESHOLD, delta);
+    [branch] if (!any(edgesHere)) discard;
+    float2 opposite = float2(dot(scene.Load(at, int2(1,0)).rgb, luma),
+                             dot(scene.Load(at, int2(0,1)).rgb, luma));
+    float2 outer = float2(dot(scene.Load(at, int2(-2,0)).rgb, luma),
+                          dot(scene.Load(at, int2(0,-2)).rgb, luma));
+    float2 contrast = max(delta, max(abs(center-opposite), abs(adjacent-outer)));
+    edgesHere *= step(max(contrast.x,contrast.y), SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta);
+    if (!any(edgesHere)) discard;
+    return edgesHere;
 }
 float4 Search(float4 p : SV_POSITION) : SV_TARGET {
     float2 uv = p.xy * metrics.xy;
@@ -36,10 +50,21 @@ float4 Search(float4 p : SV_POSITION) : SV_TARGET {
 }
 float4 Blend(float4 p : SV_POSITION) : SV_TARGET {
     if (!Interior(p.xy)) return scene.Load(int3(p.xy,0));
+    // Unfiltered weights at the right, bottom and current pixel. Only
+    // the actual subpixel blend requires bilinear filtering.
+    int3 at = int3(p.xy, 0);
+    float2 local = weights.Load(at).xz;
+    float2 horizontal = float2(weights.Load(at, int2(1,0)).a, local.y);
+    float2 vertical = float2(weights.Load(at, int2(0,1)).g, local.x);
+    float h = max(horizontal.x,horizontal.y);
+    float v = max(vertical.x,vertical.y);
+    [branch] if (max(h,v) == 0) return scene.Load(at);
+    float2 pair = h > v ? horizontal : vertical;
+    float2 axis = h > v ? float2(metrics.x,0) : float2(0,metrics.y);
     float2 uv = p.xy * metrics.xy;
-    float4 offset;
-    SMAANeighborhoodBlendingVS(uv, offset);
-    return SMAANeighborhoodBlendingPS(uv, offset, scene, weights);
+    float2 weight = pair / (pair.x + pair.y);
+    return weight.x * SMAASampleLevelZero(scene, mad(axis,pair.x,uv)) +
+           weight.y * SMAASampleLevelZero(scene, mad(-axis,pair.y,uv));
 }
 )";
 }

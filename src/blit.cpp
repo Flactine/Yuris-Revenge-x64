@@ -393,7 +393,8 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 		else draw.tint = tint;
 		return true;
 	};
-	if (!match.operator()<BlitTransXlatAlphaZRead>(projection ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite)
+	const bool noDepth = projection && match.operator()<BlitTransXlatAlpha>(SceneRasterMode::LitSprite);
+	if (!noDepth && !match.operator()<BlitTransXlatAlphaZRead>(projection ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite)
 		&& (projection || (!match.operator()<BlitTransXlatAlphaZReadWrite>(SceneRasterMode::IndexedSprite, true)
 			&& !match.operator()<BlitTransDarkenZRead>(SceneRasterMode::ShadowSprite)
 			&& !match.operator()<BlitTransDarkenZReadWrite>(SceneRasterMode::ShadowSprite, true)
@@ -436,7 +437,13 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	draw.zWrapIncrement = grad.WrapIncrement;
 
 	// Match Bit_Blit after clipping the source and destination together.
-	if (grad.IsTopDown) {
+	if (noDepth) {
+		// SHAPE_ALPHA projectiles ignore Z and tint. A signed -1 passes every
+		// unsigned 16-bit scene depth, including 0, without writing it.
+		draw.tint = 0;
+		draw.zWrapIncrement = 0;
+		draw.baseZ = -1;
+	} else if (grad.IsTopDown) {
 		draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(zPoint.Y)) + zdepth;
 		draw.baseZ = (draw.baseZ / grad.LineIncrement) * grad.LineIncrement;
 	} else {

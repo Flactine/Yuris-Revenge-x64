@@ -21,7 +21,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 # The batch is compiled into this fixture. Rebuild its HUD caller as well
 # when linking against a donor predating the inline sidebar pip wrapper.
 $sources = @("$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/unit_voxel_check.cpp", "$repo/src/unit.cpp", "$repo/src/techno.cpp",
-    "$repo/src/objtype.cpp", "$repo/src/blit.cpp", "$repo/src/voxlib.cpp", "$repo/src/power.cpp",
+    "$repo/src/objtype.cpp", "$repo/src/blit.cpp", "$repo/src/bullet.cpp", "$repo/src/voxlib.cpp", "$repo/src/power.cpp",
     "$repo/modern/display/dx11_voxel_raster.cpp", "$repo/modern/display/dx11_sprite_raster.cpp")
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $objects = Get-X64GameObjects $build

@@ -261,6 +261,12 @@ class BlitTransXlatAlpha : public Blitter {
 		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, unsigned short tint) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
 		virtual void Blit_Move_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, unsigned short tint) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
 
+#if defined(YR_X64_DX11)
+		const unsigned short* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		const T* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+#endif
+
 	private:
 		T const * TranslateTable;
 		AlphaLightingRemapClass *AlphaLightingRemap;

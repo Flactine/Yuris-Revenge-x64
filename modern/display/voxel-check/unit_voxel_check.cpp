@@ -15,6 +15,9 @@
 #include "cd.h"
 #include "cell.h"
 #include "drive.h"
+#include "ship.h"
+#include "bullet.h"
+#include "bullettype.h"
 #include "jumpjet.h"
 #include "fly.h"
 #include "ilocos.h"
@@ -953,6 +956,123 @@ bool Check_Shadow_Z_State(HouseClass& owner)
     Clear_Batch();
     ObjectTypeClass::Clear_Voxel_Indexes();
     return queued;
+}
+
+bool Check_Shadow_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    // Disable the per-type cache so each draw supplies an independent mask.
+    auto& type = *unit.Class;
+    type.DisableShadowCache = true;
+    auto draw = [&] {
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        SpriteBatchScope sprites(LogicalSurface);
+        for (int i=0; i<130; ++i)
+            unit.Unit_Draw_Voxel({40+(i%3)*8, 38}, Area, 1200, 0, &type);
+    };
+    Pixels blank, expected;
+    LogicalSurface->Fill_Rect(Area, Background);
+    draw();
+    if (!Read(*LogicalSurface, expected)) return false;
+    LogicalSurface->Fill_Rect(Area, Background);
+    if (!Read(*LogicalSurface, blank)) return false;
+    batch.frameActive = true;
+    draw();
+    type.DisableShadowCache = false;
+    return batch.pending.size()==260 && batch.pending[1].voxel &&
+        batch.pending[1].voxel->projection.shadow &&
+        batch.pending[1].voxel==batch.pending.back().voxel &&
+        Check_Submission(device, context, raster, blank, expected, 2);
+}
+
+bool Check_Rocking_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    HouseClass& owner, const char* vxl, const char* hva)
+{
+    auto type = std::make_unique<UnitTypeClass>("TESTSHIP");
+    if (!Load_Part(type->Voxel, vxl, hva)) return false;
+    auto bomb = std::make_unique<BulletTypeClass>("TESTBOMB");
+    if (!Load_Part(bomb->Voxel, "ZBOMB.VXL", "ZBOMB.HVA")) return false;
+    bomb->Flat = false;
+    bomb->Color = owner.Scheme;
+    BulletClass projectile;
+    projectile.Class = bomb.get();
+    type->Naval = true;
+    type->Speed = SPEED_FLOAT;
+    type->IsTurretEquipped = type->NoShadow = false;
+    Vehicle unit(*type, owner);
+    unit.Locomotion = static_cast<ILocomotion*>(new ShipLocomotionClass);
+    unit.Locomotion->Link_To_Object(&unit);
+    const auto saved = sunLight;
+    auto& cell = Map[unit.Get_Cell()];
+    const bool mapped = cell.IsMapped;
+    cell.IsMapped = true;
+    sunLight.shadows = true;
+    sunLight.SetTime(10*60);
+    sunLight.opacity = .45f;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    Pixels blank, expected;
+    const auto draw = [&] {
+        LogicalSurface->Fill_Rect(Area, Background);
+        if (!Read(*LogicalSurface, blank)) return false;
+        batch.frameActive = true;
+        WaterReflectionScope mirror(46);
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel({48,40}, Area, 1200, 0, type.get());
+        return true;
+    };
+    std::array<unsigned,4> levelBody{}, levelShadow{};
+    bool initial = true;
+    for (float roll : {0.f, .12f, -.25f, .45f, -.6f, 0.f}) {
+        unit.AngleRotatedSideways = roll;
+        unit.AngleRotatedForwards = -.3f * roll;
+        if (!draw()) return false;
+        if (batch.pending.size()!=2 || !batch.pending.front().voxel ||
+            batch.pending.front().command.mode!=SceneRasterMode::ShadowSprite ||
+            !batch.pending.back().voxel || !(batch.pending.back().command.tint & 0x80000000u)) {
+            std::fprintf(stderr,"%s roll %.2f: pending=%zu, last mode=%d tint=%08x\n", vxl,
+                roll,batch.pending.size(),batch.pending.empty() ? -1 : int(batch.pending.back().command.mode),
+                batch.pending.empty() ? 0 : batch.pending.back().command.tint);
+            return false;
+        }
+        const auto& shadow = batch.pending.front().voxel->projection;
+        const auto& body = batch.pending.back().voxel->projection;
+        if (shadow.parts.empty() || body.parts.empty()) return false;
+        const auto cast = Projection_Transform(shadow.parts.front().layer);
+        const auto hull = Projection_Transform(body.parts.front().layer);
+        if (initial) {
+            levelShadow = cast;
+            levelBody = hull;
+            initial = false;
+        } else if ((levelBody == hull) != (roll == 0) || (levelShadow == cast) != (roll == 0)) {
+            std::fprintf(stderr,"%s: stale body or shadow transform at roll %.2f\n", vxl, roll);
+            return false;
+        }
+        Flush_Sprite_Batch();
+        batch.frameActive=false;
+        Clear_Batch();
+        // Compare against an actual software bomb blit, including edge clipping.
+        const auto drop = [&] {
+            projectile.Draw_Voxel(bomb->Voxel, Get_Isometric_View_Matrix(),
+                {roll < 0 ? 2 : 48, 40}, Area, 0, SHAPE_ALPHA, NORMAL_LIGHT);
+        };
+        Pixels ship;
+        if (!Read(*LogicalSurface, ship)) return false;
+        drop();
+        if (!Read(*LogicalSurface,expected) || expected == ship || !draw()) return false;
+        {
+            SpriteBatchScope sprites(LogicalSurface);
+            drop();
+        }
+        if (batch.pending.size()!=3 || !(batch.pending[1].command.tint & 0x80000000u) ||
+            !batch.pending.back().voxel || batch.pending.back().command.baseZ != -1 ||
+            !Check_Submission(device,context,raster,blank,expected,3)) {
+            std::fprintf(stderr,"%s + bomb roll %.2f: pending=%zu\n",vxl,roll,batch.pending.size());
+            return false;
+        }
+    }
+    sunLight = saved;
+    cell.IsMapped = mapped;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return true;
 }
 
 bool Check_Shadow_Reuse(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
@@ -1986,6 +2106,16 @@ int main(int argc, char** argv)
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, grizzly)) return 1;
     type.NoShadow = false;
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, unit)) return 1;
+    if (!Check_Shadow_Batch(*device.Get(), *context.Get(), raster, unit)) {
+        std::fputs("Repeated original shadow batch failed\n",stderr);
+        return 1;
+    }
+    if (!Check_Rocking_Ship(*device.Get(), *context.Get(), raster, owner, "DEST.VXL", "DEST.HVA") ||
+        !Check_Rocking_Ship(*device.Get(), *context.Get(), raster, owner, "AEGIS.VXL", "AEGIS.HVA")) {
+        std::fputs("Rocking ship failed\n",stderr);
+        return 1;
+    }
+    std::puts("PASS 130 shared shadow draws, rocking DEST/AEGIS, ZBOMB, reflection tags and RGB565/Z replay.");
     if (!Check_Factory_Exit(owner,grizzly)) {
         std::fputs("Factory exit failed\n",stderr);
         return 1;
