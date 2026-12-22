@@ -14,7 +14,8 @@ namespace YR::Display {
 // removes rows there. The ordinary Bit_Blit path uses the visible bottom.
 inline bool Queue_Voxel_Area(Surface& target, const Rect& area, int bottom, const Rect& source,
     const VoxelProjectionInput& projection, const RLEBlitter* blitter, int adjust,
-    ZGradientType gradient, int brightness, unsigned short tint, int topMargin = -1)
+    ZGradientType gradient, int brightness, unsigned short tint, int topMargin = -1,
+    std::span<const unsigned char> receiver = {})
 {
     // ConvertClass constructs the direct and RLE formats from identical
     // mask, intensity and lighting tables. The RLE format exposes those tables.
@@ -70,7 +71,7 @@ inline bool Queue_Voxel_Area(Surface& target, const Rect& area, int bottom, cons
             draw.baseZ += grad.WrapIncrement;
         }
     }
-    const bool queued = Try_Queue_Voxel(draw, projection, source);
+    const bool queued = Try_Queue_Voxel(draw, projection, source, receiver);
     target.Unlock();
     return queued;
 }

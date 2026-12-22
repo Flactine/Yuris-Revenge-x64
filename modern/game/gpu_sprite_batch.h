@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 
 class Surface;
 class RLEBlitter;
@@ -282,7 +283,7 @@ bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     const Surface& mask, const Rect& maskClip, Rect maskRect, unsigned flags);
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,
-    const Rect& sourceBounds);
+    const Rect& sourceBounds, std::span<const unsigned char> receiver = {});
 void Flush_Sprite_Batch();
 void Flush_Before_Plane_Release();
 bool Flush_Before_Surface_Access(const Surface* surface);

@@ -202,7 +202,7 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 }
 
 static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,const Rect& clip,
-	const Point2D& point,int adjust,int altitude)
+	const Point2D& point,int adjust,int altitude,bool ramp=false)
 {
 	if (!NormalDrawer) return false;
 	static constexpr auto coverage=[] {
@@ -222,9 +222,13 @@ static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,co
 	if (!XSurface::Clip_Software_Copy(dest,clip,surface.Get_Rect(),source,atlas,atlas)) return true;
 	const auto area=dest+clip.Top_Left();
 	const auto* blitter=NormalDrawer->RLEBlitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
+	// On a ramp the uphill TMP pixels are nearer than the vehicle's
+	// ground anchor. Only compensate those pixels, leaving the -4 bias
+	// and tests against nearer objects intact.
+	const auto receiver=ramp ? Ramp_Receiver(area,-adjust-4) : std::span<const unsigned char>{};
 	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f)) | (unsigned(radius)<<9);
 	const bool queued=Queue_Voxel_Area(surface,area,area.Y+area.Height,source,projection.View(coverage.data()),
-		blitter,adjust,ZGRAD_GROUND,1000,0);
+		blitter,adjust,ZGRAD_GROUND,1000,0,-1,receiver);
 	dynamicShadowOpacity=0;
 	return queued;
 }
@@ -3158,7 +3162,8 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Point2D cast=xdrawpoint;
 			int adjust=-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 			const int altitude=jumpjet ? Jumpjet_Shadow_Point(*this,cast,adjust) : 0;
-			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust,altitude);
+			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust,altitude,
+				!jumpjet && !IsOnBridge && Map[Get_Coord()].Ramp);
 		}
 	}
 	// A clipped body has no scene command. Keep its input alive through the

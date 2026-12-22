@@ -28,9 +28,12 @@ try {
         "$repo/src/dsurface.cpp", "$repo/src/xsurface.cpp",
         "$engine/modern/display/dx11_sprite_raster.cpp", "$engine/modern/game/gpu_shroud.cpp")
     $localObjects = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
-    & cl.exe @flags @sources
-    if ($LASTEXITCODE) { throw 'Terrain smudge compilation failed.' }
     $objects = Get-X64GameObjects $build
+    if ($objects.Name -contains 'yr_raster_bytecode.obj' -or $objects.Name -contains 'yr_raster_bytecode.cpp.obj') {
+        $flags += '/DYR_PRECOMPILED_RASTER'
+    }
+    & cl.exe @flags /MP4 @sources
+    if ($LASTEXITCODE) { throw 'Terrain smudge compilation failed.' }
     $inputs = foreach ($object in $objects) {
         if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $localObjects) {
             '"' + $object.FullName + '"'

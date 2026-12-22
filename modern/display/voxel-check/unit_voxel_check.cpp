@@ -15,6 +15,8 @@
 #include "cd.h"
 #include "cell.h"
 #include "drive.h"
+#include "isotype.h"
+#include "terrain/dx11_tile.h"
 #include "ship.h"
 #include "bullet.h"
 #include "bullettype.h"
@@ -639,6 +641,108 @@ bool Check_Baked_Atlas(ID3D11Device& device, ID3D11DeviceContext& context,
     tank.PrimaryFacing.Set(DirType(DIR_E << 8));
     VoxelDrawSystem::Clear_Z_Buffer();
     return true;
+}
+
+bool Check_Ramp_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    // One loaded TMP diamond. Populate Z independently of the shadow receiver
+    // and put a nearer, occluding stripe through its uphill half.
+    struct Tile {
+        std::array<unsigned, 5> header{1, 1, 60, 30, 20};
+        IsoTileRecord record{};
+        std::array<unsigned char, TerrainDiamondBytes> indices{}, z{};
+    } tile;
+    tile.record.IsHasZData = true;
+    tile.record.ZDataOffset = sizeof(tile.record) + TerrainDiamondBytes;
+    tile.indices.fill(1);
+    IsometricTileTypeClass ground(ISOTILE_CLEAR, 0, 0, "RAMP");
+    ground.ImageData = IsoTileSet::From_File_Data(&tile, sizeof(tile));
+    if (!ground.ImageData) return false;
+    const auto saved = sunLight;
+    const auto position = unit.PositionCoord;
+    const auto play = Map.PlayRect;
+    const auto oldX = TacticalMap->TacPixelX, oldY = TacticalMap->TacPixelY;
+    const auto id = unit.Get_Cell();
+    auto& entry = Map.Array[id.X + id.Y * MAP_CELL_H];
+    auto* previous = entry;
+    CellClass cell;
+    entry = &cell;
+    cell.Set_CellID(id);
+    cell.IsMapped = true;
+    cell.ITType = static_cast<IsometricTileType>(IsometricTileTypes.ID(&ground));
+    cell.SubTile = 0;
+    cell.Height = 0;
+    Map.PlayRect = Rect(0, 0, 1, 10);
+    sunLight.shadows = true;
+    const auto check = [&](int ramp, int hour, int cx, bool useDepth = true) {
+        // Without the TMP bytes the legacy ground test must reject the
+        // exact same uphill samples. Keep the receiver Z buffer unchanged.
+        tile.record.IsHasZData = useDepth;
+        cell.Ramp = ramp;
+        unit.Locomotion->Force_New_Slope(ramp);
+        unit.PositionCoord = Coord(position.X, position.Y, Map.Get_Height_GL(position));
+        const int groundZ = Tactical::Z_Lepton_To_Pixel(unit.Get_Height());
+        TacticalMap->TacPixelX = 30 * (id.X - id.Y) - cx;
+        TacticalMap->TacPixelY = 15 * (id.X + id.Y) - 26;
+        const auto diamond = Prepare_Terrain_Diamond(cx - 30, 26, {0, 0, Width, Height});
+        std::array<int, Width * Height> rise{};
+        for (int y = 0; y < diamond.bounds.height; ++y) {
+            const auto& row = diamond.rows[y];
+            for (unsigned i = 0; i < row.pixelCount; ++i) {
+                const int x = diamond.bounds.x + row.firstColumn + i;
+                const unsigned z = (x + y) % 5;
+                tile.z[row.sourceOffset + i] = static_cast<unsigned char>(z);
+                rise[(26 + y)*Width + x] = 30 - y - int(z) - groundZ;
+            }
+        }
+        sunLight.SetTime(hour*60);
+        Pixels blank, bare, expected;
+        const auto draw = [&](float opacity) {
+            sunLight.opacity = opacity;
+            LogicalSurface->Fill_Rect(Area, Background);
+            for (int y=0; y<Height; ++y) {
+                const auto z = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y)) - groundZ;
+                for (int x=0; x<Width; ++x)
+                    DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({x,y}),1,
+                        x == cx+15 ? 0 : z - rise[y*Width+x]);
+            }
+            AlphaBuffer->Fill(255);
+            if (!Read(*LogicalSurface, blank)) return false;
+            batch.frameActive = true;
+            SpriteBatchScope sprites(LogicalSurface);
+            unit.Unit_Draw_Voxel({cx,40}, Area, 1200, 0, unit.Class);
+            return batch.pending.size() == (opacity ? 2u : 1u);
+        };
+        for (auto* pixels : {&bare, &expected}) {
+            if (!draw(pixels == &bare ? 0.f : 0.45f)) return false;
+            Flush_Sprite_Batch();
+            batch.frameActive = false;
+            Clear_Batch();
+            if (!Read(*LogicalSurface,*pixels)) return false;
+        }
+        unsigned exposed = 0;
+        for (int i=0; i<Width*Height; ++i) {
+            if (bare[i] == expected[i]) continue;
+            if (i%Width == cx+15 || (bare[i]>>16) != (expected[i]>>16) ||
+                (bare[i]&65535) != Background) return false;
+            if (rise[i] >= 4) ++exposed;
+        }
+        std::printf("VXL ramp %d, %02d:00, TMP depth %d: %u exposed uphill pixels\n", ramp, hour, int(useDepth), exposed);
+        if ((exposed != 0) != useDepth || !draw(0.45f)) return false;
+        // A later query must not overwrite the pending draw's depth bytes.
+        Ramp_Receiver(Area, 0);
+        return Check_Submission(device,context,raster,blank,expected,2);
+    };
+    const bool ok = check(1,6,48,false) && check(1,6,48) && check(3,18,48) && check(1,6,10);
+    unit.Locomotion->Force_New_Slope(0);
+    unit.PositionCoord = position;
+    entry = previous;
+    Map.PlayRect = play;
+    TacticalMap->TacPixelX = oldX;
+    TacticalMap->TacPixelY = oldY;
+    ground.ImageData = nullptr;
+    sunLight = saved;
+    return ok;
 }
 
 bool Check_Sun_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
@@ -2104,6 +2208,10 @@ int main(int argc, char** argv)
     grizzly.PrimaryFacing.Set(north);
     grizzly.SecondaryFacing.Set(north);
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, grizzly)) return 1;
+    if (!Check_Ramp_Shadow(*device.Get(), *context.Get(), raster, grizzly)) {
+        std::fputs("VXL ramp shadow failed\n",stderr);
+        return 1;
+    }
     type.NoShadow = false;
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, unit)) return 1;
     if (!Check_Shadow_Batch(*device.Get(), *context.Get(), raster, unit)) {

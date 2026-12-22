@@ -5427,7 +5427,8 @@ std::shared_ptr<const VoxelProjectionInput> Last_Unit_Projection()
     return {owner, &owner->projection};
 }
 
-bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds)
+bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds,
+    std::span<const unsigned char> receiver)
 {
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
     // Projected blends require the lighting table. Unlit RLE stays on the original blitter.
@@ -5439,6 +5440,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
     const bool directional = shadow && dynamicShadowOpacity && !projection.parts.empty()
         && projection.indexTranslation.size()==256;
     if (shadow != (directional || bool(projection.shadow))) return false;
+    if (!receiver.empty() && (!directional || receiver.size() != std::size_t(draw.width) * draw.height)) return false;
     if (draw.zShape || (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
         && (!Is_Warp(draw.mode) || Is_Unlit_Warp(draw.mode))) || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
@@ -5468,7 +5470,15 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         } else YR_VXL_ADD(queue_hits,1);
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
+        // Terrain belongs to this draw, never to the shared VXL pose. The
+        // CPU replay and both GPU shadow paths consume the same row lift.
+        const auto lift = receiver.empty() ? SpriteRasterRow::FlatDepth
+            : Store_Bytes(receiver.data(), unsigned(receiver.size()));
         const auto pushRow = [&](int y, int z) {
+            if (lift != SpriteRasterRow::FlatDepth) {
+                batch.rows.push_back({0, 0, lift + unsigned(y * draw.width), z, 0, 0, unsigned(draw.width)});
+                return;
+            }
             // The parity phase also matches a second blit starting at the bridge seam.
             const unsigned offset = Is_Warp(draw.mode) ? draw.warpOffset ^ (3u * (y & 1)) : 0u;
             batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, z, 0, offset});

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstddef>
+#include <span>
 
 class AnimClass;
 class Matrix3D;
@@ -33,6 +34,8 @@ inline thread_local ShadowReceiver shadowReceiver{};
 struct BuildingProjection;
 // The next receiver query reuses the returned scratch storage.
 ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground,const TerrainClass* caster=nullptr);
+// Clipped, tightly packed TMP lift only. Copy before the next receiver query.
+std::span<const unsigned char> Ramp_Receiver(const Rect& area,int ground);
 struct FactoryArt {
     const ShapeSet* body{};
     const ShapeSet* under{};

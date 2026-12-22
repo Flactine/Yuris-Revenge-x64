@@ -1270,29 +1270,30 @@ static void Receive_On_Prop(const TerrainClass& prop,const TerrainRect& area,int
 	}
 }
 
-ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground,const TerrainClass* caster)
+static const unsigned char* Receiver_Lift(int width,int height,int left,int top,int ground,
+	bool props,const TerrainClass* caster)
 {
 	static thread_local std::vector<unsigned char> lift;
-	const TerrainRect area{left,top,p.width,p.height};
+	const TerrainRect area{left,top,width,height};
 	bool active=false;
 	// Inverse isometric grid, 30 px per difference and 15 per sum. Probe
 	// just the overlapping diamonds up to two levels uphill. No map scan,
 	// terrain readback or per-instance invalidation cache. Flat tiles need
 	// no depth plane. A ramp contributes at most its 900 clipped TMP bytes.
-	const int first=(left-30)/30, last=(left+p.width+30)/30;
-	const int end=(top+p.height+ground+60)/15;
+	const int first=(left-30)/30, last=(left+width+30)/30;
+	const int end=(top+height+ground+60)/15;
 	for (int sum=(top+ground-29)/15;sum<=end;++sum) {
 		for (int diff=first+((first^sum)&1);diff<=last;diff+=2) {
 			const Cell id((sum+diff)/2,(sum-diff)/2);
 			if (!Map.In_Radar(id) || !Map.Is_Valid(id)) continue;
 			const auto& tile=Map[id];
-			if (tile.OccupierPtr && !tile.Is_Shrouded() && !tile.Is_Fogged()) {
+			if (props && tile.OccupierPtr && !tile.Is_Shrouded() && !tile.Is_Fogged()) {
 				const auto* prop=tile.Cell_Terrain();
 				if (prop && prop!=caster && prop->Get_Cell()==id) Receive_On_Prop(*prop,area,ground,lift,active);
 			}
 			if (!tile.Ramp || unsigned(tile.ITType)>=unsigned(IsometricTileTypes.Count())) continue;
 			const int x=30*diff-30, y=15*(sum-tile.Height);
-			if (y>=top+p.height || y+29<=top || tile.Height*15>ground+30) continue;
+			if (y>=top+height || y+29<=top || tile.Height*15>ground+30) continue;
 			const auto* type=IsometricTileTypes[tile.ITType];
 			// Only already rendered tiles can occlude the caster. Never load TMPs here.
 			const auto* set=type ? static_cast<const IsoTileSet*>(type->ImageData) : nullptr;
@@ -1304,9 +1305,9 @@ ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int
 			for (int row=0;row<diamond.bounds.height;++row) {
 				const auto& span=diamond.rows[row];
 				if (!span.pixelCount) continue;
-				if (!active) { lift.assign(p.mask.size(),0); active=true; }
+				if (!active) { lift.assign(width*height,0); active=true; }
 				const int sy=diamond.bounds.y+row;
-				auto* out=lift.data()+(sy-top)*p.width+(diamond.bounds.x-left)+span.firstColumn;
+				auto* out=lift.data()+(sy-top)*width+(diamond.bounds.x-left)+span.firstColumn;
 				const int base=15*sum+30-sy-ground;
 				for (unsigned i=0;i<span.pixelCount;++i) {
 					const int delta=base-depth[span.sourceOffset+i];
@@ -1315,7 +1316,22 @@ ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int
 			}
 		}
 	}
-	return active ? ShadowReceiver{p.mask.data(),lift.data(),p.mask.size()} : ShadowReceiver{};
+	return active ? lift.data() : nullptr;
+}
+
+ShadowReceiver Terrain_Receiver(const BuildingProjection& p,int left,int top,int ground,const TerrainClass* caster)
+{
+	const auto* lift=Receiver_Lift(p.width,p.height,left,top,ground,true,caster);
+	return lift ? ShadowReceiver{p.mask.data(),lift,p.mask.size()} : ShadowReceiver{};
+}
+
+std::span<const unsigned char> Ramp_Receiver(const Rect& area,int ground)
+{
+	const auto* lift=Receiver_Lift(area.Width,area.Height,
+		area.X-TacticalRect.X+TacticalMap->TacPixelX,area.Y-TacticalRect.Y+TacticalMap->TacPixelY,
+		ground,false,nullptr);
+	if (!lift) return {};
+	return {lift,std::size_t(area.Width)*area.Height};
 }
 
 bool Terrain_Shadow(Surface* target,const Rect& clip,const Point2D& point,int adjust,
