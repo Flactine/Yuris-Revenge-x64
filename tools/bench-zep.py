@@ -189,9 +189,15 @@ def present_progress(frames, counters):
             if row[key + "_pending"]:
                 return "pending"
             return "ready" if row[key + "_ready"] else "unknown"
-        return dict(tick=frames[i+1]["tick"], gap_ms=us / 1000, previous=status("prev"),
+        result = dict(tick=frames[i+1]["tick"], gap_ms=us / 1000, previous=status("prev"),
                     two_back=status("older"), extra=row["present_extra"],
                     bake_us=row.get("bake_us"), next_bake_us=counters[i+1].get("bake_us"))
+        # Time in the call belongs to the start of this gap. Work submitted
+        # between it and the next Present is recorded on the following tick.
+        if "present_call_us" in row:
+            result["present_call_ms"] = row["present_call_us"] / 1000
+            result["next_warp_splits"] = counters[i+1].get("warp_splits")
+        return result
     return dict(extra=extra, intervals=len(intervals),
                 slowest=[sample(us, i) for us, i in intervals[:math.ceil(len(intervals) / 100)]])
 
@@ -244,7 +250,7 @@ def vxl_stats(rows, first_tick=1):
     samples = total["gpu_samples"]
     gpu = dict(samples=samples, incomplete=total["gpu_incomplete"])
     if samples:
-        for name in ("scene", "projection", "raster", "terrain", "vehicle", "sprite", "hud", "bloom", "composite", "smaa"):
+        for name in ("scene", "projection", "raster", "terrain", "vehicle", "sprite", "hud", "capture", "resolve", "bloom", "composite", "smaa"):
             if "gpu_" + name + "_us" not in total:
                 continue  # Older captures only recorded scene and projection.
             gpu[name + "_ms"] = round(total["gpu_" + name + "_us"] / (1000 * samples), 3)

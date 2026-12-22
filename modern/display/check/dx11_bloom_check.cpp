@@ -16,6 +16,69 @@ static float Half(unsigned short h)
     return std::ldexp(exponent ? 1.0f + magnitude : magnitude, exponent ? int(exponent) - 15 : -14);
 }
 
+// Compare the complete FP16 texture, including zero regions. Reuse both
+// pyramids while lights move, disappear and reappear at odd frame edges.
+static bool CheckBounds(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr UINT width = 513, height = 273;
+    using Pixel = DirectX::PackedVector::XMHALF4;
+    std::vector<Pixel> pixels(width * height);
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = UINT(pixels.size() * sizeof(Pixel));
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    desc.StructureByteStride = sizeof(Pixel);
+    ComPtr<ID3D11Buffer> input;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(device.CreateBuffer(&desc, nullptr, &input)) ||
+        FAILED(device.CreateShaderResourceView(input.Get(), nullptr, &view))) return false;
+
+    Dx11Bloom full, bounded;
+    ComPtr<ID3D11Texture2D> staging;
+    BloomSettings settings{true};
+    const auto capture = [&](Dx11Bloom& bloom, ScenePlaneRect bounds, std::vector<Pixel>& out) {
+        auto* result = bloom.Build(device, context, *view.Get(), width, height,
+            {0, 0, width, height}, settings, bounds);
+        if (!result) return false;
+        ComPtr<ID3D11Resource> resource;
+        result->GetResource(&resource);
+        constexpr UINT w = (width + 1) / 2, h = (height + 1) / 2;
+        if (!staging) {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = w; td.Height = h;
+            td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+            td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            td.Usage = D3D11_USAGE_STAGING;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device.CreateTexture2D(&td, nullptr, &staging))) return false;
+        }
+        context.CopyResource(staging.Get(), resource.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+        out.resize(w * h);
+        for (UINT y = 0; y < h; ++y)
+            std::memcpy(out.data() + y * w, static_cast<const char*>(map.pData) + y * map.RowPitch, w * sizeof(Pixel));
+        context.Unmap(staging.Get(), 0);
+        return true;
+    };
+    std::vector<Pixel> expected, actual;
+    for (UINT levels : {5u, 3u, 6u, 4u, 5u}) {
+        settings.levels = levels;
+        for (UINT x : {0u, 1u, 222u, 225u, 511u, 512u, 512u, 0u}) {
+            const UINT y = (x * (height - 1)) / (width - 1);
+            pixels[y * width + x] = {x == 511 ? 0.f : 20.f, x == 511 ? 0.f : 3.f, 0.f, 0.f};
+            context.UpdateSubresource(input.Get(), 0, nullptr, pixels.data(), 0, 0);
+            pixels[y * width + x] = Pixel{};
+            if (!capture(full, {}, expected) || !capture(bounded, {x, y, x + 1, y + 1}, actual) ||
+                std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(Pixel))) {
+                std::fprintf(stderr, "FAIL: bounded Bloom levels=%u at %u,%u\n", levels, x, y);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 int main(int argc, char** argv)
 {
     const bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
@@ -23,6 +86,7 @@ int main(int argc, char** argv)
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return hardware ? 77 : 1;
+    if (!CheckBounds(*device.Get(), *context.Get())) return 1;
     Dx11Bloom bloom;
 #ifdef YR_PRECOMPILED_RASTER
     // Match presenter startup and repeat initialization on the same device.

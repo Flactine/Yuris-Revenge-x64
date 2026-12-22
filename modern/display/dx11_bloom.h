@@ -4,6 +4,7 @@
 #include "vxl_benchmark.h"
 #include "vxl_benchmark_gpu.h"
 #include "bloom_settings.h"
+#include "scene_plane_damage.h"
 #include "raster_program.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -22,6 +23,7 @@ class Dx11Bloom {
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
         Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
         UINT width{}, height{};
+        ScenePlaneRect dirty{};
         bool Ensure(ID3D11Device& device, UINT w, UINT h)
         {
             if (texture && width == w && height == h) return true;
@@ -35,6 +37,7 @@ class Dx11Bloom {
                 FAILED(device.CreateShaderResourceView(next.texture.Get(), nullptr, &next.view)) ||
                 FAILED(device.CreateUnorderedAccessView(next.texture.Get(), nullptr, &next.output))) return false;
             next.width = w; next.height = h;
+            next.dirty = {0, 0, w, h}; // Initialize every texel on first use.
             *this = std::move(next);
             return true;
         }
@@ -43,8 +46,21 @@ class Dx11Bloom {
         UINT sourceWidth, sourceHeight, width, height;
         UINT left, top, right, bottom;
         float threshold, knee;
-        UINT stage, padding;
+        UINT stage, origin;
     };
+    // Conservative half-open support, in the destination's texel grid.
+    // The Gaussian taps reach +/- 28/9 texels with linear interpolation.
+    // The tent reads at most two source texels either side of floor(p/2).
+    static ScenePlaneRect Support(ScenePlaneRect r, UINT stage, const Level& dst)
+    {
+        if (stage <= 1)
+            return {r.left / 2, r.top / 2, (r.right + 1) / 2, (r.bottom + 1) / 2};
+        const UINT scale = stage == 2 ? 2 : 1;
+        const UINT x = stage == 4 ? 0 : 4;
+        const UINT y = stage == 3 ? 0 : 4;
+        return {(std::max)(scale * r.left, x) - x, (std::max)(scale * r.top, y) - y,
+            (std::min)(scale * r.right + x, dst.width), (std::min)(scale * r.bottom + y, dst.height)};
+    }
     std::array<Level, 6> down, up;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
@@ -61,7 +77,7 @@ SamplerState linearClamp : register(s0);
 cbuffer Parameters : register(b0) {
     uint2 sourceSize; uint2 size;
     uint4 world;
-    float threshold; float knee; uint stage; uint padding;
+    float threshold; float knee; uint stage; uint origin;
 };
 float3 Seed(uint2 p) {
     if (any(p >= sourceSize) || any(p < world.xy) || any(p >= world.zw)) return 0;
@@ -75,7 +91,7 @@ float3 Seed(uint2 p) {
 }
 [numthreads(8, 8, 1)]
 void Bloom(uint3 thread : SV_DispatchThreadID) {
-    uint2 p = thread.xy;
+    uint2 p = thread.xy + uint2(origin & 65535u, origin >> 16u);
     if (any(p >= size)) return;
     float3 c;
     if (stage == 0) {
@@ -146,12 +162,16 @@ public:
     }
     // The owner discards this processor on device replacement.
     ID3D11ShaderResourceView* Build(ID3D11Device& device, ID3D11DeviceContext& context,
-        ID3D11ShaderResourceView& emission, UINT width, UINT height, const RECT& world, BloomSettings settings)
+        ID3D11ShaderResourceView& emission, UINT width, UINT height, const RECT& world, BloomSettings settings,
+        ScenePlaneRect support = {})
     {
         if (!width || !height || !settings.enabled || !Initialize(device)) return nullptr;
 #ifdef YR_ZEP_BENCHMARK
         VxlBench::StageScope timing(device,context,VxlBench::Stage::Bloom);
 #endif
+        // An absent or invalid bound requests the original full-frame path.
+        if (support.left >= support.right || support.top >= support.bottom ||
+            support.right > width || support.bottom > height) support = {0, 0, width, height};
         const UINT limit = Bloom_Level_Limit(settings.levels);
         UINT count = 0;
         UINT w = width, h = height;
@@ -164,15 +184,28 @@ public:
         context.CSSetConstantBuffers(0, 1, constants.GetAddressOf());
         context.CSSetSamplers(0, 1, sampler.GetAddressOf());
         const auto dispatch = [&](Level& destination, ID3D11ShaderResourceView* seed,
-            ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* detail, UINT sw, UINT sh, UINT stage, UINT radius = 0) {
+            ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* detail, UINT sw, UINT sh, UINT stage) {
+            support = Support(support, stage, destination);
+            // Each coarser level started from the entire detail support,
+            // so doubling that support also covers the detail tap.
+            // Recompute the previous footprint as well. Outside the new
+            // support all inputs there are zero, clearing stale halos without
+            // a separate clear. The unvisited region is already zero.
+            auto area = support;
+            area.Include(destination.dirty);
+            destination.dirty = support;
             Constants data{sw, sh, destination.width, destination.height,
-                UINT(world.left), UINT(world.top), UINT(world.right), UINT(world.bottom), settings.threshold, settings.knee, stage, radius};
+                UINT(world.left), UINT(world.top), UINT(world.right), UINT(world.bottom), settings.threshold, settings.knee, stage, area.left | (area.top << 16)};
             context.UpdateSubresource(constants.Get(), 0, nullptr, &data, 0, 0);
             ID3D11ShaderResourceView* inputs[]{seed, source, detail};
             context.CSSetShaderResources(0, 3, inputs);
             context.CSSetUnorderedAccessViews(0, 1, destination.output.GetAddressOf(), nullptr);
             YR_VXL_ADD(bloom_dispatch,1);
-            context.Dispatch((destination.width + 7) / 8, (destination.height + 7) / 8, 1);
+            const UINT groupsX = (area.right - area.left + 7) / 8;
+            const UINT groupsY = (area.bottom - area.top + 7) / 8;
+            YR_VXL_ADD(bloom_groups, groupsX * groupsY);
+            YR_VXL_ADD(bloom_full_groups, ((destination.width + 7) / 8) * ((destination.height + 7) / 8));
+            context.Dispatch(groupsX, groupsY, 1);
             ID3D11ShaderResourceView* empty[3]{};
             ID3D11UnorderedAccessView* nullOutput = nullptr;
             context.CSSetShaderResources(0, 3, empty);

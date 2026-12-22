@@ -1948,7 +1948,8 @@ bool ReadsCompositeBounds(const SpriteRasterCommand& cmd, const VoxelProjectionI
 
 struct SceneEffectsUsed {
     bool boundedVoxelReads = true;
-    bool sun{}, wet{}, caster{}, emits{};
+    bool sun{}, wet{}, caster{};
+    ScenePlaneRect emitters{};
     UINT hudCount{};
     RasterWork hud{};
     UINT terrainEnd{};
@@ -2032,9 +2033,6 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         // Fold into the required command validation pass. Match the material
         // and mirror predicates in RasterSpan and CompositePixel.
         if (effects) {
-            // Local lights use emission as a gain for RGB565 only. All HDR
-            // sources, including effect lines, require a positive strength.
-            if (command.emission > 0 && command.mode != SceneRasterMode::LocalLight) effects->emits = true;
             if (command.mode == SceneRasterMode::ShadowSprite && (command.tint >> 16)) effects->sun = true;
             if (terrain) {
                 if (&command == input.commands.data() + effects->terrainEnd) {
@@ -2079,6 +2077,11 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y) return false;
+        // Only after validating the extents. Local lights use emission
+        // as a gain for RGB565 only. Blockers cannot create HDR energy.
+        if (effects && command.emission > 0 && command.mode != SceneRasterMode::LocalLight)
+            effects->emitters.Include({UINT(command.x), UINT(command.y),
+                UINT(command.x + command.width), UINT(command.y + command.height)});
         if (command.lightStride && (ordered || command.voxelSlot!=SpriteRasterCommand::NoVoxel ||
             (command.mode!=SceneRasterMode::LitSprite && command.mode!=SceneRasterMode::IndexedSprite) ||
             command.lightStride<unsigned(command.width) ||
@@ -2449,6 +2452,7 @@ struct Dx11SpriteRaster::State {
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
     ComPtr<ID3D11ShaderResourceView> bloomVisibility;
+    ScenePlaneRect emitters{};
     ComPtr<ID3D11Texture2D> scrollScratch;
     bool farDepth = false;
     bool neutralAlpha = false;
@@ -2799,6 +2803,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept
     return state && state->light.ready ? state->light.view.Get() : nullptr;
 }
 
+ScenePlaneRect Dx11SpriteRaster::Emission_Bounds() const noexcept
+{
+    return state && state->light.ready ? state->emitters : ScenePlaneRect{};
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Reflection_View() const noexcept
 {
     return state && state->reflection.ready ? state->reflection.view.Get() : nullptr;
@@ -3020,7 +3029,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     // compositor returns the scene unchanged. Do not publish a previous
     // frame's mask or build the blur pyramid on these frames.
     const bool emission = bloomSettings.enabled.load(std::memory_order_relaxed) &&
-        (effects.emits || bloomSettings.exposure.load(std::memory_order_relaxed) != 1.f ||
+        (effects.emitters.right || bloomSettings.exposure.load(std::memory_order_relaxed) != 1.f ||
             bloomSettings.debug.load(std::memory_order_relaxed)) &&
         batch.EnsurePlane(batch.light, pixels, 8);
     if (emission) {
@@ -3107,7 +3116,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         constants.threadOrigin[1] = groupY * GroupHeight;
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifdef YR_ZEP_BENCHMARK
-        VxlBench::StageScope timing(device,context,VxlBench::Stage::Raster);
+        const bool resolve = last == first + 1 && (Is_Warp(input.commands[first].mode) ||
+            Is_Scene_Effect(input.commands[first].mode));
+        VxlBench::StageScope timing(device, context, resolve ? VxlBench::Stage::Resolve : VxlBench::Stage::Raster);
 #endif
         YR_VXL_ADD(raster_dispatch,1);
         context.Dispatch(RoundUpGroups(area.right, groupPixels) - groupX,
@@ -3262,7 +3273,12 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
             context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
             YR_VXL_ADD(effect_dispatch,1);
-            context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
+            {
+#ifdef YR_ZEP_BENCHMARK
+                VxlBench::StageScope timing(device, context, VxlBench::Stage::Capture);
+#endif
+                context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
+            }
             context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
             context.CSSetShaderResources(12, 1, &nullView);
             context.CSSetShaderResources(11, 1, batch.warpInput.GetAddressOf());
@@ -3306,6 +3322,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
 
     if (FAILED(device.GetDeviceRemovedReason())) return fail(RasterFailure::DeviceRemoved);
     if (!complete) return fail(RasterFailure::Projection);
+    batch.emitters = effects.emitters;
     batch.light.ready = emission;
     batch.water.ready = water;
     batch.hasWaves = waves;

@@ -40,7 +40,7 @@ struct SubmissionProgress {
     }
 };
 
-enum class Stage { Projection, Raster, Bloom, Terrain, Vehicles, Sprites, Hud, Count };
+enum class Stage { Projection, Raster, Bloom, Terrain, Vehicles, Sprites, Hud, Capture, Resolve, Count };
 struct ProjectionTiming {
     static constexpr unsigned MaxRanges = 256;
     Stage stages[MaxRanges]{};
@@ -131,7 +131,11 @@ struct ProjectionTiming {
         row->gpu_vehicle_us += us(Stage::Vehicles);
         row->gpu_sprite_us += us(Stage::Sprites);
         row->gpu_hud_us += us(Stage::Hud);
-        row->gpu_raster_us += us(Stage::Hud) + us(Stage::Raster) + us(Stage::Terrain) + us(Stage::Vehicles) + us(Stage::Sprites);
+        // Resolve is an ordinary raster dispatch, capture was outside the
+        // raster total in earlier logs. Preserve both accounting boundaries.
+        row->gpu_capture_us += us(Stage::Capture);
+        row->gpu_resolve_us += us(Stage::Resolve);
+        row->gpu_raster_us += us(Stage::Resolve) + us(Stage::Hud) + us(Stage::Raster) + us(Stage::Terrain) + us(Stage::Vehicles) + us(Stage::Sprites);
         row->gpu_bloom_us += us(Stage::Bloom);
         row = nullptr;
     }

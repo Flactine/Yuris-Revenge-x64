@@ -280,12 +280,13 @@ int main(int argc, char** argv)
     commands = {cover};
     input.commands = commands;
     if (!raster.Render(*device.Get(), *context.Get(), input) || raster.Emission_View() ||
-        raster.Bloom_Visibility_View()) return 1;
+        raster.Bloom_Visibility_View() || raster.Emission_Bounds().right) return 1;
     Set_Bloom_Settings(emptySettings);
     if (!check(0, "No stale light when the debug mask returns")) return 1;
     Set_Bloom_Settings({true});
     commands = {spark};
-    if (!check(4, "Default ceiling never amplifies unit-range source")) return 1;
+    if (!check(4, "Default ceiling never amplifies unit-range source") ||
+        raster.Emission_Bounds() != ScenePlaneRect{4, 4, 5, 5}) return 1;
     auto limited = Get_Bloom_Settings();
     limited.maxBrightness = 2;
     Set_Bloom_Settings(limited);

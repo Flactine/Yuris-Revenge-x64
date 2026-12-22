@@ -110,9 +110,9 @@ class VxlBenchmarkTests(unittest.TestCase):
         result = bench.vxl_stats([row, second, third])
         self.assertEqual(result["gpu"], dict(samples=2, incomplete=1, scene_ms=6,
                                              projection_ms=3, warm_samples=1, warm_projection_ms=2))
-        timed = bench.vxl_stats([dict(row, gpu_raster_us=1500, gpu_terrain_us=500, gpu_vehicle_us=450, gpu_sprite_us=10, gpu_hud_us=40, gpu_bloom_us=250, gpu_composite_us=1800, gpu_smaa_us=4000),
-                                 dict(second, gpu_raster_us=2500, gpu_terrain_us=250, gpu_vehicle_us=350, gpu_sprite_us=50, gpu_hud_us=80, gpu_bloom_us=0, gpu_composite_us=400, gpu_smaa_us=0),
-                                 dict(third, gpu_raster_us=0, gpu_terrain_us=0, gpu_vehicle_us=0, gpu_sprite_us=0, gpu_hud_us=0, gpu_bloom_us=0, gpu_composite_us=0, gpu_smaa_us=0)])
+        timed = bench.vxl_stats([dict(row, gpu_raster_us=1500, gpu_terrain_us=500, gpu_vehicle_us=450, gpu_sprite_us=10, gpu_hud_us=40, gpu_bloom_us=250, gpu_composite_us=1800, gpu_smaa_us=4000, gpu_capture_us=300, gpu_resolve_us=500),
+                                 dict(second, gpu_raster_us=2500, gpu_terrain_us=250, gpu_vehicle_us=350, gpu_sprite_us=50, gpu_hud_us=80, gpu_bloom_us=0, gpu_composite_us=400, gpu_smaa_us=0, gpu_capture_us=100, gpu_resolve_us=200),
+                                 dict(third, gpu_raster_us=0, gpu_terrain_us=0, gpu_vehicle_us=0, gpu_sprite_us=0, gpu_hud_us=0, gpu_bloom_us=0, gpu_composite_us=0, gpu_smaa_us=0, gpu_capture_us=0, gpu_resolve_us=0)])
         self.assertEqual(timed["gpu"]["raster_ms"], 2)
         self.assertEqual(timed["gpu"]["terrain_ms"], 0.375)
         self.assertEqual(timed["gpu"]["vehicle_ms"], 0.4)
@@ -121,6 +121,8 @@ class VxlBenchmarkTests(unittest.TestCase):
         self.assertEqual(timed["gpu"]["bloom_ms"], 0.125)
         self.assertEqual(timed["gpu"]["composite_ms"], 1.1)
         self.assertEqual(timed["gpu"]["smaa_ms"], 2)
+        self.assertEqual(timed["gpu"]["capture_ms"], 0.2)
+        self.assertEqual(timed["gpu"]["resolve_ms"], 0.35)
         self.assertEqual(timed["gpu"]["scene_ms"], 6)
         self.assertEqual(result["mean_per_tick"]["dispatches"], 7)
         self.assertEqual(result["model_upload_bytes"], 100)
@@ -146,6 +148,10 @@ class VxlBenchmarkTests(unittest.TestCase):
         self.assertEqual(data["extra"], 2)
         self.assertEqual(data["slowest"], [dict(tick=4, gap_ms=51, previous="pending",
                          two_back="unknown", extra=2, bake_us=451, next_bake_us=None)])
+        timed = [dict(r, present_call_us=i * 1500, warp_splits=i) for i, r in enumerate(counters)]
+        tail = bench.present_progress(frames, timed)["slowest"][0]
+        self.assertEqual(tail["present_call_ms"], 3)
+        self.assertEqual(tail["next_warp_splits"], 3)
         frames[2]["present_start_us"] = -1
         self.assertEqual(bench.present_progress(frames, counters)["intervals"], 1)
 

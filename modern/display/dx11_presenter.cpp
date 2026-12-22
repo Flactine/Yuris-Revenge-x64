@@ -31,6 +31,9 @@ HRESULT SubmitFrame(IDXGISwapChain& chain)
         using namespace std::chrono;
         const auto start = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
         const HRESULT status = chain.Present(1, 0);
+#ifdef YR_ZEP_BENCHMARK
+        YR_VXL_ADD(present_call_us, duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() - start);
+#endif
         sample.Submitted(start, status == S_OK);
         return status;
     }
@@ -332,7 +335,8 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     state->bloomWorld = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
     auto* emission = state->spriteRaster.Emission_View();
     state->bloom = emission ? state->bloomProcessor.Build(*state->device.Get(), *state->context.Get(),
-        *emission, scene.width, scene.height, state->bloomWorld, Get_Bloom_Settings()) : nullptr;
+        *emission, scene.width, scene.height, state->bloomWorld, Get_Bloom_Settings(),
+        state->spriteRaster.Emission_Bounds()) : nullptr;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
 #ifdef YR_ZEP_BENCHMARK
