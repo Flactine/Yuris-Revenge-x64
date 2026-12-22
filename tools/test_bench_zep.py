@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import configparser
+import csv
+import hashlib
+import json
 import importlib.util
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("bench_zep", Path(__file__).with_name("bench-zep.py"))
 bench = importlib.util.module_from_spec(spec)
@@ -31,7 +37,7 @@ class VxlBenchmarkTests(unittest.TestCase):
 
     def test_roster(self):
         for scene in bench.SCENES:
-            if scene in ("patrol", "combat"):
+            if scene in ("patrol", "combat", "base", "skirmish", "naval"):
                 continue
             mission = bench.mission(1000, scene)
             rows = [line.split(",") for line in mission.split("[Units]")[1].splitlines() if line]
@@ -191,3 +197,109 @@ class VxlBenchmarkTests(unittest.TestCase):
         result["vxl"]["headings"]["turret"]["observed"] = 1
         with self.assertRaisesRegex(ValueError, "turret rotation"):
             bench.validate(args, result, [None]*65, "")
+
+
+class StandardBenchmarkTests(unittest.TestCase):
+    suite = runpy.run_path(str(Path(__file__).with_name("bench-suite.py")))
+
+    def test_prepare_never_launches(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as launch, \
+                mock.patch("sys.argv", ["bench-suite.py", "--output", tmp]):
+            self.suite["main"]()
+            launch.assert_not_called()
+            folder, = Path(tmp).iterdir()
+            cases = list(self.suite["matrix"](None, 1))
+            self.assertEqual(len(cases), 10)
+            self.assertEqual([row["quality"] for row in self.suite["matrix"](["S4"], 2)],
+                             ["off", "full", "full", "off"])
+            for case in cases:
+                directory = folder / f"{case['case']}-{case['quality']}"
+                cfg = configparser.ConfigParser()
+                cfg.read([directory / "ra2md.ini", directory / "spawn.ini"])
+                self.assertEqual(cfg["Settings"]["GameSpeed"], "1")
+                self.assertEqual(cfg["Video"]["ScreenWidth"], "1920")
+                self.assertEqual(cfg["Video"]["ScreenHeight"], "1080")
+                full = case["quality"] == "full"
+                for option in ("Bloom", "Daylight", "DynamicWater", "Water.Reflections",
+                               "DynamicLighting", "DynamicBuildingShadows", "SMAA"):
+                    self.assertEqual(cfg.getboolean("Video", option), full)
+                for option in ("Terrain.AO", "Terrain.Relief", "Voxel.Gloss", "CloudShadow"):
+                    self.assertEqual(cfg.getfloat("Video", option) > 0, full)
+                mission = directory / "ZEPBENCH.MAP"
+                if case["case"] == "S3":
+                    self.assertFalse(mission.exists())
+                    self.assertEqual(cfg["Settings"]["Scenario"], "XMP27T8.MAP")
+                    self.assertEqual(cfg["Settings"]["AIPlayers"], "7")
+                    self.assertEqual(list(cfg["SpawnLocations"].values()), list("01234567"))
+                    continue
+                cfg.read(mission)
+                units = [value.split(",") for value in cfg["Units"].values()]
+                self.assertEqual(len(units), 24 if case["case"] == "S4" else case["count"])
+                self.assertEqual(len({tuple(row[3:5]) for row in units}), len(units))
+                if case["case"] == "S1":
+                    self.assertEqual(len(cfg["Structures"]), 6)
+                if case["case"] == "S4":
+                    for i, owner in enumerate(("Russians", "Americans")):
+                        self.assertEqual([r[4] for r in units if r[0] == owner and r[1] == "ZEP"
+                                          and int(r[3]) == 186 + i*28], list(map(str, range(189, 212, 2))))
+
+    def test_inactive_scenes_rejected(self):
+        base = [dict(tick=0, live=16, buildings=6, mobiles=16),
+                dict(tick=1200, placed=1, buildings=7, mobiles=19)]
+        ai = [dict(tick=0, ai=8, buildings=64, mobiles=48), dict(tick=1200)]
+        sea = [dict(tick=0, ships=48, live=72, red_live=36, blue_live=36, flying_zeps=0,
+                    red_hp=6000, blue_hp=6000),
+               dict(tick=900, orders=72, flying_zeps=8, red_shots=2, blue_shots=2, red_hp=4500, blue_hp=4000)]
+        for scene, rows, index, field in (("base", base, 1, "placed"), ("skirmish", ai, 0, "ai"),
+                                          ("naval", sea, 1, "blue_shots")):
+            bench.validate_standard(scene, rows, rows[-1]["tick"])
+            rows[index][field] = 0
+            with self.assertRaises(ValueError):
+                bench.validate_standard(scene, rows, rows[-1]["tick"])
+
+    def test_effects_require_telemetry(self):
+        line = ("process: fps=60 target=60 bloom=1 water=1 reflections=0.55 local_lights=1 daylight=1 "
+                "shadows=1 relief=0.50 terrain_ao=0.50 clouds=0.35 voxel_gloss=0.50 smaa=1")
+        bench.validate_quality("full", line)
+        for invalid in ("", line.replace("target=60", "target=30"), line.replace("smaa=1", "smaa=0")):
+            with self.assertRaises(ValueError):
+                bench.validate_quality("full", invalid)
+
+    def test_status_and_safety_limits(self):
+        row = self.suite["result_row"]
+        cases = list(self.suite["matrix"](None, 1))
+        display = bench.stats([16667] * 1000, "intervals")
+        report = dict(status="finished", overall=dict(display=display), process=dict(gpu="test"))
+        self.assertEqual(row(cases[0], report)["status"], "within-target")
+        self.assertEqual(row(cases[-1], report)["status"], "stress-only")
+        display.update(bench.stats([16667] * 998 + [50001, 50001], "intervals"))
+        self.assertEqual(display["over_50ms_pct"], .2)
+        self.assertEqual(row(cases[0], report)["status"], "below-target")
+        report["overall"] = {}
+        self.assertEqual(row(cases[0], report)["status"], "incomplete")
+        report["status"] = "FPS limit"
+        self.assertEqual(row(cases[-1], report)["status"], "FPS limit")
+
+    def test_changed_checkpoints_invalidate_all_rounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "ra2md.mix").touch()
+            driver = folder / "test.exe"
+            driver.write_bytes(b"flying_zeps")
+            digest = hashlib.sha256(driver.read_bytes()).hexdigest()
+            (folder / "test.exe.verified.sha256").write_text(digest)
+            args = SimpleNamespace(exe=driver, game=folder, gpu="power-saving", expect_gpu="test")
+            samples = iter([16, 17, 16, 16])
+
+            def fake_driver(cmd, **kwargs):
+                out = Path(cmd[cmd.index("--output")+1]) / "synthetic"
+                out.mkdir()
+                report = dict(status="finished", exe_sha256=digest, checkpoints=[dict(live=next(samples))],
+                              overall=dict(display=bench.stats([16667]*100, "intervals")), process=dict(gpu="test"))
+                (out / "summary.json").write_text(json.dumps(report))
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch("subprocess.run", side_effect=fake_driver):
+                self.suite["run"](args, folder, self.suite["matrix"](["S1"], 2))
+            with (folder / "results.csv").open(encoding="utf-8-sig") as stream:
+                self.assertEqual([r["status"] for r in csv.DictReader(stream)], ["not-comparable"] * 4)

@@ -3,12 +3,17 @@
 #include "unit.h"
 #include "unittype.h"
 #include "event.h"
+#include "builtype.h"
+#include "factory.h"
+#include "houstype.h"
+#include "isotype.h"
+#include "game/zone_graph.h"
 #include <vector>
 
 extern Rect TacticalDimensions;
 
 namespace ZepBenchmark {
-enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed, Patrol, Combat };
+enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed, Patrol, Combat, Base, Skirmish, Naval };
 constexpr int PatrolLeg = 128;
 struct Vehicle {
     TargetClass id;
@@ -21,12 +26,13 @@ struct Side {
 };
 struct Sample {
     int tick, live, airborne, cruising, moved, inView, issued, advanced, returned;
+    int buildings{}, mobiles{}, ai{}, shipCount{}, zeps{}, placed{};
     Side sides[2]{};
 };
 // Only the isolated combat map sets these pointers. Count projectiles
 // actually returned by Fire_At, never orders, turret motion or muzzle art.
 struct CombatTick {
-    HouseClass const* owners[2]{};
+    HouseClass* owners[2]{};
     Side sides[2]{};
     int tick{};
 };
@@ -58,10 +64,75 @@ struct Run {
     std::vector<LONGLONG> timestamps;
     std::vector<Sample> samples;
 
+    int placed = 0;
+    bool Battle() const { return scenario == Combat || scenario == Naval; }
+
+    // The ship lane must exist before Unlimbo. The two dry banks hold the
+    // preplaced jumpjets. Rebuild connectivity once, outside the sample.
+    bool Sea() {
+        const auto water=IsometricTileTypeClass::WaterSet;
+        if (unsigned(water)>=unsigned(IsometricTileTypes.Count()) ||
+            !IsometricTileTypes[water]->Is_Tile_Index_Valid(0,true)) return false;
+        for (int x=188;x<=212;++x) for (int y=160;y<=240;++y) {
+            const Cell c(x,y);
+            auto& tile=Map[c];
+            tile.ITType=water;
+            tile.SubTile=0;
+            tile.Recalc_Attributes();
+            if (tile.Land!=LAND_WATER) return false;
+            tile.Recalc_Passability();
+            Map.CellZones[Map.Get_Cell_Zone_Index(c)].Passability=tile.Passability;
+        }
+        YR::Navigation::InvalidateTerrain();
+        Map.Zone_Reset();
+        Map.Reset_All_Subzones();
+        const auto destroyer=UnitTypeClass::From_Name("DEST");
+        const auto aegis=UnitTypeClass::From_Name("AEGIS");
+        if (unsigned(destroyer)>=unsigned(UnitTypes.Count()) || unsigned(aegis)>=unsigned(UnitTypes.Count())) return false;
+        for (int side : {-1,1}) for (int i=0;i<24;++i) {
+            const Cell pos(200+side*(6+3*(i/12)),189+2*(i%12));
+            auto* type=UnitTypes[i>=12 && i%3==0 ? aegis : destroyer];
+            auto* ship=type->Create_One_Of(side<0 ? PlayerPtr : combat.owners[1]);
+            if (!ship || !ship->Unlimbo(pos.As_Coord(Map.Get_Height_GL(pos)),side<0 ? DIR_E : DIR_W)) {
+                delete ship;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Submit normal factory requests and place finished buildings. A missed
+    // placement or blocked exit cannot count as production in the report.
+    void Produce() {
+        const auto station=BuildingTypeClass::From_Name("NAPOWR");
+        const auto tank=UnitTypeClass::From_Name("HTNK");
+        if (unsigned(station)>=unsigned(BuildingTypes.Count()) || unsigned(tank)>=unsigned(UnitTypes.Count())) return;
+        auto line=[&](RTTIType type,int id,int category,Cell where) {
+            auto* factory=PlayerPtr->Fetch_Factory(type,false,category);
+            if (!factory || !factory->Get_Object()) {
+                if (PlayerPtr->Begin_Production(type,id,false,false)==PROD_OK) ++orders;
+            } else if (factory->Has_Completed() && PlayerPtr->Place_Object(type,id,false,where) &&
+                type==RTTI_BUILDINGTYPE) ++placed;
+        };
+        if (placed<4) line(RTTI_BUILDINGTYPE,station,BuildingTypes[station]->BuildCat,Cell(193+3*placed,201));
+        line(RTTI_UNITTYPE,tank,0,CELL_NONE);
+    }
+
     void SampleFleet(int tick) {
         Sample s{tick};
         s.issued = orders;
-        if (scenario == Combat) {
+        s.placed = placed;
+        if (scenario==Base || scenario==Skirmish) {
+            // Read maintained counts for the eight slots, not a scan of the armies.
+            for (int i=0;i<Houses.Count();++i) {
+                const auto* h=Houses[i];
+                if (!h || !h->Class || h->Class->IsMultiplayPassive || h->IsDefeated) continue;
+                s.ai+=!h->Is_Human_Player();
+                s.buildings+=h->CurBuildings;
+                s.mobiles+=h->CurUnits+h->CurInfantry+h->CurAircraft;
+            }
+        }
+        if (Battle()) {
             s.sides[0] = combat.sides[0];
             s.sides[1] = combat.sides[1];
         }
@@ -73,10 +144,14 @@ struct Run {
             const Coord pos = unit->Get_Coord();
             const int height = unit->HeightAGL;
             ++s.live;
+            if (scenario==Naval) {
+                if (unit->Class->Naval) ++s.shipCount;
+                else if (height>0) ++s.zeps;
+            }
             s.airborne += height > 0;
             s.cruising += height >= 750; // stock ZEP, in leptons
             s.moved += pos.X != entry.start.X || pos.Y != entry.start.Y;
-            if (scenario == Combat) {
+            if (Battle()) {
                 const int team = unit->House == PlayerPtr ? 0 : 1;
                 auto& side = s.sides[team];
                 ++side.live;
@@ -103,7 +178,7 @@ struct Run {
         samples.push_back(s);
     }
 
-    void Begin() {
+    bool Begin() {
         start = Frame;
         QueryPerformanceFrequency(&hz);
         char fps[8]{};
@@ -114,21 +189,22 @@ struct Run {
         samples.reserve(6 + duration / 64);
         counters.resize(duration);
         orderTicks.resize(duration);
-        char mode[8]{};
-        const auto n = GetEnvironmentVariableA("YR_ZEP_BENCH_SCENE",mode,sizeof(mode));
-        if (n == 1 && mode[0] >= '0' && mode[0] <= '7') scenario = Scenario(mode[0]-'0');
         const auto type = UnitTypeClass::From_Name(scenario == Takeoff ? "ZEP" : "HTNK");
-        if (type == UNIT_NONE) return;
-        if (scenario == Combat) {
-            combat.owners[0] = PlayerPtr;
-            Map.Reveal_The_Map(PlayerPtr);
+        if (type == UNIT_NONE) return false;
+        if (Battle()) combat.owners[0] = PlayerPtr;
+        if (scenario==Naval) {
+            for (int i=0;i<Houses.Count();++i)
+                if (Houses[i] && !_stricmp(Houses[i]->IniName,"Americans")) combat.owners[1]=Houses[i];
+            if (!combat.owners[1] || !Sea()) return false;
         }
+        if (Battle() || scenario==Base) Map.Reveal_The_Map(PlayerPtr);
+        if (scenario==Skirmish) { SampleFleet(0); return true; }
         // One pass over preplaced units before timing. Preserve map order.
         fleet.reserve(Units.Count());
         for (int i = 0; i < Units.Count(); ++i) {
             auto* unit = Units[i];
             if (unit->IsInLimbo) continue;
-            if (scenario == Combat) {
+            if (Battle()) {
                 if (unit->House != PlayerPtr) {
                     if (!unit->House || _stricmp(unit->House->IniName, "Americans") ||
                         unit->House->Is_Ally(PlayerPtr) || PlayerPtr->Is_Ally(unit->House)) continue;
@@ -142,6 +218,7 @@ struct Run {
                 fleet.push_back({TargetClass(unit), unit->Get_Coord()});
         }
         SampleFleet(0);
+        return true;
     }
 
     // Synthetic pose load, not a navigation benchmark. Use the same 32
@@ -168,11 +245,13 @@ struct Run {
         // packet batching and give each vehicle a distinct destination.
         for (const auto& entry : fleet) {
             const Cell origin = entry.start.As_Cell();
-            if (scenario == Combat) {
+            if (Battle()) {
                 auto* unit = entry.id.As_Unit();
                 if (!unit || !unit->House) continue;
-                const int step = unit->House == PlayerPtr ? 12 : -12;
-                const Cell goal(origin.X + step, origin.Y + step);
+                // Jumpjets need a valid landing cell on the opposite bank.
+                const int distance = scenario == Naval && !unit->Class->Naval ? 28 : 12;
+                const int step = unit->House == PlayerPtr ? distance : -distance;
+                const Cell goal(origin.X + step, origin.Y + (scenario==Naval ? 0 : step));
                 EventClass attack(unit->House->HeapID, entry.id, MISSION_ATTACK_MOVE,
                     TargetClass(), TargetClass(goal), TargetClass());
                 attack.Execute();
@@ -203,7 +282,7 @@ struct Run {
             windowStart = now;
         }
         if (slow || tick == duration || tick == 1 || tick == 30 || tick == 125 || tick == 160 ||
-            (scenario == Combat && tick % 64 == 0) ||
+            (scenario >= Combat && tick % 64 == 0) ||
             (scenario == Patrol && tick % PatrolLeg == 0))
             SampleFleet(tick);
         if (window || tick == duration || tick == 1 || tick == 160) Write(tick);
@@ -226,17 +305,19 @@ struct Run {
         fclose(file);
         if (fopen_s(&file, "zep-checkpoints.csv", "w")) return;
         fprintf(file, "tick,live,airborne,at_750,moved_xy,in_view,orders,advanced,returned");
-        if (scenario == Combat)
+        if (Battle())
             fprintf(file, ",red_live,red_advanced,red_hp,red_shots,red_first,red_last,blue_live,blue_advanced,blue_hp,blue_shots,blue_first,blue_last");
+        if (scenario>=Base) fprintf(file,",buildings,mobiles,ai,ships,flying_zeps,placed");
         fputc('\n', file);
         for (const auto& s : samples) {
             fprintf(file, "%d,%d,%d,%d,%d,%d,%d,%d,%d", s.tick, s.live, s.airborne, s.cruising,
                 s.moved, s.inView, s.issued, s.advanced, s.returned);
-            if (scenario == Combat) {
+            if (Battle()) {
                 for (const auto& side : s.sides)
                     fprintf(file, ",%d,%d,%d,%d,%d,%d", side.live, side.advanced, side.health,
                         side.shots, side.firstShot, side.lastShot);
             }
+            if (scenario>=Base) fprintf(file,",%d,%d,%d,%d,%d,%d",s.buildings,s.mobiles,s.ai,s.shipCount,s.zeps,s.placed);
             fputc('\n', file);
         }
         fclose(file);
@@ -244,16 +325,33 @@ struct Run {
 };
 
 bool Tick() {
-    if (Session.Type != GAME_NORMAL || Session.Play || !YR::Spawn::Enabled() ||
-        !Scen || !PlayerPtr || _stricmp(Scen->ScenarioName, "ZEPBENCH.MAP")) return false;
+    if (Session.Play || !YR::Spawn::Enabled() || !Scen || !PlayerPtr) return false;
     static Run run;
+    static int warmUntil=-1;
     if (run.start < 0) {
         char value[16]{};
         const DWORD length = GetEnvironmentVariableA("YR_ZEP_BENCH_FRAMES", value, sizeof(value));
         if (!length || length >= sizeof(value)) return false;
         run.duration = atoi(value);
         if (run.duration < 30 || run.duration > 1200) return false;
-        run.Begin();
+        char mode[8]{};
+        const auto n=GetEnvironmentVariableA("YR_ZEP_BENCH_SCENE",mode,sizeof(mode));
+        if (!n || n >= sizeof(mode)) return false;
+        char* end = nullptr;
+        const long scene = strtol(mode, &end, 10);
+        if (*end || scene < Takeoff || scene > Naval) return false;
+        run.scenario = Scenario(scene);
+        if (run.scenario==Skirmish) {
+            if (Session.Type!=GAME_SKIRMISH || _stricmp(Scen->ScenarioName,"XMP27T8.MAP")) return false;
+            if (warmUntil<0) {
+                PlayerPtr->AI_Takeover();
+                PlayerPtr->IsBaseBuilding=PlayerPtr->IsStarted=true;
+                Map.Reveal_The_Map(PlayerPtr);
+                warmUntil=Frame+7200;
+            }
+            if (Frame<warmUntil) return false;
+        } else if (Session.Type!=GAME_NORMAL || _stricmp(Scen->ScenarioName,"ZEPBENCH.MAP")) return false;
+        if (!run.Begin()) { YR::DebugLog::Write("Benchmark setup failed"); return true; }
     }
     const int tick = Frame - run.start;
     if (tick != int(run.timestamps.size())) return false; // repeated message pumps
@@ -267,11 +365,15 @@ bool Tick() {
         combat = {};
         return true;
     }
-    if (run.scenario == Combat) combat.tick = tick + 1;
+    if (run.Battle()) combat.tick = tick + 1;
     VxlBench::current = &run.counters[tick];
     LARGE_INTEGER begin, end;
     QueryPerformanceCounter(&begin);
-    if (run.scenario != Takeoff && run.scenario != Patrol && run.scenario != Combat) {
+    if (run.scenario==Base) {
+        if (!(tick%8)) run.Produce();
+    } else if (run.scenario==Skirmish) {
+        // All production, target selection and movement belong to the native AI.
+    } else if (run.scenario != Takeoff && run.scenario != Patrol && !run.Battle()) {
         run.Pose(tick);
         QueryPerformanceCounter(&end);
         VxlBench::current->pose_setup_us = (end.QuadPart-begin.QuadPart)*1000000/run.hz.QuadPart;
