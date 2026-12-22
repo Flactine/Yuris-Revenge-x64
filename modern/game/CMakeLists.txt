@@ -128,7 +128,7 @@ set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/yr_game_x64-$<CONFIG>.objects"
     CONTENT "$<JOIN:$<FILTER:$<TARGET_OBJECTS:yr_game_x64>,INCLUDE,[.]obj$>,\n>\n")
 
-# Compile the same SM5 programs as the standalone checks, once per build.
+# Compile the same SM4/SM5 programs as the standalone checks, once per build.
 # Keep the tool out of the shipped game directory and isolate configurations.
 add_executable(yr_build_raster_shaders EXCLUDE_FROM_ALL
     ../display/build_raster_shaders.cpp
@@ -193,7 +193,7 @@ target_include_directories(yr_game_x64 PRIVATE
 target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     kernel32 user32 gdi32 winmm ole32 oleaut32 uuid comsuppw comctl32
     shell32 advapi32 version ws2_32 wsock32 iphlpapi dxguid dsound imm32
-    d3d11 dxgi d3dcompiler dwrite)
+    d3d11 dxgi dwrite)
 
 set(YR_PHOBOS_DIR "" CACHE PATH "Opt in to a joint build with this Phobos checkout")
 if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
@@ -209,7 +209,7 @@ if(BUILD_TESTING)
     yr_use_game_raster(yr_game_raster_check)
     target_compile_features(yr_game_raster_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_game_raster_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(yr_game_raster_check PRIVATE d3d11 dxgi d3dcompiler)
+    target_link_libraries(yr_game_raster_check PRIVATE d3d11 dxgi)
     add_test(NAME yr_game_raster_warp COMMAND yr_game_raster_check warp)
     add_test(NAME yr_game_raster_hardware COMMAND yr_game_raster_check hardware)
     set_tests_properties(yr_game_raster_hardware PROPERTIES SKIP_RETURN_CODE 77)

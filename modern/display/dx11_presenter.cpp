@@ -327,6 +327,7 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     state->sceneWidth = scene.width;
     state->sceneHeight = scene.height;
     state->water = scene.water;
+    state->water.enabled = state->spriteRaster.Has_Waves();
     const auto world = scene.planes.world;
     state->bloomWorld = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
     auto* emission = state->spriteRaster.Emission_View();

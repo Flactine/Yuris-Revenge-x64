@@ -14,6 +14,9 @@ struct Smaa {
     Microsoft::WRL::ComPtr<ID3D11SamplerState> linear, point;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> area, distances;
     Microsoft::WRL::ComPtr<ID3D11Buffer> dimensions;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mark, test;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> stencil;
+    void PrepareStencil(ID3D11Device& device);
     UINT width{}, height{};
     bool attempted{}, ready{};
     bool Initialize(ID3D11Device& device);

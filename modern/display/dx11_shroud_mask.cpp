@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "display_program.h"
 #include "vxl_benchmark.h"
 #include "dx11_shroud_mask.h"
 
-#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -53,75 +53,28 @@ static_assert(static_cast<unsigned>(Operation::Replace) == 0 &&
     static_cast<unsigned>(Operation::Copy) == 3 && static_cast<unsigned>(Operation::Light) == 4 &&
     static_cast<unsigned>(Operation::TileLight) == 5);
 
-constexpr char MaskShader[] = R"(
-struct Command { uint4 rect; uint4 source; };
-cbuffer DispatchSize : register(b0) { uint jobCount; uint3 padding; };
-StructuredBuffer<uint4> jobs : register(t0);
-StructuredBuffer<uint2> links : register(t1);
-StructuredBuffer<Command> commands : register(t2);
-Buffer<uint> pixels : register(t3);
-RWTexture2D<uint> mask : register(u0);
-
-[numthreads(16, 16, 1)]
-void Main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
-    uint id = group.x + 1024 * group.y;
-    if (id >= jobCount) return;
-
-    uint4 job = jobs[id];
-    uint2 position = job.xy + thread.xy;
-    uint alpha = 0;
-    bool changed = false;
-    for (uint link = job.z; link != 0xffffffffu; link = links[link].y) {
-        Command cmd = commands[links[link].x];
-        uint2 local = position - cmd.rect.xy;
-        if (any(local >= cmd.rect.zw)) continue;
-        if (cmd.source.w == 2u) {
-            alpha = cmd.source.z;
-        } else {
-            uint pixel = pixels[cmd.source.x + local.x + local.y * cmd.source.y];
-            if (cmd.source.w == 0u || cmd.source.w == 3u) {
-                if (cmd.source.w == 0u && pixel == 0xfeu) continue;
-                alpha = pixel;
-            } else if (cmd.source.w == 1u) {
-                if (pixel > 127u) continue;
-                if (!changed) alpha = mask[position];
-                alpha = (uint)max((int)(alpha + pixel) - 127, 0);
-            } else {
-                if (cmd.source.w == 5u) {
-                    uint x = cmd.source.z % 60u + local.x;
-                    uint y = cmd.source.z / 60u + local.y;
-                    uint radius = 2u * min(y, 30u - y);
-                    if (x < 30u - radius || x >= 30u + radius) continue;
-                }
-                if (!changed) alpha = mask[position];
-                alpha = min(255u, pixel * alpha / 127u);
-            }
-        }
-        changed = true;
-    }
-    if (changed) mask[position] = alpha;
-}
-)";
-
 // Recreating a mask after a lost surface must not recompile the shader
 // on the presentation path. Only the bytecode is device independent.
-HRESULT MaskBytecode(ComPtr<ID3DBlob>& code)
+HRESULT MaskBytecode(Programs::Code& code)
 {
+#ifdef YR_PRECOMPILED_RASTER
+    return code.Load(Programs::ShroudCS);
+#else
     static std::mutex mutex;
-    static ComPtr<ID3DBlob> cached;
+    static Programs::Code cached;
     std::lock_guard guard(mutex);
     if (!cached) {
 #ifdef YR_DX11_SHROUD_CHECK
         ++shroudCompiles;
 #endif
-        const auto hr = D3DCompile(MaskShader, sizeof(MaskShader) - 1, "shroud mask", nullptr, nullptr,
-            "Main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr);
+        const auto hr = code.Load(Programs::ShroudCS);
         if (FAILED(hr)) return hr;
         cached = code;
     } else {
         code = cached;
     }
     return S_OK;
+#endif
 }
 
 struct InputBuffer {
@@ -224,10 +177,10 @@ struct Dx11ShroudMask::State {
 
     HRESULT Initialize(unsigned short value)
     {
-        ComPtr<ID3DBlob> code;
+        Programs::Code code;
         HRESULT hr = MaskBytecode(code);
         if (FAILED(hr)) return hr;
-        hr = device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+        hr = device->CreateComputeShader(code.data(), code.size(), nullptr,
             shader.GetAddressOf());
         if (FAILED(hr)) return hr;
         hr = CreatePlane(active);

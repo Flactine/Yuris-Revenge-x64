@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
+#ifdef YR_PRECOMPILED_RASTER
+#include "../display_program.h"
+#endif
 #include "../dx11_sprite_raster.h"
 #include "../lighting_controls.h"
 #include "../building_shadow.h"
@@ -10,6 +13,10 @@
 #include <vector>
 
 namespace YR::Display {
+struct FrameCheck {
+    static auto& Stencil(Dx11FrameRenderer& renderer) { return renderer.smaa.stencil; }
+    static auto& Dry(Dx11FrameRenderer& renderer) { return renderer.dryPixelShader; }
+};
 void Set_Raster_Span_Check(void (*observe)(UINT) noexcept) noexcept;
 }
 
@@ -151,6 +158,24 @@ int main(int argc, char** argv)
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return hardware ? 77 : 1;
+#ifdef YR_PRECOMPILED_RASTER
+    // Exercise the same bytecode lookup as the EXE, including optional layers
+    // that this offscreen scene never draws. Reject a key of the wrong stage.
+    auto verify = [&](const Programs::Program& program, const char* profile) {
+        Programs::Code code;
+        if (FAILED(code.Load(program)) || !code) return false;
+        switch (*profile) {
+        case 'v': return SUCCEEDED(device->CreateVertexShader(code.data(), code.size(), nullptr, nullptr));
+        case 'p': return SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, nullptr));
+        case 'c': return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, nullptr));
+        default: return false;
+        }
+    };
+#define YR_PROGRAM(name, src, entry, profile, ...) CHECK(verify(Programs::name, profile));
+#include "../display_programs.inc"
+#undef YR_PROGRAM
+    CHECK(RasterBytecode("MissingProgram").empty());
+#endif
     Dx11FrameRenderer renderer;
     Dx11SpriteRaster raster;
     CHECK(SUCCEEDED(renderer.Initialize(*device.Get())));
@@ -205,6 +230,7 @@ int main(int argc, char** argv)
         if (camera.surface.Ground() && !raster.Water_View()) return false;
         if (!camera.NeedsPlane() && raster.Water_View()) return false;
         if (raster.Reflection_View() && (!raster.Water_View() || camera.reflection <= 0)) return false;
+        camera.enabled = raster.Has_Waves();
         if (!renderer.Draw_Sprite_Scene(*context.Get(), *view.Get(), w, h, *scene, w, h, {}, nullptr, world,
                 0, nullptr, 1, 0, nullptr, raster.Water_View(), camera, raster.Reflection_View())) return false;
         context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -348,6 +374,16 @@ int main(int argc, char** argv)
     // fringe must look identical, while new CPU pixels remain untouched.
     input.commands=std::span(&draws[1],1);
     CHECK(capture(detail,waves));
+    {
+        // Water enabled on a dry frame must retain ground detail. Compare
+        // against the general shader with the same scene and material plane.
+        auto dry = detail;
+        dry.enabled = true;
+        CHECK(capture(dry,pan) && !raster.Has_Waves() && raster.Water_View() && pan == waves);
+        auto shader = std::move(FrameCheck::Dry(renderer));
+        CHECK(shader && capture(dry,off) && off == pan);
+        FrameCheck::Dry(renderer) = std::move(shader);
+    }
     for (unsigned y=0;y<h;++y) std::fill_n(background.data()+y*w,32,0x2210);
     draws[1].voxelY=SpriteRasterCommand::MaterializedLight;
     CHECK(draws[1].Light_Only() && capture(detail,pan) && pan==waves);
@@ -441,6 +477,12 @@ int main(int argc, char** argv)
         CHECK(pan[j*w+w-1]==off[j*w+w-1]);
     }
     CHECK(blended);
+    {
+        auto stencil = std::move(FrameCheck::Stencil(renderer));
+        std::vector<unsigned> fullSearch;
+        CHECK(stencil && capture(detail,fullSearch) && fullSearch == pan);
+        FrameCheck::Stencil(renderer) = std::move(stencil);
+    }
     // Search must replace prior non-zero weights even when this frame is flat.
     input.commands = std::span(&draws[0], 1);
     CHECK(capture(detail,pan) && capture({},off) && pan == off);
@@ -861,10 +903,19 @@ int main(int argc, char** argv)
         CHECK(capture(mixed,reference) && !terrainPasses);
         input.commands = draws;
         input.planes.terrain = {21, unsigned(rows.size()), unsigned(bytes.size()), unsigned(tables.size()), 4, 11};
-        CHECK(capture(mixed,off) && terrainPasses == 1 && off == reference);
+        CHECK(capture(mixed,off) && terrainPasses == 1 && raster.Has_Waves() && off == reference);
         CHECK(capture(mixed,off) && off == reference); // seed
         CHECK(capture(mixed,off) && off == reference); // replay tags, not foreground
+        // Change visibility under cached water without changing the TMP
+        // prefix. Old wave tags must disappear immediately and stay gone.
+        for (unsigned y=128; y<192; ++y) std::fill_n(alpha.data()+y*w+80,64,0);
+        CHECK(capture(mixed,off) && off != reference);
+        CHECK(capture(mixed,reference) && reference == off);
         input.planes.terrain = {};
+        input.commands = generic;
+        CHECK(capture(mixed,reference) && reference == off);
+        for (unsigned y=128; y<192; ++y) std::fill_n(alpha.data()+y*w+80,64,127);
+        input.commands = draws;
         Set_Raster_Span_Check(nullptr);
     }
     CHECK(capture(mixed,off) && off!=reflected);

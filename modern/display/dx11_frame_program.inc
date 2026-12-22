@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "dx11_bloom_color_shader.inc"
+R"(
+#ifdef DRY_SCENE
+#define SPRITE_SCENE 1
+#endif
+#ifdef SPRITE_SCENE
+StructuredBuffer<uint> packedScene : register(t0);
+Texture2D<float4> bloomImage : register(t1);
+)"
+#include "dx11_emission_shader.inc"
+R"(
+StructuredBuffer<uint2> emissionMask : register(t2);
+Texture2D<uint> bloomVisibility : register(t3);
+StructuredBuffer<uint> waterPlane : register(t4);
+Texture2D<float4> groundField : register(t5);
+StructuredBuffer<uint> reflectionRows : register(t6);
+SamplerState groundWrap : register(s0);
+SamplerState bloomClamp : register(s1);
+cbuffer BloomParameters : register(b1) {
+    uint4 bloomWorld;
+    float bloomIntensity; float bloomExposure; uint bloomDebug; uint bloomEnabled;
+    uint hasBloomVisibility; uint waterEnabled; int2 waterOrigin;
+    float waterTime; float waveStrength; float reflectionStrength; uint daylight;
+    float relief; float occlusion; float cloudStrength; float cloudTime;
+    float2 sunRay; float sunlight; float pad;
+};
+#else
+Texture2D<float> frame : register(t0);
+#endif
+cbuffer FrameViewport : register(b0) {
+    uint2 frameSize;
+    uint2 viewportOrigin;
+    uint2 viewportSize;
+    uint2 logicalSize;
+    uint2 worldOrigin;
+    uint2 worldSize;
+    uint2 sourceWorldSize;
+    uint2 outside;
+    uint2 cropOrigin;
+    uint2 cropSize;
+    uint shift;
+    uint panelWidth;
+    uint panelHeight;
+#ifdef HUD_LAYER
+    uint backdropOpacity;
+#else
+    uint smoothDownscale;
+#endif
+    uint2 imageOrigin;
+    uint2 imageSize;
+    int2 shake;
+};
+// A sliding steel insert. Texture coordinates follow the leading rail, so
+// revealing another column never stretches the visible part of the plate.
+float4 Steel(uint x, uint y) {
+    uint edge = min(x, panelWidth - 1u - x);
+    if (edge == 0u) return float4(16, 20, 29, 255) / 255.0;
+    if (edge == 1u) return float4(158, 169, 186, 255) / 255.0;
+    float scale = 168.0 / float(panelWidth);
+    float u = edge * scale;
+    float v = (y - min(y, panelHeight)) * scale;
+    float row = v % 112.0;
+    float seam = min(row, 112.0 - row);
+    float grain = frac(floor(v) * 0.618 + floor(u * 0.08) * 0.071);
+    float light = 0.15 + grain * 0.023 + 0.085 * saturate(1.0 - u / 65.0);
+    if (u < 8.0) light = 0.22 + 0.42 * saturate(1.0 - abs(u - 4.0) / 3.0);
+    else if (u < 10.0 || seam < 1.0) light = 0.045;
+    else if (u < 11.0 || row < 2.0) light = 0.36;
+    else if (u > 28.0 && u < 76.0 && abs(row - 56.0) < 12.0)
+        light = (row % 6.0) < 3.0 ? 0.055 : 0.26;
+    float2 bolt = float2(u - 17.0, seam - 8.0);
+    if (dot(bolt, bolt) < 7.0) light = bolt.y < 0 ? 0.43 : 0.08;
+    return float4(light * float3(0.87, 0.95, 1.10), 1);
+}
+struct Vertex {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+Vertex VS(uint id : SV_VertexID) {
+    Vertex output;
+    output.uv = float2((id << 1) & 2, id & 2);
+    output.position = float4(output.uv.x * 2 - 1, 1 - output.uv.y * 2, 0, 1);
+    return output;
+}
+uint LoadPixel(uint2 pixel) {
+#ifdef SPRITE_SCENE
+    return packedScene[pixel.y * frameSize.x + pixel.x];
+#else
+    return (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
+#endif
+}
+float3 Unpack565(uint color) {
+    uint red = (color >> 11) & 31u;
+    uint green = (color >> 5) & 63u;
+    uint blue = color & 31u;
+    return float3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
+        (blue << 3) | (blue >> 2)) / 255.0f;
+}
+)"
+#include "dx11_water_shader.inc"
+R"(
+#ifdef SPRITE_SCENE
+// Count material boundaries only. Cleared tags (sprites, shroud) and
+// reflection sources must not create a light halo around moving objects.
+float FlatNeighbours(uint2 at, uint2 radius) {
+    uint2 lo = max(at, bloomWorld.xy + radius) - radius;
+    uint2 hi = min(at + radius, bloomWorld.zw - 1u);
+    uint4 i = uint4(lo.x,hi.x,at.x,at.x) + frameSize.x * uint4(at.y,at.y,lo.y,hi.y);
+    uint4 tags = uint4(waterPlane[i.x],waterPlane[i.y],waterPlane[i.z],waterPlane[i.w]);
+    bool4 flat = ((tags & 0xe0010000u) == 0x20000000u) | ((tags & 0xc0000000u) != 0u);
+    return dot(float4(flat),float4(1,1,1,1));
+}
+float3 SurfaceDetail(float3 color, float2 pixel, uint2 at, uint tag) {
+    // Undo the 30 degree projection. Camera movement and zoom cannot
+    // slide the relief under the map. Apply before emissive light.
+    float2 world = (pixel + float2(waterOrigin)) * float2(1,2);
+    [branch] if (relief > 0 || occlusion > 0) {
+        [branch] if ((tag & 0xe0010000u) == 0x20010000u) {
+            float weight = 1;
+            [branch] if (tag & 0x00020000u) {
+                // With the 2:1 diamond these straddle an edge at distances
+                // 1, 2, 5 and 8. Feather inward without shading roads or ice.
+                float nearFlat = FlatNeighbours(at,uint2(1,1));
+                float farFlat = FlatNeighbours(at,uint2(5,4));
+                weight = saturate(1 - nearFlat*0.32 - farFlat*0.18);
+            }
+            float3 field = groundField.SampleLevel(groundWrap, world/2048, 0).rgb;
+            float2 slope = (field.xy*255-128)/140;
+            float3 n = normalize(float3(-slope,1));
+            float3 l = normalize(float3(-sunRay,1));
+            // Keep steep slopes from crushing the same hollow twice.
+            float light = (dot(n,l)-l.z)*relief*lerp(0.45,1.24,sunlight);
+            float shade = light - occlusion*field.z*0.62;
+            color *= 1 + weight*shade/(1 + 2.35*abs(shade));
+        }
+    }
+    [branch] if (cloudStrength > 0) {
+        float2 uv = (world + float2(12,-6)*cloudTime)/4096;
+        float cloud = groundField.SampleLevel(groundWrap,uv,0).a;
+        color *= 1 - cloudStrength * smoothstep(0.34,0.82,cloud)*float3(0.20,0.18,0.15);
+    }
+    return color;
+}
+#endif
+float3 CompositeBloom(float3 color, float2 pixel) {
+#ifdef SPRITE_SCENE
+    [branch] if (any(pixel < bloomWorld.xy) || any(pixel >= bloomWorld.zw)) return color;
+    uint2 at = min(uint2(pixel + 0.5), frameSize - 1);
+    bool ground = relief > 0 || occlusion > 0;
+    uint tag = 0;
+#ifdef DRY_SCENE
+    [branch] if (ground) tag = waterPlane[at.y * frameSize.x + at.x];
+#else
+    [branch] if (waterEnabled || ground) tag = waterPlane[at.y * frameSize.x + at.x];
+    [branch] if (waterEnabled && (tag & 0x80000000u)) color = ApplyWater(color, pixel, at, tag);
+#endif
+    [branch] if (ground || cloudStrength > 0) color = SurfaceDetail(color, pixel, at, tag);
+    if (daylight != 0u)
+        color *= float3(daylight >> 16, (daylight >> 8) & 255u, daylight & 255u) / 255.0;
+    [branch] if (bloomEnabled) {
+        float4 source = UnpackEmission(emissionMask[at.y * frameSize.x + at.x]);
+        float visibility = 1 - source.a;
+        [branch] if (visibility <= 0) return color;
+        [branch] if (hasBloomVisibility) {
+            [branch] if (bloomVisibility.Load(int3(at, 0)) == 0u)
+                return bloomDebug ? float3(0, 0, 0) : color;
+        }
+        uint w, h;
+        bloomImage.GetDimensions(w, h);
+        float2 uv = (pixel + 0.5) * 0.5 / float2(w, h);
+        float3 halo = max(0, bloomImage.SampleLevel(bloomClamp, uv, 0).rgb);
+        float3 core = min(max(source.rgb, 0) * 0.15, halo * 0.5);
+        float3 glow = (halo + core) * bloomIntensity;
+        float3 sceneLinear = BloomDecode(color);
+        if (bloomDebug) {
+            float3 energy = bloomDebug == 1 ? source.rgb : glow;
+            return lerp(color, BloomEncode(BloomTone(max(energy, 0) * bloomExposure)), visibility);
+        }
+        [branch] if (!any(glow > 0) && bloomExposure == 1) return color;
+        float3 hdr = sceneLinear / max(1 - sceneLinear, 1.0 / 65504.0);
+        float3 base = BloomTone(hdr * bloomExposure);
+        float3 mapped = base + (1 - base) * BloomTone(glow * bloomExposure);
+        return lerp(color, BloomEncode(mapped), visibility);
+    }
+#endif
+    return color;
+}
+float4 PS(Vertex input) : SV_TARGET {
+    // Match the exact pixel-center mapping used by UI cutouts and sprite
+    // scenes. Hardware point samplers round differently near texel edges.
+    uint2 pixel = uint2(input.position.xy) - viewportOrigin;
+    if (any(logicalSize != viewportSize))
+        pixel = ((pixel * 2u + 1u) * logicalSize) / (viewportSize * 2u);
+#ifdef HUD_LAYER
+    pixel -= worldOrigin;
+    pixel.x -= cropOrigin.x;
+    pixel.y += cropOrigin.y;
+    if (any(pixel >= worldSize)) discard;
+    uint color = LoadPixel(pixel);
+    // Opt-in text layers rasterize onto black, so antialiased edges don't
+    // pick up the magenta key. Ordinary keyed layers remain unchanged.
+    if (frameSize.y != 0u) {
+        if (cropSize.x) {
+            float radius = float(cropSize.x);
+            float2 delta = max(radius - float2(min(pixel,worldSize-1u-pixel)) - 0.5f, 0.0f);
+            float d = dot(delta,delta);
+            if (d > radius*radius) discard;
+            if (d > (radius-1.0f)*(radius-1.0f)) color = cropSize.y;
+        }
+        // Tooltip uses the ordinary magenta key even with a tinted backing.
+        uint rgb = frameSize.y;
+        if (color == 0xf81fu)
+            return float4(float3((rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u) / 255.0f,
+                          float(backdropOpacity) / 100.0f);
+    } else if (backdropOpacity) {
+        if (!color) return float4(0, 0, 0, float(backdropOpacity) / 100.0f);
+    } else if (color == 0xf81fu) discard;
+#else
+    // Match both integer steps of pointer picking, including letterboxing.
+    // The bottom bar and either sidebar are translated, never zoomed.
+    [branch] if (worldSize.x != 0u) {
+        uint2 p = pixel - worldOrigin;
+        if (p.x < worldSize.x && pixel.y >= worldOrigin.y) {
+            if (p.y < worldSize.y) {
+                p.x += shift;
+                [branch] if (p.x >= worldSize.x) return Steel(p.x - worldSize.x, p.y);
+                p -= imageOrigin;
+                // Preserve fixed letterboxing. Unsigned underflow clips the
+                // opposite edge as well, before any texture/buffer address.
+                uint2 original = p;
+                p -= uint2(shake);
+                if (any(max(original, p) >= imageSize)) return float4(0, 0, 0, 1);
+                uint2 source = cropOrigin + p;
+                [branch] if (any(cropSize != imageSize))
+                    source = cropOrigin + ((p * 2u + 1u) * cropSize) / (imageSize * 2u);
+                if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
+                [branch] if (smoothDownscale) {
+                    // At most 2:1. Blend after unpacking RGB565 and keep all
+                    // taps within the map and crop, including odd black bars.
+                    uint2 lo = max(cropOrigin, outside / 2u);
+                    uint2 hi = min(cropOrigin + cropSize, sourceWorldSize - outside + outside / 2u) - 1u;
+                    float2 pos = clamp(float2(cropOrigin) + (float2(p) + 0.5f) *
+                        float2(cropSize) / float2(imageSize) - 0.5f, float2(lo), float2(hi));
+                    uint2 a = worldOrigin + uint2(pos);
+                    uint2 b = min(a + 1u, worldOrigin + hi);
+                    float2 f = frac(pos);
+                    float3 top = lerp(Unpack565(LoadPixel(a)), Unpack565(LoadPixel(uint2(b.x, a.y))), f.x);
+                    float3 bottom = lerp(Unpack565(LoadPixel(uint2(a.x, b.y))), Unpack565(LoadPixel(b)), f.x);
+                    return float4(CompositeBloom(lerp(top, bottom, f.y), float2(worldOrigin) + pos), 1.0f);
+                }
+                pixel = worldOrigin + source;
+            }
+            else
+                pixel.y = worldOrigin.y + sourceWorldSize.y + (p.y - worldSize.y);
+        } else if (pixel.x >= worldOrigin.x + worldSize.x) {
+            pixel.x += max(sourceWorldSize.x, worldSize.x) - worldSize.x;
+        }
+    }
+    uint color = LoadPixel(pixel);
+#endif
+#ifdef HUD_LAYER
+    // HUD texture dimensions come from worldSize, so frameSize.x is free.
+    return float4(Unpack565(color), float(frameSize.x) / 1000.0f);
+#else
+    return float4(CompositeBloom(Unpack565(color), float2(pixel)), 1.0f);
+#endif
+}
+)"

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "display_program.h"
 #include "dx11_page.h"
 #include "window_viewport.h"
 #include <array>
@@ -229,14 +230,13 @@ private:
     bool Initialize(ID3D11Device& device)
     {
         if (shader) return true;
-        Microsoft::WRL::ComPtr<ID3DBlob> code;
+        Programs::Code code;
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Constants);
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        return SUCCEEDED(D3DCompile(Source, sizeof(Source) - 1, "Game panel", nullptr, nullptr, "PS", "ps_5_0",
-                D3DCOMPILE_ENABLE_STRICTNESS, 0, code.GetAddressOf(), nullptr))
+        return SUCCEEDED(code.Load(Programs::PanelPS))
             && SUCCEEDED(device.CreateBuffer(&desc, nullptr, geometry.ReleaseAndGetAddressOf()))
-            && SUCCEEDED(device.CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+            && SUCCEEDED(device.CreatePixelShader(code.data(), code.size(), nullptr,
                 shader.GetAddressOf()));
     }
 
@@ -249,27 +249,6 @@ private:
     std::array<Item, Capacity> items{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
-    static constexpr char Source[] = R"(
-StructuredBuffer<uint> pixels : register(t0);
-cbuffer Geometry : register(b0) {
-    uint2 logical, origin, extent;
-    int2 topLeft;
-    int4 cover[2];
-    uint width;
-};
-bool Inside(int2 p, int4 rect) { return all(p >= rect.xy) && all(p < rect.zw); }
-float4 PS(float4 position : SV_POSITION) : SV_TARGET {
-    uint2 client = uint2(position.xy) - origin;
-    int2 p = int2(((client * 2u + 1u) * logical) / (extent * 2u));
-    if (Inside(p, cover[0]) || Inside(p, cover[1])) discard;
-    uint2 local = uint2(p - topLeft);
-    uint word = pixels[local.y * width + local.x];
-    if (word > 65535u) discard;
-    uint3 rgb = uint3(word >> 11, (word >> 5) & 63u, word & 31u);
-    rgb = (rgb << uint3(3, 2, 3)) | (rgb >> uint3(2, 4, 2));
-    return float4(float3(rgb) / 255.0f, 1);
-}
-)";
 };
 
 using Dx11PagePanels = PagePanelSet<unsigned(PanelSlot::Count)>;

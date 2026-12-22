@@ -8,6 +8,7 @@
 #include "../game/frame_cost.h"
 #endif
 #include "raster_program.h"
+#include "display_program.h"
 #include "raster_bins.h"
 #include "dx11_effect_line.h"
 #include "gpu_path_trace.h"
@@ -925,7 +926,8 @@ uint ExpandTerrainTag(uint meta) {
 
 // One worker per pixel of a 16x8 bin. Fold the native restore and the
 // uninterrupted TMP prefix into registers, including overlapping cliffs.
-// Emission and material targets were cleared before this first dispatch.
+// This full-frame dispatch initializes every material pixel, including
+// untouched and shrouded pixels. Emission is cleared separately.
 [numthreads(16, 8, 1)]
 void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
     uint x = thread.x, y = thread.y;
@@ -939,8 +941,8 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         uint2 old = terrainHistory[offset];
         [branch] if ((old.x & (0xffff00ffu | TerrainTransient)) == key && alpha < 256u) {
             colorDepth[offset] = (old.x & TerrainUntouched) ? packed : old.y;
-            if ((nativePlanes & 16u) && (old.x & 0x1f00u) && alpha)
-                waterPlane[offset] = ExpandTerrainTag(old.x);
+            if (nativePlanes & 16u)
+                waterPlane[offset] = alpha ? ExpandTerrainTag(old.x) : 0u;
             return;
         }
     }
@@ -988,7 +990,7 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         terrainHistory[offset] = uint2(stable ? meta : TerrainTransient, packed);
     }
     colorDepth[offset] = packed;
-    if ((nativePlanes & 16u) && tag && alpha) waterPlane[offset] = tag;
+    if (nativePlanes & 16u) waterPlane[offset] = alpha ? tag : 0u;
 }
 
 void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
@@ -2481,6 +2483,7 @@ struct Dx11SpriteRaster::State {
         UINT capacity = 0;
         bool ready = false;
     } light, water, reflection, sun, terrainPixels;
+    bool hasWaves{};
     struct TerrainKey {
         std::uint64_t stream{}, commands{};
         UINT width{}, height{}, end{}, material{}, rows{}, words{}, tables{};
@@ -2801,6 +2804,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Reflection_View() const noexcept
     return state && state->reflection.ready ? state->reflection.view.Get() : nullptr;
 }
 
+bool Dx11SpriteRaster::Has_Waves() const noexcept
+{
+    return state && state->water.ready && state->hasWaves;
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Water_View() const noexcept
 {
     return state && state->water.ready ? state->water.view.Get() : nullptr;
@@ -3000,7 +3008,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (water) {
         constants.nativePlanes |= 16u;
         if (ground) constants.nativePlanes |= 64u;
-        context.ClearUnorderedAccessViewUint(batch.water.output.Get(), zero);
+        if (!terrainEnd) context.ClearUnorderedAccessViewUint(batch.water.output.Get(), zero);
         context.CSSetUnorderedAccessViews(3, 1, batch.water.output.GetAddressOf(), nullptr);
     }
     if (reflection) {
@@ -3300,6 +3308,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (!complete) return fail(RasterFailure::Projection);
     batch.light.ready = emission;
     batch.water.ready = water;
+    batch.hasWaves = waves;
     batch.reflection.ready = reflection;
     if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
     return batch.sceneView.Get();

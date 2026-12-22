@@ -32,6 +32,9 @@ public:
         UINT clientWidth, UINT clientHeight);
 
 private:
+#ifndef YR_MODERN_BUILD
+    friend struct FrameCheck;
+#endif
     mutable GroundDetail ground;
     mutable Smaa smaa;
     struct HudTexture {
@@ -58,7 +61,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11BlendState> hudBlend;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader, dryPixelShader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> spriteDimensions;
     Microsoft::WRL::ComPtr<ID3D11Buffer> bloomDimensions;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> bloomClamp;

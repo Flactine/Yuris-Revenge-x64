@@ -437,6 +437,7 @@ public:
     ID3D11ShaderResourceView* Emission_View() const noexcept;
     // Terrain tags and reflected rows are published independently per scene.
     ID3D11ShaderResourceView* Water_View() const noexcept;
+    bool Has_Waves() const noexcept;
     ID3D11ShaderResourceView* Reflection_View() const noexcept;
     ID3D11ShaderResourceView* Bloom_Visibility_View() const noexcept;
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "raster_program.h"
 #include "smaa_shader.h"
+#include "display_program.h"
 #include "dx11_bloom.h"
 
 #include <filesystem>
@@ -54,6 +55,16 @@ int wmain(int argc, wchar_t** argv)
     for (const auto* name : {"Detect", "Search", "Blend"})
         if (!emit(name, CompileSmaaProgram)) return 1;
     if (!emit("Bloom", Dx11Bloom::Compile)) return 1;
+    constexpr Programs::Program programs[]{
+#define YR_PROGRAM(name, ...) Programs::name,
+#include "display_programs.inc"
+#undef YR_PROGRAM
+    };
+    for (const auto& program : programs) {
+        if (!emit(program.key, [&](const char*, ID3DBlob** code) {
+                return SUCCEEDED(program.Compile(code));
+            })) return 1;
+    }
     if (verify) return 0;
     out.close();
     if (!out) return 1;

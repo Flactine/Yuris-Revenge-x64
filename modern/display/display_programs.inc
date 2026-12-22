@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Key, source, entry point, profile, optional define, compiler flags.
+YR_PROGRAM(FrameVS, FrameSource, "VS", "vs_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(FramePS, FrameSource, "PS", "ps_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(BattleHUD, FrameSource, "PS", "ps_4_0", "HUD_LAYER", D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(SpriteScene, FrameSource, "PS", "ps_5_0", "SPRITE_SCENE", D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(DryScene, FrameSource, "PS", "ps_5_0", "DRY_SCENE", D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(TooltipBlur, TooltipSource, "Blur", "ps_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(CursorPS, CursorSource, "PS", "ps_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(PageCS, PageSource, "CS", "cs_5_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(PanelPS, PanelSource, "PS", "ps_5_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(MenuPS, MenuSource, "PS", "ps_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(PaintVS, PaintSource, "VS", "vs_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(PaintPS, PaintSource, "PS", "ps_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(MoviePS, MovieSource, "PS", "ps_4_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS)
+YR_PROGRAM(RadarCS, RadarSource, "FilterRadar", "cs_5_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_IEEE_STRICTNESS)
+YR_PROGRAM(ShroudCS, ShroudSource, "Main", "cs_5_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3)

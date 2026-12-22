@@ -61,6 +61,29 @@ bool Smaa::Initialize(ID3D11Device& device)
         && compile("Detect",&detect) && compile("Search",&search) && compile("Blend",&blend);
 }
 
+void Smaa::PrepareStencil(ID3D11Device& device)
+{
+    D3D11_DEPTH_STENCIL_DESC desc{};
+    desc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    desc.StencilEnable = TRUE;
+    desc.StencilReadMask = desc.StencilWriteMask = 1;
+    desc.FrontFace = desc.BackFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP,
+        D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS};
+    if (!mark && FAILED(device.CreateDepthStencilState(&desc,&mark))) return;
+    desc.FrontFace = desc.BackFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP,
+        D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_EQUAL};
+    if (!test && FAILED(device.CreateDepthStencilState(&desc,&test))) return;
+    D3D11_TEXTURE2D_DESC texture{};
+    texture.Width = width;
+    texture.Height = height;
+    texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
+    texture.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    texture.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> buffer;
+    if (SUCCEEDED(device.CreateTexture2D(&texture,nullptr,&buffer)))
+        device.CreateDepthStencilView(buffer.Get(),nullptr,&stencil);
+}
+
 bool Smaa::Prepare(ID3D11DeviceContext& context, UINT w, UINT h)
 {
     if (width==w && height==h) return scene.target.Get()!=nullptr;
@@ -74,10 +97,14 @@ bool Smaa::Prepare(ID3D11DeviceContext& context, UINT w, UINT h)
     }
     width=w;
     height=h;
+    stencil.Reset();
     scene={}; edges={}; weights={};
     if (scene.Create(*device.Get(),w,h,DXGI_FORMAT_R8G8B8A8_UNORM)
         && edges.Create(*device.Get(),w,h,DXGI_FORMAT_R8G8_UNORM)
-        && weights.Create(*device.Get(),w,h,DXGI_FORMAT_R8G8B8A8_UNORM)) return true;
+        && weights.Create(*device.Get(),w,h,DXGI_FORMAT_R8G8B8A8_UNORM)) {
+        PrepareStencil(*device.Get()); // Optional. The original full search needs no DSV.
+        return true;
+    }
     scene={}; edges={}; weights={};
     return false;
 }
@@ -93,22 +120,32 @@ void Smaa::Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, c
     ID3D11SamplerState* samplers[]{linear.Get(),point.Get()};
     context.PSSetSamplers(0,2,samplers);
     const float black[]{0,0,0,1};
-    // Search writes zero for non-edges and Blend returns a color everywhere.
-    // Only Detect discards. Preserve black bars outside the fitted viewport.
-    if (!fullViewport) {
-        context.ClearRenderTargetView(&output,black);
-        context.ClearRenderTargetView(weights.target.Get(),black);
+    // Detect discards non-edges. Mark surviving fragments so hardware can
+    // skip Search for the rest. Unwritten weights must be zero in all channels.
+    if (!fullViewport) context.ClearRenderTargetView(&output,black);
+    if (!fullViewport || stencil) {
+        const float zero[4]{};
+        context.ClearRenderTargetView(weights.target.Get(),zero);
     }
     context.ClearRenderTargetView(edges.target.Get(),black);
-    context.OMSetRenderTargets(1,edges.target.GetAddressOf(),nullptr);
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> saved;
+    UINT ref{};
+    if (stencil) {
+        context.OMGetDepthStencilState(&saved,&ref);
+        context.ClearDepthStencilView(stencil.Get(),D3D11_CLEAR_STENCIL,1,0);
+        context.OMSetDepthStencilState(mark.Get(),1);
+    }
+    context.OMSetRenderTargets(1,edges.target.GetAddressOf(),stencil.Get());
     context.PSSetShaderResources(0,1,scene.input.GetAddressOf());
     context.PSSetShader(detect.Get(),nullptr,0);
     context.Draw(3,0);
-    context.OMSetRenderTargets(1,weights.target.GetAddressOf(),nullptr);
+    context.OMSetRenderTargets(1,weights.target.GetAddressOf(),stencil.Get());
+    if (stencil) context.OMSetDepthStencilState(test.Get(),1);
     ID3D11ShaderResourceView* inputs[]{edges.input.Get(),area.Get(),distances.Get()};
     context.PSSetShaderResources(1,3,inputs);
     context.PSSetShader(search.Get(),nullptr,0);
     context.Draw(3,0);
+    if (stencil) context.OMSetDepthStencilState(saved.Get(),ref);
     auto* target=&output;
     context.OMSetRenderTargets(1,&target,nullptr);
     context.PSSetShaderResources(4,1,weights.input.GetAddressOf());
