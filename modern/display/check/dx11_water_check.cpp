@@ -744,6 +744,24 @@ int main(int argc, char** argv)
     mixed.surface.relief=1;
     mixed.rayX=0.55f;
     mixed.rayY=0.75f;
+    {
+        // Pin a solid under the first opaque tile to force the general path.
+        // Check the same water, coast, reflection and ground tags after resolve.
+        auto generic = draws;
+        generic.insert(generic.begin(), draws.back());
+        static unsigned terrainPasses;
+        Set_Raster_Span_Check([](UINT span) noexcept { terrainPasses += span == 2; });
+        std::vector<unsigned> reference;
+        input.commands = generic;
+        CHECK(capture(mixed,reference) && !terrainPasses);
+        input.commands = draws;
+        input.planes.terrain = {21, unsigned(rows.size()), unsigned(bytes.size()), unsigned(tables.size()), 4, 11};
+        CHECK(capture(mixed,off) && terrainPasses == 1 && off == reference);
+        CHECK(capture(mixed,off) && off == reference); // seed
+        CHECK(capture(mixed,off) && off == reference); // replay tags, not foreground
+        input.planes.terrain = {};
+        Set_Raster_Span_Check(nullptr);
+    }
     CHECK(capture(mixed,off) && off!=reflected);
     for (unsigned y=0;y<h;++y)
         CHECK(std::equal(off.begin()+y*w+32,off.begin()+(y+1)*w,reflected.begin()+y*w+32));

@@ -124,6 +124,7 @@ cbuffer Batch : register(b0) {
     uint voxelBase;
     uint4 keepColor;
     float bloomMaximum; float night; float2 bloomPadding;
+    uint terrainRows, terrainBytes, terrainTables, terrainReuse;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -837,6 +838,123 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
     }
 }
 
+uint NativePixel(uint column, uint y, uint scanline) {
+    int3 pos = int3(column, y, 0);
+    uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(pos);
+    uint color;
+    [branch] if (y >= keepColor.y && y < keepColor.w &&
+            column >= keepColor.x && column < keepColor.z)
+        color = colorDepth[scanline + column] & 65535u;
+    else
+        color = baseColor.Load(pos);
+    return color | (depth << 16);
+}
+
+uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrainExtra) {
+    // TMP land type, not a screen-wide colour key. Only mixed
+    // beach/cliff tiles need the additional shoreline test.
+    uint r = (tile >> 11) & 31u, g = (tile >> 6) & 31u, b = tile & 31u;
+    uint material = command.tint >> 16;
+    bool coast = material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u);
+    bool wet = b > r + 2u && g > r && b + 3u >= g;
+    uint tag = coast ? (wet ? 0xc0008080u : 0x40000000u) : (material == 9u ? 0x80008080u : 0u);
+    // Distinguish flat TMP from an occluding sprite (zero).
+    // The low word must never match a reflected row.
+    if (!tag && (nativePlanes & 64u)) {
+        bool soil = !isTerrainExtra && (material == 0u || material == 13u || material == 14u);
+        // A TMP edge advances two columns per scanline. Only
+        // its outer eight columns can meet the filter below.
+        bool edge = min(pixel, data.pixelCount-1u-pixel) < 8u;
+        tag = 0x20000000u | (soil ? 0x00010000u : 0u) | (edge ? 0x00020000u : 0u);
+    }
+    return tag;
+}
+
+// One viewport, 8 bytes per pixel. The key needs the native Z and resolved
+// alpha. Opaque TMP replaces RGB, an untouched pixel uses the current base,
+// and material-only tests against native RGB are never memoized.
+RWStructuredBuffer<uint2> terrainHistory : register(u6);
+static const uint TerrainUntouched = 0x2000u;
+static const uint TerrainTransient = 0x4000u;
+
+// Only TMP tags enter this cache, before wake or mirror writes. Their low
+// word is always the neutral slope for wet pixels and zero otherwise.
+uint PackTerrainTag(uint tag) {
+    return ((tag >> 21u) & 0x700u) | ((tag >> 5u) & 0x1800u);
+}
+uint ExpandTerrainTag(uint meta) {
+    uint tag = ((meta & 0x700u) << 21u) | ((meta & 0x1800u) << 5u);
+    return (tag & 0x80000000u) ? tag | 0x8080u : tag;
+}
+
+// One worker per pixel of a 16x8 bin. Fold the native restore and the
+// uninterrupted TMP prefix into registers, including overlapping cliffs.
+// Emission and material targets were cleared before this first dispatch.
+[numthreads(16, 8, 1)]
+void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
+    uint x = thread.x, y = thread.y;
+    if (x >= width || y >= height) return;
+    uint scanline = y * width;
+    uint packed = NativePixel(x, y, scanline);
+    uint alpha = (nativePlanes & 4u) ? 127u : baseAlpha.Load(int3(x, y, 0));
+    uint offset = scanline + x;
+    uint key = (packed & 0xffff0000u) | alpha;
+    [branch] if (terrainReuse == 2u) {
+        uint2 old = terrainHistory[offset];
+        [branch] if ((old.x & (0xffff00ffu | TerrainTransient)) == key && alpha < 256u) {
+            colorDepth[offset] = (old.x & TerrainUntouched) ? packed : old.y;
+            if ((nativePlanes & 16u) && (old.x & 0x1f00u) && alpha)
+                waterPlane[offset] = ExpandTerrainTag(old.x);
+            return;
+        }
+    }
+    bool stable = alpha < 256u;
+    bool painted = false;
+    uint tag = 0u;
+    uint2 bin = bins[(y / 8u) * binsX + x / 16u];
+    for (uint i = 0; i < bin.y; ++i) {
+        uint id = binIndices[bin.x + i];
+        if (id >= commandEnd) break;
+        Command cmd = commands[id];
+        uint row = y - uint(cmd.y);
+        if (row >= uint(cmd.height)) continue;
+        // A retained command can still refer to transient rows or palette
+        // entries. Only memoize the exact dependencies read by this pixel.
+        stable = stable && cmd.firstRow + row < terrainRows;
+        Row data = rows[cmd.firstRow + row];
+        uint pixel = x - uint(cmd.x) - data.firstColumn;
+        if (pixel >= data.pixelCount) continue;
+        bool extra = cmd.mode == TerrainExtraMode || cmd.mode == TerrainExtraDepthMode;
+        bool writesZ = cmd.mode == TerrainDepthMode || cmd.mode == TerrainExtraDepthMode;
+        stable = stable && data.rleOffset + pixel < terrainBytes;
+        uint index = ReadByte(data.rleOffset + pixel);
+        if (extra && !index) continue;
+        if (alpha >= 256u) break;
+        uint lookup = index | tables[cmd.shadeOffset + alpha];
+        if (lookup >= tableCount - cmd.paletteOffset) { stable = false; break; }
+        stable = stable && cmd.shadeOffset + alpha < terrainTables && cmd.paletteOffset + lookup < terrainTables &&
+            (!writesZ || data.depthOffset + pixel < terrainBytes);
+        uint depth = writesZ ? ReadByte(data.depthOffset + pixel) : 0u;
+        uint tile = tables[cmd.paletteOffset + lookup];
+        uint z = (uint(cmd.baseZ) + depth) & 65535u;
+        if (writesZ && z > (packed >> 16)) continue;
+        if (cmd.voxelY == 0xffffffffu) {
+            if (!painted && (nativePlanes & 16u)) stable = false;
+            if ((packed & 65535u) != tile || (writesZ && z != (packed >> 16))) continue;
+        } else {
+            painted = true;
+            packed = Terrain_Apply_Pixel(packed, tile, uint(cmd.baseZ), depth, writesZ);
+        }
+        if (nativePlanes & 16u) tag = TerrainTag(cmd, data, pixel, tile, extra);
+    }
+    if (terrainReuse) {
+        uint meta = key | PackTerrainTag(tag) | (painted ? 0u : TerrainUntouched);
+        terrainHistory[offset] = uint2(stable ? meta : TerrainTransient, packed);
+    }
+    colorDepth[offset] = packed;
+    if ((nativePlanes & 16u) && tag && alpha) waterPlane[offset] = tag;
+}
+
 void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
@@ -848,21 +966,14 @@ void RasterSpan(uint3 thread, uint spanWidth) {
     // Restore the new frame under moving sprites before any depth tests.
     if (initializeScene != 0u) {
         for (uint column = firstX; column < lastX; ++column) {
-            int3 pos = int3(column, thread.y, 0);
-            uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(pos);
-            uint color;
-            [branch] if (thread.y >= keepColor.y && thread.y < keepColor.w &&
-                    column >= keepColor.x && column < keepColor.z)
-                color = colorDepth[scanline + column] & 65535u;
-            else
-                color = baseColor.Load(pos);
-            colorDepth[scanline + column] = color | (depth << 16);
+            colorDepth[scanline + column] = NativePixel(column, thread.y, scanline);
         }
     }
     // Subdivide pixel ownership, never the ordered list of draws per pixel.
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x / (16u / spanWidth)];
     uint begin = 0u;
     if (commandBegin != 0u) {
+        if (!bin.y || binIndices[bin.x + bin.y - 1u] < commandBegin) return;
         uint end = bin.y;
         while (begin < end) {
             uint middle = (begin + end) >> 1u;
@@ -959,22 +1070,7 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                     }
                     [branch] if ((nativePlanes & 16u) &&
                             (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))) {
-                        // TMP land type, not a screen-wide colour key. Only mixed
-                        // beach/cliff tiles need the additional shoreline test.
-                        uint r = (tile >> 11) & 31u, g = (tile >> 6) & 31u, b = tile & 31u;
-                        uint material = command.tint >> 16;
-                        bool coast = material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u);
-                        bool wet = b > r + 2u && g > r && b + 3u >= g;
-                        uint tag = coast ? (wet ? 0xc0008080u : 0x40000000u) : (material == 9u ? 0x80008080u : 0u);
-                        // Distinguish flat TMP from an occluding sprite (zero).
-                        // The low word must never match a reflected row.
-                        if (!tag && (nativePlanes & 64u)) {
-                            bool soil = !isTerrainExtra && (material == 0u || material == 13u || material == 14u);
-                            // A TMP edge advances two columns per scanline. Only
-                            // its outer eight columns can meet the filter below.
-                            bool edge = min(pixel, data.pixelCount-1u-pixel) < 8u;
-                            tag = 0x20000000u | (soil ? 0x00010000u : 0u) | (edge ? 0x00020000u : 0u);
-                        }
+                        uint tag = TerrainTag(command, data, pixel, tile, isTerrainExtra);
                         waterPlane[offset] = alpha ? tag : 0u;
                     }
                     if (!materialOnly) Emission(offset, 0, 0, 0);
@@ -1176,6 +1272,7 @@ struct BatchConstants {
     unsigned voxelBase;
     ScenePlaneRect keepColor;
     float bloomMaximum, night, bloomPadding[2];
+    UINT terrainRows{}, terrainBytes{}, terrainTables{}, terrainReuse{};
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -1243,7 +1340,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(static_cast<unsigned>(SceneRasterMode::RadarAlarm) == 0x404);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
-static_assert(sizeof(BatchConstants) == 80);
+static_assert(sizeof(BatchConstants) == 96);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
 {
@@ -1740,7 +1837,7 @@ RECT CommandRect(const SpriteRasterCommand& command)
 
 template<class Index>
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas)
+    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas, UINT terrainEnd)
 {
     SceneWork::Run candidate{};
     trailing = {};
@@ -1762,7 +1859,8 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             trailing = {};
             return true;
         }
-        trailing.Include(command, input.planes.color && (!passes || passes->empty()));
+        if (i < terrainEnd) return true;
+        trailing.Include(command, !terrainEnd && input.planes.color && (!passes || passes->empty()));
         trailing.Consider(candidate, i, command, atlas);
         return true;
     });
@@ -1774,6 +1872,8 @@ struct OrderedBreak {
 
 struct SceneEffectsUsed {
     bool sun{}, wet{}, caster{};
+    UINT terrainEnd{};
+    std::uint64_t terrainArea{};
 };
 
 bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle,
@@ -1855,6 +1955,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         if (effects) {
             if (command.mode == SceneRasterMode::ShadowSprite && (command.tint >> 16)) effects->sun = true;
             if (terrain) {
+                if (&command == input.commands.data() + effects->terrainEnd) {
+                    ++effects->terrainEnd;
+                    effects->terrainArea += std::uint64_t(command.width) * command.height;
+                }
                 const unsigned material = command.tint >> 16;
                 if (material >= 7 && material <= 10) effects->wet = true;
             } else if ((command.tint & 0x80000000u) && command.Can_Reflect()) effects->caster = true;
@@ -2227,6 +2331,8 @@ struct Dx11SpriteRaster::State {
     InputBuffer chronoSine;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11ComputeShader> fineShader;
+    ComPtr<ID3D11ComputeShader> terrainShader;
+    bool triedTerrain{};
     ComPtr<ID3D11ComputeShader> vehiclesShader;
     bool triedVehicles{};
     ComPtr<ID3D11ComputeShader> spritesShader;
@@ -2277,7 +2383,13 @@ struct Dx11SpriteRaster::State {
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT capacity = 0;
         bool ready = false;
-    } light, water, reflection, sun;
+    } light, water, reflection, sun, terrainPixels;
+    struct TerrainKey {
+        std::uint64_t stream{}, commands{};
+        UINT width{}, height{}, end{}, material{}, rows{}, words{}, tables{};
+        bool operator==(const TerrainKey&) const = default;
+    } terrainKey;
+    bool terrainStored{};
     unsigned sunGeneration = 0;
 
     bool EnsurePlane(AuxiliaryPlane& plane, UINT elements, UINT stride)
@@ -2407,7 +2519,7 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range, bool atlas)
+    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range, bool atlas, UINT terrainEnd)
     {
         // Each width owns a lazily allocated buffer pair so crossing the limit
         // repeatedly cannot cause a reallocation every frame.
@@ -2417,7 +2529,7 @@ struct Dx11SpriteRaster::State {
             FrameCost::Timer cost(split ? FrameCost::SplitBins : FrameCost::CommandBins);
 #endif
             const auto build = [&](auto& indices) {
-                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range, atlas);
+                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range, atlas, terrainEnd);
             };
             const bool ok = narrow ? build(narrowIndices) : build(wideIndices);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -2670,7 +2782,17 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf()))
         return fail(RasterFailure::Shader);
     const bool split = orderedRle || chrono || hasAA || warpPixels || initial.count != input.voxels.size();
-    if (!batch.EnsureInputs(context, input, split, initial, atlas)) return fail(RasterFailure::Inputs);
+    // A split only pays for broad terrain coverage. Keep sparse updates,
+    // non-native replays and shader-creation failures on the combined path.
+    UINT terrainEnd = 0;
+    if (input.planes.color && effects.terrainEnd >= 4 && effects.terrainArea >= input.width * input.height / 2u) {
+        if (!batch.triedTerrain) {
+            batch.triedTerrain = true;
+            CreateRasterProgram<false>(device, "RasterizeTerrain", batch.terrainShader.GetAddressOf());
+        }
+        if (batch.terrainShader) terrainEnd = effects.terrainEnd;
+    }
+    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd)) return fail(RasterFailure::Inputs);
     if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return fail(RasterFailure::Radar);
 
@@ -2813,6 +2935,38 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     ID3D11UnorderedAccessView* nullUav = nullptr;
     ID3D11ShaderResourceView* nullView = nullptr;
     const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
+    // Wait for a second identical prefix before spending bandwidth on a
+    // history write. Never retain more than one 64 MiB plane per device.
+    const State::TerrainKey key{stream.id, stream.commandId, input.width, input.height, terrainEnd,
+        constants.nativePlanes & (16u | 64u), stream.rows, stream.words, stream.tables};
+    const bool reuse = terrainEnd && stream.commands == terrainEnd && pixels <= 8u * 1024u * 1024u &&
+        key == batch.terrainKey && batch.EnsurePlane(batch.terrainPixels, pixels, 8);
+    batch.terrainKey = key;
+    if (terrainEnd) {
+        if (reuse) {
+            constants.terrainRows = stream.rows;
+            constants.terrainBytes = stream.words * 4u;
+            constants.terrainTables = stream.tables;
+            constants.terrainReuse = batch.terrainStored ? 2u : 1u;
+            context.CSSetUnorderedAccessViews(6, 1, batch.terrainPixels.output.GetAddressOf(), nullptr);
+            YR_VXL_ADD(terrain_replays, batch.terrainStored ? 1 : 0);
+        }
+        constants.commandEnd = terrainEnd;
+        context.CSSetShader(batch.terrainShader.Get(), nullptr, 0);
+        context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+#ifdef YR_ZEP_BENCHMARK
+        VxlBench::StageScope timing(device,context,VxlBench::Stage::Terrain);
+#endif
+#ifndef YR_MODERN_BUILD
+        if (spanCheck) spanCheck(2); // Dedicated TMP prefix.
+#endif
+        YR_VXL_ADD(terrain_dispatch,1);
+        YR_VXL_ADD(terrain_draws,terrainEnd);
+        context.Dispatch(constants.binsX, RoundUpGroups(input.height, GroupHeight), 1);
+        if (reuse) context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);
+        constants.initializeScene = 0;
+    }
+    batch.terrainStored = reuse;
     const auto ordinary = [&](UINT first, UINT last, const RasterWork& work) {
         if (first == last && !constants.initializeScene) return;
         const RECT& area = constants.initializeScene ? full : work.bounds;
@@ -2884,9 +3038,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const auto count = static_cast<UINT>(input.commands.size());
     bool complete = true;
     if (!split) {
-        dispatch(0, count, batch.trailing);
+        dispatch(terrainEnd, count, batch.trailing);
     } else {
-        UINT first = 0;
+        UINT first = terrainEnd;
         auto cut = breaks.begin();
         for (const auto& pass : batch.passes) {
             const UINT i = pass.command;

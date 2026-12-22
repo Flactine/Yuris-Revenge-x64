@@ -481,9 +481,35 @@ int CheckTerrainExtra(Device& owner)
     expected.color[9 * scene.stride + 18] = Unlit;
     expected.depth[9 * 19 + 15] = 301;
     if (CheckRender(raster, owner, expected, input, {4, scene.PlaneBytes()}, "extra TMP crossing a bin")) return 1;
+    // Repeat through a native terrain-only dispatch, including the partial
+    // right/bottom group. Already materialized rows must preserve CPU edits.
+    const SpriteRasterCommand material{0, 0, 19, 11, 1, 0, 256, 0, 0, SceneRasterMode::Terrain, 0,
+        SpriteRasterCommand::NoVoxel, 0, SpriteRasterCommand::MaterializedLight};
+    const std::array layers{material, material, material, scene.command};
+    std::array<SpriteRasterRow, 12> tileRows{};
+    tileRows[0] = extraRows.front();
+    std::fill(tileRows.begin() + 1, tileRows.end(), SpriteRasterRow{0, 4, 4, 0, 0, 15, 4});
+    auto layered = input;
+    layered.rows = tileRows;
+    layered.commands = layers;
+    layered.planes.changes = {2, 1};
+    layered.planes.terrain = {1, 12, 2, unsigned(tables.size()), 4, 1};
+    if (CheckRender(raster, owner, expected, layered, {}, "native TMP prefix with extra depth") ||
+        CheckRender(raster, owner, expected, layered, {}, "seed terrain history") ||
+        CheckRender(raster, owner, expected, layered, {}, "reuse terrain history")) return 1;
+    // The command stream is unchanged. Change all three native inputs.
+    scene.alpha[9 * 19 + 15] = 0;
+    scene.color[9 * scene.stride + 16] = 0x2468;
+    scene.depth[9 * 19 + 18] = 299;
+    expected.color[9 * scene.stride + 15] = Unlit;
+    expected.color[9 * scene.stride + 16] = 0x2468;
+    expected.color[9 * scene.stride + 18] = 0x1234;
+    expected.depth[9 * 19 + 18] = 299;
+    layered.planes.changes = {3, 2, {16,9,17,10}, {18,9,19,10}, {15,9,16,10}};
+    if (CheckRender(raster, owner, expected, layered, {2,2,2}, "invalidate changed native pixels")) return 1;
     scene.command.x = scene.command.y = 0;
     scene.depth[9 * 19 + 17] = scene.depth[9 * 19 + 18] = 0xffffu;
-    input.planes.changes = {2, 1, {}, patch};
+    input.planes.changes = {4, 3, {}, patch};
     input.planes.depthContent = ScenePlaneRect{};
     expected = scene;
     expected.color[0] = Lit;

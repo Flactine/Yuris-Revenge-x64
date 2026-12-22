@@ -14,7 +14,7 @@ namespace VxlBench {
     X(queue_compare_bytes) X(model_hits) X(model_misses) X(model_compare_bytes) X(model_upload_bytes) \
     X(body_mask) X(turret_mask) X(light_upload_bytes) X(constant_upload_bytes) \
     X(baked_hits) X(baked_misses) X(bake_us) X(bake_attempts) X(bake_limit_hits) X(baked_upload_bytes) X(baked_parts) X(baked_mixed) X(pose_hits) X(pose_misses) X(pose_bypass) X(gpu_samples) X(gpu_scene_us) X(gpu_projection_us) X(gpu_raster_us) X(gpu_bloom_us) \
-    X(gpu_incomplete) X(gpu_new_queries) X(pose_setup_us) \
+    X(terrain_dispatch) X(terrain_draws) X(terrain_replays) X(gpu_terrain_us) X(gpu_incomplete) X(gpu_new_queries) X(pose_setup_us) \
     X(present_battle) X(present_extra) X(prev_pending) X(prev_ready) X(older_pending) X(older_ready)
 struct Counters {
 #define YR_FIELD(name) unsigned long long name{};

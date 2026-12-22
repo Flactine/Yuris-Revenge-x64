@@ -56,10 +56,11 @@ class VxlBenchmarkTests(unittest.TestCase):
         result = bench.vxl_stats([row, second, third])
         self.assertEqual(result["gpu"], dict(samples=2, incomplete=1, scene_ms=6,
                                              projection_ms=3, warm_samples=1, warm_projection_ms=2))
-        timed = bench.vxl_stats([dict(row, gpu_raster_us=1500, gpu_bloom_us=250),
-                                 dict(second, gpu_raster_us=2500, gpu_bloom_us=0),
-                                 dict(third, gpu_raster_us=0, gpu_bloom_us=0)])
+        timed = bench.vxl_stats([dict(row, gpu_raster_us=1500, gpu_terrain_us=500, gpu_bloom_us=250),
+                                 dict(second, gpu_raster_us=2500, gpu_terrain_us=250, gpu_bloom_us=0),
+                                 dict(third, gpu_raster_us=0, gpu_terrain_us=0, gpu_bloom_us=0)])
         self.assertEqual(timed["gpu"]["raster_ms"], 2)
+        self.assertEqual(timed["gpu"]["terrain_ms"], 0.375)
         self.assertEqual(timed["gpu"]["bloom_ms"], 0.125)
         self.assertEqual(result["mean_per_tick"]["dispatches"], 7)
         self.assertEqual(result["model_upload_bytes"], 100)

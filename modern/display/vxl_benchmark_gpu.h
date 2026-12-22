@@ -40,7 +40,7 @@ struct SubmissionProgress {
     }
 };
 
-enum class Stage { Projection, Raster, Bloom };
+enum class Stage { Projection, Raster, Bloom, Terrain, Count };
 struct ProjectionTiming {
     static constexpr unsigned MaxRanges = 256;
     Stage stages[MaxRanges]{};
@@ -81,7 +81,7 @@ struct ProjectionTiming {
 
     void Collect(UINT64 first, UINT64 last, UINT64 frequency) {
         if (!row) return;
-        UINT64 previous = first, total[3]{};
+        UINT64 previous = first, total[unsigned(Stage::Count)]{};
         // Ready check only. Discard the sample on partial or invalid timing.
         for (unsigned i=0; !failed && i<count; ++i) {
             UINT64 value{};
@@ -101,7 +101,8 @@ struct ProjectionTiming {
             return static_cast<UINT64>(total[unsigned(stage)]*1.0e6/frequency + 0.5);
         };
         row->gpu_projection_us += us(Stage::Projection);
-        row->gpu_raster_us += us(Stage::Raster);
+        row->gpu_terrain_us += us(Stage::Terrain);
+        row->gpu_raster_us += us(Stage::Raster) + us(Stage::Terrain);
         row->gpu_bloom_us += us(Stage::Bloom);
         row = nullptr;
     }
