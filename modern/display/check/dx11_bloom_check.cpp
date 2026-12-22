@@ -24,6 +24,10 @@ int main(int argc, char** argv)
     if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return hardware ? 77 : 1;
     Dx11Bloom bloom;
+#ifdef YR_PRECOMPILED_RASTER
+    // Match presenter startup and repeat initialization on the same device.
+    if (!bloom.Initialize(*device.Get()) || !bloom.Initialize(*device.Get())) return 1;
+#endif
     {
         constexpr unsigned size = 512, center = size / 4;
         std::vector<DirectX::PackedVector::XMHALF4> pixels(size * size);

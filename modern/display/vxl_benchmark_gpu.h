@@ -45,6 +45,10 @@ struct ProjectionTiming {
     static constexpr unsigned MaxRanges = 256;
     Stage stages[MaxRanges]{};
     Microsoft::WRL::ComPtr<ID3D11Query> stamps[2*MaxRanges];
+    // Extra timestamps after the scene query. The original scene measurement
+    // remains comparable to earlier captures and normal game builds.
+    Microsoft::WRL::ComPtr<ID3D11Query> output[2];
+    unsigned outputCount{};
     ID3D11DeviceContext* owner{};
     Counters* row{};
     unsigned count{};
@@ -54,7 +58,7 @@ struct ProjectionTiming {
     void Begin(ID3D11DeviceContext* context) {
         // A disjoint or failed presenter interval never reached Collect.
         if (row) ++row->gpu_incomplete;
-        count = 0;
+        count = outputCount = 0;
         failed = false;
         owner = context;
         row = current;
@@ -79,6 +83,21 @@ struct ProjectionTiming {
         ++count;
     }
 
+    static void MarkOutput(ID3D11DeviceContext& context) {
+        auto* timing = active;
+        if (!timing || timing->failed || timing->owner != &context) return;
+        if (timing->outputCount == 2) { timing->failed = true; return; }
+        auto& query = timing->output[timing->outputCount++];
+        if (!query) {
+            Microsoft::WRL::ComPtr<ID3D11Device> device;
+            context.GetDevice(&device);
+            ++timing->row->gpu_new_queries;
+            const D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP, 0};
+            if (FAILED(device->CreateQuery(&desc, query.GetAddressOf()))) { timing->failed = true; return; }
+        }
+        context.End(query.Get());
+    }
+
     void Collect(UINT64 first, UINT64 last, UINT64 frequency) {
         if (!row) return;
         UINT64 previous = first, total[unsigned(Stage::Count)]{};
@@ -90,12 +109,19 @@ struct ProjectionTiming {
             if (i & 1) total[unsigned(stages[i / 2])] += value - previous;
             previous = value;
         }
+        UINT64 end[2]{last, last};
+        for (unsigned i=0; !failed && i<outputCount; ++i) {
+            if (owner->GetData(output[i].Get(), &end[i], sizeof(UINT64), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+                end[i] < (i ? end[0] : last)) failed = true;
+        }
         if (failed || (count & 1)) {
             ++row->gpu_incomplete;
             row = nullptr;
             return;
         }
         ++row->gpu_samples;
+        row->gpu_composite_us += static_cast<UINT64>((end[0]-last)*1.0e6/frequency + 0.5);
+        if (outputCount == 2) row->gpu_smaa_us += static_cast<UINT64>((end[1]-end[0])*1.0e6/frequency + 0.5);
         row->gpu_scene_us += static_cast<UINT64>((last-first)*1.0e6/frequency + 0.5);
         const auto us = [&](Stage stage) {
             return static_cast<UINT64>(total[unsigned(stage)]*1.0e6/frequency + 0.5);

@@ -213,6 +213,15 @@ if(BUILD_TESTING)
     add_test(NAME yr_game_raster_warp COMMAND yr_game_raster_check warp)
     add_test(NAME yr_game_raster_hardware COMMAND yr_game_raster_check hardware)
     set_tests_properties(yr_game_raster_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(yr_game_bloom_check ../display/check/dx11_bloom_check.cpp)
+    yr_use_game_raster(yr_game_bloom_check)
+    target_compile_features(yr_game_bloom_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_game_bloom_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(yr_game_bloom_check PRIVATE d3d11 dxgi)
+    add_test(NAME yr_game_bloom_warp COMMAND yr_game_bloom_check warp)
+    add_test(NAME yr_game_bloom_hardware COMMAND yr_game_bloom_check hardware)
+    set_tests_properties(yr_game_bloom_hardware PROPERTIES SKIP_RETURN_CODE 77)
     if(MSVC)
         add_test(NAME yr_game_imports_check
             COMMAND "${CMAKE_COMMAND}" "-DLINKER=${CMAKE_LINKER}" "-DIMAGE=$<TARGET_FILE:yr_game_x64>"

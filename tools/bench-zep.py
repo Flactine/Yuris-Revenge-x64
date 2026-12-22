@@ -244,7 +244,7 @@ def vxl_stats(rows, first_tick=1):
     samples = total["gpu_samples"]
     gpu = dict(samples=samples, incomplete=total["gpu_incomplete"])
     if samples:
-        for name in ("scene", "projection", "raster", "terrain", "vehicle", "sprite", "hud", "bloom"):
+        for name in ("scene", "projection", "raster", "terrain", "vehicle", "sprite", "hud", "bloom", "composite", "smaa"):
             if "gpu_" + name + "_us" not in total:
                 continue  # Older captures only recorded scene and projection.
             gpu[name + "_ms"] = round(total["gpu_" + name + "_us"] / (1000 * samples), 3)
@@ -391,11 +391,20 @@ def validate(args, result, counters, log):
         raise ValueError("Invalid run: check ZEP placement, takeoff and movement in zep-checkpoints.csv")
     if f"resolution={args.width}x{args.height} " not in log:
         raise ValueError("Requested resolution not applied. Check debug.log.")
+    check_present_coverage(result)
     costs = result["stages"]
     phase_name = {"zep": "climb", "patrol": "patrol", "combat": "combat"}.get(args.scene, "poses")
     if (not costs.get("gpu_scene_sample") or not costs.get("present") or
             not result[phase_name]["display"]):
         raise ValueError("Missing GPU timings or presents. Keep the game visible and focused.")
+
+
+def check_present_coverage(result):
+    # Tick 1 primes the presentation clock. The remaining consecutive
+    # start-to-start samples must not silently exclude background frames.
+    progress = result.get("presentation")
+    if not progress or progress["intervals"] < result["saved_ticks"] - 2:
+        raise ValueError("Incomplete battlefield presentation. Keep the game visible and focused.")
 
 
 def main():

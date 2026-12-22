@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vxl_benchmark.h"
+#include "vxl_benchmark_gpu.h"
 #include "dx11_frame_renderer.h"
 #include "gpu_path_trace.h"
 
@@ -641,6 +642,9 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     YR_VXL_ADD(draws,1);
     context.Draw(3, 0);
 
+#ifdef YR_ZEP_BENCHMARK
+    VxlBench::ProjectionTiming::MarkOutput(context);
+#endif
     // A subsequent sprite batch writes the same buffers as compute UAVs.
     ID3D11ShaderResourceView* emptyViews[7]{};
     context.PSSetShaderResources(0, effectCount + 1, emptyViews);
@@ -658,6 +662,9 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
         const auto y = [&](LONG v){return LONG(viewport.top + UINT(v)*viewport.height/viewport.logicalHeight);};
         smaa.Apply(context,target,{x(area.left),y(area.top),x(area.right),y(area.bottom)},
             viewport.width == clientWidth && viewport.height == clientHeight);
+#ifdef YR_ZEP_BENCHMARK
+        VxlBench::ProjectionTiming::MarkOutput(context);
+#endif
         context.PSSetConstantBuffers(0, 1, emptyBuffers);
     }
     return true;

@@ -1175,7 +1175,14 @@ bool Main_Loop(void)
 		// Map.Input normally pumps the queue. Foreground ownership can change
 		// before WM_ACTIVATEAPP, so skipping input must not strand that message.
 		if (GameInFocus && !interactive && SpecialDialog == 0) Windows_Message_Handler();
-		if (interactive || (SpecialDialog == 0 && Background_Draw_Due())) {
+		bool drawEveryTick = interactive;
+#if defined(YR_ZEP_BENCHMARK)
+		// A visible scripted run can start without owning desktop input.
+		// Keep the normal render cadence, never grant it mouse or keyboard input.
+		if (!interactive && VxlBench::current && SpecialDialog == 0 && GameInFocus)
+			drawEveryTick = IsWindowVisible(MainWindow) && !IsIconic(MainWindow);
+#endif
+		if (drawEveryTick || (SpecialDialog == 0 && Background_Draw_Due())) {
 #else
 		if (interactive) {
 #endif
@@ -1184,7 +1191,7 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Present(1) can block. Keep uncapped speed, playback and network
 			// pacing independent of the local display refresh rate.
-			YR::Display::BattlePresentScope battlePresent(interactive && GameActive && ScenarioActive && TacticalActive
+			YR::Display::BattlePresentScope battlePresent(drawEveryTick && GameActive && ScenarioActive && TacticalActive
 				&& !replay && !Scen->IsGamePaused && Options.GameSpeed > 0
 				&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
 #endif

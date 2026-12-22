@@ -4,6 +4,7 @@
 #include "vxl_benchmark.h"
 #include "vxl_benchmark_gpu.h"
 #include "bloom_settings.h"
+#include "raster_program.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -48,6 +49,7 @@ class Dx11Bloom {
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
+#ifndef YR_PRECOMPILED_RASTER
     static constexpr char Shader[] =
 #include "dx11_emission_shader.inc"
 R"(
@@ -109,14 +111,28 @@ void Bloom(uint3 thread : SV_DispatchThreadID) {
     output[p] = float4(clamp(c, 0, 65504), 0);
 }
 )";
+#endif
+public:
+#ifndef YR_PRECOMPILED_RASTER
+    static bool Compile(const char* entry, ID3DBlob** code)
+    {
+        return CompileRasterProgram(Shader, entry, code);
+    }
+#endif
+    // Only device objects here. Keep resolution-dependent textures lazy.
     bool Initialize(ID3D11Device& device)
     {
         if (shader) return true;
-        Microsoft::WRL::ComPtr<ID3DBlob> code;
         Microsoft::WRL::ComPtr<ID3D11ComputeShader> next;
-        if (FAILED(D3DCompile(Shader, sizeof Shader - 1, "DX11 bloom", nullptr, nullptr, "Bloom", "cs_5_0",
-            D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, nullptr)) ||
+#ifdef YR_PRECOMPILED_RASTER
+        // First emission often arrives during combat. Never compile HLSL there.
+        const auto code = RasterBytecode("Bloom");
+        if (code.empty() || FAILED(device.CreateComputeShader(code.data(), code.size(), nullptr, &next))) return false;
+#else
+        Microsoft::WRL::ComPtr<ID3DBlob> code;
+        if (!Compile("Bloom", &code) ||
             FAILED(device.CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &next))) return false;
+#endif
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Constants); desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(device.CreateBuffer(&desc, nullptr, constants.ReleaseAndGetAddressOf()))) return false;
@@ -128,7 +144,6 @@ void Bloom(uint3 thread : SV_DispatchThreadID) {
         shader = std::move(next);
         return true;
     }
-public:
     // The owner discards this processor on device replacement.
     ID3D11ShaderResourceView* Build(ID3D11Device& device, ID3D11DeviceContext& context,
         ID3D11ShaderResourceView& emission, UINT width, UINT height, const RECT& world, BloomSettings settings)

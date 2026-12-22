@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "raster_program.h"
 #include "smaa_shader.h"
+#include "dx11_bloom.h"
 
 #include <filesystem>
 #include <fstream>
@@ -52,6 +53,7 @@ int wmain(int argc, wchar_t** argv)
         if (!emit(name, CompileVoxelProgram)) return 1;
     for (const auto* name : {"Detect", "Search", "Blend"})
         if (!emit(name, CompileSmaaProgram)) return 1;
+    if (!emit("Bloom", Dx11Bloom::Compile)) return 1;
     if (verify) return 0;
     out.close();
     if (!out) return 1;

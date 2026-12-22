@@ -129,9 +129,9 @@ struct Dx11Presenter::State {
         return true;
     }
 
-    void EndTiming()
+    void EndTiming(bool rendered=false)
     {
-        context->End(finish.Get());
+        if (!rendered) context->End(finish.Get());
 #ifdef YR_ZEP_BENCHMARK
         projectionTiming.End();
 #endif
@@ -260,6 +260,12 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     if (FAILED(result)) return result;
     result = next->MakeTarget();
     if (FAILED(result)) return result;
+#ifdef YR_PRECOMPILED_RASTER
+    // The settings can load after adapter creation. Prepare just the small
+    // FL11 objects now. Optional effect failures can retry on first emission.
+    if (next->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0)
+        next->bloomProcessor.Initialize(*next->device.Get());
+#endif
     state = std::move(next);
     return S_OK;
 }
@@ -328,6 +334,15 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
         *emission, scene.width, scene.height, state->bloomWorld, Get_Bloom_Settings()) : nullptr;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
+#ifdef YR_ZEP_BENCHMARK
+    // Keep the disjoint interval open through composition, never through Present.
+    if (timing && deferredPresent) {
+        state->context->End(state->finish.Get());
+        const HRESULT result=Redraw();
+        state->EndTiming(true);
+        return result;
+    }
+#endif
     if (timing) state->EndTiming();
 #endif
     return Redraw();
