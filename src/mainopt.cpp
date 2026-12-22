@@ -186,7 +186,11 @@ void Apply_Game_Settings(HWND window)
 {
 	HWND item = GetDlgItem(window, 0x52B);
 	if (item) {
+#if defined(YR_X64_DX11)
+		int v = int(SendMessage(item, 0x400, 0, 0));
+#else
 		int v = SendMessage(item, 0x400, 0, 0) ? 2 : 0;
+#endif
 		if (Options.DetailLevel != v) {
 			Options.DetailLevel = v;
 			Map.Reinit_Cell_Drawers();
@@ -419,7 +423,9 @@ BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 					HWND handle = NULL;
 					if ((HWND)lparam == GetDlgItem(window, 0x52B)) {
 						int detail = index;
+#if !defined(YR_X64_DX11)
 						if (index) detail = 2;
+#endif
 						name = DAT_0082A248[detail];
 						handle = GetDlgItem(window, 0x673);
 					} else if ((HWND)lparam == GetDlgItem(window, 0x50F)) {
@@ -446,8 +452,13 @@ BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 				HWND handle = GetDlgItem(window, 0x52B);
 				if (handle) {
 					SendMessage(handle, 0x4AC, 0, 0);
+#if defined(YR_X64_DX11)
+					Slider_SetRange(handle, 0, 2);
+					Slider_SetPos(handle, Options.DetailLevel);
+#else
 					Slider_SetRange(handle, 0, 1);
 					Slider_SetPos(handle, Options.DetailLevel != 0);
+#endif
 				}
 				HWND list = GetDlgItem(window, 0x6ED);
 				if (Options.AllowHiResModes) {

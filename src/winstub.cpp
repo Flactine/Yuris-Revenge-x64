@@ -448,6 +448,13 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			}
 			return 0;
 		}
+		if (message == WM_MOUSEMOVE && mouse.inside && lighting.Contains(mouse.logical.x,mouse.logical.y) && lighting.step) {
+			const int row=(mouse.logical.y-lighting.y)/lighting.step-2;
+			if (row>=0 && row<lighting.Count() && lighting.row!=row) {
+				lighting.row=row;
+				Map.Flag_To_Redraw();
+			}
+		}
 		if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && mouse.inside &&
 			lighting.Contains(mouse.logical.x,mouse.logical.y) && GameActive && ScenarioActive && TacticalActive &&
 			!SpecialDialog && !WS_Top_Window() && !GetCapture() && !UserInputLocked && !Game::IsMoviePlaying()) {

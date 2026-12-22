@@ -60,6 +60,9 @@ public:
     HRESULT Draw_Battle_Hud();
     bool Retains_Sprite_Scene() const noexcept;
     bool Uses_Warp() const noexcept;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    bool Calibrate(unsigned width,unsigned height);
+#endif
     static HRESULT Probe_Hardware() noexcept;
     // Submit/Redraw inside draw issue rendering commands. The swap-chain
     // Present runs after draw returns S_OK and has released its source.

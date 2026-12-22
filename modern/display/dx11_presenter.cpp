@@ -3,6 +3,7 @@
 #include "dx11_presenter.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
+#include "render_probe.h"
 #include "../game/performance_hud.h"
 #include <chrono>
 #endif
@@ -85,13 +86,16 @@ struct Dx11Presenter::State {
     VxlBench::ProjectionTiming projectionTiming;
     VxlBench::SubmissionProgress progress;
 #endif
+    bool reporting{}, profiling{};
+    unsigned revision{};
+    ComPtr<ID3D11Query> composite;
     unsigned cooldown = 0;
     bool pending = false;
     bool disabled = false;
 
     bool BeginTiming()
     {
-        if (!FrameCost::active || disabled) return false;
+        if ((!FrameCost::active && !renderBudget.observing) || disabled) return false;
         if (pending && cooldown <= 13) {
             constexpr auto flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT status{};
@@ -106,7 +110,10 @@ struct Dx11Presenter::State {
                 projectionTiming.Collect(first,last,status.Frequency);
 #endif
                 const double us = (last - first) * 1.0e6 / status.Frequency;
-                if (us <= UINT_MAX) FrameCost::RecordScene(sample, static_cast<unsigned>(us));
+                if (reporting && FrameCost::active && us <= UINT_MAX) FrameCost::RecordScene(sample, static_cast<unsigned>(us));
+                if (profiling && renderBudget.actualGPU && revision==renderBudget.revision &&
+                    context->GetData(composite.Get(),&last,sizeof(last),flags)==S_OK && last>=first)
+                    renderBudget.Sample(float((last-first)*1000.0/status.Frequency));
             }
         }
         if (cooldown) {
@@ -123,7 +130,14 @@ struct Dx11Presenter::State {
                 return false;
             }
         }
-        sample = FrameCost::CaptureScene();
+        reporting=FrameCost::active;
+        if (reporting) sample = FrameCost::CaptureScene();
+        profiling=renderBudget.observing && renderBudget.actualGPU;
+        revision=renderBudget.revision;
+        if (profiling && !composite) {
+            const D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP,0};
+            if (FAILED(device->CreateQuery(&stamp,&composite))) profiling=false;
+        }
         context->Begin(disjoint.Get());
         context->End(start.Get());
 #ifdef YR_ZEP_BENCHMARK
@@ -135,12 +149,14 @@ struct Dx11Presenter::State {
     void EndTiming(bool rendered=false)
     {
         if (!rendered) context->End(finish.Get());
+        if (profiling) context->End(composite.Get());
+        profiling=profiling && rendered;
 #ifdef YR_ZEP_BENCHMARK
         projectionTiming.End();
 #endif
         context->End(disjoint.Get());
         pending = true;
-        cooldown = 16;
+        cooldown = profiling && !reporting ? 5 : 16;
     }
 #endif
     ID3D11ShaderResourceView* scene = nullptr;
@@ -339,16 +355,12 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
         state->spriteRaster.Emission_Bounds()) : nullptr;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
-#ifdef YR_ZEP_BENCHMARK
-    // Keep the disjoint interval open through composition, never through Present.
-    if (timing && deferredPresent) {
+    if (timing) {
         state->context->End(state->finish.Get());
         const HRESULT result=Redraw();
         state->EndTiming(true);
         return result;
     }
-#endif
-    if (timing) state->EndTiming();
 #endif
     return Redraw();
 }
@@ -477,6 +489,14 @@ HRESULT Dx11Presenter::Redraw()
 #endif
     return SubmitFrame(*state->swapChain.Get());
 }
+
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+bool Dx11Presenter::Calibrate(unsigned width,unsigned height)
+{
+    return state && RenderProbe::Configure(*state->device.Get(),*state->context.Get(),state->renderer,
+        width,height,state->software);
+}
+#endif
 
 bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept
 {

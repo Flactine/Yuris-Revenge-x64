@@ -7,6 +7,15 @@ if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 enable_testing()
+add_executable(yr_render_budget_check render_budget_check.cpp
+    ../dx11_frame_renderer.cpp ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp ../../spotlight_brighten.cpp)
+target_compile_features(yr_render_budget_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_render_budget_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_render_budget_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME render_budget_policy COMMAND yr_render_budget_check)
+add_test(NAME render_budget_hardware COMMAND yr_render_budget_check hardware)
+add_test(NAME render_budget_warp COMMAND yr_render_budget_check warp)
+set_tests_properties(render_budget_hardware render_budget_warp PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(yr_dx11_presenter_check
     dx11_presenter_check.cpp
     ../dx11_presenter.cpp

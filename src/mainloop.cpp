@@ -8,6 +8,8 @@
 #include "game/battlefield_camera.h"
 #include "display/game_cursor_clip.h"
 #include "display/game_display.h"
+#include "display/render_budget.h"
+#include <chrono>
 #endif
 #include "mainloop.h"
 #include "_bench.h"
@@ -1238,6 +1240,10 @@ bool Main_Loop(void)
 			const bool netRate = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2;
 			const double targetFps = netRate ? (Session.DesiredFrameRate > 0 ? Session.DesiredFrameRate : 30)
 				: 60.0 / (Options.GameSpeed > 0 ? Options.GameSpeed : 1);
+#if defined(YR_X64_DX11)
+			auto& renderEstimate=YR::Display::renderBudget;
+			if (renderEstimate.observing) renderEstimate.SetTarget(replay ? replay_view.fps : targetFps);
+#endif
 			const auto hudInterval = YR::PerfHud::Tick(replay ? replay_view.fps : targetFps);
 			if (FrameCost::active) FrameCost::RecordHud(hudInterval);
 			input_part.Stop();
@@ -1254,7 +1260,18 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!replay || replay_view.DrawThisTick())
 #endif
+			{
+#if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+				static thread_local unsigned cpuSampleTick{};
+				const bool sampleCPU=renderEstimate.observing && !renderEstimate.actualGPU && cpuSampleTick++%6==0;
+				const auto start=sampleCPU ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#endif
 				Map.Render();
+#if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (sampleCPU && !renderEstimate.actualGPU)
+					renderEstimate.Sample(std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count());
+#endif
+			}
 #if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// The frame borrow will release the mouse handoff before DXGI Present.
 			render_cost.Stop();

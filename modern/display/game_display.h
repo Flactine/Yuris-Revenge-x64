@@ -11,6 +11,7 @@ namespace YR::Display {
 
 HRESULT Start_Game_Display(HWND window, int width, int height);
 void Stop_Game_Display() noexcept;
+void Configure_Battle_Renderer(unsigned width,unsigned height);
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept;
 void Request_Game_Present() noexcept;
 void Request_Game_Present(RECT area) noexcept;

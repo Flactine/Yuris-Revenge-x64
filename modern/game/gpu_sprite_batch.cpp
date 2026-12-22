@@ -339,13 +339,13 @@ bool Enabled(const char* name)
 bool Sprites_Enabled()
 {
     static const bool enabled = Enabled("YR_X64_GPU_SPRITES");
-    return enabled;
+    return enabled && renderBudget.useGPU;
 }
 
 bool Terrain_Enabled()
 {
     static const bool enabled = Enabled("YR_X64_GPU_TERRAIN");
-    return enabled;
+    return enabled && renderBudget.useGPU;
 }
 
 bool Scene_Enabled()
@@ -2850,10 +2850,15 @@ SpriteRasterInput OffscreenSpriteFrame::Borrow_Scene(const void* pixels, std::si
 
 SpriteFrameScope::SpriteFrameScope(bool eligible)
 {
-    if (!Scene_Enabled() || batch.frameActive) return;
-    if (!eligible || !Get_Game_D3D11_Device(batch.device, batch.context) ||
-        batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device() ||
-        !Acquire_Mouse_Mutex(mutex, 100)) {
+    if (batch.frameActive) return;
+    if (!Scene_Enabled()) {
+        if (eligible) renderBudget.Path(false);
+        return;
+    }
+    const bool hardware=eligible && Get_Game_D3D11_Device(batch.device,batch.context) &&
+        batch.device->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0 && Hardware_Device();
+    if (eligible) renderBudget.Path(hardware);
+    if (!hardware || !Acquire_Mouse_Mutex(mutex, 100)) {
         Flush_Sprite_Batch();
         if (batch.pending.empty()) Clear_Batch();
         Hide_Sidebar_Hud();

@@ -13,6 +13,7 @@
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/frame_cost.h"
+#include "render_budget.h"
 #include "game/debug_log.h"
 
 #include <atomic>
@@ -901,6 +902,19 @@ void Remove_Game_Preview(const void* source) noexcept
 {
     if (display.panels.Remove_Preview(source)) Request_Cursor_Present();
 }
+
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+void Configure_Battle_Renderer(unsigned width,unsigned height)
+{
+    const bool cached=display.presenter.Calibrate(width,height);
+    const auto& p=renderBudget.profile;
+    char line[240]{};
+    std::snprintf(line,sizeof line,"Battle renderer %s (%s) %ux%u CPU %.2f ms GPU %.2f ms%s",
+        renderBudget.useGPU ? "GPU" : "CPU",renderBudget.requested==RenderMode::Auto ? "Auto" : "manual",
+        width,height,p.cpu,p.gpu,cached ? " cached" : "");
+    Trace_Startup(line,S_OK);
+}
+#endif
 
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
 {

@@ -81,6 +81,7 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 #include "game/sidebar_scale.h"
 #include "display/bloom_settings.h"
 #include "display/lighting_controls.h"
+#include "display/game_display.h"
 #include "display/water_settings.h"
 #include "diskid.hh"
 #include "ccini.h"
@@ -390,7 +391,17 @@ void OptionsClass::Load_Settings(void)
 		RA2MDINI.Get_Bool("Video", "Water.Reflections", true)
 			? float(RA2MDINI.Get_Float("Video", "Water.ReflectionStrength", 0.55)) : 0.f);
 #if defined(YR_X64_DX11)
+	char renderer[32]{};
+	RA2MDINI.Get_String("Video","Renderer","Auto",renderer,sizeof renderer);
+	auto& budget=YR::Display::renderBudget;
+	budget.requested=YR::Display::ParseRenderer(renderer);
+	budget.SetTarget(60.0 / (GameSpeed>0 ? GameSpeed : 1));
+	YR::Display::Configure_Battle_Renderer(ScreenWidth>0 ? ScreenWidth : VisibleRect.Width,
+		ScreenHeight>0 ? ScreenHeight : VisibleRect.Height);
 	YR::Display::savedLighting=YR::Display::lightingPanel.Current();
+	YR::Display::lightingPanel.detail=2;
+	YR::Display::lightingPanel.hardware=true;
+	YR::Display::lightingPanel.ApplyLimits(DetailLevel,budget.useGPU);
 	YR::Display::lightingPanel.pending=false;
 #endif
 #endif

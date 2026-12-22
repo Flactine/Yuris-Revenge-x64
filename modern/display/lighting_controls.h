@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bloom_settings.h"
+#include "render_budget.h"
 #include "local_lights.h"
 #include "water_settings.h"
 #include <chrono>
@@ -111,11 +112,71 @@ struct LightingPanel {
         bool water;
         float waves, rate, reflection;
         SurfaceSettings surface;
-    } before{};
+    } before{}, retained{};
+    int detail = 2;
+    bool hardware = true;
+    bool Allowed(Effect e) const {
+        return detail >= RequiredDetail(e) && (hardware || e==Effect::Shadows);
+    }
+    // Preserve settings hidden by the current detail level or renderer.
+    // Only the effective values reach the game and the render queues.
+    Snapshot Requested() const {
+        auto v=Current();
+        if (!Allowed(Effect::Lights)) {
+            v.local=retained.local;
+            v.sun.enabled=retained.sun.enabled;
+            v.sun.automatic=retained.sun.automatic;
+            v.water=retained.water;
+            v.surface.clouds=retained.surface.clouds;
+        }
+        if (!Allowed(Effect::Shadows)) v.sun.shadows=retained.sun.shadows;
+        if (!Allowed(Effect::Bloom)) {
+            v.bloom.enabled=retained.bloom.enabled;
+            v.surface.relief=retained.surface.relief;
+            v.surface.ao=retained.surface.ao;
+        }
+        if (!hardware) {
+            v.surface.metal=retained.surface.metal;
+            v.surface.smaa=retained.surface.smaa;
+        }
+        return v;
+    }
+    void ApplyLimits(int level, bool gpu) {
+        if (detail==level && hardware==gpu) return;
+        retained=Requested();
+        detail=level;
+        hardware=gpu;
+        Configure(Allowed(Effect::Lights) && retained.local, retained.strength);
+        sunLight.enabled=Allowed(Effect::Day) && retained.sun.enabled;
+        sunLight.automatic=Allowed(Effect::Day) && retained.sun.automatic;
+        sunLight.shadows=Allowed(Effect::Shadows) && retained.sun.shadows;
+        waterSettings.enabled=Allowed(Effect::Water) && retained.water;
+        bloomSettings.enabled=Allowed(Effect::Bloom) && retained.bloom.enabled;
+        surfaceSettings=retained.surface;
+        if (!Allowed(Effect::Clouds)) surfaceSettings.clouds=0;
+        if (!Allowed(Effect::Relief)) surfaceSettings.relief=surfaceSettings.ao=0;
+        if (!hardware) { surfaceSettings.smaa=false; surfaceSettings.metal=0; }
+        dragging=false;
+        renderBudget.Restart();
+    }
+    RenderBudget::Estimate EstimateCost() const {
+        const auto effect=ControlEffect(page*rows+row);
+        if (!Allowed(effect)) return {};
+        const bool water=waterSettings.enabled.load();
+        const bool reflects=waterSettings.reflection.load()>0;
+        const bool enabled[EffectCount]={local, sunLight.enabled, sunLight.shadows,
+            bloomSettings.enabled.load(), water, water && reflects, surfaceSettings.relief>0,
+            surfaceSettings.ao>0,surfaceSettings.clouds>0,surfaceSettings.metal>0,surfaceSettings.smaa};
+        float sum=0;
+        // Fixed UI controls only, until live frame samples are ready.
+        if (renderBudget.samples<3)
+            for (int i=0;i<EffectCount;++i) if (enabled[i]) sum+=renderBudget.Cost(Effect(i));
+        return renderBudget.Predict(effect,enabled[int(effect)],water,reflects,sum);
+    }
     using Clock = std::chrono::steady_clock;
     Clock::time_point changedAt{};
     bool pending{};
-    void Edited() noexcept { pending=true; changedAt=Clock::now(); }
+    void Edited() noexcept { renderBudget.Restart(); pending=true; changedAt=Clock::now(); }
     bool ReadyToSave() const noexcept
     {
         return pending && !held && !dragging &&
@@ -132,7 +193,7 @@ struct LightingPanel {
     bool SaveChanges(Snapshot& saved, Write write)
     {
         if (!pending) return true;
-        const auto now=Current();
+        const auto now=Requested();
         bool ok=true;
         const auto put=[&](const char* key, auto oldValue, auto value) {
             if (oldValue==value) return;
@@ -185,7 +246,7 @@ struct LightingPanel {
     {
         step = std::clamp(font + 9, 23, 38);
         width = (std::min)(344,w - 20);
-        height = (rows+3)*step + 4;
+        height = (rows+4)*step + 4;
         if (width < 252 || height > h-16) { width = height = 0; return; }
         x = left + 10;
         y = top + (h-height)/2;
@@ -201,10 +262,14 @@ struct LightingPanel {
         open = !open;
         width = height = 0;
         dragging = false;
-        if (open) before = Current();
+        renderBudget.observing=open;
+        if (open) { before = Requested(); renderBudget.Restart(); }
     }
     void Reset()
     {
+        const int level=detail;
+        const bool gpu=hardware;
+        detail=2; hardware=true;
         Configure(before.local,before.strength);
         const int frame = sunLight.lastFrame;
         sunLight = before.sun;
@@ -212,6 +277,7 @@ struct LightingPanel {
         surfaceSettings = before.surface;
         Set_Bloom_Settings(before.bloom);
         waterSettings.Configure(before.water,before.waves,before.rate,before.reflection);
+        ApplyLimits(level,gpu);
         Edited();
     }
     float Value(int i) const
@@ -250,6 +316,7 @@ struct LightingPanel {
     }
     void Set(int index)
     {
+        if (!Allowed(ControlEffect(page*rows+row))) return;
         const auto& spec = pages[page][row];
         index = std::clamp(index,0,spec.maximum);
         const float v = float(index)/spec.scale;

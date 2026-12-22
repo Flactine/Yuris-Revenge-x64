@@ -381,13 +381,16 @@ void Draw_Lighting_Panel(const Rect& view)
 		const void* face;
 		int x,y,width,height,page,row,minute;
 		bool replay;
+		int detail;
+		bool hardware;
+		RenderBudget::Estimate cost;
 		float values[LightingPanel::rows]{};
 		bool operator==(const PanelState&) const = default;
 	};
 	static thread_local PanelState previous{};
 	static thread_local std::vector<unsigned short> pixels;
 	PanelState state{font->InternalPTR,p.x,p.y,p.width,p.height,p.page,p.row,
-		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing()};
+		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing(),p.detail,p.hardware,p.EstimateCost()};
 	// At most eight visible controls. Retain both the raster and its GPU upload when idle.
 	for (int i=0;i<p.Count();++i) state.values[i] = p.Value(i);
 	if (state == previous && !pixels.empty() && battleHud.layers[slot].data == pixels.data()) {
@@ -418,7 +421,7 @@ void Draw_Lighting_Panel(const Rect& view)
 		BitText::Instance->DrawShadow(font,&hud,text,x,y,w,font->field_1C+1,0,0,0);
 	};
 	const int end = p.x+p.width;
-	label(L"LIGHTING",p.x+12,p.y,130,white);
+	label(p.hardware ? L"LIGHTING   GPU" : L"LIGHTING   CPU",p.x+12,p.y,end-119,white);
 	label(L"Reset",end-96,p.y,60,gold);
 	label(L"X",end-23,p.y,18,dim);
 	const wchar_t* tabs[] = {L"Scene",L"Bloom",L"Water",L"Detail"};
@@ -437,6 +440,13 @@ void Draw_Lighting_Panel(const Rect& view)
 		const int value = p.Position(i);
 		const int mid = y+p.step/2;
 		if (i == p.row) hud.Fill_Rect(Rect(p.x+1,y,p.width-2,p.step),selected);
+		const auto effect=ControlEffect(p.page*p.rows+i);
+		if (!p.Allowed(effect)) {
+			label(item.name,p.x+12,y,99,dim);
+			label(p.detail<RequiredDetail(effect) ? (RequiredDetail(effect)==2 ? L"High detail" : L"Med+ detail")
+				: L"GPU only",p.Track(),y,end-p.Track()-6,dim);
+			continue;
+		}
 		label(item.name,p.x+12,y,99,white);
 		wchar_t number[16];
 		if (item.maximum == 1) {
@@ -456,8 +466,22 @@ void Draw_Lighting_Panel(const Rect& view)
 		}
 		label(number,end-61,y,58,i == p.row ? gold : ice);
 	}
-	label(YR::Spawn::Replay::Playing() ? L"Ctrl+Home   /   Drag or scroll" : L"Home   /   Drag or scroll",
-		p.x+12,p.y+p.step*(p.rows+2),p.width-24,dim);
+	const int footer=p.y+p.step*(p.rows+2);
+	const auto effect=ControlEffect(p.page*p.rows+p.row);
+	const auto cost=state.cost;
+	if (!p.Allowed(effect)) {
+		label(p.detail<RequiredDetail(effect) ? L"Locked by visual detail" : L"Requires GPU rendering",
+			p.x+12,footer,p.width-24,dim);
+	} else if (cost.extra<0) {
+		label(L"Render estimate unavailable",p.x+12,footer,p.width-24,dim);
+	} else {
+		wchar_t text[72];
+		if (cost.extra) swprintf_s(text,L"%ls  ~+%.1f ms",p.pages[p.page][p.row].name,cost.extra/10.);
+		else swprintf_s(text,L"%ls  <0.1 ms",p.pages[p.page][p.row].name);
+		label(text,p.x+12,footer,p.width-24,ice);
+		swprintf_s(text,L"%ls  %.1f / %.1f ms",cost.warning ? L"Over budget!" : L"Estimated",cost.total/10.,cost.limit/10.);
+		label(text,p.x+12,footer+p.step,p.width-24,cost.warning ? rgb(255,135,91) : white);
+	}
 	font->Set_Tab_Origin(origin);
 	font->SetColor(color);
 	font->SetShadowColor(shadow);
@@ -972,6 +996,7 @@ void GScreenClass::Render(void)
 	// Start their queue empty while retaining the independent frozen scene.
 	if (!drawTactical) YR::Display::Invalidate_Terrain_Frame();
 	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive);
+	YR::Display::lightingPanel.ApplyLimits(Options.DetailLevel,YR::Display::renderBudget.actualGPU);
 #endif
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
