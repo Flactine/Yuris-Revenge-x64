@@ -50,7 +50,7 @@ int wmain(int argc, wchar_t** argv)
     };
     for (const auto* name : {"Rasterize", "RasterizeFine", "RasterizeTerrain", "RasterizeVehicles", "RasterizeMixed", "RasterizeHud", "RasterizeSprites", "CaptureWarp", "OrderedRLE", "Chrono", "RasterAntialias"})
         if (!emit(name, CompileSpriteProgram)) return 1;
-    for (const auto* name : {"Project", "ProjectDepth", "Compose", "ComposeBaked", "ComposeShadow", "ComposeBakedShadow", "ComposeBatch"})
+    for (const auto* name : {"Project", "ProjectGroup", "ProjectDepth", "Compose", "ComposeBaked", "ComposeShadow", "ComposeBakedShadow", "ComposeBatch"})
         if (!emit(name, CompileVoxelProgram)) return 1;
     for (const auto* name : {"Detect", "Search", "Blend"})
         if (!emit(name, CompileSmaaProgram)) return 1;

@@ -96,18 +96,20 @@ uint LitIndex(uint color, uint normal) {
     return ShadeIndex(color, normal, min(Byte(lightingTables, normal), 31u), normalOffset, incident, gloss);
 }
 
-uint Word(uint offset) {
+uint ModelWord(ByteAddressBuffer model, uint offset) {
     uint aligned = offset & ~3u;
     uint shift = (offset & 3u) * 8;
-    uint low = packed.Load(aligned);
+    uint low = model.Load(aligned);
     if (shift == 0) return low;
-    return (low >> shift) | (packed.Load(aligned + 4) << (32 - shift));
+    return (low >> shift) | (model.Load(aligned + 4) << (32 - shift));
 }
+
+uint Word(uint offset) { return ModelWord(packed, offset); }
 
 // The legacy span skip multiplies the two 16-bit components independently.
 // The additions between runs, columns and rows carry from X into Y.
-uint SkipStep(uint count) {
-    return (((stepZ >> 16) * count) << 16) | (((stepZ & 65535u) * count) & 65535u);
+uint SkipStep(uint count, uint dz) {
+    return (((dz >> 16) * count) << 16) | (((dz & 65535u) * count) & 65535u);
 }
 
 // Each column writes its own masks. Row owners consume set bits in
@@ -208,6 +210,92 @@ void ProjectDepth(uint worker : SV_GroupIndex) {
     }
 }
 
+struct ColumnParams {
+    uint xCount, yCount, zCount, byteCount;
+    uint startTable, endTable, columnData, slot;
+    uint origin, stepX, stepY, stepZ;
+    int startIndex, strideX, strideY;
+    uint flags;
+    uint4 crop;
+    float3 incident;
+    uint normalOffset;
+    float4 gloss;
+};
+
+struct ColumnJob {
+    ColumnParams params;
+    uint4 shades[16];
+};
+cbuffer ColumnBatch : register(b3) { ColumnJob grouped[4]; };
+ByteAddressBuffer models[4] : register(t2);
+
+// The single-model shader specializes job 4 away. Grouped jobs use
+// disjoint output crops and independent transforms and normal tables.
+void ProjectColumns(uint lane, ByteAddressBuffer model, ColumnParams p, uint job) {
+    if (lane >= p.xCount * p.yCount) return;
+    uint y = lane / p.xCount;
+    uint x = lane % p.xCount;
+    uint column = uint(p.startIndex + int(x) * p.strideX + int(y) * p.strideY);
+    int first = asint(ModelWord(model, p.startTable + 4 * column));
+    int last = asint(ModelWord(model, p.endTable + 4 * column));
+    if (first < 0 || last < first || uint(last) >= p.byteCount - p.columnData) return;
+
+    bool reverse = (p.flags & 1u) != 0;
+    uint voxelBytes = (p.flags & 128u) ? 1u : 2u;
+    uint cursor = p.columnData + uint(reverse ? last : first);
+    uint bytesLeft = uint(last - first + 1);
+    uint depthLeft = p.zCount;
+    uint position = p.origin + x * p.stepX + y * p.stepY;
+    uint order = (p.flags >> 8) + lane * p.zCount + 1;
+    while (bytesLeft >= 3 && depthLeft > 0) {
+        uint count = Byte(model, cursor + (reverse ? 0u : 1u));
+        uint runBytes = count * voxelBytes + 3;
+        if (runBytes > bytesLeft) break;
+        uint skip = Byte(model, reverse ? cursor - runBytes + 1 : cursor);
+        if (skip + count > depthLeft) break;
+        if (!reverse && skip < p.zCount) position += SkipStep(skip, p.stepZ);
+
+        for (uint index = 0; index < count; ++index) {
+            uint source = reverse ? cursor - (index + 1) * voxelBytes : cursor + 2 + index * voxelBytes;
+            uint color = Byte(model, source);
+            if ((p.flags & 2u) != 0) {
+                uint normal = Byte(model, source + 1);
+                if (job == 4u) {
+                    color = LitIndex(color, normal);
+                } else {
+                    uint word = grouped[job].shades[normal / 16u][normal / 4u % 4u];
+                    uint shade = (word >> (8u * (normal % 4u))) & 255u;
+                    color = ShadeIndex(color, normal, min(shade, 31u), p.normalOffset, p.incident, p.gloss);
+                }
+            }
+            uint2 xy = uint2((position >> 8) & 255u, position >> 24);
+            uint orderedColor = (order++ << 8) | color;
+            position += p.stepZ;
+            if ((p.flags & 4u) != 0 && any(xy - p.crop.xy >= p.crop.zw)) continue;
+            // One packed atomic preserves the original last writer when columns
+            // project over the same pixel. Zero is also a possible palette index.
+            // Cropped batch misses share one plane. In this mode slot is
+            // the first texel of this crop, not a full plane number.
+            uint at = (p.flags & 32u) ? p.slot + (xy.y - p.crop.y) * p.crop.z + (xy.x - p.crop.x)
+                                    : p.slot * 65536u + xy.y * 256u + xy.x;
+            InterlockedMax(projected[at], orderedColor);
+        }
+        if (reverse && skip < p.zCount) position += SkipStep(skip, p.stepZ);
+        cursor = reverse ? cursor - runBytes : cursor + runBytes;
+        bytesLeft -= runBytes;
+        depthLeft -= skip + count;
+    }
+}
+
+[numthreads(64, 1, 1)]
+void ProjectGroup(uint3 id : SV_DispatchThreadID) {
+    // SM5 needs literal resource indices. The choice is uniform per group.
+    [branch] if (id.y == 0) ProjectColumns(id.x, models[0], grouped[0].params, 0);
+    else if (id.y == 1) ProjectColumns(id.x, models[1], grouped[1].params, 1);
+    else if (id.y == 2) ProjectColumns(id.x, models[2], grouped[2].params, 2);
+    else ProjectColumns(id.x, models[3], grouped[3].params, 3);
+}
+
 [numthreads(64, 1, 1)]
 void Project(uint3 dispatch : SV_DispatchThreadID) {
     uint lane = dispatch.x;
@@ -248,52 +336,9 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
         }
         return;
     }
-    if (lane >= xCount * yCount) return;
-    uint y = lane / xCount;
-    uint x = lane % xCount;
-    uint column = uint(startIndex + int(x) * strideX + int(y) * strideY);
-    int first = asint(Word(startTable + 4 * column));
-    int last = asint(Word(endTable + 4 * column));
-    if (first < 0 || last < first || uint(last) >= byteCount - columnData) return;
-
-    bool reverse = (flags & 1u) != 0;
-    uint voxelBytes = (flags & 128u) ? 1u : 2u;
-    uint cursor = columnData + uint(reverse ? last : first);
-    uint bytesLeft = uint(last - first + 1);
-    uint depthLeft = zCount;
-    uint position = origin + x * stepX + y * stepY;
-    uint order = (flags >> 8) + lane * zCount + 1;
-    while (bytesLeft >= 3 && depthLeft > 0) {
-        uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
-        uint runBytes = count * voxelBytes + 3;
-        if (runBytes > bytesLeft) break;
-        uint skip = Byte(packed, reverse ? cursor - runBytes + 1 : cursor);
-        if (skip + count > depthLeft) break;
-        if (!reverse && skip < zCount) position += SkipStep(skip);
-
-        for (uint index = 0; index < count; ++index) {
-            uint source = reverse ? cursor - (index + 1) * voxelBytes : cursor + 2 + index * voxelBytes;
-            uint color = Byte(packed, source);
-            if ((flags & 2u) != 0) {
-                color = LitIndex(color, Byte(packed, source + 1));
-            }
-            uint2 xy = uint2((position >> 8) & 255u, position >> 24);
-            uint orderedColor = (order++ << 8) | color;
-            position += stepZ;
-            if ((flags & 4u) != 0 && any(xy - crop.xy >= crop.zw)) continue;
-            // One packed atomic preserves the original last writer when columns
-            // project over the same pixel. Zero is also a possible palette index.
-            // Cropped batch misses share one plane. In this mode slot is
-            // the first texel of this crop, not a full plane number.
-            uint at = (flags & 32u) ? slot + (xy.y - crop.y) * crop.z + (xy.x - crop.x)
-                                    : slot * 65536u + xy.y * 256u + xy.x;
-            InterlockedMax(projected[at], orderedColor);
-        }
-        if (reverse && skip < zCount) position += SkipStep(skip);
-        cursor = reverse ? cursor - runBytes : cursor + runBytes;
-        bytesLeft -= runBytes;
-        depthLeft -= skip + count;
-    }
+    ColumnParams p = {xCount, yCount, zCount, byteCount, startTable, endTable, columnData, slot,
+        origin, stepX, stepY, stepZ, startIndex, strideX, strideY, flags, crop, incident, normalOffset, gloss};
+    ProjectColumns(lane, packed, p, 4u);
 }
 )";
 
@@ -1125,6 +1170,20 @@ struct Dx11VoxelRaster::State {
         }
     }
 
+    template<class Layer>
+    static Constants LayerParams(const VoxelProjectionInput& input, const Layer& layer, unsigned slot,
+        unsigned orderBase, VoxelIncidentLight incident, VoxelGloss gloss)
+    {
+        Constants params{layer.xCount, layer.yCount, layer.zCount, static_cast<unsigned>(input.bytes.size()),
+            layer.startTable, layer.endTable, layer.columnData, slot,
+            layer.origin, layer.stepX, layer.stepY, layer.stepZ,
+            layer.startIndex, layer.strideX, layer.strideY,
+            (orderBase << 8) | static_cast<unsigned>(layer.reverse)
+                | (layer.colorOnly ? 128u : (static_cast<unsigned>(input.lighting) << 1))};
+        if (input.lighting && (incident.Active() || gloss.strength > 0)) SetIncident(params, layer, incident, gloss);
+        return params;
+    }
+
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
         VoxelIncidentLight incident, VoxelGloss gloss, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr,
         bool compact = false)
@@ -1154,13 +1213,7 @@ struct Dx11VoxelRaster::State {
         }
         ID3D11ShaderResourceView* sources[] = {model, input.lighting ? lightingView.Get() : nullptr};
         const auto dispatch = [&](const auto& layer, unsigned orderBase) {
-            Constants params{layer.xCount, layer.yCount, layer.zCount, static_cast<unsigned>(input.bytes.size()),
-                layer.startTable, layer.endTable, layer.columnData, slot,
-                layer.origin, layer.stepX, layer.stepY, layer.stepZ,
-                layer.startIndex, layer.strideX, layer.strideY,
-                (orderBase << 8) | static_cast<unsigned>(layer.reverse)
-                    | (layer.colorOnly ? 128u : (static_cast<unsigned>(input.lighting) << 1))};
-            if (directional) SetIncident(params, layer, incident, gloss);
+            auto params = LayerParams(input, layer, slot, orderBase, incident, gloss);
             if (layer.depth.enabled) {
                 // Reuse the crop constants for the four 8.8 Z components.
                 // Cropping before the neighbor writes would change later tests.
@@ -1324,7 +1377,22 @@ struct Dx11VoxelRaster::State {
         std::uint8_t tables[BatchSize * (512 + MaxParts * normalsSize)];
     };
     static_assert(sizeof(BatchData::Job) == 320 && sizeof(BatchData) == 25600);
+    static constexpr unsigned ColumnWidth = 4; // ProjectGroup uses literal SM5 resource indices.
+    struct ColumnJob {
+        Constants params;
+        std::uint8_t shades[normalsSize];
+    };
+    static_assert(sizeof(ColumnJob) == 368);
+    struct Column {
+        const VoxelProjectionInput* input;
+        const VoxelProjectionPart* part;
+        unsigned offset;
+    };
     struct Run {
+        // References live only until the current Project call drains the run.
+        Column columns[BatchSize * MaxParts];
+        unsigned pending{};
+
         unsigned count{}, width{}, height{}, bytes{}, transientPixels{};
         const VoxelProjectionInput* light{};
         bool normals{};
@@ -1334,6 +1402,8 @@ struct Dx11VoxelRaster::State {
     };
     struct Atlas {
         BatchData batch;
+        ComPtr<ID3D11Buffer> columnConstants;
+        ComPtr<ID3D11ComputeShader> columnKernel;
         ComPtr<ID3D11UnorderedAccessView> transient;
         bool transientFailed{};
         static constexpr unsigned SmallPixels = 2048, SmallPages = 1024;
@@ -1396,7 +1466,8 @@ struct Dx11VoxelRaster::State {
     std::unique_ptr<Atlas> atlas;
     bool atlasFailed{};
 #ifdef YR_DX11_VOXEL_CHECK
-    std::uint64_t atlasBakes{}, atlasHits{}, mixedCompositions{}, atlasDispatches{};
+    std::uint64_t atlasBakes{}, atlasHits{}, mixedCompositions{}, atlasDispatches{}, columnGroups{}, groupedParts{};
+    bool singleColumns{};
 #endif
 
     bool AddBlock(Atlas& a)
@@ -1439,6 +1510,11 @@ struct Dx11VoxelRaster::State {
         desc.Usage = D3D11_USAGE_DYNAMIC;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(device->CreateBuffer(&desc, nullptr, &next->batchConstants))) return false;
+        // This kernel is optional. A missing shader/buffer leaves the
+        // compact single-layer path and the regular atlas usable.
+        desc.ByteWidth = ColumnWidth * sizeof(ColumnJob);
+        if (CreateRasterProgram<true>(*device.Get(), "ProjectGroup", next->columnKernel.GetAddressOf()) &&
+            FAILED(device->CreateBuffer(&desc, nullptr, &next->columnConstants))) next->columnKernel.Reset();
         atlas = std::move(next);
         return true;
     }
@@ -1580,9 +1656,96 @@ struct Dx11VoxelRaster::State {
         return mask;
     }
 
+    bool ProjectGroup(ID3D11DeviceContext& context, const Column* jobs, unsigned count,
+        const VoxelProjectionInput* light)
+    {
+        if (count == 1) {
+            const auto& j = jobs[0];
+            return ProjectLayer(context, j.part->layer, j.offset, j.input->incident, j.input->gloss, {}, j.part, true);
+        }
+        // A later ModelView can evict an earlier SRV from the resident LRU.
+        ComPtr<ID3D11ShaderResourceView> keep[ColumnWidth];
+        ID3D11ShaderResourceView* views[1 + ColumnWidth]{light ? lightingView.Get() : nullptr};
+        ColumnJob data[ColumnWidth]{};
+        unsigned columns = 0;
+        bool normals = false;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& j = jobs[i];
+            const auto& part = *j.part;
+            const auto& layer = part.layer;
+            keep[i] = ModelView(layer.bytes, layer.SourceModel());
+            if (!keep[i]) return false;
+            views[i + 1] = keep[i].Get();
+            auto& p = data[i].params;
+            p = LayerParams(layer, layer, j.offset, 0, j.input->incident, j.input->gloss);
+            p.flags |= 4u | 32u;
+            p.sourceX = part.sourceX;
+            p.sourceY = part.sourceY;
+            p.width = part.width;
+            p.height = part.height;
+            if (layer.lighting) std::memcpy(data[i].shades, layer.normalShades.data(), normalsSize);
+            normals |= p.normalOffset != 0;
+            columns = (std::max)(columns, layer.xCount * layer.yCount);
+        }
+        if (light) UpdateLighting(context, *light);
+        if (normals) EnsureNormals(context);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        auto* buffer = atlas->columnConstants.Get();
+        if (FAILED(context.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        std::memcpy(mapped.pData, data, count * sizeof(ColumnJob));
+        context.Unmap(buffer, 0);
+        context.CSSetConstantBuffers(3, 1, &buffer);
+        context.CSSetShaderResources(1, count + 1, views);
+        context.CSSetShader(atlas->columnKernel.Get(), nullptr, 0);
+        context.Dispatch((columns + 63) / 64, count, 1);
+        YR_VXL_ADD(column_dispatch,1);
+        YR_VXL_ADD(pose_bypass,count);
+        YR_VXL_ADD(constant_upload_bytes,count * sizeof(ColumnJob));
+#ifdef YR_DX11_VOXEL_CHECK
+        ++columnGroups;
+        groupedParts += count;
+#endif
+        ID3D11ShaderResourceView* empty[1 + ColumnWidth]{};
+        context.CSSetShaderResources(1, count + 1, empty);
+        ID3D11Buffer* none{};
+        context.CSSetConstantBuffers(3, 1, &none);
+        context.CSSetShader(kernel.Get(), nullptr, 0);
+        return true;
+    }
+
+    bool ProjectCrops(ID3D11DeviceContext& context, const Run& run)
+    {
+        unsigned width = atlas->columnKernel ? ColumnWidth : 1;
+#ifdef YR_DX11_VOXEL_CHECK
+        if (singleColumns) width = 1;
+#endif
+        constexpr unsigned zero[4]{};
+        context.ClearUnorderedAccessViewUint(atlas->transient.Get(), zero);
+        context.CSSetUnorderedAccessViews(0, 1, atlas->transient.GetAddressOf(), nullptr);
+        // The normal-to-shade tables are per part, the VPL is shared.
+        for (unsigned first = 0; first < run.pending;) {
+            unsigned count = 0;
+            const VoxelProjectionInput* light = nullptr;
+            while (count < width && first + count < run.pending) {
+                const auto& layer = run.columns[first + count].part->layer;
+                if (layer.lighting && !layer.colorOnly) {
+                    if (light && light->palette.data() != layer.palette.data() &&
+                        std::memcmp(light->palette.data(), layer.palette.data(), paletteSize)) break;
+                    light = &layer;
+                }
+                ++count;
+            }
+            if (!ProjectGroup(context, run.columns + first, count, light)) return false;
+            first += count;
+        }
+        context.CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
+        return true;
+    }
+
     bool FlushBatch(ID3D11DeviceContext& context, Run& run)
     {
         if (!run.count) return true;
+        if (run.pending && !ProjectCrops(context, run)) return false;
         auto& a = *atlas;
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context.Map(a.batchConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
@@ -1693,13 +1856,6 @@ struct Dx11VoxelRaster::State {
         }
         const bool batched = allBaked || compact;
         if (batched && !ReserveBatch(context, *run, light, compact)) return false;
-        if (compact) {
-            if (!run->transientPixels) {
-                constexpr unsigned zero[4]{};
-                context.ClearUnorderedAccessViewUint(atlas->transient.Get(), zero);
-            }
-            context.CSSetUnorderedAccessViews(0, 1, atlas->transient.GetAddressOf(), nullptr);
-        }
         if (!batched) {
             // Scratch is independent of queued atlas jobs, which only write
             // their own final slots. Project flushes before any contour read.
@@ -1724,7 +1880,7 @@ struct Dx11VoxelRaster::State {
                 auto& item = baked.parts[params.count];
                 item.offset = run->transientPixels;
                 item.lit = BakeParams::Transient;
-                if (!ProjectLayer(context, part.layer, item.offset, input.incident, input.gloss, {}, &part, true)) return false;
+                run->columns[run->pending++] = {&input, &part, item.offset};
                 run->transientPixels += part.width * part.height;
             } else if (!cached) {
                 if (!ProjectLayer(context, part.layer, params.count, input.incident, input.gloss, part.extra.View(), &part)) return false;
@@ -1747,7 +1903,6 @@ struct Dx11VoxelRaster::State {
             if (!batched) scratchCleared = false;
         }
         if (batched) {
-            if (compact) context.CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
             YR_VXL_ADD(baked_parts,(mask & 1u) + ((mask >> 1) & 1u) + (mask >> 2));
             QueueBatch(*run, params, baked, light, input.indexTranslation);
             return true;
@@ -1808,7 +1963,13 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
     return {static_cast<unsigned>(state->models.size()), state->modelBytes,
         state->modelUploads, state->uploadedModelBytes,
         state->shadowProjections, state->shadowHits, state->contourReuses, state->depthHits,
-        state->atlasBakes, state->atlasHits, state->mixedCompositions, state->atlasDispatches};
+        state->atlasBakes, state->atlasHits, state->mixedCompositions, state->atlasDispatches,
+        state->columnGroups, state->groupedParts};
+}
+
+void Dx11VoxelRaster::Single_Columns_For_Test(bool single)
+{
+    if (state) state->singleColumns = single;
 }
 #endif
 

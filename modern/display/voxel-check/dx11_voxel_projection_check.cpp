@@ -418,6 +418,45 @@ bool CheckTransientBatch(ID3D11Device& device, ID3D11DeviceContext& context, boo
     if (!CheckResidentProjection(cached, device, context, {&warm, 1}, "seed page") ||
         cached.Get_Residency_Stats().atlasBakes != 1) return false;
     cached.Begin_Atlas_Scene(0);
+    {
+        // Four different SRVs, strides, shade tables and widths in one dispatch.
+        // The second pair uses a new VPL on the next replay.
+        std::array<VoxelModelHandle, 4> models;
+        std::array<VoxelProjectionPart, 4> group{};
+        std::array<VoxelProjectionInput, 4> poses{};
+        std::array<std::array<std::uint8_t, 256>, 4> shades{};
+        std::array<std::uint8_t, 8192> palette{};
+        for (unsigned i = 0; i < palette.size(); ++i) palette[i] = std::uint8_t(1 + (i + 11 * (i >> 8)) % 254);
+        auto other = palette;
+        for (auto& value : other) value ^= 0x40;
+        for (unsigned i = 0; i < group.size(); ++i) {
+            const unsigned n = 1 + 64 * i;
+            Fixture body{n, 1, 1, i % 2 != 0, true};
+            body.AddColumn(n - 1, {0, 1, std::uint8_t(10 + i), 3, 1});
+            auto& p = group[i];
+            p = seed;
+            p.layer = body.View();
+            models[i] = Freeze(p.layer.bytes);
+            p.layer.model = &models[i];
+            p.layer.bytes = models[i]->Bytes();
+            p.layer.stepX = FixedXY(256, 0);
+            p.layer.origin = FixedXY(((81u - n) & 255u) << 8, 86 << 8);
+            p.layer.normalType = 4;
+            shades[i][3] = std::uint8_t(i + 1);
+            p.layer.normalShades = shades[i];
+            p.layer.palette = palette;
+            poses[i].parts = {&p, 1};
+            poses[i].indexTranslation = remap;
+            if (i == 1) poses[i].incident = {2,1,0};
+            if (i == 2) poses[i].gloss = {1,0,0,1};
+        }
+        const auto base = cached.Get_Residency_Stats().columnGroups;
+        if (!CheckResidentProjection(cached, device, context, poses, "distinct grouped VXL inputs") ||
+            cached.Get_Residency_Stats().columnGroups != base + 1) return false;
+        group[2].layer.palette = group[3].layer.palette = other;
+        if (!CheckResidentProjection(cached, device, context, poses, "grouped VPL boundary") ||
+            cached.Get_Residency_Stats().columnGroups != base + 3) return false;
+    }
     const auto before = cached.Get_Residency_Stats().atlasDispatches;
     // 14 crops fit in a plane. The 15th must drain earlier readers.
     if (!CheckResidentProjection(cached, device, context, inputs, "compact plane rollover") ||
@@ -463,14 +502,19 @@ bool CheckTransientBatch(ID3D11Device& device, ID3D11DeviceContext& context, boo
         inputs[i].shadowRadius = i % 4;
     }
     const auto start = cached.Get_Residency_Stats().atlasDispatches;
+    const auto beforeColumns = cached.Get_Residency_Stats();
     if (!CheckResidentProjection(cached, device, context, inputs, "overlapping hull turret barrel") ||
-        cached.Get_Residency_Stats().atlasDispatches != start + 6) return false;
+        cached.Get_Residency_Stats().atlasDispatches != start + 6 ||
+        cached.Get_Residency_Stats().columnGroups != beforeColumns.columnGroups + 18 ||
+        cached.Get_Residency_Stats().groupedParts != beforeColumns.groupedParts + 72) return false;
     if (timing) {
         for (unsigned i = 0; i < 8; ++i) {
             const bool batch = i % 4 == 1 || i % 4 == 2;
-            if (!TimeTransient(device, context, batch ? cached : scratch, inputs,
-                batch ? "tank batch" : "tank scratch")) return false;
+            cached.Single_Columns_For_Test(!batch);
+            if (!TimeTransient(device, context, cached, inputs,
+                batch ? "tank grouped" : "tank single")) return false;
         }
+        cached.Single_Columns_For_Test(false);
     }
     const auto mixedStart = cached.Get_Residency_Stats().atlasDispatches;
     for (unsigned i = 0; i < inputs.size(); ++i) tanks[i][i % 3] = seed;

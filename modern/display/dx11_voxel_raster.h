@@ -202,8 +202,10 @@ public:
         std::uint64_t uploadedBytes{};
         std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
         std::uint64_t depthHits{}, atlasBakes{}, atlasHits{}, mixedCompositions{}, atlasDispatches{};
+        std::uint64_t columnGroups{}, groupedParts{};
     };
     ResidencyStats Get_Residency_Stats() const;
+    void Single_Columns_For_Test(bool single);
 #endif
 
 private:
