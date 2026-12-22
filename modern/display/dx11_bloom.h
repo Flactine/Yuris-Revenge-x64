@@ -2,6 +2,7 @@
 #pragma once
 
 #include "vxl_benchmark.h"
+#include "vxl_benchmark_gpu.h"
 #include "bloom_settings.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -133,6 +134,9 @@ public:
         ID3D11ShaderResourceView& emission, UINT width, UINT height, const RECT& world, BloomSettings settings)
     {
         if (!width || !height || !settings.enabled || !Initialize(device)) return nullptr;
+#ifdef YR_ZEP_BENCHMARK
+        VxlBench::StageScope timing(device,context,VxlBench::Stage::Bloom);
+#endif
         const UINT limit = Bloom_Level_Limit(settings.levels);
         UINT count = 0;
         UINT w = width, h = height;

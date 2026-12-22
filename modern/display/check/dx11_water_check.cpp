@@ -9,6 +9,10 @@
 #include <cstring>
 #include <vector>
 
+namespace YR::Display {
+void Set_Raster_Span_Check(void (*observe)(UINT) noexcept) noexcept;
+}
+
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
 
@@ -436,6 +440,56 @@ int main(int argc, char** argv)
             input.voxels = {&dot, 1};
             input.commands = pair;
             input.rows = rows;
+        }
+        {
+            // Break the reference run with an idempotent opaque strip far
+            // from the dots. Transparent holes, overlapping tints, shadows
+            // and the tail must match the generic painter pixel for pixel.
+            auto dense = draws, generic = draws;
+            auto body = draws[4];
+            body.y = 128;
+            body.width = body.height = 96;
+            body.firstRow = 0;
+            body.mode = SceneRasterMode::Voxel;
+            body.Bind_Voxel(0,80,80);
+            tables[512 + 255] = 0x07e0;
+            for (unsigned i = 0; i < 40; ++i) {
+                body.x = 25 + i % 7;
+                body.tint = i % 2 ? 0xf800 : 31;
+                auto shade = body;
+                shade.mode = SceneRasterMode::ShadowSprite;
+                shade.x += 3;
+                shade.tint = ((64 + i) << 16) | 0x7befu;
+                dense.push_back(body);
+                dense.push_back(shade);
+                generic.push_back(body);
+                generic.push_back(shade);
+                generic.push_back(draws.back());
+            }
+            auto tail = draws.back();
+            tail.x = 80;
+            tail.y = 176;
+            dense.push_back(tail);
+            generic.push_back(tail);
+            std::vector<unsigned> reference, actual;
+            static unsigned specialized;
+            Set_Raster_Span_Check([](UINT span) noexcept { specialized += span == 1; });
+            input.commands = generic;
+            CHECK(capture({}, reference) && !specialized && reference != original);
+            input.commands = dense;
+            CHECK(capture({}, actual) && specialized == 1 && actual == reference);
+            CHECK(reference[176*w + 73] != original[176*w + 73]);
+            std::vector<unsigned short> receivers(w*h,65535);
+            receivers[176*w + 73] = 7;
+            input.planes.depth = receivers;
+            input.commands = generic;
+            CHECK(capture({}, reference) && reference[176*w + 73] == original[176*w + 73]);
+            input.commands = dense;
+            CHECK(capture({}, actual) && specialized == 2 && actual == reference);
+            input.planes.depth = {};
+            Set_Raster_Span_Check(nullptr);
+            tables[512 + 255] = 0;
+            input.commands = pair;
         }
         cast.tint=(3u<<25)|(256u<<16);
         CHECK(capture({},off));

@@ -187,7 +187,9 @@ def vxl_stats(rows):
     samples = total["gpu_samples"]
     gpu = dict(samples=samples, incomplete=total["gpu_incomplete"])
     if samples:
-        for name in ("scene", "projection"):
+        for name in ("scene", "projection", "raster", "bloom"):
+            if "gpu_" + name + "_us" not in total:
+                continue  # Older captures only recorded scene and projection.
             gpu[name + "_ms"] = round(total["gpu_" + name + "_us"] / (1000 * samples), 3)
     headings = {}
     for part in ("body", "turret"):

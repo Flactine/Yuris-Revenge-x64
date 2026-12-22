@@ -664,6 +664,67 @@ uint SunVoxel(uint source, int radius) {
     return (sum+divisor/2u)/divisor;
 }
 
+// Each 16 x 8 group owns one bin. Only opaque bodies and projected
+// shadows that never change Z are admitted. A body replaces colour, sun,
+// water and emission. Reflection scatter is excluded by the CPU.
+[numthreads(16, 8, 1)]
+void RasterizeVehicles(uint3 thread : SV_DispatchThreadID) {
+    uint2 p = thread.xy + threadOrigin;
+    if (p.x >= width || p.y >= height) return;
+    uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
+    uint offset = p.y * width + p.x;
+    int depth = int(colorDepth[offset] >> 16);
+    uint start = bin.x + bin.y;
+    uint shadowBegin = start, shadowEnd = 0;
+    // Bins contain the entire scene, including earlier and later passes.
+    // Walk back to the last visible body, skipping empty and occluded texels.
+    uint body = 0, sampleIndex = 0;
+    int bodyZ = 0;
+    [loop] while (start > bin.x) {
+        uint id = binIndices[start - 1];
+        if (id < commandBegin) break;
+        --start;
+        if (id >= commandEnd) continue;
+        Command cmd = commands[id];
+        uint2 local = p - uint2(cmd.x, cmd.y);
+        if (local.x >= uint(cmd.width) || local.y >= uint(cmd.height)) continue;
+        if (cmd.mode == ShadowMode) {
+            shadowBegin = start;
+            shadowEnd = max(shadowEnd, start + 1u);
+            continue;
+        }
+        int z = rows[cmd.firstRow + local.y].baseZ;
+        if (z >= depth) continue;
+        uint at = (cmd.voxelSlot - voxelBase) * 65536u + (cmd.voxelY + local.y) * 256u + cmd.voxelX + local.x;
+        uint index = projected[at] & 255u;
+        if (!index) continue;
+        body = id;
+        sampleIndex = index;
+        bodyZ = z;
+        break;
+    }
+    if (sampleIndex) Composite(commands[body], offset, sampleIndex, bodyZ, 0, false, 2u);
+    // Retain painter order and integer rounding for overlapping penumbrae.
+    [loop] for (uint j = shadowBegin; j < shadowEnd; ++j) {
+        Command cmd = commands[binIndices[j]];
+        if (cmd.mode != ShadowMode) continue;
+        uint2 local = p - uint2(cmd.x, cmd.y);
+        if (local.x >= uint(cmd.width) || local.y >= uint(cmd.height)) continue;
+        Row data = rows[cmd.firstRow + local.y];
+        int z = data.baseZ;
+        if (data.pixelCount && data.depthOffset != 0xffffffffu)
+            z -= int(ReadByte(data.depthOffset + local.x));
+        if (z >= depth) continue;
+        uint at = (cmd.voxelSlot - voxelBase) * 65536u + (cmd.voxelY + local.y) * 256u + cmd.voxelX + local.x;
+        uint radius = (cmd.tint >> 25) & 3u;
+        uint index;
+        [branch] if (radius) index = SunVoxel(at,int(radius));
+        else index = projected[at] & 255u;
+
+        if (index) Composite(cmd, offset, index, z, 0, false, 2u);
+    }
+}
+
 void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
@@ -1534,9 +1595,42 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
     return range;
 }
 
+// Find one high-overdraw run during bin construction. A split costs up
+// to two extra dispatches, so leave sparse scenes on the original path.
+struct SceneWork : RasterWork {
+    struct Run {
+        UINT begin{}, end{};
+        RasterWork area{};
+    } best{};
+    RasterWork tail{};
+
+    void Consider(Run& candidate, UINT i, const SpriteRasterCommand& c)
+    {
+        if (c.voxelSlot != SpriteRasterCommand::NoVoxel && !c.depthWrite && !c.lightStride &&
+            ((c.mode == SceneRasterMode::Voxel && !(c.tint & 0x80000000u)) ||
+                c.mode == SceneRasterMode::ShadowSprite) &&
+            !(c.shadeOffset == 0xffffffffu && c.baseZ == -1)) {
+            if (!candidate.end) candidate.begin = i;
+            candidate.end = i + 1;
+            candidate.area.Include(c, false);
+            const auto& r = candidate.area.bounds;
+            if (candidate.end - candidate.begin >= 64 && candidate.area.direct >= 512 * 1024 &&
+                candidate.area.direct >= best.area.direct &&
+                candidate.area.direct >= 2ull * (r.right - r.left) * (r.bottom - r.top)) {
+                best = candidate;
+                tail = {};
+                return;
+            }
+        } else if (candidate.end) {
+            candidate = {};
+        }
+        if (best.end) tail.Include(c, false);
+    }
+};
+
 struct ScenePass {
     UINT command;
-    RasterWork preceding;
+    SceneWork preceding;
     ProjectionRange projections{}; // Empty for snapshot, antialias and transition passes.
 };
 
@@ -1547,8 +1641,9 @@ RECT CommandRect(const SpriteRasterCommand& command)
 
 template<class Index>
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<Index>& indices, std::vector<ScenePass>* passes, RasterWork& trailing, ProjectionRange range)
+    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas)
 {
+    SceneWork::Run candidate{};
     trailing = {};
     if (passes) passes->clear();
     return RasterBins::Serial({input.width, input.height}, input.commands, bins, indices,
@@ -1558,15 +1653,18 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             range = NextProjections(input.voxels, command.voxelSlot);
             if (!range.count) return false;
             passes->push_back({i, trailing, range});
+            candidate = {};
             trailing = {};
         }
         if (passes && (command.Ordered_RLE() || Is_Warp(command.mode) || Is_Scene_Effect(command.mode) ||
             command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono)) {
             passes->push_back({i, trailing});
+            candidate = {};
             trailing = {};
             return true;
         }
         trailing.Include(command, input.planes.color && (!passes || passes->empty()));
+        if (atlas) trailing.Consider(candidate, i, command);
         return true;
     });
 }
@@ -2030,6 +2128,8 @@ struct Dx11SpriteRaster::State {
     InputBuffer chronoSine;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11ComputeShader> fineShader;
+    ComPtr<ID3D11ComputeShader> vehiclesShader;
+    bool triedVehicles{};
     bool triedFineShader = false;
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11ComputeShader> antialiasShader;
@@ -2038,7 +2138,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
     std::vector<ScenePass> passes;
-    RasterWork trailing{};
+    SceneWork trailing{};
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
@@ -2206,7 +2306,7 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range)
+    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range, bool atlas)
     {
         // Each width owns a lazily allocated buffer pair so crossing the limit
         // repeatedly cannot cause a reallocation every frame.
@@ -2216,7 +2316,7 @@ struct Dx11SpriteRaster::State {
             FrameCost::Timer cost(split ? FrameCost::SplitBins : FrameCost::CommandBins);
 #endif
             const auto build = [&](auto& indices) {
-                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range);
+                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range, atlas);
             };
             const bool ok = narrow ? build(narrowIndices) : build(wideIndices);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -2451,12 +2551,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             !batch.baseColor.Matches(input.width, input.height))) return fail(RasterFailure::MissingOutput);
     batch.completedRevision = 0;
     YR_VXL_ADD(commands,input.commands.size());
+    bool atlas = false;
     if (!input.voxels.empty()) {
         static const bool baked = [] {
             char value[2]{};
             return GetEnvironmentVariableA("YR_X64_VXL_ATLAS", value, sizeof(value)) == 1 && value[0] == '1';
         }();
-        if (baked) batch.voxels.Begin_Atlas_Scene();
+        atlas = baked;
+        if (atlas) batch.voxels.Begin_Atlas_Scene();
     }
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&
@@ -2467,14 +2569,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf()))
         return fail(RasterFailure::Shader);
     const bool split = orderedRle || chrono || hasAA || warpPixels || initial.count != input.voxels.size();
-    if (!batch.EnsureInputs(context, input, split, initial)) return fail(RasterFailure::Inputs);
+    if (!batch.EnsureInputs(context, input, split, initial, atlas)) return fail(RasterFailure::Inputs);
     if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return fail(RasterFailure::Radar);
 
     const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
 #ifdef YR_ZEP_BENCHMARK
-            VxlBench::ProjectionScope timing(device,context);
+            VxlBench::StageScope timing(device,context,VxlBench::Stage::Projection);
 #endif
             YR_VXL_ADD(projection_ranges,1);
             YR_VXL_ADD(projection_slots,range.count);
@@ -2610,7 +2712,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     ID3D11UnorderedAccessView* nullUav = nullptr;
     ID3D11ShaderResourceView* nullView = nullptr;
     const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
-    const auto dispatch = [&](UINT first, UINT last, const RasterWork& work) {
+    const auto ordinary = [&](UINT first, UINT last, const RasterWork& work) {
         if (first == last && !constants.initializeScene) return;
         const RECT& area = constants.initializeScene ? full : work.bounds;
         const bool fine = work.Fine(area);
@@ -2631,10 +2733,43 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         constants.threadOrigin[0] = groupX * GroupWidth;
         constants.threadOrigin[1] = groupY * GroupHeight;
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+#ifdef YR_ZEP_BENCHMARK
+        VxlBench::StageScope timing(device,context,VxlBench::Stage::Raster);
+#endif
         YR_VXL_ADD(raster_dispatch,1);
         context.Dispatch(RoundUpGroups(area.right, groupPixels) - groupX,
             RoundUpGroups(area.bottom, GroupHeight) - groupY, 1);
         constants.initializeScene = 0;
+    };
+    const auto dispatch = [&](UINT first, UINT last, const SceneWork& work) {
+        const auto& run = work.best;
+        if (!run.end) return ordinary(first, last, work);
+        if (!batch.triedVehicles) {
+            batch.triedVehicles = true;
+            CreateRasterProgram<false>(device, "RasterizeVehicles", batch.vehiclesShader.GetAddressOf());
+        }
+        if (!batch.vehiclesShader) return ordinary(first, last, work);
+        ordinary(first, run.begin, work);
+        const RECT& area = run.area.bounds;
+        const UINT gx = area.left / BinWidth, gy = area.top / 8u;
+        constants.commandBegin = run.begin;
+        constants.commandEnd = run.end;
+        constants.threadOrigin[0] = gx * BinWidth;
+        constants.threadOrigin[1] = gy * 8u;
+        context.CSSetShader(batch.vehiclesShader.Get(), nullptr, 0);
+        context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+#ifndef YR_MODERN_BUILD
+        if (spanCheck) spanCheck(1);
+#endif
+        YR_VXL_ADD(dense_dispatch,1);
+        YR_VXL_ADD(dense_draws,run.end-run.begin);
+        {
+#ifdef YR_ZEP_BENCHMARK
+            VxlBench::StageScope timing(device,context,VxlBench::Stage::Raster);
+#endif
+            context.Dispatch(RoundUpGroups(area.right, BinWidth) - gx, RoundUpGroups(area.bottom, 8u) - gy, 1);
+        }
+        ordinary(run.end, last, work.tail);
     };
     const auto count = static_cast<UINT>(input.commands.size());
     bool complete = true;
@@ -2747,7 +2882,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             context.CSSetShaderResources(12, 1, &nullView);
             context.CSSetShaderResources(11, 1, batch.warpInput.GetAddressOf());
             context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
-            dispatch(i, i + 1, RasterWork{CommandRect(command)});
+            ordinary(i, i + 1, RasterWork{CommandRect(command)});
             context.CSSetShaderResources(11, 1, &nullView);
             first = i + 1;
         }
