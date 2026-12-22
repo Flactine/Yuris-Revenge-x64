@@ -12,7 +12,7 @@ spec.loader.exec_module(bench)
 class VxlBenchmarkTests(unittest.TestCase):
     def test_roster(self):
         for scene in bench.SCENES:
-            if scene == "patrol":
+            if scene in ("patrol", "combat"):
                 continue
             mission = bench.mission(1000, scene)
             rows = [line.split(",") for line in mission.split("[Units]")[1].splitlines() if line]
@@ -44,6 +44,40 @@ class VxlBenchmarkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.validate_patrol(checks[:2]+checks[3:], 512)
 
+    def test_combat_roster(self):
+        self.assertEqual(bench.SCENES.index("combat"), 7)
+        with self.assertRaises(ValueError):
+            bench.mission(99, "combat")
+        mission = bench.mission(100, "combat")
+        self.assertIn("3=Americans", mission)
+        rows = [line.split("=")[1].split(",") for line in mission.split("[Units]")[1].splitlines() if line]
+        self.assertEqual(len({tuple(row[3:5]) for row in rows}), 100)
+        red, blue = rows[:50], rows[50:]
+        for team, owner in ((red, "Russians"), (blue, "Americans")):
+            self.assertEqual({r[0] for r in team}, {owner})
+            for unit in bench.PATROL_TYPES:
+                self.assertEqual(sum(row[1] == unit for row in team), 5)
+        for r, b in zip(red, blue, strict=True):
+            self.assertEqual(r[1], b[1])
+            self.assertEqual((int(r[3]), int(r[4])), (400 - int(b[4]), 400 - int(b[3])))
+
+    def test_combat_requires_both_sides(self):
+        start = dict(tick=0, live=100, in_view=100, orders=0, red_live=50, blue_live=50,
+                     red_hp=16050, blue_hp=16050, red_advanced=0, blue_advanced=0)
+        end = dict(start, tick=512, live=41, in_view=41, orders=100, red_live=20, blue_live=21,
+                   red_hp=5503, blue_hp=6976, red_shots=203, blue_shots=207, red_first=46, blue_first=46,
+                   red_last=512, blue_last=510)
+        advance = dict(start, tick=64, orders=100, red_advanced=50, blue_advanced=50)
+        bench.validate_combat([start, advance, end], 512)
+        for key, value in (("red_shots", 0), ("blue_shots", 0), ("blue_hp", 16050), ("red_first", 0),
+                           ("blue_last", 513), ("in_view", 40), ("red_live", 50), ("orders", 99)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                bench.validate_combat([start, advance, dict(end, **{key: value})], 512)
+        with self.assertRaises(ValueError):
+            bench.validate_combat([start, dict(advance, red_advanced=0), end], 512)
+        with self.assertRaises(ValueError):
+            bench.validate_combat([dict(start, red_live=51, blue_live=49), advance, end], 512)
+
     def test_cold_uploads_and_sparse_gpu_timestamps(self):
         row = dict(tick=1, body_mask=1, turret_mask=2, queue_hits=1, queue_misses=3,
                    model_hits=1, model_misses=1, pose_hits=0, pose_misses=0, pose_bypass=2,
@@ -53,6 +87,7 @@ class VxlBenchmarkTests(unittest.TestCase):
                       model_upload_bytes=0, gpu_new_queries=0, gpu_projection_us=2000)
         third = dict(second, tick=3, queue_hits=0, gpu_samples=0, gpu_scene_us=0,
                      gpu_projection_us=0, gpu_incomplete=1)
+        self.assertEqual(bench.vxl_stats([second, third], first_tick=2)["gpu"]["samples"], 1)
         result = bench.vxl_stats([row, second, third])
         self.assertEqual(result["gpu"], dict(samples=2, incomplete=1, scene_ms=6,
                                              projection_ms=3, warm_samples=1, warm_projection_ms=2))

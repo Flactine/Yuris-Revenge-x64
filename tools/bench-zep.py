@@ -1,4 +1,4 @@
-"""Run a local, offline 200x200 ZEP, tank patrol or pose stress mission with a benchmark build."""
+"""Run a local, offline 200x200 ZEP, tank combat, patrol or pose stress mission with a benchmark build."""
 import argparse
 import csv
 import functools
@@ -17,14 +17,16 @@ import time
 
 
 # Numeric order matches ZepBenchmark::Scenario in zep_benchmark.inc.
-SCENES = ("zep", "static", "turret", "turn", "counter", "mixed", "patrol")
+SCENES = ("zep", "static", "turret", "turn", "counter", "mixed", "patrol", "combat")
 PATROL_TYPES = ("MTNK", "HTNK", "APOC", "TTNK", "TNKD", "SREF", "MGTK", "LTNK", "YTNK", "TELE")
 PATROL_LEG = 128
 
 
 def mission(count, scene="zep"):
-    if scene == "patrol" and count != 100:
-        raise ValueError("Patrol requires exactly ten tanks of each type.")
+    if scene in ("patrol", "combat") and count != 100:
+        raise ValueError("Patrol and combat require exactly ten tanks of each type.")
+    opponent = "3=Americans\n" if scene == "combat" else ""
+    house = "[Americans]\nCountry=Americans\nPlayerControl=no\nColor=DarkBlue\nIQ=0\n\n" if opponent else ""
     rows = []
     # Stagger adjacent rows in isometric space. 25 x 40 centers fit in a
     # 1500 x 600 pixel footprint, leaving room for the climb at 1080p.
@@ -41,8 +43,21 @@ def mission(count, scene="zep"):
             x = 200 + lane - 10 + rank * 5 - 12
             y = 200 - lane + 10 + rank * 5 - 12
             unit = PATROL_TYPES[(lane + rank * 3) % len(PATROL_TYPES)]
-        rows.append(f"{i}=Russians,{unit},256,{x},{y},128,Guard,None,0,-1,0,-1,0,0")
-    return """[Basic]
+        owner, facing = "Russians", 128
+        if scene == "combat":
+            # Reflect across the centre line X+Y=400. Identical lineups
+            # face each other, each rank containing all ten tank types.
+            team, slot = divmod(i, 50)
+            rank, lane = divmod(slot, 10)
+            side = 1 if team else -1
+            offset = side * (6 + 2 * rank)
+            x = 200 + 2 * lane - 9 + offset
+            y = 200 - 2 * lane + 9 + offset
+            unit = PATROL_TYPES[(lane + rank * 3) % len(PATROL_TYPES)]
+            if team:
+                owner, facing = "Americans", 0
+        rows.append(f"{i}={owner},{unit},256,{x},{y},{facing},Guard,None,0,-1,0,-1,0,0")
+    return f"""[Basic]
 Name=ZEP benchmark
 NewINIFormat=4
 Player=Russians
@@ -59,7 +74,7 @@ Theater=TEMPERATE
 0=Russians
 1=Neutral
 2=Special
-
+{opponent}
 [Russians]
 Country=Russians
 PlayerControl=yes
@@ -74,7 +89,7 @@ Color=Grey
 Country=Special
 Color=Grey
 
-[Waypoints]
+{house}[Waypoints]
 0=200200
 98=200200
 
@@ -212,10 +227,10 @@ def stages(log):
     return {k: dict(samples=n, mean_ms=round(total / n / 1000, 3)) for k, (n, total) in totals.items() if n}
 
 
-def vxl_stats(rows):
+def vxl_stats(rows, first_tick=1):
     # Exclude nothing from the cost totals.  Cold uploads are easy to miss
     # if the first command tick is dropped like it is for FPS.
-    if not rows or any(row["tick"] != i for i, row in enumerate(rows, 1)):
+    if not rows or any(row["tick"] != i for i, row in enumerate(rows, first_tick)):
         raise ValueError("Non-contiguous VXL ticks")
     total = {key: sum(row[key] for row in rows) for key in rows[0] if key != "tick"}
     dispatches = sum(n for key, n in total.items() if key.endswith("_dispatch"))
@@ -270,6 +285,19 @@ def report(args, out, stopped=None):
                   presentation=present_progress(frames, counters))
     if args.scene == "zep":
         result.update(climb=phase(frames[1:160]), flight=phase(frames[160:]))
+    elif args.scene == "combat":
+        result.update(combat=phase(frames[1:]), order_ms=sum(row["order_us"] for row in frames) / 1000)
+        last = checkpoints[-1]
+        first = min(last.get("red_first", 0), last.get("blue_first", 0))
+        end = max(last.get("red_last", 0), last.get("blue_last", 0))
+        if 0 < first <= end <= len(frames):
+            exchange = phase(frames[first-1:end])
+            if len(counters) == len(frames):
+                active = counters[first-1:end]
+                exchange["gpu"] = vxl_stats(active, first)["gpu"]
+                exchange["bloom_ticks"] = sum(row["bloom_dispatch"] > 0 for row in active)
+            result.update(approach=phase(frames[1:first-1]), exchange=exchange,
+                          first_shot=first, last_shot=end)
     elif args.scene == "patrol":
         result.update(patrol=phase(frames[1:]), order_ms=sum(row["order_us"] for row in frames) / 1000)
     else:
@@ -298,6 +326,26 @@ def validate_patrol(checkpoints, frames):
             raise ValueError(f"Not all patrol tanks {key} at tick {tick}.")
 
 
+def validate_combat(checkpoints, frames):
+    if not checkpoints or checkpoints[0]["tick"] != 0 or checkpoints[-1]["tick"] != frames:
+        raise ValueError("Missing combat checkpoints.")
+    start, end = checkpoints[0], checkpoints[-1]
+    if any(start.get(k + "_live") != 50 for k in ("red", "blue")):
+        raise ValueError("Expected two hostile groups of 50 tanks.")
+    if any(r["orders"] != (100 if r["tick"] else 0) or r["live"] != r["red_live"] + r["blue_live"]
+           for r in checkpoints):
+        raise ValueError("Unexpected combat roster or orders.")
+    if any(r["in_view"] != r["live"] for r in checkpoints):
+        raise ValueError("Not all tanks in view. Use a larger resolution or check camera drift.")
+    for team in ("red", "blue"):
+        if max(r[team + "_advanced"] for r in checkpoints) < 25:
+            raise ValueError(f"{team} tanks did not approach.")
+        if not end[team + "_shots"] or not 0 < end[team + "_first"] <= end[team + "_last"] <= frames:
+            raise ValueError(f"No confirmed fire from {team}.")
+        if not any(r[team + "_hp"] < start[team + "_hp"] for r in checkpoints):
+            raise ValueError(f"No damage observed on {team}.")
+
+
 def validate(args, result, counters, log):
     if args.expect_gpu:
         adapters = set(re.findall(r' gpu="([^"]+)"', log))
@@ -315,7 +363,11 @@ def validate(args, result, counters, log):
     baked = result["vxl"]["mean_per_tick"].get("baked_parts", 0)
     if bool(baked) != args.atlas:
         raise ValueError("No atlas use or unexpected atlas activity. Check --atlas and the benchmark build.")
-    if args.scene == "patrol":
+    if args.scene == "combat":
+        validate_combat(checkpoints, args.frames)
+        if not result["exchange"]["display"] or not result["exchange"]["gpu"]["samples"]:
+            raise ValueError("Missing display or GPU samples during combat.")
+    elif args.scene == "patrol":
         validate_patrol(checkpoints, args.frames)
     elif args.scene != "zep":
         if (checkpoints[0]["live"] != args.count or last["live"] != args.count or
@@ -337,7 +389,7 @@ def validate(args, result, counters, log):
     if f"resolution={args.width}x{args.height} " not in log:
         raise ValueError("Requested resolution not applied. Check debug.log.")
     costs = result["stages"]
-    phase_name = {"zep": "climb", "patrol": "patrol"}.get(args.scene, "poses")
+    phase_name = {"zep": "climb", "patrol": "patrol", "combat": "combat"}.get(args.scene, "poses")
     if (not costs.get("gpu_scene_sample") or not costs.get("present") or
             not result[phase_name]["display"]):
         raise ValueError("Missing GPU timings or presents. Keep the game visible and focused.")
@@ -352,9 +404,9 @@ def main():
     parser.add_argument("--atlas", action="store_true", help="enable the experimental VXL atlas and shared models")
     parser.add_argument("--share-models", action="store_true", help="enable shared immutable VXL models")
     parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
-    parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff, 100-tank patrol or synthetic 32-heading pose load")
+    parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff, 100-tank patrol, 50v50 combat or synthetic 32-heading pose load")
     parser.add_argument("--count", type=int, default=100, help="1..1000 (default 100)")
-    parser.add_argument("--frames", type=int, help="30..1200 (default 512 for patrol, 30 otherwise)")
+    parser.add_argument("--frames", type=int, help="30..1200 (default 512 for patrol/combat, 30 otherwise)")
     parser.add_argument("--min-fps", type=int, default=0, help="stop below this FPS over 4s (0 disables)")
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
@@ -364,7 +416,9 @@ def main():
     args = parser.parse_args()
     args.share_models |= args.atlas
     if args.frames is None:
-        args.frames = 512 if args.scene == "patrol" else 30
+        args.frames = 512 if args.scene in ("patrol", "combat") else 30
+    if args.scene == "combat" and (args.count != 100 or args.frames < 256):
+        parser.error("combat requires --count 100 and at least 256 frames")
     if args.scene == "patrol" and (args.count != 100 or args.frames < 2 * PATROL_LEG):
         parser.error("patrol requires --count 100 and at least 256 frames")
     if not 1 <= args.count <= 1000 or not 30 <= args.frames <= 1200:

@@ -35,6 +35,7 @@
 #include "game/frame_cost.h"
 #ifdef YR_ZEP_BENCHMARK
 #include "display/vxl_benchmark.h"
+namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #endif
 #include "game/map_unit_rows.h"
 #include <unordered_map>
@@ -5317,6 +5318,9 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 		bullet = BASECLASS::Fire_At(target, which);
 
 		if (bullet != NULL) {
+#ifdef YR_ZEP_BENCHMARK
+			ZepBenchmark::RecordShot(House);
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			if (Class->MaxAmmo > 0 && Ammo < Class->MaxAmmo && !Class->IsManualReload) {
 				StartReloading();

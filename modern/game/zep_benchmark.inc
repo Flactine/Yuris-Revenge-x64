@@ -1,4 +1,4 @@
-// Only included by the opt-in benchmark build. No gameplay or network hooks.
+// Only included by the opt-in benchmark build. Offline mission driver.
 #include "display/vxl_benchmark.h"
 #include "unit.h"
 #include "unittype.h"
@@ -8,7 +8,7 @@
 extern Rect TacticalDimensions;
 
 namespace ZepBenchmark {
-enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed, Patrol };
+enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed, Patrol, Combat };
 constexpr int PatrolLeg = 128;
 struct Vehicle {
     TargetClass id;
@@ -16,9 +16,31 @@ struct Vehicle {
     Coord outward{};
     bool advanced = false;
 };
+struct Side {
+    int live{}, advanced{}, health{}, shots{}, firstShot{}, lastShot{};
+};
 struct Sample {
     int tick, live, airborne, cruising, moved, inView, issued, advanced, returned;
+    Side sides[2]{};
 };
+// Only the isolated combat map sets these pointers. Count projectiles
+// actually returned by Fire_At, never orders, turret motion or muzzle art.
+struct CombatTick {
+    HouseClass const* owners[2]{};
+    Side sides[2]{};
+    int tick{};
+};
+static CombatTick combat;
+
+void RecordShot(HouseClass const* house) {
+    if (!combat.tick || !house) return;
+    auto* side = house == combat.owners[0] ? &combat.sides[0] :
+        house == combat.owners[1] ? &combat.sides[1] : nullptr;
+    if (!side) return;
+    if (!side->shots++) side->firstShot = combat.tick;
+    side->lastShot = combat.tick;
+}
+
 struct Run {
     int start = -1;
     int duration = 0;
@@ -39,6 +61,10 @@ struct Run {
     void SampleFleet(int tick) {
         Sample s{tick};
         s.issued = orders;
+        if (scenario == Combat) {
+            s.sides[0] = combat.sides[0];
+            s.sides[1] = combat.sides[1];
+        }
         // Resolve only the initial cohort, at fixed checkpoints. A destroyed
         // unit must not leave a dangling pointer or inflate the success count.
         for (auto& entry : fleet) {
@@ -50,6 +76,14 @@ struct Run {
             s.airborne += height > 0;
             s.cruising += height >= 750; // stock ZEP, in leptons
             s.moved += pos.X != entry.start.X || pos.Y != entry.start.Y;
+            if (scenario == Combat) {
+                const int team = unit->House == PlayerPtr ? 0 : 1;
+                auto& side = s.sides[team];
+                ++side.live;
+                side.health += unit->Strength;
+                const int delta = pos.X - entry.start.X + pos.Y - entry.start.Y;
+                side.advanced += (team ? -delta : delta) >= 512;
+            }
             if (scenario == Patrol && tick && tick % PatrolLeg == 0) {
                 // Require a genuine round trip in world coordinates, even
                 // if congestion delays arrival at the exact target cell.
@@ -77,19 +111,33 @@ struct Run {
         if (length && length < sizeof(fps)) minFps = std::clamp(atoi(fps), 0, 60);
         presents.reserve(duration + 1);
         timestamps.reserve(duration + 1);
-        samples.reserve(6 + duration / PatrolLeg);
+        samples.reserve(6 + duration / 64);
         counters.resize(duration);
         orderTicks.resize(duration);
         char mode[8]{};
         const auto n = GetEnvironmentVariableA("YR_ZEP_BENCH_SCENE",mode,sizeof(mode));
-        if (n == 1 && mode[0] >= '0' && mode[0] <= '6') scenario = Scenario(mode[0]-'0');
+        if (n == 1 && mode[0] >= '0' && mode[0] <= '7') scenario = Scenario(mode[0]-'0');
         const auto type = UnitTypeClass::From_Name(scenario == Takeoff ? "ZEP" : "HTNK");
         if (type == UNIT_NONE) return;
+        if (scenario == Combat) {
+            combat.owners[0] = PlayerPtr;
+            Map.Reveal_The_Map(PlayerPtr);
+        }
         // One pass over preplaced units before timing. Preserve map order.
         fleet.reserve(Units.Count());
         for (int i = 0; i < Units.Count(); ++i) {
             auto* unit = Units[i];
-            if (unit->House != PlayerPtr || unit->IsInLimbo) continue;
+            if (unit->IsInLimbo) continue;
+            if (scenario == Combat) {
+                if (unit->House != PlayerPtr) {
+                    if (!unit->House || _stricmp(unit->House->IniName, "Americans") ||
+                        unit->House->Is_Ally(PlayerPtr) || PlayerPtr->Is_Ally(unit->House)) continue;
+                    combat.owners[1] = unit->House;
+                }
+                fleet.push_back({TargetClass(unit), unit->Get_Coord()});
+                continue;
+            }
+            if (unit->House != PlayerPtr) continue;
             if (scenario == Patrol || unit->Class == UnitTypes[type] || (scenario == Mixed && !_stricmp(unit->Class->IniName,"MTNK")))
                 fleet.push_back({TargetClass(unit), unit->Get_Coord()});
         }
@@ -120,6 +168,17 @@ struct Run {
         // packet batching and give each vehicle a distinct destination.
         for (const auto& entry : fleet) {
             const Cell origin = entry.start.As_Cell();
+            if (scenario == Combat) {
+                auto* unit = entry.id.As_Unit();
+                if (!unit || !unit->House) continue;
+                const int step = unit->House == PlayerPtr ? 12 : -12;
+                const Cell goal(origin.X + step, origin.Y + step);
+                EventClass attack(unit->House->HeapID, entry.id, MISSION_ATTACK_MOVE,
+                    TargetClass(), TargetClass(goal), TargetClass());
+                attack.Execute();
+                ++orders;
+                continue;
+            }
             const int distance = scenario == Patrol ? (tick / PatrolLeg % 2 ? 0 : 4) : 20;
             const Cell dest(origin.X + distance, origin.Y + distance);
             EventClass move(PlayerPtr->HeapID, entry.id, MISSION_MOVE, TargetClass(), TargetClass(dest), TargetClass());
@@ -144,6 +203,7 @@ struct Run {
             windowStart = now;
         }
         if (slow || tick == duration || tick == 1 || tick == 30 || tick == 125 || tick == 160 ||
+            (scenario == Combat && tick % 64 == 0) ||
             (scenario == Patrol && tick % PatrolLeg == 0))
             SampleFleet(tick);
         if (window || tick == duration || tick == 1 || tick == 160) Write(tick);
@@ -165,10 +225,20 @@ struct Run {
                 presents[i], orderTicks[i-1] * 1000000 / hz.QuadPart);
         fclose(file);
         if (fopen_s(&file, "zep-checkpoints.csv", "w")) return;
-        fprintf(file, "tick,live,airborne,at_750,moved_xy,in_view,orders,advanced,returned\n");
-        for (const auto& s : samples)
-            fprintf(file, "%d,%d,%d,%d,%d,%d,%d,%d,%d\n", s.tick, s.live, s.airborne, s.cruising,
+        fprintf(file, "tick,live,airborne,at_750,moved_xy,in_view,orders,advanced,returned");
+        if (scenario == Combat)
+            fprintf(file, ",red_live,red_advanced,red_hp,red_shots,red_first,red_last,blue_live,blue_advanced,blue_hp,blue_shots,blue_first,blue_last");
+        fputc('\n', file);
+        for (const auto& s : samples) {
+            fprintf(file, "%d,%d,%d,%d,%d,%d,%d,%d,%d", s.tick, s.live, s.airborne, s.cruising,
                 s.moved, s.inView, s.issued, s.advanced, s.returned);
+            if (scenario == Combat) {
+                for (const auto& side : s.sides)
+                    fprintf(file, ",%d,%d,%d,%d,%d,%d", side.live, side.advanced, side.health,
+                        side.shots, side.firstShot, side.lastShot);
+            }
+            fputc('\n', file);
+        }
         fclose(file);
     }
 };
@@ -193,11 +263,15 @@ bool Tick() {
     // Peek before PerfHud::Tick consumes the previous battlefield present.
     run.presents.push_back(YR::PerfHud::presentation.stamp);
     VxlBench::current = nullptr;
-    if (run.Checkpoint(tick)) return true;
+    if (run.Checkpoint(tick)) {
+        combat = {};
+        return true;
+    }
+    if (run.scenario == Combat) combat.tick = tick + 1;
     VxlBench::current = &run.counters[tick];
     LARGE_INTEGER begin, end;
     QueryPerformanceCounter(&begin);
-    if (run.scenario != Takeoff && run.scenario != Patrol) {
+    if (run.scenario != Takeoff && run.scenario != Patrol && run.scenario != Combat) {
         run.Pose(tick);
         QueryPerformanceCounter(&end);
         VxlBench::current->pose_setup_us = (end.QuadPart-begin.QuadPart)*1000000/run.hz.QuadPart;
