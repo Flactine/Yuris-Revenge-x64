@@ -8,13 +8,16 @@
 extern Rect TacticalDimensions;
 
 namespace ZepBenchmark {
-enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed };
+enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed, Patrol };
+constexpr int PatrolLeg = 128;
 struct Vehicle {
     TargetClass id;
     Coord start;
+    Coord outward{};
+    bool advanced = false;
 };
 struct Sample {
-    int tick, live, airborne, cruising, moved, inView;
+    int tick, live, airborne, cruising, moved, inView, issued, advanced, returned;
 };
 struct Run {
     int start = -1;
@@ -28,16 +31,17 @@ struct Run {
     Scenario scenario = Takeoff;
     // Sized once before timing. Late GPU results refer to the original tick.
     std::vector<VxlBench::Counters> counters;
-    LONGLONG orderTicks = 0;
+    std::vector<LONGLONG> orderTicks;
     std::vector<LONGLONG> presents;
     std::vector<LONGLONG> timestamps;
     std::vector<Sample> samples;
 
     void SampleFleet(int tick) {
         Sample s{tick};
+        s.issued = orders;
         // Resolve only the initial cohort, at fixed checkpoints. A destroyed
         // unit must not leave a dangling pointer or inflate the success count.
-        for (const auto& entry : fleet) {
+        for (auto& entry : fleet) {
             auto* unit = entry.id.As_Unit();
             if (!unit || !unit->IsActive || unit->IsInLimbo || unit->Strength <= 0) continue;
             const Coord pos = unit->Get_Coord();
@@ -46,6 +50,17 @@ struct Run {
             s.airborne += height > 0;
             s.cruising += height >= 750; // stock ZEP, in leptons
             s.moved += pos.X != entry.start.X || pos.Y != entry.start.Y;
+            if (scenario == Patrol && tick && tick % PatrolLeg == 0) {
+                // Require a genuine round trip in world coordinates, even
+                // if congestion delays arrival at the exact target cell.
+                if (tick / PatrolLeg % 2) {
+                    entry.outward = pos;
+                    entry.advanced = pos.X - entry.start.X >= 512 && pos.Y - entry.start.Y >= 512;
+                } else if (entry.advanced && entry.outward.X - pos.X >= 512 && entry.outward.Y - pos.Y >= 512) {
+                    ++s.returned;
+                }
+                s.advanced += entry.advanced;
+            }
             Point2D p;
             s.inView += TacticalMap->Coord_To_Pixel(pos, p) &&
                 unsigned(p.X) < unsigned(TacticalDimensions.Width) &&
@@ -62,11 +77,12 @@ struct Run {
         if (length && length < sizeof(fps)) minFps = std::clamp(atoi(fps), 0, 60);
         presents.reserve(duration + 1);
         timestamps.reserve(duration + 1);
-        samples.reserve(6);
+        samples.reserve(6 + duration / PatrolLeg);
         counters.resize(duration);
+        orderTicks.resize(duration);
         char mode[8]{};
         const auto n = GetEnvironmentVariableA("YR_ZEP_BENCH_SCENE",mode,sizeof(mode));
-        if (n == 1 && mode[0] >= '0' && mode[0] <= '5') scenario = Scenario(mode[0]-'0');
+        if (n == 1 && mode[0] >= '0' && mode[0] <= '6') scenario = Scenario(mode[0]-'0');
         const auto type = UnitTypeClass::From_Name(scenario == Takeoff ? "ZEP" : "HTNK");
         if (type == UNIT_NONE) return;
         // One pass over preplaced units before timing. Preserve map order.
@@ -74,7 +90,7 @@ struct Run {
         for (int i = 0; i < Units.Count(); ++i) {
             auto* unit = Units[i];
             if (unit->House != PlayerPtr || unit->IsInLimbo) continue;
-            if (unit->Class == UnitTypes[type] || (scenario == Mixed && !_stricmp(unit->Class->IniName,"MTNK")))
+            if (scenario == Patrol || unit->Class == UnitTypes[type] || (scenario == Mixed && !_stricmp(unit->Class->IniName,"MTNK")))
                 fleet.push_back({TargetClass(unit), unit->Get_Coord()});
         }
         SampleFleet(0);
@@ -99,12 +115,13 @@ struct Run {
         }
     }
 
-    void Order() {
+    void Order(int tick) {
         // Same tick, same native event handler as a player move. Bypass
-        // packet batching and give each airship a distinct destination.
+        // packet batching and give each vehicle a distinct destination.
         for (const auto& entry : fleet) {
             const Cell origin = entry.start.As_Cell();
-            const Cell dest(origin.X + 20, origin.Y + 20);
+            const int distance = scenario == Patrol ? (tick / PatrolLeg % 2 ? 0 : 4) : 20;
+            const Cell dest(origin.X + distance, origin.Y + distance);
             EventClass move(PlayerPtr->HeapID, entry.id, MISSION_MOVE, TargetClass(), TargetClass(dest), TargetClass());
             move.Execute();
             ++orders;
@@ -126,7 +143,8 @@ struct Run {
             submissions = 0;
             windowStart = now;
         }
-        if (slow || tick == duration || tick == 1 || tick == 30 || tick == 125 || tick == 160)
+        if (slow || tick == duration || tick == 1 || tick == 30 || tick == 125 || tick == 160 ||
+            (scenario == Patrol && tick % PatrolLeg == 0))
             SampleFleet(tick);
         if (window || tick == duration || tick == 1 || tick == 160) Write(tick);
         if (slow) YR::DebugLog::Write("ZEP benchmark: below %d FPS, stopped at tick %d", minFps, tick);
@@ -144,13 +162,13 @@ struct Run {
         fprintf(file, "tick,frame_us,present_start_us,order_us\n");
         for (int i = 1; i <= tick; ++i)
             fprintf(file, "%d,%lld,%lld,%lld\n", i, (timestamps[i] - timestamps[i-1]) * 1000000 / hz.QuadPart,
-                presents[i], i == 1 ? orderTicks * 1000000 / hz.QuadPart : 0LL);
+                presents[i], orderTicks[i-1] * 1000000 / hz.QuadPart);
         fclose(file);
         if (fopen_s(&file, "zep-checkpoints.csv", "w")) return;
-        fprintf(file, "tick,live,airborne,at_750,moved_xy,in_view,orders\n");
+        fprintf(file, "tick,live,airborne,at_750,moved_xy,in_view,orders,advanced,returned\n");
         for (const auto& s : samples)
-            fprintf(file, "%d,%d,%d,%d,%d,%d,%d\n", s.tick, s.live, s.airborne, s.cruising,
-                s.moved, s.inView, s.tick ? orders : 0);
+            fprintf(file, "%d,%d,%d,%d,%d,%d,%d,%d,%d\n", s.tick, s.live, s.airborne, s.cruising,
+                s.moved, s.inView, s.issued, s.advanced, s.returned);
         fclose(file);
     }
 };
@@ -179,14 +197,14 @@ bool Tick() {
     VxlBench::current = &run.counters[tick];
     LARGE_INTEGER begin, end;
     QueryPerformanceCounter(&begin);
-    if (run.scenario != Takeoff) {
+    if (run.scenario != Takeoff && run.scenario != Patrol) {
         run.Pose(tick);
         QueryPerformanceCounter(&end);
         VxlBench::current->pose_setup_us = (end.QuadPart-begin.QuadPart)*1000000/run.hz.QuadPart;
-    } else if (!tick) {
-        run.Order();
+    } else if (!tick || (run.scenario == Patrol && tick % PatrolLeg == 0)) {
+        run.Order(tick);
         QueryPerformanceCounter(&end);
-        run.orderTicks = end.QuadPart - begin.QuadPart;
+        run.orderTicks[tick] = end.QuadPart - begin.QuadPart;
     }
     return false;
 }

@@ -12,6 +12,8 @@ spec.loader.exec_module(bench)
 class VxlBenchmarkTests(unittest.TestCase):
     def test_roster(self):
         for scene in bench.SCENES:
+            if scene == "patrol":
+                continue
             mission = bench.mission(1000, scene)
             rows = [line.split(",") for line in mission.split("[Units]")[1].splitlines() if line]
             self.assertEqual(len(rows), 1000)
@@ -22,6 +24,25 @@ class VxlBenchmarkTests(unittest.TestCase):
                 self.assertEqual(types.count("MTNK"), 500)
             else:
                 self.assertEqual(set(types), {"ZEP" if scene == "zep" else "HTNK"})
+
+    def test_patrol(self):
+        with self.assertRaises(ValueError):
+            bench.mission(99, "patrol")
+        rows = [line.split(",") for line in bench.mission(100, "patrol").split("[Units]")[1].splitlines() if line]
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(len(set(bench.PATROL_TYPES)), 10)
+        for unit in bench.PATROL_TYPES:
+            self.assertEqual(sum(row[1] == unit for row in rows), 10)
+        cells = {(int(row[3])+d, int(row[4])+d) for row in rows for d in range(5)}
+        self.assertEqual(len(cells), 500)
+        checks = [dict(tick=i*128, orders=i*100, live=100, in_view=100, airborne=0,
+                       advanced=100, returned=100) for i in range(5)]
+        bench.validate_patrol(checks, 512)
+        for key in ("returned", "orders", "in_view", "live"):
+            with self.assertRaises(ValueError):
+                bench.validate_patrol([*checks[:-1], dict(checks[-1], **{key: 99})], 512)
+        with self.assertRaises(ValueError):
+            bench.validate_patrol(checks[:2]+checks[3:], 512)
 
     def test_cold_uploads_and_sparse_gpu_timestamps(self):
         row = dict(tick=1, body_mask=1, turret_mask=2, queue_hits=1, queue_misses=3,

@@ -330,7 +330,7 @@ uint ShadeSun(uint pixel, uint alpha) {
 }
 
 bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIndex, bool ordered,
-    uint reload, bool hidden, uint edgeAlpha) {
+    uint reload, bool hidden, uint edgeAlpha, bool resolved = false) {
     if (index == 0u) return true;
     uint packed;
     [branch] if (hidden) packed = warpSnapshot[offset];
@@ -341,7 +341,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         (command.mode == 0u || command.mode == IndexedMode);
     if (lightOnly && command.depthWrite != 0u) {
         if (z != int(packed >> 16)) return true;
-    } else if (z >= int(packed >> 16)) return true;
+    } else if (!resolved && z >= int(packed >> 16)) return true;
 
     uint color;
     uint emissionColor = 0;
@@ -424,7 +424,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         int value = int((color >> (reload * 8u)) & 255u);
         z = command.baseZ - (value >= 128 ? value - 256 : value);
     }
-    uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
+    uint nextDepth = (resolved || command.depthWrite != 0u) ? (uint(z) << 16) : (packed & 0xffff0000u);
     if (hidden) warpSnapshot[offset] = color;
     else {
         if (!lightOnly) {
@@ -725,6 +725,114 @@ void RasterizeVehicles(uint3 thread : SV_DispatchThreadID) {
     }
 }
 
+// Keep cropping, transparent skip overshoot and signed Z alignment
+// identical between the general rasterizer and the opaque SHP path.
+bool SeekSprite(Row data, uint x, uint keptBegin, out uint cursor, out uint decodedX, out uint column) {
+    decodedX = column = 0;
+    cursor = data.rleOffset;
+    uint rleEnd = cursor + data.rleSize;
+    int remaining = data.leadSkip;
+    while (remaining > 0) {
+        if (cursor == rleEnd) return false;
+        if (ReadByte(cursor++) != 0u) {
+            --remaining;
+        } else {
+            if (cursor == rleEnd) return false;
+            remaining -= int(ReadByte(cursor++));
+        }
+    }
+
+    // Match Skip_Leading_Pixels: leftover transparency advances the target
+    // planes. The signed Z shape still begins at its clipped origin.
+    decodedX = x + uint(-remaining);
+    column = decodedX;
+    // Skip opaque prefixes in aligned blocks. A zero byte starts a run:
+    // resume token decoding there, including runs crossing the clip edge.
+    [loop] while (column + 16u <= keptBegin && rleEnd - cursor >= 16u) {
+        if ((cursor & 3u) == 0u) {
+            uint4 chunk = spriteBytes.Load4(cursor);
+            if (!any((chunk - 0x01010101u) & ~chunk & 0x80808080u)) {
+                column += 16u;
+                cursor += 16u;
+                continue;
+            }
+        }
+        if (ReadByte(cursor++) == 0u) column += ReadByte(cursor++);
+        else ++column;
+    }
+    return true;
+}
+
+// Resolve four adjacent SHP pixels in registers before fetching colours.
+// Earlier opaque samples may still supply Z to a later non-writer.
+[numthreads(8, 8, 1)]
+void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
+    uint2 p = thread.xy + threadOrigin;
+    p.x *= 4u;
+    if (p.x >= width || p.y >= height) return;
+    uint limit = min(p.x + 4u, width);
+    uint scanline = p.y * width;
+    uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
+    uint4 depth = 0, winners = 0, indices = 0;
+    [unroll] for (uint lane = 0; lane < 4u; ++lane)
+        if (p.x + lane < limit) depth[lane] = colorDepth[scanline + p.x + lane] >> 16;
+
+    [loop] for (uint i = 0; i < bin.y; ++i) {
+        uint id = binIndices[bin.x + i];
+        if (id < commandBegin) continue;
+        if (id >= commandEnd) break;
+        Command cmd = commands[id];
+        uint row = p.y - uint(cmd.y);
+        uint x = uint(cmd.x);
+        uint end = min(x + uint(cmd.width), limit);
+        if (row >= uint(cmd.height) || x >= limit || end <= p.x) continue;
+        Row data = rows[cmd.firstRow + row];
+        uint column = max(x, p.x);
+        uint cut = 0, cursor = 0, decodedX = 0;
+        bool raw = cmd.mode == IndexedMode;
+        uint rleEnd = data.rleOffset + data.rleSize;
+        if (!raw) {
+            cut = data.depthOffset != 0xffffffffu ? data.firstColumn : 0u;
+            uint keptBegin = column + cut;
+            if (!SeekSprite(data, x, keptBegin, cursor, decodedX, column)) break;
+        }
+        [loop] while (column < end + cut) {
+            uint index;
+            if (raw) {
+                index = ReadByte(data.rleOffset + column - x);
+            } else {
+                if (cursor >= rleEnd) break;
+                index = ReadByte(cursor++);
+                if (!index) {
+                    if (cursor >= rleEnd) break;
+                    column += ReadByte(cursor++);
+                    continue;
+                }
+            }
+            uint dest = column - cut;
+            if (index && dest >= p.x && column >= cut) {
+                int z = data.baseZ;
+                if (!raw && data.depthOffset != 0xffffffffu) {
+                    int dz = int(ReadByte(data.depthOffset + column - decodedX));
+                    z = cmd.baseZ - (dz >= 128 ? dz - 256 : dz);
+                }
+                uint lane = dest - p.x;
+                bool4 visible = (lane == uint4(0,1,2,3)) && (z < int4(depth));
+                indices = visible ? index : indices;
+                winners = visible ? id : winners;
+                if (cmd.depthWrite) depth = visible ? (uint(z) & 65535u) : depth;
+            }
+            ++column;
+        }
+    }
+    [unroll] for (uint k = 0; k < 4u; ++k) {
+        if (!indices[k]) continue;
+        Command winner = commands[winners[k]];
+        uint light = (p.y - uint(winner.y)) * uint(winner.width) + p.x + k - uint(winner.x);
+        CompositePixel(winner, scanline + p.x + k, indices[k], int(depth[k]), light, false, 2u, false, 0u, true);
+    }
+}
+
 void RasterSpan(uint3 thread, uint spanWidth) {
     thread.xy += threadOrigin;
     uint firstX = thread.x * spanWidth;
@@ -900,38 +1008,10 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                         return;
                     }
 
-                    uint cursor = data.rleOffset;
-                    uint rleEnd = cursor + data.rleSize;
-                    int remaining = data.leadSkip;
-                    while (remaining > 0) {
-                        if (cursor == rleEnd) return;
-                        if (ReadByte(cursor++) != 0u) {
-                            --remaining;
-                        } else {
-                            if (cursor == rleEnd) return;
-                            remaining -= int(ReadByte(cursor++));
-                        }
-                    }
-
-                    // Match Skip_Leading_Pixels: leftover transparency advances the target
-                    // planes. The signed Z shape still begins at its clipped origin.
-                    uint decodedX = x + uint(-remaining);
                     uint keptBegin = max(firstX, x) + cut;
-                    uint column = decodedX;
-                    // Skip opaque prefixes in aligned blocks. A zero byte starts a run:
-                    // resume token decoding there, including runs crossing the clip edge.
-                    [loop] while (column + 16u <= keptBegin && rleEnd - cursor >= 16u) {
-                        if ((cursor & 3u) == 0u) {
-                            uint4 chunk = spriteBytes.Load4(cursor);
-                            if (!any((chunk - 0x01010101u) & ~chunk & 0x80808080u)) {
-                                column += 16u;
-                                cursor += 16u;
-                                continue;
-                            }
-                        }
-                        if (ReadByte(cursor++) == 0u) column += ReadByte(cursor++);
-                        else ++column;
-                    }
+                    uint rleEnd = data.rleOffset + data.rleSize;
+                    uint cursor, decodedX, column;
+                    if (!SeekSprite(data, x, keptBegin, cursor, decodedX, column)) return;
                     for (; column < end + cut;) {
                         if (cursor == rleEnd) {
                             return;
@@ -1600,23 +1680,32 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
 struct SceneWork : RasterWork {
     struct Run {
         UINT begin{}, end{};
+        bool sprites{};
         RasterWork area{};
     } best{};
     RasterWork tail{};
 
-    void Consider(Run& candidate, UINT i, const SpriteRasterCommand& c)
+    void Consider(Run& candidate, UINT i, const SpriteRasterCommand& c, bool atlas)
     {
-        if (c.voxelSlot != SpriteRasterCommand::NoVoxel && !c.depthWrite && !c.lightStride &&
+        const bool sprites = (c.mode == SceneRasterMode::LitSprite || c.mode == SceneRasterMode::IndexedSprite) &&
+            c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.voxelX && !(c.tint & 0x80000000u) &&
+            c.shadeOffset != SpriteRasterCommand::NoShade;
+        const bool vehicle = atlas && c.voxelSlot != SpriteRasterCommand::NoVoxel && !c.depthWrite && !c.lightStride &&
             ((c.mode == SceneRasterMode::Voxel && !(c.tint & 0x80000000u)) ||
                 c.mode == SceneRasterMode::ShadowSprite) &&
-            !(c.shadeOffset == 0xffffffffu && c.baseZ == -1)) {
-            if (!candidate.end) candidate.begin = i;
+            !(c.shadeOffset == SpriteRasterCommand::NoShade && c.baseZ == -1);
+        if (sprites || vehicle) {
+            if (!candidate.end || candidate.sprites != sprites) {
+                candidate = {i, 0, sprites};
+            }
             candidate.end = i + 1;
             candidate.area.Include(c, false);
+            if (c.mode == SceneRasterMode::LitSprite) candidate.area.direct += unsigned(c.width * c.height);
             const auto& r = candidate.area.bounds;
-            if (candidate.end - candidate.begin >= 64 && candidate.area.direct >= 512 * 1024 &&
+            if (candidate.end - candidate.begin >= (sprites ? 8u : 64u) &&
+                candidate.area.direct >= (sprites ? 65536u : 512u * 1024u) &&
                 candidate.area.direct >= best.area.direct &&
-                candidate.area.direct >= 2ull * (r.right - r.left) * (r.bottom - r.top)) {
+                candidate.area.direct >= (sprites ? 3ull : 2ull) * (r.right - r.left) * (r.bottom - r.top)) {
                 best = candidate;
                 tail = {};
                 return;
@@ -1664,7 +1753,7 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             return true;
         }
         trailing.Include(command, input.planes.color && (!passes || passes->empty()));
-        if (atlas) trailing.Consider(candidate, i, command);
+        trailing.Consider(candidate, i, command, atlas);
         return true;
     });
 }
@@ -2130,6 +2219,8 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ComputeShader> fineShader;
     ComPtr<ID3D11ComputeShader> vehiclesShader;
     bool triedVehicles{};
+    ComPtr<ID3D11ComputeShader> spritesShader;
+    bool triedSprites{};
     bool triedFineShader = false;
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11ComputeShader> antialiasShader;
@@ -2744,30 +2835,39 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const auto dispatch = [&](UINT first, UINT last, const SceneWork& work) {
         const auto& run = work.best;
         if (!run.end) return ordinary(first, last, work);
-        if (!batch.triedVehicles) {
-            batch.triedVehicles = true;
-            CreateRasterProgram<false>(device, "RasterizeVehicles", batch.vehiclesShader.GetAddressOf());
+        auto& tried = run.sprites ? batch.triedSprites : batch.triedVehicles;
+        auto& shader = run.sprites ? batch.spritesShader : batch.vehiclesShader;
+        if (!tried) {
+            tried = true;
+            CreateRasterProgram<false>(device, run.sprites ? "RasterizeSprites" : "RasterizeVehicles", shader.GetAddressOf());
         }
-        if (!batch.vehiclesShader) return ordinary(first, last, work);
+        if (!shader) return ordinary(first, last, work);
         ordinary(first, run.begin, work);
         const RECT& area = run.area.bounds;
-        const UINT gx = area.left / BinWidth, gy = area.top / 8u;
+        const UINT threads = run.sprites ? 8u : BinWidth;
+        const UINT pixelsPerGroup = run.sprites ? 4u * threads : threads;
+        const UINT gx = area.left / pixelsPerGroup, gy = area.top / 8u;
         constants.commandBegin = run.begin;
         constants.commandEnd = run.end;
-        constants.threadOrigin[0] = gx * BinWidth;
+        constants.threadOrigin[0] = gx * threads;
         constants.threadOrigin[1] = gy * 8u;
-        context.CSSetShader(batch.vehiclesShader.Get(), nullptr, 0);
+        context.CSSetShader(shader.Get(), nullptr, 0);
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifndef YR_MODERN_BUILD
-        if (spanCheck) spanCheck(1);
+        if (spanCheck) spanCheck(run.sprites ? 0u : 1u);
 #endif
-        YR_VXL_ADD(dense_dispatch,1);
-        YR_VXL_ADD(dense_draws,run.end-run.begin);
+        if (run.sprites) {
+            YR_VXL_ADD(shp_dispatch,1);
+            YR_VXL_ADD(shp_draws,run.end-run.begin);
+        } else {
+            YR_VXL_ADD(dense_dispatch,1);
+            YR_VXL_ADD(dense_draws,run.end-run.begin);
+        }
         {
 #ifdef YR_ZEP_BENCHMARK
             VxlBench::StageScope timing(device,context,VxlBench::Stage::Raster);
 #endif
-            context.Dispatch(RoundUpGroups(area.right, BinWidth) - gx, RoundUpGroups(area.bottom, 8u) - gy, 1);
+            context.Dispatch(RoundUpGroups(area.right, pixelsPerGroup) - gx, RoundUpGroups(area.bottom, 8u) - gy, 1);
         }
         ordinary(run.end, last, work.tail);
     };

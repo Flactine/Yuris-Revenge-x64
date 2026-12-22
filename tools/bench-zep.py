@@ -1,4 +1,4 @@
-"""Run a local, offline 200x200 ZEP or tank pose stress mission with a benchmark build."""
+"""Run a local, offline 200x200 ZEP, tank patrol or pose stress mission with a benchmark build."""
 import argparse
 import csv
 import functools
@@ -17,10 +17,14 @@ import time
 
 
 # Numeric order matches ZepBenchmark::Scenario in zep_benchmark.inc.
-SCENES = ("zep", "static", "turret", "turn", "counter", "mixed")
+SCENES = ("zep", "static", "turret", "turn", "counter", "mixed", "patrol")
+PATROL_TYPES = ("MTNK", "HTNK", "APOC", "TTNK", "TNKD", "SREF", "MGTK", "LTNK", "YTNK", "TELE")
+PATROL_LEG = 128
 
 
 def mission(count, scene="zep"):
+    if scene == "patrol" and count != 100:
+        raise ValueError("Patrol requires exactly ten tanks of each type.")
     rows = []
     # Stagger adjacent rows in isometric space. 25 x 40 centers fit in a
     # 1500 x 600 pixel footprint, leaving room for the climb at 1080p.
@@ -30,6 +34,13 @@ def mission(count, scene="zep"):
         x = 200 + col - 12 + offset // 2
         y = 200 - col + 12 + (offset + 1) // 2
         unit = "ZEP" if scene == "zep" else "MTNK" if scene == "mixed" and i % 2 else "HTNK"
+        if scene == "patrol":
+            # Five ranks, twenty parallel tracks. Leave one cell between
+            # the four-cell route and the next rank in the same track.
+            rank, lane = divmod(i, 20)
+            x = 200 + lane - 10 + rank * 5 - 12
+            y = 200 - lane + 10 + rank * 5 - 12
+            unit = PATROL_TYPES[(lane + rank * 3) % len(PATROL_TYPES)]
         rows.append(f"{i}=Russians,{unit},256,{x},{y},128,Guard,None,0,-1,0,-1,0,0")
     return """[Basic]
 Name=ZEP benchmark
@@ -227,6 +238,8 @@ def report(args, out, stopped=None):
                   vxl=vxl_stats(counters) if counters else None, stages=costs)
     if args.scene == "zep":
         result.update(climb=phase(frames[1:160]), flight=phase(frames[160:]))
+    elif args.scene == "patrol":
+        result.update(patrol=phase(frames[1:]), order_ms=sum(row["order_us"] for row in frames) / 1000)
     else:
         result.update(poses=phase(frames[1:]))
     if not stopped:
@@ -238,6 +251,19 @@ def report(args, out, stopped=None):
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="ascii")
     if stopped:
         raise SystemExit(f"{stopped}. Partial results saved to {out}")
+
+
+def validate_patrol(checkpoints, frames):
+    if frames < 2 * PATROL_LEG or not checkpoints or checkpoints[0]["tick"] or checkpoints[-1]["tick"] != frames:
+        raise ValueError("Patrol requires a complete round trip.")
+    if any(r["live"] != 100 or r["in_view"] != 100 or r["airborne"] or
+           r["orders"] != 100 * math.ceil(r["tick"] / PATROL_LEG) for r in checkpoints):
+        raise ValueError("Invalid patrol cohort, camera or order count.")
+    by_tick = {r["tick"]: r for r in checkpoints}
+    for tick in range(PATROL_LEG, frames + 1, PATROL_LEG):
+        key = "advanced" if tick // PATROL_LEG % 2 else "returned"
+        if by_tick.get(tick, {}).get(key) != 100:
+            raise ValueError(f"Not all patrol tanks {key} at tick {tick}.")
 
 
 def validate(args, result, counters, log):
@@ -257,7 +283,9 @@ def validate(args, result, counters, log):
     baked = result["vxl"]["mean_per_tick"].get("baked_parts", 0)
     if bool(baked) != args.atlas:
         raise ValueError("No atlas use or unexpected atlas activity. Check --atlas and the benchmark build.")
-    if args.scene != "zep":
+    if args.scene == "patrol":
+        validate_patrol(checkpoints, args.frames)
+    elif args.scene != "zep":
         if (checkpoints[0]["live"] != args.count or last["live"] != args.count or
                 last["tick"] != args.frames or last["moved_xy"] or last["orders"] or last["airborne"]):
             raise ValueError("Invalid stationary tank cohort. Check zep-checkpoints.csv")
@@ -277,8 +305,9 @@ def validate(args, result, counters, log):
     if f"resolution={args.width}x{args.height} " not in log:
         raise ValueError("Requested resolution not applied. Check debug.log.")
     costs = result["stages"]
+    phase_name = {"zep": "climb", "patrol": "patrol"}.get(args.scene, "poses")
     if (not costs.get("gpu_scene_sample") or not costs.get("present") or
-            not result["climb" if args.scene == "zep" else "poses"]["display"]):
+            not result[phase_name]["display"]):
         raise ValueError("Missing GPU timings or presents. Keep the game visible and focused.")
 
 
@@ -291,9 +320,9 @@ def main():
     parser.add_argument("--atlas", action="store_true", help="enable the experimental VXL atlas and shared models")
     parser.add_argument("--share-models", action="store_true", help="enable shared immutable VXL models")
     parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
-    parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff or synthetic 32-heading pose load")
+    parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff, 100-tank patrol or synthetic 32-heading pose load")
     parser.add_argument("--count", type=int, default=100, help="1..1000 (default 100)")
-    parser.add_argument("--frames", type=int, default=30, help="30..1200 (default 30 for takeoff only)")
+    parser.add_argument("--frames", type=int, help="30..1200 (default 512 for patrol, 30 otherwise)")
     parser.add_argument("--min-fps", type=int, default=0, help="stop below this FPS over 4s (0 disables)")
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
@@ -302,6 +331,10 @@ def main():
     parser.add_argument("--timeout", type=int, default=420)
     args = parser.parse_args()
     args.share_models |= args.atlas
+    if args.frames is None:
+        args.frames = 512 if args.scene == "patrol" else 30
+    if args.scene == "patrol" and (args.count != 100 or args.frames < 2 * PATROL_LEG):
+        parser.error("patrol requires --count 100 and at least 256 frames")
     if not 1 <= args.count <= 1000 or not 30 <= args.frames <= 1200:
         parser.error("expected 1..1000 units and 30..1200 frames")
     if not 0 <= args.min_fps <= 60:

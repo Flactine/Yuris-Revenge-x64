@@ -219,6 +219,63 @@ int main(int argc, char** argv)
     };
     std::vector<unsigned> original, waves, animated, pan, reflected, off;
     CHECK(capture({}, original));
+    {
+        // Reflection-tagged draws stay on the general path. With water
+        // disabled, this changes no visible pixels or draw boundaries.
+        auto art = bytes;
+        const auto add = [&](unsigned n, unsigned fill) {
+            const unsigned start = unsigned(art.size()*4);
+            art.resize(art.size() + n/4, fill);
+            return start;
+        };
+        const unsigned raw = add(128, 0x01000101);
+        const unsigned rle = add(128, 0x01010101);
+        art[rle/4] = 0x01010300; // leading skip overshoots the crop
+        art[rle/4+8] = 0x01010500;
+        const unsigned shape = add(128, 0x02ff0001); // signed Z offsets
+        const unsigned gain = add(128*96, 0x4080a0ff);
+        auto lines = rows;
+        auto dense = draws;
+        for (unsigned i = 0; i < 24; ++i) {
+            const bool compressed = i % 2 != 0;
+            const int z = 120 - int(i);
+            SpriteRasterCommand cmd{37 + int(i % 5), 141, 109, 96, unsigned(lines.size()),
+                0, i % 3 ? 512u : 768u, z, i & 7u,
+                compressed ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite, unsigned(i % 3 == 0)};
+            if (compressed) {
+                cmd.lightOffset = gain;
+                cmd.lightStride = 128;
+            }
+            lines.insert(lines.end(), 96, compressed ? SpriteRasterRow{rle,128,shape,z,1,2,0}
+                : SpriteRasterRow{raw,109,SpriteRasterRow::FlatDepth,z,0,0,0});
+            dense.push_back(cmd);
+        }
+        // A later, depth-tested colour must still see the previous Z writer.
+        dense.push_back(draws.back());
+        auto probe = dense[dense.size()-2];
+        probe.firstRow = unsigned(lines.size());
+        probe.baseZ = 99;
+        probe.tint = 0x001f;
+        probe.mode = SceneRasterMode::IndexedSprite;
+        probe.lightStride = probe.lightOffset = 0;
+        lines.insert(lines.end(), 96, {0,109,SpriteRasterRow::FlatDepth,99,0,0,0});
+        dense.push_back(probe);
+        auto generic = dense;
+        for (unsigned i = unsigned(draws.size()); i < draws.size()+24; ++i) generic[i].tint |= 0x80000000u;
+        std::vector<unsigned> reference, actual;
+        static unsigned deferred;
+        Set_Raster_Span_Check([](UINT span) noexcept { deferred += span == 0; });
+        input.bytes = art;
+        input.rows = lines;
+        input.commands = generic;
+        CHECK(capture({}, reference) && !deferred && reference != original);
+        input.commands = dense;
+        CHECK(capture({}, actual) && deferred == 1 && actual == reference);
+        Set_Raster_Span_Check(nullptr);
+        input.bytes = bytes;
+        input.rows = rows;
+        input.commands = draws;
+    }
     // Offset into a padded light atlas. Only the second row has a shadow.
     const auto start=bytes.size();
     draws[4].lightOffset=unsigned(start*4);
