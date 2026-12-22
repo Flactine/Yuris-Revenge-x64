@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vxl_benchmark.h"
 #include "voxel_bake.h"
+#include "voxel_pose.h"
 #include <string>
 #include "dx11_voxel_raster.h"
 #include "raster_program.h"
@@ -13,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <bit>
 #include <cstring>
 #include <list>
 #include <new>
@@ -232,7 +234,18 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
     // A later layer must win even if the accumulated order needs more
     // than 24 bits. Keep all indices, including explicit zero overwrites.
     if ((flags & 8u) != 0) {
-        projected[slot * 65536 + lane] &= (flags & 64u) ? 0u : 255u;
+        if (flags & 256u) {
+            // One dispatch for a sparse set of planes. Reject whole rows
+            // of groups before touching memory. Plane 64 is the spare.
+            uint plane = dispatch.y;
+            uint mask = plane < 32u ? xCount : (plane < 64u ? yCount : zCount);
+            if (mask & (1u << (plane & 31u))) {
+                [unroll] for (uint i = 0; i < 65536u; i += 4096u)
+                    projected[plane * 65536u + lane + i] = 0;
+            }
+        } else {
+            projected[slot * 65536 + lane] &= (flags & 64u) ? 0u : 255u;
+        }
         return;
     }
     if (lane >= xCount * yCount) return;
@@ -397,9 +410,10 @@ void ComposeParts(uint3 thread, bool useAtlas) {
         }
         if (index) latest = index + part.dest.z;
     }
-    if (!latest) return;
+    // Empty pixels in the rectangle must erase old indices, even if
+    // translation[0] is nonzero. BatchPixel and BlurTile do the same.
     uint word = translation[latest / 16][latest / 4 % 4];
-    outputImage[slot * 65536 + pixel.y * 256 + pixel.x] = (word >> ((latest % 4) * 8)) & 255u;
+    outputImage[slot * 65536 + pixel.y * 256 + pixel.x] = latest ? (word >> ((latest % 4) * 8)) & 255u : 0u;
 }
 
 [numthreads(8, 8, 1)]
@@ -1312,9 +1326,10 @@ struct Dx11VoxelRaster::State {
         ID3D11ShaderResourceView* views[Blocks + 1]{}; // t1 lighting, t2..9 poses
         unsigned allocated{};
         bool full{};
-        // A run and the following candidate can only touch this many pages.
-        // None of the pending GPU offsets can be evicted before submission.
-        static_assert((BatchSize + 1) * MaxParts <= (std::min)(SmallPages, LargePages));
+        // A whole projection window can touch at most one page per layer.
+        // A lone oversized input has at most MaxParts atlas candidates.
+        // Mixed composites can therefore execute without evicting queued pages.
+        static_assert(MaxLayers <= (std::min)(SmallPages, LargePages) && MaxParts <= MaxLayers);
         struct Key {
             std::uintptr_t model;
             VoxelLayerTransform transform;
@@ -1619,7 +1634,8 @@ struct Dx11VoxelRaster::State {
         const unsigned mask = budget ? PrepareAtlas(context, input, *budget, baked, light) : 0;
         const bool allBaked = mask == (1u << input.parts.size()) - 1;
         if (!allBaked) {
-            if (run && !FlushBatch(context, *run)) return false;
+            // Scratch is independent of queued atlas jobs, which only write
+            // their own final slots. Project flushes before any contour read.
             if (input.shadowRadius && !shadowKernel &&
                 !CreateRasterProgram<true>(*device.Get(), "ComposeShadow", shadowKernel.GetAddressOf())) return false;
             if (!MakeScratch()) return false;
@@ -1633,11 +1649,8 @@ struct Dx11VoxelRaster::State {
         if (!allBaked) context.CSSetUnorderedAccessViews(0, 1, &scratchTarget, nullptr);
 
         CompositeConstants params{};
-        params.left = Width;
-        params.top = Height;
         params.slot = slot;
-        unsigned right = 0;
-        unsigned bottom = 0;
+        VoxelPose::CompositeRect area;
         for (const auto& part : input.parts) {
             const unsigned cached = (mask >> params.count) & 1u;
             if (!cached) {
@@ -1647,20 +1660,16 @@ struct Dx11VoxelRaster::State {
             }
             params.parts[params.count++] = {part.sourceX, part.sourceY, part.width, part.height, part.destX, part.destY,
                 part.remapIndex ? 256u : 0u, cached};
-            params.left = (std::min)(params.left, part.destX);
-            params.top = (std::min)(params.top, part.destY);
-            right = (std::max)(right, part.destX + part.width);
-            bottom = (std::max)(bottom, part.destY + part.height);
+            area.Include(part);
         }
-        params.width = right - params.left;
-        params.height = bottom - params.top;
+        area.Expand(input.shadowRadius);
+        params.left = area.left;
+        params.top = area.top;
+        params.width = area.right - area.left;
+        params.height = area.bottom - area.top;
         unsigned tile = 8;
         if (const unsigned r = input.shadowRadius) {
             params.radius = r;
-            params.left -= (std::min)(params.left, r);
-            params.top -= (std::min)(params.top, r);
-            params.width = (std::min)(Width, right + r) - params.left;
-            params.height = (std::min)(Height, bottom + r) - params.top;
             tile = 16;
             if (!allBaked) scratchCleared = false;
         }
@@ -1726,14 +1735,25 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
 #endif
 
 ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
-    ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections)
+    ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections, Reads reads)
 {
+    static_assert(MaxLayers == 64);
+    std::uint64_t clearMask = 0;
     unsigned layers = 0;
     bool needsSpare = false;
     const auto valid = [&](const VoxelProjectionInput& input) {
         unsigned count;
         if (!Is_Valid_Voxel_Projection(input, &count)) return false;
-        needsSpare |= input.shadow && input.shadow->contour;
+        if (input.indexTranslation.empty()) {
+            const auto index = &input - projections.data();
+            clearMask |= std::uint64_t{1} << index;
+            if (input.shadow && input.shadow->contour) {
+                // A mask may sample anywhere in the previous slot or
+                // reconstruct the contour in a dedicated spare plane.
+                if (index) clearMask |= std::uint64_t{1} << (index - 1);
+                needsSpare = true;
+            }
+        }
         layers += count;
         // A single vehicle can have up to three 64-layer parts. It uses one
         // final slot and streams each part into its existing scratch plane.
@@ -1756,13 +1776,33 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
 
     const auto spare = static_cast<unsigned>(projections.size());
     if (!state->MakeOutput((spare + unsigned(needsSpare)) * Pixels)) return nullptr;
-    constexpr unsigned clear[4]{};
-    context.ClearUnorderedAccessViewUint(state->output.Get(), clear);
+    const auto planes = spare + unsigned(needsSpare);
+    const unsigned dirty = std::popcount(clearMask) + unsigned(needsSpare);
+    const bool full = reads == Reads::FullSlot || dirty * 2 >= planes;
+    if (full) {
+        constexpr unsigned clear[4]{};
+        context.ClearUnorderedAccessViewUint(state->output.Get(), clear);
+    }
+    YR_VXL_ADD(projection_clear_bytes, (full ? state->outputCapacity : dirty * Pixels) * sizeof(unsigned));
+    YR_VXL_ADD(projection_skipped_bytes, full ? 0 : (state->outputCapacity - dirty * Pixels) * sizeof(unsigned));
     ID3D11Buffer* constants[] = {state->constants.Get()};
     ID3D11UnorderedAccessView* output[] = {state->output.Get()};
     context.CSSetShader(state->kernel.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, constants);
     context.CSSetUnorderedAccessViews(0, 1, output, nullptr);
+
+    if (!full && dirty) {
+        Constants reset{};
+        reset.flags = 8u | 256u;
+        if (needsSpare && spare < 64) clearMask |= std::uint64_t{1} << spare;
+        reset.xCount = unsigned(clearMask);
+        reset.yCount = unsigned(clearMask >> 32);
+        reset.zCount = unsigned(needsSpare && spare == 64);
+        context.UpdateSubresource(state->constants.Get(), 0, nullptr, &reset, 0, 0);
+        YR_VXL_ADD(constant_upload_bytes, sizeof(reset));
+        YR_VXL_ADD(reset_dispatch, 1);
+        context.Dispatch(4096 / 64, planes, 1);
+    }
 
     unsigned slot = 0;
     bool scratchCleared = false, spareDirty = false;

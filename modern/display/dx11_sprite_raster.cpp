@@ -1928,7 +1928,23 @@ struct OrderedBreak {
     UINT command, row;
 };
 
+// The projection kernels overwrite the bounding box of all parts, including
+// transparent gaps. This check runs during command validation, before the
+// projection inputs themselves have been validated by Project.
+bool ReadsCompositeBounds(const SpriteRasterCommand& cmd, const VoxelProjectionInput& input)
+{
+    if (input.parts.empty() || input.parts.size() > Dx11VoxelRaster::MaxParts) return false;
+    // SunVoxel reads outside the crop. Pre-filtered shadows have zero tap radius.
+    if (cmd.mode == SceneRasterMode::ShadowSprite && ((cmd.tint >> 25) & 3u)) return false;
+    VoxelPose::CompositeRect area;
+    for (const auto& part : input.parts) area.Include(part);
+    area.Expand(input.shadowRadius);
+    return cmd.voxelX >= area.left && cmd.voxelY >= area.top &&
+        cmd.voxelX + cmd.width <= area.right && cmd.voxelY + cmd.height <= area.bottom;
+}
+
 struct SceneEffectsUsed {
+    bool boundedVoxelReads = true;
     bool sun{}, wet{}, caster{}, emits{};
     UINT hudCount{};
     RasterWork hud{};
@@ -2239,6 +2255,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 || command.voxelX >= Dx11VoxelRaster::Width || command.voxelY >= Dx11VoxelRaster::Height
                 || static_cast<unsigned>(command.width) > Dx11VoxelRaster::Width - command.voxelX
                 || static_cast<unsigned>(command.height) > Dx11VoxelRaster::Height - command.voxelY) return false;
+            // Raw layers force a clear in Project for their own range only.
+            if (effects && effects->boundedVoxelReads && !input.voxels[command.voxelSlot].indexTranslation.empty())
+                effects->boundedVoxelReads = ReadsCompositeBounds(command, input.voxels[command.voxelSlot]);
             if (warp) {
                 // Validate the sampled address for each projected row before binding the snapshot.
                 auto end = std::size_t(command.y) * input.width + command.x + command.width;
@@ -2890,7 +2909,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
 #endif
             YR_VXL_ADD(projection_ranges,1);
             YR_VXL_ADD(projection_slots,range.count);
-            return batch.voxels.Project(device, context, input.voxels.subspan(range.first, range.count));
+            return batch.voxels.Project(device, context, input.voxels.subspan(range.first, range.count),
+                effects.boundedVoxelReads ? Dx11VoxelRaster::Reads::CompositeBounds : Dx11VoxelRaster::Reads::FullSlot);
         } catch (const std::bad_alloc&) {
             return nullptr;
         }

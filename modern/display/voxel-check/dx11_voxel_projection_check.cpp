@@ -440,6 +440,12 @@ bool CheckBakedTile(ID3D11Device& device, ID3D11DeviceContext& context)
     const auto before = cached.Get_Residency_Stats().atlasDispatches;
     if (!CheckResidentProjection(cached, device, context, inputs, "batched remap and shadow")
         || cached.Get_Residency_Stats().atlasDispatches != before + 4) return false;
+    // A scratch job with another palette must not split or recolor two
+    // independent atlas outputs on either side of it.
+    parts[19].layer.palette = alternate;
+    const std::array interleaved{inputs[17], inputs[19], inputs[20]};
+    if (!CheckResidentProjection(cached, device, context, interleaved, "atlas across scratch")
+        || cached.Get_Residency_Stats().atlasDispatches != before + 5) return false;
     palette[4 * 256 + 10] = 0;
     if (!compare(0) || !CheckResidentProjection(cached, device, context, {&input, 1}, "transparent page")) return false;
 
@@ -1027,6 +1033,7 @@ bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
     parts[1].destX=15; parts[1].destY=16;
     parts[2].destX=253; parts[2].destY=255;
     std::array<std::uint8_t,256> translation{};
+    translation[0]=77; // Transparent gaps must not consult the remap.
     translation[11]=255;
     translation[12]=126;
     translation[13]=81;
@@ -1077,13 +1084,19 @@ bool CheckFilteredPoses(ID3D11Device& device, ID3D11DeviceContext& context)
         // Check stale scratch between a filtered shadow and an ordinary body.
         const std::array pair{filtered,raw};
         const std::array outputs{expected,original};
-        auto* view = raster.Project(device,context,pair);
-        if (!view || !Compare(device,context,*view,outputs)) return false;
-        cached.Begin_Atlas_Scene();
-        view = cached.Project(device,context,pair);
-        if (!view || !Compare(device,context,*view,outputs)) return false;
+        // All four corners of the bounding rectangle are addressable here.
+        // Swap slots without a clear: the body must erase the shadow fringe.
+        const std::array swapped{raw,filtered};
+        const std::array swappedOutputs{original,expected};
+        for (auto* target : {&raster, &cached}) {
+            if (target == &cached) cached.Begin_Atlas_Scene();
+            auto* view = target->Project(device, context, pair);
+            if (!view || !Compare(device, context, *view, outputs)) return false;
+            view = target->Project(device, context, swapped, Dx11VoxelRaster::Reads::CompositeBounds);
+            if (!view || !Compare(device, context, *view, swappedOutputs)) return false;
+        }
     }
-    if (cached.Get_Residency_Stats().atlasBakes != 1 || cached.Get_Residency_Stats().atlasHits != 17) return false;
+    if (cached.Get_Residency_Stats().atlasBakes != 1 || cached.Get_Residency_Stats().atlasHits != 35) return false;
     raw.shadowRadius = 4;
     return !Is_Valid_Voxel_Projection(raw);
 }
@@ -1148,6 +1161,37 @@ bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
     const std::array detachedExpected{filled, expected};
     view = rebuilt.Project(device, context, separate);
     if (!view || !Compare(device, context, *view, detachedExpected)) return false;
+    // Poison every plane, including spare 64. A detached contour must not
+    // inherit data from either mask word or the previous spare. Check both
+    // sides of the bit-31 boundary and verify an untouched gap stays dirty.
+    Dx11VoxelRaster selective;
+    auto uncached = std::make_shared<VoxelShadowProjection>(*mask);
+    uncached->reusable = false;
+    std::vector<VoxelProjectionInput> window(64, *body);
+    window[0].shadow = uncached;
+    window[0].parts = {};
+    window[0].indexTranslation = {};
+    window[31] = plainInput;
+    window[32] = plainInput;
+    window[63] = window[0];
+    view = selective.Project(device, context, window);
+    if (!view) return false;
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(resource.GetAddressOf());
+    constexpr unsigned size = Dx11VoxelRaster::Pixels;
+    std::vector<unsigned> stale(65 * size, ~0u);
+    context.UpdateSubresource(resource.Get(), 0, nullptr, stale.data(), 0, 0);
+    view = selective.Project(device, context, window, Dx11VoxelRaster::Reads::CompositeBounds);
+    if (!view || !Check_Staging(device, context, *view, [&](std::span<const std::uint32_t> pixels) {
+        if (pixels.size() < stale.size() || pixels[size] != ~0u) return false;
+        for (unsigned slot : {0u, 31u, 32u, 62u, 63u, 64u}) {
+            const auto& ref = slot == 31 || slot == 32 ? filled :
+                (slot == 62 || slot == 64 ? pairExpected[0] : expected);
+            for (unsigned i = 0; i < size; ++i)
+                if ((pixels[slot * size + i] & 255u) != ref[i]) return false;
+        }
+        return true;
+    })) return false;
     plain->endOffsets.pop_back();
     return !Is_Valid_Voxel_Projection(plainInput);
 }
@@ -1200,6 +1244,12 @@ bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
     if (!texture || !Compare(device, context, *texture, expected)) return false;
     const std::array reversed{rearView, frontView};
     const std::array reorderedExpected{rearExpected, frontExpected};
+    // Even if the scene only reads composite crops, the raw turret needs
+    // a zero-filled plane. Reuse a slot previously populated by a hull.
+    const std::array direct{turret.View(), rearView};
+    const std::array directExpected{turret.Software(), rearExpected};
+    texture = raster.Project(device, context, direct, Dx11VoxelRaster::Reads::CompositeBounds);
+    if (!texture || !Compare(device, context, *texture, directExpected)) return false;
     texture = raster.Project(device, context, reversed);
     const auto alignedSize = [](const Fixture& part) { return (static_cast<unsigned>(part.data.size()) + 3u) & ~3u; };
     const auto residentBytes = alignedSize(hull) + alignedSize(turret) + alignedSize(barrel);

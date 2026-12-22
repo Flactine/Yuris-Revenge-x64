@@ -26,6 +26,28 @@ struct VoxelWindow {
 namespace VoxelPose {
 constexpr unsigned Buckets = 128;
 
+// Shared by the scene read check and the composite dispatch. Match the
+// legacy Rect::Union growth rule: a part extending the right or bottom
+// edge can add one transparent texel there. Do not move the blit anchor.
+struct CompositeRect {
+    unsigned left = Dx11VoxelRaster::Width, top = Dx11VoxelRaster::Height, right{}, bottom{};
+
+    void Include(const VoxelProjectionPart& p) {
+        const unsigned x = p.destX + p.width, y = p.destY + p.height;
+        if (x > right) right = x + unsigned(right != 0);
+        if (y > bottom) bottom = y + unsigned(bottom != 0);
+        left = (std::min)(left, p.destX);
+        top = (std::min)(top, p.destY);
+    }
+
+    void Expand(unsigned radius) {
+        left -= (std::min)(left, radius);
+        top -= (std::min)(top, radius);
+        right = (std::min)(Dx11VoxelRaster::Width, right + radius);
+        bottom = (std::min)(Dx11VoxelRaster::Height, bottom + radius);
+    }
+};
+
 // A hint, never an identity. Queue indices can be stale after a flush or a
 // partial replay. The complete snapshot must still compare equal.
 inline unsigned Bucket(const VoxelProjectionInput& in, unsigned radius)

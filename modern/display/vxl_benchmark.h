@@ -10,7 +10,7 @@ namespace VxlBench {
     X(commands) X(draws) X(raster_dispatch) X(dense_dispatch) X(dense_draws) X(shp_dispatch) X(shp_draws) X(effect_dispatch) X(shroud_dispatch) X(bloom_dispatch) \
     X(depth_dispatch) X(column_dispatch) X(reset_dispatch) X(shadow_dispatch) X(compose_dispatch) \
     X(filtered_dispatch) X(batch_dispatch) X(batch_slots) X(atlas_alloc_bytes) X(atlas_splits) X(rle_splits) X(aa_splits) X(chrono_splits) X(warp_splits) \
-    X(projection_ranges) X(projection_slots) X(queue_hits) X(queue_misses) X(snapshot_bytes) X(shared_model_bytes) \
+    X(projection_ranges) X(projection_slots) X(projection_clear_bytes) X(projection_skipped_bytes) X(queue_hits) X(queue_misses) X(snapshot_bytes) X(shared_model_bytes) \
     X(queue_compare_bytes) X(model_hits) X(model_misses) X(model_compare_bytes) X(model_upload_bytes) \
     X(body_mask) X(turret_mask) X(light_upload_bytes) X(constant_upload_bytes) \
     X(baked_hits) X(baked_misses) X(bake_us) X(bake_attempts) X(bake_limit_hits) X(baked_upload_bytes) X(baked_parts) X(baked_mixed) X(pose_hits) X(pose_misses) X(pose_bypass) X(gpu_samples) X(gpu_scene_us) X(gpu_projection_us) X(gpu_raster_us) X(gpu_bloom_us) \

@@ -121,6 +121,11 @@ class VxlBenchmarkTests(unittest.TestCase):
         frames[2]["present_start_us"] = -1
         self.assertEqual(bench.present_progress(frames, counters)["intervals"], 1)
 
+    def test_reject_interrupted_capture(self):
+        log = "engine: DX11 window focus lost (0x00000000)\nengine: DX11 window focus regained"
+        with self.assertRaisesRegex(ValueError, "lost focus"):
+            bench.validate(SimpleNamespace(expect_gpu=None), {}, [], log)
+
     def test_reject_adapter_fallback(self):
         args = SimpleNamespace(expect_gpu="610m")
         for log in ('', ' gpu="RTX 5060"', ' gpu="Radeon 610M" gpu="RTX 5060"'):

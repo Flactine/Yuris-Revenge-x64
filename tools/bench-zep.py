@@ -347,6 +347,8 @@ def validate_combat(checkpoints, frames):
 
 
 def validate(args, result, counters, log):
+    if "DX11 window focus lost" in log:
+        raise ValueError("Window lost focus. Repeat with the game in the foreground.")
     if args.expect_gpu:
         adapters = set(re.findall(r' gpu="([^"]+)"', log))
         if len(adapters) != 1 or args.expect_gpu.casefold() not in next(iter(adapters)).casefold():

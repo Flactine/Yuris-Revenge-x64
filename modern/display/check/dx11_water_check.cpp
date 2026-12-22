@@ -543,6 +543,28 @@ int main(int argc, char** argv)
             commands[pair.size() - 1].Bind_Voxel(Dx11VoxelRaster::MaxLayers, 124, 124);
             input.voxels = poses;
             CHECK(capture({}, split) && split == reference);
+            // A new 1x1 crop leaves the old dot outside its write area.
+            // First read the whole 9x9 cast, then only a neighbour whose
+            // filter taps still reach the old centre. Both must see zero.
+            part.destX = 129;
+            identity[255] = 0;
+            auto& cropped = commands[pair.size() - 1];
+            input.voxels = {&poses.back(), 1};
+            cropped.Bind_Voxel(0, 124, 124);
+            cropped.tint = 256u << 16;
+            std::vector<unsigned> empty;
+            CHECK(capture({}, empty) && empty[centre] == original[centre]);
+            identity[255] = 255;
+            part.destX = 128;
+            cropped.Bind_Voxel(0, 128, 128);
+            cropped.x = cropped.y = 68;
+            cropped.width = cropped.height = 1;
+            CHECK(capture({}, split) && split[centre] != original[centre]);
+            part.destX = 129;
+            identity[255] = 0;
+            cropped.Bind_Voxel(0, 129, 128);
+            cropped.tint |= 1u << 25;
+            CHECK(capture({}, split) && split == empty);
             input.voxels = {&dot, 1};
             input.commands = pair;
             input.rows = rows;

@@ -181,10 +181,15 @@ public:
         useAtlas = true;
     }
 
+    // Composite-only batches can overwrite just their destination rectangles.
+    // The caller must prove that no read (including filter taps) escapes them.
+    // Direct projections and contour masks still require the full zero plane.
+    enum class Reads { FullSlot, CompositeBounds };
+
     // One 256x256 slot per input. The palette index is in the low eight bits.
     // Uses one D3D11 immediate context. The view is borrowed until the next Project.
     ID3D11ShaderResourceView* Project(ID3D11Device& device, ID3D11DeviceContext& context,
-        std::span<const VoxelProjectionInput> projections);
+        std::span<const VoxelProjectionInput> projections, Reads reads = Reads::FullSlot);
 
 #ifdef YR_DX11_VOXEL_CHECK
     struct ResidencyStats {
