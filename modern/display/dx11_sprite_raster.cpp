@@ -3,6 +3,7 @@
 #include "vxl_benchmark_gpu.h"
 #include "dx11_sprite_raster.h"
 #include "voxel_pose.h"
+#include "voxel_settings.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
 #endif
@@ -2862,11 +2863,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     YR_VXL_ADD(commands,input.commands.size());
     bool atlas = false;
     if (!input.voxels.empty()) {
-        static const bool baked = [] {
-            char value[2]{};
-            return GetEnvironmentVariableA("YR_X64_VXL_ATLAS", value, sizeof(value)) == 1 && value[0] == '1';
-        }();
-        atlas = baked;
+        atlas = VoxelSettings::Atlas();
         if (atlas) batch.voxels.Begin_Atlas_Scene(16, 600);
     }
     const auto initial = NextProjections(input.voxels, 0);

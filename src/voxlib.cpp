@@ -15,6 +15,7 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
+#include "display/voxel_settings.h"
 #include <cstring>
 #endif
 
@@ -481,11 +482,7 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
         Pack_Voxel_Position(args.TransformMatrix[2]), Pack_Voxel_Position(args.TransformMatrix[3]),
         args.XSize, args.YSize, args.ZSize, args.StartIndex, args.StrideX, args.StrideY,
         VoxelRenderOrientations[voxel.AnchorCornerIndex].Reversed != 0, VoxelDrawSystem::EnableLighting != 0};
-    static const bool shareModels = [] {
-        char value[2]{};
-        return GetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", value, sizeof(value)) == 1 && value[0] == '1';
-    }();
-    if (shareModels) projection.model = &Model;
+    if (YR::Display::VoxelSettings::SharedModels()) projection.model = &Model;
     projection.colorOnly = !layer.NormalType;
     if (projection.colorOnly && LayerCount == 1) projection.lighting = false;
     projection.normalType = layer.NormalType;

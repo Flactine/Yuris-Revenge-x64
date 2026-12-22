@@ -276,6 +276,7 @@ def report(args, out, stopped=None):
         stopped = "FPS limit" if "ZEP benchmark: below" in log else "Interrupted"
     counters = read_csv(out / "vxl-counters.csv") if (out / "vxl-counters.csv").exists() else []
     result = dict(scene=args.scene, gpu_preference=args.gpu, share_models=args.share_models, atlas=args.atlas,
+                  engine_defaults=args.engine_defaults,
                   status=stopped or "finished", requested_ticks=args.frames,
                   saved_ticks=len(frames), count=args.count, size=[args.width, args.height], shadows=not args.no_shadows,
                   exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
@@ -403,7 +404,9 @@ def main():
     parser.add_argument("--exe", type=Path, required=True, help="YR_ZEP_BENCHMARK=ON executable")
     parser.add_argument("--gpu", choices=("high-performance", "power-saving"), default="high-performance",
                         help="DXGI preference, applied only to the benchmark subprocess")
-    parser.add_argument("--atlas", action="store_true", help="enable the experimental VXL atlas and shared models")
+    parser.add_argument("--atlas", action="store_true", help="explicitly enable the VXL atlas and shared models")
+    parser.add_argument("--engine-defaults", action="store_true",
+                        help="leave VXL switches unset and verify that shared models and the atlas are active")
     parser.add_argument("--share-models", action="store_true", help="enable shared immutable VXL models")
     parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
     parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff, 100-tank patrol, 50v50 combat or synthetic 32-heading pose load")
@@ -416,6 +419,9 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("build/zep-results"))
     parser.add_argument("--timeout", type=int, default=420)
     args = parser.parse_args()
+    if args.engine_defaults and (args.share_models or args.atlas):
+        parser.error("--engine-defaults cannot be combined with explicit VXL switches")
+    args.atlas |= args.engine_defaults
     args.share_models |= args.atlas
     if args.frames is None:
         args.frames = 512 if args.scene in ("patrol", "combat") else 30
@@ -441,8 +447,9 @@ def main():
         setup(args, root)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YR_")}
         env["YR_X64_GPU_PREFERENCE"] = args.gpu
-        env["YR_X64_VXL_ATLAS"] = "1" if args.atlas else "0"
-        env["YR_X64_VXL_SHARED_MODELS"] = "1" if args.share_models else "0"
+        if not args.engine_defaults:
+            env["YR_X64_VXL_ATLAS"] = "1" if args.atlas else "0"
+            env["YR_X64_VXL_SHARED_MODELS"] = "1" if args.share_models else "0"
         env["YR_ZEP_BENCH_SCENE"] = str(SCENES.index(args.scene))
         env["YR_ZEP_BENCH_FRAMES"] = str(args.frames)
         env["YR_ZEP_BENCH_MIN_FPS"] = str(args.min_fps)

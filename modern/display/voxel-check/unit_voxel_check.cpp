@@ -38,6 +38,7 @@
 
 #include "game/gpu_sprite_test.h"
 #include "voxel_bake_check.h"
+#include "../voxel_settings.h"
 #include <dxgi1_6.h>
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
@@ -1652,8 +1653,10 @@ int main(int argc, char** argv)
     if (!SetCurrentDirectoryA(argv[2])) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
-    SetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", "1");
-    SetEnvironmentVariableA("YR_X64_VXL_ATLAS", "1");
+    // Exercise ordinary launches even if a parent shell forced a baseline.
+    SetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", nullptr);
+    SetEnvironmentVariableA("YR_X64_VXL_ATLAS", nullptr);
+    if (!YR::Display::VoxelSettings::Atlas()) return 1;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
