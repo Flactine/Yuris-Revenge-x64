@@ -23,6 +23,10 @@
 #include "game/ares_ore.h"
 #include "game/frame_cost.h"
 #include "game/approach_walk.h"
+#ifdef YR_PATH_BENCHMARK
+#include "game/path_trace.h"
+#include "game/traffic_probe.h"
+#endif
 #include "game/building_status.h"
 #include "game/animation_tick.h"
 #include "game/ares_operator.h"
@@ -425,6 +429,12 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 // FUNCTION: GAMEMD 0x004D3920
 bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 {
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::active) {
+		++PathBench::Traffic::plans;
+		if (avoidance) ++PathBench::Traffic::retries;
+	}
+#endif
 	static const MZoneType _simple_mzone[MZONE_COUNT] = {
 		MZONE_NORMAL,
 		MZONE_NORMAL,
@@ -522,6 +532,9 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 	if (found) {
 		Fixup_Path(&path1);
+#ifdef YR_PATH_BENCHMARK
+		PathBench::Route("fixed", Fetch_ID(), path1.Start, cell, &path1);
+#endif
 		memcpy(&Path[path_offset], &workpath[0], MIN(path->Length, ARRAY_SIZE(Path) - path_offset) * sizeof(Path[0]));
 	}
 

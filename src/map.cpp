@@ -34,6 +34,9 @@ namespace Game { extern int ObserverMode; }
 #include "cell.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/terrain_refresh.h"
+#include "game/zone_graph.h"
+#include "game/subzone_routes.h"
+#include <cstring>
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_coverage.h"
@@ -405,6 +408,10 @@ void MapClass::Alloc_Cells(void)
 void MapClass::Free_Cells(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+	YR::Navigation::InvalidateTerrain();
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ShroudChanges::state.Invalidate();
 #endif
 	int i;
@@ -679,6 +686,10 @@ void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_
 // FUNCTION: GAMEMD 0x00567110
 void MapClass::Fresh_Map(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+	YR::Navigation::InvalidateTerrain();
+#endif
 	int i;
 
 	if (CellZones != NULL) {
@@ -2412,9 +2423,21 @@ static unsigned Zone_Pack8(int zone1, int zone2)
 	return(zone2 & 0xF | ((zone1 & 0xF) << 4));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/zone_graph.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x0056C510
 int MapClass::Zone_Reset(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto& graph = YR::Navigation::graph;
+#ifdef YR_PATH_BENCHMARK
+	if (YR::Navigation::reference) YR::Navigation::InvalidateTerrain();
+#endif
+	if (graph.Reuse(*this)) return graph.Connect(*this);
+	YR::Navigation::InvalidateTerrain();
+#endif
 	int i;
 	int j;
 	int k;
@@ -2430,7 +2453,11 @@ int MapClass::Zone_Reset(void)
 
 	for (i = 0; i < MZONE_COUNT; i++) {
 		if (Zones[i] != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			delete [] Zones[i];
+#else
 			delete Zones[i];
+#endif
 			Zones[i] = NULL;
 		}
 	}
@@ -2465,6 +2492,16 @@ int MapClass::Zone_Reset(void)
 
 	ZoneCount = (unsigned short)zone;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#ifdef YR_PATH_BENCHMARK
+	if (!YR::Navigation::reference)
+#endif
+	{
+		graph.Build(*this,bestzone,vec);
+		return graph.Connect(*this);
+	}
+#endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64) || defined(YR_PATH_BENCHMARK)
 	for (i = ZoneConnections.Count() - 1; i >= 0; i--) {
 		if (!ZoneConnections[i].IsPassable) {
 			continue;
@@ -2579,6 +2616,7 @@ int MapClass::Zone_Reset(void)
 	delete [] stack;
 
 	return(bestzone);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056CB80
@@ -2828,6 +2866,9 @@ void MapClass::Update_Cell_Zone(Cell const & cell)
 			}
 
 			if (transitions <= 3 && cell_data->Passability == PASSABLE_LAND) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (cell_data->ZoneID != land_neighbor->ZoneID) YR::Navigation::InvalidateTerrain();
+#endif
 				cell_data->ZoneID = land_neighbor->ZoneID;
 				return;
 			}
@@ -2878,6 +2919,9 @@ void MapClass::Update_Cell_Zone_Constructively(Cell const & cell)
 			}
 
 			if (transitions <= 3) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (cell_data->ZoneID != land_neighbor->ZoneID) YR::Navigation::InvalidateTerrain();
+#endif
 				cell_data->ZoneID = land_neighbor->ZoneID;
 				return;
 			}
@@ -9071,6 +9115,10 @@ CellClass * MapClass::Find_Nearby_Shroud(FootClass * foot)
 // FUNCTION: GAMEMD 0x00581090
 void MapClass::Shutdown(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+	YR::Navigation::InvalidateTerrain();
+#endif
 	int index;
 
 	for (index = 0; index < MZONE_COUNT; index++) {
@@ -9303,6 +9351,9 @@ void MapClass::Reset_All_Subzones(void)
 // FUNCTION: GAMEMD 0x00581F90
 void MapClass::Reset_Subzone(int subzone)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+#endif
 	CellSubzoneStruct * subend = &CellSubzones[CellZoneCount];
 	SUBZONE_CONNECTION_HASH_SET * set = SubzoneConnectionHashTable[subzone];
 	DynamicVectorClass<SubzoneTrackingStruct> * track = &SubzoneTracking[subzone];
@@ -10076,6 +10127,9 @@ bool MapClass::Build_Reachable_Subzones(CellClass *cptr, int layer, DynamicVecto
 // FUNCTION: GAMEMD 0x00584550
 void MapClass::Update_Cell_Subzones(Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+#endif
 	if (In_Local_Radar(cell, true)) {
 
 		int y;
@@ -10218,6 +10272,9 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 // FUNCTION: GAMEMD 0x00584E50
 void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+#endif
 	Cell from = connection->From;
 	Cell to = connection->To;
 
@@ -10271,6 +10328,9 @@ void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 // FUNCTION: GAMEMD 0x005851B0
 void MapClass::Register_Subzone_Connection(ZoneConnectionClass * connection)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Navigation::routes.Invalidate();
+#endif
 	Cell from = connection->From;
 	Cell to = connection->To;
 

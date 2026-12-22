@@ -7,6 +7,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#ifdef YR_PATH_BENCHMARK
+#include "game/traffic_probe.h"
+#endif
 #include "game/building_status.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/refund.h"
@@ -4326,6 +4329,31 @@ int UnitClass::Do_MISSION_HARVEST(void)
 						Cell nearby = cell;
 						nearby.X += nearest->Class->QueueingCell.X;
 						nearby.Y += nearest->Class->QueueingCell.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Approach the configured queue from our own side. Keep
+						// the docking destination and radio handshake unchanged.
+						if (!teleporter && Class->Harvester && !Class->Weeder &&
+#ifdef YR_PATH_BENCHMARK
+							!PathBench::Traffic::prior &&
+#endif
+							!IsOnBridge && (Class->Speed == SPEED_WHEEL || Class->Speed == SPEED_TRACK) &&
+							Map.In_Local_Radar(nearby, true) && !Map[nearby].IsUnderBridge) {
+							const auto q = nearest->Class->QueueingCell;
+							const Cell from = Get_Cell();
+							const bool alongX = abs(q.X) > abs(q.Y);
+							const int offset = alongX ? from.Y - nearby.Y : from.X - nearby.X;
+							if ((q.X || q.Y) && offset) {
+								const int side = offset > 0 ? 1 : -1;
+								const Cell candidate = nearby + (alongX ? Cell(0, side) : Cell(side, 0));
+								if (Map.In_Local_Radar(candidate, true) &&
+									Map[candidate].Height == Map[nearby].Height &&
+									!Map[candidate].IsUnderBridge && Map[candidate].Passability == PASSABLE_LAND &&
+									Map[candidate].Is_Clear_To_Move(Class->Speed, false, false) &&
+									Map.Is_Same_Cell_Zone(from, candidate, Class->MZone, false, false, false))
+									nearby = candidate;
+							}
+						}
+#endif
 						nearby = Map.Nearby_Location(nearby, SPEED_WHEEL);
 						if (nearby != CELL_NONE) {
 							Assign_Destination(&Map[nearby], true);

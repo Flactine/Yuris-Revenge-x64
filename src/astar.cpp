@@ -8,6 +8,7 @@
 #include "game/path_edges.h"
 #include "game/frame_cost.h"
 #include "game/approach_walk.h"
+#include "game/subzone_routes.h"
 #if !defined(YR_ECS_PATH_BASELINE) && !defined(YR_CPU15_GRAPH)
 #define YR_ECS_PATH_FILTER
 #endif
@@ -33,6 +34,9 @@
 #include "vector.h"
 #include "_map.h"
 #include "tube.hh"
+#ifdef YR_PATH_BENCHMARK
+#include "game/path_trace.h"
+#endif
 #ifdef YR_ECS_PATH_TRACE
 #include "game/ecs/path_probe.h"
 #endif
@@ -43,6 +47,9 @@
 #define	END			FACING_NONE
 #define	EMPTY		(FacingType)-2
 #define	TUNNEL		FACING_COUNT
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/bank_movement.inc"
+#endif
 
 #define	EMPTY		(FacingType)-2
 
@@ -562,6 +569,9 @@ breakout:
 	PathStruct * final_path = Build_Final_Path(working_node, result, heights);
 #else
 	PathStruct * final_path = Build_Final_Path(working_node, moves);
+#endif
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Route("raw", foot->Fetch_ID(), from, to, final_path);
 #endif
 	Cut_Corners(final_path, foot);
 	Optimize_Moves(final_path, foot);
@@ -1598,6 +1608,45 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 	// The endpoint cells stay fixed throughout all three levels of this query.
 	const CellSubzoneStruct & start_cell_subzones = Map.CellSubzones[Map.Get_Cell_Zone_Index(from)];
 	const CellSubzoneStruct & end_cell_subzones = Map.CellSubzones[Map.Get_Cell_Zone_Index(to)];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Only the live workspaces can share topology. Never reuse a route that
+	// depends on house threat, retry bans or another graph (e.g. CPU15).
+	static_assert(SUBZONE_COUNT==YR::Navigation::Routes::Levels);
+	auto& cache = YR::Navigation::routes;
+	const bool reusable = (this==&Search.Route || this==&Search.Walk) && threat_avoidance==0.0 &&
+		start_cell_subzones.SubzoneID[0]!=end_cell_subzones.SubzoneID[0] &&
+		!HierBannedEdges[0].Count() && !HierBannedEdges[1].Count() && !HierBannedEdges[2].Count()
+#ifdef YR_PATH_BENCHMARK
+		&& !YR::Navigation::bypassRoutes
+#endif
+		;
+	YR::Navigation::Routes::Key key;
+	if (reusable) {
+		key=cache.MakeKey(mzone,start_cell_subzones.SubzoneID,end_cell_subzones.SubzoneID);
+#ifdef YR_PATH_BENCHMARK
+		++YR::Navigation::routeCalls;
+#endif
+		if (cache.Read(key,*this)) {
+#ifdef YR_PATH_BENCHMARK
+			++YR::Navigation::routeHits;
+			if (YR::Navigation::verifyHits) {
+				// A private hierarchy never reads or writes the live cache.
+				static Hierarchy shadow;
+				shadow.Reset();
+				bool same=shadow.Find_Path_Hierarchical(from,to,mzone,foot);
+				for (int l=0;l<SUBZONE_COUNT && same;++l) {
+					const int count=HierSubzonePathCount[l];
+					same=count==shadow.HierSubzonePathCount[l] &&
+						std::equal(HierSubzonePath[l],HierSubzonePath[l]+count,shadow.HierSubzonePath[l]);
+				}
+				++YR::Navigation::checkedHits;
+				if (!same) ++YR::Navigation::routeErrors;
+			}
+#endif
+			return true;
+		}
+	}
+#endif
 #endif
 
 	for (int subzone_level = SUBZONE_COARSE; subzone_level >= SUBZONE_FINE; subzone_level--) {
@@ -1749,6 +1798,9 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 			HierSubzonePath[subzone_level][0] = tail_node->SubzoneID;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_CPU15_GRAPH)
+	if (reusable) cache.Save(key,*this);
+#endif
 	return(true);
 }
 
@@ -1830,6 +1882,22 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A coarse region may connect around a river and hide a shorter crossing.
+	if (with_hs && max_loops==-1 && avoidance==AVOIDANCE_NONE && mzone==MZONE_NONE &&
+		foot->RTTI==RTTI_UNIT && (move_zone==MZONE_AMPHIBIOUS || move_zone==MZONE_AMPHIBIOUS_CRUSHER ||
+		move_zone==MZONE_AMPHIBIOUS_DESTROYER)
+#ifdef YR_PATH_BENCHMARK
+		&& !PathBench::unrestricted && !PathBench::baseline
+#endif
+		&& YR::BankPath::Crossing(*foot,from,to,UseLocomotorEnterCheck,result)) {
+#ifdef YR_PATH_BENCHMARK
+		PathBench::Route("bank",foot->Fetch_ID(),from,to,&result.Path);
+#endif
+#ifdef YR_ECS_PATH_TRACE
+		YR::ECS::PathProbe::trace.Finish(&result.Path);
+#endif
+		return &result.Path;
+	}
 	auto find_hierarchy = [&] { return Route.Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot); };
 #else
 	auto find_hierarchy = [&] { return Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot); };
@@ -1844,6 +1912,15 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 	PathStruct * path = NULL;
 
 	int i = 0;
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::output) {
+		std::fprintf(PathBench::output,"request,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", Frame,
+			foot->Fetch_ID(),from.X,from.Y,to.X,to.Y,with_hs,
+			with_hs ? Route.HierSubzonePathCount[SUBZONE_COARSE] : 0,
+			with_hs ? Route.HierSubzonePathCount[SUBZONE_FINE] : 0,int(move_zone));
+		if (PathBench::unrestricted) with_hs = false;
+	}
+#endif
 	int tries = (max_loops == -1) ? 5 : 1;
 
 	while (true) {

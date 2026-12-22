@@ -160,6 +160,27 @@ void Clear_Anim_Attachments();
 #include <stddef.h>
 #include "stringtable.h"
 #include "narrow.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/bank_index.h"
+#include "ground.hh"
+#ifdef YR_PATH_BENCHMARK
+#include "game/bank_surface.h"
+#endif
+
+static void PrepareBankIndex()
+{
+	static_assert(MAP_CELL_W==512 && MAP_CELL_H==512);
+	YR::BankPath::banks.Clear();
+	auto& table=YR::BankPath::rates<LAND_COUNT>;
+	for (int i=0;i<LAND_COUNT;++i) {
+		table.amphibious[i].Set(Ground[i].Cost[SPEED_AMPHIBIOUS],false);
+		table.hover[i].Set(Ground[i].Cost[SPEED_HOVER],true);
+	}
+#ifdef YR_PATH_BENCHMARK
+	YR::BankPath::Tiles::StartWorld();
+#endif
+}
+#endif
 
 extern int WestwoodOnline_Tournament;
 
@@ -1073,6 +1094,9 @@ void Fill_In_Data(void)
 	Map.Reveal_Technos(true, false);
 	WaveClass::Init_Statics();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PrepareBankIndex();
+#endif
 	Map.Reset_Iterator();
 	CellClass * cellptr = Map.Iterate();
 
@@ -1081,6 +1105,9 @@ void Fill_In_Data(void)
 		cellptr = Map.Iterate();
 	}
 
+#ifdef YR_PATH_BENCHMARK
+	YR::BankPath::Tiles::prepared=YR::BankPath::Tiles::refreshes;
+#endif
 	Map.Compute_Zone_Connections();
 	Map.Zone_Reset();
 	Map.Reset_All_Subzones();
@@ -1122,6 +1149,18 @@ void Post_Load_Game(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	NativeSave::RebuildScenarioIndexes();
+	// Native saves restore cell values without calling Recalc_Attributes.
+	// Rebuild derived data once, after all references have been restored.
+	PrepareBankIndex();
+	for (int i=0;i<Map.Array.Length() && i<MAP_CELL_TOTAL;++i) {
+		const auto* tile=Map.Array[i];
+		if (!tile) continue;
+		YR::BankPath::banks.Set(i%MAP_CELL_W,i/MAP_CELL_W,tile->Land_Type()==LAND_WATER);
+#ifdef YR_PATH_BENCHMARK
+		YR::BankPath::Tiles::world.Update(i%MAP_CELL_W,i/MAP_CELL_W,YR::BankPath::Tiles::Sample(*tile));
+		++YR::BankPath::Tiles::prepared;
+#endif
+	}
 	GameExtensions::ResetDisplay();
 	GameExtensions::RestoreScenarioDisplay(Scen->ScenarioName);
 	GameExtensions::Sea::Rebuild();
@@ -1158,6 +1197,10 @@ void Clear_Scenario(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!YR::Common::Engine::CanClear()) return;
 	YR::Common::Engine::ClearingScope clearing;
+	YR::BankPath::banks.Clear();
+#ifdef YR_PATH_BENCHMARK
+	YR::BankPath::Tiles::EndWorld();
+#endif
 	GameExtensions::ClearScenarioDisplay();
 	GameExtensions::ResetDisplay();
 	NativeSave::WaitForAutoSave(false);

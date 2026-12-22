@@ -947,6 +947,9 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 }
 #endif
 
+#ifdef YR_PATH_BENCHMARK
+#include "game/path_bench.inc"
+#endif
 #if defined(YR_ZEP_BENCHMARK)
 #include "game/zep_benchmark.inc"
 #endif
@@ -1136,6 +1139,14 @@ bool Main_Loop(void)
 		replay_view.UpdateBar();
 		PresentReplayMessages(*request, data);
 	}
+#ifdef YR_PATH_BENCHMARK
+	if (!replay && PathBench::Tick()) {
+		FrameCost::Finish();
+		DAT_00ABCD58 = false;
+		GameActive = false;
+		return true;
+	}
+#endif
 #if defined(YR_ZEP_BENCHMARK)
 	if (!replay && ZepBenchmark::Tick()) {
 		FrameCost::Finish();
@@ -1307,6 +1318,9 @@ bool Main_Loop(void)
 	{
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::Common::Engine::SimulationBatch batch;
+#endif
+#ifdef YR_PATH_BENCHMARK
+		PathBench::Traffic::Timer traffic_timer;
 #endif
 		Logic.AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

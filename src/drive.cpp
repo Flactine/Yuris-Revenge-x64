@@ -30,6 +30,12 @@
 #include "layer.hh"
 #include "tube.hh"
 #include <new.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/bank_index.h"
+#endif
+#ifdef YR_PATH_BENCHMARK
+#include "game/traffic_probe.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x004AF330 SYMBOL
 // _$E2
@@ -989,6 +995,10 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/drive_traffic.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x004B2630
 bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool force_straight)
 {
@@ -1151,6 +1161,13 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		return false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (retry && !force_straight && Traffic_Enabled())
+	{
+		facing = Crossing_Lane(LinkedTo, facing, DestinationCoord.As_Cell());
+		if (facing == FACING_NONE) return true;
+	}
+#endif
 	Coord origin = LinkedTo->Get_Coord();
 	Coord dest = Adjacent_Cell(origin, facing);
 
@@ -1230,11 +1247,22 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 
 			Stop_Driver();
 			if (cando == MOVE_MOVING_BLOCK) {
+#ifdef YR_PATH_BENCHMARK
+				if (PathBench::Traffic::active) ++PathBench::Traffic::blocks;
+#endif
 				if (!LinkedTo->IsToPathAroundBlockage) {
 					LinkedTo->IsToPathAroundBlockage = true;
 					LinkedTo->BlockagePathDelay = CDTimerClass<FrameTimerClass>(Rule->BlockagePathDelay);
 				}
 				if (LinkedTo->PathDelay == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Traffic_Enabled() && Follow_Departing_Unit(LinkedTo, destptr, facing)) {
+#ifdef YR_PATH_BENCHMARK
+						if (PathBench::Traffic::active) ++PathBench::Traffic::waits;
+#endif
+						return true;
+					}
+#endif
 					bool around_blockage = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
 					bool ok = LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, (around_blockage != NULL) + 1);
 					if (LinkedTo == NULL) {

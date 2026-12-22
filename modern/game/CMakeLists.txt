@@ -156,6 +156,14 @@ function(yr_use_game_raster target)
     target_compile_definitions(${target} PRIVATE YR_PRECOMPILED_RASTER)
 endfunction()
 yr_use_game_raster(yr_game_x64)
+option(YR_PATH_BENCHMARK "Enable offline bank crossing diagnostics" OFF)
+if(YR_PATH_BENCHMARK)
+    set_property(SOURCE "${PROJECT_SOURCE_DIR}/src/astar.cpp" "${PROJECT_SOURCE_DIR}/src/mainloop.cpp"
+        "${PROJECT_SOURCE_DIR}/src/foot.cpp" "${PROJECT_SOURCE_DIR}/src/cell.cpp"
+        "${PROJECT_SOURCE_DIR}/src/scenario.cpp" "${PROJECT_SOURCE_DIR}/src/map.cpp"
+        "${PROJECT_SOURCE_DIR}/src/drive.cpp"
+        "${PROJECT_SOURCE_DIR}/src/unit.cpp" APPEND PROPERTY COMPILE_DEFINITIONS YR_PATH_BENCHMARK)
+endif()
 option(YR_ZEP_BENCHMARK "Compile the offline ZEP and tank pose benchmark driver" OFF)
 if(YR_ZEP_BENCHMARK)
     target_compile_definitions(yr_game_x64 PRIVATE YR_ZEP_BENCHMARK)
@@ -256,7 +264,7 @@ if(BUILD_TESTING)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
         add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
     endforeach()
-    foreach(check IN ITEMS cpu_pair parallel_bins approach_walk)
+    foreach(check IN ITEMS cpu_pair parallel_bins approach_walk bank_path bank_tiles zone_graph)
         add_executable(yr_${check}_check ${check}_check.cpp)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
         target_compile_definitions(yr_${check}_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

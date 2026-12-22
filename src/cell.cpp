@@ -12,6 +12,11 @@
 #include "game/shroud_changes.h"
 #include "game/spawn.h"
 #include "game/light_grid.h"
+#include "game/bank_index.h"
+#include "game/zone_graph.h"
+#ifdef YR_PATH_BENCHMARK
+#include "game/bank_tiles.h"
+#endif
 #include "game/extensions/build_range.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/techno_policy.h"
@@ -934,8 +939,29 @@ void CellClass::Recalc_Attributes(int cell_height)
 	if (this == &InvalidCell) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Land is assigned here on several early exits. Movement-only
+	// Recalc_Passability calls do not touch the dry-land index.
+	struct UpdateBank {
+		CellClass& tile;
+		~UpdateBank() {
+			const auto id=tile.Fetch_CellID();
+			YR::BankPath::banks.Set(id.X,id.Y,tile.Land_Type()==LAND_WATER);
+		}
+	} updateBank{*this};
+#endif
 
 	CellZoneStruct * zone = &Map.CellZones[Map.Get_Cell_Zone_Index(CellID)];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	struct TrackTerrain {
+		CellZoneStruct* zone;
+		unsigned char passability, height;
+		~TrackTerrain() {
+			if (passability != zone->Passability || height != zone->Height)
+				YR::Navigation::InvalidateTerrain();
+		}
+	} track{zone,zone->Passability,zone->Height};
+#endif
 	CellSubzoneStruct * subzone = &Map.CellSubzones[Map.Get_Cell_Zone_Index(CellID)];
 
 	OverlayType overlay = Overlay;
@@ -3308,6 +3334,9 @@ HRESULT STDMETHODCALLTYPE CellClass::Save(IStream * stream, BOOL cleardirty)
 // FUNCTION: GAMEMD 0x00483C80
 void CellClass::Recalc_Passability(void)
 {
+#ifdef YR_PATH_BENCHMARK
+    const YR::BankPath::Tiles::OnRefresh refresh{CellID.X,CellID.Y};
+#endif
 	if (!Map.In_Local_Radar(CellID)) {
 		Passability = PASSABLE_OUTSIDE;
 		return;
