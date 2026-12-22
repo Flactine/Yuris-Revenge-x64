@@ -40,9 +40,10 @@ static int fileBytes, fileOffset, readCalls;
 static unsigned char* alignedRead;
 bool AudioPrefetch::DiskSample(const AudioIDXData&) noexcept { return diskSample; }
 bool AudioPrefetch::Enabled(const AudioIDXData*) noexcept { return true; }
+bool AudioPrefetch::EventHints(const AudioIDXData*) noexcept { return true; }
 void AudioPrefetch::Request(AudioIDXData&, int id) noexcept { hintedId = id; }
 static unsigned drainCalls;
-AudioPrefetch::Counts AudioPrefetch::Drain(AudioIDXData*) noexcept { ++drainCalls; return {2, 1, 4}; }
+AudioPrefetch::Counts AudioPrefetch::Snapshot(AudioIDXData*) noexcept { ++drainCalls; return {2, 1, 4}; }
 int AudioIDXData::FindSampleIndex(const char*) { return -1; }
 int AudioIDXData::OpenSample(int id)
 {
@@ -122,7 +123,20 @@ void CheckReadAhead()
             const auto counts = warmer.Drain();
             Require(counts.submitted == 2 && counts.completed == 1 && counts.bytes == 4,
                 "short reads not counted as successful warmups");
-            Require(warmer.Hint(source, 0, 0, 4), "slot reusable after short read");
+            // One burst fits even when no worker has started. Check wrap,
+            // queue reuse, and that the foreground cursor never moves.
+            for (unsigned round = 1; round <= 4; ++round) {
+                for (unsigned i = 0; i < 64; ++i)
+                    Require(warmer.Hint(source, 0, int(i % 14), 4), "queue independent sample");
+                const auto burst = warmer.Drain();
+                const auto snapshot = warmer.Snapshot();
+                Require(burst.submitted == 2 + round * 64 && burst.completed == burst.submitted - 1 &&
+                    burst.bytes == 4 * burst.completed && snapshot.bytes == burst.bytes &&
+                    SetFilePointerEx(original, zero, &pos, FILE_CURRENT) && pos.QuadPart == 17,
+                    "all queued hints consumed once, sample cursor isolated");
+            }
+            for (int i = 0; i < 64; ++i)
+                Require(warmer.Hint(source, 0, 0, 4), "close with outstanding reads");
         }
         Require(CloseHandle(original), "live bank closes");
     }

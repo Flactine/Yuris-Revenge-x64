@@ -790,6 +790,10 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
         uint column = max(x, p.x);
         uint cut = 0, cursor = 0, decodedX = 0;
         bool raw = cmd.mode == IndexedMode;
+        // No lane can pass strict Z. For signed depth shapes the nearest
+        // possible sample is baseZ - 127, even across clipped RLE runs.
+        int nearest = raw || data.depthOffset == 0xffffffffu ? data.baseZ : cmd.baseZ - 127;
+        if (all(int4(depth) <= nearest)) continue;
         uint rleEnd = data.rleOffset + data.rleSize;
         if (!raw) {
             cut = data.depthOffset != 0xffffffffu ? data.firstColumn : 0u;
@@ -988,8 +992,14 @@ void RasterSpan(uint3 thread, uint spanWidth) {
                             uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
                             source += column - x;
                             uint radius = command.mode == ShadowMode ? ((command.tint >> 25) & 3u) : 0u;
-                            [branch] if (radius) index = SunVoxel(source,int(radius));
-                            else index = projected[source] & 255u;
+                            [branch] if (radius) {
+                                // Skip the entire filter kernel under a nearer surface.
+                                int shadowZ = data.baseZ;
+                                if (rawEffect && data.depthOffset != 0xffffffffu)
+                                    shadowZ -= int(ReadByte(data.depthOffset + column - x));
+                                if (shadowZ >= int(colorDepth[scanline + column] >> 16)) continue;
+                                index = SunVoxel(source,int(radius));
+                            } else index = projected[source] & 255u;
                         }
                         if (index == 0u) continue;
                         int z = data.baseZ;
@@ -2649,7 +2659,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             return GetEnvironmentVariableA("YR_X64_VXL_ATLAS", value, sizeof(value)) == 1 && value[0] == '1';
         }();
         atlas = baked;
-        if (atlas) batch.voxels.Begin_Atlas_Scene();
+        if (atlas) batch.voxels.Begin_Atlas_Scene(16, 600);
     }
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&

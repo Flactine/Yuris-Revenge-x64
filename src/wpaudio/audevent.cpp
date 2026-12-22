@@ -6,7 +6,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "audio_event_cost.h"
 #include "audio_prefetch.h"
-static bool prefetchSamples;
+static bool prefetchSamples, prefetchEvents;
 #endif
 #include <string.h>
 #include <stdio.h>
@@ -96,7 +96,7 @@ void Flush()
 {
 	wchar_t alternate[MAX_PATH + 24];
 	if (frequency && prefetchSamples) {
-		const auto c = AudioPrefetch::Drain(AudioIDXData::Instance);
+		const auto c = AudioPrefetch::Snapshot(AudioIDXData::Instance);
 		if (c.submitted) {
 			static constexpr char columns[] = "pid,submitted,completed,bytes\n";
 			YR::DebugLog::Section block;
@@ -287,7 +287,7 @@ int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AudioEventCost::Configure();
-	prefetchSamples = false;
+	prefetchSamples = prefetchEvents = false;
 #endif
 	ListInit(&audioEvents);
 	ListInit(&audioEventClasses);
@@ -312,6 +312,7 @@ int __fastcall AudioEventSetUp(AudioDevice * device, AudioIDXData * idx)
 		eventsOK = 1;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		prefetchSamples = AudioPrefetch::Enabled(idx);
+		prefetchEvents = AudioPrefetch::EventHints(idx);
 #endif
 		return 1;
 	}
@@ -334,7 +335,7 @@ void AudioEventCloseDown(void)
 	if (!initialized) return;
 	AudioEventCost::Flush();
 	YR::DebugLog::flushAudio = nullptr;
-	prefetchSamples = false;
+	prefetchSamples = prefetchEvents = false;
 #endif
 	AudioKillAllEvents();
 	AudioFlushAllDeadEvents();
@@ -999,7 +1000,7 @@ AudioEvent * __fastcall AudioEventCreate(VocClass * eclass)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// The service runs later. Do not predict random variants, consume draws
 	// or touch the playback LRU when placing an optional read-ahead hint.
-	if (prefetchSamples && eclass->NumSamples == 1 && audioCache) {
+	if (prefetchEvents && eclass->NumSamples == 1 && audioCache) {
 		const int id = eclass->SampleIndex[0];
 		if (!AudioCacheGetItem(audioCache, id)) AudioPrefetch::Request(*audioCache->bag, id);
 	}

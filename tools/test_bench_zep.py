@@ -69,6 +69,19 @@ class VxlBenchmarkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.vxl_stats([row, third])
 
+    def test_present_progress_uses_start_of_gap(self):
+        frames = [dict(tick=i, present_start_us=t) for i, t in enumerate((0, 80000, 92000, 143000, 150000), 1)]
+        self.assertIsNone(bench.present_progress(frames, [{}] * 5))
+        row = dict(present_battle=1, present_extra=0, prev_pending=0, prev_ready=1, older_pending=0, older_ready=0)
+        counters = [row, row, dict(row, prev_pending=1, prev_ready=0, present_extra=2, bake_us=451), row, row]
+        data = bench.present_progress(frames, counters)
+        self.assertEqual(data["intervals"], 3)
+        self.assertEqual(data["extra"], 2)
+        self.assertEqual(data["slowest"], [dict(tick=4, gap_ms=51, previous="pending",
+                         two_back="unknown", extra=2, bake_us=451, next_bake_us=None)])
+        frames[2]["present_start_us"] = -1
+        self.assertEqual(bench.present_progress(frames, counters)["intervals"], 1)
+
     def test_reject_adapter_fallback(self):
         args = SimpleNamespace(expect_gpu="610m")
         for log in ('', ' gpu="RTX 5060"', ' gpu="Radeon 610M" gpu="RTX 5060"'):

@@ -150,6 +150,37 @@ def phase(frames):
                 display=stats(intervals, "intervals") if intervals else None)
 
 
+def present_progress(frames, counters):
+    # Each interval starts at the previous battlefield Present. Associate the
+    # queue probe at that entry with the gap, not with its ending timestamp.
+    if not counters or "present_battle" not in counters[0] or len(frames) != len(counters):
+        return None
+    intervals = []
+    extra = 0
+    for i, row in enumerate(counters):
+        extra += row["present_extra"]
+        if i < 1 or i + 1 == len(frames) or row["present_battle"] != 1:
+            continue
+        a, b = frames[i], frames[i + 1]
+        if a["present_start_us"] < 0 or b["present_start_us"] <= a["present_start_us"]:
+            continue
+        intervals.append((b["present_start_us"] - a["present_start_us"], i))
+    if not intervals:
+        return None
+    intervals.sort(reverse=True)
+    def sample(us, i):
+        row = counters[i]
+        def status(key):
+            if row[key + "_pending"]:
+                return "pending"
+            return "ready" if row[key + "_ready"] else "unknown"
+        return dict(tick=frames[i+1]["tick"], gap_ms=us / 1000, previous=status("prev"),
+                    two_back=status("older"), extra=row["present_extra"],
+                    bake_us=row.get("bake_us"), next_bake_us=counters[i+1].get("bake_us"))
+    return dict(extra=extra, intervals=len(intervals),
+                slowest=[sample(us, i) for us, i in intervals[:math.ceil(len(intervals) / 100)]])
+
+
 def process_stats(log):
     result = {}
     for name in ("cpu", "gpu"):
@@ -235,7 +266,8 @@ def report(args, out, stopped=None):
                   exe_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
                   checkpoints=checkpoints, first_tick_ms=frames[0]["frame_us"] / 1000,
                   order_ms=frames[0]["order_us"] / 1000, process=process_stats(log),
-                  vxl=vxl_stats(counters) if counters else None, stages=costs)
+                  vxl=vxl_stats(counters) if counters else None, stages=costs,
+                  presentation=present_progress(frames, counters))
     if args.scene == "zep":
         result.update(climb=phase(frames[1:160]), flight=phase(frames[160:]))
     elif args.scene == "patrol":

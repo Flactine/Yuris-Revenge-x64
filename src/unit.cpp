@@ -116,6 +116,9 @@
 #include "stbuffer.h"
 #include "unittype.h"
 #include "voc.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "wpaudio/audio_prefetch.h"
+#endif
 #include "vox.h"
 #include "warhead.h"
 #include "weapon.h"
@@ -1491,6 +1494,8 @@ bool UnitClass::Unlimbo(Coord const & coord, Dir256 dir)
 		SecondaryFacing.Set(dir);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Give disk-backed movement variants a head start before the first order.
+		if (Class->MoveSound.Count()) AudioPrefetch::PrimeMove(Class->MoveSound[0]);
 		if (!IsInPlayfield && IsCloakable && Can_Cloak(false)) {
 #else
 		if (IsCloakable && !IsInPlayfield) {

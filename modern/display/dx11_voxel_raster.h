@@ -176,7 +176,10 @@ public:
 
     // One budget across every projection range in this scene submission.
     // Standalone projection and CPU reference checks default to no atlas.
-    void Begin_Atlas_Scene(unsigned budget = 16) { bakeBudget = budget; useAtlas = true; }
+    void Begin_Atlas_Scene(unsigned budget = 16, unsigned maxBakeUs = 0) {
+        bakeBudget = {budget, maxBakeUs};
+        useAtlas = true;
+    }
 
     // One 256x256 slot per input. The palette index is in the low eight bits.
     // Uses one D3D11 immediate context. The view is borrowed until the next Project.
@@ -196,7 +199,9 @@ public:
 #endif
 
 private:
-    unsigned bakeBudget{};
+    struct BakeBudget {
+        unsigned remaining, micros;
+    } bakeBudget{};
     bool useAtlas{};
     struct State;
     std::unique_ptr<State> state;

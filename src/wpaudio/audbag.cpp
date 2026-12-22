@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "audio_prefetch.h"
+#include "voc.h"
 #include "game/cpu_policy.h"
 #if defined(YR_HAVE_AUDIO_OGG)
 #include "audcache.h"
@@ -43,6 +44,10 @@ struct LooseAudioTable {
 	std::vector<Bank> bags;
 	std::vector<unsigned char> sources;
 	bool prefetch = false;
+	bool eventHints = false;
+	// One bit per packed sample. Re-created with the bank, never serialized.
+	std::vector<unsigned char> requested;
+	unsigned movementBudget = 2 * 1024 * 1024;
 	AudioPrefetch::Warmer warmer; // destroyed before bags
 
 #if defined(YR_HAVE_AUDIO_OGG)
@@ -110,6 +115,11 @@ bool AudioPrefetch::Enabled(const AudioIDXData* bank) noexcept
 	return bank && bank->Loose && bank->Loose->prefetch && !bank->PathFound;
 }
 
+bool AudioPrefetch::EventHints(const AudioIDXData* bank) noexcept
+{
+	return Enabled(bank) && bank->Loose->eventHints;
+}
+
 bool AudioPrefetch::DiskSample(const AudioIDXData& bank) noexcept
 {
 	// A resident MIX entry already copies directly from memory into the page.
@@ -122,13 +132,43 @@ AudioPrefetch::Counts AudioPrefetch::Drain(AudioIDXData* bank) noexcept
 	return Enabled(bank) ? bank->Loose->warmer.Drain() : Counts{};
 }
 
-void AudioPrefetch::Request(AudioIDXData& bank, int id) noexcept
+AudioPrefetch::Counts AudioPrefetch::Snapshot(AudioIDXData* bank) noexcept
 {
-	if (!Enabled(&bank) || id < 0 || id >= bank.SampleCount) return;
+	return Enabled(bank) ? bank->Loose->warmer.Snapshot() : Counts{};
+}
+
+static void HintPacked(AudioIDXData& bank, int id, bool movement) noexcept
+{
+	if (id < 0 || id >= bank.SampleCount) return;
 	auto& table = *bank.Loose;
+	auto& flags = table.requested[id / 8];
+	const unsigned char bit = static_cast<unsigned char>(1u << (id % 8));
+	if (flags & bit) return;
 	const auto& bag = table.bags[table.sources[id]];
 	const auto& entry = bank.Samples[id];
-	table.warmer.Hint(bag.source, bag.file->BiasStart, entry.Offset, entry.Size);
+	const unsigned cost = (std::min)(unsigned(entry.Size), unsigned(AudioPrefetch::ReadLimit));
+	if (movement && cost > table.movementBudget) return;
+	if (table.warmer.Hint(bag.source, bag.file->BiasStart, entry.Offset, entry.Size)) {
+		flags |= bit;
+		if (movement) table.movementBudget -= cost;
+	}
+}
+
+void AudioPrefetch::PrimeMove(int voc) noexcept
+{
+	auto* bank = AudioIDXData::Instance;
+	if (!Enabled(bank) || !bank->Loose->movementBudget || !DAT_008464AC ||
+		voc < 0 || voc >= VocArray.Count() || !VocArray[voc]) return;
+	const auto* sound = VocArray[voc]->Voc;
+	if (!sound || !sound->SamplesOK) return;
+	// Only on world entry. Include alternate start samples without consuming RNG.
+	const int variants = (std::min)(sound->NumSamples, 8);
+	for (int i = 0; i < variants; ++i) HintPacked(*bank, sound->SampleIndex[i], true);
+}
+
+void AudioPrefetch::Request(AudioIDXData& bank, int id) noexcept
+{
+	if (Enabled(&bank)) HintPacked(bank, id, false);
 }
 
 namespace {
@@ -149,8 +189,9 @@ AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
 		base.resize(dot);
 	auto banks = std::make_unique<LooseAudioTable>();
 	wchar_t opt[2]{};
-	banks->prefetch = !path && GetEnvironmentVariableW(L"YR_X64_AUDIO_PREFETCH", opt, 2) == 1 &&
-		opt[0] == L'1' && YR::Cpu::MultipleProcessors();
+	const auto optLength = GetEnvironmentVariableW(L"YR_X64_AUDIO_PREFETCH", opt, 2);
+	banks->eventHints = optLength == 1 && opt[0] == L'1';
+	banks->prefetch = !path && (!optLength || banks->eventHints) && YR::Cpu::MultipleProcessors();
 	std::vector<PackedSample> records;
 	std::vector<unsigned char> buffer;
 	static_assert(sizeof(AudioIDXEntry) == 36);
@@ -209,6 +250,7 @@ AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
 			banks->sources.push_back(item.source);
 		}
 		idx->Samples = entries.release();
+		if (banks->prefetch) banks->requested.resize((size_t(idx->SampleCount) + 7) / 8);
 	}
 	if (path && *path && strlen(path) <= MAX_PATH - 22) {
 		const auto flags = GetFileAttributesA(path);

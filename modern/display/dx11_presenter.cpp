@@ -80,6 +80,7 @@ struct Dx11Presenter::State {
     FrameCost::SceneSample sample{};
 #ifdef YR_ZEP_BENCHMARK
     VxlBench::ProjectionTiming projectionTiming;
+    VxlBench::SubmissionProgress progress;
 #endif
     unsigned cooldown = 0;
     bool pending = false;
@@ -405,6 +406,9 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
     const HRESULT reason = state->device->GetDeviceRemovedReason();
     if (FAILED(reason)) return reason;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#ifdef YR_ZEP_BENCHMARK
+    state->progress.Observe(*state->device.Get(), *state->context.Get(), PerfHud::presentation.drawing);
+#endif
     FrameCost::Add(FrameCost::Presents);
     if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
     FrameCost::Timer present_cost(FrameCost::Present);
@@ -444,6 +448,9 @@ HRESULT Dx11Presenter::Redraw()
         return S_OK;
     }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#ifdef YR_ZEP_BENCHMARK
+    state->progress.Observe(*state->device.Get(), *state->context.Get(), PerfHud::presentation.drawing);
+#endif
     FrameCost::Add(FrameCost::Presents);
     if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
     FrameCost::Timer present_cost(FrameCost::Present);

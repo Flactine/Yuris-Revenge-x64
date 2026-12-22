@@ -1345,6 +1345,13 @@ bool Main_Loop(void)
 	if (!PlayerWins && !PlayerLoses && !PlayerRestarts && !PlayerAborts) {
 		Frame++;
 		if (DAT_00B07784 != 0 && DAT_00B07784 < Frame) {
+#if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Keyboard->Clear pumps messages twice. Leave a timer-driven cursor
+			// repaint pending for the next battle draw, including after resume.
+			YR::Display::BattlePresentScope deferUnlock(GameActive && ScenarioActive && TacticalActive
+				&& !replay && !Scen->IsGamePaused && Options.GameSpeed > 0
+				&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
+#endif
 			Unlock_Scenario_Input();
 			DAT_00B07784 = 0;
 		}

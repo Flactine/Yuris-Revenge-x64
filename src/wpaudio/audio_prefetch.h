@@ -23,67 +23,80 @@ public:
     HANDLE Get() const noexcept { return handle; }
 };
 
-// One opportunistic read per bank set. Nothing is published into the engine
-// cache: the normal reader still validates the actual bytes and handles errors.
-// The owner drains the work item before releasing any source handles.
+// One producer (the event owner), one consumer per bank set. Keep only
+// immutable file ranges. No event, type or audio-cache pointers cross threads.
 struct Counts {
     unsigned long long submitted{}, completed{}, bytes{};
 };
 
 class Warmer {
+    struct Range { HANDLE file; LARGE_INTEGER start; DWORD length; };
+    static constexpr unsigned Capacity = 64;
+    Range queue[Capacity]{};
+    unsigned head{}, tail{};
+    std::atomic<unsigned> pending{};
+    std::atomic<bool> stopping{};
     Counts counts;
     PTP_WORK work = nullptr;
-    std::atomic<bool> busy{false};
-    HANDLE source{};
-    LARGE_INTEGER start{};
-    DWORD length{};
 
     static void CALLBACK Read(PTP_CALLBACK_INSTANCE, void* opaque, PTP_WORK) noexcept {
         auto& self = *static_cast<Warmer*>(opaque);
-        if (SetFilePointerEx(self.source, self.start, nullptr, FILE_BEGIN)) {
-            unsigned char scratch[ReadLimit];
+        unsigned char scratch[ReadLimit];
+        // The producer schedules only the 0 -> 1 transition. Once we
+        // decrement to zero a new callback can immediately own the cursor.
+        do {
+            if (self.stopping.load(std::memory_order_acquire)) return;
+            const Range r = self.queue[self.head++ % Capacity];
             DWORD bytes;
-            if (ReadFile(self.source, scratch, self.length, &bytes, nullptr) && bytes == self.length) {
+            if (SetFilePointerEx(r.file, r.start, nullptr, FILE_BEGIN) &&
+                ReadFile(r.file, scratch, r.length, &bytes, nullptr) && bytes == r.length) {
                 ++self.counts.completed;
                 self.counts.bytes += bytes;
             }
-        }
-        self.busy.store(false, std::memory_order_release);
+        } while (self.pending.fetch_sub(1, std::memory_order_acq_rel) > 1);
     }
 public:
     Warmer() = default;
     Warmer(const Warmer&) = delete;
-    // For shutdown and explicit diagnostic flush only.
+    // A periodic log flush must not wait for disk I/O. While pending
+    // is zero no worker can mutate counts until this owner submits again.
+    Counts Snapshot() const noexcept {
+        return pending.load(std::memory_order_acquire) ? Counts{} : counts;
+    }
+    // Explicit test barrier only.
     Counts Drain() noexcept {
         if (work) WaitForThreadpoolWorkCallbacks(work, FALSE);
         return counts;
     }
     ~Warmer() {
         if (work) {
+            stopping.store(true, std::memory_order_release);
             WaitForThreadpoolWorkCallbacks(work, TRUE);
             CloseThreadpoolWork(work);
         }
     }
-    // Called by the audio event owner only. No queue and no waits on a miss.
     bool Hint(const Source& file, int bias, int offset, int size) noexcept {
         if (file.Get() == INVALID_HANDLE_VALUE || bias < 0 || offset < 0 || size <= 0 ||
-            busy.load(std::memory_order_acquire)) return false;
+            pending.load(std::memory_order_acquire) >= Capacity) return false;
         if (!work) {
             work = CreateThreadpoolWork(Read, this, nullptr);
             if (!work) return false;
         }
-        source = file.Get();
-        start.QuadPart = static_cast<LONGLONG>(bias) + offset;
-        length = DWORD(size) < ReadLimit ? DWORD(size) : ReadLimit;
-        busy.store(true, std::memory_order_relaxed);
+        auto& r = queue[tail++ % Capacity];
+        r.file = file.Get();
+        r.start.QuadPart = static_cast<LONGLONG>(bias) + offset;
+        r.length = DWORD(size) < ReadLimit ? DWORD(size) : ReadLimit;
         ++counts.submitted;
-        SubmitThreadpoolWork(work);
+        if (!pending.fetch_add(1, std::memory_order_acq_rel)) SubmitThreadpoolWork(work);
         return true;
     }
 };
 
+void PrimeMove(int voc) noexcept;
 bool Enabled(const AudioIDXData* bank) noexcept;
+bool EventHints(const AudioIDXData* bank) noexcept;
 bool DiskSample(const AudioIDXData& bank) noexcept;
 Counts Drain(AudioIDXData* bank) noexcept;
+Counts Snapshot(AudioIDXData* bank) noexcept;
 void Request(AudioIDXData& bank, int id) noexcept;
 }

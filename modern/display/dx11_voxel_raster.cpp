@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <list>
 #include <new>
@@ -1401,7 +1402,7 @@ struct Dx11VoxelRaster::State {
         return true;
     }
 
-    bool PreparePage(ID3D11DeviceContext& context, const VoxelProjectionPart& part, unsigned& budget,
+    bool PreparePage(ID3D11DeviceContext& context, const VoxelProjectionPart& part, BakeBudget& budget,
         BakeParams::Part& params)
     {
         const auto& layer = part.layer;
@@ -1422,8 +1423,25 @@ struct Dx11VoxelRaster::State {
             YR_VXL_ADD(baked_misses,1);
             // Keep the old four-attempt worst case for expensive decodes.
             const unsigned cost = LayerVolume(layer) > 128 * 1024 || layer.bytes.size() > 64 * 1024 ? 4 : 1;
-            if (budget < cost) return false;
-            budget -= cost;
+            if (budget.remaining < cost) return false;
+            budget.remaining -= cost;
+            // Charge only new page generation and upload. Reuse remains
+            // unlimited. Never interrupt a page or wait for GPU completion.
+            struct ChargeBake {
+                using Clock = std::chrono::steady_clock;
+                BakeBudget& budget;
+                Clock::time_point start = Clock::now();
+                ~ChargeBake() {
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+                    YR_VXL_ADD(bake_us, us);
+                    YR_VXL_ADD(bake_attempts, 1);
+                    if (!budget.micros) return;
+                    if (us >= budget.micros) {
+                        YR_VXL_ADD(bake_limit_hits, 1);
+                        budget.remaining = 0;
+                    } else budget.micros -= unsigned(us);
+                }
+            } charge{budget};
             a.pixels.clear();
             VoxelBake::Tile tile;
             const bool valid = a.workspace.Bake(part, a.pixels, tile) && a.pixels.size() <= Atlas::LargePixels;
@@ -1476,7 +1494,7 @@ struct Dx11VoxelRaster::State {
     }
 
     unsigned PrepareAtlas(ID3D11DeviceContext& context, const VoxelProjectionInput& input,
-        unsigned& budget, BakeParams& params, const VoxelProjectionInput*& light)
+        BakeBudget& budget, BakeParams& params, const VoxelProjectionInput*& light)
     {
         if (atlasFailed) return 0;
         unsigned mask = 0;
@@ -1493,7 +1511,7 @@ struct Dx11VoxelRaster::State {
             auto& p = params.parts[i];
             try {
                 if (!atlas) {
-                    if (!budget) break;
+                    if (!budget.remaining) break;
                     if (!MakeAtlas()) {
                         atlasFailed = true;
                         return 0;
@@ -1594,7 +1612,7 @@ struct Dx11VoxelRaster::State {
     }
 
     bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        bool& scratchCleared, Run* run = nullptr, unsigned* budget = nullptr)
+        bool& scratchCleared, Run* run = nullptr, BakeBudget* budget = nullptr)
     {
         BakeParams baked{};
         const VoxelProjectionInput* light = nullptr;

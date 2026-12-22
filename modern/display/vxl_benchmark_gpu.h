@@ -8,6 +8,38 @@
 namespace VxlBench {
 // Borrow the presenter's disjoint interval. Only the sampled scene emits
 // timestamp pairs. Accumulate all its non-overlapping stage intervals or none.
+// Mark the end of rendering, before DXGI Present. The two samples report
+// GPU progress at entry, not scanout or the reason Present subsequently waits.
+struct SubmissionProgress {
+    Microsoft::WRL::ComPtr<ID3D11Query> marks[2];
+    unsigned next{};
+    bool disabled{};
+
+    void Observe(ID3D11Device& device, ID3D11DeviceContext& context, bool battle) {
+        auto* row = current;
+        if (!row) return;
+        if (!battle) { ++row->present_extra; return; }
+        if (row->present_battle++ || disabled) return;
+        auto probe = [&](unsigned slot, auto& pending, auto& ready) {
+            if (!marks[slot]) return;
+            const auto hr = context.GetData(marks[slot].Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (hr == S_OK) ++ready;
+            else if (hr == S_FALSE) ++pending;
+        };
+        probe(next ^ 1u, row->prev_pending, row->prev_ready);
+        probe(next, row->older_pending, row->older_ready);
+        if (!marks[next]) {
+            const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+            if (FAILED(device.CreateQuery(&desc, marks[next].GetAddressOf()))) {
+                disabled = true;
+                return;
+            }
+        }
+        context.End(marks[next].Get());
+        next ^= 1u;
+    }
+};
+
 enum class Stage { Projection, Raster, Bloom };
 struct ProjectionTiming {
     static constexpr unsigned MaxRanges = 256;
