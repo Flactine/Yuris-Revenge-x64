@@ -80,6 +80,7 @@ bool RetireResults(HANDLE file)
 bool ClientResultsRequested()
 {
     resultsPath = nullptr;
+    if (secondaryInstance) return false;
     wchar_t name[64]{};
     GetPrivateProfileStringW(L"Settings", L"StatisticsLogFileName", L"", name, 64,
         L".\\Resources\\ClientDefinitions.ini");

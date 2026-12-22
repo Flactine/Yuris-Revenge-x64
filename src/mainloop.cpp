@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "display/game_cursor_clip.h"
 #include "display/game_display.h"
 #endif
 #include "mainloop.h"
@@ -81,6 +82,8 @@ extern AudioAttribs * AudioSoundAttribs;
 #include "animtype.h"
 #include "game/spawn_save.h"
 #include "game/spawn.h"
+#include "game/client_options.h"
+#include "game/instance_state.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_replay_messages.h"
 int __fastcall Play_Taunt(char taunt);
@@ -396,6 +399,30 @@ bool __fastcall Main_Loop_End(void)
 
 extern bool UserInputLocked;
 extern bool GameInFocus;
+static bool Has_Game_Input()
+{
+#if defined(YR_X64_DX11)
+	return GameInFocus && WindowPresentation::DesktopCursor::Owns_Input(MainWindow);
+#else
+	return GameInFocus;
+#endif
+}
+
+#if defined(YR_X64_DX11)
+extern bool WindowedMode;
+static bool Background_Draw_Due()
+{
+	// Keep a second window observable without paying for a draw on every
+	// simulation tick, particularly at uncapped speed. Never delay the clock.
+	if (!WindowedMode || !GameActive || !ScenarioActive || !TacticalActive) return false;
+	static DWORD lastCheck = 0;
+	const DWORD now = GetTickCount();
+	if (now - lastCheck < 67) return false;
+	lastCheck = now;
+	return IsWindowVisible(MainWindow) && !IsIconic(MainWindow);
+}
+#endif
+
 unsigned DAT_00ABCE14;
 extern unsigned FramesThisSecond;
 namespace FPSCounter {
@@ -646,7 +673,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		Windows_Message_Handler();
 		if (GameExit::Has_Match_Close_Request() || GameExit::Is_Application_Exit_Queued()) return true;
 		if (YR::Spawn::Replay::navigation.exitRequested) return true;
-		if (!GameInFocus) { pressed = view_pressed = 0; return false; }
+		if (!Has_Game_Input()) { pressed = view_pressed = 0; return false; }
 		// Only the replay window owns Escape. Buffered keys may be synthetic.
 		for (int i = 0; i < 64 && Keyboard->Check(); ++i) {
 			const auto key = Keyboard->Get();
@@ -753,7 +780,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		}
 
 		DAT_00ABCE14 = 0;
-		if (!lock_viewport && GameInFocus) {
+		if (!lock_viewport && Has_Game_Input()) {
 			if (Keyboard->Down(KN_LEFT)) DAT_00ABCE14 |= 0x100;
 			if (Keyboard->Down(KN_RIGHT)) DAT_00ABCE14 |= 0x1000;
 			if (Keyboard->Down(KN_UP)) DAT_00ABCE14 |= 0x01;
@@ -817,7 +844,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	{
 		const auto* cfg = YR::Spawn::Current();
 		if (cfg) Apply(*cfg, {});
-		if (cfg && !lock_viewport && GameInFocus) {
+		if (cfg && !lock_viewport && Has_Game_Input()) {
 			int scroll = DAT_0082A030;
 			if (Keyboard->Down(KN_LEFT)) Map.Scroll_Map(FACING_W, scroll, true);
 			if (Keyboard->Down(KN_RIGHT)) Map.Scroll_Map(FACING_E, scroll, true);
@@ -903,7 +930,10 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 	FrameCost::Timer cost(FrameCost::AutoSave);
 	char file[32];
 	wchar_t label[128];
-	sprintf_s(file, "AUTOSAVE%u.SAV", slot);
+	if (YR::Spawn::secondaryInstance)
+		sprintf_s(file, "AUTO-%lu-%u.SAV", GetCurrentProcessId(), slot);
+	else
+		sprintf_s(file, "AUTOSAVE%u.SAV", slot);
 	const auto *title = Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description;
 	swprintf_s(label, L"[Autosave %u] %.44ls", slot, title);
 	// Recording metadata is captured with the save image, before this tick's commands.
@@ -961,6 +991,11 @@ bool Main_Loop(void)
 
 	while (!GameInFocus) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::clientOptions.runInBackground &&
+			(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+			Windows_Message_Handler();
+			break;
+		}
 		FrameCost::Finish();
 		YR::PerfHud::Pause();
 		if (SpecialDialog == SDLG_NONE && GameExit::Has_Match_Close_Request()) {
@@ -1135,20 +1170,28 @@ bool Main_Loop(void)
 	FrameCost::Timer input_cost(FrameCost::Input);
 #endif
 	if (!Session.Play) {
-		if (SpecialDialog == 0 && GameInFocus) {
+		const bool interactive = SpecialDialog == 0 && Has_Game_Input();
 #if defined(YR_X64_DX11)
-			YR::Display::SidebarInputScope sidebar_input(GameActive && ScenarioActive && TacticalActive);
+		// Map.Input normally pumps the queue. Foreground ownership can change
+		// before WM_ACTIVATEAPP, so skipping input must not strand that message.
+		if (GameInFocus && !interactive && SpecialDialog == 0) Windows_Message_Handler();
+		if (interactive || (SpecialDialog == 0 && Background_Draw_Due())) {
+#else
+		if (interactive) {
+#endif
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarInputScope sidebar_input(interactive && GameActive && ScenarioActive && TacticalActive);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Present(1) can block. Keep uncapped speed, playback and network
 			// pacing independent of the local display refresh rate.
-			YR::Display::BattlePresentScope battlePresent(GameActive && ScenarioActive && TacticalActive
+			YR::Display::BattlePresentScope battlePresent(interactive && GameActive && ScenarioActive && TacticalActive
 				&& !replay && !Scen->IsGamePaused && Options.GameSpeed > 0
 				&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
 #endif
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Timer input_part(FrameCost::InputMap);
-			if (!replay) {
+			if (interactive && !replay) {
 				auto& hold = YR::Input::typeSelect;
 				if (hold.key && Keyboard) {
 					const bool queued = Keyboard->Has_Queued_Input();
@@ -1275,6 +1318,10 @@ bool Main_Loop(void)
 	FrameCost::Timer tail_cost(FrameCost::MapScroll);
 #endif
 
+#if defined(YR_X64_DX11)
+	// Key-up may be delivered to another window while simulation continues.
+	if (DAT_00ABCE14 && !Has_Game_Input()) DAT_00ABCE14 = 0;
+#endif
 	int scroll = DAT_0082A030;
 	if (Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2)) {
 		scroll = scroll * DAT_0082A034;
@@ -1481,7 +1528,7 @@ void Sync_Delay(void)
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		while (NetFrameTimer) {
 			Call_Back();
-			if (SpecialDialog == SDLG_NONE && GameInFocus == true) {
+			if (SpecialDialog == SDLG_NONE && Has_Game_Input()) {
 				KeyNumType input = KN_NONE;
 				int x, y;
 				if (NetFrameTimer > 10) {

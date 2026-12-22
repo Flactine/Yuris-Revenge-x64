@@ -10,6 +10,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <cerrno>
 #include "trim.h"
+#include "game/instance_state.h"
 #include "ccfile.h"
 #include <string>
 #include <unordered_set>
@@ -220,6 +221,9 @@ int CCINIClass::Load(Straw & file, bool withdigest, bool loadcomments)
 // FUNCTION: GAMEMD 0x00474430
 int CCINIClass::Save(FileClass & file, bool withdigest) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Spawn::secondaryInstance && file.File_Name() && !_stricmp(file.File_Name(),"RA2MD.INI")) return 0;
+#endif
 	FilePipe pipe(file);
 	return(Save(pipe, withdigest));
 }

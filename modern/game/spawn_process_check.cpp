@@ -36,12 +36,15 @@ int wmain(int argc, wchar_t** argv)
     auto claim = [&](bool skip) {
         return ClaimInstance(skip, app, autoplay, lock.c_str(), marker.c_str());
     };
+    OutputOwner owner;
     if (argc == 2) {
+        if (owner.Claim(L".") || owner.Claim(L".\\.")) return 11;
         if (claim(false) != InstanceResult::AlreadyRunning || app || autoplay) return 1;
         if (claim(true) != InstanceResult::Ready || app || autoplay) return 2;
         return 0;
     }
 
+    if (!owner.Claim() || !owner.Claim()) return 12;
     if (claim(true) != InstanceResult::Ready || app || autoplay) return 3;
     HANDLE collision = CreateEventW(nullptr, TRUE, FALSE, marker.c_str());
     if (!collision || claim(false) != InstanceResult::Error || app || autoplay) return 4;

@@ -5,11 +5,26 @@
 
 namespace WindowPresentation {
 
+inline bool Cancels_Game_Pointer(UINT message, WPARAM param)
+{
+    return message == WM_KILLFOCUS || message == WM_CANCELMODE ||
+        (message == WM_ACTIVATE && LOWORD(param) == WA_INACTIVE) ||
+        (message == WM_ACTIVATEAPP && !param) ||
+        ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && (param == VK_LWIN || param == VK_RWIN));
+}
+
 struct DesktopCursor {
+    // Called on the window thread. The shell can take the foreground before
+    // WM_ACTIVATEAPP arrives, and Win shortcuts need not change apps at all.
+    static bool Owns_Input(HWND window)
+    {
+        return window && GetForegroundWindow() == window && GetFocus() == window
+            && !((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000);
+    }
+
     static bool Active(HWND window)
     {
-        return GetForegroundWindow() == window && GetFocus() == window
-            && IsWindowVisible(window) && IsWindowEnabled(window) && !IsIconic(window);
+        return Owns_Input(window) && IsWindowVisible(window) && IsWindowEnabled(window) && !IsIconic(window);
     }
 
     static bool Client_Bounds(HWND window, RECT& client)
@@ -78,6 +93,12 @@ public:
     {
         if (owner_ && owner_ != window) return false;
         switch (message) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (!Cancels_Game_Pointer(message, param)) return false;
+            break;
+        case WM_KEYUP:
+        case WM_SYSKEYUP: return param == VK_LWIN || param == VK_RWIN;
         case WM_ENTERSIZEMOVE: moving_ = true; break;
         case WM_EXITSIZEMOVE: moving_ = false; return true;
         case WM_ENTERMENULOOP: menu_ = true; break;

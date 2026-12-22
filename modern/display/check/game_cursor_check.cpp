@@ -221,7 +221,16 @@ struct Fixture {
         if (!Draw(mouse, true)) return false;
         Set_Mouse_Focus(false);
         if (!Draw(mouse, false)) return false;
+        // The message-only test window cannot own the foreground. Simulate
+        // losing activation as well as the interval before its message arrives.
+        const auto saved = mouse.Get_Mouse_Point();
+        mouse.Set_Mouse_Point(-71, -83);
+        mouse.Process_Mouse();
+        if (mouse.Get_Mouse_X() != -71 || mouse.Get_Mouse_Y() != -83) return false;
         Set_Mouse_Focus(true);
+        mouse.Process_Mouse();
+        if (mouse.Get_Mouse_X() != -71 || mouse.Get_Mouse_Y() != -83) return false;
+        mouse.Set_Mouse_Point(saved.X, saved.Y);
         mouse.Update_Mouse_Position(7, 5, false);
         if (!Draw(mouse, true)) return false;
         auto* colors = static_cast<unsigned short*>(const_cast<void*>(drawer.Get_Translate_Table()));

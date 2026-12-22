@@ -830,6 +830,11 @@ void WWMouseClass::Update_Mouse_Position(int x, int y, bool forced)
 // FUNCTION: GAMEMD 0x007BA090
 void WWMouseClass::Process_Mouse(void)
 {
+#if defined(YR_X64_DX11)
+	// GetFocus is thread-local. Use the focus notification and the foreground
+	// HWND here, before a desktop point can be clamped to a map edge.
+	if (!MouseInFocus.load(std::memory_order_relaxed) || GetForegroundWindow() != hWnd) return;
+#endif
 	if (Surface != 0) {
 		Block_Mouse();
 		int x;

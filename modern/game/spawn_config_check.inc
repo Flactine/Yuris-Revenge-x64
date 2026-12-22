@@ -212,8 +212,8 @@ static void SpawnPreferenceChecks()
         WritePrivateProfileStringA("Video", "NoWindowFrame", "yes", md),
         "prepare MD preferences");
     auto prefs = ClientOptions::Read(true, w, h);
-    Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
-        "missing client preferences retain single instance, CPU mask and results");
+    Check(prefs.runInBackground && !prefs.quickExit && !prefs.dumpTypes && prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen,
+        "missing client preferences allow multiple instances and retain CPU mask and results");
     bool muted[8] = {true, true, true, true, true, true, true, true};
     bool taunts = true;
     prefs.ApplyCommunication(muted, taunts);
@@ -241,10 +241,17 @@ static void SpawnPreferenceChecks()
         "prepare custom client preferences");
     SpawnAssetChecks();
     prefs = ClientOptions::Read(false, w, h);
-    Check(!prefs.quickExit && !prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
-        !prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
+    Check(prefs.runInBackground && !prefs.quickExit && !prefs.dumpTypes && !prefs.frameless && !prefs.disableEdgeScrolling && !prefs.allowTaunts &&
+        prefs.skipCreateAppMutex && !prefs.singleProcAffinity && !prefs.skipScoreScreen &&
         !prefs.forceMultiplayer && !prefs.writeStatistics && w == 800 && h == 600,
         "standalone launch ignores the client profile");
+    Check(WritePrivateProfileStringA("Debug","SkipCreateAppMutex","no",md) &&
+        !ClientOptions::Read(false,w,h).skipCreateAppMutex &&
+        WritePrivateProfileStringA("Options","RunInBackground","no",md) &&
+        !ClientOptions::Read(false,w,h).runInBackground &&
+        WritePrivateProfileStringA("Options","RunInBackground",nullptr,md) &&
+        WritePrivateProfileStringA("Debug","SkipCreateAppMutex",nullptr,md),
+        "standalone launch can opt back into single instance and pause on focus loss");
     prefs = ClientOptions::Read(true, w, h);
     muted[0] = true;
     prefs.ApplyCommunication(muted, taunts);

@@ -939,7 +939,10 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		auto& preferences = YR::Spawn::clientOptions;
 		preferences = YR::Spawn::ClientOptions::Read(YR::Spawn::Enabled(),
 			Options.ScreenWidth, Options.ScreenHeight);
-		const auto claim = YR::Spawn::ClaimInstance(preferences.skipCreateAppMutex,
+		YR::Spawn::secondaryInstance = !YR::Spawn::gameOutputs.Claim();
+		const auto claim = YR::Spawn::secondaryInstance && !preferences.skipCreateAppMutex
+			? YR::Spawn::InstanceResult::AlreadyRunning
+			: YR::Spawn::ClaimInstance(preferences.skipCreateAppMutex,
 			Unsorted::AppMutex, DAT_00B0BCE8, L"29e3bb2a-2f36-11d3-a72c-0090272fa661",
 			L"01AF9993-3492-11d3-8F6F-0060089C05B1");
 		if (claim != YR::Spawn::InstanceResult::Ready) {

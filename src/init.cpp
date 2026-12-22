@@ -7100,6 +7100,9 @@ static bool Bootstrap(void)
 
 	do {
 		Keyboard->Check();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::Spawn::clientOptions.runInBackground) break;
+#endif
 	} while (!GameInFocus);
 
 	SurfacesRestored = false;

@@ -88,6 +88,12 @@ static void SpawnStatisticsChecks()
     Check(SaveStatisticsPacket(bytes) && read("stats.dmp") == bytes &&
         !SaveStatisticsPacket(std::string(65536, 'x')) && read("stats.dmp") == bytes,
         "statistics publishes a complete packet and rejects wrapped lengths");
+    YR::Spawn::secondaryInstance=true;
+    const auto secondFile="stats."+std::to_string(GetCurrentProcessId())+".dmp";
+    Check(SaveStatisticsPacket("second") && read(secondFile.c_str())=="second" && read("stats.dmp")==bytes,
+        "same-folder peer publishes its own packet only");
+    DeleteFileA(secondFile.c_str());
+    YR::Spawn::secondaryInstance=false;
     const auto configure = [](const wchar_t* path) {
         return WritePrivateProfileStringW(L"Settings", L"StatisticsLogFileName", path,
             L".\\Resources\\ClientDefinitions.ini") && ClientResultsRequested();

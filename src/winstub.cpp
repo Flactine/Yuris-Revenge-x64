@@ -340,6 +340,15 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 {
 #if defined(YR_X64_DX11)
+	if (hwnd == MainWindow && GameActive && ScenarioActive) {
+		// Windows may route hover and wheel messages to an inactive window.
+		// Reject them before either the HUD, map or keyboard queue sees them.
+		if (message >= WM_MOUSEMOVE && message <= WM_MOUSEHWHEEL &&
+			(!GameInFocus || !WindowPresentation::DesktopCursor::Owns_Input(hwnd))) return 0;
+		if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
+			if (GetCapture() == hwnd) ReleaseCapture();
+		}
+	}
 	if (hwnd == MainWindow && GameCursor.On_Message(hwnd, message, wParam)) {
 		WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured());
 	}

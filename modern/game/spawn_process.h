@@ -2,9 +2,45 @@
 #pragma once
 
 #include <windows.h>
+#include <cwchar>
+#include "instance_state.h"
 
 namespace YR::Spawn {
 enum class InstanceResult { Ready, AlreadyRunning, Error };
+
+// Identify the actual working directory, even when reached via an alias.
+// No waits: the handle keeps the primary output name reserved until exit.
+class OutputOwner {
+    HANDLE marker{};
+public:
+    OutputOwner()=default;
+    OutputOwner(const OutputOwner&)=delete;
+    OutputOwner& operator=(const OutputOwner&)=delete;
+    ~OutputOwner() { if (marker) CloseHandle(marker); }
+    bool Claim(const wchar_t* folder=L".") noexcept {
+        if (marker) return true;
+        const auto dir=CreateFileW(folder,FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+        if (dir==INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info{};
+        const bool ok=GetFileInformationByHandle(dir,&info)!=FALSE;
+        CloseHandle(dir);
+        if (!ok) return false;
+        wchar_t name[96];
+        swprintf_s(name,L"YR.x64.outputs.%08lX.%08lX.%08lX",info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,info.nFileIndexLow);
+        const auto handle=CreateMutexW(nullptr,FALSE,name);
+        if (!handle) return false;
+        if (GetLastError()==ERROR_ALREADY_EXISTS) {
+            CloseHandle(handle);
+            return false;
+        }
+        marker=handle;
+        return true;
+    }
+};
+inline OutputOwner gameOutputs;
 
 // The caller owns successful handles until Prog_End. Explicit multi-instance
 // launches must neither acquire the game lock nor wait on another game's

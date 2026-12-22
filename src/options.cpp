@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "game/spawn.h"
+#include "game/instance_state.h"
 #include "game/extensions/mouse_control.h"
 #include "game/extensions/sw_sidebar.h"
 #endif
@@ -96,6 +97,7 @@ void Save_Lighting_Settings()
 	// option and session saves serialize RA2MDINI again.
 	lightingPanel.SaveChanges(savedLighting,[](const char* key,const char* value) {
 		RA2MDINI.Put_String("Video",key,value);
+		if (YR::Spawn::secondaryInstance) return true;
 		if (WritePrivateProfileStringA("Video",key,value,".\\RA2MD.INI")) return true;
 		DebugString("Failed to save RA2MD.INI [Video] %s (error %lu)\n",key,GetLastError());
 		return false;

@@ -107,11 +107,12 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 
 ### 客户端本机偏好
 
-仅 `-SPAWN` 启动时读取一次。默认使用 `RA2MD.INI`。如果 `Resources\ClientDefinitions.ini` 的 `[Settings] SettingsFile` 指向受支持的 `RA2xx.INI`，就从该文件读取。这些设置不写入房间摘要，也不会更改录像中的开局配置。
+除多开和后台运行外，下列偏好仅在 `-SPAWN` 启动时读取一次。直接启动读取 `RA2MD.INI` 的多开和后台运行选项。客户端默认使用 `RA2MD.INI`。如果 `Resources\ClientDefinitions.ini` 的 `[Settings] SettingsFile` 指向受支持的 `RA2xx.INI`，就从该文件读取。这些设置不写入房间摘要，也不会更改录像中的开局配置。
 
 | 节 | 标签 | 行为 |
 | --- | --- | --- |
-| `[Debug]` | `SkipCreateAppMutex=yes` | 允许同机多开，默认关闭。测试时每个实例请使用独立游戏目录和联机端口，避免覆盖彼此的 `spawn.ini`、存档、统计和录像。 |
+| `[Debug]` | `SkipCreateAppMutex=yes` | x64 默认允许多开，包括从同一文件夹再次启动。填 `no` 可恢复单实例检查，非法值按关闭多开处理。 |
+| `[Options]` | `RunInBackground=yes` | 默认切出后继续运行战役和遭遇战。窗口模式下后台画面最多约每秒刷新 15 次，最小化后跳过战场绘制。按 Win 键或切换窗口会取消拖图和框选，后台窗口不响应鼠标移动与滚轮。填 `no` 可恢复失焦暂停。手动暂停仍然生效，多开会共用 CPU 和 GPU。 |
 | `[Options]` | `SingleProcAffinity=yes` | 将游戏进程绑定到当前允许使用的第一个逻辑处理器，便于单核对照测试。与旧 spawner 默认绑核的行为有别，x64 默认保留系统分配的处理器范围。无法绑核时保留现状并记录启动诊断。 |
 | `[Options]` | `QuickExit=yes` | 关闭游戏主窗口时跳过退局确认。默认关闭。只影响客户端启动的游戏，保留 ESC 菜单中的手动操作。 |
 | `[Options]` | `SkipScoreScreen=yes` | 默认跳过多人结算（含遭遇战）。`spawn.ini` 的 `[Settings] SkipScoreScreen` 优先，明确写 `no` 可恢复结算。战役结算不受影响。 |
@@ -122,6 +123,10 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 | `[Debug]` | `DumpTypes=yes` | 载入成功后向游戏目录导出 `DumpRulesTypes.ini`。也可临时使用 `-SPAWN -DumpTypes`，命令行优先。默认关闭。 |
 | `[Debug]` | `MPDebug=yes` | 在联机或 `ForceMultiplayer` 中启用原生同步诊断，优先于 `[Options] MPDEBUG`。快速匹配始终关闭。 |
 | `[Debug]` | `MPDebug.Show=no` | 启用联机诊断后隐藏统计面板，默认显示。同步记录仍在运行。 |
+
+**同目录多开**　首个持有该目录输出权限的进程沿用 `Debug\debug.log`。其他实例开启日志后写 `Debug\debug.<PID>.log`，独立输出 `stats.<PID>.dmp`，本地客户端轮换自动存档使用 `AUTO-<PID>-<槽号>.SAV`。这些实例不回写公共 `RA2MD.INI`，也不替换客户端固定的赛果文本。其他目录可各自使用标准文件名。关闭首个进程不会让运行中的其他实例改用它的文件名。
+
+同目录仍共享 `spawn.ini`、手动存档目录和外部插件配置。联机端口、指定的录像和存档文件名需要区分。多客户端联机测试建议用独立工作目录和端口，避免启动器改写同一份文件。
 
 快速退出只在收到主窗口关闭请求时启动。战役和普通遭遇战走本地中止流程。影片、结算和游戏菜单退出各自的消息循环，回放停止播放，不向对局发送命令。联机和 `ForceMultiplayer` 中，参战玩家按顺序提交投降和离开事件，观察者及已出局玩家只提交离开事件。引擎在载入完成、队列有足够空间后提交一次，等待正常同步处理。因此载入、网络等待或存档写入期间可能无法立即关闭。主循环仍会完成存档、统计、录像和网络清理。此选项独立于 `UIMD.INI` 的主菜单退出设置。
 

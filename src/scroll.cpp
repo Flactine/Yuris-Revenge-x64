@@ -48,6 +48,7 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "display/window_viewport.h"
+#include "display/game_cursor_clip.h"
 #include "game/battlefield_camera.h"
 #endif
 
@@ -474,6 +475,10 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 // FUNCTION: GAMEMD 0x00692F30
 void ScrollClass::Scroll_AI(void)
 {
+#if defined(YR_X64_DX11)
+	// Map.Input can pump focus changes before reaching this point.
+	if (!WindowPresentation::DesktopCursor::Owns_Input(MainWindow)) return;
+#endif
 	if (!UserInputLocked) {
 		Point2D tacti = TacticalRect.Top_Left();
 		Point2D mouse = MouseCursor->Get_Mouse_Point();
@@ -554,6 +559,14 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		return;
 	}
 
+#if defined(YR_X64_DX11)
+	if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
+		Inertia = 0;
+		IsCoastScrollAllowed = IsDragOperation = false;
+		if (IsMouseDown) Abort_Drag_Select();
+		return;
+	}
+#endif
 	if (UserInputLocked != false && message != WM_CAPTURECHANGED) {
 		return;
 	}
@@ -751,7 +764,8 @@ static void Recenter_Scroll_Cursor(Point2D const & press)
 	if (IsRectEmpty(&viewport)) return;
 	pt.x = viewport.left + YR::Display::BattleCamera::Sample(pt.x, viewport.right - viewport.left, VisibleRect.Width);
 	pt.y = viewport.top + YR::Display::BattleCamera::Sample(pt.y, viewport.bottom - viewport.top, VisibleRect.Height);
-	if (ClientToScreen(MainWindow, &pt)) SetCursorPos(pt.x, pt.y);
+	if (ClientToScreen(MainWindow, &pt) && WindowPresentation::DesktopCursor::Owns_Input(MainWindow))
+		SetCursorPos(pt.x, pt.y);
 #else
 	POINT origin = {0, 0};
 	ClientToScreen(MainWindow, &origin);

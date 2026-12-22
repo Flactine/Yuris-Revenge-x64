@@ -86,7 +86,9 @@ bool SaveStatisticsPacket(const std::string& packet)
     bool ok = WriteFile(file, packet.data(), static_cast<DWORD>(packet.size()), &written, nullptr)
         && written == packet.size();
     CloseHandle(file);
-    if (ok && MoveFileExW(path, L"stats.dmp", MOVEFILE_REPLACE_EXISTING)) return true;
+    wchar_t output[48]=L"stats.dmp";
+    if (secondaryInstance) swprintf_s(output,L"stats.%lu.dmp",GetCurrentProcessId());
+    if (ok && MoveFileExW(path, output, MOVEFILE_REPLACE_EXISTING)) return true;
     DeleteFileW(path);
     return false;
 }

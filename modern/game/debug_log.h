@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "instance_state.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -61,7 +62,10 @@ inline bool Rotate()
 inline bool StartFile()
 {
     if (!*path) {
-        const DWORD size=GetFullPathNameW(L"Debug\\debug.log",MAX_PATH,path,nullptr);
+        wchar_t name[64]=L"Debug\\debug.log";
+        if (YR::Spawn::secondaryInstance)
+            swprintf_s(name,L"Debug\\debug.%lu.log",GetCurrentProcessId());
+        const DWORD size=GetFullPathNameW(name,MAX_PATH,path,nullptr);
         if (!size || size>=MAX_PATH-24) { *path=0; return false; }
     }
     wchar_t directory[MAX_PATH];

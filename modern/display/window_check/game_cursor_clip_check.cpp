@@ -61,6 +61,18 @@ void Check()
     Require(empty(), "system menu was clipped");
     message(WM_EXITMENULOOP);
     Require(!empty(), "system menu never restored clipping");
+    for (auto key : {VK_LWIN, VK_RWIN}) {
+        message(WM_KEYDOWN, key);
+        Require(empty(), "Win must free the pointer before the shell takes focus");
+        Cursor::active = false;
+        message(WM_KEYUP, key);
+        Require(empty(), "Win release over the shell clipped the pointer");
+        Cursor::active = true;
+        message(WM_SETFOCUS);
+        Require(!empty(), "returning from Start did not restore the clip");
+    }
+    message(WM_KEYDOWN, VK_RIGHT);
+    Require(!empty(), "ordinary key interrupted pointer input");
     message(WM_KILLFOCUS);
     Require(empty(), "keyboard focus loss");
     message(WM_SETFOCUS);
