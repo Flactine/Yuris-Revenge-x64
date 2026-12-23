@@ -15,6 +15,7 @@
 #include "display/lighting_controls.h"
 #include "cell.h"
 #include "fog.h"
+#include "swizzle.h"
 #include "goptions.h"
 #include "house.h"
 #include "houstype.h"
@@ -181,11 +182,18 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
     // outside the viewport and the drill should land exactly on the test rows.
     tactical.TacPixelY = snapshot.RTTI == RTTI_BUILDING ? -10 : drill ? -11 : 5;
     Tactical::DirtyAreas.Clear();
-    if (dirty && !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(14, 9, 6, 2), false))) return false;
+    // The pan and the last dirty clip overlap. Preserve both draws, skip
+    // the intervening miss and clip offscreen regions before batching.
+    const Rect pan = dirty ? Rect(14, 9, 6, 2) : RECT_NONE;
+    const Rect tail(15, 9, 5, 2);
+    if (dirty && (!Tactical::DirtyAreas.Add(DirtyAreaStruct(tail, false))
+        || !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(0, 0, 3, 3), false))
+        || !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(-8, -8, 2, 2), false)))) return false;
     const bool attachment = snapshot.Records.Count() > 1;
     const bool bib = snapshot.RTTI == RTTI_BUILDING &&
         static_cast<BuildingTypeClass*>(snapshot.Records[0].TypeClass)->BibShape;
-    const unsigned count = 2 + unsigned(attachment) + unsigned(bib);
+    const unsigned group = 2 + unsigned(attachment) + unsigned(bib);
+    const unsigned count = dirty ? 2 * group : group;
     Pixels cpu{};
     for (int pass = 0; pass < 3; ++pass) {
         Clear_Batch();
@@ -198,14 +206,18 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
         LogicalSurface = TileSurface;
         if (pass) {
             snapshot.CanDraw = false;
-            tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, !dirty);
+            tactical.Render_Fogged_Objects(pan, RECT_NONE, !dirty);
             snapshot.CanDraw = true;
             snapshot.BoundingRect.X += Width;
-            tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, !dirty);
+            tactical.Render_Fogged_Objects(pan, RECT_NONE, !dirty);
             snapshot.BoundingRect.X -= Width;
             if (!batch.pending.empty()) return false;
+            tactical.Render_Fogged_Objects(pan, RECT_NONE, !dirty);
+        } else {
+            // Independent CPU reference using the original per-clip scan.
+            ::Draw_Fogged_Objects(dirty ? pan : TacticalRect);
+            if (dirty) ::Draw_Fogged_Objects(tail);
         }
-        tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, !dirty);
         if (cell.Overlay != OVERLAY_NONE || cell.OverlayData != 7) {
             std::fprintf(stderr, "Drawing a saved overlay changed the live cell.\n");
             return false;
@@ -216,6 +228,7 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
             return false;
         }
         if (pass) {
+            if (dirty && batch.pending[group].command.x != tail.X) return false;
             const auto& body = batch.pending[0].command;
             const auto& shadow = batch.pending[1].command;
             if (body.mode != SceneRasterMode::LitSprite || !body.depthWrite ||
@@ -358,6 +371,29 @@ int main(int argc, char** argv)
         }
         if (index.Count() != 1 || index.Fetch_By_Position(0) != &older) return 1;
     }
+    // Restoring snapshots is the one path outside the live fog transition.
+    // Restore coverage once, after swizzling, never on every idle update.
+    {
+        ComPtr<IStream> stream;
+        FoggedObjectClass original, loaded;
+        if (!Register(original, RTTI_OVERLAY)) return 1;
+        original.Overlay = cover.HeapID;
+        if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, stream.GetAddressOf()))
+            || FAILED(original.Save(stream.Get(), FALSE))
+            || FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))
+            || FAILED(loaded.Load(stream.Get())) || FAILED(Swizzler.Reset())) {
+            Swizzler.Discard();
+            return 1;
+        }
+        cell.IsFogged = false;
+        Update_Fogged_Objects();
+        if (!cell.IsFogged || index.Count() != 2) return 1;
+        cell.IsFogged = false;
+        Update_Fogged_Objects();
+        if (cell.IsFogged) return 1;
+        cell.IsFogged = true;
+    }
+    if (index.Count()) return 1;
     // Use a real sight transition and harvest. Until re-scouted, neither
     // depletion nor the last ore disappearing may replace the saved frame.
     TiberiumClass ore("TESTORE");
@@ -375,11 +411,26 @@ int main(int argc, char** argv)
     mine.Height = 0;
     mine.Overlay = cover.HeapID;
     mine.OverlayData = 1;
+    const bool grow = rules.IsShroudGrow;
+    rules.IsShroudGrow = false;
+    mine.IsFogVisible = true;
+    Map.Encroach_Fog();
+    if (mine.IsFogged || mine.IsToFog || index.Count()) return 1;
+    mine.IsFogVisible = false;
+    rules.IsShroudGrow = grow;
+    auto viewer = mine.Cell_Coord();
+    mine.IsToFog = true;
+    Map.RevealArea1(&viewer, 1, &owner, false, true, false, false, true);
+    Map.RevealArea1(&viewer, 1, &owner, false, true, false, true, true);
+    if (mine.IsToFog || mine.IsFogged || !mine.IsFogMapped || mine.IsFogVisible) return 1;
     Map.Encroach_Fog();
     if (!mine.IsFogged || index.Count() != 1 || mine.FogFrame != -2) {
         std::fprintf(stderr, "Sight loss failed to freeze the ore.\n");
         return 1;
     }
+    Update_Fogged_Objects();
+    Map.Encroach_Fog();
+    if (!mine.IsFogged || mine.IsToFog || index.Count() != 1) return 1;
     if (mine.Reduce_Tiberium(1) != 1 || mine.OverlayData != 0 ||
         index.Fetch_By_Position(0)->OverlayData != 1) return 1;
     mine.Overlay = OVERLAY_NONE;
@@ -387,6 +438,7 @@ int main(int argc, char** argv)
     if (index.Count() != 1 || index.Fetch_By_Position(0)->Overlay != cover.HeapID
         || index.Fetch_By_Position(0)->OverlayData != 1) return 1;
     Map.RevealFogShroud(at, &owner, false);
+    Update_Fogged_Objects();
     if (mine.IsFogged || index.Count() || mine.FoggedObjects || mine.Overlay != OVERLAY_NONE) {
         std::fprintf(stderr, "Re-scouting did not retire the ore snapshot.\n");
         return 1;
@@ -401,10 +453,19 @@ int main(int argc, char** argv)
     };
     bool ok;
     {
-        FoggedObjectClass snapshot;
-        snapshot.Overlay = cover.HeapID;
-        ok = Register(snapshot, RTTI_OVERLAY) && check(snapshot);
+        // Force several storage expansions. Only the central snapshot
+        // should draw. Saving must still see the original insertion order.
+        auto& snapshots = FoggedObjectClass::FoggyObjects;
+        auto field = std::make_unique<FoggedObjectClass[]>(97);
+        if (snapshots.Count() != 97) return 1;
+        for (int i = 0; i < 97; ++i) {
+            if (snapshots[i] != &field[i] || !Register(field[i], RTTI_OVERLAY)) return 1;
+            field[i].Overlay = cover.HeapID;
+            field[i].BoundingRect.X += (i - 48) * Width;
+        }
+        ok = check(field[48]);
     }
+    if (index.Count() || FoggedObjectClass::FoggyObjects.Count()) return 1;
     {
         FoggedObjectClass snapshot;
         ok = ok && Register(snapshot, RTTI_TERRAIN)
@@ -561,6 +622,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Fog projection, ore memory, ore drill lift and palette, building remaps, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking, RGB565 and Z on %s and replay.\n", argv[1]);
+    std::printf("PASS: Ordered overlapping fog clips, restored coverage, overlapping sight, fog projection, ore memory, ore drill lift and palette, building remaps, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking, RGB565 and Z on %s and replay.\n", argv[1]);
     return 0;
 }

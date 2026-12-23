@@ -959,19 +959,32 @@ void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, boo
 void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (YR::Spawn::Replay::drawingFullMap) return;
+	if (!LogicalSurface || !MainWindow || !Scen || !Scen->Special.IsFogOfWar || Debug_Map ||
+		YR::Spawn::Replay::drawingFullMap || !FoggedObjectClass::FoggedObjectIndex.Count()) return;
+	const Rect viewport = Intersect(TacticalRect, LogicalSurface->Get_Rect());
+	if (!viewport.Is_Valid()) return;
+	// Keep the original clip order, including dirty areas after a full redraw.
+	static thread_local YR::Display::GroundRedraw<Rect> batch;
+	const bool nested = batch.Active();
+	auto draw = [&](const Rect& area) {
+		if (nested) return Draw_Fogged_Objects(area);
+		const Rect clip = Intersect(viewport, area);
+		if (clip.Is_Valid()) batch.Add(clip);
+	};
+#else
+	auto draw = [&](const Rect& area) { Draw_Fogged_Objects(area); };
 #endif
 #if defined(YR_X64_DX11)
 	YR::Display::SpriteBatchScope sprites(TileSurface);
 #endif
 	if (fullredraw) {
-		Draw_Fogged_Objects(TacticalRect);
+		draw(TacticalRect);
 	} else {
 		if (xpanrect.Is_Valid()) {
-			Draw_Fogged_Objects(xpanrect);
+			draw(xpanrect);
 		}
 		if (ypanrect.Is_Valid()) {
-			Draw_Fogged_Objects(ypanrect);
+			draw(ypanrect);
 		}
 	}
 
@@ -989,7 +1002,7 @@ void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrec
 			Rect rect2 = rect;
 			rect2.Y += TacticalRect.Y;
 
-			Draw_Fogged_Objects(rect2);
+			draw(rect2);
 		}
 	}
 
@@ -1000,10 +1013,13 @@ void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrec
 			redraw = Intersect(TacticalRect, redraw);
 
 			if (redraw.Is_Valid()) {
-				Draw_Fogged_Objects(redraw);
+				draw(redraw);
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!nested) YR::Display::Draw_Fogged_Batch(batch);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D3660

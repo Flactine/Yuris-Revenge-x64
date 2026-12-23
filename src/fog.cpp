@@ -34,6 +34,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "game/spawn_playback.h"
+#include "game/ground_redraw.h"
 #include "scenario.h"
 #include "overtype.h"
 #endif
@@ -90,6 +91,23 @@ DynamicVectorClass<FoggedObjectClass *> FoggedObjectClass::FoggyObjects;
 // SYNTHETIC: GAMEMD 0x004D0820 SYMBOL
 // _$E132
 IndexClass<int, FoggedObjectClass *> FoggedObjectClass::FoggedObjectIndex;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool restoreFogCoverage = false;
+#endif
+
+static void Register_Fogged_Object(FoggedObjectClass* object)
+{
+	auto& objects = FoggedObjectClass::FoggyObjects;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Preserve insertion and save order. Large minefields otherwise copy
+	// every existing pointer once per ten new snapshots.
+	const int capacity = objects.Length();
+	if (objects.Count() == capacity && capacity >= 20 && capacity <= INT_MAX / 2)
+		objects.Resize(capacity + capacity / 2);
+#endif
+	objects.Add(object);
+}
 
 static int Fog_Sort_Key(Cell cell, int kind)
 {
@@ -161,7 +179,7 @@ FoggedObjectClass::FoggedObjectClass(void) :
 	Records(),
 	CanDraw(true)
 {
-	FoggyObjects.Add(this);
+	Register_Fogged_Object(this);
 }
 
 // FUNCTION: GAMEMD 0x004D0980
@@ -184,7 +202,7 @@ FoggedObjectClass::FoggedObjectClass(Coord const & coord, OverlayType type, int 
 	BoundingRect.Y += TacticalMap->TacPixelY;
 	BoundingRect -= TacticalRect.Top_Left();
 
-	FoggyObjects.Add(this);
+	Register_Fogged_Object(this);
 
 	Cell cell = Position.As_Cell();
 	int id = Fog_Sort_Key(cell, RTTI);
@@ -217,7 +235,7 @@ FoggedObjectClass::FoggedObjectClass(Coord const & coord, SmudgeType type, int d
 	BoundingRect.X += TacticalMap->TacPixelX;
 	BoundingRect.Y += TacticalMap->TacPixelY;
 
-	FoggyObjects.Add(this);
+	Register_Fogged_Object(this);
 
 	Cell cell = Position.As_Cell();
 	int id = Fog_Sort_Key(cell, RTTI);
@@ -240,7 +258,7 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 {
 	BoundingRect = object->Get_Render_Rect();
 
-	FoggyObjects.Add(this);
+	Register_Fogged_Object(this);
 
 	Cell cell = Position.As_Cell();
 	int id = Fog_Sort_Key(cell, RTTI);
@@ -299,7 +317,7 @@ FoggedObjectClass::FoggedObjectClass(TerrainClass * object) :
 	BoundingRect.X += TacticalMap->TacPixelX;
 	BoundingRect.Y += TacticalMap->TacPixelY;
 
-	FoggyObjects.Add(this);
+	Register_Fogged_Object(this);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int frame = object->Is_Animating() ? object->Fetch_Stage() + !object->Class->IsAnimated : int(object->Strength < 2);
@@ -334,6 +352,9 @@ FoggedObjectClass::~FoggedObjectClass(void)
 	if (RTTI == RTTI_BUILDING) frozenCasters.erase(Frozen_Key(*this));
 #endif
 	FoggyObjects.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!FoggyObjects.Count()) restoreFogCoverage = false;
+#endif
 
 	Cell cell = Position.As_Cell();
 	int id = Fog_Sort_Key(cell, RTTI);
@@ -367,6 +388,285 @@ FoggedObjectClass::~FoggedObjectClass(void)
 		TacticalMap->Register_Dirty_Area(rect);
 	}
 }
+
+static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
+{
+	switch (data->RTTI) {
+
+		case RTTI_OVERLAY: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (unsigned(data->Overlay) >= unsigned(OverlayTypes.Count()) || !OverlayTypes[data->Overlay]) return;
+#endif
+			CellClass * cellptr = &Map[(Coord)data->Position];
+
+			OverlayType saveoverlay = cellptr->Overlay;
+			int saveoverlaydata = cellptr->OverlayData;
+			cellptr->Overlay = data->Overlay;
+			cellptr->OverlayData = data->OverlayData;
+
+			Point2D point;
+			TacticalMap->Coord_To_Pixel(Coord_Whole(cellptr->CellID), point);
+			point.X += ISO_TILE_PIXEL_W / -2;
+
+			cellptr->Draw_Overlay(point, rect);
+			cellptr->Draw_Overlay_Shadow(point, rect);
+
+			cellptr->Overlay = saveoverlay;
+			cellptr->OverlayData = saveoverlaydata;
+			break;
+		}
+
+		case RTTI_TERRAIN: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* head = data->Get_Head_Record_Object_Type();
+			if (!head || head->Fetch_RTTI() != RTTI_TERRAINTYPE) return;
+#endif
+			Coord * position = &data->Position;
+			ObjectTypeClass * type = data->Records[0].TypeClass;
+			CellClass * cellptr = &Map[(Coord)*position];
+			int shapenum = data->Records[0].FrameNumber;
+			ShapeSet const * shape = (ShapeSet const *)type->Get_Image_Data();
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) return;
+#endif
+			Point2D xy;
+			TacticalMap->Coord_To_Pixel((Coord)*position, xy);
+			xy += TacticalRect.Top_Left() - rect.Top_Left();
+
+			int zadjust = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
+
+			if (cellptr->Drawer == NULL) {
+				cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
+			}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!cellptr->Drawer) return;
+#endif
+#if defined(YR_X64_DX11)
+			const auto art = YR::Display::Terrain_Art(*static_cast<const TerrainTypeClass*>(type), *cellptr);
+			xy.Y -= art.lift;
+			const int shadowZ = zadjust - 3;
+			Draw_Shape(*LogicalSurface, *art.drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 12, ZGRAD_90DEG, art.brightness);
+#else
+			const int shadowZ = zadjust - 2;
+			Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (DrawShapeShadows && shapenum < shape->Get_Count() / 2) {
+#else
+			if (DrawShapeShadows) {
+#endif
+				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, rect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, shadowZ, ZGRAD_GROUND, NORMAL_LIGHT);
+			}
+			break;
+		}
+
+		case RTTI_BUILDING: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto* head = data->Get_Head_Record_Object_Type();
+			if (!data->House || !head || head->Fetch_RTTI() != RTTI_BUILDINGTYPE) return;
+			const auto* building = static_cast<const BuildingTypeClass*>(head);
+			const int scheme = data->House->Scheme;
+			// Mirror GetRemapColour using only the last-seen type and owner.
+			// A building's custom palette contains its own set of house remaps.
+			const auto* palette = building->Palette;
+			auto* colors = palette && unsigned(scheme) < unsigned(palette->Count()) ? (*palette)[scheme] : nullptr;
+			if ((!colors || !colors->Converter) && unsigned(scheme) < unsigned(ColorSchemes.Count()))
+				colors = ColorSchemes[scheme];
+			if (!colors || !colors->Converter) return;
+			auto* converter = colors->Converter;
+#endif
+			for (int record = 0; record < data->Records.Count(); record++) {
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto* recordType = data->Records[record].TypeClass;
+				if (!recordType || recordType->Fetch_RTTI() != (record ? RTTI_ANIMTYPE : RTTI_BUILDINGTYPE)) continue;
+#else
+				BuildingTypeClass * type = (BuildingTypeClass *)data->Records[record].TypeClass;
+				auto* recordType = type;
+#endif
+				int shapenum = data->Records[record].FrameNumber;
+				ShapeSet const * shape = (ShapeSet const *)recordType->Get_Image_Data();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
+#endif
+				unsigned char heightadjust = data->Records[record].HeightAdjust;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+				LightConvertClass * converter = ColorSchemes[data->House->Scheme]->Converter;
+#endif
+
+				if (record == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto* type = building;
+#endif
+
+					Coord * position = &data->Position;
+					Point2D drawpoint;
+					TacticalMap->Coord_To_Pixel((Coord)*position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0), drawpoint);
+					CellClass * cellptr = &Map[(Coord)*position];
+					drawpoint += TacticalRect.Top_Left() - rect.Top_Left();
+
+					if (type->IsInvisibleInGame) {
+						break;
+					}
+
+					int zadjust = type->NormalZAdjust;
+
+					Point2D shapepoint = drawpoint;
+#if defined(YR_X64_DX11)
+					const Rect& cliprect = rect;
+					Point2D zdrawpoint;
+					const auto* zshapefile = YR::Display::Building_Depth_Shape(*type, zdrawpoint, true);
+					const bool drawStatic = DrawShapeShadows && shapenum < shape->Get_Count() / 2 &&
+						!YR::Display::Replaces_Frozen_Shadow(*type, shape, shapenum);
+#else
+					int height = drawpoint.Y + shape->Get_Height() / 2;
+					Rect cliprect = rect;
+					if (cliprect.Height > height) {
+						cliprect.Height = height;
+					}
+
+					Point2D zdrawpoint(144, 172);
+					zdrawpoint += type->ZShapePointMove;
+					Point2D zsizeoffset(type->Width() * CELL_LEPTON - CELL_LEPTON, type->Height() * CELL_LEPTON - CELL_LEPTON);
+					zdrawpoint -= TacticalMap->Coord_To_Pixel_Absolute(zsizeoffset);
+
+					ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
+#endif
+
+					int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
+					int brightness = Map[(Coord)*position].Brightness + type->ExtraLight;
+
+					if (cellptr->Drawer == NULL) {
+						cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
+					}
+					ConvertClass * drawconvert = type->IsTerrainPalette ? (ConvertClass *)cellptr->Drawer : (ConvertClass *)converter;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!drawconvert) continue;
+					if (type->IsTerrainPalette) brightness = cellptr->TileBrightness;
+#endif
+					if (cliprect.Height > 0) {
+						if (heightadjust) {
+							Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, brightness);
+#if defined(YR_X64_DX11)
+							if (drawStatic)
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
+#endif
+							Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
+						} else {
+							Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton + zadjust - 2, ZGRAD_90DEG, brightness, 0, zshapefile, 0, zdrawpoint);
+#if defined(YR_X64_DX11)
+							if (drawStatic)
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
+#endif
+							Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
+						}
+					}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (type->BibShape && shapenum < type->BibShape->Get_Count()) {
+#else
+					if (type->BibShape != NULL) {
+#endif
+						Draw_Shape(*LogicalSurface, *drawconvert, type->BibShape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 3, ZGRAD_GROUND, brightness);
+					}
+
+				} else {
+
+					AnimTypeClass * anim = (AnimTypeClass *)recordType;
+
+					if (anim != NULL && anim->Fetch_RTTI() == RTTI_ANIMTYPE && anim->DetailLevel <= Options.DetailLevel && shape != NULL) {
+
+						Point3D * position = &data->Position;
+						Point2D drawpoint;
+						TacticalMap->Coord_To_Pixel((Coord)*position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0), drawpoint);
+						drawpoint += TacticalRect.Top_Left() - rect.Top_Left();
+
+						int brightness = NORMAL_LIGHT;
+						if (!anim->UseNormalLight) {
+							brightness = Map[(Coord)*position].Brightness;
+						}
+
+						ConvertClass * animconvert;
+						if (converter != NULL && anim->ShouldUseCellDrawer) {
+							animconvert = (ConvertClass *)converter;
+						} else {
+							animconvert = AnimDrawer;
+						}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!anim->ShouldUseCellDrawer && anim->AltPalette && ColorSchemes.Count() &&
+							ColorSchemes[0] && ColorSchemes[0]->Converter) animconvert = ColorSchemes[0]->Converter;
+						if (anim->CustomPalette[0]) animconvert = AresUI::Palette(anim->CustomPalette, animconvert);
+						if (!animconvert) continue;
+						drawpoint.Y += anim->YDrawOffset;
+						int zadjust = data->Records[record].ZAdjust + anim->YDrawOffset;
+#else
+						int zadjust = data->Records[record].ZAdjust;
+#endif
+
+						if (anim->Flat) {
+							Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_GROUND, brightness);
+						} else {
+							Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_90DEG, brightness);
+						}
+					}
+				}
+			}
+			break;
+		}
+
+		case RTTI_SMUDGE: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (unsigned(data->Smudge) >= unsigned(SmudgeTypes.Count()) || !SmudgeTypes[data->Smudge]) return;
+#endif
+			Point2D point = data->BoundingRect.Top_Left() - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY) + (TacticalRect.Top_Left() + Point2D(ISO_TILE_PIXEL_W / 2, 0)) - rect.Top_Left();
+
+			ShapeSet const * shape = (ShapeSet const *)SmudgeTypes[data->Smudge]->Get_Image_Data();
+			if (shape != NULL) {
+				Point3D * position = &data->Position;
+				CellClass * cellptr = &Map[(Coord)*position];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (unsigned(data->SmudgeData) >= unsigned(shape->Get_Count())) return;
+				if (!cellptr->Drawer) cellptr->Init_Drawer();
+				if (!cellptr->Drawer) return;
+#endif
+				int brightness = cellptr->TileBrightness;
+				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, data->SmudgeData, point, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, brightness);
+			}
+			break;
+		}
+
+		default:
+			break;
+	}
+}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The tactical pass owns a stable sorted index. Check the extent before
+// touching the map, and keep only slot numbers until the last clip.
+void YR::Display::Draw_Fogged_Batch(GroundRedraw<Rect>& batch)
+{
+	auto& objects = FoggedObjectClass::FoggedObjectIndex;
+	batch.Replay<false>(objects.Count(), [&](int slot, Rect& box) {
+		auto* data = objects.Fetch_By_Position(slot);
+		if (!data || !data->CanDraw) return false;
+		box = Fog_Render_Bounds(*data);
+		box.X += TacticalRect.X - TacticalMap->TacPixelX;
+		box.Y += TacticalRect.Y - TacticalMap->TacPixelY;
+		return box.Is_Valid();
+	}, [&](int slot, const Rect& clip) {
+		auto* data = objects.Fetch_By_Position(slot);
+		const auto cell = data->Get_Cell();
+		if (Map.Is_Valid(cell) && Map[cell].IsFogged) Paint_Fogged_Snapshot(data, clip);
+	});
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004D1890
 void Draw_Fogged_Objects(Rect const & requested)
@@ -405,270 +705,23 @@ void Draw_Fogged_Objects(Rect const & requested)
 			continue;
 		}
 
-		switch (data->RTTI) {
-
-			case RTTI_OVERLAY: {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (unsigned(data->Overlay) >= unsigned(OverlayTypes.Count()) || !OverlayTypes[data->Overlay]) continue;
-#endif
-				CellClass * cellptr = &Map[(Coord)data->Position];
-
-				OverlayType saveoverlay = cellptr->Overlay;
-				int saveoverlaydata = cellptr->OverlayData;
-				cellptr->Overlay = data->Overlay;
-				cellptr->OverlayData = data->OverlayData;
-
-				Point2D point;
-				TacticalMap->Coord_To_Pixel(Coord_Whole(cellptr->CellID), point);
-				point.X += ISO_TILE_PIXEL_W / -2;
-
-				cellptr->Draw_Overlay(point, rect);
-				cellptr->Draw_Overlay_Shadow(point, rect);
-
-				cellptr->Overlay = saveoverlay;
-				cellptr->OverlayData = saveoverlaydata;
-				break;
-			}
-
-			case RTTI_TERRAIN: {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				const auto* head = data->Get_Head_Record_Object_Type();
-				if (!head || head->Fetch_RTTI() != RTTI_TERRAINTYPE) continue;
-#endif
-				Coord * position = &data->Position;
-				ObjectTypeClass * type = data->Records[0].TypeClass;
-				CellClass * cellptr = &Map[(Coord)*position];
-				int shapenum = data->Records[0].FrameNumber;
-				ShapeSet const * shape = (ShapeSet const *)type->Get_Image_Data();
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
-#endif
-				Point2D xy;
-				TacticalMap->Coord_To_Pixel((Coord)*position, xy);
-				xy += TacticalRect.Top_Left() - rect.Top_Left();
-
-				int zadjust = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
-
-				if (cellptr->Drawer == NULL) {
-					cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
-				}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!cellptr->Drawer) continue;
-#endif
-#if defined(YR_X64_DX11)
-				const auto art = YR::Display::Terrain_Art(*static_cast<const TerrainTypeClass*>(type), *cellptr);
-				xy.Y -= art.lift;
-				const int shadowZ = zadjust - 3;
-				Draw_Shape(*LogicalSurface, *art.drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 12, ZGRAD_90DEG, art.brightness);
-#else
-				const int shadowZ = zadjust - 2;
-				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
-#endif
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (DrawShapeShadows && shapenum < shape->Get_Count() / 2) {
-#else
-				if (DrawShapeShadows) {
-#endif
-					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, rect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, shadowZ, ZGRAD_GROUND, NORMAL_LIGHT);
-				}
-				break;
-			}
-
-			case RTTI_BUILDING: {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				auto* head = data->Get_Head_Record_Object_Type();
-				if (!data->House || !head || head->Fetch_RTTI() != RTTI_BUILDINGTYPE) continue;
-				const auto* building = static_cast<const BuildingTypeClass*>(head);
-				const int scheme = data->House->Scheme;
-				// Mirror GetRemapColour using only the last-seen type and owner.
-				// A building's custom palette contains its own set of house remaps.
-				const auto* palette = building->Palette;
-				auto* colors = palette && unsigned(scheme) < unsigned(palette->Count()) ? (*palette)[scheme] : nullptr;
-				if ((!colors || !colors->Converter) && unsigned(scheme) < unsigned(ColorSchemes.Count()))
-					colors = ColorSchemes[scheme];
-				if (!colors || !colors->Converter) continue;
-				auto* converter = colors->Converter;
-#endif
-				for (int record = 0; record < data->Records.Count(); record++) {
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					auto* recordType = data->Records[record].TypeClass;
-					if (!recordType || recordType->Fetch_RTTI() != (record ? RTTI_ANIMTYPE : RTTI_BUILDINGTYPE)) continue;
-#else
-					BuildingTypeClass * type = (BuildingTypeClass *)data->Records[record].TypeClass;
-					auto* recordType = type;
-#endif
-					int shapenum = data->Records[record].FrameNumber;
-					ShapeSet const * shape = (ShapeSet const *)recordType->Get_Image_Data();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
-#endif
-					unsigned char heightadjust = data->Records[record].HeightAdjust;
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
-					LightConvertClass * converter = ColorSchemes[data->House->Scheme]->Converter;
-#endif
-
-					if (record == 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						const auto* type = building;
-#endif
-
-						Coord * position = &data->Position;
-						Point2D drawpoint;
-						TacticalMap->Coord_To_Pixel((Coord)*position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0), drawpoint);
-						CellClass * cellptr = &Map[(Coord)*position];
-						drawpoint += TacticalRect.Top_Left() - rect.Top_Left();
-
-						if (type->IsInvisibleInGame) {
-							break;
-						}
-
-						int zadjust = type->NormalZAdjust;
-
-						Point2D shapepoint = drawpoint;
-#if defined(YR_X64_DX11)
-						const Rect& cliprect = rect;
-						Point2D zdrawpoint;
-						const auto* zshapefile = YR::Display::Building_Depth_Shape(*type, zdrawpoint, true);
-						const bool drawStatic = DrawShapeShadows && shapenum < shape->Get_Count() / 2 &&
-							!YR::Display::Replaces_Frozen_Shadow(*type, shape, shapenum);
-#else
-						int height = drawpoint.Y + shape->Get_Height() / 2;
-						Rect cliprect = rect;
-						if (cliprect.Height > height) {
-							cliprect.Height = height;
-						}
-
-						Point2D zdrawpoint(144, 172);
-						zdrawpoint += type->ZShapePointMove;
-						Point2D zsizeoffset(type->Width() * CELL_LEPTON - CELL_LEPTON, type->Height() * CELL_LEPTON - CELL_LEPTON);
-						zdrawpoint -= TacticalMap->Coord_To_Pixel_Absolute(zsizeoffset);
-
-						ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
-#endif
-
-						int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
-						int brightness = Map[(Coord)*position].Brightness + type->ExtraLight;
-
-						if (cellptr->Drawer == NULL) {
-							cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
-						}
-						ConvertClass * drawconvert = type->IsTerrainPalette ? (ConvertClass *)cellptr->Drawer : (ConvertClass *)converter;
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (!drawconvert) continue;
-						if (type->IsTerrainPalette) brightness = cellptr->TileBrightness;
-#endif
-						if (cliprect.Height > 0) {
-							if (heightadjust) {
-								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, brightness);
-#if defined(YR_X64_DX11)
-								if (drawStatic)
-#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
-								if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
-#endif
-								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
-							} else {
-								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton + zadjust - 2, ZGRAD_90DEG, brightness, 0, zshapefile, 0, zdrawpoint);
-#if defined(YR_X64_DX11)
-								if (drawStatic)
-#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
-								if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
-#endif
-								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
-							}
-						}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (type->BibShape && shapenum < type->BibShape->Get_Count()) {
-#else
-						if (type->BibShape != NULL) {
-#endif
-							Draw_Shape(*LogicalSurface, *drawconvert, type->BibShape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 3, ZGRAD_GROUND, brightness);
-						}
-
-					} else {
-
-						AnimTypeClass * anim = (AnimTypeClass *)recordType;
-
-						if (anim != NULL && anim->Fetch_RTTI() == RTTI_ANIMTYPE && anim->DetailLevel <= Options.DetailLevel && shape != NULL) {
-
-							Point3D * position = &data->Position;
-							Point2D drawpoint;
-							TacticalMap->Coord_To_Pixel((Coord)*position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0), drawpoint);
-							drawpoint += TacticalRect.Top_Left() - rect.Top_Left();
-
-							int brightness = NORMAL_LIGHT;
-							if (!anim->UseNormalLight) {
-								brightness = Map[(Coord)*position].Brightness;
-							}
-
-							ConvertClass * animconvert;
-							if (converter != NULL && anim->ShouldUseCellDrawer) {
-								animconvert = (ConvertClass *)converter;
-							} else {
-								animconvert = AnimDrawer;
-							}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							if (!anim->ShouldUseCellDrawer && anim->AltPalette && ColorSchemes.Count() &&
-								ColorSchemes[0] && ColorSchemes[0]->Converter) animconvert = ColorSchemes[0]->Converter;
-							if (anim->CustomPalette[0]) animconvert = AresUI::Palette(anim->CustomPalette, animconvert);
-							if (!animconvert) continue;
-							drawpoint.Y += anim->YDrawOffset;
-							int zadjust = data->Records[record].ZAdjust + anim->YDrawOffset;
-#else
-							int zadjust = data->Records[record].ZAdjust;
-#endif
-
-							if (anim->Flat) {
-								Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_GROUND, brightness);
-							} else {
-								Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_90DEG, brightness);
-							}
-						}
-					}
-				}
-				break;
-			}
-
-			case RTTI_SMUDGE: {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (unsigned(data->Smudge) >= unsigned(SmudgeTypes.Count()) || !SmudgeTypes[data->Smudge]) continue;
-#endif
-				Point2D point = data->BoundingRect.Top_Left() - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY) + (TacticalRect.Top_Left() + Point2D(ISO_TILE_PIXEL_W / 2, 0)) - rect.Top_Left();
-
-				ShapeSet const * shape = (ShapeSet const *)SmudgeTypes[data->Smudge]->Get_Image_Data();
-				if (shape != NULL) {
-					Point3D * position = &data->Position;
-					CellClass * cellptr = &Map[(Coord)*position];
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (unsigned(data->SmudgeData) >= unsigned(shape->Get_Count())) continue;
-					if (!cellptr->Drawer) cellptr->Init_Drawer();
-					if (!cellptr->Drawer) continue;
-#endif
-					int brightness = cellptr->TileBrightness;
-					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, data->SmudgeData, point, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, brightness);
-				}
-				break;
-			}
-
-			default:
-				break;
-		}
+		Paint_Fogged_Snapshot(data, rect);
 	}
 }
 
 // FUNCTION: GAMEMD 0x004D2370
 void Update_Fogged_Objects(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Live cells are marked before creating a snapshot (all foundation
+	// cells for buildings). Unfog removes their references synchronously.
+	// Only a save restore constructs snapshots outside that transition.
+	if (!restoreFogCoverage) return;
+	restoreFogCoverage = false;
+#endif
 	for (int i = 0; i < FoggedObjectClass::FoggyObjects.Count(); i++) {
 		FoggedObjectClass *fptr = FoggedObjectClass::FoggyObjects[i];
-		if (fptr->Get_Head_Record_Occupy_List() != NULL) {
-			const Cell * list = fptr->Get_Head_Record_Occupy_List();
+		if (const Cell * list = fptr->Get_Head_Record_Occupy_List()) {
 			Cell cell = fptr->Get_Cell();
 			while (*list != REFRESH_EOL) {
 				Cell ncell = *list + cell;
@@ -773,6 +826,8 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		Cell cell = Get_Cell();
 		int id = Fog_Sort_Key(cell, RTTI);
 		if (!FoggedObjectIndex.Add_Index(id, this)) return E_OUTOFMEMORY;
+		// Wait until the object type pointers have been swizzled.
+		restoreFogCoverage = true;
 #if defined(YR_X64_DX11)
 		if (RTTI == RTTI_BUILDING && CanDraw) frozenCasters.emplace(Frozen_Key(*this), this);
 #endif

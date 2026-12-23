@@ -112,5 +112,11 @@ class FoggedObjectClass : public AbstractClass
 		bool CanDraw;
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Display {
+template<class Box> class GroundRedraw;
+void Draw_Fogged_Batch(GroundRedraw<Rect>& batch);
+}
+#endif
 void Draw_Fogged_Objects(Rect const & rect);
 void Update_Fogged_Objects(void);

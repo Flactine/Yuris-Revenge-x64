@@ -835,6 +835,11 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 		if (Distance(newcell, cell) > sightrange) continue;
 
 		CellClass * cellptr = &(*this)[newcell];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Sight protection only clears IsToFog. A previous viewer already
+		// protecting this cell makes the height sample and store redundant.
+		if (dont_map && !unfog && !cellptr->IsToFog) continue;
+#endif
 		if (byheight && Rule->IsRevealByHeight) {
 			Cell offcell;
 			offcell.X = newcell.X - hoffset.X;
@@ -845,6 +850,9 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 		int cx = cellptr->CellID.X;
 		int cy = cellptr->CellID.Y;
 		cellptr->IsToFog = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (dont_map && !unfog) continue;
+#endif
 		if (edge) {
 			if (cx == 7) {
 				if (cy == PlayRect.Width + 5) continue;

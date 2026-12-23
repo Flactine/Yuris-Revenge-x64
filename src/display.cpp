@@ -2789,6 +2789,11 @@ void DisplayClass::Encroach_Fog(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!PlayerPtr || PlayerPtr->IsDefeated || Session.MultiplayerObserver || PlayerPtr->IsVisionary) return;
+	// Look can cancel pending cells, but cannot add any. Keep the map's
+	// iteration order: Fog_Cell may change the edges of later candidates.
+	static thread_local std::vector<CellClass*> scratch;
+	std::vector<CellClass*> pending;
+	pending.swap(scratch);
 #endif
 	Reset_Iterator();
 	CellClass *cellptr = Iterate();
@@ -2800,9 +2805,21 @@ void DisplayClass::Encroach_Fog(void)
 #endif
 			cellptr->IsToFog = true;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (cellptr->IsToFog) pending.push_back(cellptr);
+#endif
 		cellptr = Iterate();
 	}
 	All_To_Look(false, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (auto* candidate : pending) {
+		if (!candidate->IsToFog) continue;
+		candidate->IsToFog = false;
+		Fog_Cell(candidate->Fetch_CellID());
+	}
+	pending.clear();
+	pending.swap(scratch);
+#else
 	Reset_Iterator();
 	cellptr = Iterate();
 	while (cellptr) {
@@ -2812,6 +2829,7 @@ void DisplayClass::Encroach_Fog(void)
 		}
 		cellptr = Iterate();
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004ACC50
