@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../map_limits.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -44,11 +45,11 @@ constexpr Point Formation(Point start,Point end,int lane,int count)
     const int t=n>1 ? ((lane%columns)*length+(n-1)/2)/(n-1) : 0;
     const int a=u+(du<0?-t:t);
     const int base=length ? (length*v+t*dv+length/2)/length : v;
-    const int b=base+row+(std::min)(0,512-(std::max)(v,v+dv)-rows);
+    const int b=base+row+(std::min)(0,MapLimits::Pitch-(std::max)(v,v+dv)-rows);
     return steep ? Point{b,a} : Point{a,b};
 }
 static_assert(Formation({5,7},{8,7},4,6).y==8 && Formation({3,5},{3,9},1,3).y==7);
-// Map coordinates and deltas are bounded to 512 cells. Project against
+// Map coordinates and deltas are bounded to MapLimits::Pitch cells. Project against
 // the original ray each time, so shallow slopes never accumulate drift.
 inline bool Next(Point start,Point exit,Point here,Point previous,int lead,Point& out)
 {
@@ -99,7 +100,7 @@ template<class Inside>
 constexpr Ends ray_ends(Cell start, Cell toward, Inside&& inside) {
     using I = std::int64_t;
     const auto in_box = [](Cell p) constexpr {
-        return p.x >= 0 && p.x <= 511 && p.y >= 0 && p.y <= 511;
+        return p.x >= 0 && p.x <= (MapLimits::Pitch-1) && p.y >= 0 && p.y <= (MapLimits::Pitch-1);
     };
     if (!in_box(start) || !inside(start.x, start.y))
         return {start, start, false};
@@ -117,8 +118,8 @@ constexpr Ends ray_ends(Cell start, Cell toward, Inside&& inside) {
                     static_cast<std::int32_t>(start.y + sign * offset(dy, k))};
     };
     const auto trace = [&](I sign) constexpr {
-        I lo = 0, hi = 512;
-        // Diamond membership is a prefix; step 512 always leaves the box.
+        I lo = 0, hi = MapLimits::Pitch;
+        // Diamond membership is a prefix; step MapLimits::Pitch always leaves the box.
         while (hi - lo > 1) {
             const I mid = lo + (hi - lo) / 2;
             const Cell p = point(mid, sign);
@@ -140,7 +141,7 @@ constexpr bool self_test() {
     const auto c = ray_ends({256,256}, {2147483647,256}, all);
     return a.valid && a.forward == Cell{263,260} && a.reverse == Cell{249,252}
         && a.forward == b.reverse && a.reverse == b.forward
-        && c.forward == Cell{511,256} && c.reverse == Cell{0,256}
+        && c.forward == Cell{(MapLimits::Pitch-1),256} && c.reverse == Cell{0,256}
         && !ray_ends({0,0}, {0,0}, all).valid
         && !ray_ends({-1,0}, {1,0}, all).valid;
 }

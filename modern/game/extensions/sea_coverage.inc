@@ -25,7 +25,7 @@ struct Reader {
 };
 auto change(unsigned owner) {
     return [data=grids[owner].data()](I x,I y,L delta) {
-        auto& n=data[y*512+x];
+        auto& n=data[y*MapLimits::Pitch+x];
         if (delta>0) ++n;
         else if (n) --n;
     };
@@ -91,7 +91,7 @@ void Update(const TechnoClass& obj) {
         }
         Remove(obj);
     }
-    if (grids[s.owner].empty()) grids[s.owner].resize(512*512);
+    if (grids[s.owner].empty()) grids[s.owner].resize(MapLimits::Pitch*MapLimits::Pitch);
     live.emplace(&obj,s);
     Coverage(s.x,s.y,s.r,change(s.owner),1);
 }
@@ -115,6 +115,6 @@ bool Visible(const TechnoClass& obj,const HouseClass* viewer) {
     if (obj.House && viewer->Is_Ally(obj.House) && obj.House->Is_Ally(viewer)) return true;
     const auto& grid=grids[unsigned(viewer->HeapID)];
     const auto c=obj.PositionCoord.As_Cell();
-    return !grid.empty() && Valid(c.X,c.Y) && grid[c.Y*512+c.X];
+    return !grid.empty() && Valid(c.X,c.Y) && grid[c.Y*MapLimits::Pitch+c.X];
 }
 }

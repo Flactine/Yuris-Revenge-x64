@@ -364,8 +364,8 @@ static void CheckControlAndResources(HouseClass& player)
         Verify(Flight::Closest(500,500,false)==2 && Flight::Closest(500,500,true)==14 &&
             Flight::Radius(1280,100,1)==4101 && Flight::Radius(1280,100,16)==1280,
             "orbit starts near the aircraft and respects the available turn rate");
-        const auto last=Flight::Formation({510,511},{511,511},255,256);
-        Verify(last.x==511 && last.y==511 && Flight::Formation({12,4},{2,4},1,3).x==7 &&
+        const auto last=Flight::Formation({MAP_CELL_W-2,MAP_CELL_H-1},{MAP_CELL_W-1,MAP_CELL_H-1},255,256);
+        Verify(last.x==MAP_CELL_W-1 && last.y==MAP_CELL_H-1 && Flight::Formation({12,4},{2,4},1,3).x==7 &&
             Flight::Formation({5,7},{8,7},4,6).y==8,"formation wraps short rows and stays on the grid");
         Verify(ObserverCards::Front(0x80000003u,3)==0x80000000u &&
             ObserverCards::Front(2,2)==0 && ObserverCards::Front(3,0)==3,

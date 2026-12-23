@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "map_limits.h"
 #include "bank_path.h"
 
 namespace YR::BankPath {
 // A missing bit means unknown or water. This index can reject dry
 // chords, never authorize a move. No unit data or map pointers.
 class DryIndex {
-    static constexpr int Side=512;
+    static constexpr int Side=MapLimits::Pitch;
     std::array<std::uint64_t,Side*Side/64> dry{};
 public:
     void Clear() { dry.fill(0); }

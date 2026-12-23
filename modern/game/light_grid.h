@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #pragma once
+#include "map_limits.h"
 
 #include <algorithm>
 #include <vector>
@@ -71,7 +72,7 @@ template<class Light>
 class Grid {
     using Bucket = std::vector<Light*>;
     static constexpr int Pitch = 16 * 256;
-    static constexpr int Side = 512 / 16;
+    static constexpr int Side = MapLimits::Pitch / 16;
     Bucket buckets[Side][Side];
     Bucket wide;
 

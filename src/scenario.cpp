@@ -169,7 +169,7 @@ void Clear_Anim_Attachments();
 
 static void PrepareBankIndex()
 {
-	static_assert(MAP_CELL_W==512 && MAP_CELL_H==512);
+	static_assert(MAP_CELL_W==MapLimits::Pitch && MAP_CELL_H==MapLimits::Pitch);
 	YR::BankPath::banks.Clear();
 	auto& table=YR::BankPath::rates<LAND_COUNT>;
 	for (int i=0;i<LAND_COUNT;++i) {
@@ -2094,6 +2094,15 @@ int FUN_0068BFE0(void);
 // FUNCTION: GAMEMD 0x00686B20
 bool Read_Scenario_INI(CCINIClass & ini, bool is_mapgen)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Reject before either multiplayer preview or the full loader allocates cells.
+	const Rect dimensions = ini.Get_Rect("Map", "Size", Rect(1, 1, 50, 50));
+	if (!MapLimits::Valid(dimensions.Width, dimensions.Height)) {
+		DebugString("Rejected [Map] Size=%d x %d (maximum width + height is 800)\n",
+			dimensions.Width, dimensions.Height);
+		return false;
+	}
+#endif
 	char buffer[32];
 	char savename[36];
 	bool preview = (Session.Type == GAME_NORMAL);

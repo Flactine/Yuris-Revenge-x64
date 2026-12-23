@@ -124,6 +124,33 @@ Sounds=cannon1 cannon2.ogg
   OGG falls back to the same-named WAV. Builds without `FFmpeg_ROOT`
   skip OGG lookup. Ogg Opus is unsupported.
 
+## Map dimensions (x64)
+
+The limit applies to the width and height in `[Map] Size`, before cropping by
+`LocalSize`. Their sum can be **800**, including 400 × 400 and 600 × 200.
+The engine rejects larger maps before cell allocation. Editors and clients
+may still have their own limits. Cell coordinates use the original diamond
+and decimal waypoint encoding. Do not use the padded 832-cell memory pitch
+as the map width.
+
+* `IsoMapPack5` keeps its original records. `OverlayPack` and `OverlayDataPack`
+  use square, row-major byte planes indexed by `y * side + x`. Write side 512
+  for sums up to 512, otherwise 800. Reading also accepts square planes from
+  512 through 1024. A legacy plane cannot supply cells beyond coordinate 511.
+  Reading or writing must consume the dense planes once per map, including
+  empty slots, to preserve row positions. Processing bounded LCW blocks avoids
+  a screen-sized staging surface and adds no per-frame traversal.
+* Hierarchical path IDs are 32-bit, including in saves. The independent
+  terrain flood-fill table retains its limit of 65,533 distinct terrain
+  components and rejects excess fragmentation before an ID can wrap.
+  The enlarged house threat grid changes save layout. Use a new game and
+  matching network builds. Old map files do not need conversion.
+* Run `yr_map_pack_check` for size and compression limits. Use
+  `modern/display/check/check_battlefield_anim.ps1 -Fixture large_map_check`
+  with a matching Release build, `-BuildDirectory`, `-OutputDirectory` and
+  `-UseGameShaders` for real cell allocation, terrain and overlay I/O, path
+  graph save/load, hierarchical A* and edge banning without launching a game.
+
 ## Local archive checks
 
 Without `-CD`, an existing local game archive selects local installation mode

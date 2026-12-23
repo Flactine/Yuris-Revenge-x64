@@ -76,7 +76,7 @@ static void OreChecks(RulesClass &rules)
     CellClass tile;
     tile.CellID = Cell(10, 10);
     tile.Overlay = overlay.HeapID;
-    constexpr int index = 10 + 512 * 10;
+    constexpr int index = 10 + MAP_CELL_W * 10;
     const int length = Map.Array.Length();
     if (length <= index) Map.Array.Resize(index + 1);
     auto *saved = length > index ? Map.Array[index] : nullptr;

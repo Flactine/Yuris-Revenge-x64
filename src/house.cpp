@@ -1701,8 +1701,8 @@ void HouseClass::AI()
 		static int random_side = NonCriticalRandomNumber(0, 1);
 		if (NonCriticalRandomNumber(0, 2) == 0) {
 			CellClass *const &cell =
-			    random_side ? Map.Array[(Map.PlayRect.Width + 11) * 512 + 13]
-				            : Map.Array[(Map.PlayRect.Width + Map.PlayRect.Height - 15) * 512 + Map.PlayRect.Height + 13];
+			    random_side ? Map.Array[(Map.PlayRect.Width + 11) * MAP_CELL_W + 13]
+				            : Map.Array[(Map.PlayRect.Width + Map.PlayRect.Height - 15) * MAP_CELL_W + Map.PlayRect.Height + 13];
 			if (cell && (cell->ShroudCounter != 1 || cell->IsMapped || cell->IsVisible))
 				Scen->RandomNumber(0, 2);
 		}
@@ -7292,7 +7292,7 @@ int BuildingTypeClass::AI_Additional_Buildings(HouseClass const &owner) const
 	const int fixed = AIBuildCounts[level] - 1;
 	const int extra = AIExtraCounts[level];
 	// Each structure requires at least one map cell.
-	const int limit = 512 * 512;
+	const int limit = MAP_CELL_TOTAL;
 	if (fixed >= limit || extra > limit - fixed) return 0;
 	return fixed + (extra ? Scen->RandomNumber(0, extra) : 0);
 }

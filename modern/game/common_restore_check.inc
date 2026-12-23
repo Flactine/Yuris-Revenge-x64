@@ -93,10 +93,10 @@ static void PathGraph() {
                 node.Connections[0].IsCrossBlock && node.Connections[1].SubzoneID == 1;
         });
     StreamFixture bad;
-    const unsigned short invalid = 4;
+    const unsigned invalid = 4;
     LARGE_INTEGER offset{};
     // Cell count, block size, three level counts, then the first cell's fine ID.
-    offset.QuadPart = 2 * sizeof(int) + SUBZONE_COUNT * sizeof(unsigned short);
+    offset.QuadPart = 2 * sizeof(int) + SUBZONE_COUNT * sizeof(unsigned);
     Check(NativeSave::PathGraph::Save(&bad, source) && SUCCEEDED(bad.Seek(offset, STREAM_SEEK_SET, nullptr)) &&
         SUCCEEDED(Write_Exact(&bad, &invalid, sizeof(invalid))) && SUCCEEDED(bad.Seek({}, STREAM_SEEK_SET, nullptr)) &&
         !NativeSave::PathGraph::Load(&bad, copy), "path graph rejects a cell pointing past its level");

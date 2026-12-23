@@ -182,7 +182,7 @@ static void AreaChecks(RulesClass& rules)
     Check(validate(Cell(64, 64), 12, 0) && validate(Cell(64, 64), 40, 1),
         "spread extends beyond the table and shrapnel skips the origin");
     Check(validate(Cell(0, 0), 32, 0) && validate(Cell(511, 191), 101, 0) &&
-        validate(Cell(511, 511), 20000, 0), "map edges do not wrap and huge spread covers the map exactly once");
+        validate(Cell(MAP_CELL_W-1, MAP_CELL_H-1), 20000, 0), "map edges do not wrap and huge spread covers the map exactly once");
 
     HouseTypeClass country("AREA_COUNTRY");
     HouseClass owner(&country), enemy(&country), ally(&country);

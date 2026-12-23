@@ -80,7 +80,9 @@ foreach ($fixture in $fixtures) {
     $batchFile = Join-Path $outputDir "run_$fixture.cmd"
     $headers = Join-Path $BuildDir 'legacy-headers'
     $modern = Join-Path $repoRoot 'modern'
-    $response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
+    # Fixtures construct multiple houses (including their threat grids) on the stack.
+    # Reserve space for the test runners only. Gameplay allocates houses on the heap.
+    $response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE /STACK:8388608', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
     $response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
     $response += $dependencies.Libraries
     [IO.File]::WriteAllLines($responseFile, [string[]]$response, [Text.Encoding]::Unicode)

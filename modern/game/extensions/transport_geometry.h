@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../map_limits.h"
 #include <cstdint>
 namespace GameExtensions::Transport {
 constexpr bool PayloadFlag(int own,int carrier) noexcept {
@@ -115,7 +116,7 @@ inline constexpr bool ParseFLH(const char* s, int& f, int& l, int& h) noexcept {
 // Invalid origins fail; all failures leave outputs unchanged.
 template <typename Legal>
 constexpr bool PickRelease(int originX, int originY, Legal legal, int& x, int& y) {
-    if (originX < 0 || originX > 511 || originY < 0 || originY > 511) {
+    if (originX < 0 || originX > (MapLimits::Pitch-1) || originY < 0 || originY > (MapLimits::Pitch-1)) {
         return false;
     }
 
@@ -132,7 +133,7 @@ constexpr bool PickRelease(int originX, int originY, Legal legal, int& x, int& y
 
         for (std::int32_t dy = -radius; dy <= radius; ++dy) {
             const std::int32_t cy = oy + dy;
-            if (cy < 0 || cy > 511) {
+            if (cy < 0 || cy > (MapLimits::Pitch-1)) {
                 continue;
             }
 
@@ -141,7 +142,7 @@ constexpr bool PickRelease(int originX, int originY, Legal legal, int& x, int& y
 
             for (std::int32_t dx = -radius; dx <= radius; dx += step) {
                 const std::int32_t cx = ox + dx;
-                if (cx < 0 || cx > 511) {
+                if (cx < 0 || cx > (MapLimits::Pitch-1)) {
                     continue;
                 }
 

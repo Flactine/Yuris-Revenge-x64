@@ -176,14 +176,14 @@ inline bool StockTick() {
             for (int i=0;i<Map.Array.Length() && i<MAP_CELL_TOTAL;++i) {
                 const auto* t=Map.Array[i];
                 if (!t) continue;
-                if (mode==0) scratch.Set(i%512,i/512,t->Land_Type()==LAND_WATER);
-                else neutral.Update(i%512,i/512,Tiles::Sample(*t));
+                if (mode==0) scratch.Set(i%MAP_CELL_W,i/MAP_CELL_W,t->Land_Type()==LAND_WATER);
+                else neutral.Update(i%MAP_CELL_W,i/MAP_CELL_W,Tiles::Sample(*t));
             }
         } else {
             // Same dry and wet chords, including boundary-adjacent cells.
             int hits=0;
-            for (int y=0;y<512;y+=4) for (int x=0;x<480;x+=4) {
-                if (!Map.Array[y*512+x] || !Map.Array[y*512+x+24]) continue;
+            for (int y=0;y<MAP_CELL_H;y+=4) for (int x=0;x<MAP_CELL_W-32;x+=4) {
+                if (!Map.Array[y*MAP_CELL_W+x] || !Map.Array[y*MAP_CELL_W+x+24]) continue;
                 if (mode==3 && banks.AllDry(x,y,24,0,24)) continue;
                 for (int i=1;i<24;++i) {
                     const Cell c(x+i,y);

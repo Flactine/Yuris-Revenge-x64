@@ -66,7 +66,7 @@ DynamicVectorClass<LightSourceClass::PendingCellClass *> LightSourceClass::Pendi
 bool LightSourceClass::Recalc = true;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512 && CELL_LEPTON == 256);
+static_assert(MAP_CELL_W == MapLimits::Pitch && MAP_CELL_H == MapLimits::Pitch && CELL_LEPTON == 256);
 LocalLighting::Grid<LightSourceClass> LocalLighting::Active;
 namespace {
 struct LightingBatch {

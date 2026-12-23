@@ -2242,8 +2242,8 @@ void Tactical::Rectangular_To_Isometric(int xin, int yin, int & xout, int & yout
 // FUNCTION: GAMEMD 0x006D6220
 void Tactical::Isometric_To_Rectangular(int xin, int yin, int & xout, int & yout)
 {
-	xout = ((60 / 2) * yin + (30 / 2) * xin) / 576 - 65536;
-	yout = ((60 / 2) * yin - (30 / 2) * xin) / 576 + 65536;
+	xout = ((60 / 2) * yin + (30 / 2) * xin) / 576 - (MAP_CELL_W * CELL_LEPTON_W / 2);
+	yout = ((60 / 2) * yin - (30 / 2) * xin) / 576 + (MAP_CELL_W * CELL_LEPTON_W / 2);
 }
 
 // FUNCTION: GAMEMD 0x006D6280
@@ -2251,8 +2251,8 @@ void Tactical::Cell_To_Rectangular(int xin, int yin, int & xout, int & yout)
 {
 	int xsh = xin << 8;
 	int ysh = yin << 8;
-	xout = ((60 / 2) * ysh + (30 / 2) * xsh) / 576 - 65536;
-	yout = ((60 / 2) * ysh - (30 / 2) * xsh) / 576 + 65536;
+	xout = ((60 / 2) * ysh + (30 / 2) * xsh) / 576 - (MAP_CELL_W * CELL_LEPTON_W / 2);
+	yout = ((60 / 2) * ysh - (30 / 2) * xsh) / 576 + (MAP_CELL_W * CELL_LEPTON_W / 2);
 }
 
 // FUNCTION: GAMEMD 0x006D62E0
@@ -2263,7 +2263,8 @@ void Tactical::Lepton_To_Map_Pixel(int xin, int yin, int & xout, int & yout)
 	xout = xout / 256;
 	yout = yout / 256;
 
-	xout += (60 / 2) * 512;
+	// Keep the projected X nonnegative before preview pixels are divided by 60.
+	xout += (60 / 2) * MAP_CELL_W;
 }
 
 // FUNCTION: GAMEMD 0x006D6370
@@ -2276,8 +2277,8 @@ void Tactical::Cell_To_Rectangular_Centered(int xin, int yin, int & xout, int & 
 	Cell_To_Rectangular(xin, yin, x, y);
 
 	if (xoff == -1 && yoff == -1) {
-		xoff = -65536;
-		yoff = 65536;
+		xoff = -(MAP_CELL_W * CELL_LEPTON_W / 2);
+		yoff = (MAP_CELL_W * CELL_LEPTON_W / 2);
 	}
 
 	x -= xoff;

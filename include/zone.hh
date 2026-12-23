@@ -63,14 +63,38 @@ struct CellZoneStruct
 	// The terrain zone the cell was flood filled into; 0 off the playfield.
 	unsigned short ZoneID;
 
-	CellZoneStruct(void) : Passability(PASSABLE_OUTSIDE), Height(0) {}
+	CellZoneStruct(void) : Passability(PASSABLE_OUTSIDE), Height(0), ZoneID(0) {}
 };
 
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// A 400 x 400 plain already needs over 79,000 fine subzones.
+using SubzoneIndex = int;
+using SubzonePair = unsigned long long;
+inline constexpr int SubzoneBits = 32;
+#else
+typedef unsigned short SubzoneIndex;
+typedef unsigned int SubzonePair;
+enum { SubzoneBits = 16 };
+#endif
+inline SubzonePair Pack_Subzones(unsigned a, unsigned b)
+{
+	return (SubzonePair(a) << SubzoneBits) | b;
+}
+
+inline int SubzonePairHash(SubzonePair const& pair)
+{
+	return int((pair & 15) | (((pair >> SubzoneBits) & 15) << 4));
+}
 
 struct CellSubzoneStruct
 {
 	// The cell's subzone at each SubzoneLevelType, or 0 where it has none.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SubzoneIndex SubzoneID[SUBZONE_COUNT];
+#else
 	signed short SubzoneID[SUBZONE_COUNT];
+#endif
 	signed short ZoneID;
 	unsigned char Height;
 	char Unused1;
@@ -86,7 +110,7 @@ struct SubzoneConnectionStruct
 	bool operator==(const SubzoneConnectionStruct & that) const { return(SubzoneID == that.SubzoneID); }
 	bool operator!=(const SubzoneConnectionStruct & that) const { return(SubzoneID != that.SubzoneID); }
 
-	// The connected subzone; while staged in the hash set, (neighbor << 16) | subzone.
+	// The connected subzone. Temporary pairs live in the hash key.
 	int SubzoneID;
 
 	// True when the two subzones lie in different fill blocks.
@@ -113,7 +137,7 @@ struct SubzoneTrackingStruct
 	DynamicVectorClass<SubzoneConnectionStruct> Connections;
 
 	// The containing subzone at the next coarser level, or 0 at the coarsest.
-	unsigned short ParentSubzoneID;
+	SubzoneIndex ParentSubzoneID;
 	PassabilityType Passability;
 
 	// The threat region (an index into HouseClass::Regions) the subzone was grown from.
@@ -121,4 +145,4 @@ struct SubzoneTrackingStruct
 };
 
 typedef HashTableClass<unsigned int, unsigned int> ZONE_PAIR_HASH_SET;
-typedef HashTableClass<unsigned int, SubzoneConnectionStruct> SUBZONE_CONNECTION_HASH_SET;
+typedef HashTableClass<SubzonePair, SubzoneConnectionStruct> SUBZONE_CONNECTION_HASH_SET;

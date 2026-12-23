@@ -53,6 +53,22 @@ std::vector<std::uint8_t> Terrain(std::size_t records, int format) {
 }
 }
 int main() {
+    static_assert(MapLimits::Valid(400,400) && MapLimits::Valid(600,200) && MapLimits::Valid(200,600));
+    static_assert(!MapLimits::Valid(401,400) && !MapLimits::Valid(-1,1) &&
+        !MapLimits::Valid(400,0) && !MapLimits::Valid(2,2147483647));
+    static_assert(MapPack::OverlaySide(256,256)==512 && MapPack::OverlaySide(257,256)==800);
+    for (int side : {512,800,832,1024}) {
+        std::vector<std::uint8_t> plane(side*side,255), recovered;
+        plane[side-1]=5;
+        plane[side]=6;
+        plane.back()=7;
+        MapPack::Buffer bytes;
+        Check(MapPack::EncodeOverlay(plane,bytes) &&
+            MapPack::DecodeOverlay(bytes.Bytes,recovered)==side && recovered==plane,
+            "overlay stride and boundary cells survive LCW round trip");
+        bytes.Bytes.pop_back();
+        Check(!MapPack::DecodeOverlay(bytes.Bytes,recovered),"reject truncated overlay");
+    }
     for (int format=2;format<=5;++format) {
         auto raw = Terrain(17,format);
         auto packed = format==3 ? raw : Pack(raw,format>=4);

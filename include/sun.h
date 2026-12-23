@@ -37,8 +37,14 @@
 #define NET_SAVE_FILE_NAME		"SAVEGAME.NET"
 #define CONFIG_FILE_NAME		"SUN.INI"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "yr_map_limits.h"
+#define MAP_CELL_W YR_MAP_PITCH
+#define MAP_CELL_H YR_MAP_PITCH
+#else
 #define	MAP_CELL_W				512
 #define	MAP_CELL_H				512
+#endif
 #define	MAP_CELL_TOTAL			(MAP_CELL_W*MAP_CELL_H)
 
 #define	REFRESH_EOL				Cell(32767, 32767)

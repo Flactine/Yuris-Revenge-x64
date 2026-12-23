@@ -15,7 +15,7 @@ namespace NativeSave::PathGraph {
 // traversal to size the image. Only the used words of the final block are sent.
 class Writer {
     IStream *stream;
-    unsigned short words[8192];
+    unsigned words[4096];
     unsigned used = 0;
 public:
     explicit Writer(IStream *s) : stream(s) {}
@@ -28,14 +28,14 @@ public:
     }
     bool Put(unsigned value) {
         if (used == std::size(words) && !Flush()) return false;
-        words[used++] = static_cast<unsigned short>(value);
+        words[used++] = value;
         return true;
     }
 };
 
 class Reader {
     IStream *stream;
-    unsigned short words[8192];
+    unsigned words[4096];
     unsigned next = 0, count = 0;
 public:
     explicit Reader(IStream *s) : stream(s) {}
@@ -51,9 +51,8 @@ public:
     bool Done() const { return next == count; }
 };
 
-// CellSubzoneStruct uses signed 16-bit indices. The high bit in an edge
-// record is available for the cross-block penalty.
-constexpr unsigned MaxNodes = 0x8000;
+// Include retired slots. The high bit of a 32-bit edge stores cross-block cost.
+constexpr unsigned MaxNodes = 2 * MAP_CELL_TOTAL;
 constexpr unsigned MaxEdges = 16 * MAP_CELL_TOTAL;
 static_assert(SUBZONE_COUNT == 3 && MAP_TOTAL_REGIONS <= 65536);
 
@@ -89,7 +88,7 @@ bool Save(IStream *stream, const Grid &grid) {
             for (unsigned k = 0; k < n; ++k) {
                 const auto &edge = node.Connections[k];
                 if (edge.SubzoneID < 0 || edge.SubzoneID >= counts[level] ||
-                    !out.Put(edge.SubzoneID | (edge.IsCrossBlock ? 0x8000 : 0))) return false;
+                    !out.Put(edge.SubzoneID | (edge.IsCrossBlock ? 0x80000000u : 0))) return false;
             }
         }
     }
@@ -112,10 +111,10 @@ bool Load(IStream *stream, Grid &grid) try {
         for (int level = 0; level < SUBZONE_COUNT; ++level) {
             unsigned id;
             if (!in.Get(id) || id >= counts[level]) return false;
-            cell.SubzoneID[level] = static_cast<short>(id);
+            cell.SubzoneID[level] = static_cast<int>(id);
         }
         unsigned zone, height;
-        if (!in.Get(zone) || !in.Get(height) || height > 255) return false;
+        if (!in.Get(zone) || zone > 65535 || !in.Get(height) || height > 255) return false;
         cell.ZoneID = static_cast<short>(zone);
         cell.Height = static_cast<unsigned char>(height);
         cell.Unused1 = 0;
@@ -130,10 +129,10 @@ bool Load(IStream *stream, Grid &grid) try {
         for (unsigned j = 0; j < counts[level]; ++j) {
             unsigned parent, pass, region, n;
             if (!in.Get(parent) || parent >= parents || !in.Get(pass) || pass >= PASSABLE_COUNT ||
-                !in.Get(region) || region >= MAP_TOTAL_REGIONS || !in.Get(n) || n > remaining) return false;
+                !in.Get(region) || region >= MAP_TOTAL_REGIONS || !in.Get(n) || n > 65535 || n > remaining) return false;
             remaining -= n;
             auto &node = nodes[j];
-            node.ParentSubzoneID = static_cast<unsigned short>(parent);
+            node.ParentSubzoneID = static_cast<int>(parent);
             node.Passability = static_cast<PassabilityType>(pass);
             node.ThreatRegion = region;
             auto &edges = node.Connections;
@@ -142,9 +141,9 @@ bool Load(IStream *stream, Grid &grid) try {
             edges.Set_Active(n);
             for (unsigned k = 0; k < n; ++k) {
                 unsigned word;
-                if (!in.Get(word) || (word & 0x7fff) >= counts[level]) return false;
-                edges[k].SubzoneID = word & 0x7fff;
-                edges[k].IsCrossBlock = (word & 0x8000) != 0;
+                if (!in.Get(word) || (word & 0x7fffffffu) >= counts[level]) return false;
+                edges[k].SubzoneID = word & 0x7fffffffu;
+                edges[k].IsCrossBlock = (word & 0x80000000u) != 0;
             }
         }
     }

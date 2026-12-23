@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../map_limits.h"
 class BuildingClass;
 class TechnoClass;
 class HouseClass;
@@ -9,10 +10,10 @@ template<class Legal>
 bool ExitCell(int x,int y,int width,int height,Legal legal,int& outX,int& outY)
 {
     const auto tryCell=[&](int cx,int cy) {
-        if (cx<0 || cy<0 || cx>=512 || cy>=512 || !legal(cx,cy)) return false;
+        if (cx<0 || cy<0 || cx>=MapLimits::Pitch || cy>=MapLimits::Pitch || !legal(cx,cy)) return false;
         outX=cx; outY=cy; return true;
     };
-    if (width<=0 || height<=0 || width>512 || height>512) return false;
+    if (width<=0 || height<=0 || width>MapLimits::Pitch || height>MapLimits::Pitch) return false;
     // Evacuation only: visit the foundation perimeter in native order;
     // no cached exit can account for member movement rules or new blockers.
     for (int cy=y+height;cy>=y-1;--cy) if (tryCell(x+width,cy)) return true;

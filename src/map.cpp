@@ -35,6 +35,7 @@ namespace Game { extern int ObserverMode; }
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/terrain_refresh.h"
 #include "game/zone_graph.h"
+#include <stdexcept>
 #include "game/subzone_routes.h"
 #include <cstring>
 #endif
@@ -364,7 +365,7 @@ void MapClass::One_Time(void)
 	int i;
 	for (i = 0; i < ARRAY_SIZE(SubzoneTracking); i++) {
 		SubzoneTracking[i].Clear();
-		SubzoneConnectionHashTable[i] = new SUBZONE_CONNECTION_HASH_SET(20, 256, SubzoneHash);
+		SubzoneConnectionHashTable[i] = new SUBZONE_CONNECTION_HASH_SET(20, 256, SubzonePairHash);
 	}
 
 	for (i = 0; i < MZONE_COUNT; i++) {
@@ -462,6 +463,8 @@ void MapClass::Init_Cells(void)
 void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_height, bool refresh_map)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!MapLimits::Valid(rect.Width, rect.Height))
+		throw std::runtime_error("Invalid map dimensions (width + height must not exceed 800)");
 	ShroudChanges::state.Invalidate();
 #endif
 	int i = 0;
@@ -2053,6 +2056,7 @@ static bool Read_Map_Pack(MapClass &map, Straw &input, int format)
             Cell where;
             std::memcpy(&where, raw.data() + at, sizeof(where));
             if (where == CELL_NONE) break;
+            if (!map.In_Radar(where)) continue;
             auto &cell = map[where];
             if (&cell == &InvalidCell) continue;
             IsometricTileType tile;
@@ -2433,7 +2437,7 @@ extern int LastAdjacentZone;
 // Packs a pair of zone numbers into one key.
 static unsigned Zone_Pack32(int zone1, int zone2)
 {
-	return(zone2 | (zone1 << 16));
+	return(unsigned(zone2) | (unsigned(zone1) << 16));
 }
 
 // Packs a pair of zone numbers into the index of its adjacency bucket.
@@ -2495,6 +2499,11 @@ int MapClass::Zone_Reset(void)
 	while (czone < end) {
 		PassabilityType pass = (PassabilityType)czone->Passability;
 		if (pass != PASSABLE_OUTSIDE && czone->ZoneID == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Terrain components have their own 16-bit IDs. Reserve 0xffff
+			// (outside) and the component labels starting at 2.
+			if (zone >= 0xfffe) throw std::runtime_error("Too many disconnected terrain zones");
+#endif
 			LastAdjacentZone = 0;
 			int span = Zone_Span(czone, zone, skip);
 			if (span > bestspan) {
@@ -5024,7 +5033,7 @@ void MapClass::DestroyConcreteBridgeAt(Cell const &cell)
 				break;
 			if (spancell.Y < MapRect.Y || spancell.Y > MapRect.Y + MapRect.Height)
 				break;
-			if (Array[spancell.X + spancell.Y * 512] != 0) {
+			if (Array[spancell.X + spancell.Y * MAP_CELL_W] != 0) {
 				spanptr = &Map[spancell];
 				tile = spanptr->ITType - IsometricTileTypeClass::BridgeSet + 1;
 				if (FUN_005746C0(tile, spanptr)) {
@@ -5240,7 +5249,7 @@ void MapClass::DestroyWoodBridgeAt(Cell const &cell)
 				break;
 			if (spancell.Y < MapRect.Y || spancell.Y > MapRect.Y + MapRect.Height)
 				break;
-			if (Array[spancell.X + spancell.Y * 512] != 0) {
+			if (Array[spancell.X + spancell.Y * MAP_CELL_W] != 0) {
 				spanptr = &Map[spancell];
 				tile = spanptr->ITType - IsometricTileTypeClass::TrainBridgeSet + 1;
 				if (FUN_005746C0(tile, spanptr)) {
@@ -6374,7 +6383,7 @@ int MapClass::Get_Height_GL(Coord const & coord)
 void MapClass::FUN_00578100(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512);
+	static_assert(MAP_CELL_W == ShroudChanges::Pitch && MAP_CELL_H == ShroudChanges::Pitch);
 	// Defeat reveals the map without retracting queued gap marks. Keep the
 	// marks pending while spectating, but always refresh shadow frames.
 	const bool preserveReveal = PlayerPtr && PlayerPtr->IsDefeated &&
@@ -9441,8 +9450,8 @@ void MapClass::Reset_Subzone(int subzone)
 
 			track->Add(SubzoneTrackingStruct());
 
-			SubzoneTrackingStruct * added = &(*track)[(unsigned short)entry_count];
-			added->ParentSubzoneID = (unsigned short)parent;
+			SubzoneTrackingStruct * added = &(*track)[(SubzoneIndex)entry_count];
+			added->ParentSubzoneID = (SubzoneIndex)parent;
 			added->Passability = (PassabilityType)passability;
 			added->Connections.Set_Growth_Step(16);
 			added->ThreatRegion = Cell_Region(Cell(X, Y));
@@ -9463,7 +9472,7 @@ void MapClass::Reset_Subzone(int subzone)
 		}
 	}
 
-	SubzoneTrackingEntryCount[subzone] = (unsigned short)entry_count;
+	SubzoneTrackingEntryCount[subzone] = (SubzoneIndex)entry_count;
 
 	Register_Subzone_Zone_Connections(subzone);
 
@@ -9472,9 +9481,9 @@ void MapClass::Reset_Subzone(int subzone)
 		if (bucket.Count() > 0) {
 			SUBZONE_CONNECTION_HASH_SET::ObjectType * object = &bucket[0];
 			for (int index = bucket.Count(); index > 0; index--) {
-				unsigned packed = object->Value.SubzoneID;
-				WORD low = LOWORD(packed);
-				WORD high = HIWORD(packed);
+				SubzonePair packed = object->Key;
+				SubzoneIndex low = SubzoneIndex(packed & ((SubzonePair(1) << SubzoneBits) - 1));
+				SubzoneIndex high = SubzoneIndex(packed >> SubzoneBits);
 				bool costly = object->Value.IsCrossBlock;
 
 				SubzoneConnectionStruct conn(high);
@@ -9517,7 +9526,7 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 		if (abs(begin->Height - prev_height) >= 2) {
 			break;
 		}
-		begin->SubzoneID[subzone_level] = (short)subzone_id;
+		begin->SubzoneID[subzone_level] = (SubzoneIndex)subzone_id;
 		prev_height = begin->Height;
 		begin--;
 		x--;
@@ -9528,10 +9537,10 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 	if (neighbor > 0 && abs(begin->Height - prev_height) < 2 && neighbor != last_adjacent) {
 		if (In_Local_Radar(Cell(x, y), true)) {
 			if (In_Local_Radar(Cell(x + 1, y), true)) {
-				int packed_pair = Zone_Pack32(neighbor, (unsigned short)subzone_id);
+				SubzonePair packed_pair = Pack_Subzones(neighbor, (SubzoneIndex)subzone_id);
 				entry.Value.IsCrossBlock = false;
-				entry.Key = entry.Value.SubzoneID = packed_pair;
-				table->Add_Object(Zone_Pack8(neighbor, (unsigned short)subzone_id), entry);
+				entry.Key = packed_pair;
+				table->Add_Object(Zone_Pack8(neighbor, (SubzoneIndex)subzone_id), entry);
 				last_adjacent = neighbor;
 			}
 		}
@@ -9545,7 +9554,7 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 		if (abs(end->Height - prev_height) >= 2) {
 			break;
 		}
-		end->SubzoneID[subzone_level] = (short)subzone_id;
+		end->SubzoneID[subzone_level] = (SubzoneIndex)subzone_id;
 		prev_height = end->Height;
 		end++;
 		end_x++;
@@ -9555,10 +9564,10 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 	if (neighbor > 0 && abs(end->Height - prev_height) < 2 && neighbor != last_adjacent) {
 		if (In_Local_Radar(Cell(end_x, y), true)) {
 			if (In_Local_Radar(Cell(end_x - 1, y), true)) {
-				int packed_pair = Zone_Pack32(neighbor, (unsigned short)subzone_id);
+				SubzonePair packed_pair = Pack_Subzones(neighbor, (SubzoneIndex)subzone_id);
 				entry.Value.IsCrossBlock = false;
-				entry.Key = entry.Value.SubzoneID = packed_pair;
-				table->Add_Object(Zone_Pack8(neighbor, (unsigned short)subzone_id), entry);
+				entry.Key = packed_pair;
+				table->Add_Object(Zone_Pack8(neighbor, (SubzoneIndex)subzone_id), entry);
 				last_adjacent = neighbor;
 			}
 		}
@@ -9590,14 +9599,14 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 		}
 
 		if (neighbor != 0 || y <= ymin || scan_x < xmin || scan_x > xmax) {
-			if (neighbor != (unsigned short)subzone_id && neighbor != last_adjacent) {
+			if (neighbor != (SubzoneIndex)subzone_id && neighbor != last_adjacent) {
 				if (neighbor != 0) {
 					if (abs(span_ptr->Height - above->Height) < 2 && In_Local_Radar(span_cell, true)) {
 						Cell shadow_cell;
 						shadow_cell.Y = y - 1;
 						shadow_cell.X = scan_x;
 						if (In_Local_Radar(shadow_cell, true)) {
-							int packed_pair = Zone_Pack32(neighbor, (unsigned short)subzone_id);
+							SubzonePair packed_pair = Pack_Subzones(neighbor, (SubzoneIndex)subzone_id);
 							if (scan_x < xmin) {
 								entry.Value.IsCrossBlock = true;
 							} else {
@@ -9606,8 +9615,8 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 									entry.Value.IsCrossBlock = true;
 								}
 							}
-							entry.Key = entry.Value.SubzoneID = packed_pair;
-							table->Add_Object(Zone_Pack8(neighbor, (unsigned short)subzone_id), entry);
+							entry.Key = packed_pair;
+							table->Add_Object(Zone_Pack8(neighbor, (SubzoneIndex)subzone_id), entry);
 							last_adjacent = neighbor;
 						}
 					}
@@ -9647,14 +9656,14 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 		}
 
 		if (neighbor != 0 || y >= ymax || scan_x < xmin || scan_x > xmax) {
-			if (neighbor != (unsigned short)subzone_id && neighbor != last_adjacent) {
+			if (neighbor != (SubzoneIndex)subzone_id && neighbor != last_adjacent) {
 				if (neighbor != 0) {
 					if (abs(below->Height - span_ptr->Height) < 2 && In_Local_Radar(span_cell, true)) {
 						Cell shadow_cell;
 						shadow_cell.X = scan_x;
 						shadow_cell.Y = y + 1;
 						if (In_Local_Radar(shadow_cell, true)) {
-							int packed_pair = Zone_Pack32(neighbor, (unsigned short)subzone_id);
+							SubzonePair packed_pair = Pack_Subzones(neighbor, (SubzoneIndex)subzone_id);
 							if (scan_x < xmin) {
 								entry.Value.IsCrossBlock = true;
 							} else {
@@ -9663,8 +9672,8 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 									entry.Value.IsCrossBlock = true;
 								}
 							}
-							entry.Key = entry.Value.SubzoneID = packed_pair;
-							table->Add_Object(Zone_Pack8(neighbor, (unsigned short)subzone_id), entry);
+							entry.Key = packed_pair;
+							table->Add_Object(Zone_Pack8(neighbor, (SubzoneIndex)subzone_id), entry);
 							last_adjacent = neighbor;
 						}
 					}
@@ -9697,10 +9706,10 @@ void MapClass::Register_Subzone_Zone_Connections(int subzone)
 
 extern FacingType BridgeSideFacings[];
 
-static inline void Set_Zone_Record(SUBZONE_CONNECTION_HASH_SET::ObjectType & record, unsigned int key)
+static inline void Set_Zone_Record(SUBZONE_CONNECTION_HASH_SET::ObjectType & record, SubzonePair key)
 {
 	record.Key = key;
-	record.Value.SubzoneID = key;
+	record.Value.SubzoneID = 0;
 	record.Value.IsCrossBlock = false;
 }
 
@@ -9758,7 +9767,7 @@ void MapClass::Register_Zone_Connection_Entries(
 		int from_zone = CellSubzones[Get_Cell_Zone_Index(from)].SubzoneID[index];
 		int to_zone = CellSubzones[Get_Cell_Zone_Index(to)].SubzoneID[index];
 
-		int value = Zone_Pack32(from_zone, to_zone);
+		SubzonePair value = Pack_Subzones(from_zone, to_zone);
 		Set_Zone_Record(connstr, value);
 		set->Add_Object(Zone_Pack8(from_zone, to_zone), connstr);
 	}
@@ -9767,7 +9776,7 @@ void MapClass::Register_Zone_Connection_Entries(
 		int from_zone = CellSubzones[Get_Cell_Zone_Index(enter1)].SubzoneID[index];
 		int to_zone = CellSubzones[Get_Cell_Zone_Index(newcell1)].SubzoneID[index];
 
-		int value = Zone_Pack32(from_zone, to_zone);
+		SubzonePair value = Pack_Subzones(from_zone, to_zone);
 		Set_Zone_Record(connstr, value);
 		set->Add_Object(Zone_Pack8(from_zone, to_zone), connstr);
 	}
@@ -9776,7 +9785,7 @@ void MapClass::Register_Zone_Connection_Entries(
 		int from_zone = CellSubzones[Get_Cell_Zone_Index(enter2)].SubzoneID[index];
 		int to_zone = CellSubzones[Get_Cell_Zone_Index(newcell2)].SubzoneID[index];
 
-		int value = Zone_Pack32(from_zone, to_zone);
+		SubzonePair value = Pack_Subzones(from_zone, to_zone);
 		Set_Zone_Record(connstr, value);
 		set->Add_Object(Zone_Pack8(from_zone, to_zone), connstr);
 	}
@@ -10062,28 +10071,28 @@ bool MapClass::Is_Area_Shore_Or_Water(Rect const & rect)
 	return(true);
 }
 
-static inline unsigned short Cell_Subzone(MapClass *map, Cell const &cell, int layer)
+static inline SubzoneIndex Cell_Subzone(MapClass *map, Cell const &cell, int layer)
 {
 	return (Subzone_Of(map, cell)->SubzoneID[layer]);
 }
 
 // FUNCTION: GAMEMD 0x005840C0
-bool MapClass::Build_Reachable_Subzones(CellClass *cptr, int layer, DynamicVectorClass<unsigned short> &connections,
+bool MapClass::Build_Reachable_Subzones(CellClass *cptr, int layer, DynamicVectorClass<SubzoneIndex> &connections,
                                         FootClass const *foot)
 {
 	static CellClass *_subzone_flood_stack[64];
 	static char _subzone_flood_visited[8][8];
 	int dim = 1 << (layer + 1);
 	int facing;
-	DynamicVectorClass<unsigned short> list;
+	DynamicVectorClass<SubzoneIndex> list;
 	list.Clear();
 	if (dim > 0) {
 		for (facing = 0; facing < dim; facing++) {
 			memset(_subzone_flood_visited[facing], 0, dim);
 		}
 	}
-	unsigned short start_subzone = Cell_Subzone(this, cptr->CellID, layer);
-	unsigned short other_subzone = 0;
+	SubzoneIndex start_subzone = Cell_Subzone(this, cptr->CellID, layer);
+	SubzoneIndex other_subzone = 0;
 	_subzone_flood_stack[0] = cptr;
 	_subzone_flood_visited[(dim - 1) & cptr->CellID.X][(dim - 1) & cptr->CellID.Y] = 1;
 	int count = 1;
@@ -10097,7 +10106,7 @@ bool MapClass::Build_Reachable_Subzones(CellClass *cptr, int layer, DynamicVecto
 			CellClass *adj = &cur->Adjacent_Cell((FacingType)facing);
 			int ax = (dim - 1) & adj->CellID.X;
 			int ay = (dim - 1) & adj->CellID.Y;
-			unsigned short adj_subzone = Cell_Subzone(this, adj->CellID, layer);
+			SubzoneIndex adj_subzone = Cell_Subzone(this, adj->CellID, layer);
 			if (foot->Can_Enter_Cell(adj, (FacingType)facing, adj->Height, NULL, true) == MOVE_OK ||
 			    mzone_table[adj->Passability] != TRAVERSAL_PASSABLE) {
 				if (adj_subzone == start_subzone) {
@@ -10138,7 +10147,7 @@ bool MapClass::Build_Reachable_Subzones(CellClass *cptr, int layer, DynamicVecto
 		for (int col = 0; col < dim; col++) {
 			Cell c = Cell(bx, by) + cptr->CellID;
 			if (In_Local_Radar(c, true)) {
-				if (start_subzone == (unsigned short)Subzone_Of(this, c)->SubzoneID[layer] &&
+				if (start_subzone == (SubzoneIndex)Subzone_Of(this, c)->SubzoneID[layer] &&
 				    !_subzone_flood_visited[facing][col]) {
 					return true;
 				}
@@ -10178,7 +10187,7 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 			int size = 1 << (subzone + 1);
 			Rect bounds = Rect(Point2D(cell.X - cell.X % size, cell.Y - cell.Y % size), size, size);
 
-			DynamicVectorClass<unsigned short> collected;
+			DynamicVectorClass<SubzoneIndex> collected;
 			SUBZONE_CONNECTION_HASH_SET * set = SubzoneConnectionHashTable[subzone];
 			set->Clear();
 
@@ -10187,7 +10196,7 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 			for (y = bounds.Y; y < bounds.Y + bounds.Height; y++) {
 				for (x = bounds.X; x < bounds.Width + bounds.X; x++) {
 					CellSubzoneStruct * subptr = Subzone_Of(this, Cell(x, y));
-					unsigned short subid = subptr->SubzoneID[subzone];
+					SubzoneIndex subid = subptr->SubzoneID[subzone];
 					if (subid != 0) {
 						int found;
 						for (found = collected.Count() - 1; found >= 0; found--) {
@@ -10205,7 +10214,7 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 			}
 
 			for (y = collected.Count() - 1; y >= 0; y--) {
-				unsigned short subid = collected[y];
+				SubzoneIndex subid = collected[y];
 				SubzoneTrackingStruct * entry = &SubzoneTracking[subzone][subid];
 				for (x = entry->Connections.Count() - 1; x >= 0; x--) {
 					SubzoneTrackingStruct * neighbor = &SubzoneTracking[subzone][entry->Connections[x].SubzoneID];
@@ -10242,7 +10251,7 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 							} else {
 								parent = subptr->SubzoneID[subzone + 1];
 							}
-							added->ParentSubzoneID = (unsigned short)parent;
+							added->ParentSubzoneID = (SubzoneIndex)parent;
 							added->Passability = (PassabilityType)passability;
 							added->Connections.Set_Growth_Step(16);
 							added->ThreatRegion = Cell_Region(Cell(x, y));
@@ -10273,9 +10282,9 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 				if (bucket.Count() > 0) {
 					SUBZONE_CONNECTION_HASH_SET::ObjectType * object = &bucket[0];
 					for (int index = bucket.Count(); index > 0; index--) {
-						unsigned packed = object->Value.SubzoneID;
-						WORD low = LOWORD(packed);
-						WORD high = HIWORD(packed);
+						SubzonePair packed = object->Key;
+						SubzoneIndex low = SubzoneIndex(packed & ((SubzonePair(1) << SubzoneBits) - 1));
+						SubzoneIndex high = SubzoneIndex(packed >> SubzoneBits);
 						bool costly = object->Value.IsCrossBlock;
 
 						SubzoneConnectionStruct conn(high);

@@ -15,6 +15,11 @@
 #include "_tactica.h"
 #include "anim.h"
 #include "bsurface.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "b64pipe.h"
+#include "game/map_pack.h"
+#include <stdexcept>
+#endif
 #include "building.h"
 #include "ccini.h"
 #include "cell.h"
@@ -401,6 +406,53 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 
 	if (NewINIFormat > 1) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		class PackedPlane final : public Pipe {
+		public:
+			MapPack::Buffer packed;
+			int Put(const void* data, int size) override { return packed.Append(data, size); }
+		};
+		// Consume each INI section once. The decompressed plane size, never
+		// the display resolution or Map.Array pitch, determines row offsets.
+		for (bool data : {false, true}) {
+			const char* name = data ? "OverlayDataPack" : "OverlayPack";
+			auto* section = ini.Find_Section(name);
+			if (!section) continue;
+			PackedPlane output;
+			Base64Pipe decoder(Base64Pipe::DECODE);
+			decoder.Put_To(output);
+			for (auto* row = section->EntryList.First(); row && row->Is_Valid(); row = row->Next()) {
+				decoder.Put(row->Value, int(strlen(row->Value)));
+				if (output.packed.Failed) break;
+			}
+			decoder.End();
+			if (output.packed.Bytes.empty() && !output.packed.Failed) continue;
+			std::vector<std::uint8_t> raw;
+			const int pitch = MapPack::DecodeOverlay(output.packed.Bytes, raw);
+			if (!pitch || output.packed.Failed) throw std::runtime_error(std::string("Invalid ") + name);
+			const int end = (std::min)(pitch, Map.PlayRect.Width + Map.PlayRect.Height);
+			for (int y = 1; y < end; ++y) {
+				for (int x = 1; x < end; ++x) {
+					const auto value = raw[y * pitch + x];
+					if (!data && (value == 255 || value >= OverlayTypes.Count())) continue;
+					const Cell cell(x, y);
+					if (!Map.In_Radar(cell)) continue;
+					auto& tile = Map[cell];
+					if (data) {
+						tile.OverlayData = value;
+						continue;
+					}
+					auto* type = OverlayTypes[value];
+					if (!type || (!type->Get_Image_Data() && !type->CellAnim) ||
+						(Session.Type != GAME_NORMAL && type->IsCrate)) continue;
+					const auto old = tile.OverlayData;
+					new OverlayClass(type, cell);
+					if (value == OVERLAY_BRIDGE1 || value == OVERLAY_BRIDGE2 ||
+						value == OVERLAY_BRIDGEHEAD21 || value == OVERLAY_BRIDGEHEAD22) tile.OverlayData = old;
+				}
+			}
+		}
+#else
 		BSurface temp_surface(640, 400, 2);
 		temp_surface.Fill(0);
 
@@ -465,6 +517,7 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 			temp_surface.Unlock();
 		}
 		temp_surface.Unlock();
+#endif
 	}
 	Process_Deferred_Deletion();
 }
@@ -475,6 +528,22 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 	ini.Clear(INI_NAME);
 	ini.Clear("OverlayPack");
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int pitch = MapPack::OverlaySide(Map.PlayRect.Width, Map.PlayRect.Height);
+	for (bool data : {false, true}) {
+		std::vector<std::uint8_t> raw(pitch * pitch, data ? 0 : 255);
+		for (int y = 1; y < pitch; ++y) {
+			for (int x = 1; x < pitch; ++x) {
+				if (const auto* tile = Map.Array[y * MAP_CELL_W + x])
+					raw[y * pitch + x] = data ? tile->OverlayData : std::uint8_t(tile->Overlay);
+			}
+		}
+		MapPack::Buffer packed;
+		if (!MapPack::EncodeOverlay(raw, packed) ||
+			!ini.Put_UUBlock(data ? "OverlayDataPack" : "OverlayPack", packed.Bytes.data(), int(packed.Bytes.size())))
+			throw std::runtime_error("Failed to write map overlays");
+	}
+#else
 	BufferPipe bpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height());
 	LCWPipe comppipe(LCWPipe::COMPRESS);
 
@@ -511,6 +580,7 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 		AlternateSurface->Unlock();
 	}
 	AlternateSurface->Unlock();
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005FD8F0

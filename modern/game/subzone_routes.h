@@ -12,19 +12,20 @@ struct Routes {
     struct Key {
         std::uint64_t generation;
         int movement;
-        short from[Levels], to[Levels];
+        int from[Levels], to[Levels];
         bool operator==(const Key&) const = default;
     };
     struct Entry {
         Key key{};
         int lengths[Levels]{};
-        unsigned short ids[Limit]{};
+        int ids[Limit]{};
     };
     Entry entries[Slots]{};
     std::uint64_t generation=1;
     void Invalidate() { ++generation; }
 
-    Key MakeKey(int movement, const short (&from)[Levels], const short (&to)[Levels]) const {
+    template<class Index>
+    Key MakeKey(int movement, const Index (&from)[Levels], const Index (&to)[Levels]) const {
         return {generation,movement,{from[0],from[1],from[2]},{to[0],to[1],to[2]}};
     }
     Entry& Slot(const Key& key) {

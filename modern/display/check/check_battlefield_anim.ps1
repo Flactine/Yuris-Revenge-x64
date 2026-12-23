@@ -9,7 +9,7 @@ param(
     [switch]$UseGameShaders,
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
         'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check', 'fogged_sprite_check',
-        'game_shroud_check', 'primitive_line_check', 'dx11_scene_planes_check')]
+        'large_map_check', 'game_shroud_check', 'primitive_line_check', 'dx11_scene_planes_check')]
     [string]$Fixture = 'battlefield_anim_check'
 )
 
@@ -94,7 +94,8 @@ if (!$UseGameShaders) { $arguments += 'd3dcompiler.lib' }
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }
-foreach ($device in 'warp', 'hardware') {
+$cases = if ($Fixture -eq 'large_map_check') { '400', '600', '200', '256' } else { 'warp', 'hardware' }
+foreach ($device in $cases) {
     if ($Fixture -eq 'dx11_scene_planes_check') { Write-Host "Running game scene publication on $device" }
     Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }

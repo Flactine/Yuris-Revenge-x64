@@ -47,7 +47,7 @@ class AStarClass
         // No pointer to a cell, house or unit is retained in a hierarchy.
         struct Hierarchy {
             static constexpr int HierCapacity = 10000;
-            static constexpr int HierPathCapacity = 500;
+            static constexpr int HierPathCapacity = MapLimits::Pitch;
 
             std::unique_ptr<AStarHierarchicalNode[]> HierNodePool{new AStarHierarchicalNode[HierCapacity]};
             PriorityQueueClass<AStarHierarchicalNode> Queue{HierCapacity + 1};
@@ -56,8 +56,8 @@ class AStarClass
             std::unique_ptr<int[]> HierOnPath[SUBZONE_COUNT];
             std::unique_ptr<int[]> HierOpened[SUBZONE_COUNT];
             std::unique_ptr<float[]> HierCosts[SUBZONE_COUNT];
-            DynamicVectorClass<unsigned int> HierBannedEdges[SUBZONE_COUNT];
-            unsigned short HierSubzonePath[SUBZONE_COUNT][HierPathCapacity];
+            DynamicVectorClass<SubzonePair> HierBannedEdges[SUBZONE_COUNT];
+            SubzoneIndex HierSubzonePath[SUBZONE_COUNT][HierPathCapacity];
             int HierSubzonePathCount[SUBZONE_COUNT]{};
             int HierNodeIndex = 0;
             Cell HierLastNodeCell{0, 0};
@@ -77,7 +77,7 @@ class AStarClass
             bool Search_Subzones(CellSubzoneStruct const& start, CellSubzoneStruct const& end,
                 int const* pass_table, Graph& graph);
             void Ban_Blocked_Subzone_Edges(FootClass const * foot);
-            bool Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level);
+            bool Subzone_Edge_Banned(unsigned int subzone1, unsigned int subzone2, int subzone_level);
             void Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, int subzone_level);
             void Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzone_level);
         };

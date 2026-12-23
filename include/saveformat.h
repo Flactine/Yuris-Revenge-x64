@@ -63,7 +63,8 @@ inline constexpr int Version = 55;
 // Directional sorties, capture timers, terrain transitions and extension counters.
 // Spectator sight tables, sonar and lift transitions.
 // Pending hub deadlines and their display durations share the host lifetime.
-inline constexpr unsigned int Layout = 0x64000057;
+// Larger house threat grids and full-width subzone IDs.
+inline constexpr unsigned int Layout = 0x64000058;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

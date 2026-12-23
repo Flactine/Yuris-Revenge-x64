@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "map_limits.h"
 #include <cstddef>
 #include <cstring>
 
@@ -28,8 +29,8 @@ inline bool Valid(const SideRecord& record)
     switch (record.type) {
     case SideType::Chat: return record.aux >= 0;
     case SideType::Place:
-        return record.aux >= -1 && record.aux < 3 && unsigned(record.x) < 512 * 256 &&
-            unsigned(record.y) < 512 * 256 && record.z >= -512 * 256 && record.z < 512 * 256;
+        return record.aux >= -1 && record.aux < 3 && unsigned(record.x) < MapLimits::Pitch * 256 &&
+            unsigned(record.y) < MapLimits::Pitch * 256 && record.z >= -MapLimits::Pitch * 256 && record.z < MapLimits::Pitch * 256;
     case SideType::Delete: case SideType::Text: return unsigned(record.aux) < 3;
     case SideType::Taunt:
         return unsigned(record.aux) <= 255 && (record.aux & 15) >= 1 && (record.aux & 15) <= 8;

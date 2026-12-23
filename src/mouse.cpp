@@ -431,6 +431,11 @@ HRESULT MouseClass::Load(IStream * stream)
 		Swizzle_Pointer(&PendingObject);
 		Swizzle_Pointer(&FollowingObjectPtr);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!MapLimits::Valid(PlayRect.Width, PlayRect.Height)) return STG_E_INVALIDHEADER;
+		const int stride = PlayRect.Width + PlayRect.Height + 1;
+		if (CellZoneCount != stride * stride || ZoneCount < 1 || ZoneCount > 0xfffe) return STG_E_INVALIDHEADER;
+#endif
 		Alloc_Cells();
 		Init_Cells();
 
@@ -456,7 +461,7 @@ HRESULT MouseClass::Load(IStream * stream)
 			int v = (1 << (i + 1));
 			SubzoneTracking[i].Clear();
 			SubzoneTracking[i].Set_Growth_Step((4 * PlayRect.Width * PlayRect.Height) / (v * v));
-			SUBZONE_CONNECTION_HASH_SET * connections = new SUBZONE_CONNECTION_HASH_SET(20, 256, SubzoneHash);
+			SUBZONE_CONNECTION_HASH_SET * connections = new SUBZONE_CONNECTION_HASH_SET(20, 256, SubzonePairHash);
 			SubzoneConnectionHashTable[i] = connections;
 		}
 

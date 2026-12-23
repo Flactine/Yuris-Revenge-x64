@@ -22,7 +22,7 @@ struct Snapshot {
     static constexpr unsigned Slots = 4096, Limit = 32768;
     struct Row { unsigned stamp; int id; unsigned short first, count; };
     struct Edge {
-        unsigned short SubzoneID, ParentSubzoneID;
+        int SubzoneID, ParentSubzoneID;
         unsigned char terrain;
         bool IsCrossBlock;
     };
@@ -72,13 +72,9 @@ struct Capture {
     {
         auto const& target = Map.SubzoneTracking[level][edge.SubzoneID];
         if (remaining) {
-            if (static_cast<unsigned>(edge.SubzoneID) > USHRT_MAX) {
-                remaining = 0;
-            } else {
-                data.edges[data.used++] = {static_cast<unsigned short>(edge.SubzoneID),
-                    target.ParentSubzoneID, static_cast<unsigned char>(target.Passability), edge.IsCrossBlock};
-                if (!--remaining) pending->stamp = data.stamp;
-            }
+            data.edges[data.used++] = {edge.SubzoneID, target.ParentSubzoneID,
+                static_cast<unsigned char>(target.Passability), edge.IsCrossBlock};
+            if (!--remaining) pending->stamp = data.stamp;
         }
         return target;
     }
@@ -163,7 +159,7 @@ struct Batch {
         if (std::this_thread::get_id() != ownerThread || active ||
             goals.size() < 3 || goals.size() > Max || stop.stop_requested() ||
             unsigned(zone) >= MZONE_COUNT || limit > Snapshot::Limit || ban.level >= SUBZONE_COUNT ||
-            ban.level < -1 || ban.from > USHRT_MAX || ban.to > USHRT_MAX || !out) return false;
+            ban.level < -1 || ban.from > INT_MAX || ban.to > INT_MAX || !out) return false;
         active = true;
         struct Release { bool& flag; ~Release() { flag = false; } } release{active};
         stats = {};

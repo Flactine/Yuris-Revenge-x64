@@ -843,7 +843,7 @@ static void SpawnReplayChecks()
         Replay::RecordSide(entry);
         entry.type = Replay::SideType::Place;
         entry.aux = 2;
-        entry.x = 131071;
+        entry.x = 800 * 256 - 1;
         entry.y = 256;
         entry.z = -123;
         Replay::RecordSide(entry);
@@ -900,7 +900,7 @@ static void SpawnReplayChecks()
         sideRoundTrip = chat.frame == 0 && chat.house == 7 && chat.aux == 2 &&
             chat.type == Replay::SideType::Chat && name[0] == L'N' && !name[23] &&
             text[0] == L'T' && !text[127] && place.type == Replay::SideType::Place &&
-            place.x == 131071 && place.y == 256 && place.z == -123 &&
+            place.x == 800 * 256 - 1 && place.y == 256 && place.z == -123 &&
             decoded.side[2].type == Replay::SideType::Delete &&
             decoded.side[3].type == Replay::SideType::Text &&
             decoded.side[4].type == Replay::SideType::Taunt && decoded.side[4].aux == 0xf8;
@@ -932,7 +932,7 @@ static void SpawnReplayChecks()
         invalidSide(sideRecord + 5, -1) && invalidSide(sideRecord + 9, -1) &&
         invalidSide(sideRecord + sizeof(Replay::SideRecord) + 9, 3) &&
         invalidSide(sideRecord + sizeof(Replay::SideRecord) + 9, -2) &&
-        invalidSide(sideRecord + sizeof(Replay::SideRecord) + 13, 131072) &&
+        invalidSide(sideRecord + sizeof(Replay::SideRecord) + 13, MapLimits::Pitch * 256) &&
         invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, 0) &&
         invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, 0x100),
         "side reader skips invalid frame, house, color, slot, coordinate and taunt without losing alignment");

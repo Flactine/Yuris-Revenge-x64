@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../map_limits.h"
 #include <algorithm>
 #include <cstdint>
 class TechnoClass;
@@ -29,7 +30,7 @@ using L = std::int64_t;
 struct Span { I lo, hi; };
 
 constexpr bool Valid(I x, I y) {
-    return x >= 0 && x < 512 && y >= 0 && y < 512;
+    return x >= 0 && x < MapLimits::Pitch && y >= 0 && y < MapLimits::Pitch;
 }
 
 // Inputs are validated; radius is capped at 723 before arithmetic.
@@ -43,7 +44,7 @@ constexpr Span Row(I cx, I cy, I r, I y) {
         if (m * m <= n) lo = m;
         else hi = m - 1;
     }
-    return {(std::max)(I{0}, cx - lo), (std::min)(I{511}, cx + lo)};
+    return {(std::max)(I{0}, cx - lo), (std::min)(I{(MapLimits::Pitch-1)}, cx + lo)};
 }
 
 template<class F>
@@ -66,7 +67,7 @@ bool Coverage(I cx, I cy, I r, F&& update, I delta) {
     if (!Valid(cx, cy) || r < 0) return false;
     if (delta == 0) return true;
     r = (std::min)(r, I{723});
-    for (I y = (std::max)(I{0}, cy - r); y <= (std::min)(I{511}, cy + r); ++y)
+    for (I y = (std::max)(I{0}, cy - r); y <= (std::min)(I{(MapLimits::Pitch-1)}, cy + r); ++y)
         Emit(Row(cx, cy, r, y), y, update, L{delta});
     return true;
 }
@@ -78,7 +79,7 @@ bool Move(I ox, I oy, I nx, I ny, I r, F&& update, I delta) {
     if (!Valid(ox, oy) || !Valid(nx, ny) || r < 0) return false;
     if (delta == 0 || (ox == nx && oy == ny) || r >= 723) return true;
     const I first = (std::max)(I{0}, (std::min)(oy, ny) - r);
-    const I last = (std::min)(I{511}, (std::max)(oy, ny) + r);
+    const I last = (std::min)(I{(MapLimits::Pitch-1)}, (std::max)(oy, ny) + r);
     for (I y = first; y <= last; ++y) {
         const Span a = Row(ox, oy, r, y), b = Row(nx, ny, r, y);
         Difference(a, b, y, update, -L{delta});
@@ -91,7 +92,7 @@ template<class Surface, class Travel>
 constexpr bool FindSurface(std::int32_t x, std::int32_t y,
                     std::int32_t& tx, std::int32_t& ty,
                     Surface&& canSurface, Travel&& canTravel) {
-    if (x < 0 || x > 511 || y < 0 || y > 511) return false;
+    if (x < 0 || x > (MapLimits::Pitch-1) || y < 0 || y > (MapLimits::Pitch-1)) return false;
     // Grid-step distance; cardinal directions precede diagonals, positive first.
     constexpr std::int32_t dx[8]{1, 0, -1, 0, 1, -1, -1, 1};
     constexpr std::int32_t dy[8]{0, 1, 0, -1, 1, 1, -1, -1};
@@ -101,7 +102,7 @@ constexpr bool FindSurface(std::int32_t x, std::int32_t y,
         for (std::int32_t d = 0; d < 8; ++d) {
             if (blocked[d]) continue;
             const std::int32_t nx = x + dx[d] * r, ny = y + dy[d] * r;
-            if (nx < 0 || nx > 511 || ny < 0 || ny > 511 ||
+            if (nx < 0 || nx > (MapLimits::Pitch-1) || ny < 0 || ny > (MapLimits::Pitch-1) ||
                 !canTravel(nx, ny)) {
                 blocked[d] = true;
                 continue;

@@ -620,7 +620,7 @@ int main(int argc, char** argv) {
     s.Include(63,64,false);
     {
         struct Tile { bool IsMapped = true, IsFogMapped = true; } tile;
-        struct Grid { std::vector<Tile*> Array; } grid{std::vector<Tile*>(512 * 512, &tile)};
+        struct Grid { std::vector<Tile*> Array; } grid{std::vector<Tile*>(MapLimits::Pitch * MapLimits::Pitch, &tile)};
         const XY c{64,65}, adjacent{63,64}, distant{200,200};
         auto seed = [&](XY pos) { return s.open.FullyMapped(grid, pos, &tile, 12); };
         CHECK(seed(c) && seed(distant));
@@ -636,20 +636,20 @@ int main(int argc, char** argv) {
         s.BeginMap();
         CHECK(!s.open.Known(c,12));
     }
-    for (int y = 0; y < 512; ++y)
-        for (int x = 0; x < 512; ++x) s.Include(x,y,x == y);
+    for (int y = 0; y < MapLimits::Pitch; ++y)
+        for (int x = 0; x < MapLimits::Pitch; ++x) s.Include(x,y,x == y);
     int count = 0;
     s.ForEach(s.pending,[&](int x, int y) { count += x == y; });
-    CHECK(count == 512);
+    CHECK(count == MapLimits::Pitch);
     std::vector<unsigned> actual;
     auto collect = [&](int x, int y) { actual.push_back(s.Key(x,y)); };
     s.ForEach(s.shadow,collect);
-    CHECK(actual.size() == 512*512 && std::is_sorted(actual.begin(), actual.end()));
+    CHECK(actual.size() == MapLimits::Pitch*MapLimits::Pitch && std::is_sorted(actual.begin(), actual.end()));
     actual.clear();
     s.ForEach(s.shadow,collect);
     CHECK(actual.empty());
     for (int i = 0; i < 10; ++i) s.Changed(XY{63,65});
-    s.Changed(XY{511,511});
+    s.Changed(XY{MapLimits::Pitch-1,MapLimits::Pitch-1});
     s.Changed(XY{0,0});
     s.ForEach(s.shadow,collect);
     CHECK(actual.size() == 17 && std::is_sorted(actual.begin(), actual.end()));
@@ -660,10 +660,10 @@ int main(int argc, char** argv) {
         if (x == 63) {
             s.Pending(XY{62,66});
             s.Pending(XY{64,64});
-            s.Pending(XY{511,511});
+            s.Pending(XY{MapLimits::Pitch-1,MapLimits::Pitch-1});
         }
     });
-    CHECK(actual.size() == 3 && actual.back() == s.Key(511,511));
+    CHECK(actual.size() == 3 && actual.back() == s.Key(MapLimits::Pitch-1,MapLimits::Pitch-1));
     actual.clear();
     s.ForEach(s.pending,collect);
     CHECK(actual.size() == 1 && actual.front() == s.Key(62,66));

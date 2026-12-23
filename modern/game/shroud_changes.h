@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #pragma once
+#include "map_limits.h"
 #include <bit>
 #include <cstdint>
 #include <cstring>
 
 namespace ShroudChanges {
+inline constexpr int Pitch = MapLimits::Pitch;
 // Match MapClass::operator[]'s linear index, including row crossings.
 // The slow path also updates InvalidCell.CellID for absent/invalid cells.
 template<int Pitch, int Total, class Map, class Cell>
@@ -23,9 +25,12 @@ inline auto& ShadowTile(Map& map, const Cell& cell)
 // leaves marks behind it for the next tick, just like the original sweep.
 struct Mask {
     using Word = std::uint64_t;
-    Word bits[8192]{};
-    Word blocks[128]{};
-    Word roots[2]{};
+    static constexpr unsigned Words = 2 * Pitch * Pitch / 64;
+    static constexpr unsigned Blocks = (Words + 63) / 64;
+    static constexpr unsigned Roots = (Blocks + 63) / 64;
+    Word bits[Words]{};
+    Word blocks[Blocks]{};
+    Word roots[Roots]{};
 
     void Set(unsigned key) {
         const unsigned word = key >> 6, block = word >> 6;
@@ -37,7 +42,7 @@ struct Mask {
 
     template<class Visit>
     void Drain(Visit visit) {
-        for (unsigned r = 0; r < 2; ++r) {
+        for (unsigned r = 0; r < Roots; ++r) {
             Word available = roots[r];
             while (available) {
                 unsigned b = r * 64 + std::countr_zero(available);
@@ -70,7 +75,8 @@ struct OpenSight {
         int frame;
         unsigned generation;
     };
-    Block rows[512 * 8]{};
+    static constexpr int Stride = Pitch / 64;
+    Block rows[Pitch * Stride]{};
     unsigned generation = 1;
 
     void Reset() {
@@ -81,33 +87,33 @@ struct OpenSight {
     }
     template<class Cell>
     void ForgetAround(Cell c) {
-        if (unsigned(c.X) >= 512 || unsigned(c.Y) >= 512) { Reset(); return; }
+        if (unsigned(c.X) >= Pitch || unsigned(c.Y) >= Pitch) { Reset(); return; }
         // Evict at most two whole words per affected row, including at x=63/64.
         const int left = c.X == 0 ? 0 : (c.X - 1) >> 6;
-        const int right = c.X == 511 ? 7 : (c.X + 1) >> 6;
+        const int right = c.X == Pitch - 1 ? Stride - 1 : (c.X + 1) >> 6;
         auto clear = [&](int y) {
-            rows[y * 8 + left].bits = rows[y * 8 + right].bits = 0;
+            rows[y * Stride + left].bits = rows[y * Stride + right].bits = 0;
         };
         if (c.Y) clear(c.Y - 1);
         clear(c.Y);
-        if (c.Y < 511) clear(c.Y + 1);
+        if (c.Y < Pitch - 1) clear(c.Y + 1);
     }
     template<class Cell>
     bool Known(Cell c, int frame) const {
-        if (unsigned(c.X - 1) >= 510 || unsigned(c.Y - 1) >= 510) return false;
-        const auto& b = rows[c.Y * 8 + (c.X >> 6)];
+        if (unsigned(c.X - 1) >= Pitch - 2 || unsigned(c.Y - 1) >= Pitch - 2) return false;
+        const auto& b = rows[c.Y * Stride + (c.X >> 6)];
         return b.frame == frame && b.generation == generation && ((b.bits >> (c.X & 63)) & 1);
     }
     template<class Map, class Cell, class Tile>
     bool FullyMapped(Map& map, Cell c, const Tile* center, int frame) {
-        if (unsigned(c.X - 1) >= 510 || unsigned(c.Y - 1) >= 510) return false;
-        const auto* p = &map.Array[c.Y * 512 + c.X];
+        if (unsigned(c.X - 1) >= Pitch - 2 || unsigned(c.Y - 1) >= Pitch - 2) return false;
+        const auto* p = &map.Array[c.Y * Pitch + c.X];
         if (!center || p[0] != center || !center->IsMapped || !center->IsFogMapped) return false;
         if (Known(c, frame)) return true;
         const auto open = [](const auto* t) { return t && t->IsMapped && t->IsFogMapped; };
-        if (!(open(p[-513]) && open(p[-512]) && open(p[-511]) && open(p[-1]) &&
-              open(p[1]) && open(p[511]) && open(p[512]) && open(p[513]))) return false;
-        auto& b = rows[c.Y * 8 + (c.X >> 6)];
+        if (!(open(p[-Pitch - 1]) && open(p[-Pitch]) && open(p[1 - Pitch]) && open(p[-1]) &&
+              open(p[1]) && open(p[Pitch - 1]) && open(p[Pitch]) && open(p[Pitch + 1]))) return false;
+        auto& b = rows[c.Y * Stride + (c.X >> 6)];
         if (b.frame != frame || b.generation != generation) b = {0, frame, generation};
         b.bits |= std::uint64_t{1} << (c.X & 63);
         return true;
@@ -119,7 +125,7 @@ struct State {
     Mask valid, pending, shadow;
     bool ready = false;
 
-    static unsigned Key(int x, int y) { return (x + y) * 512 + x; }
+    static unsigned Key(int x, int y) { return (x + y) * Pitch + x; }
     void Invalidate() { open.Reset(); ready = false; }
     // Action 51 rewrites mapped bits even without a shroud counter crossing.
     // The map diamond and pending counter transitions are still valid.
@@ -143,25 +149,25 @@ struct State {
     template<class Cell>
     void Pending(Cell c) {
         if (!ready) return;
-        if (unsigned(c.X) >= 512 || unsigned(c.Y) >= 512) { Invalidate(); return; }
+        if (unsigned(c.X) >= Pitch || unsigned(c.Y) >= Pitch) { Invalidate(); return; }
         pending.Set(Key(c.X,c.Y));
     }
     template<class Cell>
     void Changed(Cell c) {
         open.ForgetAround(c);
         if (!ready) return;
-        if (unsigned(c.X) >= 512 || unsigned(c.Y) >= 512) { Invalidate(); return; }
+        if (unsigned(c.X) >= Pitch || unsigned(c.Y) >= Pitch) { Invalidate(); return; }
         // The lookup at a map edge shares InvalidCell with other edges.
         const unsigned key = Key(c.X,c.Y);
         if (!valid.Has(key)) { Invalidate(); return; }
         for (int y = c.Y - 1; y <= c.Y + 1; ++y)
             for (int x = c.X - 1; x <= c.X + 1; ++x)
-                if (unsigned(x) < 512 && unsigned(y) < 512) shadow.Set(Key(x,y));
+                if (unsigned(x) < Pitch && unsigned(y) < Pitch) shadow.Set(Key(x,y));
     }
     template<class Visit>
     void ForEach(Mask& dirty, Visit visit) {
         dirty.Drain([&](unsigned k) {
-            if (valid.Has(k)) visit(int(k & 511), int(k >> 9) - int(k & 511));
+            if (valid.Has(k)) visit(int(k % Pitch), int(k / Pitch) - int(k % Pitch));
         });
     }
 };

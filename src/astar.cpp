@@ -420,7 +420,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 			const bool visited = Is_Visited(0, base_level, node_index);
 			if (visited && working_node->MovementCost + 1.009 >
 					(base_level ? RegularMovementCosts[node_index] : RegularBridgeMovementCosts[node_index])) continue;
-			short subzone_id = 0;
+			SubzoneIndex subzone_id = 0;
 			if (with_hs) {
 				const int zone_index = same_grid ? node_index : Map.Get_Cell_Zone_Index(neighbor_id);
 				subzone_id = Map.CellSubzones[zone_index].SubzoneID[SUBZONE_FINE];
@@ -1999,13 +1999,13 @@ void AStarClass::Ban_Blocked_Subzone_Edges(FootClass const * foot)
 	CellSubzoneStruct & subzone = Map.CellSubzones[Map.Get_Cell_Zone_Index(HierLastNodeCell)];
 
 	for (int subzone_level = 0; subzone_level < SUBZONE_COUNT; subzone_level++) {
-		unsigned short from_subzone = subzone.SubzoneID[subzone_level];
-		DynamicVectorClass<unsigned short> to_subzones;
+		SubzoneIndex from_subzone = subzone.SubzoneID[subzone_level];
+		DynamicVectorClass<SubzoneIndex> to_subzones;
 		to_subzones.Clear();
 
 		if (Map.Build_Reachable_Subzones(&Map[HierLastNodeCell], subzone_level, to_subzones, foot)) {
 			CellSubzoneStruct & last_subzone = Map.CellSubzones[Map.Get_Cell_Zone_Index(HierLastNodeCell)];
-			unsigned int subzone_id = (unsigned short)last_subzone.SubzoneID[subzone_level];
+			unsigned int subzone_id = (SubzoneIndex)last_subzone.SubzoneID[subzone_level];
 			Ban_Neighborhood_Subzone_Edges(subzone_id, subzone_level);
 			continue;
 		}
@@ -2018,7 +2018,7 @@ void AStarClass::Ban_Blocked_Subzone_Edges(FootClass const * foot)
 
 // FUNCTION: GAMEMD 0x0042CEB0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-bool AStarClass::Hierarchy::Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level)
+bool AStarClass::Hierarchy::Subzone_Edge_Banned(unsigned int subzone1, unsigned int subzone2, int subzone_level)
 #else
 bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level)
 #endif
@@ -2026,9 +2026,9 @@ bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short sub
 	if (subzone2 < subzone1) {
 		swap(subzone1, subzone2);
 	}
-	unsigned int edge = subzone2 | (static_cast<unsigned>(subzone1) << 16);
+	SubzonePair edge = Pack_Subzones(subzone1, subzone2);
 
-	DynamicVectorClass<unsigned int> & edges = HierBannedEdges[subzone_level];
+	DynamicVectorClass<SubzonePair> & edges = HierBannedEdges[subzone_level];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	return PathEdges::Contains(edges, edge);
 #else
@@ -2052,7 +2052,7 @@ void AStarClass::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, 
 		if (subzone2 < subzone1) {
 			swap(subzone2, subzone1);
 		}
-		unsigned int edge = subzone2 | (static_cast<unsigned>(subzone1) << 16);
+		SubzonePair edge = Pack_Subzones(subzone1, subzone2);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		PathEdges::Ban(HierBannedEdges[subzone_level], edge);
 #else
@@ -2088,8 +2088,8 @@ void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzon
 	if (path_index == -1) {
 		IsHSEnabled = false;
 	} else {
-		unsigned short path_node;
-		unsigned short path_neighbor;
+		SubzoneIndex path_node;
+		SubzoneIndex path_neighbor;
 		if (path_index == path_count - 1) {
 			path_node = HierSubzonePath[subzone_level][path_index];
 			path_neighbor = HierSubzonePath[subzone_level][path_index - 1];
@@ -2104,7 +2104,7 @@ void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzon
 		DynamicVectorClass<SubzoneConnectionStruct> & neighbor_conn = Map.SubzoneTracking[subzone_level][path_neighbor].Connections;
 
 		for (j = node_conn.Count() - 1; j >= 0; j--) {
-			unsigned short common_subzone = node_conn[j].SubzoneID;
+			SubzoneIndex common_subzone = node_conn[j].SubzoneID;
 			if (common_subzone != path_neighbor) {
 				for (i = neighbor_conn.Count() - 1; i >= 0; i--) {
 					if (neighbor_conn[i].SubzoneID == common_subzone) {

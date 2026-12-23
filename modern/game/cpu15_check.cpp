@@ -71,7 +71,7 @@ struct Grid {
                 if (y) link(i - width);
             }
             for (int i = 0; i < Width * Width; ++i)
-                cells[i].SubzoneID[level] = short(((i / Width) >> level) * width + ((i % Width) >> level));
+                cells[i].SubzoneID[level] = SubzoneIndex(((i / Width) >> level) * width + ((i % Width) >> level));
         }
     }
 
@@ -88,7 +88,7 @@ struct Grid {
 
 struct Trace : Answer {
     int lengths[SUBZONE_COUNT];
-    unsigned short path[SUBZONE_COUNT][Work::HierPathCapacity];
+    SubzoneIndex path[SUBZONE_COUNT][Work::HierPathCapacity];
 
     void Save(Work const& work, int result) noexcept
     {
@@ -103,7 +103,7 @@ struct Trace : Answer {
         REQUIRE(distance == other.distance);
         for (int l = 0; l < SUBZONE_COUNT; ++l) {
             REQUIRE(lengths[l] == other.lengths[l]);
-            REQUIRE(!std::memcmp(path[l], other.path[l], lengths[l] * sizeof(unsigned short)));
+            REQUIRE(!std::memcmp(path[l], other.path[l], lengths[l] * sizeof(SubzoneIndex)));
         }
     }
 };

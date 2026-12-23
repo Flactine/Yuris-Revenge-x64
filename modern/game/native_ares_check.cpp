@@ -122,7 +122,7 @@ void CheckHoverCliffs() {
  auto& loco=Make<HoverLocomotionClass>();
  auto& from=Make<CellClass>();auto& next=Make<CellClass>();
  const Cell origin(10,10);const Cell east(11,10);
- Map.Array[10+512*10]=&from;Map.Array[11+512*10]=&next;
+ Map.Array[10+MAP_CELL_W*10]=&from;Map.Array[11+MAP_CELL_W*10]=&next;
  from.CellID=origin;next.CellID=east;from.Height=0;next.Height=4;
  Rule->HoverHeight=120;Rule->HoverBob=0.1;Rule->HoverDampen=0.9;Rule->Gravity=1;
  foot.ID=0;Frame=0;
@@ -176,7 +176,7 @@ void CheckHoverCliffs() {
  prepare(COORD_NONE,false);
  for(int i=0;i<240;++i) {Frame=i;NativeAresHoverCheck::Tick(loco);}
  Check(foot.Get_Height_AGL()<Rule->HoverHeight+LEVEL_LEPTON_H/4,"hover repeated blocked ticks cannot accumulate cliff-climbing height");
- Map.Array[10+512*10]=nullptr;Map.Array[11+512*10]=nullptr;Frame=0;
+ Map.Array[10+MAP_CELL_W*10]=nullptr;Map.Array[11+MAP_CELL_W*10]=nullptr;Frame=0;
 }
 void __cdecl Detach_This_From_All(AbstractClass const*, bool);
 void CheckAircraftPartitioner() {
@@ -286,7 +286,7 @@ int main() {
  Rule->VeteranRatio=10; Rule->VeteranCap=2;
  auto& house=Make<HouseClass>(); auto& ht=Make<HouseTypeClass>();
  house.Class=&ht; PlayerPtr=&house;Session.Type=GAME_SKIRMISH;
- auto** cells=new CellClass*[512*512]{}; Map.Array.Resize(512*512,cells);
+ auto** cells=new CellClass*[MAP_CELL_TOTAL]{}; Map.Array.Resize(MAP_CELL_TOTAL,cells);
  CheckAircraftPartitioner();
  CheckBrightBloom();
  CheckHoverCliffs();
@@ -326,7 +326,7 @@ int main() {
  ut.Defence.Unsellable=-1; bt.Fort.UnitSell=-1; building.IsInLimbo=true;
  Check(!unit.Can_Demolish(),"stale link to removed dock cannot sell unit");
  building.IsInLimbo=false;
- Check(Map.Cell_Region(Cell(-1,4))==-1 && Map.Cell_Region(Cell(512,4))==-1,"invalid threat cells rejected");
+ Check(Map.Cell_Region(Cell(-1,4))==-1 && Map.Cell_Region(Cell(MAP_CELL_W,4))==-1,"invalid threat cells rejected");
  Check(Map.GetThreatPosed(Cell(-1,-1),&house)==0 && Map.GetThreatPosed(Cell(5,5),nullptr)==0,"invalid threat read");
  house.Adjust_Threat(-1,100); house.Adjust_Threat(MAP_TOTAL_REGIONS,100);
  house.Adjust_Threat(MAP_REGION_WIDTH-1,100);

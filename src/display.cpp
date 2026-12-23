@@ -919,7 +919,7 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Always apply the counter transition above, even for overlapping sight disks.
-	static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512);
+	static_assert(MAP_CELL_W == ShroudChanges::Pitch && MAP_CELL_H == ShroudChanges::Pitch);
 	if (!changed && (!Scen->Special.IsFogOfWar || !cellptr->IsFogged) && cellptr->ShadowFrame == -1 && cellptr->FogFrame == -1 &&
 		ShroudChanges::state.open.FullyMapped(Map, cell, cellptr, Frame)) {
 		cellptr->IsVisible = true;
