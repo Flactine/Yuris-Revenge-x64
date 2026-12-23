@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "view_cull.h"
+#include "ground_view.h"
+#include "ares_layer.h"
 #include <algorithm>
 #include <cstdio>
 #include <vector>
@@ -7,8 +9,100 @@
 using namespace YR::Display;
 #define CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #condition); return 1; } } while (false)
 
+static int CheckGroundView()
+{
+    GroundView view;
+    CHECK(!view.Begin(255, 0, 0, 1000, 1000) && !view.Active());
+    CHECK(view.Begin(257, 0, 0, 1000, 1000));
+    CHECK(!view.Contains(-2049, 10) && view.Contains(-2048, 10));
+    CHECK(view.Contains(100, 3047) && !view.Contains(100, 3048));
+    view.Exclude(0);
+    view.Exclude(64);
+    CHECK(!view.Begin(257, 2048, -2048, 1000, 1000));
+    CHECK(view.Next(0) == 1 && view.Next(64) == 65);
+    view.Move(-2049, 0, 3048, 0);
+    CHECK(view.Active());
+    view.Move(3048, 0, 400, 200);
+    CHECK(!view.Active() && view.Next(0) == 0);
+    CHECK(view.Begin(257, 0, 0, 1000, 1000));
+    view.Exclude(0);
+    CHECK(view.Begin(257, 2049, 0, 1000, 1000) && view.Next(0) == 0);
+    CHECK(!view.Begin(257, 2049, 0, 999, 1000));
+    CHECK(view.Begin(256, 2049, 0, 999, 1000));
+    view.Reset();
+    CHECK(!view.Active());
+
+    // Exercise the same swaps as the live, partially ordered ground layer.
+    struct Item { int key; int Sort_Y() const { return key; } };
+    Item data[257];
+    Item* order[257];
+    view.Begin(256, 0, 0, 100, 100);
+    for (int i = 0; i < 256; ++i) {
+        order[i] = &data[i];
+        data[i].key = i ? i : 999;
+        if (i) view.Exclude(i);
+    }
+    AresLayer::Reorder(order, 256, [&](int i) { view.SwapAdjacent(i); });
+    CHECK(view.Next(0) == 255 && order[255] == &data[0]);
+    data[256].key = 63;
+    const int slot = AresLayer::Insert(order, 256, &data[256]);
+    view.Insert(slot, 256);
+    CHECK(slot == 63 && view.Next(0) == slot && view.Next(slot + 1) == 256);
+    view.Erase(63, 257);
+    CHECK(view.Next(0) == 255);
+    view.Erase(-1, 256);
+    CHECK(!view.Active());
+
+    // Differential test against an explicit slot vector, including insert
+    // and delete at word boundaries and same-size replacements.
+    std::vector<unsigned char> oracle(512, 1);
+    view.Begin(512, 0, 0, 1024, 768);
+    for (int i = 0; i < 512; ++i) view.Exclude(i);
+    CHECK(view.Next(0) == 512);
+    unsigned seed = 123;
+    auto random = [&]() { return seed = seed * 1664525u + 1013904223u; };
+    for (int step = 0; step < 10000; ++step) {
+        int n = int(oracle.size());
+        int i = int((random() >> 8) % n);
+        switch (step % 5) {
+        case 0:
+            if (step % 10 == 0) i = n;
+            view.Insert(i, n);
+            oracle.insert(oracle.begin() + i, 0);
+            break;
+        case 1:
+            view.Erase(i, n);
+            oracle.erase(oracle.begin() + i);
+            break;
+        case 2:
+            if (i == n - 1) --i;
+            view.SwapAdjacent(i);
+            std::swap(oracle[i], oracle[i + 1]);
+            break;
+        default:
+            view.Exclude(i);
+            oracle[i] = 1;
+        }
+        n = int(oracle.size());
+        CHECK(view.Matches(n));
+        int next = n;
+        for (int j = n - 1; j >= 0; --j) {
+            if (!oracle[j]) next = j;
+            CHECK(view.Next(j) == next);
+        }
+    }
+    CHECK(view.Begin(65536, 0, 0, 1024, 768));
+    view.Exclude(65535);
+    CHECK(view.Next(65535) == 65536);
+    view.Insert(0, 65536);
+    CHECK(!view.Active() && !view.Begin(65537, 0, 0, 1024, 768));
+    std::puts("Ground view movement, order and 10000 slot changes passed");
+    return 0;
+}
+
 int main()
 {
+    CHECK(CheckGroundView() == 0);
     // Transparent canvas margins are not part of the clipped frame.
     CHECK(!FrameInView(-12, 0, 12, 30, 64, 48));
     CHECK(!FrameInView(0, -30, 12, 30, 64, 48));

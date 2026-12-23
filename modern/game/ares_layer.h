@@ -8,8 +8,8 @@ namespace AresLayer {
 
 // Preserve the game's single, stable pass. The right-hand slot of each
 // comparison is the left-hand slot of the next, even when we swapped it.
-template<class T>
-void Reorder(T** items, int count)
+template<class T, class Swapped>
+void Reorder(T** items, int count, Swapped swapped)
 {
     if (count < 2) return;
     T* left = items[0];
@@ -20,6 +20,7 @@ void Reorder(T** items, int count)
         if (next < key) {
             items[i - 1] = right;
             items[i] = left;
+            swapped(i - 1);
         } else {
             left = right;
             key = next;
@@ -27,10 +28,16 @@ void Reorder(T** items, int count)
     }
 }
 
+template<class T>
+void Reorder(T** items, int count)
+{
+    Reorder(items, count, [](int) {});
+}
+
 // Movement can leave inversions between passes. A binary search would
 // change which objects are drawn in front. The caller reserved one slot.
 template<class T>
-void Insert(T** items, int count, T* object)
+int Insert(T** items, int count, T* object)
 {
     int i = 0;
     if (count) {
@@ -40,6 +47,7 @@ void Insert(T** items, int count, T* object)
             std::memmove(items + i + 1, items + i, (count - i) * sizeof(T*));
     }
     items[i] = object;
+    return i;
 }
 
 }

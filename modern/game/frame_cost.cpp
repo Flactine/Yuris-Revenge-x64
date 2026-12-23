@@ -71,7 +71,7 @@ constexpr const char* counters[] = {
     "terrain_pressure", "terrain_compactions", "terrain_commands", "terrain_growth", "terrain_rows", "terrain_words",
     "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words",
     "peak_other_rtti", "peak_other_us", "indexed_depth_queued", "raster_row_bytes",
-    "foreground_bypassed", "shroud_checks", "shroud_culls"
+    "foreground_bypassed", "shroud_checks", "shroud_culls", "ground_view_rebuilds", "ground_view_skipped"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 // The optional extension log shares timestamps with the independent CSV capture.

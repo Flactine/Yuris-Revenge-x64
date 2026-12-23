@@ -114,6 +114,7 @@
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #include "game/view_cull.h"
+#include "game/ground_view.h"
 #include <vector>
 #endif
 #include <wchar.h>
@@ -3222,6 +3223,19 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 	}
 }
 
+// Only rejected ground slots need a second comparison against the wider
+// retention zone. Animations use Center_Coord and bypass this index.
+static inline bool In_Object_View(Rect const & view, Coord const & position, int layer, int index)
+{
+	if (view.Is_Point_Within(Point2D(position.X, position.Y))) return true;
+#if defined(YR_X64_DX11)
+	auto& ground = YR::Display::groundView;
+	if (layer == LAYER_GROUND && ground.Active() && !ground.Contains(position.X, position.Y))
+		ground.Exclude(index);
+#endif
+	return false;
+}
+
 // FUNCTION: GAMEMD 0x006D8DB0
 void Tactical::Draw_Objects(bool forced)
 {
@@ -3241,13 +3255,30 @@ void Tactical::Draw_Objects(bool forced)
 #endif
 
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
+#if defined(YR_X64_DX11)
+		auto& ground = YR::Display::groundView;
+		if (layer == LAYER_GROUND && ground.Begin(DisplayClass::Layer[layer].Count(),
+			view.X, view.Y, view.Width, view.Height)) FrameCost::Add(FrameCost::GroundViewRebuilds);
+		const bool skip = layer == LAYER_GROUND && ground.Populated();
+		unsigned skipped = 0;
+#endif
 		for (int index = 0; index < DisplayClass::Layer[layer].Count(); index++) {
+#if defined(YR_X64_DX11)
+			if (skip) {
+				const int next = ground.Next(index);
+				if (next != index) {
+					skipped += next - index;
+					index = next;
+					if (index >= DisplayClass::Layer[layer].Count()) break;
+				}
+			}
+#endif
 			ObjectClass * obj = DisplayClass::Layer[layer][index];
 			obj->IsVisible = false;
 
 			if (obj->Is_Foot()) {
 				position = obj->PositionCoord;
-				if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
+				if (In_Object_View(view, position, layer, index)) {
 					obj->Destination_Coord();
 					if (Scen->Special.IsFogOfWar && Map.Is_Fogged(position)) {
 						continue;
@@ -3272,7 +3303,7 @@ void Tactical::Draw_Objects(bool forced)
 				}
 			} else if (obj->Is_Techno()) {
 				position = obj->PositionCoord;
-				if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
+				if (In_Object_View(view, position, layer, index)) {
 					obj->IsVisible = true;
 #if defined(YR_X64_DX11)
 					foreground.Add(index);
@@ -3303,7 +3334,7 @@ void Tactical::Draw_Objects(bool forced)
 						if (!YR::Display::sunLight.shadows || !DrawShapeShadows ||
 							YR::Display::sunLight.opacity<=0 || !obj->IsDown || obj->IsInLimbo || obj->Is_Inactive()) continue;
 						position=obj->PositionCoord;
-						if (!view.Is_Point_Within(Point2D(position.X,position.Y)) ||
+						if (!In_Object_View(view, position, layer, index) ||
 							Map[obj->Get_Cell()].Is_Shrouded() || Map.Is_Fogged(position)) continue;
 						Point2D point;
 						Coord_To_Pixel(terrain->Render_Coord(),point);
@@ -3316,7 +3347,7 @@ void Tactical::Draw_Objects(bool forced)
 #endif
 					if (((TerrainClass *)obj)->Is_Animating()) {
 						position = obj->PositionCoord;
-						if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
+						if (In_Object_View(view, position, layer, index)) {
 							if (Map.Is_Fogged(position)) {
 								continue;
 							}
@@ -3329,7 +3360,7 @@ void Tactical::Draw_Objects(bool forced)
 					}
 				} else {
 					position = obj->PositionCoord;
-					if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
+					if (In_Object_View(view, position, layer, index)) {
 						Point2D pixel;
 						if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
 							obj->IsVisible = true;
@@ -3347,6 +3378,7 @@ void Tactical::Draw_Objects(bool forced)
 		}
 
 #if defined(YR_X64_DX11)
+		if (skipped) FrameCost::Add(FrameCost::GroundViewSkipped, skipped);
 		foreground.Finish(layer, DisplayClass::Layer[layer].Count());
 #endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)

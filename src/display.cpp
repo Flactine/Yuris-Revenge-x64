@@ -22,6 +22,7 @@
 #include "game/map_pack.h"
 #if defined(YR_X64_DX11)
 #include "game/view_cull.h"
+#include "game/ground_view.h"
 #endif
 #include "b64pipe.h"
 #include <stdexcept>
@@ -294,6 +295,9 @@ void DisplayClass::Init_Clear(void)
 	IsSellMode = false;
 	IsPowerMode = false;
 
+#if defined(YR_X64_DX11)
+	YR::Display::groundView.Reset();
+#endif
 	for (LayerType layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		Layer[layer].Init();
 	}
@@ -727,12 +731,22 @@ void DisplayClass::Remove(ObjectClass const * object)
 		if (object->Layer != LAYER_NONE) {
 #if defined(YR_X64_DX11)
 			++YR::Display::displayLayerRevision;
-#endif
+			// Delete normally looks up this slot itself. Share that lookup
+			// with the ground index and keep the original first-match rule.
+			auto& layer = Layer[object->Layer];
+			const int slot = layer.ID(const_cast<ObjectClass*>(object));
+			if (slot >= 0 && layer.Delete_Index(slot)) {
+				if (object->Layer == LAYER_GROUND) YR::Display::groundView.Erase(slot, layer.Count() + 1);
+#else
 			if (Layer[object->Layer].Delete((ObjectClass *)object)) {
+#endif
 				((ObjectClass *)object)->Layer = LAYER_NONE;
 			}
 
 			if (object->Layer != LAYER_NONE) {
+#if defined(YR_X64_DX11)
+				YR::Display::groundView.Reset();
+#endif
 				for (int l = LAYER_FIRST; l < LAYER_COUNT; l++) {
 					while (Layer[l].Delete((ObjectClass *)object)) { }
 				}
@@ -3505,6 +3519,9 @@ LRESULT DisplayClass::Windows_Message_Proc(HWND hWnd, UINT Msg, WPARAM wParam, L
 // FUNCTION: GAMEMD 0x004AE6F0
 HRESULT DisplayClass::Load(IStream * stream)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::groundView.Reset();
+#endif
 	HRESULT result = S_OK;
 	for (LayerType layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		result = Layer[layer].Load(stream);

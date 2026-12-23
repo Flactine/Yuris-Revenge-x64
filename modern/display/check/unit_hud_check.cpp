@@ -35,6 +35,7 @@
 #include "unittype.h"
 #include <string>
 #include "game/gpu_sprite_test.h"
+#include "game/ground_view.h"
 
 extern Rect TacticalDimensions;
 extern const char Keys[];
@@ -431,6 +432,46 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     vehicle.Cargo.Attach(&passenger);
     vehicle.body = reinterpret_cast<const ShapeSet*>(&rle.file);
     scene.Check("body, elite, selection, yellow HP, passenger", vehicle, {58, 46}, 14, {.world = true});
+    {
+        // The same offscreen fixture fills several whole mask words without
+        // allocating hundreds of game objects. Only the moving slot is unique.
+        auto& layer = DisplayClass::Layer[LAYER_GROUND];
+        HudFoot<UnitClass> distant;
+        distant.Class = &type;
+        distant.House = &owner;
+        distant.PositionCoord = Coord(30000, 30000, 0);
+        for (int i = 0; i < GroundView::Minimum; ++i)
+            Require(layer.Submit(&distant, false), "ground padding");
+        const Coord home = vehicle.PositionCoord;
+        vehicle.Layer = LAYER_GROUND;
+        vehicle.PositionCoord = Coord(32000, 32000, 0);
+        Require(layer.Submit(&vehicle, false), "ground mover");
+        tactical.Draw_Objects(true);
+        Require(groundView.Next(0) == layer.Count() && !vehicle.IsVisible, "clear before excluding");
+        tactical.Draw_Objects(true);
+        Require(!vehicle.IsVisible && groundView.Populated(), "cached offscreen ground");
+        vehicle.PositionCoord = home;
+        Require(!groundView.Active(), "teleport invalidates exclusion");
+        tactical.Draw_Objects(true);
+        Require(vehicle.IsVisible && groundView.Next(0) == GroundView::Minimum, "teleport restores HUD");
+        layer.Sort();
+        Require(groundView.Next(0) == GroundView::Minimum - 1, "ground sort follows adjacent swap");
+        tactical.Draw_Objects(true);
+        Require(vehicle.IsVisible, "visible after sort");
+        Map.Remove(&vehicle);
+        Require(groundView.Next(0) == layer.Count(), "ground removal");
+        Require(layer.Submit(&vehicle, true), "ground reinsertion");
+        vehicle.Layer = LAYER_GROUND;
+        Require(groundView.Next(0) == 0, "insert at first sorted slot");
+        tactical.Draw_Objects(true);
+        Require(vehicle.IsVisible, "visible after sorted reinsertion");
+        vehicle.Layer = LAYER_NONE;
+        layer.Clear();
+        groundView.Reset();
+        distant.Class = nullptr;
+        distant.House = nullptr;
+        std::printf("PASS ground spatial exclusion, teleport, layer sort and reinsertion\n");
+    }
     vehicle.body = nullptr;
     scene.Check_Access(vehicle, reinterpret_cast<const ShapeSet*>(&raw.file));
     owner.UnitsSelfHeal = 1;

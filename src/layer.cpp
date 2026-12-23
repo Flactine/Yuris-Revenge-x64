@@ -11,6 +11,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "game/ares_layer.h"
+#if defined(YR_X64_DX11)
+#include "display.h"
+#include "game/ground_view.h"
+#endif
 #endif
 
 // SYNTHETIC: GAMEMD 0x005517A0 SYMBOL
@@ -48,6 +52,9 @@ bool LayerClass::Submit(ObjectClass const * object, bool sort)
 	if (sort) {
 		return((Sorted_Add(object)) != false);
 	}
+#if defined(YR_X64_DX11)
+	if (this == &DisplayClass::Layer[LAYER_GROUND]) YR::Display::groundView.Reset();
+#endif
 	return(Add((ObjectClass *)object) != false);
 }
 
@@ -55,6 +62,16 @@ bool LayerClass::Submit(ObjectClass const * object, bool sort)
 void LayerClass::Sort(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	if (this == &DisplayClass::Layer[LAYER_GROUND] && YR::Display::groundView.Populated()) {
+		auto& view = YR::Display::groundView;
+		if (view.Matches(ActiveCount)) {
+			AresLayer::Reorder(Vector, ActiveCount, [&](int i) { view.SwapAdjacent(i); });
+			return;
+		}
+		view.Reset();
+	}
+#endif
 	AresLayer::Reorder(Vector, ActiveCount);
 #else
 	for (int index = 0; index < Count()-1; index++) {
@@ -84,7 +101,10 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AresLayer::Insert(Vector, ActiveCount, const_cast<ObjectClass*>(object));
+	const int slot = AresLayer::Insert(Vector, ActiveCount, const_cast<ObjectClass*>(object));
+#if defined(YR_X64_DX11)
+	if (this == &DisplayClass::Layer[LAYER_GROUND]) YR::Display::groundView.Insert(slot, ActiveCount);
+#endif
 #else
 	int index;
 	for (index = 0; index < ActiveCount; index++) {

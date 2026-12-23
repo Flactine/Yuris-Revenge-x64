@@ -12,6 +12,9 @@
 #include "game/ares_triggers.h"
 #include "game/spawn_replay.h"
 #include "game/frame_cost.h"
+#if defined(YR_X64_DX11)
+#include "game/ground_view.h"
+#endif
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/scenario_display.h"
 #endif
@@ -1694,6 +1697,9 @@ ObjectClass * Vector_Closest_Object(DynamicVectorClass<ObjectClass *> const & li
 // FUNCTION: GAMEMD 0x005F6940
 void ObjectClass::Set_Coord(Coord const & coord)
 {
+#if defined(YR_X64_DX11)
+	if (Layer == LAYER_GROUND) YR::Display::groundView.Move(Position.X, Position.Y, coord.X, coord.Y);
+#endif
 	Position = coord;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Fetch_RTTI()==RTTI_UNIT) {
