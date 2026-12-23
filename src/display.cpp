@@ -9,6 +9,12 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include <bit>
+#include "infantry.h"
+#include "unit.h"
+#ifdef YR_PATH_BENCHMARK
+#include "game/traffic_probe.h"
+#endif
 #include "game/frame_cost.h"
 #include "game/extensions/mouse_control.h"
 #include "game/extensions/heading.h"
@@ -3609,6 +3615,10 @@ HRESULT DisplayClass::Save(IStream * stream)
 	return(result);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/group_cells.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x004AE750
 void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType action)
 {
@@ -3639,11 +3649,26 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 			AllowVoice = false;
 		}
 	} else if (action == ACTION_MOVE || action == ACTION_PATROL_WAYPOINT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int firstOrder = OutList.Count;
+#endif
 		for (index = 0; index < CurrentObject.Count(); index++) {
 			selected = CurrentObject[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Both classes delegate to FootClass, which recomputes the
+			// cell action unconditionally before using it.
+			const bool recheck = action == ACTION_MOVE &&
+				(selected->RTTI == RTTI_UNIT || selected->RTTI == RTTI_INFANTRY);
+			selected->Active_Click_With(recheck ? action : selected->What_Action(cell), cell, cell, false);
+#else
 			CurrentObject[index]->Active_Click_With(selected->What_Action(cell), cell, cell, false);
+#endif
 			AllowVoice = false;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (action == ACTION_MOVE && !waypoint && !Planning_Active())
+			Assign_Group_Cells(firstOrder, cell);
+#endif
 	} else if (action == ACTION_NOMOVE) {
 		int count = CurrentObject.Count();
 		for (index = 0; index < count; index++) {

@@ -383,6 +383,9 @@ void FootClass::Set_Speed(double speed)
 // FUNCTION: GAMEMD 0x004D3780
 bool FootClass::Mark(MarkType mark)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Mark);
+#endif
 	if (mark == MARK_CHANGE) {
 		return(true);
 	}
@@ -429,6 +432,9 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 // FUNCTION: GAMEMD 0x004D3920
 bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Basic);
+#endif
 #ifdef YR_PATH_BENCHMARK
 	if (PathBench::Traffic::active) {
 		++PathBench::Traffic::plans;
@@ -518,7 +524,14 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AStarPathResult result;
 	auto & workpath = result.Moves;
+#ifdef YR_PATH_BENCHMARK
+	{
+		PathBench::Traffic::Scope search_phase(PathBench::Traffic::Search);
+		path = Find_Path(cell, result, path_offset, avoidance);
+	}
+#else
 	path = Find_Path(cell, result, path_offset, avoidance);
+#endif
 #else
 	FacingType workpath[200*10];
 
@@ -1989,6 +2002,9 @@ Coord FootClass::GetAttackCoordinates(void) const
 // FUNCTION: GAMEMD 0x004D85D0
 void FootClass::Per_Cell_Process(PCPType why)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::FootCell);
+#endif
 	Cell cell;
 
 	if (why == PCP_END) {
@@ -2004,6 +2020,9 @@ void FootClass::Per_Cell_Process(PCPType why)
 
 		if (LastAdjacencyCell != Cell(0, 0)) {
 			if (Map.Cell_Region(LastAdjacencyCell) != Map.Cell_Region(Get_Cell())) {
+#ifdef YR_PATH_BENCHMARK
+				PathBench::Traffic::Scope threat_cell(PathBench::Traffic::Threat);
+#endif
 				Remove_Cell_Threat(&Map[LastAdjacencyCell]);
 				Add_Cell_Threat(Get_Cell_Ptr());
 			}
@@ -2156,6 +2175,9 @@ void FootClass::Per_Cell_Process(PCPType why)
 		}
 	}
 
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope tech_cell(PathBench::Traffic::TechCell);
+#endif
 	BASECLASS::Per_Cell_Process(why);
 }
 
@@ -2903,6 +2925,9 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 // FUNCTION: GAMEMD 0x004DA530
 void FootClass::AI(void)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Base);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Timer techno_cost(FrameCost::UnitTechno, FrameCost::active && RTTI == RTTI_UNIT);
 #endif

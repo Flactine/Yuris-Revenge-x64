@@ -417,6 +417,9 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Unlimbo(void)
 // FUNCTION: GAMEMD 0x004B0500
 boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Driver);
+#endif
 	Set_Slope(LinkedTo->Get_Cell_Ptr()->Ramp);
 
 	if (TrackNumber != -1 && IsDriving) {
@@ -594,9 +597,16 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Do_Turn(DirStruct coord)
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/drive_traffic.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x004B0F20
 bool DriveLocomotionClass::While_Moving(bool just_started)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Motion);
+#endif
 	if ((!IsDriving || TrackNumber == -1) && LinkedTo->Path[0] != FACING_COUNT || (IsRotating && !LinkedTo->TClass->IsTurretEquipped)) {
 		SpeedAccum = 0;
 		return(false);
@@ -861,6 +871,17 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 									} else {
 										bridge = true;
 									}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									// The obstruction was on c, one step beyond the end
+									// of this track. Scattering HeadToCoord here can
+									// overwrite our own order. Recheck on arrival.
+									if (Parking_Retry(LinkedTo) && Map[HeadToCoord].Cell_Occupier(bridge) == LinkedTo) {
+#ifdef YR_PATH_BENCHMARK
+										if (PathBench::Traffic::profile) ++PathBench::Traffic::selfScatter;
+#endif
+										break;
+									}
+#endif
 									Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
 								}
 								break;
@@ -995,13 +1016,13 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	return(false);
 }
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/drive_traffic.inc"
-#endif
 
 // FUNCTION: GAMEMD 0x004B2630
 bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool force_straight)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Start);
+#endif
 	FacingType facing = LinkedTo->Path[0];
 
 	if (!Is_Moving() && facing == FACING_NONE) {
@@ -1164,6 +1185,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (retry && !force_straight && Traffic_Enabled())
 	{
+#ifdef YR_PATH_BENCHMARK
+		PathBench::Traffic::Scope lane_phase(PathBench::Traffic::Lane);
+#endif
 		facing = Crossing_Lane(LinkedTo, facing, DestinationCoord.As_Cell());
 		if (facing == FACING_NONE) return true;
 	}
@@ -1264,14 +1288,59 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 					}
 #endif
 					bool around_blockage = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
+#ifdef YR_PATH_BENCHMARK
+					if (PathBench::Traffic::profile) {
+						using namespace PathBench::Traffic;
+						const Cell delta = DestinationCoord.As_Cell() - LinkedTo->Get_Cell();
+						const int radius = (std::max)(abs(delta.X), abs(delta.Y));
+						++(radius <= 4 ? nearRetry : radius <= 12 ? midRetry : farRetry);
+						auto* obj = destptr->Cell_Occupier(LinkedTo->IsOnBridge);
+						if (!obj) ++emptyRetry;
+						if (obj && obj->RTTI == RTTI_UNIT && obj != LinkedTo) {
+							auto* other = static_cast<UnitClass*>(obj);
+							if (other->House == LinkedTo->House && Ordinary_Drive_Order(other) &&
+								other->NavCom->Destination_Coord().As_Cell() == DestinationCoord.As_Cell()) ++sharedRetry;
+						}
+					}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Basic_Path can retarget an occupied goal without moving the
+					// driver. Keep the old deadline only across this internal retry.
+					const Cell priorGoal = DestinationCoord.As_Cell();
+					const auto deadline = LinkedTo->BlockagePathDelay;
+#endif
 					bool ok = LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, (around_blockage != NULL) + 1);
+#ifdef YR_PATH_BENCHMARK
+					if (!ok && PathBench::Traffic::profile) ++PathBench::Traffic::failedRetry;
+#endif
 					if (LinkedTo == NULL) {
 						stop_processing = true;
 						return false;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (ok && DestinationCoord.As_Cell() != priorGoal && !LinkedTo->IsToPathAroundBlockage &&
+						Parking_Retry(LinkedTo)) {
+						LinkedTo->IsToPathAroundBlockage = true;
+						LinkedTo->BlockagePathDelay = deadline;
+#ifdef YR_PATH_BENCHMARK
+						if (PathBench::Traffic::profile) ++PathBench::Traffic::keptDeadline;
+#endif
+					}
+#endif
 					if (ok || LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
-						LinkedTo->PathDelay =
-							CDTimerClass<FrameTimerClass>((int)(Rule->PathDelay * TICKS_PER_MINUTE));
+						int gap = (int)(Rule->PathDelay * TICKS_PER_MINUTE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// This only spaces searches. An opening on the current
+						// path is still checked on every movement attempt.
+						if (ok && around_blockage && gap > 0 && gap < 30 && LinkedTo->Path[0] != FACING_NONE &&
+							Parking_Retry(LinkedTo) && Boxed_In(LinkedTo)) {
+							gap = (std::min)(4 * gap, 30);
+#ifdef YR_PATH_BENCHMARK
+							if (PathBench::Traffic::profile) ++PathBench::Traffic::boxedRetry;
+#endif
+						}
+#endif
+						LinkedTo->PathDelay = CDTimerClass<FrameTimerClass>(gap);
 						return true;
 					}
 					LinkedTo->Assign_Destination(NULL, true);

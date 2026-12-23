@@ -9,6 +9,11 @@
 #include "game/frame_cost.h"
 #include "game/approach_walk.h"
 #include "game/subzone_routes.h"
+#if !defined(YR_ECS_PATH_BASELINE) && !defined(YR_CPU15_GRAPH) && !defined(YR_ECS_PATH_TRACE)
+#define YR_DIRECT_CORRIDOR
+#include "game/corridor.h"
+#include "game/local_flow.h"
+#endif
 #if !defined(YR_ECS_PATH_BASELINE) && !defined(YR_CPU15_GRAPH)
 #define YR_ECS_PATH_FILTER
 #endif
@@ -36,6 +41,7 @@
 #include "tube.hh"
 #ifdef YR_PATH_BENCHMARK
 #include "game/path_trace.h"
+#include "game/traffic_probe.h"
 #endif
 #ifdef YR_ECS_PATH_TRACE
 #include "game/ecs/path_probe.h"
@@ -49,6 +55,10 @@
 #define	TUNNEL		FACING_COUNT
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/bank_movement.inc"
+#if defined(YR_ECS_PATH_FILTER) && defined(YR_PATH_BENCHMARK)
+#define YR_PATH_FLAT_TRIAL
+#include "game/flat_rows.h"
+#endif
 #endif
 
 #define	EMPTY		(FacingType)-2
@@ -175,7 +185,16 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 					facing = occupier->PrimaryFacing.Current().As_Dir8();
 				}
 
+#ifdef YR_ECS_PATH_FILTER
+				// All foot objects use ObjectClass::Get_Cell. Read their current
+				// position on every hop. Keep the original invalid-cell side effect.
+				const Cell next = ::Adjacent_Cell(occupier->Get_Coord().As_Cell(), facing);
+				const int slot = next.X + MAP_CELL_W * next.Y;
+				cellptr = unsigned(slot) < MAP_CELL_TOTAL ? Map.Array[slot] : nullptr;
+				if (!cellptr) cellptr = &Map[next];
+#else
 				cellptr = &Map[::Adjacent_Cell(occupier->Get_Cell(), facing)];
+#endif
 				on_bridge = cellptr->IsUnderBridge && (occupier->IsOnBridge || occupier->Get_Cell_Ptr()->Height - cellptr->Height > 2);
 				next_occupier = (FootClass *)cellptr->Cell_Occupier(on_bridge);
 				occupier = (FootClass *)next_occupier;
@@ -303,6 +322,9 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 #endif
 	HierNodeIndex = 0;
 	HierLastNodeCell = from;
+#ifdef YR_DIRECT_CORRIDOR
+#include "game/corridor.inc"
+#endif
 	RegularOpenNode * working_node = Create_Node(0, from_pptr, to, 0.0);
 
 	if (from == to && CurrentCellHeight == DestCellHeight) {
@@ -356,6 +378,24 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	}
 
 	bool is_passive = foot->RTTI == RTTI_UNIT && ((UnitClass *)foot)->Class->Passive;
+#ifdef YR_PATH_FLAT_TRIAL
+	// Offline trial only: the measured burst improvement does not yet
+	// justify enabling this shortcut in regular games.
+	static thread_local YR::Navigation::FlatRows flatRows;
+	const auto* vehicle = foot->RTTI == RTTI_UNIT ? static_cast<UnitClass*>(foot)->Class : nullptr;
+	const bool plain = vehicle && with_hs && !is_train && !foot->IsOnBridge &&
+		(vehicle->Speed == SPEED_TRACK || vehicle->Speed == SPEED_WHEEL) &&
+		vehicle->MovementRestrictedTo == LAND_NONE && !vehicle->Underwater &&
+		vehicle->Locomotor == CLSID_DriveLocomotion &&
+		PathBench::Traffic::active && !PathBench::Traffic::oldEdges;
+	if (plain) {
+		const auto& rect = Map.LocalRect;
+		flatRows.SetBounds(Map.PlayRect.Width,rect.X,rect.Y,rect.Width,rect.Height);
+	}
+#endif
+#ifdef YR_PATH_BENCHMARK
+	const auto query = PathBench::Traffic::edges ? ++PathBench::Traffic::searchID : 0;
+#endif
 
 	if (max_loops < 0) {
 		max_loops = (USHRT_MAX - 8);
@@ -368,6 +408,9 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Add(FrameCost::PathNodes);
+#ifdef YR_PATH_BENCHMARK
+		++PathBench::Traffic::expanded;
+#endif
 #endif
 		Cell & from_id = working_from[0]->CellID;
 #ifdef YR_ECS_PATH_TRACE
@@ -447,7 +490,35 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 				continue;
 			}
 #endif
-			MoveType move = foot->Can_Enter_Cell(neighbor_cell, face, CurrentCellHeight, *working_from, UseLocomotorEnterCheck);
+			MoveType move;
+#ifdef YR_PATH_FLAT_TRIAL
+			// Same-height, empty ordinary tiles only. All object, reservation,
+			// overlay and special terrain cases retain UnitClass::Can_Enter_Cell.
+			const bool shared = plain && face != TUNNEL && !neighbor_cell->Cell_Occupier() &&
+				!(neighbor_cell->Flag.Composite & 0x3F) && neighbor_cell->Overlay == OVERLAY_NONE &&
+				neighbor_cell->Height == CurrentCellHeight && !neighbor_cell->Ramp &&
+				!neighbor_cell->IsUnderBridge && !(*working_from)->IsUnderBridge &&
+				neighbor_cell->Tube == TUBE_NONE && (*working_from)->Tube == TUBE_NONE &&
+				neighbor_cell->Passability == PASSABLE_LAND &&
+				flatRows.Inside(neighbor_id.X,neighbor_id.Y,CurrentCellHeight) &&
+				Ground[neighbor_cell->Land_Type()].Cost[vehicle->Speed] != 0;
+			if (shared) {
+				// Never reuse a locomotor response, including piggyback overrides.
+				move = UseLocomotorEnterCheck && foot->Locomotion
+					? foot->Locomotion->Can_Enter_Cell(reinterpret_cast<CellStruct&>(neighbor_id)) : MOVE_OK;
+			} else
+#endif
+			{
+				move = foot->Can_Enter_Cell(neighbor_cell, face, CurrentCellHeight, *working_from, UseLocomotorEnterCheck);
+			}
+#ifdef YR_PATH_BENCHMARK
+			if (query) {
+				std::fprintf(PathBench::Traffic::edges,"%d,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+					Frame,query,neighbor_id.X,neighbor_id.Y,int(face),CurrentCellHeight,int(!base_level),
+					int(ObjectSpeed),int(foot->TClass->MZone),int(move),
+					int(!neighbor_cell->Cell_Occupier(!base_level) && !(neighbor_cell->Flag.Composite & 0x3F)));
+			}
+#endif
 #ifdef YR_ECS_PATH_TRACE
 			++probe.checks;
 			if (move == MOVE_MOVING_BLOCK || move >= MOVE_NO) ++probe.blocks;
@@ -466,6 +537,13 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 				if (visited) continue;
 #endif
 			float movement_cost;
+#ifdef YR_ECS_PATH_FILTER
+			if (move == MOVE_OK && base_level && face != TUNNEL) {
+				// The base MOVE_OK cost is exactly one. Occupancy prediction
+				// and bridge multipliers cannot apply to this edge.
+				movement_cost = (neighbor_cell->IsPredictedPath ? 4.0 : 1.0) * MovementCostMultiplier + _facing_costs[face];
+			} else
+#endif
 			if (face != TUNNEL) {
 				movement_cost = Get_Movement_Cost(working_from, working_to, base_level == 0, move, foot) * MovementCostMultiplier + _facing_costs[face];
 			} else {
@@ -572,6 +650,12 @@ breakout:
 #endif
 #ifdef YR_PATH_BENCHMARK
 	PathBench::Route("raw", foot->Fetch_ID(), from, to, final_path);
+	PathBench::Traffic::Raw(*final_path);
+#endif
+#ifdef YR_DIRECT_CORRIDOR
+	if (candidate && !matched && working_node->Node->CellSlot == to_pptr && final_path->Cost == span &&
+		key.generation == YR::Navigation::routes.generation)
+		corridors.Learn(key, from.X, from.Y, final_path->Length-1, facing, final_path->Command);
 #endif
 	Cut_Corners(final_path, foot);
 	Optimize_Moves(final_path, foot);

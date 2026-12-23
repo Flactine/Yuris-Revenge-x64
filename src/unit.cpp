@@ -812,6 +812,9 @@ void UnitClass::Check_Planned_Deploy()
 
 void UnitClass::AI(void)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Unit);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Observations && GameExtensions::PauseForObservation(*this)) return;
 #endif
@@ -2331,6 +2334,9 @@ void UnitClass::Undeploy(void)
 // FUNCTION: GAMEMD 0x00739EC0
 void UnitClass::Per_Cell_Process(PCPType why)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::CellStep);
+#endif
 	Cell cell = Get_Cell();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExtensions::Environment::iceEnabled && why==PCP_END && !IsOnBridge && !IsInLimbo)
@@ -2634,9 +2640,21 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			return;
 		}
 
+#ifdef YR_PATH_BENCHMARK
+		{
+			PathBench::Traffic::Scope sight(PathBench::Traffic::Sight);
+#endif
 		vt_entry_48C(false, false, false, NULL);
 		UpdateSight(false, false, false, NULL, 0);
+#ifdef YR_PATH_BENCHMARK
+		}
+		{
+			PathBench::Traffic::Scope shadow(PathBench::Traffic::Shadow);
+#endif
 		Map.RevealArea3(PositionCoord, 0, LastSightRange + 3, 0);
+#ifdef YR_PATH_BENCHMARK
+		}
+#endif
 
 		if (!IsDumping && Ready_To_Next_Mission()) {
 			Commence();
@@ -4638,10 +4656,11 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 					facings.Self = PrimaryFacing.Current().As_Dir8();
 					DirType reverse = static_cast<FootClass *>(obj)->PrimaryFacing.Current().Right_180();
 					facings.Other = reverse.As_Dir8();
-					DirType direction = ::Direction(PositionCoord, obj->PositionCoord);
+					// The exact bearing requires atan2. Only a nearby oncoming
+					// vehicle can fail this collision check.
 					if (facings.Self == facings.Other &&
 					    ::Distance(Center_Coord(), obj->Center_Coord()) <= 2 * CELL_LEPTON - 1 &&
-					    direction.As_Dir8() == facings.Self)
+					    ::Direction(PositionCoord, obj->PositionCoord).As_Dir8() == facings.Self)
 						return (MOVE_NO);
 					if ((foot->IsOccupyingCell && foot->RTTI != RTTI_INFANTRY) ||
 					    foot->Locomotion->Will_Jump_Tracks()) {
@@ -5451,6 +5470,9 @@ AbstractClass * UnitClass::Approach_Target(bool force)
 // FUNCTION: GAMEMD 0x007416A0
 void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 {
+#ifdef YR_PATH_BENCHMARK
+	PathBench::Traffic::Scope phase(PathBench::Traffic::Crush);
+#endif
 	CellClass * cellptr = &Map[cell];
 	bool isbridge = false;
 

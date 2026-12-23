@@ -22,6 +22,22 @@ public:
         return unsigned(x)<Side && unsigned(y)<Side &&
             (dry[(y*Side+x)/64] & (std::uint64_t{1}<<(x&63)));
     }
+    // A coastal destination may need a different approach from its
+    // neighbours. Check the six-cell spread radius, one bit mask per row.
+    bool OpenDestination(int x,int y) const {
+        constexpr int radius=6;
+        if (x<radius || y<radius || x>=Side-radius || y>=Side-radius) return false;
+        const int first=x-radius;
+        const int shift=first&63;
+        constexpr std::uint64_t widthMask=(1ull<<(2*radius+1))-1;
+        const auto lo=widthMask<<shift;
+        const auto hi=shift>63-2*radius ? widthMask>>(64-shift) : 0;
+        int index=((y-radius)*Side+first)/64;
+        for (int i=0;i<=2*radius;++i,index+=Side/64) {
+            if ((dry[index]&lo)!=lo || (hi && (dry[index+1]&hi)!=hi)) return false;
+        }
+        return true;
+    }
     // Unknown samples force the original live check, including radar bounds.
     bool AllDry(int x,int y,int dx,int dy,int span) const {
         for (int i=1;i<span;++i)

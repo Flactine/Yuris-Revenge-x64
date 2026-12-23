@@ -162,7 +162,8 @@ if(YR_PATH_BENCHMARK)
         "${PROJECT_SOURCE_DIR}/src/foot.cpp" "${PROJECT_SOURCE_DIR}/src/cell.cpp"
         "${PROJECT_SOURCE_DIR}/src/scenario.cpp" "${PROJECT_SOURCE_DIR}/src/map.cpp"
         "${PROJECT_SOURCE_DIR}/src/drive.cpp"
-        "${PROJECT_SOURCE_DIR}/src/unit.cpp" APPEND PROPERTY COMPILE_DEFINITIONS YR_PATH_BENCHMARK)
+        "${PROJECT_SOURCE_DIR}/src/unit.cpp" "${PROJECT_SOURCE_DIR}/src/display.cpp"
+        APPEND PROPERTY COMPILE_DEFINITIONS YR_PATH_BENCHMARK)
 endif()
 option(YR_ZEP_BENCHMARK "Compile the offline ZEP and tank pose benchmark driver" OFF)
 if(YR_ZEP_BENCHMARK)

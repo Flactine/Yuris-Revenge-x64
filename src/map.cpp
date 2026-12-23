@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#ifdef YR_PATH_BENCHMARK
+#include "game/traffic_probe.h"
+#endif
 namespace Game { extern int ObserverMode; }
 #include "game/spawn_playback.h"
 #include "game/extensions/observer_sight.h"
@@ -926,7 +929,6 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 		ptr2=&OcclusionOffset[0];
 	}
 #endif
-	ptr2--;
 
 	if (house != NULL && PlayerPtr != NULL) {
 		if (house != PlayerPtr) {
@@ -953,9 +955,55 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Normal full sight disk. Leave observer accounting, fogging, partial
+	// rings, special multiplayer edges and diamond clipping to the original.
+	if (this == &Map && !observer && !edge && !unfog && (!Scen || !Scen->Special.IsFogOfWar) && !incremental && sightrange > 0 &&
+		unsigned(cell.X - 10) < MAP_CELL_W - 20 && unsigned(cell.Y - 10) < MAP_CELL_H - 20 &&
+		In_Radar(Cell(cell.X - 10, cell.Y - 10)) && In_Radar(Cell(cell.X + 10, cell.Y + 10)) &&
+		In_Radar(Cell(cell.X - 10, cell.Y + 10)) && In_Radar(Cell(cell.X + 10, cell.Y - 10))
+#ifdef YR_PATH_BENCHMARK
+		&& !PathBench::Traffic::oldSight
+#endif
+	) {
+		// Only the immutable disk geometry is shared. Preserve table order,
+		// including the association between a tile and its occluder.
+		struct Offset { Cell delta, obstacle; int minRadius; };
+		static const auto offsets = [] {
+			std::array<Offset, ARRAY_SIZE(OcclusionOffset)> result{};
+			for (int i = 0; i < RadiusCount[10]; ++i) {
+				const Cell d = Unsorted::CellSpreadTable[i];
+				result[i] = { d, d + OcclusionOffset[i], (std::max)(abs(d.X), Distance(d, Cell(0,0))) };
+			}
+			return result;
+		}();
+		const bool heights = byheight && Rule->IsRevealByHeight;
+		for (int i = 0; i < count; ++i) {
+			const auto& offset = offsets[i];
+			if (offset.minRadius > sightrange) continue;
+			const Cell next = cell + offset.delta;
+			auto* tile = &ShroudChanges::ShadowTile<MAP_CELL_W, MAP_CELL_TOTAL>(*this, next);
+			if (heights && ShroudChanges::ShadowTile<MAP_CELL_W, MAP_CELL_TOTAL>(
+				Map, cell + offset.obstacle - hoffset).Height > cell_height + 3) continue;
+			tile->IsToFog = false;
+			if (tile != &InvalidCell && tile->IsMapped && tile->IsFogMapped &&
+				tile->ShadowFrame == -1 && tile->FogFrame == -1 &&
+				ShroudChanges::state.open.Known(next, Frame)) {
+				// Visibility can overlap, but each counter transition matters.
+				if (increase) tile->IncreaseShroudCounter();
+				else tile->ReduceShroudCounter();
+				tile->IsVisible = true;
+				tile->IsFogVisible = true;
+			} else {
+				Map.RevealFogShroud(next, house, increase);
+			}
+		}
+		return;
+	}
+#endif
 	while (count--) {
 		Cell newcell;
-		ptr2++;
+		const Cell& occluder = *ptr2++;
 		newcell = cell + *ptr++;
 
 		if (!In_Radar(newcell)) continue;
@@ -967,7 +1015,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			Cell offcell;
 			offcell.X = newcell.X - hoffset.X;
 			offcell.Y = newcell.Y - hoffset.Y;
-			if (Map[*ptr2 + offcell].Height > cell_height + 3) continue;
+			if (Map[occluder + offcell].Height > cell_height + 3) continue;
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
