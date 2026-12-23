@@ -127,6 +127,7 @@ cbuffer Batch : register(b0) {
     uint4 keepColor;
     float bloomMaximum; float night; float2 bloomPadding;
     uint terrainRows, terrainBytes, terrainTables, terrainReuse;
+    uint4 terrainDirty[2];
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -937,7 +938,14 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
     uint alpha = (nativePlanes & 4u) ? 127u : baseAlpha.Load(int3(x, y, 0));
     uint offset = scanline + x;
     uint key = (packed & 0xffff0000u) | alpha;
-    [branch] if (terrainReuse == 2u) {
+    // Each bit covers 16 x 16 thread groups. Ordinary replays never consult
+    // the mask. A new overlapping TMP command invalidates the whole block.
+    bool replay = terrainReuse == 2u;
+    [branch] if (terrainReuse == 3u) {
+        uint block = (y >> 7u) * ((width + 255u) >> 8u) + (x >> 8u);
+        replay = (terrainDirty[block >> 7u][(block >> 5u) & 3u] & (1u << (block & 31u))) == 0;
+    }
+    [branch] if (replay) {
         uint2 old = terrainHistory[offset];
         [branch] if ((old.x & (0xffff00ffu | TerrainTransient)) == key && alpha < 256u) {
             colorDepth[offset] = (old.x & TerrainUntouched) ? packed : old.y;
@@ -1316,6 +1324,7 @@ struct BatchConstants {
     ScenePlaneRect keepColor;
     float bloomMaximum, night, bloomPadding[2];
     UINT terrainRows{}, terrainBytes{}, terrainTables{}, terrainReuse{};
+    UINT terrainDirty[8]{};
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -1383,7 +1392,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(static_cast<unsigned>(SceneRasterMode::RadarAlarm) == 0x404);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
-static_assert(sizeof(BatchConstants) == 96);
+static_assert(sizeof(BatchConstants) == 128);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
 {
@@ -1400,6 +1409,7 @@ UINT NextCapacity(UINT available, UINT required, UINT maximum)
 #ifndef YR_MODERN_BUILD
 // The offscreen check observes actual uploads and can fail a texture allocation.
 thread_local void (*nativeSceneUploadCheck)(unsigned bytes) noexcept = nullptr;
+thread_local void (*terrainHistoryCheck)(unsigned mode, unsigned dirty, unsigned resident) noexcept = nullptr;
 thread_local void (*terrainStreamUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local void (*commandUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local void (*indexUploadCheck)(unsigned bytes) noexcept = nullptr;
@@ -2401,6 +2411,11 @@ void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool
     nativeSceneAllocationCheck = allocate;
 }
 
+void Set_Terrain_History_Check(void (*check)(unsigned, unsigned, unsigned) noexcept) noexcept
+{
+    terrainHistoryCheck = check;
+}
+
 void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept
 {
     terrainStreamUploadCheck = upload;
@@ -2486,14 +2501,174 @@ struct Dx11SpriteRaster::State {
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT capacity = 0;
         bool ready = false;
-    } light, water, reflection, sun, terrainPixels;
+    } light, water, reflection, sun;
     bool hasWaves{};
     struct TerrainKey {
         std::uint64_t stream{}, commands{};
         UINT width{}, height{}, end{}, material{}, rows{}, words{}, tables{};
         bool operator==(const TerrainKey&) const = default;
-    } terrainKey;
-    bool terrainStored{};
+    } previousTerrain;
+
+    // The stream identities are append-only within a publication generation.
+    // After a camera jump the same pixels may have completely new identities.
+    // Compare the actual immutable prefixes then, never their borrowed pointers.
+    struct TerrainView {
+        TerrainKey key{};
+        AuxiliaryPlane plane;
+        std::unique_ptr<unsigned char[]> snapshot;
+        unsigned snapshotBytes{};
+        std::uint64_t used{};
+        bool refresh{};
+
+        unsigned Cost() const { return plane.capacity * 8u + snapshotBytes; }
+
+        bool Matches(const SpriteRasterInput& input, const TerrainKey& next) const
+        {
+            if (key == next) return true;
+            auto renamed = next;
+            renamed.stream = key.stream;
+            renamed.commands = key.commands;
+            if (!snapshot || renamed != key) return false;
+            const auto* p = snapshot.get();
+            const auto equal = [&](auto data) {
+                const auto n = data.size_bytes();
+                const bool ok = !n || std::memcmp(p, data.data(), n) == 0;
+                p += n;
+                return ok;
+            };
+            return equal(input.commands.first(key.end)) && equal(input.rows.first(key.rows)) &&
+                equal(input.bytes.first(key.words)) && equal(input.tables.first(key.tables));
+        }
+
+        void Remember(const SpriteRasterInput& input, unsigned bytes)
+        {
+            if (!bytes) return;
+            snapshot.reset(new (std::nothrow) unsigned char[bytes]);
+            if (!snapshot) return;
+            snapshotBytes = bytes;
+            auto* p = snapshot.get();
+            const auto copy = [&](auto data) {
+                const auto n = data.size_bytes();
+                if (n) std::memcpy(p, data.data(), n);
+                p += n;
+            };
+            copy(input.commands.first(key.end));
+            copy(input.rows.first(key.rows));
+            copy(input.bytes.first(key.words));
+            copy(input.tables.first(key.tables));
+        }
+    };
+    static constexpr unsigned TerrainBudget = 128u << 20;
+    TerrainView landscapes[8]{};
+    TerrainView* activeTerrain{};
+    std::uint64_t terrainClock{};
+    unsigned terrainBytesUsed{};
+
+    static unsigned SnapshotBytes(const SpriteRasterInput& input, const TerrainKey& key)
+    {
+        const auto bytes = input.commands.first(key.end).size_bytes() + input.rows.first(key.rows).size_bytes()
+            + input.bytes.first(key.words).size_bytes() + input.tables.first(key.tables).size_bytes();
+        // Large streams retain the original same-generation fast path only.
+        return bytes <= (4u << 20) ? unsigned(bytes) : 0;
+    }
+
+    static bool MarkAppendedBlocks(const SpriteRasterInput& input, const TerrainKey& old,
+        const TerrainKey& next, BatchConstants& constants)
+    {
+        if (old.stream != next.stream || old.commands != next.commands ||
+            old.width != next.width || old.height != next.height || old.material != next.material ||
+            old.end >= next.end || next.end - old.end > 256 ||
+            old.rows > next.rows || old.words > next.words || old.tables > next.tables) return false;
+        const unsigned columns = (next.width + 255) / 256;
+        if (columns * ((next.height + 127) / 128) > 256) return false;
+        for (const auto& c : input.commands.subspan(old.end, next.end - old.end)) {
+            // Valid() has already checked the full destination rectangle.
+            for (int y = c.y / 128; y <= (c.y + c.height - 1) / 128; ++y) {
+                for (int x = c.x / 256; x <= (c.x + c.width - 1) / 256; ++x) {
+                    const unsigned bit = y * columns + x;
+                    constants.terrainDirty[bit / 32] |= 1u << (bit % 32);
+                }
+            }
+        }
+        return true;
+    }
+
+    TerrainView* SelectTerrain(const SpriteRasterInput& input, TerrainKey next, BatchConstants& constants)
+    {
+        const bool settled = previousTerrain == next;
+        previousTerrain = next;
+        const unsigned pixels = next.width * next.height;
+        if (!next.end || input.planes.terrain.commands != next.end || pixels > 8u * 1024u * 1024u)
+            return nullptr;
+        if (activeTerrain && activeTerrain->key == next) {
+            if (activeTerrain->refresh) {
+                // Delay the copy until growth stops. Never retry an allocation
+                // failure or evict a second view on the steady-state path.
+                activeTerrain->refresh = false;
+                const auto bytes = SnapshotBytes(input, next);
+                if (bytes <= TerrainBudget - terrainBytesUsed) {
+                    activeTerrain->Remember(input, bytes);
+                    terrainBytesUsed += activeTerrain->snapshotBytes;
+                }
+            }
+            constants.terrainReuse = 2;
+            return activeTerrain;
+        }
+        // Incremental appends can keep the old pixels outside the touched
+        // blocks. The old snapshot no longer describes this plane.
+        if (activeTerrain && MarkAppendedBlocks(input, activeTerrain->key, next, constants)) {
+            terrainBytesUsed -= activeTerrain->snapshotBytes;
+            activeTerrain->snapshot.reset();
+            activeTerrain->snapshotBytes = 0;
+            activeTerrain->refresh = true;
+            activeTerrain->key = next;
+            constants.terrainReuse = 3;
+            return activeTerrain;
+        }
+        TerrainView* empty = nullptr;
+        TerrainView* oldest = nullptr;
+        for (auto& entry : landscapes) {
+            if (!entry.used) {
+                empty = &entry;
+                continue;
+            }
+            if (entry.Matches(input, next)) {
+                entry.key = next;
+                entry.used = ++terrainClock;
+                constants.terrainReuse = 2;
+                return activeTerrain = &entry;
+            }
+            if (!oldest || entry.used < oldest->used) oldest = &entry;
+        }
+        // Do not evict a settled view for every step of continuous scrolling.
+        if (!settled) return nullptr;
+        const unsigned snapshot = SnapshotBytes(input, next);
+        const unsigned cost = pixels * 8u + snapshot;
+        // When the byte budget fills before the slot limit, reuse the
+        // victim's UAV instead of allocating another one for an empty slot.
+        auto* slot = empty && terrainBytesUsed <= TerrainBudget - cost ? empty : oldest;
+        activeTerrain = nullptr;
+        terrainBytesUsed -= slot->Cost();
+        if (slot->plane.capacity != pixels) slot->plane = {};
+        slot->snapshot.reset();
+        slot->snapshotBytes = 0;
+        slot->used = 0;
+        slot->refresh = false;
+        while (terrainBytesUsed > TerrainBudget - cost) {
+            TerrainView* victim = nullptr;
+            for (auto& entry : landscapes)
+                if (entry.used && (!victim || entry.used < victim->used)) victim = &entry;
+            terrainBytesUsed -= victim->Cost();
+            *victim = {};
+        }
+        if (!EnsurePlane(slot->plane, pixels, 8)) return nullptr;
+        slot->key = next;
+        slot->Remember(input, snapshot);
+        terrainBytesUsed += slot->Cost();
+        slot->used = ++terrainClock;
+        constants.terrainReuse = 1;
+        return activeTerrain = slot;
+    }
     unsigned sunGeneration = 0;
 
     bool EnsurePlane(AuxiliaryPlane& plane, UINT elements, UINT stride)
@@ -3062,21 +3237,23 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     ID3D11UnorderedAccessView* nullUav = nullptr;
     ID3D11ShaderResourceView* nullView = nullptr;
     const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
-    // Wait for a second identical prefix before spending bandwidth on a
-    // history write. Never retain more than one 64 MiB plane per device.
     const State::TerrainKey key{stream.id, stream.commandId, input.width, input.height, terrainEnd,
         constants.nativePlanes & (16u | 64u), stream.rows, stream.words, stream.tables};
-    const bool reuse = terrainEnd && stream.commands == terrainEnd && pixels <= 8u * 1024u * 1024u &&
-        key == batch.terrainKey && batch.EnsurePlane(batch.terrainPixels, pixels, 8);
-    batch.terrainKey = key;
+    auto* history = batch.SelectTerrain(input, key, constants);
+#ifndef YR_MODERN_BUILD
+    if (terrainHistoryCheck) {
+        unsigned dirty = 0;
+        for (auto word : constants.terrainDirty) dirty += std::popcount(word);
+        terrainHistoryCheck(constants.terrainReuse, dirty, batch.terrainBytesUsed);
+    }
+#endif
     if (terrainEnd) {
-        if (reuse) {
+        if (history) {
             constants.terrainRows = stream.rows;
             constants.terrainBytes = stream.words * 4u;
             constants.terrainTables = stream.tables;
-            constants.terrainReuse = batch.terrainStored ? 2u : 1u;
-            context.CSSetUnorderedAccessViews(6, 1, batch.terrainPixels.output.GetAddressOf(), nullptr);
-            YR_VXL_ADD(terrain_replays, batch.terrainStored ? 1 : 0);
+            context.CSSetUnorderedAccessViews(6, 1, history->plane.output.GetAddressOf(), nullptr);
+            YR_VXL_ADD(terrain_replays, constants.terrainReuse >= 2u ? 1 : 0);
         }
         constants.commandEnd = terrainEnd;
         context.CSSetShader(batch.terrainShader.Get(), nullptr, 0);
@@ -3090,10 +3267,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         YR_VXL_ADD(terrain_dispatch,1);
         YR_VXL_ADD(terrain_draws,terrainEnd);
         context.Dispatch(constants.binsX, RoundUpGroups(input.height, GroupHeight), 1);
-        if (reuse) context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);
+        if (history) context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);
         constants.initializeScene = 0;
     }
-    batch.terrainStored = reuse;
     const auto ordinary = [&](UINT first, UINT last, const RasterWork& work) {
         if (first == last && !constants.initializeScene) return;
         const RECT& area = constants.initializeScene ? full : work.bounds;

@@ -55,6 +55,7 @@ bool failReplayAllocation = false;
 namespace YR::Display {
 bool Check_Raster_Input(const SpriteRasterInput& input);
 void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool (*allocate)() noexcept) noexcept;
+void Set_Terrain_History_Check(void (*check)(unsigned, unsigned, unsigned) noexcept) noexcept;
 void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
 void Set_Command_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
 void Set_Index_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
@@ -1008,6 +1009,100 @@ int CheckIndexWidths(Device& owner)
     return 0;
 }
 
+int CheckTerrainHistory(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(520, 8, 0x2244);
+    auto expected = scene;
+    expected.command.mode = SceneRasterMode::Solid;
+    auto input = scene.Native({1});
+    std::array<SpriteRasterCommand, 5> commands{};
+    for (int i = 0; i < 4; ++i)
+        commands[i] = {i * 130, 0, 130, 8, 0, 0, 256, 100, 0, SceneRasterMode::TerrainDepth, 1};
+    commands[4] = {255, 0, 2, 1, 8, 0, 256, 50, 0, SceneRasterMode::TerrainDepth, 1};
+    std::array<SpriteRasterRow, 9> descriptors{};
+    descriptors.fill({0, 130, 132, 0, 0, 0, 130});
+    descriptors.back() = {0, 2, 132, 0, 0, 0, 2};
+    std::array<unsigned, 66> image{};
+    std::fill_n(image.begin(), 33, 0x01010101u);
+    auto palette = tables;
+    input.commands = std::span(commands).first(4);
+    input.rows = descriptors;
+    input.bytes = image;
+    input.tables = palette;
+    auto& prefix = input.planes.terrain;
+    prefix = {1, 9, 66, unsigned(palette.size()), 4, 1};
+    static unsigned mode, dirty, resident;
+    Set_Terrain_History_Check([](unsigned m, unsigned d, unsigned b) noexcept {
+        mode = m;
+        dirty = d;
+        resident = b;
+    });
+    struct Reset { ~Reset() { Set_Terrain_History_Check(nullptr); } } reset;
+    const auto draw = [&](unsigned want, const char* stage) {
+        mode = ~0u;
+        auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!view || mode != want || dirty != (want == 3 ? 2u : 0u) || resident > (128u << 20)) {
+            std::fprintf(stderr, "%s: history mode=%u dirty=%u bytes=%u\\n", stage, mode, dirty, resident);
+            return 1;
+        }
+        return CheckPixels(owner, *view, expected, stage);
+    };
+    const auto change = [&](unsigned id, unsigned color) {
+        prefix.id = prefix.commandId = id;
+        palette[257] = color;
+        std::fill(expected.color.begin(), expected.color.end(), static_cast<unsigned short>(color));
+        std::fill(expected.depth.begin(), expected.depth.end(), 100);
+    };
+    change(1, Unlit);
+    if (draw(0, "first A") || resident || draw(1, "store A") || draw(2, "stationary A")) return 1;
+    const auto one = resident;
+    change(2, Lit);
+    if (draw(0, "palette B") || draw(1, "store B") || resident != 2 * one) return 1;
+    change(3, Unlit);
+    scene.alpha[0] = 17;
+    scene.depth[1] = 20;
+    input.planes.changes = {2};
+    expected.color[0] = Lit;
+    expected.color[1] = scene.color[1];
+    expected.depth[1] = 20;
+    if (draw(2, "return A with new visibility and depth")) return 1;
+    input.commands = commands;
+    prefix.commands = 5;
+    expected.depth[255] = expected.depth[256] = 50;
+    if (draw(3, "append across two blocks") || draw(2, "replay appended blocks")) return 1;
+    scene.alpha[0] = 0;
+    scene.depth[1] = 251;
+    input.planes.changes = {3};
+    input.commands = std::span(commands).first(4);
+    prefix.commands = 4;
+    change(4, Lit);
+    if (draw(2, "return B")) return 1;
+    image[33] = 1;
+    change(5, Lit);
+    for (unsigned i = 0; i < expected.depth.size(); i += 130) expected.depth[i] = 101;
+    if (draw(0, "different TMP Z")) return 1;
+    image[33] = 0;
+    change(6, Lit);
+    descriptors[0].depthOffset = 0;
+    std::fill_n(expected.depth.begin(), scene.width, 101);
+    if (draw(0, "different row")) return 1;
+    descriptors[0].depthOffset = 132;
+    change(7, Lit);
+    commands[0].baseZ = 55;
+    for (unsigned i = 0; i < expected.depth.size(); i += scene.width)
+        std::fill_n(expected.depth.begin() + i, 130, 55);
+    if (draw(0, "different command")) return 1;
+    commands[0].baseZ = 100;
+    for (unsigned id = 8; id < 16; ++id) {
+        change(id, id);
+        if (draw(0, "cold camera") || draw(1, "admit camera")) return 1;
+    }
+    if (resident != 8 * one) return Fail("terrain history", "unbounded camera retention");
+    change(16, Lit);
+    return draw(0, "evicted B");
+}
+
 int CheckTerrainCommands(Device& owner)
 {
     Dx11SpriteRaster raster;
@@ -1249,7 +1344,8 @@ int CheckFlatRows(Device& owner)
 
 // Manual runs only. Bracket Render on both timelines. Device timestamps
 // include uploads and any queue gaps, but exclude host wakeup and readback.
-int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, const SpriteRasterInput& input, unsigned samples)
+int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput input, unsigned samples,
+    std::span<const SpriteRasterCommand> alternate = {})
 {
     using Clock = std::chrono::steady_clock;
     D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT}, stamp{D3D11_QUERY_TIMESTAMP};
@@ -1257,8 +1353,17 @@ int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, const SpriteRasterInp
     if (FAILED(owner.device->CreateQuery(&range, &interval)) || FAILED(owner.device->CreateQuery(&stamp, &begin)) ||
         FAILED(owner.device->CreateQuery(&stamp, &end))) return Fail("timing", "create timestamp queries");
     std::vector<double> cpu(samples), gpu(samples);
+    const auto original = input.commands;
     unsigned recorded = 0;
     for (unsigned i = 0; recorded < samples && i < samples + 32; ++i) {
+        if (!alternate.empty()) {
+            // Warm both destinations, then alternate on every measured frame.
+            const unsigned visit = i < 8 ? i / 4 : i;
+            input.commands = (visit & 1) ? alternate : original;
+            auto& stream = input.planes.terrain;
+            stream.id = 100 + visit;
+            if (stream.commands) stream.commandId = stream.id;
+        }
         owner.context->Begin(interval.Get());
         owner.context->End(begin.Get());
         const auto start = Clock::now();
@@ -1389,7 +1494,7 @@ int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inpu
     return 0;
 }
 
-enum class LayerTest { Submit, Validate, Queue };
+enum class LayerTest { Submit, Validate, Queue, Cameras };
 
 int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool retainedFirst = false,
     LayerTest test = LayerTest::Submit)
@@ -1462,6 +1567,18 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
     input.rows = descriptors;
     input.bytes = stream;
     Dx11SpriteRaster raster;
+    if (test == LayerTest::Cameras) {
+        auto alternate = commands;
+        for (unsigned i = 0; i < tiles; ++i) alternate[i].baseZ += 10;
+        // Changing stream ids forces equivalent uploads on both paths.
+        // A zero retained command count disables history, keeping the TMP pass.
+        for (bool cache : {false, true, true, false}) {
+            Dx11SpriteRaster target;
+            input.planes.terrain.commands = cache ? tiles : 0;
+            if (MeasureSubmit(owner, target, input, samples, alternate)) return 1;
+        }
+        return 0;
+    }
     if (test != LayerTest::Submit) {
         input.planes.terrain.commands = tiles;
         input.planes.terrain.commandId = 1;
@@ -1506,7 +1623,7 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
     if (CheckRowValidation() || CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner) || CheckFlatRows(owner) ||
-        CheckTerrainCommands(owner) || CheckIndexWidths(owner) || CheckRowSnapshots(owner)) return 1;
+        CheckTerrainHistory(owner) || CheckTerrainCommands(owner) || CheckIndexWidths(owner) || CheckRowSnapshots(owner)) return 1;
     if (CheckWideRle(owner) || CheckLayers(owner, 512)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
@@ -1603,12 +1720,13 @@ int main(int argc, char** argv)
     if (argc == 2 && std::strcmp(argv[1], "--bench-validation") == 0)
         return CheckLayers(owner, 192, 1, false, LayerTest::Validate) || CheckLayers(owner, 4096, 1, false, LayerTest::Validate);
     const bool reuseFirst = argc == 3 && std::strcmp(argv[2], "--bench-queue-first") == 0;
+    const bool cameras = argc == 3 && std::strcmp(argv[2], "--bench-cameras") == 0;
     const bool queue = reuseFirst || (argc == 3 && std::strcmp(argv[2], "--bench-queue") == 0);
     const bool retainedFirst = argc == 3 && std::strcmp(argv[2], "--bench-retained-first") == 0;
     const bool bench = retainedFirst || (argc == 3 && std::strcmp(argv[2], "--bench") == 0);
     const bool hardware = argc >= 2 && std::strcmp(argv[1], "hardware") == 0;
-    if ((!bench && !queue && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
-        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--bench | --bench-retained-first | --bench-queue | --bench-queue-first]");
+    if ((!bench && !queue && !cameras && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
+        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--bench | --bench-retained-first | --bench-queue | --bench-queue-first | --bench-cameras]");
     }
     const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
     const auto status = owner.Create(driver);
@@ -1616,6 +1734,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "D3D11CreateDevice: 0x%08lX\n", static_cast<unsigned long>(status));
         return hardware ? 77 : 1;
     }
+    if (cameras) return CheckLayers(owner, 192, hardware ? 201 : 41, false, LayerTest::Cameras);
     if (queue) {
         const unsigned samples = hardware ? 201 : 41;
         return CheckLayers(owner, 192, samples, reuseFirst, LayerTest::Queue) ||
