@@ -1,4 +1,4 @@
-"""Run a local, offline 200x200 ZEP, tank combat, patrol or pose stress mission with a benchmark build."""
+"""Run a local, offline ZEP, tank combat, patrol or pose stress mission with a benchmark build."""
 import argparse
 import csv
 import functools
@@ -22,7 +22,9 @@ PATROL_TYPES = ("MTNK", "HTNK", "APOC", "TTNK", "TNKD", "SREF", "MGTK", "LTNK", 
 PATROL_LEG = 128
 
 
-def mission(count, scene="zep"):
+def mission(count, scene="zep", map_side=200):
+    if map_side != 200 and (scene != "combat" or not 64 <= map_side <= 240):
+        raise ValueError("Custom map sides require combat and 64..240 cells.")
     if scene == "skirmish":
         raise ValueError("S3 uses XMP27T8.MAP from the installed MIX archives.")
     if scene == "base":
@@ -66,14 +68,14 @@ def mission(count, scene="zep"):
             unit = PATROL_TYPES[(lane + rank * 3) % len(PATROL_TYPES)]
         owner, facing = "Russians", 128
         if scene == "combat":
-            # Reflect across the centre line X+Y=400. Identical lineups
+            # Reflect across the centre line X+Y=2*map_side. Identical lineups
             # face each other, each rank containing all ten tank types.
             team, slot = divmod(i, 50)
             rank, lane = divmod(slot, 10)
             side = 1 if team else -1
             offset = side * (6 + 2 * rank)
-            x = 200 + 2 * lane - 9 + offset
-            y = 200 - 2 * lane + 9 + offset
+            x = map_side + 2 * lane - 9 + offset
+            y = map_side - 2 * lane + 9 + offset
             unit = PATROL_TYPES[(lane + rank * 3) % len(PATROL_TYPES)]
             if team:
                 owner, facing = "Americans", 0
@@ -87,8 +89,8 @@ Official=no
 SkipScore=yes
 
 [Map]
-Size=0,0,200,200
-LocalSize=2,4,196,190
+Size=0,0,{map_side},{map_side}
+LocalSize=2,4,{map_side-4},{map_side-10}
 Theater=TEMPERATE
 
 [Houses]
@@ -111,8 +113,8 @@ Country=Special
 Color=Grey
 
 {house}[Waypoints]
-0=200200
-98=200200
+0={map_side*1001}
+98={map_side*1001}
 
 [Units]
 """ + "\n".join(rows) + "\n"
@@ -143,7 +145,7 @@ def setup(args, root):
 
 def write_scene(args, root):
     if args.scene != "skirmish":
-        (root / "ZEPBENCH.MAP").write_text(mission(args.count, args.scene), encoding="ascii")
+        (root / "ZEPBENCH.MAP").write_text(mission(args.count, args.scene, getattr(args, "map_side", 200)), encoding="ascii")
         (root / "spawn.ini").write_text(
             "[Settings]\nScenario=ZEPBENCH.MAP\nIsSinglePlayer=Yes\nCampaignID=-1\nSeed=382\nDisableSaveLoad=yes\nGameSpeed=1\n",
             encoding="ascii")
@@ -337,6 +339,8 @@ def report(args, out, stopped=None):
                   order_ms=frames[0]["order_us"] / 1000, process=process_stats(log),
                   vxl=vxl_stats(counters) if counters else None, stages=costs,
                   presentation=present_progress(frames, counters))
+    if args.scene == "combat":
+        result["map_side"] = getattr(args, "map_side", 200)
     result["quality"] = args.quality
     result["overall"] = phase(frames)
     if args.scene == "zep":
@@ -514,6 +518,8 @@ def main():
     parser.add_argument("--share-models", action="store_true", help="enable shared immutable VXL models")
     parser.add_argument("--expect-gpu", help="reject results unless the logged GPU contains this text")
     parser.add_argument("--scene", choices=SCENES, default="zep", help="takeoff, patrol, combat, base production, AI skirmish, naval battle or pose load")
+    parser.add_argument("--map-side", type=int, default=200,
+                        help="square combat map side (64..240, default 200), keeping combat centered")
     parser.add_argument("--count", type=int, default=100, help="1..1000 (default 100)")
     parser.add_argument("--frames", type=int, help="30..1200 (default 512 for patrol/combat, 30 otherwise)")
     parser.add_argument("--min-fps", type=int, default=0, help="stop below this FPS over 4s (0 disables)")
@@ -540,6 +546,8 @@ def main():
     size = {"base": 16, "naval": 72, "skirmish": 8}.get(args.scene)
     if size and args.count != size:
         parser.error(f"{args.scene} requires --count {size}")
+    if args.map_side != 200 and (args.scene != "combat" or not 64 <= args.map_side <= 240):
+        parser.error("--map-side requires --scene combat and 64..240 cells")
     if args.scene == "combat" and (args.count != 100 or args.frames < 256):
         parser.error("combat requires --count 100 and at least 256 frames")
     if args.scene == "patrol" and (args.count != 100 or args.frames < 2 * PATROL_LEG):

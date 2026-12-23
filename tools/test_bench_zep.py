@@ -35,6 +35,30 @@ class VxlBenchmarkTests(unittest.TestCase):
                 self.assertEqual("[Audio]\nBattlefieldCompression=no\n" in ini, option)
                 self.assertEqual(original.read_text(encoding="ascii"), "[Audio]\nSoundVolume=0.4\n")
 
+    def test_combat_map_side(self):
+        def relative_roster(side):
+            ini = configparser.ConfigParser()
+            ini.read_string(bench.mission(100, "combat", side))
+            self.assertEqual(ini["Map"]["Size"], f"0,0,{side},{side}")
+            self.assertEqual(ini["Map"]["LocalSize"], f"2,4,{side-4},{side-10}")
+            for key in ("0", "98"):
+                self.assertEqual(divmod(int(ini["Waypoints"][key]), 1000), (side, side))
+            units = []
+            for row in ini["Units"].values():
+                fields = row.split(",")
+                fields[3:5] = [int(v)-side for v in fields[3:5]]
+                units.append(fields)
+            return units
+
+        stock = relative_roster(200)
+        for side in (64, 128, 240):
+            self.assertEqual(stock, relative_roster(side))
+        for side in (63, 241):
+            with self.assertRaises(ValueError):
+                bench.mission(100, "combat", side)
+        with self.assertRaises(ValueError):
+            bench.mission(100, "patrol", 128)
+
     def test_roster(self):
         for scene in bench.SCENES:
             if scene in ("patrol", "combat", "base", "skirmish", "naval"):
