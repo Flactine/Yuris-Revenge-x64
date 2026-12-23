@@ -209,18 +209,24 @@ if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
 endif()
 
 if(BUILD_TESTING)
-    # Run the same shadow and water fixtures against the game's generated
-    # programs. The standalone display suite still tests runtime compilation.
-    add_executable(yr_game_raster_check ../display/check/dx11_water_check.cpp
-        ../display/dx11_frame_renderer.cpp ../display/dx11_sprite_raster.cpp
-        ../display/dx11_voxel_raster.cpp ../spotlight_brighten.cpp)
-    yr_use_game_raster(yr_game_raster_check)
-    target_compile_features(yr_game_raster_check PRIVATE cxx_std_20)
-    target_compile_definitions(yr_game_raster_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(yr_game_raster_check PRIVATE d3d11 dxgi)
-    add_test(NAME yr_game_raster_warp COMMAND yr_game_raster_check warp)
-    add_test(NAME yr_game_raster_hardware COMMAND yr_game_raster_check hardware)
-    set_tests_properties(yr_game_raster_hardware PROPERTIES SKIP_RETURN_CODE 77)
+    # Exercise the same shadow, water and localized HDR fixtures with
+    # embedded DXBC as well as the standalone source-compiled programs.
+    function(yr_add_scene_check name fixture)
+        set(check yr_game_${name}_check)
+        add_executable(${check} ../display/check/dx11_${fixture}_check.cpp
+            ../display/dx11_frame_renderer.cpp ../display/dx11_sprite_raster.cpp
+            ../display/dx11_voxel_raster.cpp ../spotlight_brighten.cpp)
+        yr_use_game_raster(${check})
+        target_compile_features(${check} PRIVATE cxx_std_20)
+        target_compile_definitions(${check} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(${check} PRIVATE d3d11 dxgi)
+        foreach(driver IN ITEMS warp hardware)
+            add_test(NAME yr_game_${name}_${driver} COMMAND ${check} ${driver})
+        endforeach()
+        set_tests_properties(yr_game_${name}_hardware PROPERTIES SKIP_RETURN_CODE 77)
+    endfunction()
+    yr_add_scene_check(raster water)
+    yr_add_scene_check(hdr_bloom hdr_bloom)
 
     # Replay the voxel fixtures against the linked DXBC as well as the
     # independent source-compiled target in display/voxel-check.

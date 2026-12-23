@@ -17,6 +17,14 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+struct SceneEffects {
+    UINT world[4]; float intensity, exposure; UINT debug, enabled, visibility, waterEnabled;
+    int x, y; float time, waves, reflection; UINT daylight;
+    float relief, ao, clouds, clock, rayX, rayY, sunlight, pad;
+    ScenePlaneRect halo;
+};
+static_assert(sizeof(SceneEffects) == 112);
+
 struct SceneViewportConstants {
     UINT sceneWidth;
     UINT sceneHeight;
@@ -152,7 +160,7 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     result = device.CreateBuffer(&viewportDesc, nullptr, spriteDimensions.GetAddressOf());
     if (FAILED(result)) return result;
-    viewportDesc.ByteWidth = 96;
+    viewportDesc.ByteWidth = sizeof(SceneEffects);
     device.CreateBuffer(&viewportDesc, nullptr, bloomDimensions.GetAddressOf());
     tooltipBlur.Initialize(device); // Optional. A tint still works without this shader.
 
@@ -294,7 +302,8 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout,
     ID3D11ShaderResourceView* bloom, RECT bloomWorld, float bloomIntensity, ID3D11ShaderResourceView* emissionMask,
     float exposure, unsigned debug, ID3D11ShaderResourceView* visibility,
-    ID3D11ShaderResourceView* water, WaterView camera, ID3D11ShaderResourceView* reflectionRows) const
+    ID3D11ShaderResourceView* water, WaterView camera, ID3D11ShaderResourceView* reflectionRows,
+    ScenePlaneRect bloomBounds) const
 {
     if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
         || !sceneWidth || !sceneHeight) return false;
@@ -310,12 +319,10 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
     auto* input = &pixels;
     context.PSSetShaderResources(0, 1, &input);
-    struct SceneEffects {
-        UINT world[4]; float intensity, exposure; UINT debug, enabled, visibility, waterEnabled;
-        int x, y; float time, waves, reflection; UINT daylight;
-        float relief, ao, clouds, clock, rayX, rayY, sunlight, pad;
-    };
-    static_assert(sizeof(SceneEffects) == 96);
+    // Debug views and non-unit exposure can affect pixels outside the halo.
+    if (exposure != 1.f || debug || bloomBounds.left >= bloomBounds.right ||
+        bloomBounds.top >= bloomBounds.bottom || bloomBounds.right > sceneWidth || bloomBounds.bottom > sceneHeight)
+        bloomBounds = {0, 0, sceneWidth, sceneHeight};
     bool detail = (water && camera.surface.Ground()) || camera.surface.clouds > 0;
     if (detail) {
         if (!ground.attempted) {
@@ -333,7 +340,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
         reflectionRows ? camera.reflection : 0.f, camera.daylight,
         detail && water ? camera.surface.relief : 0.f, detail && water ? camera.surface.ao : 0.f,
         detail ? camera.surface.clouds*camera.sunStrength : 0.f, float(camera.tick % 122880u)/60.f,
-        camera.rayX, camera.rayY, camera.sunStrength, 0};
+        camera.rayX, camera.rayY, camera.sunStrength, 0, bloomBounds};
     if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
     context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());
     ID3D11ShaderResourceView* effects[]{bloom, emissionMask, visibility, water,

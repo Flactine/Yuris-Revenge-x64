@@ -19,14 +19,15 @@ int main(int argc, char** argv)
     const bool dry = argc > 2 && std::strcmp(argv[2], "surface-dry") == 0;
     const bool reflect = argc > 2 && std::strcmp(argv[2], "surface-reflections") == 0;
     const bool surface = dry || reflect || (argc > 2 && std::strcmp(argv[2], "surface") == 0);
-    const bool benchmark = surface || (argc > 2 && std::strcmp(argv[2], "bench") == 0);
+    const bool composite = argc > 2 && std::strcmp(argv[2], "composite") == 0;
+    const bool benchmark = surface || composite || (argc > 2 && std::strcmp(argv[2], "bench") == 0);
     const char* kind = argc > 5 ? argv[5] : argc > 2 ? argv[2] : "animation";
     const bool combat = std::strcmp(kind, "combat") == 0;
     const bool bright = std::strcmp(kind, "bright") == 0;
     const bool building = std::strcmp(kind, "building") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    // hardware bench|surface [DXGI index] allows repeatable comparisons on hybrid laptops.
+    // hardware bench|surface|composite [DXGI index] allows repeatable comparisons on hybrid laptops.
     ComPtr<IDXGIAdapter1> selected;
     if (hardware && benchmark && argc == 4) {
         char* end = nullptr;
@@ -88,6 +89,8 @@ int main(int argc, char** argv)
         SpriteRasterCommand c{};
         c.x = benchmark ? int(i * 37 % (world.right - spriteSize)) : int((i * 2 + 1) * width / 4 - spriteSize / 2);
         c.y = benchmark ? int(i * 53 % (height - spriteSize)) : int(height / 2 - spriteSize / 2);
+        // Keep the emitter band near the middle for the composite-only test.
+        if (composite) c.y = int(height / 2 - 48 + i * 53 % 96);
         c.width = c.height = spriteSize;
         c.mode = SceneRasterMode::IndexedSprite;
         c.paletteOffset = 256;
@@ -132,22 +135,31 @@ int main(int argc, char** argv)
     ComPtr<ID3D11RenderTargetView> targetView;
     if (FAILED(device->CreateTexture2D(&td, nullptr, &target)) ||
         FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &targetView))) return 1;
+    bool bounded = false;
+    BattlePresentation layout{};
+    ID3D11ShaderResourceView *scene = nullptr, *emission = nullptr, *glow = nullptr;
+    const auto compose = [&](unsigned debug) {
+        const bool ok = renderer.Draw_Sprite_Scene(*context.Get(), *targetView.Get(), width, height,
+            *scene, width, height, layout, glow, world, settings.intensity, emission, settings.exposure, debug,
+            raster.Bloom_Visibility_View(), raster.Water_View(), input.water, raster.Reflection_View(),
+            bounded ? bloom.Composite_Bounds() : ScenePlaneRect{});
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        return ok;
+    };
     const auto draw = [&](bool enabled, unsigned debug) {
         settings.enabled = enabled && !surface;
         input.water.surface.smaa = enabled && surface;
         Set_Bloom_Settings(settings);
         RasterFailure failure{};
-        auto* scene = raster.Render_Checked(*device.Get(), *context.Get(), input, failure);
+        scene = raster.Render_Checked(*device.Get(), *context.Get(), input, failure);
         if (!scene) { std::fprintf(stderr, "FAIL: HDR fixture raster %u\n", unsigned(failure)); return false; }
-        auto* emission = raster.Emission_View();
-        auto* glow = emission ? bloom.Build(*device.Get(), *context.Get(), *emission, width, height, world, settings) : nullptr;
+        emission = raster.Emission_View();
+        glow = emission ? bloom.Build(*device.Get(), *context.Get(), *emission, width, height, world, settings,
+            bounded ? raster.Emission_Bounds() : ScenePlaneRect{}) : nullptr;
         if (settings.enabled && !glow) { std::fputs("FAIL: HDR fixture bloom\n", stderr); return false; }
-        const bool ok = renderer.Draw_Sprite_Scene(*context.Get(), *targetView.Get(), width, height,
-            *scene, width, height, {}, glow, world, settings.intensity, emission, settings.exposure, debug,
-            raster.Bloom_Visibility_View(), raster.Water_View(), input.water, raster.Reflection_View());
-        context->OMSetRenderTargets(0, nullptr, nullptr);
-        return ok;
+        return compose(debug);
     };
+    bounded = composite;
     if (!draw(false, 0) || !draw(true, 0)) return 1;
     if (benchmark) {
         ComPtr<IDXGIDevice> dxgi;
@@ -155,8 +167,18 @@ int main(int argc, char** argv)
         DXGI_ADAPTER_DESC info{};
         if (SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&info)))
             std::printf("Adapter: %ls\n", info.Description);
-        for (bool enabled : {false, true}) {
-            for (unsigned i = 0; i < 12; ++i) if (!draw(enabled, 0)) return 1;
+        // Keep all three input views resident and unchanged for both
+        // composite paths. Only the bounds sent to the pixel shader vary.
+        if (composite) {
+            const auto r = bloom.Composite_Bounds();
+            std::printf("Halo bounds %u,%u to %u,%u\n", r.left, r.top, r.right, r.bottom);
+            if (r.bottom <= r.top || r.bottom - r.top >= height) return 1;
+        }
+        for (unsigned pass = 0; pass < (composite ? 4u : 2u); ++pass) {
+            const bool enabled = pass == 1 || pass == 2;
+            bounded = composite && enabled;
+            const auto submit = [&] { return composite ? compose(0) : draw(enabled, 0); };
+            for (unsigned i = 0; i < 12; ++i) if (!submit()) return 1;
             D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT};
             ComPtr<ID3D11Query> disjoint, start, finish;
             if (FAILED(device->CreateQuery(&desc, &disjoint))) return 1;
@@ -165,7 +187,7 @@ int main(int argc, char** argv)
             context->Begin(disjoint.Get()); context->End(start.Get());
             const auto begin = std::chrono::steady_clock::now();
             constexpr unsigned frames = 32;
-            for (unsigned i = 0; i < frames; ++i) if (!draw(enabled, 0)) return 1;
+            for (unsigned i = 0; i < frames; ++i) if (!submit()) return 1;
             const auto submitted = std::chrono::steady_clock::now();
             context->End(finish.Get()); context->End(disjoint.Get()); context->Flush();
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
@@ -184,7 +206,7 @@ int main(int argc, char** argv)
                 std::fputs("Invalid GPU timestamp interval\n", stderr);
                 return 1;
             }
-            const char* effect = dry ? "land + shadows, SMAA" : reflect ? "reflections + shadows, SMAA" :
+            const char* effect = composite ? "composite only, bounds" : dry ? "land + shadows, SMAA" : reflect ? "reflections + shadows, SMAA" :
                 surface ? "water + shadows, SMAA" : "Bloom";
             std::printf("1920x1080, %u indexed 32x32 animation commands, %s %s: submission %.3f ms/frame, GPU timestamp span %.3f ms/frame\n",
                 count, effect, enabled ? "on" : "off", std::chrono::duration<double, std::milli>(submitted - begin).count() / frames,
@@ -209,6 +231,29 @@ int main(int argc, char** argv)
     };
     const std::vector<unsigned> panels[]{capture(false, 0), capture(true, 1), capture(true, 2), capture(true, 0)};
     for (const auto& panel : panels) if (panel.size() != width * height) return 1;
+    // Compare the full filter and composite against the presenter's
+    // localized path, including diagnostics and fractional source taps.
+    bounded = true;
+    for (unsigned debug : {0u, 1u, 2u}) {
+        if (capture(true, debug) != panels[debug ? debug : 3]) return 1;
+    }
+    const auto halo = bloom.Composite_Bounds();
+    if (halo.top == 0 || halo.bottom >= height || halo.top >= halo.bottom) return 1;
+    layout.source = layout.logical = {LONG(width), LONG(height)};
+    layout.sourceWorld = layout.logicalWorld = world;
+    layout.image = {0, 0, world.right - 61, world.bottom - 37};
+    layout.shake = {2, -1};
+    layout.smoothDownscale = true;
+    const auto saved = settings;
+    for (float exposure : {1.f, 1.5f}) {
+        settings.exposure = exposure;
+        bounded = false;
+        const auto reference = capture(true, 0);
+        bounded = true;
+        if (reference.empty() || reference != capture(true, 0)) return 1;
+    }
+    layout = {};
+    settings = saved;
     std::vector<unsigned> ordinary;
     if (combat || bright || building) {
         commands[0].emission = commands[1].emission = Animation_Bloom_Emission(-1, false);

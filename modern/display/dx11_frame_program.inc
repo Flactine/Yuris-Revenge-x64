@@ -24,6 +24,7 @@ cbuffer BloomParameters : register(b1) {
     float waterTime; float waveStrength; float reflectionStrength; uint daylight;
     float relief; float occlusion; float cloudStrength; float cloudTime;
     float2 sunRay; float sunlight; float pad;
+    uint4 bloomBounds;
 };
 #else
 Texture2D<float> frame : register(t0);
@@ -158,7 +159,9 @@ float3 CompositeBloom(float3 color, float2 pixel) {
     [branch] if (ground || cloudStrength > 0) color = SurfaceDetail(color, pixel, at, tag);
     if (daylight != 0u)
         color *= float3(daylight >> 16, (daylight >> 8) & 255u, daylight & 255u) / 255.0;
-    [branch] if (bloomEnabled) {
+    // Outside the filter footprint halo and min(source, halo) are both
+    // zero. Preserve water, daylight and surface detail computed above.
+    [branch] if (bloomEnabled && all(pixel >= bloomBounds.xy) && all(pixel < bloomBounds.zw)) {
         float4 source = UnpackEmission(emissionMask[at.y * frameSize.x + at.x]);
         float visibility = 1 - source.a;
         [branch] if (visibility <= 0) return color;

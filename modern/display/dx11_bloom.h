@@ -62,6 +62,7 @@ class Dx11Bloom {
             (std::min)(scale * r.right + x, dst.width), (std::min)(scale * r.bottom + y, dst.height)};
     }
     std::array<Level, 6> down, up;
+    ScenePlaneRect compositeBounds{};
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
@@ -160,11 +161,15 @@ public:
         shader = std::move(next);
         return true;
     }
+    // Scene coordinates, including a conservative bilinear footprint.
+    ScenePlaneRect Composite_Bounds() const { return compositeBounds; }
+
     // The owner discards this processor on device replacement.
     ID3D11ShaderResourceView* Build(ID3D11Device& device, ID3D11DeviceContext& context,
         ID3D11ShaderResourceView& emission, UINT width, UINT height, const RECT& world, BloomSettings settings,
         ScenePlaneRect support = {})
     {
+        compositeBounds = {};
         if (!width || !height || !settings.enabled || !Initialize(device)) return nullptr;
 #ifdef YR_ZEP_BENCHMARK
         VxlBench::StageScope timing(device,context,VxlBench::Stage::Bloom);
@@ -227,7 +232,12 @@ public:
         context.CSSetConstantBuffers(0, 1, &nullBuffer);
         context.CSSetSamplers(0, 1, &nullSampler);
         context.CSSetShader(nullptr, nullptr, 0);
-        return FAILED(device.GetDeviceRemovedReason()) ? nullptr : result->view.Get();
+        if (FAILED(device.GetDeviceRemovedReason())) return nullptr;
+        // The last level is half resolution, rounded up on odd frames.
+        // Pad one texel on each side before testing fractional crop positions.
+        compositeBounds = {2 * (std::max)(1u, support.left) - 2, 2 * (std::max)(1u, support.top) - 2,
+            (std::min)(width, 2 * support.right + 2), (std::min)(height, 2 * support.bottom + 2)};
+        return result->view.Get();
     }
 };
 

@@ -3,6 +3,7 @@
 
 #include "dx11_presenter.h"
 #include "battle_presentation.h"
+#include "scene_plane_damage.h"
 #include "water_settings.h"
 #include "ground_detail.h"
 #include "dx11_smaa.h"
@@ -27,7 +28,7 @@ public:
         ID3D11ShaderResourceView* emissionMask = nullptr, float exposure = 1, unsigned debug = 0,
         ID3D11ShaderResourceView* visibility = nullptr,
         ID3D11ShaderResourceView* water = nullptr, WaterView camera = {},
-        ID3D11ShaderResourceView* reflectionRows = nullptr) const;
+        ID3D11ShaderResourceView* reflectionRows = nullptr, ScenePlaneRect bloomBounds = {}) const;
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight);
 
