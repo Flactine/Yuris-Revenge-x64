@@ -1638,6 +1638,8 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 	bool shadow = MainWindow && Map.Is_Shrouded(coord);
 	bool fog = MainWindow && Map.Is_Under_Fog(coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Unexplored terrain must stay black even when both layers cover it.
+	if (shadow && Scen && Scen->Special.IsFogOfWar) fog = false;
 	const bool spectator=GameExtensions::ObserverCards::viewed>=0;
 	if (spectator) {
 		const Cell at=coord.As_Cell();
@@ -1658,6 +1660,7 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		if (track.Position != point) continue;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (spectator && (shadow || fog)) continue;
+		if (fog && Scen && Scen->Special.IsFogOfWar && (!candidate->House || !candidate->House->Is_Player_Control())) continue;
 #endif
 		if (shadow && !candidate->House->Is_Player_Control()) continue;
 		if (candidate->Techno_Type_Class()->IsStealthy && !PlayerPtr->Is_Ally(candidate)) continue;

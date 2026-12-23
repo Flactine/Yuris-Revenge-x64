@@ -974,6 +974,14 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 #endif
 		int cx = cellptr->CellID.X;
 		int cy = cellptr->CellID.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Dropping an old sight disk changes counters only. Reopening it
+		// here would erase the very snapshots the next fog tick needs.
+		if (Scen->Special.IsFogOfWar && increase && !unfog) {
+			cellptr->IncreaseShroudCounter();
+			continue;
+		}
+#endif
 		cellptr->IsToFog = false;
 		if (unfog) {
 			if (cellptr->IsFogVisible && cellptr->IsFogMapped) continue;
@@ -6263,7 +6271,18 @@ void MapClass::Reveal(HouseClass * house)
 			PlayerPtr->IsVisionary = true;
 			Map.Reset_Iterator();
 			for (CellClass * cellptr = Map.Iterate(); cellptr != NULL; cellptr = Map.Iterate()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Scen->Special.IsFogOfWar) {
+					cellptr->IsToFog = cellptr->IsFogged = false;
+					cellptr->ShadowFrame = cellptr->FogFrame = -1;
+					cellptr->Remove_Fogged_Objects();
+				}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (edge && !Scen->Special.IsFogOfWar) {
+#else
 				if (edge) {
+#endif
 					int x = cellptr->CellID.X;
 					int y = cellptr->CellID.Y;
 					if (x == 7) {
@@ -6301,6 +6320,12 @@ void MapClass::Reveal_The_Map(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ShroudChanges::state.Invalidate();
+	if (Scen->Special.IsFogOfWar && PlayerPtr && (house == PlayerPtr || !house) &&
+		(PlayerPtr->IsDefeated || Session.MultiplayerObserver)) {
+		PlayerPtr->IsVisionary = false;
+		Reveal(house);
+		return;
+	}
 #endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = true;
@@ -10750,6 +10775,7 @@ bool MapClass::Is_Under_Fog(Coord const & coord)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (YR::Spawn::Replay::drawingFullMap) return false;
+	if (Scen && Scen->Special.IsFogOfWar) return Is_Fogged(coord);
 #endif
 	CellClass * cptr;
 	int level_height = coord.Z / LEVEL_LEPTON_H;
@@ -10776,7 +10802,27 @@ not_fogged:
 // FUNCTION: GAMEMD 0x005865E0
 bool MapClass::Is_Fogged(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Scen || !Scen->Special.IsFogOfWar || !PlayerPtr || PlayerPtr->IsDefeated || PlayerPtr->IsVisionary ||
+		Session.MultiplayerObserver || YR::Spawn::Replay::drawingFullMap || Debug_Map) return false;
+	// Project to the same sight plane used by RevealArea. Frame zero is
+	// a valid fog frame. Only -1 identifies a fully exposed centre.
+	const int level = coord.Z / LEVEL_LEPTON_H;
+	const int offset = (level >> 1) + (level & 1);
+	const int x = (coord.X >> 8) - offset, y = (coord.Y >> 8) - offset;
+	if (unsigned(x) >= MAP_CELL_W || unsigned(y) >= MAP_CELL_H) return true;
+	const Cell cell(x, y);
+	if (!Is_Valid(cell)) return true;
+	const auto& tile = (*this)[cell];
+	if (!tile.IsFogged || tile.FogFrame == -1) return false;
+	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+		const Cell nearCell = Adjacent_Cell(cell, dir);
+		if (Is_Valid(nearCell) && (*this)[nearCell].FogFrame == -1) return false;
+	}
+	return true;
+#else
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005865F0
@@ -10784,7 +10830,16 @@ void MapClass::Reveal_Nearby_Technos(CellClass * cptr, HouseClass * house, bool 
 {
 	Cell cell = cptr->CellID;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int last = Scen && Scen->Special.IsFogOfWar ? 15 : 13;
+	for (int i = 1; i <= last; i += 2) {
+		if (!Map.Is_Valid(cell)) {
+			cell += Cell(1,1);
+			continue;
+		}
+#else
 	for (int i = 1; i < 15; i += 2) {
+#endif
 		CellClass * cellptr = &Map[cell];
 		int cell_height = cellptr->Height;
 		if (cell_height >= i - 2 && cell_height <= i) {
@@ -10813,9 +10868,15 @@ void MapClass::Reveal_Nearby_Technos(CellClass * cptr, HouseClass * house, bool 
 // FUNCTION: GAMEMD 0x005866C0
 void MapClass::Init_Fog_System(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PlayerPtr || PlayerPtr->IsDefeated || Session.MultiplayerObserver || PlayerPtr->IsVisionary) return;
+#endif
 	Reset_Iterator();
 	CellClass * cellptr = Iterate();
 	while (cellptr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		cellptr->FogFrame = TacticalMap->Cell_Shadow(cellptr->CellID, true);
+#endif
 		if (!cellptr->IsFogMapped) {
 			cellptr->Fog_Cell();
 		}

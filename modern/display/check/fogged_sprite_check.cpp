@@ -25,6 +25,7 @@
 #include "scheme.h"
 #include "tactical.h"
 #include "terrain.h"
+#include "tiberium.h"
 #include "overtype.h"
 
 #include "abuffer.h"
@@ -311,6 +312,77 @@ int main(int argc, char** argv)
 
     // Only the non-null guard in Draw_Fogged_Objects needs a window. No window is created or messaged.
     MainWindow = HWND_MESSAGE;
+    PlayerPtr = &owner;
+    CellClass edge;
+    edge.Set_CellID(Cell(1, 0));
+    Map.Array[1] = &edge;
+    cell.IsFogged = true;
+    cell.FogFrame = 0;
+    edge.FogFrame = -2;
+    const Coord center(128, 128, 0);
+    Scen->Special.IsFogOfWar = false;
+    if (Map.Is_Fogged(center)) return 1;
+    Scen->Special.IsFogOfWar = true;
+    if (!Map.Is_Fogged(center) || !Map.Is_Fogged(Coord(384, 384, LEVEL_LEPTON_H))
+        || !Map.Is_Fogged(Coord(-256, 128, 0))) {
+        std::fprintf(stderr, "Fog projection or map boundary mismatch.\n");
+        return 1;
+    }
+    owner.IsDefeated = true;
+    if (Map.Is_Fogged(center)) return 1;
+    owner.IsDefeated = false;
+    owner.IsVisionary = true;
+    if (Map.Is_Fogged(center)) return 1;
+    owner.IsVisionary = false;
+    edge.FogFrame = -1;
+    if (Map.Is_Fogged(center)) return 1;
+    edge.FogFrame = -2;
+    auto& index = FoggedObjectClass::FoggedObjectIndex;
+    {
+        FoggedObjectClass older;
+        if (!Register(older, RTTI_TERRAIN)) return 1;
+        {
+            FoggedObjectClass newer;
+            if (!Register(newer, RTTI_TERRAIN)) return 1;
+        }
+        if (index.Count() != 1 || index.Fetch_By_Position(0) != &older) return 1;
+    }
+    // Use a real sight transition and harvest. Until re-scouted, neither
+    // depletion nor the last ore disappearing may replace the saved frame.
+    TiberiumClass ore("TESTORE");
+    ore.Overlay = &cover;
+    ore.Variety = 1;
+    cover.IsTiberium = true;
+    Map.PlayRect = Rect(0, 0, 8, 8);
+    CellClass mine;
+    const Cell at(1, 8);
+    mine.Set_CellID(at);
+    Map.Array[1 + 8 * MAP_CELL_W] = &mine;
+    mine.IsMapped = mine.IsVisible = mine.IsFogMapped = true;
+    mine.IsFogVisible = false;
+    mine.IsFogged = false;
+    mine.Height = 0;
+    mine.Overlay = cover.HeapID;
+    mine.OverlayData = 1;
+    Map.Encroach_Fog();
+    if (!mine.IsFogged || index.Count() != 1 || mine.FogFrame != -2) {
+        std::fprintf(stderr, "Sight loss failed to freeze the ore.\n");
+        return 1;
+    }
+    if (mine.Reduce_Tiberium(1) != 1 || mine.OverlayData != 0 ||
+        index.Fetch_By_Position(0)->OverlayData != 1) return 1;
+    mine.Overlay = OVERLAY_NONE;
+    mine.Fog_Cell();
+    if (index.Count() != 1 || index.Fetch_By_Position(0)->Overlay != cover.HeapID
+        || index.Fetch_By_Position(0)->OverlayData != 1) return 1;
+    Map.RevealFogShroud(at, &owner, false);
+    if (mine.IsFogged || index.Count() || mine.FoggedObjects || mine.Overlay != OVERLAY_NONE) {
+        std::fprintf(stderr, "Re-scouting did not retire the ore snapshot.\n");
+        return 1;
+    }
+    Map.Array[1 + 8 * MAP_CELL_W] = nullptr;
+    cover.IsTiberium = false;
+    cell.IsFogged = true;
     const auto check = [&](FoggedObjectClass& snapshot) {
         return Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false)
             && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, true);
@@ -349,6 +421,8 @@ int main(int argc, char** argv)
     Clear_Batch();
     published.commands.clear();
     Tactical::DirtyAreas.Clear();
+    PlayerPtr = nullptr;
+    Map.Array[1] = nullptr;
     Map.Array[0] = nullptr;
     cell.Drawer = nullptr;
     cover.ImageData = tree.ImageData = building.ImageData = animation.ImageData = nullptr;
@@ -357,6 +431,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Fog snapshots preserve cell data, masks, shifted depth clips, RGB565 and Z on %s and replay.\n", argv[1]);
+    std::printf("PASS: Fog projection, ore memory, re-scouting, exact removal, masks, shifted depth clips, RGB565 and Z on %s and replay.\n", argv[1]);
     return 0;
 }

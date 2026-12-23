@@ -12049,6 +12049,9 @@ bool BuildingClass::Should_Uncloak(void) const
 // FUNCTION: GAMEMD 0x00457A10
 bool BuildingClass::Should_Fog(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsFogged) return false;
+#endif
 	Cell cell = PositionCell;
 	Cell const * occupy = Class->Occupy_List();
 	while (*occupy != REFRESH_EOL) {
@@ -12063,6 +12066,9 @@ bool BuildingClass::Should_Fog(void) const
 // FUNCTION: GAMEMD 0x00457AA0
 void BuildingClass::Make_Fogged(DynamicVectorClass<FoggedObjectClass *> * fogged_objects, CellClass * cellptr, bool fade)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsFogged) return;
+#endif
 	Cell const * occupy = Class->Occupy_List();
 
 	Unselect();

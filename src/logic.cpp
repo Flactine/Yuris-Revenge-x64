@@ -189,6 +189,15 @@ void LogicClass::Update_Objects()
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int Fog_Interval()
+{
+	// Zero means the next tick, never disable the recovery loop.
+	const double interval = TICKS_PER_MINUTE * Rule->FogRate;
+	return interval >= 2147483647.0 ? 2147483647 : interval > 1 ? int(interval) : 1;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055AFB0
 void LogicClass::AI(void)
 {
@@ -255,8 +264,13 @@ void LogicClass::AI(void)
 		Map.FUN_00578100();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Scen->Special.IsFogOfWar && Scen->FogTimer == 0) {
+		Scen->FogTimer = Fog_Interval();
+#else
 	if (Scen->Special.IsFogOfWar && Rule->FogRate != 0 && Scen->FogTimer == 0) {
 		Scen->FogTimer = TICKS_PER_MINUTE * Rule->FogRate;
+#endif
 		Map.Encroach_Fog();
 	}
 
@@ -417,8 +431,13 @@ void LogicClass::Environment_AI(void)
 		Map.Encroach_Shadow();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Scen->Special.IsFogOfWar && Scen->FogTimer == 0) {
+		Scen->FogTimer = Fog_Interval();
+#else
 	if (Scen->Special.IsFogOfWar && Rule->FogRate != 0 && Scen->FogTimer == 0) {
 		Scen->FogTimer = TICKS_PER_MINUTE * Rule->FogRate;
+#endif
 		Map.Encroach_Fog();
 	}
 

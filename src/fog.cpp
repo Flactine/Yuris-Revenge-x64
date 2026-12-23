@@ -29,6 +29,9 @@
 #include "objtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "game/spawn_playback.h"
+#include "scenario.h"
+#include "overtype.h"
 #endif
 #include "rect.h"
 #include "scheme.h"
@@ -81,6 +84,16 @@ DynamicVectorClass<FoggedObjectClass *> FoggedObjectClass::FoggyObjects;
 // _$E132
 IndexClass<int, FoggedObjectClass *> FoggedObjectClass::FoggedObjectIndex;
 
+static int Fog_Sort_Key(Cell cell, int kind)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Preserve the legacy 32-bit ordering without signed overflow.
+	return int(unsigned(cell.As_Int()) - unsigned(kind) + unsigned(INT_MAX));
+#else
+	return cell.As_Int() - kind + INT_MAX;
+#endif
+}
+
 // FUNCTION: GAMEMD 0x004D0860
 FoggedObjectClass::FoggedObjectClass(NoInitClass const & x) :
 	BASECLASS(x)
@@ -128,7 +141,7 @@ FoggedObjectClass::FoggedObjectClass(Coord const & coord, OverlayType type, int 
 	FoggyObjects.Add(this);
 
 	Cell cell = Position.As_Cell();
-	int id = cell.As_Int() - RTTI + INT_MAX;
+	int id = Fog_Sort_Key(cell, RTTI);
 	FoggedObjectIndex.Add_Index(id, this);
 }
 
@@ -161,7 +174,7 @@ FoggedObjectClass::FoggedObjectClass(Coord const & coord, SmudgeType type, int d
 	FoggyObjects.Add(this);
 
 	Cell cell = Position.As_Cell();
-	int id = cell.As_Int() - RTTI + INT_MAX;
+	int id = Fog_Sort_Key(cell, RTTI);
 	FoggedObjectIndex.Add_Index(id, this);
 }
 
@@ -184,7 +197,7 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 	FoggyObjects.Add(this);
 
 	Cell cell = Position.As_Cell();
-	int id = cell.As_Int() - RTTI + INT_MAX;
+	int id = Fog_Sort_Key(cell, RTTI);
 	FoggedObjectIndex.Add_Index(id, this);
 
 	object->IsFogged = true;
@@ -239,10 +252,15 @@ FoggedObjectClass::FoggedObjectClass(TerrainClass * object) :
 
 	FoggyObjects.Add(this);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int frame = object->Is_Animating() ? object->Fetch_Stage() + !object->Class->IsAnimated : int(object->Strength < 2);
+	Records.Add(DrawRecord(object->Class, frame, 0, 0));
+#else
 	Records.Add(DrawRecord(object->Class, 0, 0, 0));
+#endif
 
 	Cell cell = Position.As_Cell();
-	int id = cell.As_Int() - RTTI + INT_MAX;
+	int id = Fog_Sort_Key(cell, RTTI);
 	FoggedObjectIndex.Add_Index(id, this);
 }
 
@@ -252,10 +270,18 @@ FoggedObjectClass::~FoggedObjectClass(void)
 	FoggyObjects.Delete(this);
 
 	Cell cell = Position.As_Cell();
-	int id = cell.As_Int() - RTTI + INT_MAX;
+	int id = Fog_Sort_Key(cell, RTTI);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FoggedObjectIndex.Remove_Exact(id, this);
+#else
 	FoggedObjectIndex.Remove_Index(id);
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI == RTTI_BUILDING && Map.Is_Valid(cell)) {
+#else
 	if (RTTI == RTTI_BUILDING) {
+#endif
 		BuildingClass *bptr = Map[cell].Cell_Building();
 		if (bptr != NULL) {
 			bptr->IsFogged = false;
@@ -277,8 +303,17 @@ FoggedObjectClass::~FoggedObjectClass(void)
 }
 
 // FUNCTION: GAMEMD 0x004D1890
-void Draw_Fogged_Objects(Rect const & rect)
+void Draw_Fogged_Objects(Rect const & requested)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!LogicalSurface || !Scen || !Scen->Special.IsFogOfWar || Debug_Map ||
+		YR::Spawn::Replay::drawingFullMap) return;
+	const auto bounds = Intersect(TacticalRect, LogicalSurface->Get_Rect());
+	const auto rect = Intersect(bounds, requested);
+	if (!rect.Is_Valid()) return;
+#else
+	const auto& rect = requested;
+#endif
 	if (MainWindow == NULL) {
 		return;
 	}
@@ -287,6 +322,9 @@ void Draw_Fogged_Objects(Rect const & rect)
 
 		FoggedObjectClass * data = FoggedObjectClass::FoggedObjectIndex.Fetch_By_Position(index);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!data || !Map.Is_Valid(data->Get_Cell()) || !Map[data->Get_Cell()].IsFogged) continue;
+#endif
 		if (!data->CanDraw) {
 			continue;
 		}
@@ -304,6 +342,9 @@ void Draw_Fogged_Objects(Rect const & rect)
 		switch (data->RTTI) {
 
 			case RTTI_OVERLAY: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (unsigned(data->Overlay) >= unsigned(OverlayTypes.Count()) || !OverlayTypes[data->Overlay]) continue;
+#endif
 				CellClass * cellptr = &Map[(Coord)data->Position];
 
 				OverlayType saveoverlay = cellptr->Overlay;
@@ -324,12 +365,18 @@ void Draw_Fogged_Objects(Rect const & rect)
 			}
 
 			case RTTI_TERRAIN: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!data->Get_Head_Record_Object_Type()) continue;
+#endif
 				Coord * position = &data->Position;
 				ObjectTypeClass * type = data->Records[0].TypeClass;
 				CellClass * cellptr = &Map[(Coord)*position];
 				int shapenum = data->Records[0].FrameNumber;
 				ShapeSet const * shape = (ShapeSet const *)type->Get_Image_Data();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
+#endif
 				Point2D xy;
 				TacticalMap->Coord_To_Pixel((Coord)*position, xy);
 				xy += TacticalRect.Top_Left() - rect.Top_Left();
@@ -340,24 +387,47 @@ void Draw_Fogged_Objects(Rect const & rect)
 					cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!cellptr->Drawer) continue;
+#endif
 				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (DrawShapeShadows && shapenum < shape->Get_Count() / 2) {
+#else
 				if (DrawShapeShadows) {
+#endif
 					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, rect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - 2, ZGRAD_GROUND, NORMAL_LIGHT);
 				}
 				break;
 			}
 
 			case RTTI_BUILDING: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!data->House || unsigned(data->House->Scheme) >= unsigned(ColorSchemes.Count()) ||
+					!ColorSchemes[data->House->Scheme] || !ColorSchemes[data->House->Scheme]->Converter) continue;
+#endif
 				for (int record = 0; record < data->Records.Count(); record++) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					auto* recordType = data->Records[record].TypeClass;
+					if (!recordType || recordType->Fetch_RTTI() != (record ? RTTI_ANIMTYPE : RTTI_BUILDINGTYPE)) continue;
+#else
 					BuildingTypeClass * type = (BuildingTypeClass *)data->Records[record].TypeClass;
+					auto* recordType = type;
+#endif
 					int shapenum = data->Records[record].FrameNumber;
-					ShapeSet const * shape = (ShapeSet const *)type->Get_Image_Data();
+					ShapeSet const * shape = (ShapeSet const *)recordType->Get_Image_Data();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
+#endif
 					unsigned char heightadjust = data->Records[record].HeightAdjust;
 					LightConvertClass * converter = ColorSchemes[data->House->Scheme]->Converter;
 
 					if (record == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						auto* type = static_cast<BuildingTypeClass*>(data->Records[0].TypeClass);
+#endif
 
 						Coord * position = &data->Position;
 						Point2D drawpoint;
@@ -393,23 +463,36 @@ void Draw_Fogged_Objects(Rect const & rect)
 						}
 						ConvertClass * drawconvert = type->IsTerrainPalette ? (ConvertClass *)cellptr->Drawer : (ConvertClass *)converter;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!drawconvert) continue;
+#endif
 						if (cliprect.Height > 0) {
 							if (heightadjust) {
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, brightness);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
+#endif
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
 							} else {
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton + zadjust - 2, ZGRAD_90DEG, brightness, 0, zshapefile, 0, zdrawpoint);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
+#endif
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
 							}
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (type->BibShape && shapenum < type->BibShape->Get_Count()) {
+#else
 						if (type->BibShape != NULL) {
+#endif
 							Draw_Shape(*LogicalSurface, *drawconvert, type->BibShape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 3, ZGRAD_GROUND, brightness);
 						}
 
 					} else {
 
-						AnimTypeClass * anim = (AnimTypeClass *)type;
+						AnimTypeClass * anim = (AnimTypeClass *)recordType;
 
 						if (anim != NULL && anim->Fetch_RTTI() == RTTI_ANIMTYPE && anim->DetailLevel <= Options.DetailLevel && shape != NULL) {
 
@@ -430,7 +513,13 @@ void Draw_Fogged_Objects(Rect const & rect)
 								animconvert = AnimDrawer;
 							}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!animconvert) continue;
+							drawpoint.Y += anim->YDrawOffset;
+							int zadjust = data->Records[record].ZAdjust + anim->YDrawOffset;
+#else
 							int zadjust = data->Records[record].ZAdjust;
+#endif
 
 							if (anim->Flat) {
 								Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_GROUND, brightness);
@@ -444,12 +533,20 @@ void Draw_Fogged_Objects(Rect const & rect)
 			}
 
 			case RTTI_SMUDGE: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (unsigned(data->Smudge) >= unsigned(SmudgeTypes.Count()) || !SmudgeTypes[data->Smudge]) continue;
+#endif
 				Point2D point = data->BoundingRect.Top_Left() - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY) + (TacticalRect.Top_Left() + Point2D(ISO_TILE_PIXEL_W / 2, 0)) - rect.Top_Left();
 
 				ShapeSet const * shape = (ShapeSet const *)SmudgeTypes[data->Smudge]->Get_Image_Data();
 				if (shape != NULL) {
 					Point3D * position = &data->Position;
 					CellClass * cellptr = &Map[(Coord)*position];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (unsigned(data->SmudgeData) >= unsigned(shape->Get_Count())) continue;
+					if (!cellptr->Drawer) cellptr->Init_Drawer();
+					if (!cellptr->Drawer) continue;
+#endif
 					int brightness = cellptr->TileBrightness;
 					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, data->SmudgeData, point, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, brightness);
 				}
@@ -472,11 +569,20 @@ void Update_Fogged_Objects(void)
 			Cell cell = fptr->Get_Cell();
 			while (*list != REFRESH_EOL) {
 				Cell ncell = *list + cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Map.Is_Valid(ncell) && Map[ncell].FogFrame != -1) Map[ncell].IsFogged = true;
+#else
 				Map[ncell].IsFogged = true;
+#endif
 				list++;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto cell = fptr->Get_Cell();
+			if (Map.Is_Valid(cell) && Map[cell].FogFrame != -1) Map[cell].IsFogged = true;
+#else
 			Map[(Coord)fptr->Position].IsFogged = true;
+#endif
 		}
 	}
 }
@@ -559,7 +665,7 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		}
 
 		Cell cell = Get_Cell();
-		int id = cell.As_Int() - RTTI + INT_MAX;
+		int id = Fog_Sort_Key(cell, RTTI);
 		return FoggedObjectIndex.Add_Index(id, this) ? S_OK : E_OUTOFMEMORY;
 	} catch (const std::bad_alloc &) {
 		return E_OUTOFMEMORY;
@@ -590,7 +696,7 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		}
 
 		Cell cell = Get_Cell();
-		int id = cell.As_Int() - RTTI + INT_MAX;
+		int id = Fog_Sort_Key(cell, RTTI);
 		FoggedObjectIndex.Add_Index(id, this);
 	}
 	return(result);
@@ -600,7 +706,11 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x004D2790
 Cell const * FoggedObjectClass::Get_Head_Record_Occupy_List(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI == RTTI_BUILDING && Get_Head_Record_Object_Type()) {
+#else
 	if (RTTI == RTTI_BUILDING) {
+#endif
 		return(Records[0].TypeClass->Occupy_List());
 	}
 	return(NULL);

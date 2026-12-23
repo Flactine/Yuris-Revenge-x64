@@ -47,6 +47,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/particle_cost.h"
+#include "game/spawn_playback.h"
 #include "game/cell_spread.h"
 #include <cmath>
 #endif
@@ -503,6 +504,17 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	if (FPSCounter::CurrentFrameRate < Detail::GetMinFrameRate() && Class->Damage == 0) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Ambient emitters target a cell. Weapon systems can target that
+	// same cell, so match the owning building's actual emitter.
+	if (MainWindow && System && Scen && Scen->Special.IsFogOfWar && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) {
+		auto* target = System->Target_Object();
+		if (target && target->What_Am_I() == RTTI_CELL) {
+			auto* building = static_cast<CellClass*>(target)->Cell_Building();
+			if (building && building->IsFogged && building->ParticleSystems[2] == System) return;
+		}
+	}
+#endif
 	if (Options.DetailLevel != 0 || Class->BehavesLike != BEHAVIOR_SMOKE && Class->BehavesLike != BEHAVIOR_SPARK) {
 		if (Debug_Map || MainWindow == 0 || !Scen->Special.IsFogOfWar || !Map.Is_Fogged((Coord const &)PositionCoord)) {
 

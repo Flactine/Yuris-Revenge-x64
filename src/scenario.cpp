@@ -2332,6 +2332,12 @@ again:
 	Call_Back();
 
 	Rule->Addition(ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Apply the final layered rules to missions too. A launcher can opt
+	// into fog even when the base rules do not request it.
+	const bool fogEnabled = Rule->FogOfWar || (YR::Spawn::Current() && YR::Spawn::Current()->fogOfWar);
+	Scen->Special.IsFogOfWar = Special.IsFogOfWar = Session.Options.FogOfWar = fogEnabled;
+#endif
 	Session.Update_Progress(45);
 
 	ScenarioCRC = 0;

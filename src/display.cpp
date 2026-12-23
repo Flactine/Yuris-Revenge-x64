@@ -920,7 +920,7 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Always apply the counter transition above, even for overlapping sight disks.
 	static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512);
-	if (!changed && cellptr->ShadowFrame == -1 && cellptr->FogFrame == -1 &&
+	if (!changed && (!Scen->Special.IsFogOfWar || !cellptr->IsFogged) && cellptr->ShadowFrame == -1 && cellptr->FogFrame == -1 &&
 		ShroudChanges::state.open.FullyMapped(Map, cell, cellptr, Frame)) {
 		cellptr->IsVisible = true;
 		cellptr->IsFogVisible = true;
@@ -948,6 +948,30 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 		cellptr->IsFogVisible = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Scen->Special.IsFogOfWar && cellptr->IsMapped) {
+		// Only the eight neighbours use this cell in their occlusion mask.
+		// Refresh them even when the camera and black shroud are stationary.
+		if (wasfogged || changed) {
+			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+				const Cell next = Adjacent_Cell(cell, dir);
+				if (!Map.Is_Valid(next)) continue;
+				auto& other = (*this)[next];
+				if (!other.IsFogMapped) continue;
+				const auto frame = TacticalMap->Cell_Shadow(next, true);
+				if (other.FogFrame == frame && (frame != -1 || !other.IsFogged)) continue;
+				other.FogFrame = frame;
+				other.IsFogVisible = frame == -1;
+				if (frame == -1 && other.IsFogged) other.Unfog_Cell();
+				TacticalMap->Flag_Cell(other);
+			}
+		}
+		if (!wasfogged && cellptr->FogFrame == -1 && cellptr->IsFogged) {
+			cellptr->Unfog_Cell();
+			changed = true;
+		}
+	}
+#endif
 	if (changed) {
 		TacticalMap->Flag_Cell(*cellptr);
 		Map.Reveal_Nearby_Technos(cellptr, house, newlymapped);
@@ -2763,10 +2787,17 @@ void DisplayClass::Encroach_Shadow(void)
 // FUNCTION: GAMEMD 0x004ACBC0
 void DisplayClass::Encroach_Fog(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PlayerPtr || PlayerPtr->IsDefeated || Session.MultiplayerObserver || PlayerPtr->IsVisionary) return;
+#endif
 	Reset_Iterator();
 	CellClass *cellptr = Iterate();
 	while (cellptr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (cellptr->IsFogMapped && (Rule->IsShroudGrow || !cellptr->IsFogVisible)) {
+#else
 		if (!cellptr->IsFogVisible && cellptr->IsFogMapped) {
+#endif
 			cellptr->IsToFog = true;
 		}
 		cellptr = Iterate();
@@ -2808,6 +2839,9 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 
 	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 		Cell c = Adjacent_Cell(cell, dir);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Map.Is_Valid(c)) continue;
+#endif
 		CellClass * cptr = &(*this)[c];
 		int fog = TacticalMap->Cell_Shadow(cptr->Fetch_CellID(), true);
 
@@ -3333,6 +3367,20 @@ void DisplayClass::Update_Technos_Visibility(bool units_only, bool is_fog)
 // FUNCTION: GAMEMD 0x004ADFF0
 void DisplayClass::All_To_Look(bool units_only, bool is_fog)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (is_fog) {
+		// The ground layer omits aircraft and stationary jumpjets. Use the
+		// live techno list instead of running a second pass for each layer.
+		for (int i = 0; i < Technos.Count(); ++i) {
+			auto* tech = Technos[i];
+			if (!tech || tech->IsInLimbo || !tech->IsDown || !tech->House ||
+				(units_only && tech->RTTI == RTTI_BUILDING)) continue;
+			if (tech->House->Is_Player_Control() ? tech->IsDiscoveredByPlayer :
+				(Rule->IsAllyReveal && tech->House->Is_Ally(PlayerPtr))) tech->Look(false, true);
+		}
+		return;
+	}
+#endif
 	for (int index = 0; index < Layer[LAYER_GROUND].Count(); index++) {
 		ObjectClass * object = Layer[LAYER_GROUND][index];
 		if (object != NULL && (object->AbstractFlags & 1)) {

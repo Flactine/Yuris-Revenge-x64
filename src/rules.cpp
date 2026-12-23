@@ -787,7 +787,11 @@ RulesClass::RulesClass(void) :
 	AtomDamage(1000),
 	GrowthRate(2.0),
 	ShroudRate(4.0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FogRate(0.02),
+#else
 	FogRate(0.05),
+#endif
 	IceGrowthRate(1.0),
 	VeinGrowthRate(1.0),
 	IceSolidifyDelay(500),
@@ -1825,6 +1829,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		DamageFireTypes = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DamageFireTypes", DamageFireTypes);
 		OreTwinkle = TGet_Class(ini, GENERAL, "OreTwinkle", OreTwinkle);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FogOfWar = ini.Get_Bool(GENERAL, "FogOfWar", FogOfWar);
 		OverlayExplodeThreshold = ini.Get_Int(GENERAL, "OverlayExplodeThreshold", OverlayExplodeThreshold);
 #endif
 		BarrelExplode = TGet_Class(ini, GENERAL, "BarrelExplode", BarrelExplode);

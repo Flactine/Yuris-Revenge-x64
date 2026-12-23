@@ -1942,7 +1942,11 @@ void CellClass::Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect
 
 	FogFrame = TacticalMap->Cell_Shadow(CellID, true);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Scen || !Scen->Special.IsFogOfWar || !PlayerPtr || PlayerPtr->IsDefeated || Session.MultiplayerObserver || PlayerPtr->IsVisionary) {
+#else
 	if (!Scen->Special.IsFogOfWar || PlayerPtr->IsDefeated) {
+#endif
 		return;
 	}
 
@@ -2025,7 +2029,11 @@ void CellClass::Draw_It(Point2D const & xdrawpoint, Rect const & cliprect, bool 
 			ittype->Draw_Tile(Drawer, subtile, *LogicalSurface, drawpoint.X, drawpoint.Y + TacticalRect.Y, cliprect, Height, TileBrightness, true, icon, false, false, false, 0);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Smudge != SMUDGE_NONE && (!Scen || !Scen->Special.IsFogOfWar || !IsFogged || Debug_Map || YR::Spawn::Replay::drawingFullMap)) {
+#else
 		if (Smudge != SMUDGE_NONE) {
+#endif
 			SmudgeTypes[Smudge]->Draw_It(drawpoint + Point2D(30, TacticalRect.Y) - cliprect.TopLeft, cliprect, SmudgeData, LEVEL_LEPTON_H * Height, CellID);
 		}
 	}
@@ -4379,15 +4387,34 @@ void CellClass::Fog_Cell(void)
 		Cell cell = CellID;
 
 		for (int height = 1; height <= 15; height += 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Map.Is_Valid(cell)) {
+				cell += Cell(1,1);
+				continue;
+			}
+#endif
 			CellClass *cptr = &Map[cell];
 
 			if (cptr->Height >= height - 2 && cptr->Height <= height) {
 				if (!cptr->IsFogged) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					cptr->IsFogged = true;
+					// Empty cells dominate initial fog. Never orphan a list
+					// attached by a neighbouring multi-cell foundation.
+					if (!cptr->OccupierPtr && cptr->Overlay == OVERLAY_NONE && cptr->Smudge == SMUDGE_NONE)
+					{
+						cell += Cell(1,1);
+						continue;
+					}
+					auto* fogged_objects = cptr->FoggedObjects;
+					if (!fogged_objects) fogged_objects = new FOGGED_OBJECT_LIST;
+#else
 					FOGGED_OBJECT_LIST * fogged_objects = new FOGGED_OBJECT_LIST;
 					fogged_objects->Resize(1);
 					fogged_objects->Set_Growth_Step(1);
 
 					cptr->IsFogged = true;
+#endif
 					ObjectClass * occupier = cptr->Cell_Occupier();
 
 					while (occupier != NULL) {
@@ -4404,12 +4431,23 @@ void CellClass::Fog_Cell(void)
 								}
 								building->Make_Fogged(fogged_objects, cptr, fade);
 							}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						} else if (rtti == RTTI_TERRAIN && occupier->Get_Cell() == cell) {
+							fogged_objects->Add(new FoggedObjectClass(static_cast<TerrainClass*>(occupier)));
+#endif
 						} else if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) {
 							occupier->Unselect();
 						}
 						occupier = occupier->Next;
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (cptr->Overlay != OVERLAY_NONE)
+						fogged_objects->Add(new FoggedObjectClass(cptr->Cell_Coord(), cptr->Overlay, cptr->OverlayData));
+					if (cptr->Smudge != SMUDGE_NONE)
+						fogged_objects->Add(new FoggedObjectClass(cptr->Cell_Coord(), cptr->Smudge, cptr->SmudgeData));
+					cptr->FoggedObjects = nullptr;
+#endif
 					if (fogged_objects->Count() > 0) {
 						cptr->FoggedObjects = fogged_objects;
 					} else {
@@ -4426,7 +4464,15 @@ void CellClass::Fog_Cell(void)
 void CellClass::Unfog_Cell(void)
 {
 	Cell cell = CellID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int i = 1; i <= 15; i += 2) {
+		if (!Map.Is_Valid(cell)) {
+			cell += Cell(1,1);
+			continue;
+		}
+#else
 	for (int i = 1; i < 15; i += 2) {
+#endif
 		CellClass *cptr = &Map[cell];
 		int height = cptr->Height;
 		if (height >= i - 2 && height <= i) {
@@ -4443,11 +4489,20 @@ void CellClass::Remove_Fogged_Objects(void)
 	if (FoggedObjects != NULL) {
 		for (int i = FoggedObjects->Count() - 1; i >= 0; i--) {
 			FoggedObjectClass * obj = (*FoggedObjects)[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!obj) continue;
+#endif
 			if (obj->Get_Head_Record_Occupy_List() != NULL) {
 				Cell const * list = obj->Get_Head_Record_Occupy_List();
 				while (*list != REFRESH_EOL) {
 					Coord coord = obj->Position;
 					Cell cell = *list + coord.As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!Map.Is_Valid(cell)) {
+						++list;
+						continue;
+					}
+#endif
 					CellClass * cptr = &Map[cell];
 					if (cptr != this && cptr->FoggedObjects != NULL) {
 						cptr->FoggedObjects->Delete(obj);

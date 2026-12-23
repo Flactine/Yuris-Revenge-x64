@@ -1119,6 +1119,7 @@ static bool Render_Ground_Regions(Tactical & map, Rect const & xpan, Rect const 
 		ObjectClass * obj = layer[slot];
 		if constexpr (Terrain) {
 			if (obj->RTTI != RTTI_TERRAIN || obj->Is_Inactive() || static_cast<TerrainClass *>(obj)->Is_Animating()) return false;
+			if (Scen && Scen->Special.IsFogOfWar && Map[obj->Get_Cell()].IsFogged && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) return false;
 		} else {
 			if (obj->RTTI != RTTI_BUILDING || (static_cast<BuildingClass *>(obj)->IsFogged && !Debug_Map && !YR::Spawn::Replay::drawingFullMap)) return false;
 		}
@@ -2501,6 +2502,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 				CellClass * cellptr = &Map[cell];
 				if (cellptr->Overlay != OVERLAY_NONE) {
 #if defined(YR_X64_DX11)
+					if (Scen && Scen->Special.IsFogOfWar && cellptr->IsFogged && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) continue;
 					const auto *type = OverlayTypes[cellptr->Overlay];
 					// A rubble placeholder with no associated ruin draws neither
 					// layer. Don't look up its SHP once for every blocking cell.
@@ -3303,6 +3305,10 @@ void Tactical::Draw_Objects(bool forced)
 				}
 			} else if (obj->Is_Techno()) {
 				position = obj->PositionCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (obj->RTTI == RTTI_BUILDING && static_cast<BuildingClass*>(obj)->IsFogged &&
+					Scen && Scen->Special.IsFogOfWar && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) continue;
+#endif
 				if (In_Object_View(view, position, layer, index)) {
 					obj->IsVisible = true;
 #if defined(YR_X64_DX11)
@@ -3318,6 +3324,9 @@ void Tactical::Draw_Objects(bool forced)
 					if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
 						AnimClass * anim = (AnimClass *)obj;
 						obj->IsVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (anim->IsBuildingAnim && anim->IsFogged && Scen && Scen->Special.IsFogOfWar && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) continue;
+#endif
 						if (!anim->IsBuildingAnim && anim->Type->ShouldFogRemove && Map.Is_Fogged(obj->Center_Coord())) {
 							continue;
 						}
@@ -3328,6 +3337,7 @@ void Tactical::Draw_Objects(bool forced)
 					}
 				} else if (rtti == RTTI_TERRAIN) {
 #if defined(YR_X64_DX11)
+					if (Scen && Scen->Special.IsFogOfWar && Map[obj->Get_Cell()].IsFogged && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) continue;
 					// Reuse the layer walk; no separate scan or dirty terrain on sun movement.
 					const auto* terrain=static_cast<TerrainClass*>(obj);
 					if (!terrain->Is_Animating()) {
@@ -3450,6 +3460,9 @@ void Tactical::Draw_Terrain(bool forced, Rect const & area, Rect const & cliprec
 	for (int i = DisplayClass::Layer[LAYER_GROUND].Count() - 1; i >= 0; i--) {
 		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
 		if (obj->RTTI == RTTI_TERRAIN && !obj->Is_Inactive() && !((TerrainClass*)obj)->Is_Animating()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Scen && Scen->Special.IsFogOfWar && Map[obj->Get_Cell()].IsFogged && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) continue;
+#endif
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
 				Rect clip = cliprect;

@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_map.h"
+#include "mouse.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "ebolt.h"
@@ -233,7 +237,11 @@ void EBolt::Draw(void)
 		Point2D p2;
 		TacticalMap->Coord_To_Pixel(Point1, p1);
 		TacticalMap->Coord_To_Pixel(Point2, p2);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!(Map.Is_Fogged(Point1) && Map.Is_Fogged(Point2)) && Clip_Line_To_Rect(p1, p2, TacticalRect)) {
+#else
 		if (Clip_Line_To_Rect(p1, p2, TacticalRect)) {
+#endif
 			Draw_Bolt(Point1, Point2, AlternateColor ? 5 : 10);
 		}
 		Random++;

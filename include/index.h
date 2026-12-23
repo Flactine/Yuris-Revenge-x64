@@ -28,6 +28,23 @@ class IndexClass
 		bool Add_Index(INDEX const & id, T const & data);
 
 		bool Remove_Index(INDEX const & id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Multiple frozen objects can share a sort key. Restrict the
+		// identity search to that key's sorted run, then use normal removal.
+		bool Remove_Exact(INDEX const & id, T const & data) {
+			auto hit = Search_For_Node(id);
+			if (!hit) return false;
+			while (hit != IndexTable && hit[-1].ID == id) --hit;
+			while (hit != IndexTable + IndexCount && hit->ID == id) {
+				if (hit->Data == data) {
+					Set_Archive(hit);
+					return Remove_Index(id);
+				}
+				++hit;
+			}
+			return false;
+		}
+#endif
 
 		bool Is_Present(INDEX const & id) const;
 

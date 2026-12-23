@@ -231,6 +231,7 @@ void LaserDrawClass::Draw_All(void)
 void LaserDrawClass::Draw_It(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Map.Is_Fogged(Start) && Map.Is_Fogged(End)) return;
 	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.laser);
 	if (const auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
 #endif

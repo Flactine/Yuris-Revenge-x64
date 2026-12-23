@@ -15,6 +15,10 @@
 #include "dsurface.h"
 #include "_rect.h"
 #include "globals.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_map.h"
+#include "mouse.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00556790 SYMBOL
 // _$E2
@@ -127,13 +131,20 @@ void LineTrail::Draw(void)
 		to = &Trails[slot];
 		if (from->Value == 0 || to->Position == COORD_NONE) break;
 
-		Point2D start;
-		Point2D end;
-		TacticalMap->Coord_To_Pixel(from->Position, start);
-		TacticalMap->Coord_To_Pixel(to->Position, end);
-		int start_height = -2 - Tactical::Z_Lepton_To_Pixel(from->Position.Z);
-		int end_height = -2 - Tactical::Z_Lepton_To_Pixel(to->Position.Z);
-		CompositeSurface->Draw_Trail_Line(TacticalRect, start, end, Color, from->Value, start_height, end_height);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep walking the ring across an invisible segment.
+		if (!Map.Is_Fogged(from->Position) || !Map.Is_Fogged(to->Position)) {
+#endif
+			Point2D start;
+			Point2D end;
+			TacticalMap->Coord_To_Pixel(from->Position, start);
+			TacticalMap->Coord_To_Pixel(to->Position, end);
+			int start_height = -2 - Tactical::Z_Lepton_To_Pixel(from->Position.Z);
+			int end_height = -2 - Tactical::Z_Lepton_To_Pixel(to->Position.Z);
+			CompositeSurface->Draw_Trail_Line(TacticalRect, start, end, Color, from->Value, start_height, end_height);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+#endif
 
 		slot++;
 		if (slot >= 32) slot = 0;

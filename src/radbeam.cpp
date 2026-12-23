@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_map.h"
+#include "mouse.h"
+#endif
 #include "_surface.h"
 #include "geometry.h"
 #include "rect.h"
@@ -247,6 +251,9 @@ extern const double DAT_007E1738;
 // FUNCTION: GAMEMD 0x00659590
 void RadBeam::Draw_Line(Coord const & from, Coord const & to, short color)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Map.Is_Fogged(from) && Map.Is_Fogged(to)) return;
+#endif
 	Point2D p1;
 	TacticalMap->Coord_To_Pixel(from, p1);
 	Point2D p2;
