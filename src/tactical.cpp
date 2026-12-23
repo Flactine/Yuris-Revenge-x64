@@ -111,6 +111,7 @@
 #include "display/water_settings.h"
 #include "display/lighting_controls.h"
 #include "game/building_shadow.h"
+#include "game/terrain_art.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #include "game/view_cull.h"
@@ -3349,7 +3350,7 @@ void Tactical::Draw_Objects(bool forced)
 							Map[obj->Get_Cell()].Is_Shrouded() || Map.Is_Fogged(position)) continue;
 						Point2D point;
 						Coord_To_Pixel(terrain->Render_Coord(),point);
-						if (terrain->Class->IsTiberiumSpawn) point.Y-=16;
+						if (terrain->Class->IsTiberiumSpawn) point.Y -= YR::Display::OreDrillLift;
 						YR::Display::SpriteBatchScope sprites(LogicalSurface);
 						YR::Display::Terrain_Shadow(LogicalSurface,TacticalRect,point,
 							-Z_Lepton_To_Pixel(terrain->Height)-3,terrain->Get_Image_Data(),terrain->Strength<2 ? 1 : 0,terrain);

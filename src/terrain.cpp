@@ -39,6 +39,9 @@
 #include "tracker.h"
 #include "warhead.h"
 #include "draw.hh"
+#if defined(YR_X64_DX11)
+#include "game/terrain_art.h"
+#endif
 #include <cstdio>
 
 // SYNTHETIC: GAMEMD 0x0071B5A0 SYMBOL
@@ -263,7 +266,13 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			cellptr.Init_Drawer();
 		}
 
-
+#if defined(YR_X64_DX11)
+		const auto art = YR::Display::Terrain_Art(*Class, cellptr);
+		auto* drawer = art.drawer;
+		if (!drawer || !cellptr.Drawer) return;
+		const int tint = art.brightness;
+		drawpoint.Y -= art.lift;
+#else
 		int tint;
 		ConvertClass * drawer;
 
@@ -275,6 +284,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			drawer = cellptr.Drawer;
 			tint = cellptr.TileBrightness;
 		}
+#endif
 
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
 		if (Is_Animating()) {

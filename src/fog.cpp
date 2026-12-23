@@ -45,6 +45,9 @@
 #include "swizzle.h"
 #include "tactical.h"
 #include "terrain.h"
+#if defined(YR_X64_DX11)
+#include "game/terrain_art.h"
+#endif
 #include "vector.h"
 #include <math.h>
 
@@ -310,6 +313,20 @@ FoggedObjectClass::FoggedObjectClass(TerrainClass * object) :
 	FoggedObjectIndex.Add_Index(id, this);
 }
 
+static Rect Fog_Render_Bounds(const FoggedObjectClass& snapshot)
+{
+	Rect bounds = snapshot.BoundingRect;
+#if defined(YR_X64_DX11)
+	// Existing saves store the unshifted frame bounds. Cover both anchors
+	// for clipping and invalidation, even during teardown after type unload.
+	if (snapshot.RTTI == RTTI_TERRAIN && bounds.Is_Valid()) {
+		bounds.Y -= YR::Display::OreDrillLift;
+		bounds.Height += YR::Display::OreDrillLift;
+	}
+#endif
+	return bounds;
+}
+
 // FUNCTION: GAMEMD 0x004D1650
 FoggedObjectClass::~FoggedObjectClass(void)
 {
@@ -343,7 +360,7 @@ FoggedObjectClass::~FoggedObjectClass(void)
 	}
 
 	if (TacticalMap != NULL) {
-		Rect rect = BoundingRect;
+		Rect rect = Fog_Render_Bounds(*this);
 		Point2D offset(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 		rect.X -= offset.X;
 		rect.Y -= offset.Y;
@@ -378,7 +395,7 @@ void Draw_Fogged_Objects(Rect const & requested)
 			continue;
 		}
 
-		Rect rectangle = data->BoundingRect;
+		Rect rectangle = Fog_Render_Bounds(*data);
 		rectangle.X -= TacticalMap->TacPixelX;
 		rectangle.Y -= TacticalMap->TacPixelY;
 		rectangle += TacticalRect.Top_Left();
@@ -415,7 +432,8 @@ void Draw_Fogged_Objects(Rect const & requested)
 
 			case RTTI_TERRAIN: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!data->Get_Head_Record_Object_Type()) continue;
+				const auto* head = data->Get_Head_Record_Object_Type();
+				if (!head || head->Fetch_RTTI() != RTTI_TERRAINTYPE) continue;
 #endif
 				Coord * position = &data->Position;
 				ObjectTypeClass * type = data->Records[0].TypeClass;
@@ -439,22 +457,40 @@ void Draw_Fogged_Objects(Rect const & requested)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (!cellptr->Drawer) continue;
 #endif
+#if defined(YR_X64_DX11)
+				const auto art = YR::Display::Terrain_Art(*static_cast<const TerrainTypeClass*>(type), *cellptr);
+				xy.Y -= art.lift;
+				const int shadowZ = zadjust - 3;
+				Draw_Shape(*LogicalSurface, *art.drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 12, ZGRAD_90DEG, art.brightness);
+#else
+				const int shadowZ = zadjust - 2;
 				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (DrawShapeShadows && shapenum < shape->Get_Count() / 2) {
 #else
 				if (DrawShapeShadows) {
 #endif
-					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, rect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - 2, ZGRAD_GROUND, NORMAL_LIGHT);
+					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, rect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, shadowZ, ZGRAD_GROUND, NORMAL_LIGHT);
 				}
 				break;
 			}
 
 			case RTTI_BUILDING: {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!data->House || unsigned(data->House->Scheme) >= unsigned(ColorSchemes.Count()) ||
-					!ColorSchemes[data->House->Scheme] || !ColorSchemes[data->House->Scheme]->Converter) continue;
+				auto* head = data->Get_Head_Record_Object_Type();
+				if (!data->House || !head || head->Fetch_RTTI() != RTTI_BUILDINGTYPE) continue;
+				const auto* building = static_cast<const BuildingTypeClass*>(head);
+				const int scheme = data->House->Scheme;
+				// Mirror GetRemapColour using only the last-seen type and owner.
+				// A building's custom palette contains its own set of house remaps.
+				const auto* palette = building->Palette;
+				auto* colors = palette && unsigned(scheme) < unsigned(palette->Count()) ? (*palette)[scheme] : nullptr;
+				if ((!colors || !colors->Converter) && unsigned(scheme) < unsigned(ColorSchemes.Count()))
+					colors = ColorSchemes[scheme];
+				if (!colors || !colors->Converter) continue;
+				auto* converter = colors->Converter;
 #endif
 				for (int record = 0; record < data->Records.Count(); record++) {
 
@@ -471,11 +507,13 @@ void Draw_Fogged_Objects(Rect const & requested)
 					if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
 #endif
 					unsigned char heightadjust = data->Records[record].HeightAdjust;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 					LightConvertClass * converter = ColorSchemes[data->House->Scheme]->Converter;
+#endif
 
 					if (record == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						auto* type = static_cast<BuildingTypeClass*>(data->Records[0].TypeClass);
+						const auto* type = building;
 #endif
 
 						Coord * position = &data->Position;
@@ -522,6 +560,7 @@ void Draw_Fogged_Objects(Rect const & requested)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (!drawconvert) continue;
+						if (type->IsTerrainPalette) brightness = cellptr->TileBrightness;
 #endif
 						if (cliprect.Height > 0) {
 							if (heightadjust) {
@@ -575,6 +614,9 @@ void Draw_Fogged_Objects(Rect const & requested)
 							}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!anim->ShouldUseCellDrawer && anim->AltPalette && ColorSchemes.Count() &&
+								ColorSchemes[0] && ColorSchemes[0]->Converter) animconvert = ColorSchemes[0]->Converter;
+							if (anim->CustomPalette[0]) animconvert = AresUI::Palette(anim->CustomPalette, animconvert);
 							if (!animconvert) continue;
 							drawpoint.Y += anim->YDrawOffset;
 							int zadjust = data->Records[record].ZAdjust + anim->YDrawOffset;

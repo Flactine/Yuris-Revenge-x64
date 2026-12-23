@@ -100,9 +100,8 @@ bool Copy(Surface* dest, Surface* source)
     return true;
 }
 
-bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
+bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
 {
-    Dx11SpriteRaster raster;
     SpriteLockScope lock(VisibleSurface);
     const auto* pixels = VisibleSurface->Lock();
     if (!pixels) return false;
@@ -172,15 +171,21 @@ bool Register(FoggedObjectClass& snapshot, RTTIType kind)
     return FoggedObjectClass::FoggedObjectIndex.Add_Index(INT_MAX - kind, &snapshot);
 }
 
-bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, CellClass& cell,
+bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, CellClass& cell,
     FoggedObjectClass& snapshot, bool dirty, bool shifted = false, bool flat = false)
 {
     tactical.TacPixelX = -16;
-    tactical.TacPixelY = snapshot.RTTI == RTTI_BUILDING ? -10 : 5;
+    const bool drill = snapshot.RTTI == RTTI_TERRAIN &&
+        static_cast<TerrainTypeClass*>(snapshot.Records[0].TypeClass)->IsTiberiumSpawn;
+    // With the camera moved up 16 px, the old unshifted ore bounds are
+    // outside the viewport and the drill should land exactly on the test rows.
+    tactical.TacPixelY = snapshot.RTTI == RTTI_BUILDING ? -10 : drill ? -11 : 5;
     Tactical::DirtyAreas.Clear();
     if (dirty && !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(14, 9, 6, 2), false))) return false;
     const bool attachment = snapshot.Records.Count() > 1;
-    const unsigned count = attachment ? 3 : 2;
+    const bool bib = snapshot.RTTI == RTTI_BUILDING &&
+        static_cast<BuildingTypeClass*>(snapshot.Records[0].TypeClass)->BibShape;
+    const unsigned count = 2 + unsigned(attachment) + unsigned(bib);
     Pixels cpu{};
     for (int pass = 0; pass < 3; ++pass) {
         Clear_Batch();
@@ -227,14 +232,15 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
                     return false;
                 }
             }
-            if (attachment && (batch.pending[2].command.mode != SceneRasterMode::LitSprite ||
-                batch.pending[2].command.depthWrite)) return false;
+            if (bib && batch.pending[2].command.paletteOffset != body.paletteOffset) return false;
+            const auto& last = batch.pending.back().command;
+            if (attachment && (last.mode != SceneRasterMode::LitSprite || last.depthWrite)) return false;
         }
         LogicalSurface = CompositeSurface;
         if (!Copy(LogicalSurface, TileSurface)) return false;
         if (pass == 1) {
             if (!Copy(VisibleSurface, LogicalSurface) || published.commands.size() != count ||
-                published.foreground || !Compare_GPU(device, context, cpu)) return false;
+                published.foreground || !Compare_GPU(raster, device, context, cpu)) return false;
             continue;
         }
         Pixels result{};
@@ -244,7 +250,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
     }
     const auto body = cpu[10 * Width + (shifted ? 12 : 16)];
     const auto shadow = cpu[10 * Width + 18];
-    if (!(body & (attachment ? 0x07e0u : 0xf800u)) || (body >> 16) == 0xffffu ||
+    const unsigned expected = drill ? 0x001fu : attachment ? 0x07e0u : 0xf800u;
+    if (!(body & expected) || (body >> 16) == 0xffffu ||
         (shadow & 0xffffu) != ((Background >> 1) & 0x7bef) || (shadow >> 16) == 0xffffu) {
         std::fprintf(stderr, "Missing snapshot body, attachment or shadow: %08X / %08X.\n", body, shadow);
         return false;
@@ -387,9 +394,10 @@ int main(int argc, char** argv)
     Map.Array[1 + 8 * MAP_CELL_W] = nullptr;
     cover.IsTiberium = false;
     cell.IsFogged = true;
+    Dx11SpriteRaster raster;
     const auto check = [&](FoggedObjectClass& snapshot) {
-        return Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false)
-            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, true);
+        return Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, false)
+            && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, true);
     };
     bool ok;
     {
@@ -409,6 +417,53 @@ int main(int argc, char** argv)
             && snapshot.Records.Add({&building}) && check(snapshot)
             && snapshot.Records.Add({&animation, 0, 0, -24}) && check(snapshot);
     }
+    PaletteClass special(RGBClass(0, 0, 0));
+    special[1] = special[2] = RGBClass(0, 0, 230);
+    ColorScheme custom;
+    custom.Converter = new LightConvertClass(special, special, *tile);
+    {
+        FoggedObjectClass snapshot;
+        tree.IsTiberiumSpawn = true;
+        auto* normal = TiberiumDrawer;
+        TiberiumDrawer = custom.Converter;
+        cell.TileBrightness = 0;
+        ok = ok && Register(snapshot, RTTI_TERRAIN) && snapshot.Records.Add({&tree}) && check(snapshot);
+        if (!ok) std::fprintf(stderr, "Ore drill anchor, palette or lighting failed.\n");
+        cell.TileBrightness = 1000;
+        TiberiumDrawer = normal;
+        tree.IsTiberiumSpawn = false;
+    }
+    {
+        FoggedObjectClass snapshot;
+        snapshot.House = &owner;
+        DynamicVectorClass<ColorScheme*> remaps;
+        if (!remaps.Add(&custom) || !remaps.Add(&scheme)) return 1;
+        const int original = owner.Scheme;
+        // Global slot 1 is blue, but the building uses its own red/green slot 1.
+        owner.Scheme = ColorSchemes.ID(&custom);
+        if (owner.Scheme != 1) return 1;
+        building.Palette = &remaps;
+        building.BibShape = reinterpret_cast<const ShapeSet*>(&shape.file);
+        ok = ok && Register(snapshot, RTTI_BUILDING) && snapshot.Records.Add({&building}) && check(snapshot)
+            && snapshot.Records.Add({&animation, 0, 0, -24}) && check(snapshot);
+        if (!ok) std::fprintf(stderr, "Custom building, bib or attachment palette failed.\n");
+        building.BibShape = nullptr;
+        // TerrainPalette takes priority for the body, even with a blue custom
+        // remap. Attachments still inherit their building's converter.
+        remaps[1] = &custom;
+        building.IsTerrainPalette = true;
+        cell.Brightness = 0;
+        snapshot.Records.Set_Active(1);
+        ok = ok && check(snapshot);
+        building.IsTerrainPalette = false;
+        cell.Brightness = 1000;
+        // A missing custom slot must fall back to the saved house scheme.
+        remaps.Clear();
+        owner.Scheme = original;
+        ok = ok && check(snapshot);
+        if (!ok) std::fprintf(stderr, "Terrain palette or house fallback failed.\n");
+        building.Palette = nullptr;
+    }
     {
         // Draw_Shape clips the frame while its signed depth origin remains
         // (-1,1). The first opaque pixel reads the last byte of row zero.
@@ -418,7 +473,7 @@ int main(int argc, char** argv)
         FoggedObjectClass snapshot;
         snapshot.House = &owner;
         ok = ok && Register(snapshot, RTTI_BUILDING) && snapshot.Records.Add({&building})
-            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false, true);
+            && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, false, true);
     }
     {
         // A tall frame can begin above the depth plane. A crop shortens
@@ -427,8 +482,8 @@ int main(int argc, char** argv)
         FoggedObjectClass snapshot;
         snapshot.House = &owner;
         ok = ok && Register(snapshot, RTTI_BUILDING) && snapshot.Records.Add({&building})
-            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false, false, true)
-            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, true, false, true);
+            && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, false, false, true)
+            && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, true, false, true);
         if (!ok) std::fprintf(stderr, "Frozen depth fallback or preceding pixel check failed.\n");
     }
     batch.frameActive = false;
@@ -506,6 +561,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Fog projection, ore memory, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking, RGB565 and Z on %s and replay.\n", argv[1]);
+    std::printf("PASS: Fog projection, ore memory, ore drill lift and palette, building remaps, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking, RGB565 and Z on %s and replay.\n", argv[1]);
     return 0;
 }
