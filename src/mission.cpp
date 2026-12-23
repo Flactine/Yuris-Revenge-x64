@@ -17,6 +17,7 @@
 #include "mono.h"
 #include "bench.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/factory_defense.h"
 #include "game/common_orders.h"
 #include "game/extensions/placing.h"
 #endif
@@ -351,6 +352,9 @@ void MissionClass::QueueMission(MissionType mission, bool start)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!YR::Common::Orders::Accepts(*this, mission)) return;
+	// Attack orders assign TarCom separately. Never replace a reserved or active door.
+	if (mission == MISSION_ATTACK && (MissionQueue == MISSION_UNLOAD ||
+		CurrentMission == MISSION_UNLOAD) && FactoryDefense::Armed(*this)) return;
 #else
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;

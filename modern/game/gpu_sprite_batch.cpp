@@ -797,6 +797,21 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
     }
 }
 
+struct Blend565 {
+    unsigned shift, mask, foreground, background;
+
+    Blend565(SceneRasterMode mode, unsigned tint)
+        : shift(mode == SceneRasterMode::Blend50 ? 1u : 2u), mask(tint),
+          foreground(mode == SceneRasterMode::Blend25 ? 3u : 1u),
+          background(mode == SceneRasterMode::Blend75 ? 3u : 1u) {}
+
+    unsigned short operator()(unsigned source, unsigned before) const
+    {
+        return static_cast<unsigned short>(((source >> shift) & mask) * foreground +
+            ((before >> shift) & mask) * background);
+    }
+};
+
 unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vector<unsigned>& tables,
     unsigned index, unsigned alpha, unsigned short before);
 
@@ -902,13 +917,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
         ? static_cast<SceneRasterMode>(static_cast<unsigned>(SceneRasterMode::Blend25)
             + (static_cast<unsigned>(command.mode) - static_cast<unsigned>(SceneRasterMode::Warp25)) % 3)
         : command.mode;
-    if (Is_Blend(mode)) {
-        const unsigned shift = mode == SceneRasterMode::Blend50 ? 1 : 2;
-        const unsigned src = (color >> shift) & command.tint;
-        const unsigned dst = (before >> shift) & command.tint;
-        return static_cast<unsigned short>(src + dst +
-            (mode == SceneRasterMode::Blend25 ? 2 * src : mode == SceneRasterMode::Blend75 ? 2 * dst : 0));
-    }
+    if (Is_Blend(mode)) return Blend565(mode, command.tint)(color, before);
     return static_cast<unsigned short>(color | command.tint);
 }
 
@@ -970,6 +979,24 @@ static void Replay_Cropped_RLE(const SpriteRasterCommand& cmd, unsigned short* p
     // Exactly the discarded slots, once per software replay. No allocation
     // or second RLE decode, and the next pan can copy these words verbatim.
     for (unsigned i = 0; i < crop.Hidden(cmd); ++i) saved[2 * i + 1] &= 255u;
+}
+
+// Caller proves the active slices are contiguous. Retain strict Z and
+// quantize each RGB565 layer before it becomes the next layer's background.
+void Replay_Blend_Row(const SpriteRasterCommand& c, const SpriteRasterRow& row,
+    const unsigned char* bytes, const std::uint8_t* voxel, const std::vector<unsigned>& tables,
+    unsigned short* dest, unsigned short* depth, const unsigned short* alpha, unsigned short* mirror)
+{
+    const Blend565 mix(c.mode, c.tint);
+    const auto* palette = tables.data() + c.paletteOffset;
+    const auto* shades = c.Unlit() ? nullptr : tables.data() + c.shadeOffset;
+    Decode_Row(c, row, bytes, voxel, [&](int x, unsigned index, int z) {
+        if (z >= depth[x]) return;
+        const unsigned shade = shades ? shades[alpha[x]] : 0;
+        dest[x] = mix(palette[shade | index], dest[x]);
+        if (mirror) mirror[x] = dest[x];
+        if (c.depthWrite) depth[x] = static_cast<unsigned short>(z);
+    });
 }
 
 void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, unsigned short* pixels, int pitch,
@@ -1043,6 +1070,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     const bool writeDepth = command.depthWrite != 0;
     const bool direct = pending.depth && !command.Ordered_RLE();
     const bool shadow = direct && command.mode == SceneRasterMode::ShadowSprite;
+    const bool blend = direct && !command.lightStride && Is_Blend(command.mode) && (pending.alpha || !readsAlpha);
     const bool flat = !pending.depth && !writeDepth &&
         (command.mode == SceneRasterMode::Terrain || command.mode == SceneRasterMode::TerrainExtra);
     const bool opaque = (direct || flat) && !command.lightStride && pending.alpha && !Is_Hud_Art(command) &&
@@ -1060,11 +1088,13 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
         auto* sun=pendingSun.Receiver(pending.dest,command,y);
-        if ((opaque || shadow) &&
+        if ((opaque || shadow || blend) &&
             (flat || reinterpret_cast<RasterBufferAddress>(depth) + rowBytes <= DepthBuffer->Get_Buffer_End()) &&
-            (shadow || reinterpret_cast<RasterBufferAddress>(alpha) + rowBytes <= AlphaBuffer->Get_Buffer_End())) {
+            (!readsAlpha || reinterpret_cast<RasterBufferAddress>(alpha) + rowBytes <= AlphaBuffer->Get_Buffer_End())) {
             auto* mirror = copyPixels ? copyPixels + stride * y : nullptr;
-            if (flat) {
+            if (blend) {
+                Replay_Blend_Row(command, row, bytes, voxelRow, batch.tables, dest, depth, alpha, mirror);
+            } else if (flat) {
                 // Flat TMP spans have no Z plane. Zero is transparent only
                 // for extra art, which Decode_Row handles before this store.
                 Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int) {
@@ -1486,6 +1516,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
             continue;
         }
         const bool warp = Is_Warp(command.mode);
+        const bool blend = !command.Ordered_RLE() && !command.lightStride && Is_Blend(command.mode);
         const bool checkAlpha = warp && !Is_Unlit_Warp(command.mode);
         // Like Replay_Locked, specialize opaque rows once per command. The
         // published planes are contiguous, so no ring-wrap check is needed.
@@ -1511,6 +1542,11 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                 continue;
             }
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
+            if (blend) {
+                Replay_Blend_Row(command, data, bytes, voxelRow, published.tables, dest,
+                    published.depth.data() + offset, command.Unlit() ? nullptr : published.alpha.data() + offset, nullptr);
+                continue;
+            }
             if (opaque) {
                 const auto* alpha = published.alpha.data() + offset;
                 auto* depth = published.depth.data() + offset;

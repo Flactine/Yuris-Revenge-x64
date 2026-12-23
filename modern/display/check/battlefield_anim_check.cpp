@@ -557,15 +557,23 @@ int main(int argc, char** argv)
 
     for (const auto [percent, mode] : {std::pair{25, SceneRasterMode::Blend25},
             std::pair{50, SceneRasterMode::Blend50}, std::pair{75, SceneRasterMode::Blend75}}) {
-        blend.type.Translucency = percent;
-        for (bool writes : {false, true}) {
-            blend.anim.AnimFlags = ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | (writes ? SHAPE_ZWRITE : 0));
-            const auto order = {&first.anim, &blend.anim, &second.anim};
-            const std::initializer_list<ExpectedSprite> expected{{true}, {writes, mode}, {false}};
-            if (!draw(order, false, {}, blended)
-                || !Require(blended != cpu, "translucent fixture did not affect output")
-                || !draw(order, true, expected, gpu) || !Compare(blended, gpu)
-                || !draw(order, true, expected, fallback, true) || !Compare(blended, fallback)) return 1;
+        for (bool progressive : {false, true}) {
+            // Keep the test SHP on frame zero while advancing Translucent=yes.
+            const int stage = progressive ? 1 + percent / 25 * 2 : 0;
+            blend.type.Start = -stage;
+            blend.type.End = 10;
+            blend.anim.Animation.Set_Stage(stage);
+            blend.type.Translucent = progressive;
+            blend.type.Translucency = progressive ? 0 : percent;
+            for (bool writes : {false, true}) {
+                blend.anim.AnimFlags = ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | (writes ? SHAPE_ZWRITE : 0));
+                const auto order = {&first.anim, &blend.anim, &second.anim};
+                const std::initializer_list<ExpectedSprite> expected{{true}, {writes, mode}, {false}};
+                if (!draw(order, false, {}, blended)
+                    || !Require(blended != cpu, "translucent fixture did not affect output")
+                    || !draw(order, true, expected, gpu) || !Compare(blended, gpu)
+                    || !draw(order, true, expected, fallback, true) || !Compare(blended, fallback)) return 1;
+            }
         }
         std::printf("PASS: %d%% translucent animation preserves order, RGB565 and Z on GPU and replay.\n", percent);
     }

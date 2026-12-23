@@ -333,6 +333,17 @@ uint ShadeSun(uint pixel, uint alpha) {
     return rgb.x | rgb.y | rgb.z;
 }
 
+uint Blend565(uint source, uint background, uint blendMode, uint mask) {
+    // Match the RLE blitters' per-channel truncation before weighting.
+    uint shift = blendMode == Blend50Mode ? 1u : 2u;
+    uint src = (source >> shift) & mask;
+    uint dst = (background >> shift) & mask;
+    uint color = src + dst;
+    if (blendMode == Blend25Mode) color += 2u * src;
+    if (blendMode == Blend75Mode) color += 2u * dst;
+    return color & 65535u;
+}
+
 bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIndex, bool ordered,
     uint reload, bool hidden, uint edgeAlpha, bool resolved = false) {
     if (index == 0u) return true;
@@ -405,13 +416,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             background = ordered ? (colorDepth[warpIndex] & 65535u) : (warpSamples[warpIndex] & 65535u);
         }
         if (blendMode >= Blend25Mode && blendMode <= Blend75Mode) {
-            // Match the RLE blitters' per-channel truncation before weighting.
-            uint shift = blendMode == Blend50Mode ? 1u : 2u;
-            uint src = (source >> shift) & command.tint;
-            uint dst = (background >> shift) & command.tint;
-            color = src + dst;
-            if (blendMode == Blend25Mode) color += 2u * src;
-            if (blendMode == Blend75Mode) color += 2u * dst;
+            color = Blend565(source, background, blendMode, command.tint);
         } else {
             color = source | (command.tint & 65535u);
             emissionColor |= command.tint & 65535u;
@@ -804,8 +809,14 @@ bool SeekSprite(Row data, uint x, uint keptBegin, out uint cursor, out uint deco
 
 // Resolve four adjacent SHP pixels in registers before fetching colours.
 // Earlier opaque samples may still supply Z to a later non-writer.
+// A blend run uses the same decoder and strict Z test. Resolve each
+// surviving layer in command order, with one final colour/Z store per lane.
 [numthreads(8, 8, 1)]
+#ifdef SHP_BLEND
+void RasterizeBlends(uint3 thread : SV_DispatchThreadID) {
+#else
 void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
+#endif
     uint2 p = thread.xy + threadOrigin;
     p.x *= 4u;
     if (p.x >= width || p.y >= height) return;
@@ -813,8 +824,14 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
     uint scanline = p.y * width;
     uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
     uint4 depth = 0, winners = 0, indices = 0;
-    [unroll] for (uint lane = 0; lane < 4u; ++lane)
-        if (p.x + lane < limit) depth[lane] = colorDepth[scanline + p.x + lane] >> 16;
+    uint4 colors = 0;
+    [unroll] for (uint lane = 0; lane < 4u; ++lane) {
+        if (p.x + lane < limit) {
+            uint packed = colorDepth[scanline + p.x + lane];
+            depth[lane] = packed >> 16;
+            colors[lane] = packed & 65535u;
+        }
+    }
 
     [loop] for (uint i = 0; i < bin.y; ++i) {
         uint id = binIndices[bin.x + i];
@@ -828,7 +845,11 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
         Row data = rows[cmd.firstRow + row];
         uint column = max(x, p.x);
         uint cut = 0, cursor = 0, decodedX = 0;
+#ifdef SHP_BLEND
+        bool raw = data.pixelCount != 0u;
+#else
         bool raw = cmd.mode == IndexedMode;
+#endif
         // No lane can pass strict Z. For signed depth shapes the nearest
         // possible sample is baseZ - 127, even across clipped RLE runs.
         int nearest = raw || data.depthOffset == 0xffffffffu ? data.baseZ : cmd.baseZ - 127;
@@ -862,7 +883,30 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
                 uint lane = dest - p.x;
                 bool4 visible = (lane == uint4(0,1,2,3)) && (z < int4(depth));
                 indices = visible ? index : indices;
+#ifdef SHP_BLEND
+                if (z < int(depth[lane])) {
+                    uint at = scanline + dest;
+                    uint lookup = index;
+                    uint alpha = 127u;
+                    if (cmd.shadeOffset != 0xffffffffu) {
+                        alpha = SceneAlpha(at);
+                        if (alpha >= 256u) return;
+                        lookup |= tables[cmd.shadeOffset + alpha];
+                    } else if (cmd.emission > 0 && (nativePlanes & 1u)) alpha = SceneAlpha(at);
+                    if (lookup >= tableCount - cmd.paletteOffset) return;
+                    uint source = tables[cmd.paletteOffset + lookup];
+                    colors = visible ? Blend565(source, colors[lane], cmd.mode, cmd.tint) : colors;
+                    [branch] if (nativePlanes & 8u) {
+                        float t = cmd.mode == Blend25Mode ? 0.25 : cmd.mode == Blend50Mode ? 0.5 : 0.75;
+                        uint pal = cmd.emissionPaletteOffset;
+                        uint glow = pal == 0xffffffffu ? source : tables[(pal & 0x7fffffffu) + index];
+                        Emission(at, glow, alpha ? cmd.emission * (1 - t) : 0, t,
+                            pal != 0xffffffffu && (pal & 0x80000000u) != 0);
+                    }
+                }
+#else
                 winners = visible ? id : winners;
+#endif
                 if (cmd.depthWrite) depth = visible ? (uint(z) & 65535u) : depth;
             }
             ++column;
@@ -870,9 +914,16 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
     }
     [unroll] for (uint k = 0; k < 4u; ++k) {
         if (!indices[k]) continue;
+#ifdef SHP_BLEND
+        uint offset = scanline + p.x + k;
+        colorDepth[offset] = (depth[k] << 16) | colors[k];
+        if (nativePlanes & 128u) sunPlane[offset] = 0u;
+        if (nativePlanes & 16u) waterPlane[offset] = 0u;
+#else
         Command winner = commands[winners[k]];
         uint light = (p.y - uint(winner.y)) * uint(winner.width) + p.x + k - uint(winner.x);
         CompositePixel(winner, scanline + p.x + k, indices[k], int(depth[k]), light, false, 2u, false, 0u, true);
+#endif
     }
 }
 
@@ -1843,6 +1894,7 @@ struct SceneWork : RasterWork {
         bool sprites{};
         RasterWork area{}, head{};
         UINT interleaved{};
+        bool blends{};
     } best{};
     RasterWork tail{};
 
@@ -1855,6 +1907,8 @@ struct SceneWork : RasterWork {
         const bool sprites = (c.mode == SceneRasterMode::LitSprite || c.mode == SceneRasterMode::IndexedSprite) &&
             c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.voxelX && !(c.tint & 0x80000000u) &&
             c.shadeOffset != SpriteRasterCommand::NoShade;
+        const bool blends = Is_Blend(c.mode) && c.voxelSlot == SpriteRasterCommand::NoVoxel &&
+            !c.voxelX && !c.lightStride && !(c.tint & 0x80000000u) && !(c.Unlit() && c.baseZ == -1);
         const bool vehicle = atlas && c.voxelSlot != SpriteRasterCommand::NoVoxel && !c.depthWrite && !c.lightStride &&
             ((c.mode == SceneRasterMode::Voxel && !(c.tint & 0x80000000u)) ||
                 c.mode == SceneRasterMode::ShadowSprite) &&
@@ -1863,29 +1917,30 @@ struct SceneWork : RasterWork {
         // sprite run. Mixed runs use forward composition, including SHP Z writes.
         const bool bridge = runs.vehicle.end && (sprites ||
             (c.mode == SceneRasterMode::ShadowSprite && c.voxelSlot == SpriteRasterCommand::NoVoxel));
-        if (!sprites) runs.sprite.end = 0;
+        if ((!sprites && !blends) || blends != runs.sprite.blends) runs.sprite.end = 0;
         if (!vehicle && !bridge) runs.vehicle.end = 0;
         const auto extend = [&](Run& run, bool isSprite) {
             if (!run.end) run = {i, 0, isSprite, {}, *this};
             run.end = i + 1;
             run.area.Include(c, false);
-            if (c.mode == SceneRasterMode::LitSprite) run.area.direct += unsigned(c.width * c.height);
+            if (blends || c.mode == SceneRasterMode::LitSprite) run.area.direct += unsigned(c.width * c.height);
         };
         if (bridge) {
             extend(runs.vehicle, false);
             ++runs.vehicle.interleaved;
         }
-        if (sprites || vehicle) {
-            auto& candidate = sprites ? runs.sprite : runs.vehicle;
-            extend(candidate, sprites);
+        if (sprites || blends || vehicle) {
+            auto& candidate = vehicle ? runs.vehicle : runs.sprite;
+            extend(candidate, !vehicle);
+            candidate.blends = blends;
             const auto& r = candidate.area.bounds;
             // Voxel bodies and casts are cheap to reject per bin even
             // when spread out. RLE sprites still need substantial overdraw.
             const auto extent = std::uint64_t(r.right - r.left) * (r.bottom - r.top);
             const auto count = candidate.end - candidate.begin;
-            if (count >= (sprites ? 8u : 24u) && candidate.interleaved <= count / 2 &&
+            if (count >= (candidate.sprites ? 8u : 24u) && candidate.interleaved <= count / 2 &&
                 candidate.area.direct >= 65536u && candidate.area.direct >= best.area.direct &&
-                (sprites ? candidate.area.direct >= 3 * extent : candidate.area.direct * 3 >= extent)) {
+                (candidate.sprites ? candidate.area.direct >= 3 * extent : candidate.area.direct * 3 >= extent)) {
                 best = candidate;
                 tail = {};
                 return;
@@ -2370,6 +2425,8 @@ bool CompileSpriteProgram(const char* entry, ID3DBlob** code)
     std::string source;
     try {
         source = TerrainPixelHlsl;
+        // FXC cannot flatten the blend UAV writes into the opaque winner loop.
+        if (!std::strcmp(entry, "RasterizeBlends")) source += "\n#define SHP_BLEND 1\n";
         source += SpriteShader;
         source += SceneEffectShader;
         if (!std::strcmp(entry, "OrderedRLE")) source += OrderedRleShader;
@@ -2454,6 +2511,8 @@ struct Dx11SpriteRaster::State {
     bool triedHud{};
     ComPtr<ID3D11ComputeShader> spritesShader;
     bool triedSprites{};
+    ComPtr<ID3D11ComputeShader> blendsShader;
+    bool triedBlends{};
     bool triedFineShader = false;
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11ComputeShader> antialiasShader;
@@ -3304,11 +3363,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const auto dispatch = [&](UINT first, UINT last, const SceneWork& work) {
         const auto& run = work.best;
         if (!run.end) return ordinary(first, last, work);
-        auto& tried = run.interleaved ? batch.triedMixed : run.sprites ? batch.triedSprites : batch.triedVehicles;
-        auto& shader = run.interleaved ? batch.mixedShader : run.sprites ? batch.spritesShader : batch.vehiclesShader;
+        auto& tried = run.blends ? batch.triedBlends : run.interleaved ? batch.triedMixed : run.sprites ? batch.triedSprites : batch.triedVehicles;
+        auto& shader = run.blends ? batch.blendsShader : run.interleaved ? batch.mixedShader : run.sprites ? batch.spritesShader : batch.vehiclesShader;
         if (!tried) {
             tried = true;
-            const char* name = run.interleaved ? "RasterizeMixed" : run.sprites ? "RasterizeSprites" : "RasterizeVehicles";
+            const char* name = run.blends ? "RasterizeBlends" : run.interleaved ? "RasterizeMixed" : run.sprites ? "RasterizeSprites" : "RasterizeVehicles";
             CreateRasterProgram<false>(device, name, shader.GetAddressOf());
         }
         if (!shader) return ordinary(first, last, work);
@@ -3325,7 +3384,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.CSSetShader(shader.Get(), nullptr, 0);
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifndef YR_MODERN_BUILD
-        if (spanCheck) spanCheck(run.interleaved ? 3u : run.sprites ? 0u : 1u);
+        if (spanCheck) spanCheck(run.blends ? 6u : run.interleaved ? 3u : run.sprites ? 0u : 1u);
 #endif
         if (run.sprites) {
             YR_VXL_ADD(shp_dispatch,1);

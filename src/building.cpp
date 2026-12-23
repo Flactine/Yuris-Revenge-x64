@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/factory_defense.h"
 #include "game/passenger_limbo.h"
 #include "game/ares_ui.h"
 #include "game/building_status.h"
@@ -2939,6 +2940,9 @@ void BuildingClass::AI(void)
 		}
 
 		BASECLASS::AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsActive && CurrentMission == MISSION_UNLOAD) FactoryDefense::Tick(*this);
+#endif
 
 		if (!IsActive) return;
 
@@ -2956,7 +2960,12 @@ void BuildingClass::AI(void)
 		}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Get_Mission() != MISSION_ATTACK &&
+			!(CurrentMission == MISSION_UNLOAD && TarCom && FactoryDefense::Armed(*this))) {
+#else
 		if (Get_Mission() != MISSION_ATTACK) {
+#endif
 			if (Techno_Type_Class()->IsGattling) {
 				if (Frame - LastFireBulletFrame > Rule->GuardAreaTargetingDelay + 5) {
 					FUN_0070DE40(Class->RateDown);
@@ -4357,7 +4366,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 
 					base->Assign_Archive_Target(ArchiveTarget);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Get_Mission() == MISSION_UNLOAD || MissionQueue == MISSION_UNLOAD) {
+#else
 					if (Get_Mission() == MISSION_UNLOAD) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						const auto last = BuildingIndex::LastToken();
 						std::uint64_t cursor = 0;
@@ -4366,7 +4379,9 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							if (cursor > last) break;
 							BuildingClass * bldg = candidate.Building;
 							if (bldg != this && bldg->House == House && bldg->IsActive && !bldg->IsInLimbo &&
-								bldg->IsOn && bldg->Strength > 0 && bldg->Get_Mission() == MISSION_GUARD &&
+								bldg->IsOn && bldg->Strength > 0 && bldg->MissionQueue != MISSION_UNLOAD &&
+								(bldg->Get_Mission() == MISSION_GUARD ||
+								 (bldg->Get_Mission() == MISSION_ATTACK && FactoryDefense::Armed(*bldg))) &&
 								AresFactories::Allows(*bldg->Class, *base->Techno_Type_Class()) &&
 								bldg->MissionQueue != MISSION_DECONSTRUCTION && bldg->MissionQueue != MISSION_CONSTRUCTION && !bldg->Factory) {
 								FactoryClass * temp = Factory;
@@ -6746,6 +6761,25 @@ void BuildingClass::FireLaser(Coord coords)
 
 void __fastcall Remember_Radar_Event_Cell(Cell const & cell);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool FactoryDefense::Armed(const MissionClass& actor)
+{
+	if (actor.RTTI != RTTI_BUILDING) return false;
+	const auto& site = static_cast<const BuildingClass&>(actor);
+	return site.Class && site.Class->IsWeaponsFactory && site.Is_Weapon_Equipped();
+}
+
+void FactoryDefense::Tick(BuildingClass& site)
+{
+	// The door owns Status and Timer. The weapon still uses Can_Fire and its own rearm timer.
+	if (site.CurrentMission != MISSION_UNLOAD || !site.TarCom || site.EMPLockRemaining ||
+		site.IsInLimbo || site.Strength <= 0 || site.MissionQueue != MISSION_NONE || !Armed(site)) return;
+	if (site.Class->IsEMPulseCannon || (site.Class->CanBeOccupied && !site.GetOccupantCount()) ||
+		(site.Class->SuperWeapon != -1 && site.FirstActiveSWIdx() != SUPER_NONE)) return;
+	site.Do_MISSION_ATTACK();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0044ACF0
 int BuildingClass::Do_MISSION_ATTACK(void)
 {
@@ -6753,7 +6787,15 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 	AircraftClass * air;
 
 	if (Class->IsSAM) {
-		switch (Status) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// During an exit, evaluate aim and fire in one step without storing SAM
+		// phases in the door's state machine.
+		int phase = SAM_READY;
+		int& sam = CurrentMission == MISSION_UNLOAD ? phase : Status;
+#else
+		int& sam = Status;
+#endif
+		switch (sam) {
 
 
 			case SAM_READY:
@@ -6767,40 +6809,47 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 				air = As_Aircraft(TarCom);
 				if (TarCom == NULL || !air || air->Get_Height() == 0) {
 					Assign_Target(NULL);
-					Status = SAM_READY;
+					sam = SAM_READY;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (CurrentMission == MISSION_UNLOAD) return 1;
+#endif
 					QueueMission(MISSION_GUARD, false);
 					Commence();
 					return(1);
 				} else {
 					if (!PrimaryFacing.Is_Rotating()) {
 						if (DirType(DIR_STEP_8) >= (PrimaryFacing.Current() - Aim_Direction(TarCom))) {
-							Status = SAM_FIRING;
+							sam = SAM_FIRING;
 						} else {
 							PrimaryFacing.Set_Desired(Aim_Direction(TarCom));
 						}
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (CurrentMission != MISSION_UNLOAD || sam != SAM_FIRING) return 1;
+				[[fallthrough]];
+#else
 				return(1);
-
+#endif
 
 			case SAM_FIRING:
 				air = As_Aircraft(TarCom);
 				if (TarCom == NULL || !air || air->Get_Height() == 0) {
 					Assign_Target(NULL);
-					Status = SAM_READY;
+					sam = SAM_READY;
 				} else {
 					FireErrorType error = Can_Fire(TarCom, 0, true);
 					if (error == FIRE_ILLEGAL || error == FIRE_CANT || error == FIRE_RANGE) {
 						Assign_Target(NULL);
-						Status = SAM_READY;
+						sam = SAM_READY;
 					} else {
 						if (error == FIRE_FACING) {
-							Status = SAM_READY;
+							sam = SAM_READY;
 						} else {
 							if (error == FIRE_OK) {
 								Fire_At(TarCom, 0);
 								Fire_At(TarCom, 1);
-								Status = SAM_READY;
+								sam = SAM_READY;
 							}
 						}
 					}
@@ -6818,6 +6867,9 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 	if (TarCom == NULL) {
 		Assign_Target(NULL);
 		SupportingPrisms = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (CurrentMission == MISSION_UNLOAD) return 1;
+#endif
 		if (IsNotWarpingIn()) FUN_00705D60();
 		if (Get_Mission() != MISSION_WAIT) {
 			QueueMission(MISSION_GUARD, false);
@@ -6832,7 +6884,11 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 #else
 	int primary = What_Weapon_Should_I_Use(TarCom);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CurrentMission != MISSION_UNLOAD) IsReadyToCommence = true;
+#else
 	IsReadyToCommence = true;
+#endif
 
 	FireErrorType fire = Can_Fire(TarCom, primary, true);
 
@@ -6851,6 +6907,9 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 		case FIRE_AMMO:
 			Assign_Target(NULL);
 			SupportingPrisms = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (CurrentMission == MISSION_UNLOAD) return 1;
+#endif
 			if (IsNotWarpingIn()) FUN_00705D60();
 			if (Get_Mission() == MISSION_WAIT) return(1);
 			if (Class->IsGattling) {
@@ -7925,6 +7984,10 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 			case CLOSE:
 				if (Door.Is_Door_Closed() || Class->Naval) {
 					Enter_Idle_Mode(false, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Turret animation does not raise the normal idle completion signal.
+					if (FactoryDefense::Armed(*this)) IsReadyToCommence = true;
+#endif
 					IsToDisplay = true;
 				}
 				break;
@@ -10787,6 +10850,11 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Save(IStream * stream, BOOL cleardirty)
 // FUNCTION: GAMEMD 0x00454250
 bool BuildingClass::Ready_To_Next_Mission(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// SAM aiming and an idle turret can both lack an animation boundary.
+	if (MissionQueue == MISSION_UNLOAD && (CurrentMission == MISSION_ATTACK ||
+		CurrentMission == MISSION_GUARD) && FactoryDefense::Armed(*this)) return true;
+#endif
 	if (IsReadyToCommence) {
 		return(true);
 	}

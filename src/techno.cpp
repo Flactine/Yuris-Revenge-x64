@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/factory_defense.h"
 #include "game/passenger_limbo.h"
 #include "game/frame_cost.h"
 #include "game/ecs/threat_query.h"
@@ -3575,7 +3576,12 @@ void TechnoClass::AI(void)
 	if (UnusedCooldown) {
 		--UnusedCooldown;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (TarCom && ShouldLoseTargetNow && Is_Passive_Mission() &&
+		!(CurrentMission == MISSION_UNLOAD && FactoryDefense::Armed(*this))) {
+#else
 	if (TarCom && ShouldLoseTargetNow && Is_Passive_Mission()) {
+#endif
 		Assign_Target(NULL);
 	}
 	++MissionAccumulateTime;
@@ -3591,7 +3597,12 @@ void TechnoClass::AI(void)
 #endif
 		if (MegaMissionIsAttackMove()) {
 			UpdateAttackMove();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if (Is_Moving_Guarding_Or_Harvesting() ||
+			(CurrentMission == MISSION_UNLOAD && !TarCom && FactoryDefense::Armed(*this))) {
+#else
 		} else if (Is_Moving_Guarding_Or_Harvesting()) {
+#endif
 			FUN_00709480();
 		}
 	}
@@ -9824,7 +9835,12 @@ bool TechnoClass::CanOpportunityFire(void) const
 	if (Techno_Type_Class()->OpportunityFire) {
 		return(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CurrentMission != MISSION_GUARD &&
+		!(CurrentMission == MISSION_UNLOAD && FactoryDefense::Armed(*this))) {
+#else
 	if (CurrentMission != MISSION_GUARD) {
+#endif
 		return(false);
 	}
 	int weapon = IsNotSprayAttack();

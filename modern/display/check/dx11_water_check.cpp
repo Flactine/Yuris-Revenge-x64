@@ -346,7 +346,91 @@ int main(int argc, char** argv)
         CHECK(capture({}, reference) && !deferred && reference != original);
         input.commands = dense;
         CHECK(capture({}, actual) && deferred == 1 && actual == reference);
+
+        // Same clipped art with ordered translucent overdraw, raw index
+        // rows, signed Z offsets, lit/unlit tables and a later Z probe.
+        for (unsigned i = 0; i < 24; ++i) {
+            auto& c = dense[draws.size()+i];
+            c.mode = SceneRasterMode(unsigned(SceneRasterMode::Blend25) + i % 3);
+            c.tint = i % 3 == 1 ? 0x7bef : 0x39e7;
+            c.lightStride = c.lightOffset = 0;
+            c.depthWrite = i % 6 == 3;
+            if (i % 5 == 0) c.shadeOffset = SpriteRasterCommand::NoShade;
+            if (!(i & 1)) {
+                for (int y = 0; y < c.height; ++y) lines[c.firstRow+y].pixelCount = c.width;
+            }
+        }
+        generic = dense;
+        for (unsigned i = unsigned(draws.size()); i < draws.size()+24; ++i) generic[i].tint |= 0x80000000u;
+        static unsigned blended;
+        Set_Raster_Span_Check([](UINT span) noexcept { blended += span == 6; });
+        input.commands = generic;
+        CHECK(capture({}, reference) && !blended && reference != original && reference != actual);
+        input.commands = dense;
+        CHECK(capture({}, actual) && blended == 1 && actual == reference);
         Set_Raster_Span_Check(nullptr);
+        if (argc > 2 && !std::strcmp(argv[2], "blend-timing")) {
+            ComPtr<IDXGIDevice> dxgi;
+            ComPtr<IDXGIAdapter> adapter;
+            DXGI_ADAPTER_DESC info{};
+            CHECK(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+                SUCCEEDED(adapter->GetDesc(&info)));
+            std::printf("device %ls\n", info.Description);
+            ComPtr<ID3D11Query> timer, start, stop;
+            D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+            CHECK(SUCCEEDED(device->CreateQuery(&desc, &timer)));
+            desc.Query = D3D11_QUERY_TIMESTAMP;
+            CHECK(SUCCEEDED(device->CreateQuery(&desc, &start)) && SUCCEEDED(device->CreateQuery(&desc, &stop)));
+            for (int n : {24, 96}) {
+                auto layers = draws;
+                for (int i = 0; i < n; ++i) {
+                    auto c = dense[draws.size() + 1 + 2 * (i % 12)];
+                    c.shadeOffset = 0;
+                    c.depthWrite = 0;
+                    layers.push_back(c);
+                }
+                auto general = layers;
+                auto opaque = layers;
+                for (unsigned i = unsigned(draws.size()); i < layers.size(); ++i) {
+                    general[i].tint |= 0x80000000u;
+                    opaque[i].mode = SceneRasterMode::LitSprite;
+                    opaque[i].tint = 0;
+                }
+                input.commands = general;
+                CHECK(capture({}, reference));
+                input.commands = layers;
+                CHECK(capture({}, actual) && actual == reference);
+                input.commands = opaque;
+                CHECK(capture({}, actual));
+                // Warm each path and alternate submission order to reduce clock bias.
+                for (int r = -1; r < 8; ++r) {
+                    for (int t = 0; t < 3; ++t) {
+                        const int k = (r & 1) ? 2 - t : t;
+                        input.commands = k == 0 ? general : k == 1 ? layers : opaque;
+                        RasterFailure error{};
+                        context->Begin(timer.Get());
+                        context->End(start.Get());
+                        for (int j = 0; j < 24; ++j)
+                            CHECK(raster.Render_Checked(*device.Get(), *context.Get(), input, error));
+                        context->End(stop.Get());
+                        context->End(timer.Get());
+                        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+                        UINT64 a{}, b{};
+                        HRESULT status;
+                        const auto begin = GetTickCount64();
+                        while ((status = context->GetData(timer.Get(), &clock, sizeof(clock), 0)) == S_FALSE) {
+                            CHECK(GetTickCount64() - begin < 10000);
+                            Sleep(1);
+                        }
+                        CHECK(status == S_OK && context->GetData(start.Get(), &a, sizeof(a), 0) == S_OK &&
+                            context->GetData(stop.Get(), &b, sizeof(b), 0) == S_OK);
+                        if (r >= 0 && !clock.Disjoint && clock.Frequency)
+                            std::printf("gpu %d %d %d %.5f\n", n, r, k, (b - a) * 1000.0 / clock.Frequency / 24.0);
+                    }
+                }
+            }
+            return 0;
+        }
         input.bytes = bytes;
         input.rows = rows;
         input.commands = draws;

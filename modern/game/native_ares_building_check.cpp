@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#include "factory_defense.h"
 #include "building.h"
 #include "builtype.h"
 #include "factory.h"
@@ -31,6 +32,15 @@ void Check(bool ok, char const* name) { std::printf("%s %s\n", ok ? "PASS" : "FA
 class Factory final : public BuildingClass {
 public:
     Factory(NoInitClass const& n) : BuildingClass(n) {}
+    bool Armed = false;
+    int Shots = 0;
+    FireErrorType Error = FIRE_OK;
+    bool Is_Weapon_Equipped() const override { return Armed; }
+    int What_Weapon_Should_I_Use(AbstractClass*) const override { return 0; }
+    FireErrorType Can_Fire(AbstractClass*, int, bool) const override { return Error; }
+    BulletClass* Fire_At(AbstractClass*, int) override { ++Shots; return nullptr; }
+    void Assign_Target(AbstractClass* target) override { TarCom = target; }
+    bool Enter_Idle_Mode(bool, bool) override { QueueMission(MISSION_GUARD, false); return false; }
     int Result = 2, Calls = 0;
     bool Borrowed = false;
     BuildingClass* Source = nullptr;
@@ -61,6 +71,56 @@ void ExitSharing(HouseClass& owner, HouseClass& other)
     a.ToBuild = b.ToBuild = RTTI_UNITTYPE; a.IsWeaponsFactory = b.IsWeaponsFactory = true;
     auto& source = Make<Factory>(); auto& first = Make<Factory>(); auto& second = Make<Factory>();
     Setup(source, a, owner); Setup(first, b, owner); Setup(second, a, owner);
+    auto& gun = Make<Factory>();
+    Setup(gun, a, owner);
+    gun.Armed = true;
+    a.CanPassiveAquire = true;
+    a.OpportunityFire = false;
+    a.IsTurretEquipped = true;
+    gun.CurrentMission = MISSION_ATTACK;
+    gun.TarCom = &first;
+    gun.QueueMission(MISSION_UNLOAD, false);
+    gun.QueueMission(MISSION_ATTACK, true);
+    Check(gun.MissionQueue == MISSION_UNLOAD && gun.Ready_To_Next_Mission() && gun.Commence(), "attack cannot steal a reserved exit");
+    gun.IsReadyToCommence = false;
+    const int doorTimer = gun.Mission_Timer_Value();
+    for (int phase = 0; phase < 5; ++phase) {
+        gun.Status = phase;
+        gun.QueueMission(MISSION_ATTACK, true);
+        FactoryDefense::Tick(gun);
+        Check(gun.Shots == phase + 1 && gun.Status == phase && gun.Mission_Timer_Value() == doorTimer &&
+            gun.CurrentMission == MISSION_UNLOAD && gun.MissionQueue == MISSION_NONE &&
+            !gun.IsReadyToCommence, "fire keeps the door phase, timer and mission");
+    }
+    gun.Error = FIRE_RANGE;
+    FactoryDefense::Tick(gun);
+    Check(!gun.TarCom && gun.Shots == 5 && gun.MissionQueue == MISSION_NONE && gun.Status == 4,
+        "losing a target does not interrupt closing");
+    Check(gun.CanOpportunityFire(), "armed exit can reacquire targets without OpportunityFire");
+    a.CanPassiveAquire = false;
+    Check(!gun.CanOpportunityFire(), "CanPassiveAquire=no remains effective during exit");
+    a.CanPassiveAquire = true;
+    gun.Error = FIRE_REARM; gun.TarCom = &first;
+    FactoryDefense::Tick(gun);
+    Check(gun.Shots == 5 && gun.TarCom && gun.Status == 4, "rearm does not consume the target or reset the door");
+    gun.Error = FIRE_OK; gun.TarCom = &first; gun.EMPLockRemaining = 1;
+    FactoryDefense::Tick(gun);
+    gun.EMPLockRemaining = 0; gun.Armed = false;
+    FactoryDefense::Tick(gun);
+    gun.Armed = true; gun.MissionQueue = MISSION_DECONSTRUCTION;
+    FactoryDefense::Tick(gun);
+    Check(gun.Shots == 5, "EMP, unarmed sites and queued sales cannot fire during exit");
+
+    gun.MissionQueue = MISSION_NONE;
+    static const Cell exits[11]{};
+    a.ExitList = exits;
+    gun.Do_MISSION_UNLOAD();
+    Check(gun.Ready_To_Next_Mission() && gun.Commence() && gun.CurrentMission == MISSION_GUARD,
+        "a closed armed exit returns to guard without waiting for a turret animation");
+    gun.IsReadyToCommence = false;
+    gun.QueueMission(MISSION_UNLOAD, true);
+    Check(gun.CurrentMission == MISSION_UNLOAD && gun.Status == 0, "next vehicle starts with a fresh door phase");
+
     auto& factory = Make<FactoryClass>(); source.BuildingClass::Factory = &factory;
     source.CurrentMission = MISSION_UNLOAD;
     auto& product = Make<UnitClass>(); product.Class = &unitType; product.House = &owner;
@@ -98,6 +158,11 @@ void ExitSharing(HouseClass& owner, HouseClass& other)
     Check(exit() == 1 && first.Calls == 0, "a queued construction transition cannot receive production");
     first.MissionQueue = MISSION_NONE; first.CurrentMission = MISSION_UNLOAD;
     Check(exit() == 1 && first.Calls == 0, "busy exit missions are skipped");
+    first.CurrentMission = MISSION_ATTACK; first.Armed = true;
+    Check(exit() == 2 && first.Calls == 1, "an attacking factory can receive a vehicle");
+    first.MissionQueue = MISSION_UNLOAD; first.Calls = 0;
+    Check(exit() == 1 && first.Calls == 0, "a reserved exit cannot receive another vehicle");
+    first.Armed = false; first.MissionQueue = MISSION_NONE;
     first.CurrentMission = MISSION_GUARD; first.BuildingClass::Factory = &factory;
     Check(exit() == 1 && first.Calls == 0, "a factory's own production is never overwritten");
     first.BuildingClass::Factory = nullptr; first.Result = 0; second.Result = 2; reset();
