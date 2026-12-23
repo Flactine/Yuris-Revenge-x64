@@ -48,7 +48,7 @@ __declspec(noinline) inline StaticBufferClass::Entry* Materialize_World_Voxel(co
 
 inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, const VoxelDataStruct& model,
     int frame, const Matrix3D& matrix, const CachedUnitVoxelPart* pose, const VoxelIndexClass* cache, int key,
-    Rect clip, const Point2D& point, ShapeFlags_Type flags, int brightness, unsigned short tint)
+    Rect clip, const Point2D& point, ShapeFlags_Type flags, int brightness, unsigned short tint, bool shrouded)
 {
     VoxelProjectionPart part{};
     SurfaceRegion region;
@@ -80,7 +80,8 @@ inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, co
     Rect source = region.Bounds;
     Rect dest(region.Point + point, source.Width, source.Height);
     const int bottom = clip.Y + dest.Y + dest.Height;
-    const bool visible = XSurface::Clip_Software_Copy(dest, clip, target.Get_Rect(), source, atlas, atlas);
+    const bool visible = XSurface::Clip_Software_Copy(dest, clip, target.Get_Rect(), source, atlas, atlas) &&
+        !(shrouded && Fully_Shrouded(dest + clip.Top_Left()));
     if (!visible && (pose || !cache || key == -1)) {
         commitWaterline();
         return true;

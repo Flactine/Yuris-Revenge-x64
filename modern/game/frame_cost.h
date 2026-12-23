@@ -47,7 +47,8 @@ enum Metric {
     BorrowBusy, BorrowRecovered, BorrowTimeout, PrimaryBusy, SourceFailed, DrawSkipped, ShakeFrames,
     TerrainPressure, TerrainCompactions, TerrainCommands, TerrainGrowth, TerrainRows, TerrainWords,
     TerrainTables, TerrainLookups, TerrainReclaimedRows, TerrainReclaimedWords,
-    PeakOtherRtti, PeakOtherUs, IndexedDepthQueued, RasterRowBytes, MetricCount
+    PeakOtherRtti, PeakOtherUs, IndexedDepthQueued, RasterRowBytes,
+    ForegroundBypassed, ShroudChecks, ShroudCulls, MetricCount
 };
 constexpr unsigned SlowUs = 20000;
 enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };

@@ -30,6 +30,8 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_shroud.h"
+#include "game/view_cull.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -514,6 +516,33 @@ int main(int argc, char** argv)
     Animation offscreen("OFFSCREEN", 3, 0, false);
     offscreen.anim.PositionCoord = Coord(30000, 30000, 0);
 
+    {
+        Clear_Batch();
+        batch.frameActive = true;
+        scene.alpha.Fill(127);
+        auto& cell = Map[second.anim.Center_Coord().As_Cell()];
+        const bool mapped = cell.IsMapped;
+        cell.IsMapped = false;
+        {
+            Rect view(0, 0, Width, Height);
+            auto capture = Capture_Shroud(&scene.alpha, view);
+            if (!capture) return 1;
+            std::array<unsigned char, Width * Height> black{};
+            Raster::Active_Shroud_Mask(scene.alpha)->Stamp({view, {0, 0}, Width, black,
+                Raster::ShroudAsset::Shroud, 0, Raster::ShroudOp::Replace});
+            ShroudCullScope world(ShroudCullScope::world, true);
+            SpriteBatchScope sprites(LogicalSurface);
+            second.anim.Render(view, true, false);
+            if (!Require(batch.pending.empty(), "black animation reached the GPU queue")) return 1;
+            Raster::ClearShroudRect(scene.alpha, {16, 10, 1, 1});
+            second.anim.Render(view, true, false);
+            if (!Require(batch.pending.size() == 1, "partial reveal failed to restore animation")) return 1;
+        }
+        Clear_Batch();
+        cell.IsMapped = mapped;
+        scene.alpha.Fill(127);
+        std::printf("PASS: Fully shrouded animation culled and restored on a one-pixel reveal.\n");
+    }
     ScenePixels empty{}, cpu{}, reversed{}, gpu{}, blended{}, fallback{};
     const auto draw = [&](std::initializer_list<AnimClass*> order, bool capture,
                           std::initializer_list<ExpectedSprite> expected, ScenePixels& frame, bool replay = false) {

@@ -94,6 +94,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_X64_DX11)
 #include "game/gpu_hud_shape.h"
 #include "game/gpu_shroud.h"
+#include "game/view_cull.h"
 #include <memory>
 #include <new>
 #endif
@@ -8416,6 +8417,8 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		YR::Display::WaterReflectionScope visibleBody(!shrouded && visual == VISUAL_NORMAL &&
 			(RTTI != RTTI_BUILDING || body) ? YR::Display::waterProfile : YR::Display::WaterProfile{});
 		YR::Display::BloomEmissionScope emission(YR::Display::Building_Bloom_Emission(body, !shrouded && visual == VISUAL_NORMAL), body);
+		YR::Display::ShroudCullScope candidate(YR::Display::ShroudCullScope::sprite,
+			shrouded && visual == VISUAL_NORMAL && (RTTI == RTTI_INFANTRY || RTTI == RTTI_UNIT));
 #endif
 		switch (visual) {
 			case VISUAL_NORMAL:
@@ -8541,7 +8544,9 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 	if (YR::Display::SpriteBatchScope sprites(directWorldVoxel ? LogicalSurface : nullptr);
 		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)
 		&& YR::Display::Try_Queue_World_Voxel(*this, *LogicalSurface, voxeldata, frame, matrix,
-			pose, cache, key, cliprect, point, flags, brightness, tint)) {
+			pose, cache, key, cliprect, point, flags, brightness, tint,
+			RTTI == RTTI_AIRCRAFT && !tint && YR::Display::ShroudCullScope::world &&
+			Map[Center_Coord().As_Cell()].Is_Shrouded() && Visual_Character() == VISUAL_NORMAL)) {
 		return;
 	}
 

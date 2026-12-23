@@ -113,6 +113,7 @@
 #include "game/building_shadow.h"
 #include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
+#include "game/view_cull.h"
 #include <vector>
 #endif
 #include <wchar.h>
@@ -3233,6 +3234,11 @@ void Tactical::Draw_Objects(bool forced)
 	Point2D left = Pixel_To_Lepton(Point2D(pixelx - width, pixely + height / 2));
 	Rect view(top.X, top.Y, (right.X - top.X) * 2, (left.Y - top.Y) * 2);
 	Coord position;
+#if defined(YR_X64_DX11)
+	YR::Display::ForegroundSlots<LAYER_COUNT> foreground;
+	YR::Display::ShroudCullScope cull(YR::Display::ShroudCullScope::world,
+		MainWindow && !Debug_Map && !Scen->Special.IsFogOfWar && !YR::Spawn::Replay::drawingFullMap);
+#endif
 
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		for (int index = 0; index < DisplayClass::Layer[layer].Count(); index++) {
@@ -3249,6 +3255,9 @@ void Tactical::Draw_Objects(bool forced)
 					Point2D pixel;
 					if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
 						obj->IsVisible = true;
+#if defined(YR_X64_DX11)
+						foreground.Add(index);
+#endif
 						obj->Draw_Pre_Render(pixel, TacticalRect);
 #if defined(YR_X64_DX11)
 						// Keep cached aircraft blits in the same ordered stream as direct projections.
@@ -3265,6 +3274,9 @@ void Tactical::Draw_Objects(bool forced)
 				position = obj->PositionCoord;
 				if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
 					obj->IsVisible = true;
+#if defined(YR_X64_DX11)
+					foreground.Add(index);
+#endif
 					Draw_Render_Hooks(obj, TacticalRect);
 					obj->Render(TacticalRect, forced, true);
 				}
@@ -3334,6 +3346,9 @@ void Tactical::Draw_Objects(bool forced)
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		foreground.Finish(layer, DisplayClass::Layer[layer].Count());
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (layer == LAYER_GROUND) {
 			for (int bindex = 0; bindex < Buildings.Count(); bindex++) {
@@ -3359,9 +3374,17 @@ void Tactical::Draw_Objects(bool forced)
 #endif
 	for (int layer2 = LAYER_FIRST; layer2 < LAYER_COUNT; layer2++) {
 		int count = DisplayClass::Layer[layer2].Count();
+#if defined(YR_X64_DX11)
+		const int total = count;
+		const int* slots = foreground.Get(layer2, count);
+		if (slots) FrameCost::Add(FrameCost::ForegroundBypassed, total - count);
+		for (int cursor = 0; cursor < count; ++cursor) {
+			const int index2 = slots ? slots[cursor] : cursor;
+#else
 		for (int index2 = 0; index2 < count; index2++) {
+#endif
 			ObjectClass * obj2 = DisplayClass::Layer[layer2][index2];
-			if (obj2->IsVisible && obj2 != NULL && obj2->Is_Techno()) {
+			if (obj2 != NULL && obj2->IsVisible && obj2->Is_Techno()) {
 				if (obj2->Is_Foot()) {
 					obj2->Destination_Coord();
 					if (MainWindow && !Debug_Map && Scen->Special.IsFogOfWar && Map.Is_Fogged(obj2->PositionCoord)) {

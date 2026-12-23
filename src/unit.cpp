@@ -139,6 +139,7 @@ namespace Unsorted { }
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_blit.h"
+#include "game/gpu_shroud.h"
 #include "game/voxel_shadow.h"
 #include "game/building_shadow.h"
 #include "display/lighting_controls.h"
@@ -3216,8 +3217,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
 				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
-				if (XSurface::Clip_Software_Copy(dest, rect, old_surface->Get_Rect(), source, cliprect, cliprect)) {
-					if (Map[Center_Coord().As_Cell()].Is_Shrouded()) tint = 0;
+				const bool inView = XSurface::Clip_Software_Copy(dest, rect, old_surface->Get_Rect(), source, cliprect, cliprect);
+				const bool shrouded = inView && Map[Center_Coord().As_Cell()].Is_Shrouded();
+				if (inView && !(shrouded && visual == VISUAL_NORMAL && !partFlags &&
+					YR::Display::Fully_Shrouded(dest + rect.Top_Left()))) {
+					if (shrouded) tint = 0;
 					auto* converter = ColorSchemes[House->Scheme]->Converter;
 					const int z = Get_Z_Adjust();
 					const bool split = dirty.Height > 16 && Unit_Voxel_Bridge_Fudge(*this);

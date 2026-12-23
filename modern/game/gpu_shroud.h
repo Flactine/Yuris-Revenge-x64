@@ -25,6 +25,8 @@ void Capture_Lit_Shroud(Tactical& tactical, Raster::ShroudMaskTarget& target,
 RasterBufferAddress Shroud_Offset(ABuffer& alpha, Point2D origin, int width, int height, bool deferred) noexcept;
 void Shroud_Read(const Rect& screen) noexcept;
 bool Shroud_Deferred() noexcept;
+// Only returns true for complete, black coverage in the live tactical ring.
+bool Fully_Shrouded(const Rect& screen) noexcept;
 
 struct ShroudImage;
 

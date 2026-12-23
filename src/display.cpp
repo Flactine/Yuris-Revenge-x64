@@ -20,6 +20,9 @@
 #include "game/extensions/techno_policy.h"
 #include "game/phobos_ai.h"
 #include "game/map_pack.h"
+#if defined(YR_X64_DX11)
+#include "game/view_cull.h"
+#endif
 #include "b64pipe.h"
 #include <stdexcept>
 #include <vector>
@@ -708,6 +711,9 @@ void DisplayClass::Submit(ObjectClass const * object)
 		LayerType layer = object->In_Which_Layer();
 		if (layer != LAYER_NONE) {
 			if (Layer[layer].Submit(object, (layer == LAYER_GROUND))) {
+#if defined(YR_X64_DX11)
+				++YR::Display::displayLayerRevision;
+#endif
 				((ObjectClass *)object)->Layer = layer;
 			}
 		}
@@ -719,6 +725,9 @@ void DisplayClass::Remove(ObjectClass const * object)
 {
 	if (object) {
 		if (object->Layer != LAYER_NONE) {
+#if defined(YR_X64_DX11)
+			++YR::Display::displayLayerRevision;
+#endif
 			if (Layer[object->Layer].Delete((ObjectClass *)object)) {
 				((ObjectClass *)object)->Layer = LAYER_NONE;
 			}

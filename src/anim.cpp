@@ -13,6 +13,7 @@
 #include "display/water_settings.h"
 #include "display/local_lights.h"
 #include "game/water_animation.h"
+#include "game/view_cull.h"
 #include "game/building_shadow.h"
 #include "game/water_impacts.h"
 #endif
@@ -671,6 +672,8 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			const auto lightCenter = Center_Coord();
 			auto& lightCell = Map[Cell(lightCenter)];
 			const bool shrouded = lightCell.Is_Shrouded();
+			YR::Display::ShroudCullScope candidate(YR::Display::ShroudCullScope::sprite,
+				shrouded && !IsBuildingAnim && !Type->Tiled);
 #else
 			const bool shrouded = Map[Cell(Center_Coord())].Is_Shrouded();
 #endif

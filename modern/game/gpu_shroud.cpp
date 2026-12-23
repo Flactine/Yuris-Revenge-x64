@@ -2,6 +2,8 @@
 #include "always.h"
 #include "abuffer.h"
 #include "game/gpu_shroud.h"
+#include "game/view_cull.h"
+#include "game/frame_cost.h"
 #include "display/dx11_shroud_mask.h"
 #include "display/gpu_path_trace.h"
 
@@ -17,7 +19,7 @@ namespace {
 using Raster::ShroudStamp;
 using Raster::ShroudOp;
 constexpr unsigned Frames = 47;
-constexpr int Tile = 32;
+constexpr int Tile = BlackTile::Size;
 // Limit history between CPU checkpoints, including many small pans or a large
 // number of overlapping dirty stamps. A uniform reset drops the chain for free.
 constexpr unsigned MaxBatches = 128;
@@ -114,7 +116,7 @@ struct Capture final : Raster::ShroudMaskTarget {
     std::array<const unsigned char*, 2 * Frames> originals{};
     struct Slot { unsigned index; int stride; };
     std::unordered_map<const unsigned char*, Slot> lightSlots;
-    struct Cell { int first = -1, last = -1; };
+    struct Cell { int first = -1, last = -1; BlackTile coverage; };
     struct Link { const ShroudImage* batch; unsigned stamp; int next; Point2D shift; };
     std::vector<Cell> cells;
     std::vector<Link> links;
@@ -357,9 +359,12 @@ struct Capture final : Raster::ShroudMaskTarget {
         Visit(*image, nullptr, {0, 0, image->bounds.Width, image->bounds.Height}, {0, 0}, draw);
     }
 
-    void Read(const Rect& area) noexcept
+    // A visibility query can stop resolving as soon as one tile is mixed.
+    // Ordinary CPU reads always resolve the entire requested rectangle.
+    template<bool CheckBlack = false>
+    bool Read(const Rect& area) noexcept
     {
-        if (fresh) return;
+        if (fresh) return false;
         if (indexed != image.get() || indexedCount != image->stamps.size()) {
             bool ready = false;
             try {
@@ -372,25 +377,36 @@ struct Capture final : Raster::ShroudMaskTarget {
             if (!ready) {
                 Restore();
                 pending = nullptr;
-                return;
+                return false;
             }
         }
+        bool black = true;
         Split(area, output.first, [&](Rect part, Point2D) {
             For_Tiles(part, [&](Cell& cell, int x, int y) {
-                if (cell.first == -1) return;
+                if constexpr (CheckBlack) {
+                    if (!black) return;
+                } else if (cell.first == -1) return;
                 const auto& b = image->bounds;
                 const Rect tile(x * Tile, y * Tile, (std::min)(Tile, b.Width - x * Tile),
                     (std::min)(Tile, b.Height - y * Tile));
-                for (int i = cell.first; i != -1; i = links[i].next) {
-                    const auto& link = links[i];
-                    const auto& stamp = link.batch->stamps[link.stamp];
-                    auto out = output;
-                    out.first = link.batch->first;
-                    out.Draw(stamp, Intersect(stamp.area, tile - link.shift));
+                if (cell.first != -1) {
+                    cell.coverage.Invalidate();
+                    for (int i = cell.first; i != -1; i = links[i].next) {
+                        const auto& link = links[i];
+                        const auto& stamp = link.batch->stamps[link.stamp];
+                        auto out = output;
+                        out.first = link.batch->first;
+                        out.Draw(stamp, Intersect(stamp.area, tile - link.shift));
+                    }
+                    cell.first = -1;
                 }
-                cell.first = -1;
+                if constexpr (CheckBlack) {
+                    black = cell.coverage.Test(output.base, output.size, output.pitch, anchor,
+                        tile.X, tile.Y, tile.Width, tile.Height);
+                }
             });
         });
+        return black;
     }
 
     void Materialize() noexcept
@@ -472,6 +488,21 @@ RasterBufferAddress Shroud_Offset(ABuffer& alpha, Point2D origin, int width, int
         }
     }
     return alpha.Get_Buffer_Offset(origin);
+}
+
+bool Fully_Shrouded(const Rect& screen) noexcept
+{
+    if (!ShroudCullScope::world || !Shroud_Deferred() || capture.pending != AlphaBuffer) return false;
+    const auto& bounds = capture.image->bounds;
+    if (!screen.Is_Valid() || screen.X < 0 || screen.Y < bounds.Y ||
+        screen.X > bounds.Width - screen.Width || screen.Y - bounds.Y > bounds.Height - screen.Height) return false;
+
+    const auto area = screen - bounds.Top_Left();
+    // Resolve just the touched physical tiles. Never stall for a GPU readback.
+    FrameCost::Add(FrameCost::ShroudChecks);
+    const bool hidden = capture.Read<true>(area);
+    if (hidden) FrameCost::Add(FrameCost::ShroudCulls);
+    return hidden;
 }
 
 void Shroud_Read(const Rect& screen) noexcept

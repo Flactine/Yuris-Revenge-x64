@@ -14,6 +14,8 @@
 #include "shapeset.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
+#include "game/gpu_shroud.h"
+#include "game/view_cull.h"
 #include "display/bloom_settings.h"
 #endif
 
@@ -51,9 +53,23 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	int x = point.X;
 	int y = point.Y;
 	Rect rect = shp->GetFrameBounds(shapenum);
-	void const * buffer = shp->GetPixels(shapenum);
 	int width = shp->Get_Width();
 	int height = shp->Get_Height();
+	if (flags & SHAPE_CENTER) {
+		x -= width / 2;
+		y -= height / 2;
+	}
+
+#if defined(YR_X64_DX11)
+	// The actual frame can be much smaller than its centered SHP canvas.
+	// Clip before GetPixels and before allocating an optional Z surface.
+	const int left = x + rect.X, top = y + rect.Y;
+	if (!YR::Display::FrameInView(left, top, rect.Width, rect.Height, bounds.Width, bounds.Height)) return;
+	if (YR::Display::ShroudCullScope::sprite && (flags & SHAPE_ALPHA) &&
+		!(flags & (SHAPE_DARKEN | SHAPE_ZWRITE | SHAPE_PREDATOR)) && !tint_color && !z_shapefile &&
+		YR::Display::Fully_Shrouded(Intersect(bounds, Rect(bounds.X + left, bounds.Y + top, rect.Width, rect.Height)))) return;
+#endif
+	void const * buffer = shp->GetPixels(shapenum);
 	BSurface const shape(rect.Width, rect.Height, 1, (void *)buffer);
 
 	Point2D zpoint = z_off;
@@ -67,11 +83,6 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	} else {
 		z_shape = NULL;
 		z_rect = RECT_NONE;
-	}
-
-	if (flags & SHAPE_CENTER) {
-		x -= width / 2;
-		y -= height / 2;
 	}
 
 	if (zshp != NULL) {

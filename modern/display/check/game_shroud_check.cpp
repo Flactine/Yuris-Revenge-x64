@@ -14,6 +14,7 @@
 #include "rlerle.h"
 #include "blitblit.h"
 #include "game/gpu_shroud.h"
+#include "game/view_cull.h"
 #include "simd/planes.h"
 #include "terrain/dx11_tile.h"
 #include "display/dx11_presenter.h"
@@ -598,6 +599,35 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
     batch.frameActive = true;
     CHECK(!Capture_Shroud(&alpha, View, false)); // Explicit software path.
     CHECK(!Capture_Shroud(&alpha, Rect(1, Top, MaskWidth, MaskHeight), true));
+    // Alpha is already rotated six pixels across the physical ring end.
+    // A one-pixel reveal must invalidate a cached, fully covered tile.
+    {
+        Shape black(0);
+        black.pixels.fill(0);
+        auto target = Capture_Shroud(&alpha, View);
+        CHECK(target);
+        Raster::DrawShroudFrame(alpha, black.file, 0, View.Top_Left(), View, Top);
+        CHECK(!Fully_Shrouded(View));
+        ShroudCullScope cull(ShroudCullScope::world, true);
+        CHECK(Fully_Shrouded(View) && Fully_Shrouded(View));
+        CHECK(!Fully_Shrouded({0, Top - 1, 4, 4}));
+        CHECK(!Fully_Shrouded({MaskWidth - 1, Top, 2, 1}));
+        Raster::ClearShroudRect(alpha, {31, 8, 1, 1});
+        CHECK(!Fully_Shrouded({31, Top + 8, 1, 1}));
+        CHECK(!Fully_Shrouded({0, Top, 1, 1})); // Same mixed tile.
+        CHECK(Fully_Shrouded({32, Top + 8, 1, 1}));
+        CHECK(!Fully_Shrouded(View));
+        Raster::DrawShroudFrame(alpha, black.file, 0, View.Top_Left(), View, Top);
+        CHECK(Fully_Shrouded(View));
+    }
+    alpha.Pan(1, 0, 127);
+    {
+        ShroudCullScope cull(ShroudCullScope::world, true);
+        CHECK(!Fully_Shrouded(View));
+        CHECK(Fully_Shrouded({35, Top, 2, 3}));
+        CHECK(!Fully_Shrouded({MaskWidth - 1, Top, 1, 1}));
+    }
+    alpha.Pan(-1, 0, 127);
     CHECK(alpha.Fill(256));
     {
         auto target = Capture_Shroud(&alpha, View);
