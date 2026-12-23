@@ -6,6 +6,10 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "fog.h"
+#if defined(YR_X64_DX11)
+#include "game/building_shadow.h"
+#include <map>
+#endif
 #include "geometry.h"
 #include "_convert.h"
 #include "_map.h"
@@ -93,6 +97,45 @@ static int Fog_Sort_Key(Cell cell, int kind)
 	return cell.As_Int() - kind + INT_MAX;
 #endif
 }
+
+#if defined(YR_X64_DX11)
+namespace {
+// Key by the immutable projected anchor, independent of the current camera.
+// A narrow viewport must not visit every fogged mine, tree and foundation.
+using CasterKey = std::pair<int, std::uintptr_t>;
+std::map<CasterKey, FoggedObjectClass*> frozenCasters;
+
+Coord Frozen_Anchor(const FoggedObjectClass& data)
+{
+	return data.Position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0);
+}
+
+CasterKey Frozen_Key(const FoggedObjectClass& data)
+{
+	const auto p = Frozen_Anchor(data);
+	const int y = Tactical::Rectangular_To_Isometric(Point2D(p.X,p.Y)).Y / CELL_LEPTON;
+	return {y - Tactical::Z_Lepton_To_Pixel(p.Z), reinterpret_cast<std::uintptr_t>(&data)};
+}
+}
+
+void YR::Display::Draw_Fogged_Shadows(Surface& surface)
+{
+	if (!Scen || !Scen->Special.IsFogOfWar || Debug_Map || YR::Spawn::Replay::drawingFullMap ||
+		!DrawShapeShadows || frozenCasters.empty()) return;
+	const int top = TacticalMap->TacPixelY;
+	for (auto it = frozenCasters.lower_bound({top - 400, 0}); it != frozenCasters.end() &&
+		it->first.first <= top + TacticalRect.Height + 400; ++it) {
+		const auto& data = *it->second;
+		if (!data.CanDraw || !Map.Is_Valid(data.Position.As_Cell())) continue;
+		const auto& tile = Map[data.Position.As_Cell()];
+		if (!tile.IsFogged || tile.Is_Shrouded()) continue;
+		Point2D point;
+		TacticalMap->Coord_To_Pixel(Frozen_Anchor(data), point);
+		if (point.X >= -544 && point.X <= TacticalRect.Width + 544)
+			Draw_Frozen_Shadow(data, surface, point);
+	}
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004D0860
 FoggedObjectClass::FoggedObjectClass(NoInitClass const & x) :
@@ -227,6 +270,9 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (CanDraw) frozenCasters.emplace(Frozen_Key(*this), this);
+#endif
 	TacticalMap->Register_Dirty_Area(BoundingRect);
 	BoundingRect.X += TacticalMap->TacPixelX;
 	BoundingRect.Y += TacticalMap->TacPixelY;
@@ -267,6 +313,9 @@ FoggedObjectClass::FoggedObjectClass(TerrainClass * object) :
 // FUNCTION: GAMEMD 0x004D1650
 FoggedObjectClass::~FoggedObjectClass(void)
 {
+#if defined(YR_X64_DX11)
+	if (RTTI == RTTI_BUILDING) frozenCasters.erase(Frozen_Key(*this));
+#endif
 	FoggyObjects.Delete(this);
 
 	Cell cell = Position.As_Cell();
@@ -442,6 +491,13 @@ void Draw_Fogged_Objects(Rect const & requested)
 						int zadjust = type->NormalZAdjust;
 
 						Point2D shapepoint = drawpoint;
+#if defined(YR_X64_DX11)
+						const Rect& cliprect = rect;
+						Point2D zdrawpoint;
+						const auto* zshapefile = YR::Display::Building_Depth_Shape(*type, zdrawpoint, true);
+						const bool drawStatic = DrawShapeShadows && shapenum < shape->Get_Count() / 2 &&
+							!YR::Display::Replaces_Frozen_Shadow(*type, shape, shapenum);
+#else
 						int height = drawpoint.Y + shape->Get_Height() / 2;
 						Rect cliprect = rect;
 						if (cliprect.Height > height) {
@@ -454,6 +510,7 @@ void Draw_Fogged_Objects(Rect const & requested)
 						zdrawpoint -= TacticalMap->Coord_To_Pixel_Absolute(zsizeoffset);
 
 						ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
+#endif
 
 						int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
 						int brightness = Map[(Coord)*position].Brightness + type->ExtraLight;
@@ -469,13 +526,17 @@ void Draw_Fogged_Objects(Rect const & requested)
 						if (cliprect.Height > 0) {
 							if (heightadjust) {
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, brightness);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+								if (drawStatic)
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 								if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
 #endif
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
 							} else {
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton + zadjust - 2, ZGRAD_90DEG, brightness, 0, zshapefile, 0, zdrawpoint);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+								if (drawStatic)
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 								if (DrawShapeShadows && shapenum < shape->Get_Count() / 2)
 #endif
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
@@ -634,6 +695,9 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardi
 HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	if (RTTI == RTTI_BUILDING) frozenCasters.erase(Frozen_Key(*this));
+#endif
 	Records.Clear();
 	HRESULT result = BASECLASS::Load(stream);
 	if (FAILED(result)) return result;
@@ -666,7 +730,11 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 
 		Cell cell = Get_Cell();
 		int id = Fog_Sort_Key(cell, RTTI);
-		return FoggedObjectIndex.Add_Index(id, this) ? S_OK : E_OUTOFMEMORY;
+		if (!FoggedObjectIndex.Add_Index(id, this)) return E_OUTOFMEMORY;
+#if defined(YR_X64_DX11)
+		if (RTTI == RTTI_BUILDING && CanDraw) frozenCasters.emplace(Frozen_Key(*this), this);
+#endif
+		return S_OK;
 	} catch (const std::bad_alloc &) {
 		return E_OUTOFMEMORY;
 	}

@@ -79,6 +79,19 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 
 	if (zshp != NULL) {
 		z_rect = zshp->GetFrameBounds(z_shapenum);
+#if defined(YR_X64_DX11)
+		// RLE_Blit reads signed depth bytes even on the CPU fallback. Intersecting
+		// a frame doesn't advance a negative lock origin. Keep a legal spill into
+		// the preceding row, but never form a pointer outside the depth plane.
+		const auto start = zpoint - (Point2D(width, height) / 2 - rect.Top_Left()) + z_rect.Top_Left();
+		const auto first = static_cast<long long>(start.Y) * z_rect.Width + start.X;
+		// The right and bottom are clipped below. An invalid first byte,
+		// unlike a partially clipped last row, cannot be fixed by that crop.
+		if (!z_rect.Is_Valid() || first < 0 || start.X >= z_rect.Width || start.Y >= z_rect.Height)
+			zshp = nullptr;
+#endif
+	}
+	if (zshp != NULL) {
 		z_shape = new BSurface(z_rect.Width, z_rect.Height, 1, zshp->GetPixels(z_shapenum));
 	} else {
 		z_shape = NULL;

@@ -9,6 +9,8 @@ class UnitClass;
 class TerrainClass;
 struct VoxelDataStruct;
 class BuildingClass;
+class BuildingTypeClass;
+class FoggedObjectClass;
 class Surface;
 class Point2D;
 template<class T> class TRect;
@@ -60,7 +62,11 @@ FacadeView Building_Facade(const BuildingClass&, const void* image, int x, int y
 struct BuildingSilhouette;
 bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int width, int height);
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);
+const ShapeSet* Building_Depth_Shape(const BuildingTypeClass&, Point2D& origin, bool shifted);
 void Draw_Building_Shadow(const BuildingClass&, Surface&);
+bool Replaces_Frozen_Shadow(const BuildingTypeClass&, const void* image, int frame);
+void Draw_Frozen_Shadow(const FoggedObjectClass&, Surface&, Point2D point);
+void Draw_Fogged_Shadows(Surface&);
 // A null target probes the pose while painting retained terrain.
 bool Terrain_Shadow(Surface* target, const Rect& clip, const Point2D& point, int adjust,
     const void* image, int frame,const TerrainClass* caster);

@@ -1207,6 +1207,17 @@ void Clear_Building_Shadows()
 	triedAtlas=false;
 }
 
+// BUILDNGZ.SHA is anchored to the same canvas for live and last-seen art.
+const ShapeSet* Building_Depth_Shape(const BuildingTypeClass& type, Point2D& origin, bool shifted)
+{
+	origin=Point2D(198,446);
+	if (type.Width()>=8 || !BuildingTypeClass::BuildingZShape) return nullptr;
+	if (shifted) origin+=type.ZShapePointMove;
+	origin-=TacticalMap->Coord_To_Pixel_Absolute(Point2D(
+		(type.Width()-1)*CELL_LEPTON,(type.Height(false)-1)*CELL_LEPTON));
+	return static_cast<const ShapeSet*>(BuildingTypeClass::BuildingZShape);
+}
+
 bool Replaces_Building_Shadow(const BuildingClass& b, const void* image, int frame)
 {
 	// Door layers are included in the factory's single projected mask.
@@ -1387,6 +1398,101 @@ bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	return Blit_Shadow(surface,clip,cast,adjust,cached.projection);
 }
 
+static void Project_Building_Shadow(const BuildingTypeClass& type, Surface& surface,
+	const Point2D& point, int height, const void* image, int frame, bool buildup,
+	const ShapePtr& body, const PoseKey& key, const BuildingPart* parts, size_t count)
+{
+	if (sunLight.opacity<=0) return;
+	const auto found=poses.entries.find(key);
+	auto& cached=found==poses.entries.end() ? poses.Insert(key) : found->second;
+	const int minutes=sunLight.ShadowMinutes();
+	auto project=[&](Pose& pose,int clock) {
+		pose.minutes=-1;
+		auto& p=pose.projection;
+		const auto depth=Depth_For(type);
+		if (buildup) {
+			const int frames=static_cast<const SHPStruct*>(image)->Get_Count()/2;
+			if (!p.ProjectBuildup(*body,clock,depth,frame,frames)) return false;
+		} else if (!p.Project(*body,clock,{parts,count},depth) &&
+			!p.Project(*body,clock)) return false;
+		pose.minutes=clock;
+		return true;
+	};
+	// Count distinct consecutive frames, not instances or repeated paints.
+	if (!cached.stable || cached.lastFrame!=schedule.frame) {
+		cached.stable=static_cast<long long>(cached.lastFrame)+1==schedule.frame ?
+			(std::min)(cached.stable+1,3u) : 1u;
+		cached.lastFrame=schedule.frame;
+	}
+	if (cached.minutes!=minutes) {
+		if (cached.future.minutes==minutes) {
+			std::swap(static_cast<Pose&>(cached),cached.future);
+		} else {
+			FrameCost::Timer cost(FrameCost::ShadowProject);
+			if (!project(cached,minutes)) return;
+		}
+	} else if (schedule.pose && !buildup && cached.stable>=3 && cached.future.minutes!=schedule.next) {
+		// Borrow the existing parts only within this draw. The future buffer
+		// owns its mask, never a building, SHP, depth pointer or attachment.
+		schedule.pose=false;
+		FrameCost::Timer cost(FrameCost::ShadowWarm);
+		try { project(cached.future,schedule.next); }
+		catch (const std::bad_alloc&) { cached.future.minutes=-1; }
+	}
+	Blit_Shadow(surface,TacticalRect,point,-4-TacticalMap->Z_Lepton_To_Pixel(height),cached.projection);
+}
+
+static ShapePtr Frozen_Body(const BuildingTypeClass& type, const void* image, int frame)
+{
+	if (!sunLight.shadows || !NormalDrawer || !image || type.IsVoxel || type.NoShadow ||
+		type.IsGate || type.IsInvisibleInGame || type.IsLaserFence || type.IsFirestormWall ||
+		frame<0 || frame>=static_cast<const SHPStruct*>(image)->Get_Count()/2) return {};
+	return Shape_For(image,frame,type.Width(),type.Height(false));
+}
+
+bool Replaces_Frozen_Shadow(const BuildingTypeClass& type, const void* image, int frame)
+{
+	return bool(Frozen_Body(type,image,frame));
+}
+
+void Draw_Frozen_Shadow(const FoggedObjectClass& saved, Surface& surface, Point2D point)
+{
+	// A building can change owner, be destroyed or be replaced in the fog.
+	// Read only the last observed frame and its recorded attachments.
+	if (!saved.CanDraw || saved.RTTI!=RTTI_BUILDING || !saved.Records.Count()) return;
+	const auto& head=saved.Records[0];
+	if (!head.TypeClass || head.TypeClass->Fetch_RTTI()!=RTTI_BUILDINGTYPE) return;
+	const auto& type=*static_cast<const BuildingTypeClass*>(head.TypeClass);
+	const void* image=type.Get_Image_Data();
+	const auto body=Frozen_Body(type,image,head.FrameNumber);
+	if (!body) return;
+	static thread_local PoseKey key;
+	key.clear();
+	key.emplace_back(reinterpret_cast<std::uintptr_t>(image),head.FrameNumber,body->half,body->tip);
+	key.emplace_back(reinterpret_cast<std::uintptr_t>(&type),0,0,0);
+	std::array<BuildingPart,BANIM_COUNT> parts;
+	std::array<ShapePtr,BANIM_COUNT> held;
+	size_t count=0;
+	for (int i=1; i<saved.Records.Count() && i<=BANIM_COUNT; ++i) {
+		const auto& record=saved.Records[i];
+		if (!record.TypeClass || record.TypeClass->Fetch_RTTI()!=RTTI_ANIMTYPE) continue;
+		const auto& anim=*static_cast<const AnimTypeClass*>(record.TypeClass);
+		if (anim.DetailLevel>Options.DetailLevel || anim.Flat || anim.Tiled || anim.Translucent ||
+			anim.Translucency || anim.Flamer || anim.Scorch || anim.IsMeteor || anim.IsFlamingGuy ||
+			anim.IsVeins || (!anim.Shadow && (anim.UseNormalLight || anim.BloomEmission>0))) continue;
+		const auto* art=static_cast<const SHPStruct*>(anim.Get_Image_Data());
+		const int stage=record.FrameNumber, y=anim.YDrawOffset;
+		if (!art || stage<0 || stage>=art->Get_Count()/(anim.Shadow ? 2 : 1) || y < -512 || y>512) continue;
+		auto shape=Shape_For(art,stage,1,1);
+		if (!shape || shape->left < -512 || shape->left+shape->width>512) continue;
+		key.emplace_back(reinterpret_cast<std::uintptr_t>(art),stage,0,y);
+		parts[count]={shape.get(),0,y};
+		held[count++]=std::move(shape);
+	}
+	Project_Building_Shadow(type,surface,point,saved.Position.Z,image,head.FrameNumber,false,
+		body,key,parts.data(),count);
+}
+
 void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 {
 	if (!NormalDrawer || b.IsFogged || b.IsInLimbo ||
@@ -1438,44 +1544,8 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 			shadowPass[anim]={passId,b.Class,point.X+TacticalRect.X,point.Y+TacticalRect.Y};
 		}
 	}
-	if (sunLight.opacity<=0) return;
-	const auto found=poses.entries.find(key);
-	auto& cached=found==poses.entries.end() ? poses.Insert(key) : found->second;
-	const int minutes=sunLight.ShadowMinutes();
-	auto project=[&](Pose& pose,int clock) {
-		pose.minutes=-1;
-		auto& p=pose.projection;
-		const auto depth=Depth_For(*b.Class);
-		if (buildup) {
-			const int frames=static_cast<const SHPStruct*>(image)->Get_Count()/2;
-			if (!p.ProjectBuildup(*body,clock,depth,frame,frames)) return false;
-		} else if (!p.Project(*body,clock,{parts.data(),count},depth) &&
-			!p.Project(*body,clock)) return false;
-		pose.minutes=clock;
-		return true;
-	};
-	// Count distinct consecutive frames, not instances or repeated paints.
-	if (!cached.stable || cached.lastFrame!=schedule.frame) {
-		cached.stable=static_cast<long long>(cached.lastFrame)+1==schedule.frame ?
-			(std::min)(cached.stable+1,3u) : 1u;
-		cached.lastFrame=schedule.frame;
-	}
-	if (cached.minutes!=minutes) {
-		if (cached.future.minutes==minutes) {
-			std::swap(static_cast<Pose&>(cached),cached.future);
-		} else {
-			FrameCost::Timer cost(FrameCost::ShadowProject);
-			if (!project(cached,minutes)) return;
-		}
-	} else if (schedule.pose && !buildup && cached.stable>=3 && cached.future.minutes!=schedule.next) {
-		// Borrow the existing parts only within this draw. The future buffer
-		// owns its mask, never a building, SHP, depth pointer or attachment.
-		schedule.pose=false;
-		FrameCost::Timer cost(FrameCost::ShadowWarm);
-		try { project(cached.future,schedule.next); }
-		catch (const std::bad_alloc&) { cached.future.minutes=-1; }
-	}
-	Blit_Shadow(surface,TacticalRect,point,-4-TacticalMap->Z_Lepton_To_Pixel(b.Get_Height()),cached.projection);
+	Project_Building_Shadow(*b.Class,surface,point,b.Get_Height(),image,frame,buildup,
+		body,key,parts.data(),count);
 }
 } // namespace YR::Display
 
@@ -1725,6 +1795,10 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 
 #endif
 	MissionType mission = Mission;
+#if defined(YR_X64_DX11)
+	const auto* zshapefile=YR::Display::Building_Depth_Shape(*Class,zdrawpoint,
+		mission!=MISSION_CONSTRUCTION && mission!=MISSION_DECONSTRUCTION);
+#else
 	if (mission != MISSION_CONSTRUCTION && mission != MISSION_DECONSTRUCTION) {
 		zdrawpoint += Class->ZShapePointMove;
 	}
@@ -1733,6 +1807,7 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 	ShapeSet const *zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
 	if (Class->Width() >= 8)
 		zshapefile = NULL;
+#endif
 
 	if (cliprect.Height > 0) {
 		int shapenum = Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2;

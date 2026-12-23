@@ -10,6 +10,9 @@
 #include "_tactica.h"
 #include "animtype.h"
 #include "builtype.h"
+#include "building.h"
+#include "game/building_shadow.h"
+#include "display/lighting_controls.h"
 #include "cell.h"
 #include "fog.h"
 #include "goptions.h"
@@ -170,7 +173,7 @@ bool Register(FoggedObjectClass& snapshot, RTTIType kind)
 }
 
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, CellClass& cell,
-    FoggedObjectClass& snapshot, bool dirty, bool shifted = false)
+    FoggedObjectClass& snapshot, bool dirty, bool shifted = false, bool flat = false)
 {
     tactical.TacPixelX = -16;
     tactical.TacPixelY = snapshot.RTTI == RTTI_BUILDING ? -10 : 5;
@@ -214,7 +217,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
                 shadow.mode != SceneRasterMode::ShadowSprite || !shadow.depthWrite ||
                 body.x != (dirty ? 14 : 12) || body.y != (dirty ? 9 : 8)) return false;
             if (snapshot.RTTI == RTTI_BUILDING &&
-                batch.rows[body.firstRow].depthOffset == SpriteRasterRow::FlatDepth) return false;
+                (batch.rows[body.firstRow].depthOffset == SpriteRasterRow::FlatDepth) != flat) return false;
+            if (flat && !dirty && (body.height != 4 || body.width != 6)) return false;
             if (shifted) {
                 const auto* bytes = reinterpret_cast<const signed char*>(batch.bytes.data());
                 const auto* first = bytes + batch.rows[body.firstRow].depthOffset;
@@ -306,7 +310,7 @@ int main(int argc, char** argv)
     cover.ImageData = tree.ImageData = building.ImageData = &shape.file;
     animation.ImageData = &roof.file;
     BuildingTypeClass::BuildingZShape = &zShape.file;
-    building.ZShapePointMove = Point2D(4 - 144, 2 - 172);
+    building.ZShapePointMove = Point2D(4 - 198, 2 - 446);
     animation.UseNormalLight = true;
     animation.ShouldUseCellDrawer = true;
 
@@ -408,7 +412,7 @@ int main(int argc, char** argv)
     {
         // Draw_Shape clips the frame while its signed depth origin remains
         // (-1,1). The first opaque pixel reads the last byte of row zero.
-        building.ZShapePointMove = Point2D(3 - 144, 3 - 172);
+        building.ZShapePointMove = Point2D(3 - 198, 3 - 446);
         zShape.samples[8] = 127;
         zShape.samples[11] = -128;
         FoggedObjectClass snapshot;
@@ -416,6 +420,77 @@ int main(int argc, char** argv)
         ok = ok && Register(snapshot, RTTI_BUILDING) && snapshot.Records.Add({&building})
             && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false, true);
     }
+    {
+        // A tall frame can begin above the depth plane. A crop shortens
+        // the sprite without fixing the negative depth pointer.
+        building.ZShapePointMove = Point2D(4 - 198, 1 - 446);
+        FoggedObjectClass snapshot;
+        snapshot.House = &owner;
+        ok = ok && Register(snapshot, RTTI_BUILDING) && snapshot.Records.Add({&building})
+            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false, false, true)
+            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, true, false, true);
+        if (!ok) std::fprintf(stderr, "Frozen depth fallback or preceding pixel check failed.\n");
+    }
+    batch.frameActive = false;
+    Clear_Batch();
+    NormalDrawer = &drawer;
+    sunLight.shadows = true;
+    struct Tower {
+        SHPFile file{};
+        SHPFrame shadow{};
+        std::array<unsigned char, 12 * 80> pixels{};
+    } tower;
+    tower.file.Count = 2;
+    auto& front = tower.file.Frames[0];
+    tower.file.Width = front.Width = 12;
+    tower.file.Height = front.Height = 80;
+    front.Offset = int(reinterpret_cast<const char*>(tower.pixels.data()) -
+        reinterpret_cast<const char*>(&tower.file));
+    tower.shadow.Offset = front.Offset + int(tower.pixels.size());
+    tower.pixels.fill(1);
+    building.ImageData = &tower.file;
+    cell.IsMapped = true;
+    tactical.TacPixelX = -16;
+    tactical.TacPixelY = 10;
+    LogicalSurface = CompositeSurface;
+    const auto cast = [&](int hour, Pixels& out) {
+        sunLight.SetTime(hour * 60);
+        Begin_Building_Shadows();
+        CompositeSurface->Fill_Rect(SceneRect, Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(127);
+        Draw_Fogged_Shadows(*CompositeSurface);
+        return Read_Composite(out);
+    };
+    Pixels blank{}, morning{}, evening{}, cleared{};
+    ok = ok && cast(8, blank);
+    {
+        struct Civilian : BuildingClass {
+            Civilian() : BuildingClass(NoInitClass()) {}
+            Rect Get_Render_Rect() override { return SceneRect; }
+        };
+        auto storage = std::make_unique<unsigned char[]>(sizeof(Civilian));
+        auto* live = ::new (storage.get()) Civilian;
+        live->Class = &building;
+        live->House = &owner;
+        live->PositionCoord = center;
+        building.MaxStrength = 100;
+        live->Strength = 100;
+        live->Animation.Set_Stage(0);
+        live->BState = BSTATE_IDLE;
+        FoggedObjectClass saved(live, true);
+        if (saved.Records[0].FrameNumber != 0) return 1;
+        storage.reset(); // There is no longer a live building to consult.
+        if (!Replaces_Frozen_Shadow(building, &tower.file, 0) || !cast(8, morning) ||
+            !cast(16, evening) || morning == blank || evening == blank || morning == evening) {
+            std::fprintf(stderr, "Frozen tower shadow did not track sunlight.\n");
+            return 1;
+        }
+    }
+    ok = ok && cast(8, cleared) && cleared == blank;
+    sunLight.shadows = false;
+    NormalDrawer = nullptr;
+    Clear_Building_Shadows();
     MainWindow = nullptr;
     batch.frameActive = false;
     Clear_Batch();
@@ -431,6 +506,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Fog projection, ore memory, re-scouting, exact removal, masks, shifted depth clips, RGB565 and Z on %s and replay.\n", argv[1]);
+    std::printf("PASS: Fog projection, ore memory, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking, RGB565 and Z on %s and replay.\n", argv[1]);
     return 0;
 }

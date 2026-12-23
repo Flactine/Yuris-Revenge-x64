@@ -89,6 +89,8 @@ $response = Join-Path $output 'link.rsp'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
     ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
     $extra + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+# Source-shader fixtures call D3DCompile. The precompiled game no longer imports it.
+if (!$UseGameShaders) { $arguments += 'd3dcompiler.lib' }
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }

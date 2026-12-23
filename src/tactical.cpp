@@ -1543,6 +1543,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		{
 			YR::Display::SpriteBatchScope sprites(surface);
 			YR::Display::Begin_Building_Shadows();
+			if (YR::Display::sunLight.shadows) YR::Display::Draw_Fogged_Shadows(*surface);
 			Add_Buildings_To_Selectable(TacticalRect);
 		}
 #endif
