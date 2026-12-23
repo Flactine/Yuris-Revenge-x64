@@ -228,6 +228,16 @@ if(BUILD_TESTING)
     yr_add_scene_check(raster water)
     yr_add_scene_check(hdr_bloom hdr_bloom)
 
+    # Only the test executable compiles the unoptimized SMAA reference.
+    add_executable(yr_game_smaa_check ../display/check/dx11_smaa_check.cpp)
+    yr_use_game_raster(yr_game_smaa_check)
+    target_compile_features(yr_game_smaa_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_game_smaa_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(yr_game_smaa_check PRIVATE d3d11 dxgi d3dcompiler)
+    add_test(NAME yr_game_smaa_warp COMMAND yr_game_smaa_check warp)
+    add_test(NAME yr_game_smaa_hardware COMMAND yr_game_smaa_check hardware)
+    set_tests_properties(yr_game_smaa_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
     # Replay the voxel fixtures against the linked DXBC as well as the
     # independent source-compiled target in display/voxel-check.
     add_executable(yr_game_voxel_check ../display/voxel-check/dx11_voxel_projection_check.cpp

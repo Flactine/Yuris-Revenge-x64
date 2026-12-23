@@ -998,6 +998,15 @@ R"SMAA(        // c.z = SMAASampleLevelZeroOffset(edgesTex, coords.zw, int2( 1, 
  * crossing edges are active.
  */
 float SMAASearchLength(SMAATexture2D(searchTex), float2 e, float offset) {
+#if defined(SMAA_PRESET_MEDIUM) && !defined(YR_SMAA_REFERENCE)
+    // SMAA 1x pseudo-gather combines four binary edges in units of
+    // 1/32, with weights 21, 7, 3 and 1. Decode the two step lengths
+    // directly, with half-step tolerance for filtered UNORM rounding.
+    bool open = e.r < 2.0/32.0 || abs(e.r - 7.5/32.0) < 1.0/32.0;
+    float one = e.g >= 20.5/32.0 && (offset == 0 || open);
+    float two = e.g >= 27.5/32.0 && (offset == 0 ? open : e.r == 0);
+    return (one + two) * (127.0/255.0);
+#else
     // The texture is flipped vertically, with left and right cases taking half
     // of the space horizontally:
     float2 scale = SMAA_SEARCHTEX_SIZE * float2(0.5, -1.0);
@@ -1014,6 +1023,7 @@ float SMAASearchLength(SMAATexture2D(searchTex), float2 e, float offset) {
 
     // Lookup the search texture:
     return SMAA_SEARCHTEX_SELECT(SMAASampleLevelZero(searchTex, mad(scale, e, bias)));
+#endif
 }
 
 /**

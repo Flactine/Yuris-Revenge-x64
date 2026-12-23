@@ -12,10 +12,14 @@ struct Smaa {
     } scene, edges, weights;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> detect, search, blend;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> linear, point;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> area, distances;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> area;
     Microsoft::WRL::ComPtr<ID3D11Buffer> dimensions;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mark, test;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> stencil;
+#ifdef YR_SMAA_CHECK
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> distances;
+    ID3D11Query *afterDetect{}, *afterSearch{};
+#endif
     void PrepareStencil(ID3D11Device& device);
     UINT width{}, height{};
     bool attempted{}, ready{};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "raster_program.h"
-#ifndef YR_PRECOMPILED_RASTER
+#if !defined(YR_PRECOMPILED_RASTER) || defined(YR_SMAA_CHECK)
 namespace YR::Display {
 namespace {
 constexpr char SmaaSource[] = R"(

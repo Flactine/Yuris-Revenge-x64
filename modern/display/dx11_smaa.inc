@@ -3,7 +3,9 @@
 // from iryoku/smaa 71c806a838bd, distributed under smaa/LICENSE.txt.
 // Samplers have explicit DX11 registers. Embedded to avoid runtime loose files.
 #include "smaa/AreaTex.h"
+#ifdef YR_SMAA_CHECK
 #include "smaa/SearchTex.h"
+#endif
 #include "smaa_shader.h"
 namespace YR::Display {
 bool Smaa::Image::Create(ID3D11Device& device, UINT w, UINT h, DXGI_FORMAT format)
@@ -44,7 +46,12 @@ bool Smaa::Initialize(ID3D11Device& device)
         return SUCCEEDED(device.CreateTexture2D(&desc,&initial,&texture))
             && SUCCEEDED(device.CreateShaderResourceView(texture.Get(),nullptr,view));
     };
-    static_assert(sizeof(areaTexBytes)==AREATEX_SIZE && sizeof(searchTexBytes)==SEARCHTEX_SIZE);
+    static_assert(sizeof(areaTexBytes)==AREATEX_SIZE);
+#ifdef YR_SMAA_CHECK
+    static_assert(sizeof(searchTexBytes)==SEARCHTEX_SIZE);
+    if (!lookup(searchTexBytes,SEARCHTEX_WIDTH,SEARCHTEX_HEIGHT,SEARCHTEX_PITCH,DXGI_FORMAT_R8_UNORM,&distances))
+        return false;
+#endif
     D3D11_SAMPLER_DESC sampler{};
     sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
     sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
@@ -57,7 +64,6 @@ bool Smaa::Initialize(ID3D11Device& device)
     return SUCCEEDED(device.CreateSamplerState(&sampler,&point))
         && SUCCEEDED(device.CreateBuffer(&params,nullptr,&dimensions))
         && lookup(areaTexBytes,AREATEX_WIDTH,AREATEX_HEIGHT,AREATEX_PITCH,DXGI_FORMAT_R8G8_UNORM,&area)
-        && lookup(searchTexBytes,SEARCHTEX_WIDTH,SEARCHTEX_HEIGHT,SEARCHTEX_PITCH,DXGI_FORMAT_R8_UNORM,&distances)
         && compile("Detect",&detect) && compile("Search",&search) && compile("Blend",&blend);
 }
 
@@ -139,12 +145,21 @@ void Smaa::Apply(ID3D11DeviceContext& context, ID3D11RenderTargetView& output, c
     context.PSSetShaderResources(0,1,scene.input.GetAddressOf());
     context.PSSetShader(detect.Get(),nullptr,0);
     context.Draw(3,0);
+#ifdef YR_SMAA_CHECK
+    if (afterDetect) context.End(afterDetect);
+#endif
     context.OMSetRenderTargets(1,weights.target.GetAddressOf(),stencil.Get());
     if (stencil) context.OMSetDepthStencilState(test.Get(),1);
-    ID3D11ShaderResourceView* inputs[]{edges.input.Get(),area.Get(),distances.Get()};
-    context.PSSetShaderResources(1,3,inputs);
+    ID3D11ShaderResourceView* inputs[]{edges.input.Get(),area.Get()};
+    context.PSSetShaderResources(1,2,inputs);
+#ifdef YR_SMAA_CHECK
+    context.PSSetShaderResources(3,1,distances.GetAddressOf());
+#endif
     context.PSSetShader(search.Get(),nullptr,0);
     context.Draw(3,0);
+#ifdef YR_SMAA_CHECK
+    if (afterSearch) context.End(afterSearch);
+#endif
     if (stencil) context.OMSetDepthStencilState(saved.Get(),ref);
     auto* target=&output;
     context.OMSetRenderTargets(1,&target,nullptr);
