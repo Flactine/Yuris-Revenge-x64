@@ -1260,6 +1260,7 @@ int wmain(int argc, wchar_t **argv)
                  std::pair{2, 0x64000020U}, std::pair{2, SaveFormat::Layout},
                  std::pair{3, 0x64000021U}, std::pair{3, SaveFormat::Layout},
                  std::pair{4, 0x64000022U}, std::pair{4, SaveFormat::Layout},
+                 std::pair{84, 0x64000083U}, // before delayed rounds retained their original houses
                  std::pair{SaveFormat::Version, SaveFormat::Layout - 1},
                  std::pair{SaveFormat::Version, SaveFormat::Layout + 1},
                  std::pair{SaveFormat::Version + 1, SaveFormat::Layout}}) {
