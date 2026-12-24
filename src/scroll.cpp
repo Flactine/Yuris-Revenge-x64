@@ -594,6 +594,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		return;
 	}
 	if (GameExtensions::Heading::Forming()) {
+		if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam)==MainWindow) return;
 		if (message==WM_CAPTURECHANGED || message==WM_LBUTTONUP || message==WM_RBUTTONUP) {
 			const auto p=MAKEPOINTS(lParam);
 			const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
@@ -612,7 +613,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		if (Resolve_Point(pos,cell,coord,object,fog,shadow) && GameExtensions::Heading::BeginFormation(cell,p.x,p.y)) {
 			BASECLASS::Abort_Drag_Select();
 			IsMouseDown=true;
-			SetCapture(MainWindow);
+			// The first button normally owns capture. Reacquiring it can
+			// synchronously deliver WM_CAPTURECHANGED and cancel this line.
+			if (GetCapture()!=MainWindow) SetCapture(MainWindow);
 			return;
 		}
 	}
