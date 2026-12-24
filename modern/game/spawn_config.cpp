@@ -462,6 +462,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bo
     }
     if (network) {
         read.Flag("ShowMPSaveGameButton", cfg.showMPSaveGameButton);
+        read.Flag("NumberNetworkSaves", cfg.numberNetworkSaves);
         if (load && cfg.disableSaveLoad) return reject(L"DisableSaveLoad blocks network saves.");
     } else {
         read.Number("AutoSaveCount", cfg.autoSaveCount, 0, INT_MAX);

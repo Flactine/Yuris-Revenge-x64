@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "line_job.h"
+#include "../engine_production.h"
+#include "../production_admission.h"
 #include "observation_runtime.h"
 #include "core_delivery.h"
 #include "site.h"
@@ -227,7 +229,8 @@ struct Job {
         if (!site.IsActive || site.IsInLimbo || site.Strength <= 0 || !Powered(site) ||
             site.Get_Mission() == MISSION_CONSTRUCTION || site.Get_Mission() == MISSION_DECONSTRUCTION ||
             site.MissionQueue == MISSION_DECONSTRUCTION) return false;
-        if (!f.Has_Completed()) {
+        const bool advancing=!f.Has_Completed();
+        if (advancing) {
             if (Core::Advance(f)) return false;
             // Freeze the fractional stage during manual or power holds and
             // retry a missing installment on the next eligible simulation tick.
@@ -241,7 +244,10 @@ struct Job {
         }
         // The construction mission releases placed sites. Native ready
         // buildings are released by their successful PLACE event.
-        if (f.Get_Object()->Fetch_RTTI() == RTTI_BUILDING) return false;
+        if (f.Get_Object()->Fetch_RTTI() == RTTI_BUILDING) {
+            if ((advancing || Frame%90==0) && f.Get_House()==PlayerPtr) ProductionAdmission::AutoPlace(f,true);
+            return false;
+        }
         auto* b = site.Is_Foot() ? nullptr : static_cast<BuildingClass*>(&site);
         if (b && b->IndependentExitFrame == Frame) return false;
         auto* product = f.Get_Object();
@@ -254,7 +260,7 @@ struct Job {
             site.MissionQueue == MISSION_UNLOAD || !site.HasFreeLink())) {
             return false;
         }
-        if (b ? b->Exit_Object(product,CELL_NONE)!=2 : !ReleaseNearby(site,*product,nullptr)) return false;
+        if (b ? YR::Common::Production::Engine::Orders::Exit(f,*b,product)!=2 : !ReleaseNearby(site,*product,nullptr)) return false;
         if (Slot(site,lane) != &f || f.Get_Object() != product) return false;
         if (b) b->IndependentExitFrame = Frame;
         f.Completed();

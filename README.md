@@ -1,5 +1,7 @@
 # Yuri's Revenge x64
 
+> [Phase 6 handoff and migration ledger](modern/phase6/README.md)
+
 [简体中文](README.zh-CN.md)
 
 Yuri's Revenge x64 rebuilds the `gamemd.exe` engine from *Command & Conquer: Red Alert 2 — Yuri's Revenge* as a native Windows x64 program. The project uses Visual Studio 2026 and the MSVC v145 toolset. Its goals include native GPU rendering and a documented API for mods.

@@ -3,6 +3,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_factories.h"
+#include "extensions/rule_views.h"
+#include "extensions/yrpp_a.h"
+#include "houstype.h"
 #include "building_index.h"
 #include "globals.h"
 #include "ccini.h"
@@ -203,10 +206,10 @@ int Facility::FrameDelay(int count, bool selling, float globalMinutes) const
     return !(frames >= 1.0) ? 1 : frames >= INT_MAX ? INT_MAX : static_cast<int>(frames);
 }
 
-float Facility::Bonus(TechnoTypeClass const &type) const
+float Facility::Bonus(TechnoTypeClass const &type,bool countryFilter) const
 {
     const int key = Key(type);
-    if ((Types.Any() && !Types.Contains(key)) || Ignore.Contains(key)) return 0;
+    if (!countryFilter && ((Types.Any() && !Types.Contains(key)) || Ignore.Contains(key))) return 0;
     switch (type.Fetch_RTTI()) {
     case RTTI_INFANTRYTYPE: return Infantry;
     case RTTI_UNITTYPE: return type.ConsideredAircraft ? Aircraft : type.Organic ? Infantry : Vehicle;
@@ -253,7 +256,10 @@ void Promote(TechnoClass &object, TechnoTypeClass const &type)
         cursor = next.Token;
         auto &source = *next.Building;
         if (!Available(source, *object.House)) continue;
-        float bonus = source.Class->FactoryRules.Bonus(type);
+        const int country=object.House->Class ? int(object.House->Class->HeapID) : -1;
+        const int accepted=GameExtensions::RuleViews::AcademyFilter(source.Class,country,type);
+        if (!accepted) continue;
+        float bonus = source.Class->FactoryRules.Bonus(type,accepted>0);
         if (bonus > object.Veterancy.Experience) {
             object.Veterancy.Experience = bonus > 2 ? 2 : bonus;
             if (bonus >= 2) return;
@@ -277,6 +283,7 @@ void Clone(HouseClass &owner, TechnoTypeClass const &type)
         if (!copy || copy->Fetch_RTTI() != type.Fetch_RTTI()) copy = &type;
         auto *obj = static_cast<TechnoClass *>(copy->Create_One_Of(&owner));
         if (!obj) continue;
+        GameExtensions::Modules::CloneStrength(*source.Class,*obj);
         if (source.Exit_Object(obj, CELL_NONE) != 2) delete obj;
     }
 }

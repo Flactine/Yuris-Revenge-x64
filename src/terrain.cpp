@@ -5,8 +5,25 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "scheme.h"
+#include "house.h"
+#include "tiberium.h"
+#include "animtype.h"
+#include "voc.h"
+#include "partsys.h"
+#include "ptype.h"
+#include "_logic.h"
+#include "logic.h"
+#include <memory>
+#endif
 #include "geometry.h"
 #include "terrain.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/construction_cover.h"
+#include "techno.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/building_shadow.h"
 #endif
@@ -88,6 +105,41 @@ TerrainClass::~TerrainClass(void)
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+int Terrain_Event(const TerrainClass& tree,uint32_t stage,int frames,int low,int high)
+{
+    using namespace GameExtensions::Battle;
+    if (!tree.Class || high<low) return -1;
+    const auto& p=tree.PositionCoord;
+    return Scene(stage,YR_B_GROUND,tree.Fetch_ID(),tree.Class->Fetch_Heap_ID(),
+        {p.X,p.Y,p.Z},{frames},-1,low,high);
+}
+int Crumble_First(const TerrainClass& tree,const ShapeSet* art)
+{
+    if (!art || !GameExtensions::Battle::Enabled(YR_B_CRUMBLE)) return -1;
+    return Terrain_Event(tree,YR_B_CRUMBLE,art->Get_Count(),1,art->Get_Count()/2-1);
+}
+bool Begin_Crumble(TerrainClass& tree)
+{
+    if (!tree.IsActive || !GameExtensions::Battle::Enabled(YR_B_CRUMBLE)) return false;
+    const auto* art=static_cast<const ShapeSet*>(tree.Get_Image_Data());
+    if (Crumble_First(tree,art)<1 || !Logic.Submit(&tree,false)) return false;
+    tree.Start_To_Crumble();
+    const int sound=Terrain_Event(tree,YR_B_CRUMBLE_SOUND,art->Get_Count(),-1,VocArray.Count()-1);
+    if (sound>=0) VocClass::PlayAt(sound,tree.PositionCoord);
+    return true;
+}
+void Terrain_Break(const TerrainClass& tree)
+{
+    const int sound=Terrain_Event(tree,YR_B_BREAK_SOUND,0,-1,VocArray.Count()-1);
+    if (sound>=0) VocClass::PlayAt(sound,tree.PositionCoord);
+    const int anim=Terrain_Event(tree,YR_B_BREAK_ANIM,0,-1,AnimTypes.Count()-1);
+    if (anim>=0 && AnimTypes[anim]) new AnimClass(AnimTypes[anim],tree.PositionCoord,0,1);
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0071B920
 ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
@@ -104,6 +156,14 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 		}
 
 		if (res == RESULT_DESTROYED) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool delay=!IsCrumbling && Begin_Crumble(*this);
+			if (!delay) Terrain_Break(*this);
+			if (IsActive && Class && GameExtensions::Battle::Enabled(YR_B_DESTROY))
+				GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
+					{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},source,house);
+			if (!IsActive) return res;
+#endif
 
 			if (Class->IsTiberiumSpawn) {
 
@@ -119,6 +179,13 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 				Start_To_Crumble();
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!IsActive) return res;
+			if (delay) {
+				Mark(MARK_CHANGE);
+				return res;
+			}
+#endif
 			TacticalMap->Register_Dirty_Area(Get_Render_Rect(), false);
 
 			Detach_All();
@@ -174,6 +241,49 @@ bool TerrainClass::Mark(MarkType mark)
 	if (BASECLASS::Mark(mark)) {
 		Cell cell = Get_Cell();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class && Class->CustomCells &&
+			(mark==MARK_DOWN || mark==MARK_DOWN_FORCED || mark==MARK_UP)) {
+			const bool down = mark!=MARK_UP;
+			const auto* offsets = Class->Occupy_List();
+			for (unsigned i=0;i<Class->CustomCells;++i) {
+				const Cell pos=cell+offsets[i];
+				if (!Map.Is_Valid(pos)) continue;
+				auto& tile=Map[pos];
+				if (down) tile.Occupy_Down(this,IsOnBridge);
+				else {
+					auto* item=tile.Cell_Occupier(IsOnBridge);
+					while (item && item!=this) item=item->Next;
+					if (!item) continue;
+					tile.Occupy_Up(this,IsOnBridge);
+				}
+				tile.Recalc_Attributes();
+				if (!i) continue; // Unlimbo and Limbo own the anchor.
+				for (FacingType dir=FACING_FIRST;dir<FACING_COUNT;dir++) {
+					const Cell other=Adjacent_Cell(pos,dir);
+					if (Map.Is_Valid(other)) {
+						auto& count=Map[other].AdjacentObjectCount;
+						if (down) ++count;
+						else if (count) --count;
+					}
+				}
+			}
+			if (down) {
+				TacticalMap->Coord_To_Pixel(Render_Coord(),RenderPixelPos);
+				RenderPixelPos+=Point2D(TacticalMap->TacPixelX,TacticalMap->TacPixelY);
+			} else if (!ScenarioInit) {
+				// Recompute connectivity only after all occupied cells are clear.
+				for (unsigned i=1;i<Class->CustomCells;++i) {
+					const Cell pos=cell+offsets[i];
+					if (!Map.Is_Valid(pos)) continue;
+					Map.Update_Cell_Zone(pos);
+					Map.Update_Cell_Subzones(pos);
+					Map.Radar_Background(pos);
+				}
+			}
+			return true;
+		}
+#endif
 		switch (mark) {
 			case MARK_UP:
 				Map.RemoveContentAt(&cell, (TechnoClass *)this);
@@ -198,6 +308,9 @@ bool TerrainClass::Mark(MarkType mark)
 // FUNCTION: GAMEMD 0x0071C070
 void TerrainClass::Clear_Occupy_Bit(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::RuleViews::PassableTerrain(this)) return;
+#endif
 	int bits = Scen->Theater != THEATER_SNOW ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
 
 	CellClass &cell = Map[coord.As_Cell()];
@@ -219,6 +332,9 @@ void TerrainClass::Clear_Occupy_Bit(Coord const & coord)
 // FUNCTION: GAMEMD 0x0071C110
 void TerrainClass::Set_Occupy_Bit(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::RuleViews::PassableTerrain(this)) return;
+#endif
 	int bits = Scen->Theater != THEATER_SNOW ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
 
 	CellClass &cell = Map[coord.As_Cell()];
@@ -260,6 +376,16 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 
 		Point2D drawpoint = point;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsCrumbling) {
+			const int first=Crumble_First(*this,shapedata);
+			if (first>0 && unsigned(Fetch_Stage())<unsigned(shapedata->Get_Count()/2-first))
+				shapenum=first+Fetch_Stage();
+		}
+		if (GameExtensions::Battle::Enabled(YR_B_DRAW))
+			shapenum=GameExtensions::Battle::Scene(YR_B_DRAW,YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
+				{point.X,point.Y,0},{shapenum},shapenum,0,shapedata->Get_Count()/2-1);
+#endif
 		int zadjust = -TacticalMap->Z_Lepton_To_Pixel(Height);
 
 		if (cellptr.Drawer == NULL) {
@@ -270,7 +396,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		const auto art = YR::Display::Terrain_Art(*Class, cellptr);
 		auto* drawer = art.drawer;
 		if (!drawer || !cellptr.Drawer) return;
-		const int tint = art.brightness;
+		int tint = art.brightness;
 		drawpoint.Y -= art.lift;
 #else
 		int tint;
@@ -286,6 +412,24 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::Battle::ScaleScope bScale;
+        if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
+            const auto* owner=unsigned(cellptr.Owner)<unsigned(Houses.Count()) ? Houses[cellptr.Owner] : nullptr;
+            const auto r=GameExtensions::Battle::Sprite(YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
+                shapenum,drawpoint.X,drawpoint.Y,tint,owner,this,IsCrumbling ? 1 : 0);
+            if (r.value<0) return;
+            const int image=int(r.vz)-1;
+            auto* replacement=unsigned(image)<unsigned(TerrainTypes.Count()) && TerrainTypes[image] ?
+                static_cast<const ShapeSet*>(TerrainTypes[image]->Get_Image_Data()) : nullptr;
+            if (replacement && r.value<replacement->Get_Count()/2) shapedata=replacement;
+            if (r.value<shapedata->Get_Count()/2) shapenum=r.value;
+            drawer=GameExtensions::Battle::SpritePalette(r,drawer);
+            drawpoint.X+=r.dx; drawpoint.Y+=r.dy;
+            bScale.set(shapedata,int(r.vx));
+            if (r.vy) tint=int(r.vy)-1;
+        }
+#endif
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
 		if (Is_Animating()) {
 			flags = ShapeFlags_Type(flags | SHAPE_ZGRAD);
@@ -398,11 +542,76 @@ void TerrainClass::Fire_Out(void)
 		if (!IsCrumbling && !Strength) {
 			Detach_All();
 			Mark(MARK_CHANGE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Begin_Crumble(*this)) return;
+#endif
 			Start_To_Crumble();
 		}
 	}
 }
 
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Sow_Resource(TerrainClass& tree)
+{
+    using namespace GameExtensions::Battle;
+    auto e=Native(YR_B_SOW,0);
+    e.kind=YR_B_GROUND;
+    e.type_index=tree.Class->Fetch_Heap_ID();
+    e.instance=tree.Fetch_ID();
+    e.position={tree.PositionCoord.X,tree.PositionCoord.Y,tree.PositionCoord.Z};
+    e.data.scene.resource=Tiberiums.Count();
+    const auto reply=Decide(e);
+    if (reply.value!=1 || !reply.sow) return false;
+    const auto plan=*reply.sow;
+    if (plan.resource>=Tiberiums.Count() || plan.particle>=ParticleTypes.Count()) return false;
+    auto* ore=Tiberiums[plan.resource];
+    if (!ore || !ore->Overlay || ore->FrameCount<1 || ore->FrameCount>256 ||
+        ore->Variety<12 || int(ore->Overlay->HeapID)<0 ||
+        int(ore->Overlay->HeapID)>OverlayTypes.Count()-12) return false;
+    // Validate the native flat bank once before any random placement.
+    // No draw may resolve to a missing or non-resource overlay.
+    for (int i=0;i<12;++i) {
+        const auto* image=OverlayTypes[int(ore->Overlay->HeapID)+i];
+        if (!image || !image->IsTiberium) return false;
+    }
+    // Placement can re-enter a provider through ramp checks. Copy only this
+    // producer's offsets before the first draw, packing relative cells to 4 B.
+    Cell local[64];
+    std::unique_ptr<Cell[]> overflow;
+    if (plan.count>64) overflow.reset(new (std::nothrow) Cell[plan.count]);
+    Cell* offsets=plan.count<=64 ? local : overflow.get();
+    if (!offsets) return false;
+    for (unsigned i=0;i<plan.count;++i) {
+        const auto& p=plan.offsets[i];
+        if (p.z || p.x<=-MAP_CELL_W || p.x>=MAP_CELL_W || p.y<=-MAP_CELL_H || p.y>=MAP_CELL_H)
+            return false;
+        offsets[i]=Cell(p.x,p.y);
+    }
+    const auto center=tree.Get_Cell();
+    const int count=plan.min_cells==plan.max_cells ? plan.min_cells : Random_Pick(plan.min_cells,plan.max_cells);
+    for (int attempt=0;attempt<count;++attempt) {
+        unsigned at=Random_Pick(0,int(plan.count)-1);
+        bool planted=false;
+        for (unsigned left=plan.count;left;--left) {
+            const Cell pos=center+offsets[at];
+            if (++at==plan.count) at=0;
+            if (!Map.Is_Valid(pos)) continue;
+            auto& cell=Map[pos];
+            if (!cell.Can_Tiberium_Germinate(ore)) continue;
+            const int raw=plan.min_stage==plan.max_stage ? plan.min_stage : Random_Pick(plan.min_stage,plan.max_stage);
+            const int level=MIN(raw,ore->FrameCount-1);
+            planted=cell.Place_Tiberium(ore->HeapID,level);
+            if (planted && level==ore->FrameCount-1) ore->Queue_Spread(pos);
+            break;
+        }
+        if (!planted) break;
+    }
+    if (plan.particle>=0 && GasSystem && ParticleTypes[plan.particle])
+        GasSystem->Spawn_Particle(ParticleTypes[plan.particle],tree.PositionCoord);
+    return true;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0071C730
 void TerrainClass::AI(void)
@@ -420,15 +629,81 @@ void TerrainClass::AI(void)
 	}
 
 	if (StageClass::Graphic_Logic()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsCrumbling) {
+			const auto* image=static_cast<const ShapeSet*>(Class->Get_Image_Data());
+			const int first=Crumble_First(*this,image);
+			if (first>0) {
+				if (unsigned(Fetch_Stage())<unsigned(image->Get_Count()/2-first)) {
+					Mark(MARK_CHANGE);
+					return;
+				}
+				Terrain_Break(*this);
+				if (IsActive) Delete_Me();
+				return;
+			}
+			if (!image || Fetch_Stage()>=image->Get_Count()-1) {
+				Delete_Me();
+				return;
+			}
+			if (!Class->IsTiberiumSpawn) return;
+		}
+#else
 		if (IsCrumbling && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count())-1) {
 			Delete_Me();
 			return;
 		}
+#endif
 
-		if (Class->IsTiberiumSpawn && Class->IsAnimated && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count() / 2)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->IsAnimated && (Class->IsTiberiumSpawn || (!IsCrumbling && GameExtensions::Battle::Enabled(YR_B_TERRAIN_CYCLE)))) {
+            const auto* image=static_cast<const ShapeSet*>(Class->Get_Image_Data());
+            if (!image || image->Get_Count()<2) return;
+            const int frames=image->Get_Count();
+#else
+		if (Class->IsTiberiumSpawn && Class->IsAnimated) {
+            const int frames=static_cast<const ShapeSet*>(Class->Get_Image_Data())->Get_Count();
+#endif
+            int end=frames/2;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (Class->IsTiberiumSpawn && GameExtensions::Battle::Enabled(YR_B_RESOURCE))
+                end=GameExtensions::Battle::Scene(YR_B_RESOURCE,YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
+                    {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{frames},end,1,frames);
+            if (GameExtensions::Battle::Enabled(YR_B_TERRAIN_CYCLE)) {
+                YR_BSceneV1 scene{frames};
+                scene.flags=Class->IsTiberiumSpawn;
+                end=GameExtensions::Battle::Scene(YR_B_TERRAIN_CYCLE,YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
+                    {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},scene,Class->IsTiberiumSpawn ? end : 0,1,frames/2);
+                if (!end) return;
+            }
+#endif
+            if (Fetch_Stage()!=end) return;
 			Set_Stage(0);
 			Set_Rate(0);
-			Map[Get_Coord()].Spread_Tiberium(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Class->IsTiberiumSpawn) return;
+			if (GameExtensions::Battle::Enabled(YR_B_SOW) && Sow_Resource(*this)) return;
+			if (GameExtensions::Battle::Enabled(YR_B_SEED)) {
+				auto event=GameExtensions::Battle::Native(YR_B_SEED,-1);
+				event.kind=YR_B_GROUND;
+				event.instance=ID;
+				event.type_index=Class->Fetch_Heap_ID();
+				event.position={PositionCoord.X,PositionCoord.Y,PositionCoord.Z};
+				event.data.scene.resource=Tiberiums.Count();
+				const auto r=GameExtensions::Battle::Decide(event);
+				if (r.value>=0 && r.value<Tiberiums.Count() && Tiberiums[r.value] &&
+					unsigned(r.dx)<MAP_CELL_W && unsigned(r.dy)<MAP_CELL_H && Map.Is_Valid(Cell(r.dx,r.dy))) {
+					auto& cell=Map[Cell(r.dx,r.dy)];
+					if (cell.Can_Tiberium_Germinate(Tiberiums[r.value]))
+						cell.Place_Tiberium(TiberiumType(r.value),int(r.count));
+					return; // A valid choice owns the attempt, even on blocked ground.
+				}
+			}
+			if (!GameExtensions::Battle::Enabled(YR_B_TERRAIN) ||
+				GameExtensions::Battle::Scene(YR_B_TERRAIN,YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
+					{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{},1,0,1))
+#endif
+				Map[Get_Coord()].Spread_Tiberium(true);
 		}
 	}
 }
@@ -448,6 +723,9 @@ void TerrainClass::Start_To_Crumble(void)
 // FUNCTION: GAMEMD 0x0071C930
 bool TerrainClass::Limbo(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsCrumbling && IsSubmittedToLayer) Logic.Remove(this);
+#endif
 	if (!IsInLimbo) {
 		Cell cell = Get_Cell();
 		FacingType facing = FACING_FIRST;
@@ -598,6 +876,30 @@ void TerrainClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x0071D000
 bool TerrainClass::Unlimbo(Coord const & coord, Dir256 dir)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class) return false;
+	const bool custom = Class->CustomCells != 0;
+	const Cell anchor = coord.As_Cell();
+	for (auto* offset=Class->Occupy_List(); *offset!=REFRESH_EOL; ++offset) {
+		const Cell c = anchor + *offset;
+		if (!Map.Is_Valid(c)) {
+			if (custom) return false;
+			continue;
+		}
+		// ScenarioInit skips Can_Enter_Cell. Neither layer may already have
+		// a shared tail. Mobile occupants can remain ahead of this object.
+		const auto blocked = [custom](const ObjectClass* item) {
+			for (;item;item=item->Next) {
+				if (item->RTTI==RTTI_BUILDING && custom) return true;
+				if (item->RTTI==RTTI_TERRAIN &&
+					(custom || static_cast<const TerrainClass*>(item)->Class->CustomCells)) return true;
+			}
+			return false;
+		};
+		const auto& tile = Map[c];
+		if (blocked(tile.OccupierPtr) || blocked(tile.BridgeOccupierPtr)) return false;
+	}
+#endif
 	if (BASECLASS::Unlimbo(coord, dir)) {
 		Cell cell = coord.As_Cell();
 		for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing++) {

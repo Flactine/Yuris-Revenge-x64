@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
 #include "combat.h"
 #include "weapon.h"
 #include "geometry.h"
@@ -177,8 +180,28 @@ void DiskLaserClass::AI(void)
 	}
 	RGBClass const * spread = &Weapon->LaserOuterSpread;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int radius=240;
+	if (GameExtensions::Battle::Enabled(YR_B_DISK_RADIUS)) {
+		auto e=GameExtensions::Battle::Native(YR_B_DISK_RADIUS,240,Owner->House,Owner,Target);
+		e.data.combat.weapon=Weapon->Fetch_ID();
+		e.position={fire.X,fire.Y,fire.Z};
+		e.instance=ID;
+		radius=GameExtensions::Battle::Reduce(e,0,32767);
+	}
+	// Use the original sectors, and evaluate only the 1 or 4 requested
+	// coordinates. Never overwrite the shared table for a different weapon.
+	const auto rim=[radius](int i) {
+		if (radius==240) return DrawCoords[i];
+		static constexpr int degrees[]={270,292,315,337,0,22,45,67,90,112,135,157,180,202,235,257};
+		const double angle=ONE_RAD*degrees[i];
+		return Point2D(int(fastmath::cos(angle)*radius),int(fastmath::sin(angle)*radius));
+	};
+#else
+	const auto rim=[](int i) { return DrawCoords[i]; };
+#endif
 	if (ia == ib && Progress != 0) {
-		Coord start = fire + DrawCoords[ia];
+		Coord start = fire + rim(ia);
 		Coord end;
 		if (Target != NULL && (Target->AbstractFlags & 2)) {
 			end = Target->Target_Coord();
@@ -209,10 +232,10 @@ void DiskLaserClass::AI(void)
 
 	{
 		int duration = 8 - Progress;
-		Point2D const & pa = DrawCoords[ia];
-		Point2D const & pb = DrawCoords[ib];
-		Point2D const & pc = DrawCoords[ic];
-		Point2D const & pd = DrawCoords[id];
+		Point2D const & pa = rim(ia);
+		Point2D const & pb = rim(ib);
+		Point2D const & pc = rim(ic);
+		Point2D const & pd = rim(id);
 		Coord a = fire + pa;
 		Coord c = fire + pc;
 		if (Progress == 0 && Rule->DiskLaserChargeUp != -1) {

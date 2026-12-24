@@ -4,14 +4,18 @@
 #include <cstdint>
 class BuildingClass;
 class HouseClass;
+struct IStream;
 class BuildingTypeClass;
 namespace GameExtensions::UpgradeWork {
 // Native image. The default constructor initializes fresh buildings only.
 struct Work {
     int type,owner,paid,cost,elapsed,frames,delay,cursor;
     uint64_t approved;
+    // 0 unbound, -1 legacy selection, -2 rejected after a decision, >0 sampled count.
+    int batch;
     bool Valid() const {
-        if (delay< -1 || cursor<0 || cursor>64 || type< -1) return false;
+        if (batch< -2 || batch>YR_UPGRADE_BATCH_LIMIT || (batch>0 && (approved || cursor>batch || delay<0))) return false;
+        if (delay< -1 || cursor<0 || cursor>YR_UPGRADE_BATCH_LIMIT || (cursor>64 && approved) || type< -1) return false;
         if (type==-1) return !paid && !cost && !elapsed && !frames;
         return owner>=0 && frames>0 && elapsed>=0 && elapsed<=frames && cost>=0 &&
             paid==int64_t(cost)*elapsed/frames;
@@ -20,9 +24,15 @@ struct Work {
         return elapsed<frames ? int(int64_t(cost)*(elapsed+1)/frames)-paid : 0;
     }
 };
-inline constexpr Work fresh{-1,-1,0,0,0,0,-1,0,0};
+inline constexpr Work fresh{-1,-1,0,0,0,0,-1,0,0,0};
 inline bool enabled{};
 void Clear();
+void Forget(const BuildingClass&);
+long SaveBatch(const BuildingClass&,IStream*);
+long LoadBatch(const BuildingClass&,IStream*);
+bool RestoreBatches();
+void DiscardBatches();
+int Page(int count,int capacity,int& page,int& pages,int& offset);
 void Configure(const YR_SidebarConfigV2&,YR_EntryExistsV1,const BuildingTypeClass&);
 void Finalize();
 const YR_HubLayoutV1* HubLayout(const BuildingTypeClass*);

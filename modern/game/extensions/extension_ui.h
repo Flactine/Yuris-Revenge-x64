@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 class Surface;
+struct YR_ControlSkinV1;
 
 namespace GameExtensions {
 const void* Service(const char* name, uint32_t version, uint32_t minimum);
@@ -16,6 +17,8 @@ int HudHeight();
 bool SeparateHud();
 void PublishHud(int x, int y, int width, int height, unsigned slot);
 void DrawUI();
+bool CheckControlSkin(const YR_ControlSkinV1&);
+bool UIShortcut(unsigned key);
 bool UIInteractive();
 void ResetUI();
 void SelectionChanged();

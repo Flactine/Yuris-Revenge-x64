@@ -5,10 +5,19 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_a_bridges.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_b.h"
+#include "game/yrpp_module_protocol.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/battle_orders.h"
+#include "game/extensions/ordered_layers.h"
+#include "game/extensions/construction_cover.h"
 #include "game/extensions/sea_coverage.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/service_lookup.h"
@@ -20,6 +29,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
+#include "loaddlg.h"
 #include "game/debug_log.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_playback.h"
@@ -123,6 +133,9 @@ void Clear_Anim_Attachments();
 #include "revent.h"
 #include "rules.h"
 #include "scheme.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_colors.h"
+#endif
 #include "score.h"
 #include "script.h"
 #include "session.h"
@@ -237,6 +250,119 @@ void __fastcall Pause_Ingame_Movie(bool pause);
 // _$E278
 CDTimerClass<SystemTimerClass> ScenUnusedTimer;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <charconv>
+#include <map>
+#include <iterator>
+namespace {
+// Preserve the legacy inline prefix. Only scenarios with extended keys pay
+// for a side table. Never copy allocator state into the native object image.
+using ExtraPoints=std::map<int32_t,Cell>;
+std::map<const ScenarioClass*,ExtraPoints> extraPoints;
+constexpr uint32_t pointLimit=1048576;
+bool ValidPoint(Cell c) {
+	return c!=CELL_NONE && unsigned(c.X)<MAP_CELL_W && unsigned(c.Y)<MAP_CELL_H;
+}
+HRESULT SavePoints(const ScenarioClass* owner,IStream* stream) {
+	const auto it=extraPoints.find(owner);
+	const uint32_t count=it==extraPoints.end()?0u:uint32_t(it->second.size());
+	HRESULT result=Write_Exact(stream,&count,sizeof(count));
+	if (!count || FAILED(result)) return result;
+	// Sparse keys are unbounded by the dense prefix. Write each defined
+	// entry once, in ascending order independent of INI insertion order.
+	for (const auto& [id,cell]:it->second) {
+		const int32_t fields[]={id,cell.X,cell.Y};
+		result=Write_Exact(stream,fields,sizeof(fields));
+		if (FAILED(result)) break;
+	}
+	return result;
+}
+HRESULT LoadPoints(const ScenarioClass* owner,IStream* stream) try {
+	uint32_t count{};
+	if (FAILED(Read_Exact(stream,&count,sizeof(count))) || count>pointLimit) return STG_E_INVALIDHEADER;
+	ExtraPoints loaded;
+	int32_t previous=WAYPT_COUNT-1;
+	for (uint32_t i=0;i<count;++i) {
+		int32_t fields[3]{};
+		if (FAILED(Read_Exact(stream,fields,sizeof(fields))) || fields[0]<=previous ||
+			unsigned(fields[1])>=MAP_CELL_W || unsigned(fields[2])>=MAP_CELL_H) return STG_E_INVALIDHEADER;
+		const Cell cell(fields[1],fields[2]);
+		if (!ValidPoint(cell)) return STG_E_INVALIDHEADER;
+		previous=fields[0];
+		loaded.emplace_hint(loaded.end(),previous,cell);
+	}
+	if (count) extraPoints.insert_or_assign(owner,std::move(loaded));
+	return S_OK;
+} catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+}
+ScenarioClass::~ScenarioClass() { extraPoints.erase(this); }
+bool ScenarioClass::Pick_Waypoint(Cell& out) const {
+    // Random sound actions only. The editable dense prefix can have holes
+    // and no valid-count index. Read it once; avoid maintaining a second
+    // random-access list on every edit, restore and map transformation.
+    Cell valid[WAYPT_COUNT];
+    int dense=0;
+    for (const Cell& point:Waypoint)
+        if (ValidPoint(point)) valid[dense++]=point;
+    const auto owner=extraPoints.find(this);
+    const int total=dense+(owner==extraPoints.end() ? 0 : int(owner->second.size()));
+    if (!total) return false;
+    const int index=Random_Pick(0,total-1);
+    if (index<dense) out=valid[index];
+    else {
+        // Select by key order, not insertion order. Walk the shorter side
+        // only on a sparse hit. No allocation or extra random draws.
+        const auto& points=owner->second;
+        const int left=index-dense, right=total-1-index;
+        if (left<=right) {
+            auto it=points.begin();
+            std::advance(it,left);
+            out=it->second;
+        } else {
+            auto it=points.rbegin();
+            std::advance(it,right);
+            out=it->second;
+        }
+    }
+    return true;
+}
+void ScenarioClass::Shift_Waypoints(Cell offset) {
+    // Map resize changes every defined coordinate. Apply the translation
+    // once in place, before narrowing to the native Cell representation.
+    if (!offset.X && !offset.Y) return;
+    auto shift=[offset](Cell& point) {
+        const int x=int(point.X)+offset.X, y=int(point.Y)+offset.Y;
+        if (unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H) return false;
+        point=Cell(x,y);
+        return ValidPoint(point);
+    };
+    for (Cell& point:Waypoint)
+        if (ValidPoint(point) && !shift(point)) point=CELL_NONE;
+    auto owner=extraPoints.find(this);
+    if (owner==extraPoints.end()) return;
+    auto& points=owner->second;
+    for (auto it=points.begin();it!=points.end();) {
+        if (shift(it->second)) ++it;
+        else it=points.erase(it);
+    }
+    if (points.empty()) extraPoints.erase(owner);
+}
+bool ScenarioClass::WaypointAt(int32_t id,Cell& out) const {
+	if (id<0) return false;
+	if (id<WAYPT_COUNT) {
+		if (!ValidPoint(Waypoint[id])) return false;
+		out=Waypoint[id];
+		return true;
+	}
+	const auto owner=extraPoints.find(this);
+	if (owner==extraPoints.end()) return false;
+	const auto it=owner->second.find(id);
+	if (it==owner->second.end()) return false;
+	out=it->second;
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006832C0
 ScenarioClass::ScenarioClass(void)
 {
@@ -296,6 +422,9 @@ ScenarioClass::ScenarioClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x00683610
 void ScenarioClass::Reset(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	extraPoints.erase(this);
+#endif
 	Home = WAYPT_HOME;
 	AltHome = WAYPT_HOME;
 	UniqueID = 1000 * 1000;
@@ -583,6 +712,11 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	TacticalActive = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	transition.Commit();
+	if (Scen->BriefingText[0] && !Session.Play && !YR::Spawn::Replay::Playing() &&
+		GameExtensions::Battle::Campaign(Scen,2,0,YR::Spawn::Replay::navigation.restarting)) {
+		WWMessageBox().Process(Scen->BriefingText,
+			StringTable::LoadString("TXT_OK",nullptr,"Scenario.cpp",__LINE__),nullptr,nullptr,false);
+	}
 #endif
 
 	if (Session.Type == GAME_INTERNET) {
@@ -1140,7 +1274,7 @@ void NativeSave::RebuildScenarioIndexes()
 {
 	ProductionIndex::Rebuild();
 	BuildingIndex::Rebuild();
-	AresRadarJam::Rebuild();
+	// The radar grid also depends on the restored simulation provider.
 }
 #endif
 
@@ -1197,6 +1331,7 @@ void Clear_Scenario(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!YR::Common::Engine::CanClear()) return;
 	YR::Common::Engine::ClearingScope clearing;
+	GameExtensions::LayerOrder::Clear();
 	YR::BankPath::banks.Clear();
 #ifdef YR_PATH_BENCHMARK
 	YR::BankPath::Tiles::EndWorld();
@@ -1243,6 +1378,9 @@ void Clear_Scenario(void)
 	Map.Free_Cells();
 
 	Map.ZoneConnections.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Modules::bridges.Reset();
+#endif
 
 	TagClass::Init();
 
@@ -1510,8 +1648,15 @@ void Do_Win(void)
 		}
 
 		if (!skip) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int choice=GameExtensions::Battle::Campaign(Scen,3,
+				Scen->IsNoMapSel ? (Scen->GlobalFlags[1].Value ? 2 : 1) : 0);
+			if (choice) {
+				if (choice==2) {
+#else
 			if (Scen->IsNoMapSel) {
 				if (Scen->GlobalFlags[1].Value) {
+#endif
 					Map_Select_Advance(Scen, Scen->AltNextScenarioName);
 				} else {
 					Map_Select_Advance(Scen, Scen->NextScenarioName);
@@ -1725,7 +1870,36 @@ void Do_Lose(void)
 #endif
 	Darken_Surface(NULL, true);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool retry = finished;
+	// A failed deep load may have cleared the old world. Never retain Scen pointers.
+	char retryName[_MAX_PATH] = {};
+	const auto retryCampaign = Scen->Campaign;
+	strcpy_s(retryName, Scen->ScenarioName);
+	if (Session.Type == GAME_NORMAL && !Session.Play && !YR::Spawn::Replay::Playing()) {
+		const bool canLoad = !YR::Spawn::SaveLoadDisabled();
+		while (!GameExit::Quick_Exit_Requested()) {
+			const int choice = WWMessageBox().Process(
+				StringTable::LoadString("TXT_TO_REPLAY", nullptr, __FILE__, __LINE__),
+				StringTable::LoadString("TXT_YES", nullptr, __FILE__, __LINE__),
+				StringTable::LoadString("TXT_NO", nullptr, __FILE__, __LINE__),
+				canLoad ? StringTable::LoadString("GUI:LOADGAME", nullptr, __FILE__, __LINE__) : nullptr, false);
+			if (choice != 2 || !canLoad) {
+				retry = choice == 0;
+				break;
+			}
+			if (!LoadOptionsClass().Load()) continue;
+			Stop_Scenario_Recording();
+			Environment.Restore();
+			if (ToolTips) ToolTips->Activate(Options.ToolTips);
+			Map.Render();
+			return;
+		}
+	}
+	if (retry) {
+#else
 	if ((Session.Type == GAME_NORMAL && !Session.Play && WWMessageBox().Process(StringTable::LoadString("TXT_TO_REPLAY", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x9ff), StringTable::LoadString("TXT_YES", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x9ff), StringTable::LoadString("TXT_NO", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0x9ff), NULL, false) == 0) || finished) {
+#endif
 		if (Session.Type == GAME_INTERNET) {
 			FUN_0078ABF0(true, StringTable::LoadString("TXT_AWAY_LOADING", NULL, "D:\\ra2mdpost\\Scenario.CPP", 0xa06));
 		}
@@ -1782,8 +1956,10 @@ void Do_Lose(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Stop_Scenario_Recording();
-#endif
+		Start_Scenario(retryName, false, retryCampaign);
+#else
 		Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
+#endif
 
 		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
 			Session.Create_Connections();
@@ -1980,6 +2156,106 @@ static const YR::Spawn::Config* SpawnRoster()
 {
 	const auto* spawn = YR::Spawn::Current();
 	return spawn && spawn->HasRoster() ? spawn : nullptr;
+}
+
+extern HouseClass* DAT_00AC1198;
+
+// The first assignment is for loading. RulesClass::Initialize deletes
+// those houses. Snapshot only the final local roster after Scen->Read_INI.
+// No borrowed objects survive the call or enter the save.
+namespace {
+struct InitialSpawnColors {
+	struct Entry { int heap, id, color, original; };
+	Entry seats[8];
+	int count = 0;
+	unsigned required = 0;
+
+	void Remember(const HouseClass& house, int color)
+	{
+		if (count < 8 && (color >= 0 || color == -2))
+			seats[count++] = {int(house.HeapID), house.Fetch_ID(), color, house.Scheme};
+	}
+
+	void Capture()
+	{
+		const auto* lobby = SpawnRoster();
+		if (!YR::Spawn::PlainSpawnLobby(lobby) || unsigned(lobby->aiPlayers) > 7) return;
+		for (int i = 0; i <= lobby->aiPlayers; ++i) {
+			const auto& slot = lobby->slots[i];
+			if (!slot.spectator && slot.color >= AresUI::PlayerColors.Count)
+				required |= 1u << i;
+		}
+		if (Session.Players.Count() != 1 || Houses.Count() <= lobby->aiPlayers) return;
+		const auto* player = Session.Players[0];
+		if (!player || player->Player.ID != 0 || !PlayerPtr || PlayerPtr != Houses[0] ||
+			!PlayerPtr->IsHuman || PlayerPtr->HeapID != 0) return;
+		if (player->Slot.SpectatorFlag != -1 && !lobby->slots[0].spectator)
+			Remember(*PlayerPtr, player->Player.Color);
+		else if (player->Slot.SpectatorFlag == -1 &&
+			lobby->slots[0].spectator && DAT_00AC1198 == PlayerPtr)
+			Remember(*PlayerPtr, -2);
+
+		// Spawn uses contiguous Multi2..Multi8 for AI after the local seat.
+		// Capture the resolved choice, not the launcher's random sentinel.
+		const auto& ai = Session.Options.AISlots;
+		for (int i = 1; i <= lobby->aiPlayers; ++i) {
+			const auto* house = Houses[i];
+			if (house && !house->IsHuman && house->HeapID == i && house->Class &&
+				ai.Countries[i] >= 0 && ai.Colors[i] >= 0 && house->Class->HeapID == ai.Countries[i])
+				Remember(*house, ai.Colors[i]);
+		}
+	}
+
+	int Scheme(const Entry& seat) const
+	{
+		if (seat.color != -2) return YR::Spawn::BoundSpawnScheme(seat.color);
+		// The observer has no directory index. Ask whether ordered colors
+		// are active, then use the named observer shade, never Count.
+		if (YR::Spawn::BoundSpawnScheme(0) < 0) return -1;
+		const int grey = Fetch_Scheme_Index_By_Name("LightGrey", 53);
+		return grey >= 0 && grey < ColorSchemes.Count() && ColorSchemes[grey] &&
+			ColorSchemes[grey]->Converter ? grey : -1;
+	}
+
+	bool Apply()
+	{
+		// Check every provisioned slot before touching any house. Seats were
+		// captured from the final roster, not from the loading-screen houses.
+		const auto* lobby = SpawnRoster();
+		if (!YR::Spawn::PlainSpawnLobby(lobby)) return required == 0;
+		unsigned unresolved = required;
+		int selected[8];
+		for (int i = 0; i < count; ++i) {
+			const auto& seat = seats[i];
+			selected[i] = -1;
+			if (unsigned(seat.heap) >= unsigned(Houses.Count()) || unsigned(seat.heap) >= 8) continue;
+			auto* house = Houses[seat.heap];
+			if (!house || house->HeapID != seat.heap || house->Fetch_ID() != seat.id ||
+				house->Scheme != seat.original || (house == DAT_00AC1198) != (seat.color == -2)) continue;
+			const int scheme = Scheme(seat);
+			if (scheme < 0) continue;
+			const unsigned bit = 1u << seat.heap;
+			if (unresolved & bit) {
+				if (seat.color != lobby->slots[seat.heap].color || !RuleINI) return false;
+				const auto* name = RuleINI->Get_Entry("Colors", seat.color);
+				if (!name || _stricmp(name, ColorSchemes[scheme]->Name)) return false;
+				unresolved &= ~bit;
+			}
+			if (scheme != seat.original) selected[i] = scheme;
+		}
+		if (unresolved) return false;
+		for (int i = 0; i < count; ++i) {
+			if (selected[i] < 0) continue;
+			auto* house = Houses[seats[i].heap];
+			house->Scheme = selected[i];
+			house->FUN_0050B840();
+			house->Update_Laser_Color();
+		}
+		count = 0;
+		required = 0;
+		return true;
+	}
+};
 }
 
 static wchar_t const* SpawnAIName(int difficulty)
@@ -2239,6 +2515,9 @@ again:
 			if (mini.Is_Present(missionKey, "LS800BkgdPal")) {
 				mini.Get_String(missionKey, "LS800BkgdPal", DAT_00889F64, Scen->LS800BkgdPal, sizeof(Scen->LS800BkgdPal));
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Battle::LoadSettings(*Scen,mini,missionKey);
+#endif
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (const auto* spawn = YR::Spawn::Current(); spawn && !Scen->Description[0])
@@ -2387,6 +2666,10 @@ again:
 		ScenarioInit--;
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	InitialSpawnColors spawnColors;
+	spawnColors.Capture();
+#endif
 
 	Session.Update_Progress(58);
 
@@ -2473,6 +2756,9 @@ again:
 
 	OverlayClass::Post_Read_Vein_Fixups();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!preview) GameExtensions::RuleViews::PrepareTerrain(ini);
+#endif
 	TerrainClass::Read_INI(ini);
 	Call_Back();
 
@@ -2581,13 +2867,29 @@ again:
 
 	Clear_Radar_Events();
 
-	Map.Complete_Radar_Refresh();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The initial radar pass consumes House.Scheme and RemapColorRGB too.
+	// Keep one pass, after binding only for a pending local roster.
+	const bool lateRadar = !preview && (spawnColors.required ||
+		(spawnColors.count && GameExtensions::Battle::Enabled(YR_B_UI_OPTION)));
+	if (!lateRadar) Map.Complete_Radar_Refresh();
 	if (!preview) {
+		if (GameExtensions::Modules::NetworkState() && GameExtensions::Battle::PrepareDefaultProjectile()<0)
+			return YR::Spawn::Fail(L"Failed to register the default module projectile.");
 		GameExtensions::ConfigureScenarioDisplay(&ini);
+		if (YR::Spawn::Replay::Playing() &&
+			GameExtensions::ModuleProtocol::playback != GameExtensions::ModuleProtocol::Loaded())
+			return YR::Spawn::Fail(L"Replay simulation module settings do not match the loaded rules.");
 		loading.Publish();
 		if (Session.Play && !YR::Recording::FinishPlayback(GameExtensions::TechnoRules())) return false;
+		if (!spawnColors.Apply()) {
+			GameExtensions::ClearScenarioDisplay();
+			return YR::Spawn::Fail(L"A requested player color is unavailable.");
+		}
+		if (lateRadar) Map.Complete_Radar_Refresh();
 	}
+#else
+	Map.Complete_Radar_Refresh();
 #endif
 
 	return(true);
@@ -2699,7 +3001,13 @@ void Assign_Houses(void)
 		housep->Init_Data(player->Player.Color, (HousesType)player->Player.House, Session.Options.Credits);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A real seat may use the same number as the local observer sentinel.
+		const bool watching = YR::Spawn::PlainSpawnLobby(spawn) && player->Slot.SpectatorFlag == -1;
+		housep->Scheme = Session.Color_Index_To_Scheme(watching ? -2 : player->Player.Color);
+#else
 		housep->Scheme = Session.Color_Index_To_Scheme(player->Player.Color);
+#endif
 		housep->FUN_0050B840();
 		housep->Update_Laser_Color();
 		housep->StartingPoint = player->Get_Start();
@@ -3315,6 +3623,7 @@ void ScenarioClass::Save(IStream * stream) const
 	if (SUCCEEDED(result)) result = Write_Exact(stream, &::Seed, sizeof(::Seed));
 	if (SUCCEEDED(result)) result = GameExtensions::Environment::Save(stream);
 	if (SUCCEEDED(result)) result = GameExtensions::Control::SaveRecords(stream);
+	if (SUCCEEDED(result)) result = SavePoints(this,stream);
 #else
 	stream->Write(this, sizeof(*this), NULL);
 
@@ -3341,6 +3650,7 @@ void ScenarioClass::Load(IStream * stream)
 	ElapsedTimer.Stop();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	extraPoints.erase(this);
 	AllowableUnits.Clear();
 	AllowableUnitMaximums.Clear();
 	AllowableUnitCounts.Clear();
@@ -3357,6 +3667,7 @@ void ScenarioClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) result = Read_Exact(stream, &matchSeed, sizeof(matchSeed));
 	if (SUCCEEDED(result)) result = GameExtensions::Environment::Load(stream);
 	if (SUCCEEDED(result)) result = GameExtensions::Control::LoadRecords(stream);
+	if (SUCCEEDED(result)) result = LoadPoints(this,stream);
 	if (FAILED(result)) {
 		RandomNumber = previousRandom;
 		return result;
@@ -3757,6 +4068,9 @@ bool ScenarioClass::Read_INI(CCINIClass & ini)
 	ini.Get_String(RANKING, "UnderParMessage", "GUI:NoUnderParMessage", UnderParMessage, sizeof(UnderParMessage));
 	ini.Get_String(RANKING, "OverParTitle", "GUI:NoOverParTitle", OverParTitle, sizeof(OverParTitle));
 	ini.Get_String(RANKING, "OverParMessage", "GUI:NoOverParMessage", OverParMessage, sizeof(OverParMessage));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::Campaign(this,1,0);
+#endif
 
 	char const * const LIGHTING = "Lighting";
 	AmbientLight = (int)(100.0 * ini.Get_Float(LIGHTING, "Ambient", AmbientLight / 100.0) + 0.01);
@@ -3887,7 +4201,11 @@ bool ScenarioClass::Write_INI(CCINIClass & ini, bool mplayer) const
 	ini.Put_String(BASIC, "NextScenario", NextScenarioName);
 	ini.Put_String(BASIC, "AltNextScenario", AltNextScenarioName);
 	ini.Put_UnicodeString(BASIC, "Name", Description);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ini.Put_Int(BASIC, "NewINIFormat", NewINIFormat>=5 ? NewINIFormat : 4);
+#else
 	ini.Put_Int(BASIC, "NewINIFormat", 4);
+#endif
 	ini.Put_Int(BASIC, "CarryOverCap", CarryOverCap / 100);
 	ini.Put_Bool(BASIC, "EndOfGame", IsEndOfGame);
 	ini.Put_Bool(BASIC, "SkipScore", IsSkipScore);
@@ -4059,19 +4377,26 @@ int ScenarioClass::Get_Unique_ID(void)
 // FUNCTION: GAMEMD 0x0068BCC0
 Cell ScenarioClass::Get_Waypoint_Cell(WAYPOINT waypoint) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell result=CELL_NONE;
+	WaypointAt(waypoint,result);
+	return result;
+#else
 	return(Waypoint[waypoint]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0068BCE0
 AbstractClass * ScenarioClass::Get_Waypoint_Target(WAYPOINT waypoint) const
 {
-	return(&Map[Waypoint[waypoint]]);
+	return(Get_Waypoint_CellClass(waypoint));
 }
 
 // FUNCTION: GAMEMD 0x0068BD00
 Coord ScenarioClass::Get_Waypoint_Coord(WAYPOINT waypoint) const
 {
-	CellClass const * cell = &Map[Waypoint[waypoint]];
+	CellClass const * cell = Get_Waypoint_CellClass(waypoint);
+	if (!cell) return COORD_NONE;
 	Coord coord = cell->Center_Coord();
 
 	if (cell->IsUnderBridge || cell->WasUnderBridge) {
@@ -4083,6 +4408,9 @@ Coord ScenarioClass::Get_Waypoint_Coord(WAYPOINT waypoint) const
 // FUNCTION: GAMEMD 0x0068BD60
 void ScenarioClass::Clear_All_Waypoints(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	extraPoints.erase(this);
+#endif
 	for (int index = 0; index < ARRAY_SIZE(Waypoint); index++) {
 		Waypoint[index] = CELL_NONE;
 	}
@@ -4091,6 +4419,10 @@ void ScenarioClass::Clear_All_Waypoints(void)
 // FUNCTION: GAMEMD 0x0068BD80
 bool ScenarioClass::Is_Valid_Waypoint(WAYPOINT waypoint) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell found;
+	return WaypointAt(waypoint,found);
+#else
 	if (waypoint < ARRAY_SIZE(Waypoint) &&
 		waypoint >= 0 &&
 		Waypoint[waypoint] != CELL_NONE) {
@@ -4098,11 +4430,31 @@ bool ScenarioClass::Is_Valid_Waypoint(WAYPOINT waypoint) const
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0068BDC0
 void ScenarioClass::Read_Waypoints(CCINIClass const & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	extraPoints.erase(this);
+	// One pass over this section on map load. Probing numeric ids up to
+	// INT32_MAX would be impractical for a sparse mission waypoint list.
+	auto* section=ini.Find_Section("Waypoints");
+	if (section) for (auto* item=section->EntryList.First();item && item->Is_Valid();item=item->Next()) {
+		const char* key=item->Entry;
+		if (!key) continue;
+		const char* end=key+std::strlen(key);
+		int32_t id{};
+		const auto parsed=std::from_chars(key,end,id);
+		if (parsed.ec!=std::errc{} || parsed.ptr!=end || id<WAYPT_COUNT) continue;
+		const int value=ini.Get_Int("Waypoints",key,0);
+		if (value<=0 || value%1000>=MAP_CELL_W || value/1000>=MAP_CELL_H) continue;
+		const Cell cell(value%1000,value/1000);
+		Set_Waypoint(id,cell);
+		if (Is_Valid_Waypoint(id)) Map[cell].IsWaypoint=1;
+	}
+#endif
 	char buf[20];
 
 	for (int i = 0; i < WAYPT_COUNT; i++) {
@@ -4131,6 +4483,14 @@ void ScenarioClass::Write_Waypoints(CCINIClass & ini) const
 	char entry[32];
 
 	ini.Clear(WAYNAME);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto it=extraPoints.find(this);it!=extraPoints.end()) {
+		for (const auto& [id,cell]:it->second) {
+			wsprintf(entry,"%d",id);
+			ini.Put_Int(WAYNAME,entry,cell.Y*1000+cell.X);
+		}
+	}
+#endif
 	for (int i = 0; i < WAYPT_COUNT; i++) {
 		if (Waypoint[i] != CELL_NONE) {
 			wsprintf(entry, "%d", i);
@@ -4142,19 +4502,41 @@ void ScenarioClass::Write_Waypoints(CCINIClass & ini) const
 // FUNCTION: GAMEMD 0x0068BF30
 void ScenarioClass::Clear_Waypoint(WAYPOINT waypoint)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (waypoint<0) return;
+	if (waypoint>=WAYPT_COUNT) {
+		const auto it=extraPoints.find(this);
+		if (it!=extraPoints.end()) it->second.erase(waypoint);
+		return;
+	}
+#endif
 	Waypoint[waypoint] = CELL_NONE;
 }
 
 // FUNCTION: GAMEMD 0x0068BF50
 void ScenarioClass::Set_Waypoint(WAYPOINT waypoint, Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (waypoint<0) return;
+	if (!ValidPoint(cell)) { Clear_Waypoint(waypoint); return; }
+	if (waypoint>=WAYPT_COUNT) {
+		auto& points=extraPoints[this];
+		if (points.size()<pointLimit || points.contains(waypoint)) points.insert_or_assign(waypoint,cell);
+		return;
+	}
+#endif
 	Waypoint[waypoint] = cell;
 }
 
 // FUNCTION: GAMEMD 0x0068BF70
 CellClass * ScenarioClass::Get_Waypoint_CellClass(WAYPOINT waypoint) const
 {
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell cell;
+	return WaypointAt(waypoint,cell)?&Map[cell]:nullptr;
+#else
 	return(&Map[Waypoint[waypoint]]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0068BF90

@@ -18,6 +18,7 @@
 class ConvertClass;
 class LightConvertClass;
 class BulletClass;
+class TechnoClass;
 class HouseClass;
 
 class AnimClass : public ObjectClass
@@ -69,6 +70,8 @@ class AnimClass : public ObjectClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BloomFromBright;
 		bool BloomFromCombat;
+		unsigned char AnchorMode;
+		YR_OBJECT_LINK(TechnoClass, AnimationInvoker);
 #endif
 
 		AudioController StartSoundAudioController;

@@ -4,6 +4,8 @@
 #include "game/building_index.h"
 #include "persistence/policy_block.h"
 #include "building.h"
+#include "infantry.h"
+#include "infatype.h"
 
 static void CheckNativeMapEvents(HouseClass& player)
 {
@@ -16,6 +18,68 @@ static void CheckNativeMapEvents(HouseClass& player)
     unit.House = &player;
     const int country = player.Class->House;
     char row[256]{};
+    {
+        InfantryTypeClass spyType("P5AGENT"), disguise("P5COVER");
+        spyType.IsAgent=true;
+        InfantryClass spy;
+        spy.Class=&spyType;
+        spy.House=&player;
+        TriggerTypeClass identity("P5SPY");
+        sprintf_s(row,"%s,<none>,Agent,0,1,1,1,0",player.Class->Name());
+        input.Put_String("Triggers",identity.Name(),row);
+        sprintf_s(row,"2,54,0,%d,53,0,%d",int(disguise.Fetch_Heap_ID()),country);
+        input.Put_String("Events",identity.Name(),row);
+        input.Put_String("Actions",identity.Name(),"1,510,0,0,1,0,0,0,A");
+        Verify(identity.Read_INI(input) && (identity.Attaches_To()&ATTACH_OBJECT) &&
+            (identity.Attaches_To()&ATTACH_CELL),"D265 spy identity can attach to site and cell");
+        TriggerClass notify(&identity);
+        const auto enter=[&] {
+            const int first=notify.Should_Spring(TEventType(53),&spy,false,true);
+            return first+int(notify.Should_Spring(TEventType(54),&spy,false,true));
+        };
+        spy.Disguised=true;
+        spy.DisguisedAsHouse=nullptr;
+        spy.Disguise=&disguise;
+        Verify(enter()==0,"D265 local viewer is not the spy country");
+        spy.DisguisedAsHouse=&player;
+        spy.Disguise=nullptr;
+        Verify(enter()==0,"D265 no invented default infantry or cross-entry latch");
+        spy.Disguise=&disguise;
+        Verify(enter()==1 && enter()==1 && !notify.Is_Event_Tripped(0) && !notify.Is_Event_Tripped(1),
+            "D265 country and infantry both match once per entrant");
+        {
+            TriggerTypeClass triple("P5THREE");
+            sprintf_s(row,"%s,<none>,Agent,0,1,1,1,0",player.Class->Name());
+            input.Put_String("Triggers",triple.Name(),row);
+            sprintf_s(row,"3,2,0,0,53,0,%d,54,0,%d",country,int(disguise.Fetch_Heap_ID()));
+            input.Put_String("Events",triple.Name(),row);
+            input.Put_String("Actions",triple.Name(),"1,510,0,0,1,0,0,0,A");
+            Verify(triple.Read_INI(input),"D265 three separate spy conditions parse");
+            TriggerClass all(&triple);
+            // Only 53 and 54 form an identity pair. Infiltration (2) is
+            // transient and cannot be remembered by a different signal.
+            Verify(!all.Should_Spring(TEVENT_SPIED,&spy,false,true) &&
+                !all.Should_Spring(TEventType(53),&spy,false,true) &&
+                !all.Should_Spring(TEventType(54),&spy,false,true) &&
+                !all.Is_Event_Tripped(0) && !all.Is_Event_Tripped(1) && !all.Is_Event_Tripped(2),
+                "D265 infiltration is not a persistent prerequisite for identity");
+        }
+        spy.Disguised=false;
+        Verify(!enter(),"D265 cleared disguise cannot satisfy stale identity");
+        auto* head=identity.FirstEvent;
+        head->Event=TEVENT_SPIED;
+        auto* tail=head->Next;
+        head->Next=nullptr;
+        Verify(notify.Should_Spring(TEVENT_SPIED,&spy,false,true) && !notify.Is_Event_Tripped(0) &&
+            !notify.Should_Spring(TEVENT_SPIED,&unit,false,true) &&
+            !notify.Should_Spring(TEventType(54),&spy,false,true),
+            "D265 event 2 accepts the infiltrating agent alone without latching");
+        head->Next=tail;
+        spy.Disguise=nullptr;
+        spy.DisguisedAsHouse=nullptr;
+        spy.House=nullptr;
+        spy.Class=nullptr;
+    }
     {
         TriggerTypeClass broken("P5BROKE");
         sprintf_s(row,"%s,<none>,Shield,0,1,1,1,0",player.Class->Name());

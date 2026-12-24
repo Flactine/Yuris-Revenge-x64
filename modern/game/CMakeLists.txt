@@ -100,6 +100,8 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     extensions/build_limits.cpp
     extensions/placing.cpp
     extensions/simulation_bridge.cpp
+    extensions/yrpp_a.cpp extensions/yrpp_a_world.cpp extensions/yrpp_a_refs.cpp
+    extensions/yrpp_b.cpp extensions/yrpp_b_native.cpp
     extensions/tooltip_ui.cpp
     extensions/cameo_order.cpp
     extensions/selected_display.cpp
@@ -197,6 +199,19 @@ if(FFmpeg_ROOT)
     yr_delay_media(yr_game_x64 avutil avcodec avformat swscale swresample)
 endif()
 target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
+# Bound CL fan-out independently of project-level /m. Ninja already schedules
+# individual source files. Do not pass compiler options to RC or SDK clients.
+if(CMAKE_GENERATOR MATCHES "^Visual Studio" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set(YR_X64_COMPILE_JOBS "6" CACHE STRING "MSVC processes per engine project (1 disables /MP)")
+    if(NOT YR_X64_COMPILE_JOBS MATCHES "^[1-9][0-9]*$" OR YR_X64_COMPILE_JOBS GREATER 64)
+        message(FATAL_ERROR "YR_X64_COMPILE_JOBS must be between 1 and 64")
+    endif()
+    if(YR_X64_COMPILE_JOBS GREATER 1)
+        foreach(engine_target IN ITEMS yr_modern_core yr_game_x64)
+            target_compile_options(${engine_target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/MP${YR_X64_COMPILE_JOBS}>")
+        endforeach()
+    endif()
+endif()
 target_include_directories(yr_game_x64 PRIVATE
     "${legacy_headers}" "${legacy_headers}/vqalib" "${PROJECT_SOURCE_DIR}/src/resources")
 target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
@@ -271,6 +286,36 @@ if(BUILD_TESTING)
         COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
             -File "${CMAKE_CURRENT_SOURCE_DIR}/check_regression_paths.ps1"
             -OutputDirectory "${CMAKE_CURRENT_BINARY_DIR}/regression paths/$<CONFIG>")
+    foreach(key IN ITEMS 1 2)
+        add_library(yrpp_b_peer${key} MODULE yrpp_b_peer.cpp)
+        target_include_directories(yrpp_b_peer${key} PRIVATE extensions)
+        target_compile_definitions(yrpp_b_peer${key} PRIVATE YR_PEER_KEY=${key})
+        target_compile_features(yrpp_b_peer${key} PRIVATE cxx_std_20)
+    endforeach()
+    add_executable(yrpp_b_check yrpp_b_test.cpp extensions/yrpp_b.cpp)
+    target_compile_features(yrpp_b_check PRIVATE cxx_std_20)
+    target_link_libraries(yrpp_b_check PRIVATE yr_modern_core)
+    add_dependencies(yrpp_b_check yrpp_b_peer1 yrpp_b_peer2)
+    add_test(NAME yrpp_b_check COMMAND yrpp_b_check
+        $<TARGET_FILE:yrpp_b_peer1> $<TARGET_FILE:yrpp_b_peer2>)
+    add_library(yrpp_b_native_peer MODULE yrpp_b_native_peer.cpp)
+    target_include_directories(yrpp_b_native_peer PRIVATE extensions)
+    target_compile_features(yrpp_b_native_peer PRIVATE cxx_std_20)
+    # The isolated battle fixture exercises persisted object references.
+    # Joint tests use the peer above without opting into reference tracking.
+    add_library(yrpp_b_refs_peer MODULE EXCLUDE_FROM_ALL yrpp_b_native_peer.cpp)
+    target_include_directories(yrpp_b_refs_peer PRIVATE extensions)
+    target_compile_features(yrpp_b_refs_peer PRIVATE cxx_std_20)
+    target_compile_definitions(yrpp_b_refs_peer PRIVATE YR_B_PROBE_REFS)
+    add_library(yrpp_a_peer MODULE yrpp_a_peer.cpp)
+    target_include_directories(yrpp_a_peer PRIVATE extensions)
+    target_compile_features(yrpp_a_peer PRIVATE cxx_std_20)
+    add_executable(yrpp_sync_check ../network/check/spawn_handshake_check.cpp)
+    target_compile_features(yrpp_sync_check PRIVATE cxx_std_20)
+    add_test(NAME yrpp_sync_check COMMAND yrpp_sync_check)
+    add_executable(yrpp_a_check yrpp_a_test.cpp)
+    target_compile_features(yrpp_a_check PRIVATE cxx_std_20)
+    add_test(NAME yrpp_a_check COMMAND yrpp_a_check)
     add_executable(yr_map_pack_check map_pack_check.cpp "${PROJECT_SOURCE_DIR}/src/map_pack.cpp")
     target_compile_definitions(yr_map_pack_check PRIVATE YR_MODERN_BUILD)
     target_link_libraries(yr_map_pack_check PRIVATE yr_modern_core)

@@ -8,8 +8,41 @@ struct YR_SidebarConfigV2;
 namespace GameExtensions::TechnoRefs {
 static_assert(sizeof(YR_TechnoRefV1) == 24 && sizeof(YR_TechnoSnapshotV1) == 16);
 static_assert(offsetof(YR_TechnoReaderV1,read_effect_summary) == 16 &&
-    offsetof(YR_TechnoReaderV1,read_foot) == 32 && sizeof(YR_TechnoReaderV1) == 40);
+    offsetof(YR_TechnoReaderV1,read_foot) == 32 &&
+    offsetof(YR_TechnoReaderV1,read_relation) == 40 &&
+    offsetof(YR_TechnoReaderV1,read_cell) == 48 &&
+    offsetof(YR_TechnoReaderV1,read_area) == 56 &&
+    offsetof(YR_TechnoReaderV1,read_status) == 64 &&
+    offsetof(YR_TechnoReaderV1,read_economy) == 72 &&
+    offsetof(YR_TechnoReaderV1,read_pose) == 80 &&
+    offsetof(YR_TechnoReaderV1,read_owner) == 88 &&
+    offsetof(YR_TechnoReaderV1,read_ground) == 96 &&
+    offsetof(YR_TechnoReaderV1,read_session) == 104 &&
+    offsetof(YR_TechnoReaderV1,read_actor_type) == 112 &&
+    offsetof(YR_TechnoReaderV1,read_condition) == 120 &&
+    offsetof(YR_TechnoReaderV1,read_link) == 128 &&
+    offsetof(YR_TechnoReaderV1,read_house) == 136 && sizeof(YR_TechnoReaderV1) == 144);
+static_assert(sizeof(YR_SessionInfoV1)==40 && sizeof(YR_ActorTypeV1)==72 &&
+    sizeof(YR_ActorConditionV1)==12 && sizeof(YR_ActorLinkV1)==32);
+int32_t __cdecl ReadSession(YR_SessionInfoV1*) noexcept;
+int32_t __cdecl ReadActorType(const YR_TechnoRefV1*,int32_t,YR_ActorTypeV1*) noexcept;
+int32_t __cdecl ReadCondition(const YR_TechnoRefV1*,int32_t,YR_ActorConditionV1*) noexcept;
+int32_t __cdecl ReadLink(const YR_TechnoRefV1*,int32_t,YR_ActorLinkV1*) noexcept;
+int32_t __cdecl ReadHouse(uint64_t,int32_t,int32_t,YR_OwnerInfoV1*) noexcept;
+static_assert(sizeof(YR_ObjectPoseV1)==48 && sizeof(YR_OwnerInfoV1)==24 && sizeof(YR_GroundInfoV1)==8);
+int32_t __cdecl ReadPose(const YR_TechnoRefV1*,int32_t,YR_ObjectPoseV1*) noexcept;
+int32_t __cdecl ReadOwner(const YR_TechnoRefV1*,YR_OwnerInfoV1*) noexcept;
+int32_t __cdecl ReadGround(int32_t,int32_t,int32_t,YR_GroundInfoV1*) noexcept;
+static_assert(sizeof(YR_ActorStatusV1) == 80 && sizeof(YR_OwnerEconomyV1) == 20);
+int32_t __cdecl ReadStatus(const YR_TechnoRefV1*,int32_t,int32_t,YR_ActorStatusV1*) noexcept;
+int32_t __cdecl ReadEconomy(const YR_TechnoRefV1*,YR_OwnerEconomyV1*) noexcept;
+static_assert(sizeof(YR_AreaObjectV1) == 40 && sizeof(YR_AreaSnapshotV1) == 2792);
 static_assert(sizeof(YR_FootSnapshotV1) == 44);
+static_assert(sizeof(YR_HouseRelationV1) == 16 && sizeof(YR_CellOccupantV1) == 32 &&
+    sizeof(YR_CellSnapshotV1) == 528);
+int32_t __cdecl ReadRelation(const YR_TechnoRefV1*,const YR_TechnoRefV1*,YR_HouseRelationV1*) noexcept;
+int32_t __cdecl ReadCell(const YR_TechnoRefV1*,int32_t,int32_t,int32_t,YR_CellSnapshotV1*) noexcept;
+int32_t __cdecl ReadArea(const YR_TechnoRefV1*,int32_t,int32_t,int32_t,int32_t,YR_AreaSnapshotV1*) noexcept;
 int32_t __cdecl ReadFoot(const YR_TechnoRefV1*,int32_t,YR_FootSnapshotV1*) noexcept;
 void ClearTypes() noexcept;
 void BindType(const YR_SidebarConfigV2&,const TechnoTypeClass&);
@@ -83,7 +116,9 @@ inline int32_t __cdecl Read(const YR_TechnoRefV1* ref, int32_t expected,
 
 inline const YR_TechnoReaderV1* Reader() noexcept
 {
-    static constexpr YR_TechnoReaderV1 reader{sizeof(YR_TechnoReaderV1), Read, EffectSummary, TypeInfo, ReadFoot};
+    static constexpr YR_TechnoReaderV1 reader{sizeof(YR_TechnoReaderV1), Read, EffectSummary,
+        TypeInfo, ReadFoot, ReadRelation, ReadCell, ReadArea, ReadStatus, ReadEconomy,
+        ReadPose, ReadOwner, ReadGround, ReadSession, ReadActorType, ReadCondition, ReadLink, ReadHouse};
     return &reader;
 }
 } // namespace GameExtensions::TechnoRefs

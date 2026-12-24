@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Local spectator UI, included by extension_ui.cpp.
 #include "observer_sidebar.h"
+#include "client_binding.h"
+#include "optional_policies.h"
 #include "observer_sight.h"
+#include "yrpp_b_native.h"
 #include <array>
 #include "cell.h"
 #include <charconv>
@@ -279,13 +282,28 @@ static void Spread()
         return !cell.queued;
     });
 }
+// View edits are local to a single spectator choice. A full-map reset
+// replaces a default shade and releases the optional local coverage plane.
+static std::unique_ptr<Sight[]> localCoverage;
+static int localOwner=-1,localDefault=-1;
+static void ClearLocalView() noexcept {
+    localCoverage.reset();
+    localOwner=localDefault=-1;
+}
 int Shade(int x,int y)
 {
     if (unsigned(viewed)>=32u || unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H) return 0;
-    if (sharedTiles) return sharedTiles[x+MAP_CELL_W*y].Shade(participants,state.grey);
-    if (state.spread && (state.fading[x+MAP_CELL_W*y].mask&(1u<<viewed))) return 0;
+    const int index=x+MAP_CELL_W*y;
+    if (localOwner==viewed) {
+        if (localCoverage && localCoverage[index].coverage) return localCoverage[index].Shade(state.grey);
+        if (localDefault>=0) return localDefault;
+    }
     const auto& cells=state.view[viewed];
-    return cells.empty() ? 2 : cells[x+MAP_CELL_W*y].Shade(state.grey);
+    const int shade=sharedTiles ? sharedTiles[index].Shade(participants,state.grey) :
+        state.spread && (state.fading[index].mask&(1u<<viewed)) ? 0 :
+        cells.empty() ? 2 : cells[index].Shade(state.grey);
+    if (!Battle::Enabled(YR_B_FOG)) return shade;
+    return Battle::Scene(YR_B_FOG,0,index,-1,{x,y,0},{0,0,0,0,0,0,viewed,int(state.grey)},shade,0,2);
 }
 namespace {
 struct SavedView {
@@ -347,6 +365,7 @@ long Load(IStream* stream,int owner) noexcept
 }
 bool Configure(const YR_SidebarConfigV2* config)
 {
+    ClearLocalView();
     auto restore=std::move(staged);
     staged={};
     Hide();
@@ -356,16 +375,22 @@ bool Configure(const YR_SidebarConfigV2* config)
     sharedTiles=nullptr;
     state = {};
     const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
-    if (!config || !config->read || !hud || !hud->hidden) return false;
+    const auto* plan=Client::current.Get(ServiceRevision(),YR_CLIENT_OBSERVER);
+    if (!config || !config->read || (!plan && (!hud || !hud->hidden))) return false;
     state.revision = ServiceRevision();
     // The legacy sidebar still needs the correct spectator even with the
     // optional card panel disabled. Never redirect PlayerPtr or ownership.
     const auto* lobby = YR::Spawn::Current();
     state.multiFix = lobby && lobby->mode == YR::Spawn::Mode::Network &&
-        ReadFlag(*config,"General","ObserverMultiFix.Enable",true);
-    if (!ReadFlag(*config,"General","ObserverEnhancement.Enable",false) ||
-        !ReadFlag(*config,"General","ObserverUnitPanel.Enable",true)) return false;
-    state.tips = ReadFlag(*config,"General","ObserverUnitPanel.ToolTip",true);
+        (plan ? (plan->observer&YR_WATCH_MULTI_FIX)!=0 : ReadFlag(*config,"General","ObserverMultiFix.Enable",true));
+    if (plan) {
+        if (!(plan->observer&YR_WATCH_PANEL)) return false;
+        state.tips=(plan->observer&YR_WATCH_TIPS)!=0;
+    } else {
+        if (!ReadFlag(*config,"General","ObserverEnhancement.Enable",false) ||
+            !ReadFlag(*config,"General","ObserverUnitPanel.Enable",true)) return false;
+        state.tips = ReadFlag(*config,"General","ObserverUnitPanel.ToolTip",true);
+    }
     if (state.tips) {
         const auto* api = static_cast<const YR_ScenarioObserverV1*>(
             Service(YR_SCENARIO_DISPLAY_SERVICE,1,sizeof(YR_ScenarioObserverV1)));
@@ -397,7 +422,7 @@ bool Configure(const YR_SidebarConfigV2* config)
     }
     state.enabled = true;
     char setting[32]{};
-    trackSight=!config->read(config->context,YR_INI_PLAYER,"ObserverEnhancement","ObserverFog.Enable",setting,sizeof setting)
+    trackSight=plan ? (plan->observer&YR_WATCH_SIGHT)!=0 : !config->read(config->context,YR_INI_PLAYER,"ObserverEnhancement","ObserverFog.Enable",setting,sizeof setting)
         || !(_stricmp(setting,"no")==0 || _stricmp(setting,"false")==0 || !strcmp(setting,"0"));
     state.grey=ReadFlag(*config,"General","FogOfWar",false);
     if (trackSight && state.grey &&
@@ -445,6 +470,20 @@ bool Configure(const YR_SidebarConfigV2* config)
     return true;
 }
 
+bool ReadGroupAlias(const YR_SidebarConfigV2& cfg,const char* section,char (&value)[128])
+{
+    // Get_String trims after copying. A narrow read could turn an overlong
+    // name containing spaces and a suffix into a valid, unrelated group.
+    constexpr auto key="ObserverPanel.GroupAs";
+    char raw[INIClass::MAX_LINE_LENGTH];
+    if (!cfg.read || (!cfg.read(cfg.context,YR_INI_MAP,section,key,raw,sizeof raw) &&
+        !cfg.read(cfg.context,YR_INI_RULES,section,key,raw,sizeof raw))) return false;
+    const auto length=strnlen(raw,sizeof value);
+    if (!length || length==sizeof value) return false;
+    std::memcpy(value,raw,length+1);
+    return true;
+}
+
 void Type(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
 {
     const int index = int(state.definitions.size());
@@ -452,13 +491,20 @@ void Type(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
     state.names.emplace(Fold(type.Name()),index);
     auto& entry = state.definitions.emplace_back();
     entry.type = &type;
-    entry.hidden = !type.IsSelectable || type.IsInsignificant || ReadFlag(cfg,type.Name(),"ObserverPanel.Hidden",false);
+    entry.hidden = !type.IsSelectable || type.IsInsignificant;
+    YR_ObserverGroupV1 group{};
+    const bool grouped=!entry.hidden && state.revision==ServiceRevision() &&
+        Client::Group(Policies::Tail<YR_ClientHudV1>("Kaleidoscope.HUD"),cfg,type.Name(),group);
+    if (!entry.hidden) entry.hidden=grouped ? group.hidden!=0 : ReadFlag(cfg,type.Name(),"ObserverPanel.Hidden",false);
     char value[128]{};
     auto read = [&](const char* key) {
         return cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) ||
             cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value);
     };
-    if (!entry.hidden && read("ObserverPanel.GroupAs")) entry.alias = Fold(value);
+    if (!entry.hidden) {
+        if (grouped) entry.alias=Fold(group.alias);
+        else if (ReadGroupAlias(cfg,type.Name(),value)) entry.alias=Fold(value);
+    }
     if (state.tips && cfg.localize && read("UIDescription")) {
         if (auto* text = cfg.localize(cfg.context,value)) entry.description = text;
     }
@@ -506,10 +552,69 @@ static void Center(const HouseClass* owner)
 }
 static void RefreshPerspective()
 {
+    if (localOwner!=viewed) ClearLocalView();
+    if (Battle::Enabled(YR_B_REDRAW))
+        Battle::Scene(YR_B_REDRAW,0,-1,-1,{},{0,0,0,0,0,0,viewed},1,1,1);
     // Only an observer or alliance mask switch invalidates every radar
     // pixel. Ordinary sight deltas use Radar_Cell for the affected tile.
     if (MainWindow && Map.RadarSurface) Map.Complete_Radar_Refresh();
     Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
+static int ReadView(int slot,int x,int y,YR_BViewStateV1* out) noexcept {
+    if (!Battle::InView() || !Watching() || !out || out->struct_size<sizeof(*out) ||
+        unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H || slot< -1) return 0;
+    if (slot<0) slot=viewed;
+    if (slot>=32 || slot>=Houses.Count() || (slot>=0 && !Houses[slot])) return 0;
+    *out={sizeof(*out),int(trackSight),int(state.grey),int(state.allies),viewed,Shade(x,y),
+        int(localOwner>=0),Battle::HouseKey(slot<0 ? nullptr : Houses[slot])};
+    return 1;
+}
+static int EditView(unsigned mode,YR_BHouseV1* owner,int x,int y,int radius) noexcept {
+    if (!Battle::InView() || !Watching() || !owner) return 0;
+    if (mode==YR_B_VIEW_GET) {
+        *owner=Battle::HouseKey(unsigned(viewed)<unsigned(Houses.Count()) ? Houses[viewed] : nullptr);
+        return 1;
+    }
+    if (mode==YR_B_VIEW_OWNER) {
+        const int slot=owner->slot;
+        if (slot!= -1) {
+            if (unsigned(slot)>=32 || unsigned(slot)>=unsigned(Houses.Count()) || !Houses[slot] ||
+                !Houses[slot]->Class || Houses[slot]->Class->IsMultiplayPassive || !trackSight) return 0;
+            auto key=Battle::HouseKey(Houses[slot]);
+            if (key.id!=owner->id || key.generation!=owner->generation) return 0;
+        }
+        ClearLocalView();
+        viewed=slot;
+        participants=slot<0 ? 0 : state.allies ? Houses[slot]->Allied_House_Mask() : Houses[slot]->Spy_Mask();
+        RefreshPerspective();
+        return 1;
+    }
+    if (mode==YR_B_VIEW_REFRESH) { RefreshPerspective(); return 1; }
+    if (mode==YR_B_VIEW_RESET) { ClearLocalView(); return 1; }
+    if (unsigned(viewed)>=32 || viewed!=owner->slot || unsigned(viewed)>=unsigned(Houses.Count())) return 0;
+    const auto key=Battle::HouseKey(Houses[viewed]);
+    if (!key.generation || key.generation!=owner->generation || key.id!=owner->id) return 0;
+    if (mode==YR_B_VIEW_COVER || mode==YR_B_VIEW_REVEAL) {
+        ClearLocalView();
+        localOwner=viewed;
+        localDefault=mode==YR_B_VIEW_COVER ? 2 : 0;
+        return 1;
+    }
+    if ((mode!=YR_B_VIEW_ADD && mode!=YR_B_VIEW_REMOVE) ||
+        unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H || unsigned(radius)>40) return 0;
+    if (!localCoverage) {
+        if (mode==YR_B_VIEW_REMOVE) return 0;
+        try { localCoverage=std::make_unique<Sight[]>(MAP_CELL_W*MAP_CELL_H); }
+        catch (...) { return 0; }
+    }
+    localOwner=viewed;
+    // A newly requested disk needs a separate counter at each cell to
+    // preserve overlaps. Only on explicit input, at most 81x81 candidates.
+    for (int dy=-radius;dy<=radius;++dy) for (int dx=-radius;dx<=radius;++dx) {
+        if (dx*dx+dy*dy>radius*radius || unsigned(x+dx)>=MAP_CELL_W || unsigned(y+dy)>=MAP_CELL_H) continue;
+        localCoverage[x+dx+MAP_CELL_W*(y+dy)].Change(mode==YR_B_VIEW_REMOVE);
+    }
+    return 1;
 }
 static bool ClickPlayer(int x,int y)
 {
@@ -653,4 +758,12 @@ bool Draw()
     PublishHud(x,y,next.Width,next.Height,LineCards::Slot);
     return true;
 }
+}
+
+int32_t __cdecl GameExtensions::Battle::View(uint32_t mode,YR_BHouseV1* h,int32_t x,int32_t y,int32_t r) noexcept {
+    return GameExtensions::ObserverCards::EditView(mode,h,x,y,r);
+}
+
+int32_t __cdecl GameExtensions::Battle::ViewState(int32_t slot,int32_t x,int32_t y,YR_BViewStateV1* out) noexcept {
+    return GameExtensions::ObserverCards::ReadView(slot,x,y,out);
 }

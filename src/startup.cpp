@@ -15,6 +15,7 @@
 #include "game/debug_log.h"
 #include "simulation_fp.h"
 #include "game/client_assets.h"
+#include "game/client_icons.h"
 #include "game/client_options.h"
 #include "game/spawn_process.h"
 #include "game/sidebar_scale.h"
@@ -76,6 +77,9 @@
 #include "game/extensions/archive_file.h"
 #include "game/extensions/techno_ref.h"
 #include "game/extensions/simulation_bridge.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_a_refs.h"
+#include "game/extensions/yrpp_b.h"
 #include "game/extensions/ini_keys.h"
 #include "game/extensions/rules_session.h"
 #endif
@@ -712,12 +716,31 @@ static int32_t __cdecl Publish_Game_Services(const YR_ServicesV1* registry)
 		registry->publish(registry->context, YR_EFFECT_COMMANDS_SERVICE, 1,
 			GameExtensions::SimulationBridge::Effects(), sizeof(YR_EffectCommandsV1)) ||
 		registry->publish(registry->context, YR_SCENARIO_VARIABLES_SERVICE, 1,
-			GameExtensions::SimulationBridge::Variables(), sizeof(YR_ScenarioVariablesV1)) ||
-		registry->publish(registry->context, YR_SIMULATION_SERVICE, 1,
+			GameExtensions::SimulationBridge::Variables(), sizeof(YR_ScenarioUpsertV1)) ||
+		registry->publish(registry->context, YR_MODULES_SERVICE, 1,
+            GameExtensions::Modules::Service(), sizeof(YR_ModulesV1)) ||
+        registry->publish(registry->context, YR_MODULE_SYNC_SERVICE, 1,
+            GameExtensions::Modules::SyncService(), sizeof(YR_ModuleSyncV1)) ||
+        registry->publish(registry->context, YR_DICTIONARY_SERVICE, 1,
+            GameExtensions::Modules::Dictionary(), sizeof(YR_DictionaryV1)) ||
+        registry->publish(registry->context, YR_REFERENCES_SERVICE, 1,
+            GameExtensions::References::Service(), sizeof(YR_ReferencesV1)) ||
+        registry->publish(registry->context, YR_ACTIONS_SERVICE, 1,
+            GameExtensions::Modules::Actions(), GameExtensions::Modules::Actions()->struct_size) ||
+        registry->publish(registry->context, YR_SPACE_SERVICE, 1,
+            GameExtensions::Modules::SpaceService(), sizeof(YR_SpaceV1)) ||
+        registry->publish(registry->context, YR_WORLD_SERVICE, 1,
+            GameExtensions::Modules::World(), sizeof(YR_WorldV1)) ||
+        registry->publish(registry->context, YR_B_EVENTS_SERVICE, 1,
+            GameExtensions::Battle::Service(), sizeof(YR_BEventsV1)) ||
+        registry->publish(registry->context, YR_B_OPERATIONS_SERVICE, 1,
+            GameExtensions::Battle::Operations(), GameExtensions::Battle::Operations()->struct_size) ||
+        registry->publish(registry->context, YR_SIMULATION_SERVICE, 1,
 			GameExtensions::SimulationBridge::Service(), sizeof(YR_SimulationV1));
 }
 
-static GameExtensions::Module Game_Extension(Log_Native_Extension, nullptr, Publish_Game_Services);
+static GameExtensions::Module Game_Extension(Log_Native_Extension, nullptr, Publish_Game_Services, GameExtensions::CheckControlSkin,
+	GameExtensions::SimulationBridge::WatchLocal, GameExtensions::Modules::Lifecycle);
 
 GameExtensions::Module& GameExtensions::GameModule()
 {
@@ -899,11 +922,17 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
 	argc = 1;
 	argv[0] = &path_to_exe[0];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::string args[ARRAY_SIZE(argv)];
+	argc = YR::Spawn::WindowArguments(GetCommandLineW(),argv,args,YR::Spawn::explicitIcon);
+	if (!argc) return EXIT_FAILURE;
+#else
 	char *token = strtok(command_line, " ");
 	while (argc < ARRAY_SIZE(argv) && token != NULL) {
 		argv[argc++] = strtrim(token);
 		token = strtok(NULL, " ");
 	}
+#endif
 	char drive[_MAX_DRIVE];
 	char path[_MAX_PATH];
 	char dir[_MAX_DIR];

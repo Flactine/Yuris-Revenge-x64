@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+{
+    namespace R21=AresRadarJam;
+    const bool previous21=computer.RecalcRadar;
+    UnitTypeClass mobile21("B_JAM21");
+    mobile21.RadarJamRadius=1;
+    Actor source21;
+    source21.Class=&mobile21;
+    source21.House=&player;
+    source21.IsActive=true;
+    source21.IsInLimbo=false;
+    source21.Strength=100;
+    BuildingTypeClass station21("B_RECEIVE21");
+    station21.IsRadar=true;
+    station21.MaxStrength=100;
+    BuildingClass radar21(&station21,&computer);
+    radar21.IsActive=radar21.IsDown=radar21.IsOn=radar21.IsPoweredOn=true;
+    radar21.IsInLimbo=false;
+    radar21.Strength=100;
+    radar21.Position=Coord(31101,31102,3);
+    source21.Position=radar21.Position;
+    R21::Synchronize(radar21);
+    R21::Synchronize(source21);
+    CHECK(R21::Jammed(&radar21));
+    source21.Position=Coord(33101,34102,803);
+    computer.RecalcRadar=false;
+    R21::Synchronize(source21);
+    CHECK(R21::Jammed(&radar21) && !computer.RecalcRadar);
+    // Dropping the derived grid must not revoke the module's restored sample.
+    R21::Clear();
+    CHECK(!R21::Jammed(&radar21));
+    R21::Rebuild();
+    CHECK(R21::Jammed(&radar21));
+    source21.EMPLockRemaining=1;
+    R21::Synchronize(source21);
+    CHECK(!R21::Jammed(&radar21));
+    source21.EMPLockRemaining=0;
+    R21::Synchronize(source21);
+    CHECK(!R21::Jammed(&radar21));
+    source21.Position=radar21.Position;
+    R21::Synchronize(source21);
+    CHECK(R21::Jammed(&radar21));
+    source21.Position=Coord(33101,34102,803);
+    source21.House=&computer;
+    R21::Synchronize(source21);
+    CHECK(!R21::Jammed(&radar21));
+    source21.House=&player;
+    R21::Synchronize(source21);
+    CHECK(!R21::Jammed(&radar21));
+    R21::Remove(&source21);
+    R21::Remove(&radar21);
+    radar21.IsDown=false;
+    radar21.IsInLimbo=true;
+    computer.RecalcRadar=previous21;
+}

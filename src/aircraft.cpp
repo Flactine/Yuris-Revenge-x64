@@ -6,11 +6,25 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_visuals.h"
+#include "game/extensions/yrpp_a_spawn.h"
+#include "game/extensions/yrpp_a_loss.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/phase3_rules.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/flight_path.h"
+#include "game/extensions/carrier_deck.h"
+#include "game/extensions/yrpp_a.h"
+#include <unordered_map>
 #include "game/extensions/observation_runtime.h"
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/slot_runtime.h"
@@ -76,6 +90,10 @@
 #endif
 #include "weapon.h"
 #include "cast.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_combat.h"
+#include "game/extensions/yrpp_b_native.h"
+#endif
 
 #include "velocity.h"
 #if defined(YR_X64_DX11)
@@ -179,7 +197,7 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	IsCarryallNotLanding(true),
 	IsReturningFromAttackRun(true)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, DirectionalExit{}, DirectionalStart{}, DirectionalRounds(0), OrbitLast{}, OrbitReturnPending(false)
+	, DirectionalExit{}, DirectionalStart{}, DirectionalRounds(0), OrbitLast{}, OrbitReturnPending(false), Intercept{}
 #endif
 {
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
@@ -223,9 +241,11 @@ void AircraftClass::Init(void)
 		// A fresh aircraft can spawn directly on a dock without RADIO_IM_IN.
 		ReloadTimer.Stop();
 #endif
-		EstimatedHealth = Strength = Class->MaxStrength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		EstimatedHealth = Strength = GameExtensions::Modules::InitialStrength(*Class);
 		IsCloakable = Class->IsCloakable;
+#else
+		EstimatedHealth = Strength = Class->MaxStrength;
 #endif
 	}
 
@@ -307,6 +327,12 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 			ucoord.Z = Map.Get_Height_GL(coord);
 		} else {
 			ucoord.Z = Map.Get_Height_GL(coord) + Class->GetFlightLevel();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (IsALoaner) {
+				const int agl=GameExtensions::Battle::EntryAltitude(*this,coord.X,coord.Y);
+				if (agl>0) ucoord.Z+=agl-Class->GetFlightLevel();
+			}
+#endif
 		}
 	}
 
@@ -345,6 +371,9 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 }
 
 // FUNCTION: GAMEMD 0x004144B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_air.inc"
+#endif
 void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 {
 	if (!Debug_Map && MainWindow && Scen->Special.IsFogOfWar) {
@@ -463,6 +492,9 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 
 		brightness *= (HeightAGL / (2 * LEVEL_LEPTON_H));
 		int newbrightness = brightness + Map[coord].Brightness + Rule->ExtraAircraftLight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (HeightAGL>0) newbrightness=GameExtensions::Battle::AirArt::Draw(*this,2,newbrightness,brightness);
+#endif
 
 #if defined(YR_X64_DX11)
 		Draw_A_VXL(Class->Voxel, frame, poseKey, &Class->VoxelIndex, cliprect, point, pose, newbrightness, SHAPE_NORMAL, 0);
@@ -508,6 +540,13 @@ static inline bool CounterAmmo(const AircraftClass& plane)
 #else
 	return false;
 #endif
+}
+static void SpendRound(AircraftClass& plane)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (plane.Ammo<=0 || CounterAmmo(plane)) return;
+#endif
+	--plane.Ammo;
 }
 static int FlightRounds(AircraftClass& plane,bool requireFull=false)
 {
@@ -558,11 +597,60 @@ int AircraftClass::Do_MISSION_HUNT(void)
 	}
 	return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool AwaitAirport(AircraftClass& plane)
+{
+	if (plane.Airstrike || plane.IsALoaner || plane.SpawnOwner || !plane.Class->IsAirportBound ||
+		!GameExtensions::FlightPath::For(plane.Class).Hover()) return false;
+	if (!plane.Team && !plane.NavCom && Map.In_Radar(plane.Get_Cell())) {
+		auto* cell=&Map[plane.Get_Cell()];
+		plane.Assign_Archive_Target(cell);
+		plane.Assign_Destination(cell,true);
+		plane.QueueMission(MISSION_GUARD_AREA,true);
+	}
+	return true;
+}
+static bool FlightMissionTick(AircraftClass& plane)
+{
+	if (plane.Ammo<=0 && !CounterAmmo(plane)) {
+		plane.IsToSpendAmmo=false;
+		if (plane.Ammo<0 && plane.Class->MaxAmmo==-1) plane.Ammo=-1;
+	}
+	if (!plane.Class->IsAirportBound || plane.Airstrike || plane.IsALoaner || plane.SpawnOwner ||
+		plane.IsKamikaze || plane.IsInLimbo || plane.IsSinking || plane.Strength<=0 || !plane.In_Air()) return false;
+	const auto m=GameExtensions::FlightPath::For(plane.Class);
+	if (!m.extended && !m.Hover()) return false;
+	if (m.extended && plane.TarCom && !plane.IsLockedStraight && !FlightRounds(plane)) plane.Assign_Target(nullptr);
+	if (plane.CurrentMission==MISSION_ENTER || plane.MissionQueue==MISSION_ENTER || plane.HasAnyLink() ||
+		plane.DockNowHeadingTo || !m.Hover()) return false;
+	const bool waiting=plane.CurrentMission==MISSION_GUARD_AREA || plane.CurrentMission==MISSION_GUARD;
+	const bool due=m.DamageDue(Frame,plane.LastFireBulletFrame,plane.Fetch_ID());
+	if (!due && (!waiting || (unsigned(Frame)+unsigned(plane.Fetch_ID()))%15u)) return false;
+	if (plane.Class->Dock.Count()) {
+		if (auto* base=plane.TryNearestDockBuilding((TypeList<BuildingTypeClass*>*)&plane.Class->Dock,0,0)) {
+			if (waiting && plane.MissionQueue==MISSION_NONE) {
+				plane.Assign_Archive_Target(nullptr);
+				plane.Assign_Destination(base,true);
+				plane.QueueMission(MISSION_ENTER,false);
+			}
+			return false;
+		}
+	}
+	if (due && Rule && Rule->C4Warhead) {
+		int amount=m.damage;
+		const YR::Common::Combat::Engine::Identity self(&plane);
+		const auto damage=plane.Take_Damage(amount,0,Rule->C4Warhead,nullptr,true,false,nullptr);
+		return damage==RESULT_DESTROYED || !self.Matches(&plane) || !plane.IsActive;
+	}
+	return false;
+}
+#endif
 // FUNCTION: GAMEMD 0x00414BB0
 void AircraftClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Observations && GameExtensions::PauseForObservation(*this)) return;
+	if (GameExtensions::Units::Deck::Controlled(*this)) return;
     if (CounterData && House && IsActive && !IsInLimbo && GameExtensions::Counters::Active(YR_CT_RELOAD)) {
         auto* link=HeightAGL==0 && HasAnyLink() ? FUN_0065AD30(0) : nullptr;
         const bool docked=link && link->Fetch_RTTI()==RTTI_BUILDING &&
@@ -574,6 +662,7 @@ void AircraftClass::AI(void)
 	if ((OrbitLast.X || OrbitLast.Y) && (CurrentMission==MISSION_ENTER || MissionQueue==MISSION_ENTER ||
 		!HeightAGL || !GameExtensions::RulesActive())) {
 		OrbitLast={};
+		Intercept={};
 		OrbitReturnPending=false;
 	}
 	if (CounterData && !OrbitLast.X && !OrbitLast.Y && !IsALoaner && !Airstrike && IsActive && !IsInLimbo && HeightAGL>0 &&
@@ -604,7 +693,11 @@ void AircraftClass::AI(void)
 	}
 
 	if (IsBeingWarpedOut() || IsWarpingIn()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Frame % GameExtensions::Phase3Rules::SparkleDelay() == 0 && Rule->ChronoSparkle1 != NULL) {
+#else
 		if (Frame % 24 == 0 && Rule->ChronoSparkle1 != NULL) {
+#endif
 			new AnimClass(Rule->ChronoSparkle1, PositionCoord, 0, 1, (ShapeFlags_Type)0x600, 0, false);
 		}
 	}
@@ -643,6 +736,9 @@ void AircraftClass::AI(void)
 	if (!IsActive) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FlightMissionTick(*this)) return;
+#endif
 
 	if (IsSinking) {
 		Coord coord = PositionCoord;
@@ -662,7 +758,12 @@ void AircraftClass::AI(void)
 
 	Coord trail = PositionCoord;
 	if (Class->Trailer != NULL && Frame % Class->SpawnDelay == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto* anim=new AnimClass(Class->Trailer, trail, 1, 1, (ShapeFlags_Type)0x600, 0, false))
+			GameExtensions::Battle::BindInvoker(*anim,this);
+#else
 		new AnimClass(Class->Trailer, trail, 1, 1, (ShapeFlags_Type)0x600, 0, false);
+#endif
 	}
 
 	if (!Class->IsFlyBy && !Class->IsFlyBack) {
@@ -696,7 +797,7 @@ void AircraftClass::AI(void)
 	if (IsToSpendAmmo) {
 		if (CurrentMission != MISSION_ATTACK) {
 			IsToSpendAmmo = false;
-			if (!CounterAmmo(*this)) Ammo--;
+			SpendRound(*this);
 		}
 	}
 
@@ -870,10 +971,19 @@ int AircraftClass::Do_MISSION_SPYPLANE_APPROACH(void)
 	} else if (NavCom == NULL) {
 		Assign_Destination(TarCom, true);
 	} else if (dist <= Get_Class_Weapon_Data(0)->Weapon->Range) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Battle::AirRun reveal;
+		const auto mode=reveal.Prepare(*this,0,YR_B_RUN_SPY_ENTER);
+		if (mode!=2) {
+#endif
 		vt_entry_48C(0, 0, 0, 0);
 		UpdateSight(0, 0, 0, 0, Get_Class_Weapon_Data(0)->Weapon->Attack);
 		Map.RevealArea3(PositionCoord, 0, LastSightRange + 3, false);
 		VocClass::PlayAt(Rule->SpyPlaneCamera, PositionCoord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+		if (mode==1 && !reveal.Finish(true)) return 1;
+#endif
 	}
 
 	if (dist <= 0x300) {
@@ -883,7 +993,11 @@ int AircraftClass::Do_MISSION_SPYPLANE_APPROACH(void)
 		if (Set_Heading_Exit(*this)) return Rule->SpyPlaneCameraFrames;
 #endif
 		int edge = House->FUN_0050DAC0();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell cell = GameExtensions::Battle::AirEdgeCell(Class, *House, true, edge, this, CELL_NONE);
+#else
 		Cell cell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 		if (cell != CELL_NONE) {
 			Assign_Destination(&Map[cell], true);
 		}
@@ -896,10 +1010,19 @@ int AircraftClass::Do_MISSION_SPYPLANE_OVERFLY(void)
 {
 	int dist = Planar_Distance(TarCom);
 	if (dist <= Get_Primary_Weapon()->Range) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Battle::AirRun reveal;
+		const auto mode=reveal.Prepare(*this,0,YR_B_RUN_SPY_EXIT);
+		if (mode!=2) {
+#endif
 		vt_entry_48C(0, 0, 0, 0);
 		UpdateSight(0, 0, 0, 0, Get_Class_Weapon_Data(0)->Weapon->Attack);
 		Coord coord = PositionCoord;
 		Map.RevealArea3(coord, 0, LastSightRange + 3, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+		if (mode==1 && !reveal.Finish(true)) return 1;
+#endif
 	}
 
 	if (NavCom == NULL) {
@@ -907,7 +1030,11 @@ int AircraftClass::Do_MISSION_SPYPLANE_OVERFLY(void)
 		if (Set_Heading_Exit(*this)) return 3;
 #endif
 		int edge = House->FUN_0050DAC0();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell cell = GameExtensions::Battle::AirEdgeCell(Class, *House, true, edge, this, CELL_NONE);
+#else
 		Cell cell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 		if (cell != CELL_NONE) {
 			Assign_Destination(&Map[cell], true);
 		}
@@ -959,7 +1086,11 @@ int AircraftClass::Do_MISSION_PARADROP_OVERFLY(void)
 		Assign_Destination(NULL, true);
 		QueueMission(MISSION_RETREAT, false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::RuleViews::ParadropDelay(Class,Cargo.Is_Something_Attached());
+#else
 	return(5);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00415A50
@@ -971,7 +1102,11 @@ int AircraftClass::Do_MISSION_RETREAT(void)
 #endif
 		int edge = House->Control.Edge;
 		if (edge < 0 || edge > 3) edge = House->FUN_0050DA80();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell cell = GameExtensions::Battle::AirEdgeCell(Class, *House, true, edge, this, CELL_NONE);
+#else
 		Cell cell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 		if (cell != CELL_NONE) {
 			Assign_Destination(&Map[cell], true);
 			return(3);
@@ -1123,12 +1258,20 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool select = IsSelected && House->Is_Player_Control();
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Combat::Engine::Identity responseSource(
+		source && GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN) ? source : nullptr);
+#endif
 	ResultType res = BASECLASS::Take_Damage(damage, distance, warhead, source, forced, no_crew, source_house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (source && !responseSource.Matches(source)) source=nullptr;
+#endif
 
 	switch (res) {
 		case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Spawn_Survivors(source, forced, no_crew, select);
+			Spawn_Survivors(source, forced, no_crew ||
+			(GameExtensions::Modules::LossFor(Class,warhead).flags & YR_LOSS_NO_CREW), select);
 			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(NULL);
 #else
 			Death_Announcement(NULL);
@@ -1138,7 +1281,9 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!Class->Crashable || !Crash(source)) {
+			// Death was already settled by TechnoClass::Take_Damage. Do
+			// not dispatch a second impact through the crashing locomotor.
+			if (GameExtensions::Modules::InterceptDeath(Class) || !Class->Crashable || !Crash(source)) {
 #else
 			if (!Crash(source)) {
 #endif
@@ -1168,6 +1313,7 @@ constexpr bool aim_ok(unsigned int current, unsigned int desired,
     return diff <= tolerance;
 }
 static_assert(aim_ok(65535,0,1) && !aim_ok(65535,0,0) && !aim_ok(0,32768,32767));
+#include "game/extensions/air_intercept.inc"
 void OrbitAttack(AircraftClass& plane)
 {
 	if ((!plane.Ammo && !CounterAmmo(plane)) || plane.IsToSpendAmmo || int(plane.Arm)>0 || plane.Passenger ||
@@ -1260,7 +1406,20 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 				OrbitLast=center.As_Cell();
 				int step=orbiting ? Status-orbitStart : GameExtensions::FlightPath::Closest(
 					PositionCoord.X-center.X,PositionCoord.Y-center.Y,(cfg->flags&YR_ORBIT_REVERSE)!=0);
-				if (!returning && (cfg->flags&YR_ORBIT_ATTACK)) {
+				if (returning) Intercept={};
+				if (!returning && (cfg->flags&YR_ORBIT_INTERCEPT) && api->traits) {
+					const auto* extended=api->traits(Class->Name(),sizeof(YR_UnitFlightV1));
+					if (extended) {
+						const auto& flight=*reinterpret_cast<const YR_UnitFlightV1*>(extended);
+						if (flight.guard_radius>=.25 && flight.guard_radius<=64. &&
+							flight.chase_extra>=0. && flight.chase_extra<=64. &&
+							flight.pass_distance>=.25 && flight.pass_distance<=16. &&
+							flight.pass_frames>=0 && flight.pass_frames<=90) {
+							Status=orbitStart+step;
+							if (AirGuard::Tick(*this,center,flight)) return 1;
+						}
+					}
+				} else if (!returning && (cfg->flags&YR_ORBIT_ATTACK)) {
 					OrbitAttack(*this);
 					if (!IsActive || Strength<=0 || IsInLimbo || MissionQueue!=MISSION_NONE) return 1;
 				}
@@ -1330,6 +1489,20 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 			break;
 
 		case FLY_TO_LZ:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->IsAirportBound && NavCom && !Team && !Airstrike && !IsALoaner && !SpawnOwner &&
+				!IsKamikaze && CurrentPath==PATH_NONE && !HasAnyLink() && !DockNowHeadingTo) {
+				const auto m=GameExtensions::FlightPath::For(Class);
+				if (m.smooth) {
+					const int radius=GameExtensions::FlightPath::TurnRadius(Class->MaxSpeed,Class->ROT);
+					const auto goal=NavCom->Destination_Coord(this);
+					if (Point2D(PositionCoord.X,PositionCoord.Y).Distance_To(Point2D(goal))>(std::max)(Class->SlowdownDistance/2,radius)) return 1;
+					if ((!m.extended || !TryNextPlanningTokenNode()) && MissionQueue!=MISSION_GUARD_AREA)
+						Enter_Idle_Mode(false,true);
+					return 1;
+				}
+			}
+#endif
 			if (CurrentPath != PATH_NONE) {
 				bool proceed_to_wp = false;
 				if (NavCom != NULL) {
@@ -1725,6 +1898,9 @@ int AircraftClass::Do_MISSION_PATROL(void)
 // FUNCTION: GAMEMD 0x004176F0
 bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!initial && !TarCom && MissionQueue==MISSION_NONE && GameExtensions::Units::Deck::Return(*this)) return false;
+#endif
 	if (Has_Suspended_Mission()) {
 		Restore_Mission();
 		if (CurrentMission == MISSION_PATROL) {
@@ -1849,6 +2025,9 @@ proceed:
 								mission = MISSION_ENTER;
 							} else if (Class->IsAirportBound) {
 								if (CounterAmmo(*this) && !FlightRounds(*this)) return false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (AwaitAirport(*this)) return false;
+#endif
 								Crash(NULL);
 								return(false);
 							} else {
@@ -1876,6 +2055,9 @@ proceed:
 			mission = MISSION_ENTER;
 		} else if (Class->IsAirportBound) {
 			if (CounterAmmo(*this)) return false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (AwaitAirport(*this)) return false;
+#endif
 			Crash(NULL);
 			return(false);
 		}
@@ -1936,6 +2118,7 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 	if (House==PlayerPtr && target && !disallow_force && !Keyboard->Down(Options.KeyForceAttack1) &&
 		!Keyboard->Down(Options.KeyForceAttack2) && !Keyboard->Down(Options.KeySelect1) && !Keyboard->Down(Options.KeySelect2)) {
 		if (target==this && Cargo.How_Many() && GameExtensions::Counters::Slots::Carrier(*this)) return ACTION_SELF;
+		if (GameExtensions::Units::Deck::CanEnter(*this,target)) return ACTION_ENTER;
 		if (GameExtensions::Counters::Slots::CanBoard(*this,target)) return ACTION_ENTER;
 	}
 #endif
@@ -1948,7 +2131,7 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 	if (action == ACTION_GUARD_AREA && Class->IsAirportBound) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
-		if (!cfg || !(cfg->flags&YR_ORBIT_ATTACK))
+		if (!cfg || !(cfg->flags&(YR_ORBIT_ATTACK|YR_ORBIT_INTERCEPT)))
 #endif
 			action = ACTION_NONE;
 	}
@@ -2036,12 +2219,32 @@ ActionType AircraftClass::What_Action(Cell const & cell, bool check_fog, bool di
 // FUNCTION: GAMEMD 0x00417FD0
 Dir256 AircraftClass::Pose_Dir(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Dir256(GameExtensions::RuleViews::AircraftPose(*this,nullptr,true,Rule->PoseDir));
+#else
 	return(Rule->PoseDir);
+#endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool GameExtensions::Modules::CurleyShuffle(const AircraftClass& aircraft) noexcept
+{
+	const bool native=Rule->IsCurleyShuffle;
+	return Interested(YR_PARAM_CURLEY_SHUFFLE)
+		? Parameter(aircraft,YR_PARAM_CURLEY_SHUFFLE,native,0,1)!=0 : native;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00417FE0
 int AircraftClass::Do_MISSION_ATTACK(void)
 {
+	const auto shuffle = [this]() {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return GameExtensions::Modules::CurleyShuffle(*this);
+#else
+		return Rule->IsCurleyShuffle;
+#endif
+	};
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsALoaner && (DirectionalStart.X || DirectionalStart.Y)) {
 		using namespace GameExtensions::FlightPath;
@@ -2061,7 +2264,8 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		const auto* data=Get_Class_Weapon_Data(which);
 		if (!data || !data->Weapon || !data->Weapon->Bullet) return finish();
 		const auto* weapon=data->Weapon;
-		const bool strafe=weapon->Bullet->ROT<=1 && !weapon->Bullet->IsInvisible;
+		const bool strafe=GameExtensions::Battle::OrderRule(YR_B_POLICY_STRAFE,*this,
+			weapon->Bullet->ROT<=1 && !weapon->Bullet->IsInvisible,TarCom,weapon)!=0;
 		const auto error=Can_Fire(TarCom,which,true);
 		if (error!=FIRE_OK && !(error==FIRE_FACING && (weapon->OmniFire || (strafe && DirectionalRounds)))) {
 			if (error==FIRE_REARM || error==FIRE_FACING || error==FIRE_RANGE) return 1;
@@ -2071,25 +2275,45 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		const int delay=(std::max)(1,int(weapon->ROF));
 		const Cell previous=TarCom->Center_Coord().As_Cell();
 		// One native burst per due round. A shot can remove the target or shooter.
+		GameExtensions::Battle::AirRun run;
+		const bool custom=strafe && run.Prepare(*this,which,YR_B_RUN_DIRECTIONAL)==1;
 		bool fired=false;
 		for (int i=0;i<burst && TarCom;++i) {
-			if (Fire_At(TarCom,which)) fired=true;
-			if (!IsActive || IsInLimbo || Strength<=0) return 1;
+			if (custom ? run.Fire(*this) : Fire_At(TarCom,which)!=nullptr) fired=true;
+			if (custom) { if (!fired) break; }
+			else if (!IsActive || IsInLimbo || Strength<=0) return 1;
 		}
+		if (custom && !run.Finish(fired)) return 1;
 		if (!fired) return 1;
-		if (++DirectionalRounds%(strafe ? 5 : 1)==0 && !CounterAmmo(*this) && Ammo>0 && !--Ammo) return finish();
+		++DirectionalRounds;
+		const bool last=custom ? run.event.data.run.ordinal==run.event.data.run.total : DirectionalRounds%(strafe ? 5 : 1)==0;
+		if (last && (!custom || !(run.event.data.run.flags&YR_B_RUN_SPEND)) &&
+			!CounterAmmo(*this) && Ammo>0) --Ammo;
+		if (!FlightRounds(*this)) return finish();
 		const auto here=PositionCoord.As_Cell();
 		GameExtensions::FlightPath::Point next{};
 		if (!GameExtensions::FlightPath::Next({DirectionalStart.X,DirectionalStart.Y},{exit.X,exit.Y},
 			{here.X,here.Y},{previous.X,previous.Y},1,next) || !Map.In_Radar(Cell(next.x,next.y))) return finish();
 		Assign_Target(&Map[Cell(next.x,next.y)]);
-		return delay;
+		return custom && last && run.delay>=0 ? run.delay : delay;
 	}
 	if (Status==0 && TarCom && TarCom->Is_Techno() && !Class->IsCarryall && !Team && !Airstrike &&
 		!IsALoaner && !SpawnOwner && !IsKamikaze && !DockNowHeadingTo && !HasAnyLink() &&
 		FlightRounds(*this)!=0 && MissionQueue==MISSION_NONE) {
 		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
-		if (cfg && (cfg->flags&YR_ORBIT_ATTACK)) {
+		if (cfg && (cfg->flags&YR_ORBIT_INTERCEPT) && TarCom->Is_Foot() &&
+			AirGuard::Weapon(*this,static_cast<TechnoClass*>(TarCom))>=0) {
+			const Cell base=(OrbitLast.X || OrbitLast.Y) ? Cell(OrbitLast.X,OrbitLast.Y) : PositionCoord.As_Cell();
+			if (Map.In_Radar(base)) {
+				Intercept={};
+				Intercept.manual=true;
+				OrbitLast=base;
+				Assign_Destination(&Map[base],true);
+				QueueMission(MISSION_MOVE,false);
+				return 1;
+			}
+		}
+		if (cfg && (cfg->flags&YR_ORBIT_ATTACK) && !(cfg->flags&YR_ORBIT_INTERCEPT)) {
 			Assign_Destination(TarCom,true);
 			QueueMission(MISSION_MOVE,false);
 			return 1;
@@ -2111,6 +2335,37 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 	};
 
 	int burst;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The DLL advances its saved ordinal only on a confirmed shot. Reuse
+	// the native second-shot state for any further passes.
+	auto runStep=[&](int kind) -> int {
+		using namespace GameExtensions::Battle;
+		if (!Enabled(YR_B_AIR_RUN) || !TarCom) return -1;
+		const int slot=What_Weapon_Should_I_Use(TarCom);
+		AirRun run;
+		if (run.Prepare(*this,slot,kind)!=1) return -1;
+		const auto& step=run.event.data.run;
+		// Fire only the native burst for this point. No scan over future passes.
+		for (int i=0;i<(std::max)(1,step.burst);++i) if (!run.Fire(*this)) break;
+		if (!run.Finish(false)) return 1;
+		if (!run.launched || !TarCom || !FlightRounds(*this)) {
+			Status=RETURN_TO_BASE;
+			IsLockedStraight=false;
+			return 1;
+		}
+		if (GameExtensions::Modules::Movement(*Class,YR_MOVE_ATTACK_SCATTER,1))
+			Map[TarCom->Center_Coord()].Incoming(PositionCoord,true);
+		if (step.ordinal==step.total) {
+			Status=FLY_TO_POSITION;
+			if (run.delay>=0) return run.delay;
+			return int((int64_t(step.range)+4*CELL_LEPTON_W)/(std::max)(1,int(Class->MaxSpeed)));
+		}
+		Status=STRAFE_SHOT2;
+		IsLockedStraight=true;
+		if (kind!=YR_B_RUN_FIRST) Assign_Destination(TarCom,true);
+		return (std::max)(1,int(step.rof));
+	};
+#endif
 
 	switch (Status) {
 		case VALIDATE_AZ:
@@ -2126,7 +2381,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			IsLockedStraight = false;
 			if (IsToSpendAmmo) {
 				IsToSpendAmmo = false;
-				if (!CounterAmmo(*this)) Ammo--;
+				SpendRound(*this);
 			}
 
 			if (TarCom == NULL || FlightRounds(*this) == 0) {
@@ -2144,7 +2399,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		case FLY_TO_POSITION:
 			if (IsToSpendAmmo) {
 				IsToSpendAmmo = false;
-				if (!CounterAmmo(*this)) Ammo--;
+				SpendRound(*this);
 			}
 			IsLockedStraight = false;
 
@@ -2184,6 +2439,9 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			return(1);
 
 		case FIRE_AT_TARGET:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!TarCom && GameExtensions::Battle::Rescan(*this,YR_B_SCAN_ATTACK_LOST)>0) return 1;
+#endif
 			if (TarCom == NULL || FlightRounds(*this) == 0) {
 				Status = RETURN_TO_BASE;
 				return(1);
@@ -2210,7 +2468,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 							if (Is_Fighter()) {
 								Status = FIRE_AT_TARGET;
 							} else {
-								Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+								Status = shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 							}
 						} else {
 							Status = PICK_ATTACK_LOCATION;
@@ -2222,6 +2480,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					break;
 
 				case FIRE_OK:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (GameExtensions::Battle::Enabled(YR_B_AIR_RUN) && Is_Strafe()) {
+						const int delay=runStep(YR_B_RUN_FIRST);
+						if (delay>=0) return delay;
+					}
+#endif
 					IsToSpendAmmo = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					for (burst = 0; TarCom && burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
@@ -2231,7 +2495,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
@@ -2282,7 +2546,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						Status = RETURN_TO_BASE;
 					} else {
 						if (IsCloseEnoughToAttack(TarCom) && !Is_Strafe()) {
-							Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+							Status = shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 						} else {
 							Status = PICK_ATTACK_LOCATION;
 						}
@@ -2295,12 +2559,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				case FIRE_OK:
 					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
 					if (FlightRounds(*this)) {
-						Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+						Status = shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 					} else {
 						Status = RETURN_TO_BASE;
 					}
@@ -2313,7 +2577,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						if (!IsCloseEnoughToAttack(TarCom)) {
 							Status = PICK_ATTACK_LOCATION;
 						} else {
-							Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+							Status = shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 						}
 					}
 					break;
@@ -2344,9 +2608,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					return(1);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
+#endif
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+			if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
@@ -2378,9 +2645,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					return(1);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
+#endif
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+			if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
@@ -2412,9 +2682,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					return(1);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
+#endif
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+			if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
@@ -2433,9 +2706,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				case FIRE_FACING:
 				case FIRE_RANGE:
 				case FIRE_CLOAKED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
+#endif
 					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
@@ -2456,7 +2732,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			if (IsToSpendAmmo) {
 				IsToSpendAmmo = false;
 				if (FlightRounds(*this) > 0) {
-					if (!CounterAmmo(*this)) Ammo--;
+					SpendRound(*this);
 				}
 			}
 
@@ -2482,10 +2758,35 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				return(1);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if ((!TarCom || !FlightRounds(*this)) && MissionQueue==MISSION_NONE && GameExtensions::Units::Deck::Return(*this)) return 1;
+			if (!TarCom && FlightRounds(*this) && !Airstrike && !IsALoaner && !SpawnOwner &&
+				MissionQueue==MISSION_NONE && GameExtensions::FlightPath::For(Class).extended) {
+				if (MegaMissionIsAttackMove() && MegaDestination) {
+					Assign_Destination(MegaDestination,false);
+					QueueMission(MISSION_MOVE,false);
+					return 1;
+				}
+				if (!Team && ArchiveTarget) {
+					Assign_Destination(ArchiveTarget,true);
+					QueueMission(MISSION_GUARD_AREA,false);
+					return 1;
+				}
+			}
+			if (SpawnOwner && !IsKamikaze && !Class->MissileSpawn) {
+				Assign_Destination(SpawnOwner,true);
+				QueueMission(MISSION_MOVE,false);
+				return 1;
+			}
+#endif
 			{
 				IsLockedStraight = false;
 				int edge = House->FUN_0050DA80();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell cell = GameExtensions::Battle::AirEdgeCell(Class, *House, true, edge, this, CELL_NONE);
+#else
 				Cell cell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 				Assign_Destination(&Map[cell], true);
 			}
 			IsReturningFromAttackRun = false;
@@ -2829,6 +3130,7 @@ bool AircraftClass::Cell_Seems_Ok(Cell const & cell, bool strict) const
 int AircraftClass::Do_MISSION_ENTER(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Units::Deck::Enter(*this,NavCom)) return 1;
 	if (GameExtensions::Counters::Slots::Board(*this,NavCom)) return 1;
 #endif
 	enum {
@@ -3056,6 +3358,18 @@ bool DAT_00889ECD;
 // FUNCTION: GAMEMD 0x0041A5C0
 int AircraftClass::Do_MISSION_GUARD(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Get_Height_AGL()>0 && !Team && !Airstrike && !IsALoaner && !SpawnOwner && !IsKamikaze &&
+		!Class->IsCarryall && MissionQueue==MISSION_NONE && !HasAnyLink() && !DockNowHeadingTo && Map.In_Radar(PositionCoord.As_Cell())) {
+		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
+		if (cfg && (cfg->flags&YR_ORBIT_INTERCEPT)) {
+			Assign_Target(nullptr);
+			Assign_Destination(&Map[PositionCoord.As_Cell()],true);
+			QueueMission(MISSION_MOVE,false);
+			return 1;
+		}
+	}
+#endif
 	if (Get_Height_AGL() == Class->GetFlightLevel()) {
 		if (Team) {
 			if (NavCom != NULL) {
@@ -3135,10 +3449,13 @@ int AircraftClass::Do_MISSION_GUARD(void)
 int AircraftClass::Do_MISSION_GUARD_AREA(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsAirportBound && !HasAnyLink() && !DockNowHeadingTo && !Airstrike && !IsALoaner &&
+		!Team && !SpawnOwner && !TarCom && NavCom && NavCom==ArchiveTarget &&
+		GameExtensions::FlightPath::For(Class).Hover()) return 1;
 	if (NavCom && (NavCom->Is_Techno() || Is_Target_Cell(NavCom)) && !Team && !Airstrike &&
 		!IsALoaner && !SpawnOwner && !IsKamikaze && MissionQueue==MISSION_NONE && !HasAnyLink() && !DockNowHeadingTo) {
 		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
-		if (cfg && (cfg->flags&YR_ORBIT_ATTACK)) {
+		if (cfg && (cfg->flags&(YR_ORBIT_ATTACK|YR_ORBIT_INTERCEPT))) {
 			Assign_Target(nullptr);
 			QueueMission(MISSION_MOVE,false);
 			return 1;
@@ -3185,8 +3502,18 @@ FireErrorType AircraftClass::Can_Fire(AbstractClass * target, int which, bool ch
 // FUNCTION: GAMEMD 0x0041AA80
 void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 {
+	auto remember=[&](AbstractClass* target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::FlightPath::For(Class).extended) return;
+#endif
+		Assign_Archive_Target(target);
+	};
 	if (dest != NULL) {
-		if (dest->In_Air()) {
+		if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			dest != SpawnOwner && !(Class->MissileSpawn && GameExtensions::Modules::Movement(*Class, YR_MOVE_TRACE_MISSILE, -1)>=0) &&
+#endif
+			dest->In_Air()) {
 			dest = NULL;
 		} else {
 			if (dest->What_Am_I() == RTTI_BUILDING && (Get_Mission() == MISSION_ENTER || MissionQueue == MISSION_ENTER)) {
@@ -3194,7 +3521,7 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 
 				if (!HasAnyLink()) {
 					if (!destination->HasFreeLink(this)) {
-						Assign_Archive_Target(dest);
+						remember(dest);
 
 						if (destination->Class->IsHelipad) {
 							dest = TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Class->Dock, 0, 0);
@@ -3222,31 +3549,31 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 						if (Transmit_Message(RADIO_DOCKING, (TechnoClass *)dest) != RADIO_ROGER) {
 							Transmit_Message(RADIO_OVER_OUT);
 							if (((BuildingClass *)dest)->Class->IsCanUnitRepair || ((BuildingClass *)dest)->Class->IsCanUnitReload) {
-								Assign_Archive_Target(dest);
+								remember(dest);
 								dest = NULL;
 							}
 						}
 
 						if (destination->Class->IsCanUnitRepair || destination->Class->IsCanUnitReload) {
 							if (NavCom != NULL) {
-								Assign_Archive_Target(NavCom);
+								remember(NavCom);
 							}
 						} else {
-							Assign_Archive_Target(dest);
+							remember(dest);
 						}
 					}
 				} else {
 					TechnoClass * building = Dynamic_Cast<TechnoClass *>(dest);
 					if (building != NULL) {
 						if (!building->HasFreeLink(this)) {
-							Assign_Archive_Target(dest);
+							remember(dest);
 						} else if (!building->ContainsLink(this)) {
 							if (Transmit_Message(RADIO_DOCKING) == RADIO_ROGER) {
 								return;
 							}
 							Transmit_Message(RADIO_OVER_OUT);
 							if (((BuildingClass *)dest)->Class->IsCanUnitRepair || ((BuildingClass *)dest)->Class->IsCanUnitReload) {
-								Assign_Archive_Target(dest);
+								remember(dest);
 								dest = NULL;
 							}
 						}
@@ -3437,6 +3764,7 @@ HRESULT STDMETHODCALLTYPE AircraftClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const HRESULT result = NativeSave::LoadTechnoImage(*this, stream, RTTI_AIRCRAFTTYPE);
 	if (FAILED(result)) return result;
+	if (!Intercept.Valid()) return STG_E_INVALIDHEADER;
 	const HRESULT dock = NativeSave::RequestReference(YR_RAW_LINK(DockNowHeadingTo), RTTI_BUILDING);
 	return FAILED(dock) ? dock : NativeSave::RegisterLoadedTechno(*this);
 #else
@@ -3488,6 +3816,14 @@ void AircraftClass::Compute_CRC(CRCEngine & crc) const
 	crc(unknown_bool_6D1);
 	crc((int)NumParadropsLeft);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Intercept.Sampled || Intercept.manual || Intercept.InPass()) {
+		crc(int(Intercept.Phase)); crc(int(Intercept.Sampled)); crc(int(Intercept.manual)); crc(Intercept.LegFrames);
+		auto point=[&](GameExtensions::Intercept::Point p) { crc(p.X); crc(p.Y); crc(p.Z); };
+		point(Intercept.Previous);
+		if (Intercept.InPass()) {
+			point(Intercept.LegStart); point(Intercept.Exit); point(Intercept.TurnOut); point(Intercept.TurnIn);
+		}
+	}
 	if (OrbitLast.X || OrbitLast.Y) { crc(int(OrbitLast.X)); crc(int(OrbitLast.Y)); crc(int(OrbitReturnPending)); }
 	if (DirectionalExit.X || DirectionalExit.Y) {
 		crc(int(DirectionalExit.X)); crc(int(DirectionalExit.Y));
@@ -3552,12 +3888,23 @@ BOOL STDMETHODCALLTYPE AircraftClass::Is_Loaded(void)
 // FUNCTION: GAMEMD 0x0041B7F0
 LONG STDMETHODCALLTYPE AircraftClass::Is_Strafe(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_ORDER_POLICY)) {
+		const int slot=TarCom ? What_Weapon_Should_I_Use(TarCom) : 0;
+		const auto* info=unsigned(slot)<TechnoTypeClass::MAX_WEAPONS && Is_Valid_Weapon_Index(slot) ? Get_Class_Weapon_Data(slot) : nullptr;
+		const auto* w=info ? info->Weapon : nullptr;
+		const auto* base=Get_Class_Weapon_Data(0);
+		const auto* bullet=base && base->Weapon ? base->Weapon->Bullet : nullptr;
+		if (w && w->Bullet && bullet) return GameExtensions::Battle::OrderRule(YR_B_POLICY_STRAFE,*this,
+			bullet->ROT<=1 && !bullet->IsInvisible,TarCom,w);
+	}
+#endif
 	const WeaponDataStruct * data = Get_Class_Weapon_Data(0);
 	if (data == NULL) {
 		return(false);
 	}
 	WeaponTypeClass *weapon = data->Weapon;
-	if (weapon == NULL) {
+	if (!weapon || !weapon->Bullet) {
 		return(false);
 	}
 	if (weapon->Bullet->ROT > 1) {

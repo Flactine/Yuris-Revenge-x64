@@ -48,7 +48,7 @@ DWORD WINAPI MouseWorker::Run(void* parameter)
     DWORD delay = 0;
     while (WaitForSingleObject(worker.stopEvent, delay) == WAIT_TIMEOUT) {
         worker.poll(worker.context);
-        delay = 16;
+        delay = worker.PollInterval();
     }
     return 0;
 }

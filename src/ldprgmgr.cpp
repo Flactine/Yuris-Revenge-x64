@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/spawn.h"
 #endif
@@ -489,8 +492,13 @@ static Rect Brief_Rect(void)
 #if defined(YR_X64_DX11)
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/loadscreen.h"
+#include "game/extensions/client_presentation.h"
 #include "game/loading_bar.h"
 #include "game/loading_background.h"
+#include "game/yrpp_b2_page.inc"
+#include "globals.h"
+#include "houstype.h"
+namespace GameExtensions::Battle { const wchar_t* ExistingLabel(const char*); }
 #include "palette.h"
 #include "_rules.h"
 #include <memory>
@@ -652,6 +660,42 @@ void LoadProgressMgr::Draw(void)
 		Draw_Shape(*ProgressSurface, *drawer, (ShapeSet*)shape, 0, position, rect, SHAPE_WIN_REL);
 	};
 	fill(rect);
+	auto note = [&](int country) {
+		using namespace GameExtensions::Battle;
+		if (!Enabled(YR_B_UI_OPTION) || !BitFont::Instance) return;
+		const bool observer = Is_Observer();
+		const char* id = !observer && unsigned(country) < unsigned(HouseTypes.Count()) &&
+			HouseTypes[country] ? HouseTypes[country]->Name() : nullptr;
+		const GameExtensions::ConfigView config(map, "");
+		const auto staged = LocalUI::RequestNote(config,id,observer,Session.Type == GAME_NORMAL,
+			LoadBarSHPRect.Width,LoadBarSHPRect.Height);
+		if (!staged.lines) return;
+		const auto* text = ExistingLabel(staged.key);
+		if (!text || !*text || wcsnlen(text,512) >= 512) return;
+		const int width = (std::min)(staged.width,LoadBarSHPRect.Width);
+		const int height = staged.lines == 2 ? 51 : 31;
+		const int inset=GameExtensions::Client::Visual(YR_UI_NOTE_INSET,5,
+			LoadBarSHPRect.Height-height,staged.lines,width,LoadBarSHPRect.Height);
+		Rect panel(LoadBarSHPRect.X+(LoadBarSHPRect.Width-width)/2,
+			LoadBarSHPRect.Y+LoadBarSHPRect.Height-height-inset,width,height);
+		if (panel.X < 0 || panel.Y < 0 || panel.X+width > rect.Width || panel.Y+height > rect.Height) return;
+		const int rgb=GameExtensions::Client::Visual(YR_UI_NOTE_RGB,0xffffff,0xffffff,staged.lines,width);
+		const auto white = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb>>16,(rgb>>8)&255,rgb&255));
+		if (auto* page = PageCapture::For(ProgressSurface)) Page_Box(*page,panel,white);
+		else ProgressSurface->Fill_Rect(rect,panel,white);
+		fill(Rect(panel.X+1,panel.Y+1,width-2,height-2));
+		wchar_t message[512]{};
+		wcsncpy_s(message,text,_TRUNCATE);
+		auto* second = wcschr(message,L'\n');
+		if (second) *second++ = 0;
+		Rect row(panel.X+4,panel.Y+8,width-8,15);
+		FUN_00554280(message,ProgressSurface,&row,white,2);
+		if (staged.lines == 2 && second && *second) {
+			if (auto* end = wcschr(second,L'\n')) *end = 0;
+			row.Y += 20;
+			FUN_00554280(second,ProgressSurface,&row,white,2);
+		}
+	};
 #else
 	ProgressSurface->Fill_Rect(rect, rect, color);
 #endif
@@ -742,7 +786,33 @@ void LoadProgressMgr::Draw(void)
 		if (LoadMessage != NULL) {
 			Fancy_Text_Print_Wide(LoadMessage, ProgressSurface, &rect, &pt, scheme, 0, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR_BReplyV1 layout{sizeof(layout),1};
+		if (LoadBriefing && GameExtensions::Battle::Enabled(YR_B_BRIEFING)) {
+			auto e=GameExtensions::Battle::Event(YR_B_BRIEFING,1);
+			e.kind=low_res ? 640 : 800;
+			e.position={LoadBarSHPRect.X,LoadBarSHPRect.Y,0};
+			e.data.briefing={Scen->UIName,Scen->LSBrief,low_res ? Scen->LS640BriefLocX : Scen->LS800BriefLocX,
+				low_res ? Scen->LS640BriefLocY : Scen->LS800BriefLocY};
+			layout=GameExtensions::Battle::Decide(e);
+		}
+		if (LoadBriefing && layout.value) {
+#else
 		if (LoadBriefing != NULL) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// The string table owns the UTF-16 text throughout this paint.
+			// Combine map, panel and optional provider offsets before narrowing.
+			const auto px=static_cast<long long>(low_res ? Scen->LS640BriefLocX : Scen->LS800BriefLocX)
+				+ LoadBarSHPRect.X + layout.dx;
+			const auto py=static_cast<long long>(low_res ? Scen->LS640BriefLocY : Scen->LS800BriefLocY)
+				+ LoadBarSHPRect.Y + layout.dy;
+			if (px<0 || py<0 || px>=ProgressSurface->Get_Width() || py>=ProgressSurface->Get_Height()) return;
+			pt.X=static_cast<int>(px);
+			pt.Y=static_cast<int>(py);
+			const int wrap=(std::min)(400,ProgressSurface->Get_Width()-pt.X);
+			const wchar_t* buffer=LoadBriefing;
+#else
 			if (low_res) {
 				pt.X = Scen->LS640BriefLocX + LoadBarSHPRect.X;
 				pt.Y = Scen->LS640BriefLocY + LoadBarSHPRect.Y;
@@ -750,18 +820,28 @@ void LoadProgressMgr::Draw(void)
 				pt.X = Scen->LS800BriefLocX + LoadBarSHPRect.X;
 				pt.Y = Scen->LS800BriefLocY + LoadBarSHPRect.Y;
 			}
+			const int wrap=400;
 			wchar_t buffer[2048];
 			wcscpy(buffer, LoadBriefing);
+#endif
 			RGBClass rgb = scheme->HSV;
 			int text_color = DSurface::Build_Hicolor_Pixel(rgb);
 			int width = 0;
 			int height = 0;
-			BitFont::Instance->GetTextDimension(buffer, &width, &height, 400);
+			BitFont::Instance->GetTextDimension(buffer, &width, &height, wrap);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			width=(std::min)(width,wrap);
+			height=(std::min)(height,ProgressSurface->Get_Height()-pt.Y);
+			if (width<=0 || height<=0) return;
+#endif
 			Rect text_rect;
 			text_rect = Rect(pt.X, pt.Y, width, height);
-			FUN_005541C0(buffer, ProgressSurface, pt, 400, 0, false);
+			FUN_005541C0(buffer, ProgressSurface, pt, wrap, 0, false);
 			FUN_00554280(buffer, ProgressSurface, &text_rect, text_color, 0);
 		}
+#if defined(YR_X64_DX11)
+		note(-1);
+#endif
 		return;
 	} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -817,7 +897,8 @@ void LoadProgressMgr::Draw(void)
 #if defined(YR_X64_DX11)
 		// Asset() deliberately accepts SHP only. Keep its stock filename as
 		// fallback for a missing or malformed custom PCX.
-		const char* bitmap = found ? name : (!Is_Observer() ? ui.screen : nullptr);
+		const char* bitmap = found ? name : (!Is_Observer() ? ui.screen :
+			(low_res ? "ls640obs.pcx" : "ls800obs.pcx"));
 		const bool picture = DrawPagePCX(*ProgressSurface, bitmap,
 			FUN_0072A9C0(&LoadBarSHPRect), LoadBarSHPRect);
 		if (!picture && !IsPagePCX(name))
@@ -909,6 +990,9 @@ void LoadProgressMgr::Draw(void)
 		origin = FUN_0072A9C0(&box);
 		FUN_005541C0(loading, ProgressSurface, origin, box.Width, 0, false);
 		FUN_00554280(loading, ProgressSurface, &box, text_color, 0);
+#if defined(YR_X64_DX11)
+		note(country);
+#endif
 	}
 }
 

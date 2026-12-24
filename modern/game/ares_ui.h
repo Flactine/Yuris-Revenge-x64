@@ -67,6 +67,10 @@ bool Yuri(int id);
 const char* Asset(const char* custom, const char* fallback, bool palette = false);
 ThemeType LoadingTheme(const ThemeClass& music, const char* preferred, const char* side);
 const char* Song(const char* custom, const char* fallback);
+#if defined(_WIN64)
+unsigned long long AssetRevision() noexcept;
+void RebindTheaterPalettes();
+#endif
 void ResetAssets();
 void PrepareSide(int id);
 SHPStruct* Banner();

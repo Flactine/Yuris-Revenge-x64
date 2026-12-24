@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/common_lifetime.h"
+#include "game/engine_relations.h"
 #include "examples/active_buildings.h"
 #include "capmgr.h"
 #include "partsys.h"
@@ -257,11 +258,171 @@ void CheckBuilding(HouseClass& from, HouseClass& to)
     GameActive = running;
 }
 
+static void CheckDockTransfer(HouseClass& from, HouseClass& to)
+{
+    struct Dock final : UnitClass {
+        bool accepts = false;
+        int calls = 0;
+        RadioMessageType Transmit_Message(RadioMessageType message, RadioClass* target) override {
+            ++calls;
+            return message == RADIO_HELLO && target && accepts ? RADIO_ROGER : RADIO_NEGATIVE;
+        }
+    } site;
+    site.House = &to;
+    UnitTypeClass type("API_DOCKED");
+    TransferUnit unit;
+    unit.Class = &type;
+    unit.Set_Owner(&from);
+    from.Tracking_Add(&unit);
+    unit.IsTethered = true;
+    Relations::Engine::DockTransfer dock(unit);
+    Check(dock.Capture(&to) && unit.House == &to, "dock transfer captures the registered dependent");
+    unit.IsTethered = site.IsTethered = false;
+    Check(!dock.Reconnect(site, &to) && !site.IsTethered && !unit.IsTethered && site.calls == 1,
+        "rejected radio reply cannot restore a tether");
+    site.accepts = true;
+    Check(dock.Reconnect(site, &to) && site.IsTethered && unit.IsTethered && site.calls == 2,
+        "accepted radio reply restores the original tether on both ends");
+    unit.IsTethered = site.IsTethered = false;
+    Check(unit.Captured(&from, false) && !dock.Reconnect(site, &to) && site.calls == 2,
+        "owner change before relink rejects a stale dock request");
+    Check(TargetTracker.Remove_Index(unit.Fetch_ID()) && TargetTracker.Add_Index(unit.Fetch_ID(), &unit) &&
+        !dock.Capture(&to) && unit.House == &from && !dock.ResolveContact(),
+        "same-address registration reuse invalidates pending dock capture");
+    unit.House->Tracking_Remove(&unit);
+    unit.Class = nullptr;
+    site.House = nullptr;
+}
+
+// Empty infantry have no COM locomotor. Call the real TechnoClass placement
+// (including ObjectClass rollback), stopping short of Foot's locomotor step.
+namespace RiderReturn {
+struct Rider final : InfantryClass {
+    bool accept = false;
+    void Set_Coord(const Coord& at) override { ObjectClass::Set_Coord(at); }
+    bool Mark(MarkType mark) override { return mark != MARK_DOWN || accept; }
+    LayerType In_Which_Layer() const override { return LAYER_NONE; }
+    void UpdateSight(bool, bool, bool, HouseClass*, int) override {}
+    bool Enter_Idle_Mode(bool, bool) override { return true; }
+    bool Ready_To_Next_Mission() const override { return false; }
+    CellClass* Get_Cell_Ptr() const override { return nullptr; }
+    int Risk() const override { return 0; }
+};
+
+struct Probe {
+    TechnoRef ref{};
+    HouseClass *original{}, *carrier{};
+    unsigned hidden{}, returned{};
+    bool consistent = true, queued = false;
+} probe;
+
+bool Counts(const HouseClass& house, const TechnoTypeClass& type, int owned, int active)
+{
+    const auto key = TypeKey::From(type);
+    return Owned(house, key) == owned && Active(house, key) == active &&
+        TriggerCount(house, type) == owned && !Produced(house, key);
+}
+
+bool Matches(const ObjectNotice& notice)
+{
+    return notice.event == ObjectEvent::OwnerChanged && notice.subject.id == probe.ref.id &&
+        notice.subject.registration == probe.ref.registration && notice.subject.generation == probe.ref.generation;
+}
+
+void Observe(const ObjectNotice& notice) noexcept
+{
+    if (!Matches(notice)) return;
+    const auto* p = Resolve(notice.subject).object;
+    if (!p || !p->TClass) { probe.consistent = false; return; }
+    const bool inside = p->IsInLimbo;
+    if (inside) ++probe.hidden;
+    else ++probe.returned;
+    const auto* source = inside ? probe.original : probe.carrier;
+    const auto* target = inside ? probe.carrier : probe.original;
+    probe.consistent &= !DirectWritesAllowed() && !CommandsAllowed() && p->House == target &&
+        notice.ownership == OwnerReason::Dependent && notice.previousOwnerId == source->Fetch_ID() &&
+        notice.ownerId == target->Fetch_ID() && Counts(*source, *p->TClass, 0, 0) &&
+        Counts(*target, *p->TClass, 1, int(!inside));
+}
+
+void QueueOnReturn(const ObjectNotice& notice) noexcept
+{
+    if (!Matches(notice) || notice.ownerId != probe.original->Fetch_ID()) return;
+    probe.queued = !DirectWritesAllowed() && !CommandsAllowed() &&
+        DeferCapture(notice.subject, *probe.carrier, false) == CommandResult::Queued;
+}
+
+void Run(HouseClass& a, HouseClass& b)
+{
+    if (!Engine::CanSave() || !CommandsAllowed() || !DirectWritesAllowed()) {
+        Check(false, "P01 N073 requires an idle simulation command queue");
+        return;
+    }
+    InfantryTypeClass type("P01_RETURN");
+    type.IsSentient = type.DontScore = type.IsInsignificant = false;
+    const auto run = GameActive;
+    const auto sight = Rule->LeptonsPerSightIncrease;
+    Rule->LeptonsPerSightIncrease = 256;
+    ++ScenarioInit;
+    Engine::SimulationBatch batch;
+    const bool local = ObserveObjects(3, Observe);
+    const bool simulation = ObserveSimulationObjects(3, QueueOnReturn);
+    Check(local && simulation, "P01 N073 registered count and deferred observers");
+    auto place = [&](bool revert) {
+        Rider rider;
+        rider.Class = &type;
+        rider.Set_Owner(&a);
+        rider.Strength = 50;
+        rider.IsTechnician = false;
+        rider.IsActive = rider.IsInLimbo = true;
+        a.Tracking_Add(&rider, false);
+        probe = {Reference(rider), &a, &b};
+        // Mirror Sync_Passengers' two policy outcomes on the hidden rider.
+        rider.PassengerOriginalHouse = revert ? &a : nullptr;
+        rider.Transfer_Passenger_Owner(&b);
+        const bool hidden = probe.ref.registration && probe.hidden == 1 && !probe.returned &&
+            probe.consistent && !probe.queued && Counts(a, type, 0, 0) && Counts(b, type, 1, 0);
+        GameActive = true;
+        const Coord at(128, 128, 0);
+        const bool failed = !rider.TechnoClass::Unlimbo(at, DIR_N) && rider.IsInLimbo &&
+            rider.PassengerOriginalHouse == (revert ? &a : nullptr) && rider.House == &b &&
+            !probe.returned && !probe.queued && Counts(a, type, 0, 0) && Counts(b, type, 1, 0);
+        rider.accept = true;
+        const bool placed = rider.TechnoClass::Unlimbo(at, DIR_N);
+        GameActive = run;
+        Check(hidden && failed && placed && !rider.IsInLimbo && !rider.PassengerOriginalHouse &&
+            rider.House == (revert ? &a : &b) && probe.hidden == 1 && probe.returned == unsigned(revert) &&
+            probe.queued == revert && Counts(a, type, revert, revert) && Counts(b, type, !revert, !revert),
+            revert ? "P01 N073 hidden transfer and failed placement retry commit once" :
+                "P01 N073 return disabled leaves one active infantry with captor");
+        if (revert) Check(probe.consistent, "P01 N073 return notice includes active infantry count");
+        if (placed) rider.House->Tracking_Active_Remove(&rider, false);
+        rider.House->Tracking_Remove(&rider);
+        rider.IsInLimbo = true;
+        rider.Class = nullptr;
+    };
+    place(false);
+    place(true);
+    // Only after dispatch: normal destruction retired the registration.
+    const auto retired = Resolve(probe.ref);
+    const auto executed = Engine::DrainCaptures();
+    Check(probe.queued && !retired.object && !executed && Engine::CanSave() &&
+        Counts(a, type, 0, 0) && Counts(b, type, 0, 0),
+        "P01 N073 deferred capture drops the retired rider without charging either owner");
+    if (simulation) Check(StopObservingSimulationObjects(3, QueueOnReturn), "P01 N073 removed deferred observer");
+    if (local) Check(StopObservingObjects(3, Observe), "P01 N073 removed count observer");
+    probe = {};
+    --ScenarioInit;
+    Rule->LeptonsPerSightIncrease = sight;
+}
+}
+
 void CheckTransfers()
 {
     HouseTypeClass fromType("API_FROM"), toType("API_TO");
     HouseClass from(&fromType), to(&toType);
     from.IsHuman = to.IsHuman = true;
+    CheckDockTransfer(from, to);
     BuildingTypeClass tunnel("API_TUNNEL");
     BuildingClass site(&tunnel, &from);
     tunnel.Tunnel.ID = 1;
@@ -295,6 +456,9 @@ void CheckTransfers()
     targetHouse = &from;
     checkedCounts = true;
     CaptureManagerClass controller(&follower, 1, false);
+    // FreeUnit validates the controller's owner link across both callbacks.
+    // Install the same two-way relationship as a native control manager.
+    auto* previousManager = follower.CaptureManager;
     manager = &controller;
     auto* node = new ControlNode;
     node->Unit = &unit;
@@ -303,6 +467,10 @@ void CheckTransfers()
     unit.MindControlledBy = &follower;
     const auto sound = Rule->MindClearedSound;
     Rule->MindClearedSound = -1;
+    Check(!controller.FreeUnit(&unit) && count == 2 && unit.House == &to &&
+        unit.MindControlledBy == &follower && controller.ControlNodes.Count() == 1 &&
+        controller.ControlNodes[0] == node, "ownership detached manager cannot begin release");
+    follower.CaptureManager = &controller;
     Check(controller.FreeUnit(&unit) && count == 3 && checkedCounts && events[2].ownership == OwnerReason::Release &&
         controller.FreeUnit(&unit) && count == 3, "ownership release observes detached controller and restored counts");
     // Simulate only the controller link (no animation assets). Exercise
@@ -325,6 +493,7 @@ void CheckTransfers()
     sourceHouse = &to;
     targetHouse = &from;
     Check(controller.FreeUnit(&unit) && count == 5 && checkedCounts, "ownership release after reacquisition");
+    follower.CaptureManager = previousManager;
     Rule->MindClearedSound = sound;
     sourceHouse = &from;
     targetHouse = &to;
@@ -346,9 +515,12 @@ void CheckTransfers()
     CheckFootCapture<InfantryClass>(from, to, infantry);
     CheckFootCapture<AircraftClass>(from, to, plane);
     CheckBuilding(from, to);
+    Check(StopObservingObjects(2, CheckOwnerNotice) && valid, "ownership snapshots resolve during callback");
+    count = 0;
+    RiderReturn::Run(from, to);
+    Check(valid, "P01 N073 all rider notifications have live registrations until removal");
     Map.Array[0] = saved;
     if (!length) Map.Array.Resize(0);
-    Check(StopObservingObjects(2, CheckOwnerNotice) && valid, "ownership snapshots resolve during callback");
     manager = nullptr;
     sourceHouse = targetHouse = nullptr;
     unit.House->Tracking_Remove(&unit);

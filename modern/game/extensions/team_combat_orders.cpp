@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_combat_orders.h"
+#include "yrpp_b2_followup_access.h"
+#include "yrpp_b2_access.h"
 #include "globals.h"
 #include "_map.h"
 #include "game/common_space.h"
@@ -165,10 +167,28 @@ bool Attack(TeamClass& team, TechnoClass& target)
 
 bool Move(TeamClass& team, FootClass& leader, TechnoClass& target, int distanceCells, int mode)
 {
-    const int64_t distance = distanceCells > 0 ? int64_t(distanceCells)*CELL_LEPTON_W : Rule->CloseEnoughDistance;
+    const int64_t native=distanceCells>0 ? int64_t(distanceCells)*CELL_LEPTON_W : Rule->CloseEnoughDistance;
+    const int replacement=B2::Choose(YR_B2_MOVE_DISTANCE,team.Fetch_ID(),distanceCells,
+        Rule->CloseEnoughDistance,mode,-1,0,INT_MAX);
+    const int64_t distance=replacement<0 ? native : replacement;
     const Cell cell = target.Get_Cell();
     const Coord center(cell);
-    if (mode == 0 && Nearby(leader,center,distance)) return true;
+    if (const auto* p=B2::Team(); p && p->arrived) {
+        // Only subscribers need the whole team's arrival counts before any
+        // order. A cached count would go stale on motion or eligibility changes.
+        int eligible=0,nearby=0;
+        for (auto* unit=team.Get_Member();unit;unit=unit->Member) {
+            if (!Available(*unit) || !unit->Techno_Type_Class() || AircraftBusy(*unit) || LandBlocked(*unit,target)) continue;
+            ++eligible;
+            nearby+=Nearby(*unit,center,distance);
+        }
+        const bool leading=Nearby(leader,center,distance);
+        int32_t done=-1;
+        const bool controlled=p->arrived(mode,leading,nearby,eligible,&done)==1 && unsigned(done)<=1;
+        if (controlled ? done!=0 : mode==0 ? leading : mode==1 ? nearby>0 : nearby==eligible) return true;
+        // A rejected plan has already evaluated the original completion rule.
+        mode=0;
+    } else if (mode == 0 && Nearby(leader,center,distance)) return true;
     // Any member can finish mode 1. Check arrival before issuing orders so
     // the result cannot depend on where that member sits in the team chain.
     if (mode == 1) {

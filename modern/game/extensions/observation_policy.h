@@ -135,6 +135,46 @@ typedef struct YR_ObservationCycleV1 {
     YR_ObservationPolicyV1 base;
     int32_t (__cdecl *mount_cycle)(const YR_MountCycleV1*,int64_t* next_ready);
 } YR_ObservationCycleV1;
+// Optional ABI 1 continuation. Pure, offline, synchronous, no retained
+// pointers. Null or invalid decisions keep the descriptor's old behavior.
+// 'source' is 0 dynamic, -1 innate, -2 occupied cabin or a passenger ID.
+// Never dereference IDs. All frames are relative unless noted.
+typedef struct YR_ObservationPlansV1 {
+    YR_ObservationCycleV1 base;
+    // Reject (0), refresh only (1), or add a layer within the limit (2).
+    // Only a new or dynamic source is offered. Roster identity stays native.
+    int32_t (__cdecl *attach)(const char* effect,const char* recipient,int32_t source,
+        int32_t active_layers,int32_t limit,int32_t duration);
+    // Lower keys run first, ties by registration index. Used on rebuild only.
+    uint32_t (__cdecl *priority)(const char* effect,uint32_t index);
+    // Select rank 0/1 or suppress (-1) for one due layer.
+    int32_t (__cdecl *mount_rank)(const char* effect,int32_t elite,int32_t aboard,uint32_t layer);
+    // Return 0/1 to replace the percentage comparison.
+    int32_t (__cdecl *below)(const YR_LowHealthV1*,int32_t health,int32_t maximum,uint32_t status);
+    // Return 1 with nonnegative grant and period (0 once). Does not change
+    // health-lock cadence. Final progress still goes through advance().
+    int32_t (__cdecl *training)(const char*,int32_t layers,double progress,double* grant,int32_t* period);
+    // Resolve a conflict between two valid weapons on the same rank/slot.
+    int32_t (__cdecl *replace)(const char* effect,int32_t slot,int32_t elite,int32_t current_weapon,
+        int32_t offered_weapon,int64_t current_start,int64_t start,uint64_t current_order,uint64_t order);
+    // Return 1 with chance 0..1 and cooldown >=0. Only host draws randomness.
+    int32_t (__cdecl *evasion)(const char*,int32_t remaining,int32_t health,double* chance,int32_t* cooldown);
+    // Active ticks only. Return 1 with height AGL, absolute phase 0..65535
+    // and pulse 0/1. Host retains expiry, restoration and one tick per frame.
+    int32_t (__cdecl *lift)(const char* warhead,uint32_t age,int32_t base_height,int32_t from_height,
+        uint32_t since_pulse,int32_t* height,uint32_t* phase,int32_t* pulse);
+} YR_ObservationPlansV1;
+// Optional pure synchronous replacement. previous_phase is the saved value,
+// never the legacy precomputed next phase. On success write all active
+// outputs as for lift. On the last tick (done=1) only pulse is consumed.
+// Expired, missing and invalid sources cannot extend a lift or pulse.
+// Return 0 to defer to the active-only legacy method or native expiry.
+typedef struct YR_ObservationStepV1 {
+    YR_ObservationPlansV1 base;
+    int32_t (__cdecl *lift_step)(const char* warhead,uint32_t age,int32_t base_height,
+        int32_t from_height,uint32_t since_pulse,uint32_t previous_phase,int32_t done,
+        int32_t* height,uint32_t* phase,int32_t* pulse);
+} YR_ObservationStepV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

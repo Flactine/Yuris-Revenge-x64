@@ -127,7 +127,13 @@ void Flush()
     if (current) current->Flush();
 }
 
-void Capture_Frame()
+std::uint32_t Outcome()
+{
+    return (PlayerWins ? 1U : 0U) | (PlayerLoses ? 2U : 0U)
+        | (PlayerRestarts ? 4U : 0U) | (PlayerAborts ? 8U : 0U);
+}
+
+void Capture_Frame(std::uint32_t beforeReplayCleanup)
 {
     static TraceOutput output;
     if (!output.file || !Scen) return;
@@ -136,8 +142,7 @@ void Capture_Frame()
     auto writer = batch ? FrameWriter(batch->Next()) : FrameWriter(output.file);
     const int count = Logic.Count();
     const int houseCount = Houses.Count();
-    const std::uint32_t outcome = (PlayerWins ? 1U : 0U) | (PlayerLoses ? 2U : 0U)
-        | (PlayerRestarts ? 4U : 0U) | (PlayerAborts ? 8U : 0U);
+    const auto outcome = beforeReplayCleanup==UINT32_MAX ? Outcome() : beforeReplayCleanup;
     if (!writer.Begin({Frame, ScenarioCRC, Scen->RandomNumber.Diagnostic_State_Hash(),
             static_cast<std::uint32_t>(count), static_cast<std::uint32_t>(houseCount),
             outcome, static_cast<std::uint32_t>(Seed)})) {

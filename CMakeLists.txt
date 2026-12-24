@@ -273,11 +273,26 @@ endif()
 add_subdirectory(modern/persistence)
 if(BUILD_TESTING)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        # One VS graph per batch. These explicit targets only build local
+        # fixtures and never opt either neighbouring extension into the build.
+        add_custom_target(yrpp_dev_a)
+        add_dependencies(yrpp_dev_a yr_game_x64 yrpp_a_check yrpp_a_peer)
+        add_custom_target(yrpp_dev_b)
+        add_dependencies(yrpp_dev_b yr_game_x64 yrpp_b_check yrpp_b_native_peer yrpp_b_refs_peer)
+        add_custom_target(yrpp_dev_joint)
+        add_dependencies(yrpp_dev_joint yrpp_dev_a yrpp_b_native_peer yrpp_b_refs_peer
+            yrpp_sync_check yr_swizzle_check yr_team_production_check yr_save_file_check)
+
         add_subdirectory(modern/display/voxel-check)
         add_executable(yrpp_sdk_check modern/game/yrpp_sdk_test.cpp)
         target_compile_features(yrpp_sdk_check PRIVATE cxx_std_20)
         target_include_directories(yrpp_sdk_check PRIVATE modern/game/extensions)
         add_test(NAME yrpp_sdk_check COMMAND yrpp_sdk_check)
+        add_executable(yrpp_catalog_check modern/game/yrpp_catalog_check.cpp)
+        target_compile_features(yrpp_catalog_check PRIVATE cxx_std_20)
+        target_include_directories(yrpp_catalog_check PRIVATE modern/game/extensions)
+        target_compile_options(yrpp_catalog_check PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/bigobj>)
+        add_test(NAME yrpp_catalog_check COMMAND yrpp_catalog_check)
 
         if(FFmpeg_ROOT)
             # Run manually with a local BIK or an archive and byte offset.

@@ -36,7 +36,13 @@ class ScriptClass : public AbstractClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int Current_Line() const { return CurrentLineNumber; }
 		ScriptTypeClass* Current_Type() const { return Class; }
-		void Switch_Type(ScriptTypeClass* type, int line) { Class = type; CurrentLineNumber = line; }
+		void Switch_Type(ScriptTypeClass* type, int line) {
+			// A call or return can reuse the same storage, type and line in
+			// one tick. Invalidate snapshots from the previous activation.
+			Create_ID();
+			Class = type;
+			CurrentLineNumber = line;
+		}
 #endif
 		bool Stop_Script(void);
 		bool Set_Line(int linenum);

@@ -16,6 +16,29 @@ static void CheckMapActions(HouseClass& player)
     const auto mode = Session.Type;
     const bool redeploy = Session.Options.MCVRedeploy;
     Session.Type = GAME_NORMAL;
+    {
+        CCINIClass base,overlay;
+        auto* previous=RuleINI;
+        RuleINI=&base;
+        Session.Options.MCVRedeploy=true;
+        GameExtensions::MapRules::ConfigureRedeploy(&overlay,false);
+        Verify(!Session.Options.MCVRedeploy,"A012 campaign redeploy defaults off independently of lobby settings");
+        base.Put_String("Basic","MCVRedeploys","yes");
+        GameExtensions::MapRules::ConfigureRedeploy(&overlay,false);
+        Verify(Session.Options.MCVRedeploy,"A012 campaign inherits an explicit Basic setting");
+        overlay.Put_String("Basic","MCVRedeploys","no");
+        GameExtensions::MapRules::ConfigureRedeploy(&overlay,false);
+        Verify(!Session.Options.MCVRedeploy,"A012 explicit map no overrides campaign rules");
+        Session.Type=GAME_SKIRMISH;
+        Session.Options.MCVRedeploy=true;
+        GameExtensions::MapRules::ConfigureRedeploy(&overlay,false);
+        Verify(Session.Options.MCVRedeploy,"A012 skirmish retains its lobby setting");
+        Session.Type=GAME_NORMAL;
+        RuleINI=previous;
+        GameExtensions::MapRules::ConfigureRedeploy(&overlay,true);
+        Verify(Session.Options.MCVRedeploy,"A012 restored 510 toggle survives contrary map settings");
+        Session.Options.MCVRedeploy=redeploy;
+    }
     char data[] = "4,510,0,0,-1,0,0,0,A,511,-10,P5YARD,0,0,0,0,H,512,0,0,1,0,0,0,A,611,4,P5%1.map,0,0,0,0,A";
     char original[256]{}, encoded[256]{};
     strcpy_s(original, data + 2);
@@ -59,6 +82,15 @@ static void CheckMapActions(HouseClass& player)
         Verify(run(pack) && yard.CurrentMission == MISSION_GUARD && !yard.ArchiveTarget &&
             run(toggle) && Session.Options.MCVRedeploy, "510 enables a previously blocked yard");
         Verify(before != GameExtensions::MapRules::SyncWord(), "510 changes the live simulation checksum");
+        const bool control=player.IsPlayerControl;
+        player.IsPlayerControl=true;
+        yard.ArchiveTarget=&tile;
+        Verify(yard.Can_Be_Undeployed(),"D102 live campaign setting also enables a player-issued pack order");
+        Session.Options.MCVRedeploy=false;
+        Verify(!yard.Can_Be_Undeployed(),"D102 same yard refuses new player orders after disabling the setting");
+        Session.Options.MCVRedeploy=true;
+        yard.ArchiveTarget=nullptr;
+        player.IsPlayerControl=control;
         pack.EffectLocation = WAYPT_COUNT;
         Verify(run(pack) && !yard.ArchiveTarget, "511 rejects an invalid waypoint");
         pack.EffectLocation = 7;

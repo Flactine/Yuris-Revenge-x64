@@ -5,6 +5,10 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "session.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #endif
 #include "ftimer.h"
@@ -27,6 +31,7 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "weapon.h"
+#include "houstype.h"
 #include "persiststream.h"
 #include "shapeset.h"
 #endif
@@ -99,6 +104,9 @@ BombClass::BombClass(void) :
 // FUNCTION: GAMEMD 0x00438670
 BombClass::~BombClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::BombLease::Release(this);
+#endif
 	Audio.FUN_00405C00();
 	Bombs.Delete(this);
 }
@@ -109,11 +117,46 @@ BombClass::BombClass(NoInitClass const & x) :
 {
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+YR_BEventV1 BombQuery(const BombClass& bomb,unsigned stage,int kind,int original)
+{
+	auto e=GameExtensions::Battle::Native(stage,original,bomb.OwnerHouse,bomb.Owner,bomb.Target);
+	e.kind=kind;
+	e.instance=bomb.Fetch_ID();
+	e.type_index=bomb.SourceWeapon ? bomb.SourceWeapon->Fetch_ID() : -1;
+	e.data.scene.type_name=bomb.SourceWeapon ? bomb.SourceWeapon->Name() : nullptr;
+	if (stage==YR_B_BOMB_MARKER) e.data.scene.observer=Session.MultiplayerObserver;
+	return e;
+}
+
+bool MarkerOwner(const HouseClass* owner,int mask)
+{
+	if (!owner) return false;
+	if (mask<0) return owner->Is_Player_Control();
+	if (!PlayerPtr) return false;
+	if (owner==PlayerPtr) return mask&YR_B_MARK_SELF;
+	if (owner->Class && !_stricmp(owner->Class->Name(),"Neutral")) return mask&YR_B_MARK_NEUTRAL;
+	return mask&(owner->Is_Ally(PlayerPtr) ? YR_B_MARK_ALLY : YR_B_MARK_ENEMY);
+}
+}
+bool GameExtensions::Battle::BombCenter(const ObjectClass& target,bool local) noexcept
+{
+	const auto stage=local ? YR_B_BOMB_MARKER : YR_B_BOMB_CENTER;
+	const auto* b=target.AttachedBomb;
+	return b && Enabled(stage) && !b->Harmless && b->Target==&target && !target.IsInLimbo &&
+		Reduce(BombQuery(*b,stage,1,0),0,1)!=0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00438720
 void BombClass::Detonate(void)
 {
 	if (Target != NULL && !Harmless) {
 		bool limbo = Target->IsInLimbo;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool center=Target->AttachedBomb==this && GameExtensions::Battle::BombCenter(*Target,false);
+#endif
 		Target->AttachedBomb = NULL;
 		if (limbo) {
 			Target->BombVisible = false;
@@ -123,6 +166,7 @@ void BombClass::Detonate(void)
 			Harmless = true;
 			Coord coord = Target->Position;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (center) coord=Target->Center_Coord();
 			auto const *settings = SourceWeapon ? &SourceWeapon->Ivan : nullptr;
 			int damage = settings && settings->Damage != INT_MIN ? settings->Damage : Rule->IvanDamage;
 			auto *wh = settings && settings->Warhead ? settings->Warhead : Rule->IvanWarhead;
@@ -323,10 +367,19 @@ void BombListClass::Update(void)
 
 	for (int k = Bombs.Count() - 1; k >= 0; k--) {
 		BombClass * bomb = Bombs[k];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!bomb || !bomb->Target || bomb->Harmless || bomb->Target->AttachedBomb!=bomb) continue;
+#endif
 		bool wasvisible = bomb->Target->BombVisible;
 		bool visible = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (bomb->OwnerHouse && bomb->OwnerHouse->Is_Player_Control()) {
+		using namespace GameExtensions::Battle;
+		// Query once per bomb on the existing 46-tick visibility pass.
+		// Only the native detector index can cover changing ranges and houses.
+		const int mask=Enabled(YR_B_BOMB_MARKER) ? Reduce(BombQuery(*bomb,YR_B_BOMB_MARKER,0,-1),-1,15) : -1;
+		if (bomb->Target->IsInLimbo || (!mask && !Session.MultiplayerObserver)) {
+			visible=false;
+		} else if ((mask>=0 && Session.MultiplayerObserver) || MarkerOwner(bomb->OwnerHouse,mask)) {
 #else
 		if (bomb->OwnerHouse->Is_Player_Control()) {
 #endif
@@ -334,6 +387,17 @@ void BombListClass::Update(void)
 		} else {
 			for (int d = 0; d < Detectors.Count(); d++) {
 				TechnoClass * detector = Detectors[d];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!detector || !detector->IsActive || detector->IsInLimbo || detector->Strength<=0 ||
+					!detector->TClass || !MarkerOwner(detector->House,mask)) continue;
+				const int sight=detector->TClass->BombSight;
+				if (sight<=0) continue;
+				const Coord diff=mask<0 ? detector->Center_Coord()-bomb->Target->Center_Coord() :
+					detector->Position-bomb->Target->Position;
+				const double distance2=double(diff.X)*diff.X+double(diff.Y)*diff.Y+double(diff.Z)*diff.Z;
+				const double radius=double(sight)*256;
+				visible=mask<0 ? distance2<radius*radius : distance2<=radius*radius;
+#else
 				if (detector->Owner_HouseClass()->Is_Player_Control()) {
 					Coord diff = detector->Center_Coord() - bomb->Target->Center_Coord();
 					int dist = (int)fastmath::sqrt((double)diff.X * diff.X + (double)diff.Y * diff.Y + (double)diff.Z * diff.Z);
@@ -341,6 +405,7 @@ void BombListClass::Update(void)
 						visible = true;
 					}
 				}
+#endif
 				if (visible) break;
 			}
 		}

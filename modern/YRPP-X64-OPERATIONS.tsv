@@ -1,0 +1,103 @@
+﻿方案号	责任方	能力	服务	成员	声明核对	公开表	原生入口或责任方引用	历史关联编号
+B01	H	施加效果	yr.effect.commands	attach	已核对表声明	scenario_commands_api.h#YR_EffectCommandsV1	H/src/startup.cpp:709	I001 K13.3 N001
+B02	H	按类型或组移除	yr.effect.commands	detach	已核对表声明	scenario_commands_api.h#YR_EffectCommandsV1	H/src/startup.cpp:709	I002 I003 N001
+B03	H	实例移交	yr.effect.commands	transfer	已核对表声明	scenario_commands_api.h#YR_EffectCommandsV1	H/src/startup.cpp:709	I004 K7.5 K10.1 N001
+B04	H	读局部或全局变量	yr.scenario.variables	read	已核对表声明	scenario_commands_api.h#YR_ScenarioVariablesV1	H/src/startup.cpp:711	I008 I010
+B05	H	写局部或全局变量	yr.scenario.variables	write	已核对表声明	scenario_commands_api.h#YR_ScenarioVariablesV1	H/src/startup.cpp:711	I009 I011
+B06	H	生效效果摘要	yr.techno.reader	read_effect_summary	已核对表声明	techno_ref_api.h#YR_TechnoReaderV1	H/src/startup.cpp:705	X102
+B07	H	类型说明与飞行属性	yr.techno.reader	read_type_info	已核对表声明	techno_ref_api.h#YR_TechnoReaderV1	H/src/startup.cpp:705	X102
+B08	K	动画与生成结果	yr.achievement.record	observe_spawn	已核对表声明	achievement.h#YR_AchievementSpawnV1	K/Telescope-x64/src/plugin.cpp:366	X102
+K01	K	按来源授予和撤销建造权	yr.counter.policy	build_permission	已核对表声明	counter_policy.h#YR_CounterPermissionV1	K/Telescope-x64/src/plugin.cpp:361	K12.1 K13.3
+K02	K	平台承重与高度规则	yr.environment.effects	surface_limits	已核对表声明	environment_policy.h#YR_EnvironmentSurfaceV1	K/Telescope-x64/src/plugin.cpp:367	K14.1
+K03	K	插件订单与宿主槽绑定	yr.production.dispatch	bind_upgrade	已核对表声明	production_dispatch.h#YR_DispatchUpgradeV1	K/Telescope-x64/src/plugin.cpp:379	K5.3 K5.5 K5.4
+K04	K	协议奖励交付规则	yr.counter.policy	delivery_rule	已核对表声明	counter_policy.h#YR_CounterDeliveryV1	K/Telescope-x64/src/plugin.cpp:361	K13.2 K13.5 K13.6 K13.3
+K05	K	挂载层发射周期	yr.observation.policy	mount_cycle	已核对表声明	observation_policy.h#YR_ObservationCycleV1	K/Telescope-x64/src/plugin.cpp:368	K8.11 K9.2 K10.9
+K06	K	计数事件上下文	yr.counter.policy	apply	已核对表声明	counter_policy.h#YR_CounterPolicyV1	K/Telescope-x64/src/plugin.cpp:361	K10.11 K10.12 K10.2 K10.10 K10.6 K10.9
+K07	K	载运与驻军规则	yr.unit.policy	traits	已核对表声明	unit_policy.h#YR_UnitPolicyV1	K/Telescope-x64/src/plugin.cpp:373	K4.1 K6.3 K7.1 K7.2 K7.3
+K08	K	变身与继承条件	yr.unit.policy	gift	已核对表声明	unit_policy.h#YR_UnitPolicyV1	K/Telescope-x64/src/plugin.cpp:373	K7.5
+K09	K	容量与心控贡献	yr.counter.policy	slots	已核对表声明	counter_policy.h#YR_CounterPolicyV1	K/Telescope-x64/src/plugin.cpp:361	K10.13 K10.14
+K10	K	完成控制的转交	yr.unit.policy	handoff	已核对表声明	unit_policy.h#YR_UnitPolicyV1	K/Telescope-x64/src/plugin.cpp:373	K7.6
+K11	K	现有资源及显示事件	yr.counter.policy	apply	已核对表声明	counter_policy.h#YR_CounterPolicyV1	K/Telescope-x64/src/plugin.cpp:361	K10.3 K10.4 K10.7 K10.8
+K12	K	协议入口	Kaleidoscope.HUD	protocol_status/open_protocol	已核对表声明	companion_ui.h#KaleidoscopeHudV1	K/Telescope-x64/src/plugin.cpp:357	K13.2 X130
+K13	H	观战视野与雷达历史	'-	vision	宿主原生操作		H/modern/game/extensions/observer_sidebar.inc:282 Shade	K3.4 F108 X138 N155 N158
+K14	H	落点预览与提交	'-	placement	宿主原生操作		H/modern/game/extensions/placing.cpp:427 Preview	K4.2 K5.4 U009
+K15	H	换乘与回滚	'-	cargo	宿主原生操作		H/modern/game/extensions/team_load.cpp:113 Enter	K4.1 K7.5 K10.13 X089 N094 N073 F113 X122
+K16	H	通行与占位失效	'-	surface	宿主原生操作		H/src/cell.cpp:3345 CellClass::Recalc_Passability	N017 K14.1
+K17	H	编队、部署与选择输入	'-	command	宿主原生操作		H/modern/game/extensions/deployment_selection.h:7 UpgradeDeployMove	K4.3 K4.2
+K18	K	资源与阵营重载	yr.loose.assets	begin/read	已核对表声明	loose_assets.h#YR_ArchiveAssetsV1	K/Telescope-x64/src/plugin.cpp:364	K1.3 K3.5 K3.7
+K19	K	简报变量	yr.brief	text	已核对表声明	brief.h#YR_BriefV1	K/Telescope-x64/src/plugin.cpp:397	K2.8
+K20	K	光照与投影	yr.environment.effects	mix/trace	已核对表声明	environment_policy.h#YR_EnvironmentV1	K/Telescope-x64/src/plugin.cpp:367	K14.2 K14.3
+K21	K	血条及盾条	yr.health_bar	style/shield	已核对表声明	health_bar.h#YR_HealthBarV1 health_bar.h#YR_ShieldStylesV1	K/Telescope-x64/src/plugin.cpp:360	K2.6
+K22	K	核心运输和附属建筑	yr.construction.core	plan	已核对表声明	core_policy.h#YR_CorePolicyV1	K/Telescope-x64/src/plugin.cpp:383	K5.4 K5.5
+K23	K	航空增援路线	yr.super.action	air_route	已核对表声明	super_action.h#YR_SuperRouteV1	K/Telescope-x64/src/plugin.cpp:376	K12.3
+K24	K	选厂侧栏换肤	yr.sidebar.yard_skin	request/frame	已核对表声明	yard_skin.h#YR_YardSkinV1	K/Telescope-x64/src/plugin.cpp:358	K3.7 K1.3
+K25	H	状态冻结与转属	'-	effect_lifetime	宿主原生操作		H/modern/game/extensions/effect_commands.inc:130 CommandTransfer	K9.1 K10.1
+P01	P	盾护甲与供电	yr.shield.policy	bind_defense	已核对表声明	phobos_rule_views.h#PhobosShieldRulesV1	P/src/sidebar.cpp:447	N005 X100 K2.6
+P02	H	破盾与效果触发	'-	map_event	宿主原生操作		H/modern/game/extensions/shields.inc:144 Damage	A074 A077
+P03	P	效果生命周期与绑定	phobos.attach_effect	rule/binding	已核对表声明	attach_effect.h#YR_AttachEffectV1	P/src/sidebar.cpp:422	N001 N160 X014 X030 X060 X061 X063 X084 X085 X107 X062
+P04	P	方向装甲	yr.directional.armor	damage	已核对表声明	directional_armor.h#YR_DirectionalArmorV1	P/src/sidebar.cpp:448	N126
+P05	P	拦截武器	phobos.interceptor	weapon	已核对表声明	interceptor_policy.h#YR_InterceptorV1	P/src/sidebar.cpp:423	N037
+P06	P	作战与索敌属性	Phobos.TechnoPolicy	combat_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F054 F063 F102 F136 F150 F185 N035 N067 N075 N091 N113 N118 M006 N136 N175 X015 X054 X055 X056 X058 X161 F014 F111
+P07	P	出生与状态转换	Phobos.TechnoPolicy	life_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F065 F077 F089 F161 F163 F173 F180 N070 N071 N077 N078 N087 N096 N097 N122 N164 N166 N167 X020 X021 N112 F184 N099
+P08	P	移动参数	Phobos.TechnoPolicy	movement_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F001 F032 F033 F079 F107 F115 F125 F126 F127 F134 F021 F037 F051 F157 F162 N034 N065 N123 N129 N178 N179 X006 X011 X022 X023 X047 X048 X049 X050 X051
+P09	P	载具与乘员策略	Phobos.TechnoPolicy	transport_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F074 F113 F117 F158 F182 N032 N072 N073 N081 N084 N094 N121 X032 X122
+P10	P	武器挂点与弹仓	Phobos.TechnoPolicy	mount_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F066 F097 F153 F165 F168 F190 N027 N090 N092 N093 N100 N109 N110 N111 N114 N130 N131 N132 N182 U034 X012 X016 X118
+P11	P	子机与甲板	Phobos.TechnoPolicy	spawn_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F128 N069 N082 N095 N105 X007 X025 X029
+P12	P	设施与经济属性	Phobos.TechnoPolicy	facility_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F011 F024 F056 F061 F072 F075 F098 F130 N013 N021 N104 N117 X035 F152 F160 X149
+P13	P	电厂增幅	yr.power.enhancer	adjust	已核对表声明	power_enhancer.h#YR_PowerEnhancerV1	P/src/sidebar.cpp:449	N020
+P14	P	工厂出口与订单	Phobos.TechnoPolicy	factory_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F057 F069 F070 F112 N015 N019 N156 X027 X034 X040 X096 X171
+P15	P	地基及部署形态	Phobos.ExtendedBuildingPlacing	placement_rules	已核对表声明	phobos_rule_views.h#PhobosSiteRulesV1	P/src/sidebar.cpp:452	F071 F140 N016 N024 X041 X044
+P16	P	自动放置	Phobos.ExtendedBuildingPlacing	decide	已核对表声明	placing_api.h#PhobosPlacingAutoV1	P/src/sidebar.cpp:452	N025 X120
+P17	P	建造限制组	Phobos.BuildLimits	blocked	已核对表声明	build_limits_api.h#PhobosBuildLimitsV1	P/src/sidebar.cpp:439	N076
+P18	P	增援与机场出口	Phobos.AirportExit	distance/configure	已核对表声明	airport_exit.h#PhobosAircraftEntryV1 airport_exit.h#PhobosAirportExitV1	P/src/sidebar.cpp:424	F038 F051
+P19	P	逐武器发射参数	Phobos.TechnoPolicy	fire_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F073 F192 N051 N063 N169 N170 N171 N174 N176 N177 N181 N184
+P20	P	弹头受击与修正	Phobos.TechnoPolicy	damage_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F106 F149 F171 F176 F178 F183 N133 N134 N137 N141 N142 N143 N144 N147 N152 N154 N162 X068 X071 F007 F120
+P21	P	命中后动作	Phobos.TechnoPolicy	impact_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F181 N138 N139 N145 N146 N148 N149 N150 N151 N153 N157 N159 N161 N163 X037 X064 X067 X070 X148 N135 X069 F174
+P22	P	弹道及运动参数	yr.projectile.rules	trajectory	已核对表声明	phase3_rules_api.h#YR_ProjectileRulesV1	P/src/sidebar.cpp:456	F085 F086 F087 F091 F092 N006 N042 N043 N044 N045 N046 N047 N048 N050 X077
+P23	P	弹体时序与载荷	yr.projectile.rules	payload	已核对表声明	phase3_rules_api.h#YR_ProjectileRulesV1	P/src/sidebar.cpp:456	N038 N039 N040 N041 X078
+P24	P	超武投送及目标	yr.super.rules	delivery	已核对表声明	phase3_rules_api.h#YR_SuperRulesV1	P/src/sidebar.cpp:457	A085 F004 F028 F093 F094 F099 F101 F118 F124 N056 N059 N173 N053
+P25	P	父子单位关系	Phobos.TechnoPolicy	attachment_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	N002 X098
+P26	P	单位侦测与雷达	Phobos.TechnoPolicy	visibility_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F131 X008 N083
+P27	P	全局规则	yr.world.rules	scenario	已核对表声明	phase3_rules_api.h#YR_WorldRulesV1	P/src/sidebar.cpp:458	F002 F022 F026 F027 F044 F049 F143 F147 F187 A009 N180 N185
+P28	P	地形对象规则	yr.world.rules	terrain	已核对表声明	phase3_rules_api.h#YR_WorldRulesV1	P/src/sidebar.cpp:458	F141 F142 F145 N017 N120 X139 X140
+P29	P	覆盖物规则	yr.world.rules	overlay	已核对表声明	phase3_rules_api.h#YR_WorldRulesV1	P/src/sidebar.cpp:458	F081 F148 X139 X140
+P30	P	控制与所属关系	Phobos.TechnoPolicy	relation_rules	已核对表声明	phobos_rule_views.h#PhobosTypeRulesV1	P/src/sidebar.cpp:450	F058 X119 X093
+A01	P	脚本选敌与移动	Phobos.TeamCombat	plan/score	已核对表声明	team_combat_api.h#PhobosTeamCombatV1	P/src/sidebar.cpp:436	A018 A019 X091
+A02	P	登载脚本	Phobos.TeamLoad	step	已核对表声明	team_load_api.h#PhobosTeamLoadV1	P/src/sidebar.cpp:431	A024 X122
+A03	K	吊运协商	Kaleidoscope.CarryallBoarding	request	有声明，未见发布方引用	team_load_api.h#YR_CarryallBoardingV1		A049 X089
+A04	H	命令与任务处理	'-	orders	宿主原生操作		H/modern/game/extensions/team_orders.cpp:90 Issue	A087 F016 F035 N064 X026 X033 X038 X045 X053 X088 X090 X095 X165
+A05	P	触发与调度条件	Phobos.AIConditions	trigger_rules	已核对表声明	phobos_rule_views.h#PhobosTriggerRulesV1	P/src/sidebar.cpp:434	X147 X151
+A06	P	基地与产线规划	yr.ai.planning	base_rules	已核对表声明	phase3_rules_api.h#YR_AIPlanningV1	P/src/sidebar.cpp:459	A005 A007 F050 N012 N068 X087 X094 X145 X146 X159 X170
+A07	P	任务身份与仲裁	yr.ai.planning	task_budget	已核对表声明	phase3_rules_api.h#YR_AIPlanningV1	P/src/sidebar.cpp:459	A001 X153 X154
+A08	P	支援与驻防	yr.ai.planning	support_rules	已核对表声明	phase3_rules_api.h#YR_AIPlanningV1	P/src/sidebar.cpp:459	A004 X150 X155 X157 X158 X162 X163
+A09	H	招募身份原生合并	'-	SameRecruit	宿主原生操作		H/modern/game/extensions/rules_session.cpp:465 SameRecruit	F096
+A10	H	变量输出	'-	variables	宿主原生操作		H/modern/game/extensions/simulation_bridge.cpp:137 ReadVariable	M008 U027
+A11	H	调试与存档显示	'-	session	宿主原生操作		H/modern/game/extensions/mission_actions.cpp:43 MaySave	E003 M004 M005 U025 U026
+V01	P	单位及建筑美术	yr.art.rules	type_art	已核对表声明	phase3_rules_api.h#YR_ArtRulesV1	P/src/sidebar.cpp:460	F010 F015 F017 F018 F029 F052 F053 F055 F060 F067 F100 F109 F110 F137 F138 F164 F166 F193 F195 N007 N022 N028 N031 N033 N079 N106 N124 N125 X001 X002 X003 X080 X114 X132 N140
+V02	P	动画与残骸	yr.art.rules	animation	已核对表声明	phase3_rules_api.h#YR_ArtRulesV1	P/src/sidebar.cpp:460	F039 F041 F043 F045 F046 F047 F048 F116 F144 F159 F169 F170 F175 F177 F186 M012 N010 X005 X081 X082 X083 X125
+V03	P	粒子及尾迹	yr.art.rules	particle	已核对表声明	phase3_rules_api.h#YR_ArtRulesV1	P/src/sidebar.cpp:460	F082 F083 F105 N004 X097
+V04	P	射线及开火表现	yr.art.rules	beam	已核对表声明	phase3_rules_api.h#YR_ArtRulesV1	P/src/sidebar.cpp:460	F191 F196 F197 F198 F199 F200 N168 N183
+V05	P	音效及语音	yr.art.rules	audio	已核对表声明	phase3_rules_api.h#YR_ArtRulesV1	P/src/sidebar.cpp:460	F031 F068 F119 N011 N052 N062 N085 N101 N107 N115 U055 X124 X137
+V06	P	局部光照与天气	yr.art.rules	scene	已核对表声明	phase3_rules_api.h#YR_ArtRulesV1	P/src/sidebar.cpp:460	E001 E002 F008 F023 U018 X126
+V07	P	界面样式	Phobos.HUD	display_options	已核对表声明	phobos_rule_views.h#PhobosHudRulesV1	P/src/sidebar.cpp:461	F019 F104 F129 U003 U005 U007 U012 U013 U021 U023 U040 U046 U052 U063 X042 X109 U056 X110 X111 X112 X128 X144
+V08	P	操作与快捷键	Phobos.HUD	input_options	已核对表声明	phobos_rule_views.h#PhobosHudRulesV1	P/src/sidebar.cpp:461	F003 F006 U017 U024 U028 U029 U030 U033 U034 U035 U036 U038 U039 U042 U043 X115 X116 X117 X121 U008 N098
+V09	P	生产切页	Phobos.HUD	factory_page	已核对表声明	companion_ui.h#PhobosFactoryHudV1	P/src/sidebar.cpp:461	U022
+V10	P	超武页签	Phobos.SWSidebar	layout	已核对表声明	sw_sidebar_api.h#PhobosSWBarV1	P/src/sidebar.cpp:427	N057
+V11	P	提示与说明	Phobos.Tooltips	format	已核对表声明	tooltip_api.h#PhobosTooltipV1	P/src/sidebar.cpp:428	U048 U057
+V12	P	选择条目与载员	Phobos.SelectedDisplay	entry_style	已核对表声明	phobos_rule_views.h#PhobosEntryRulesV1	P/src/sidebar.cpp:425	X103 X104 X105 X108
+V13	H	本地文本、数字及计时	'-	text	宿主原生操作		H/modern/game/extensions/selected_display.cpp:304 Text	U010 U011 U014 U016 U019 U037 U047 M003 X113
+V14	H	视野边界	'-	reveal	宿主原生操作		H/src/display.cpp:889 DisplayClass::RevealFogShroud	F064
+W01	H	创建控件	yr.ui.controls	create	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W02	H	打开根控件	yr.ui.controls	open	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W03	H	关闭与释放	yr.ui.controls	close	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W04	H	调整控件树	yr.ui.controls	set_parent	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W05	H	更新通用外观	yr.ui.controls	set_view	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W06	H	内容与提示	yr.ui.controls	set_text	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W07	H	控件皮肤	yr.ui.controls	set_skin	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W08	H	输入事件绑定	yr.ui.controls	bind_input	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W09	H	主动触发按钮	yr.ui.controls	activate	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W10	H	勾选状态	yr.ui.controls	set_checked	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W11	H	布局与网格	yr.ui.controls	layout	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W12	H	切换页面	yr.ui.controls	select_page	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W13	H	分页快照	yr.ui.controls	page_info	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143
+W14	H	刷新列表	yr.ui.controls	refresh	已核对表声明	controls_api.h#YR_ControlsV1	H/modern/game/extensions/extension_host.cpp:207	X143

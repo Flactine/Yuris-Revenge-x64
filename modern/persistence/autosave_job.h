@@ -8,6 +8,7 @@
 #include "client_save.h"
 #include "policy_block.h"
 #include "line_snapshot.h"
+#include "module_snapshot.h"
 #include "game/save_cost.h"
 #include "game/autosave.h"
 #include <emmintrin.h>
@@ -219,9 +220,16 @@ public:
 };
 
 // Captured on the simulation thread. The writer owns only value snapshots.
+struct AutoSaveSidecar {
+    virtual ~AutoSaveSidecar() = default;
+    virtual void Publish() noexcept = 0;
+};
+
 struct AutoSaveState {
+    std::unique_ptr<AutoSaveSidecar> sidecar;
     PolicyBlock policy;
     LineSnapshot lines;
+    ModuleSnapshot modules;
     ClientSave client;
     std::unique_ptr<AutoSaveCheckpoint> checkpoint;
 };
@@ -249,7 +257,7 @@ class AutoSaveJob {
         timer.Next(FileStage::Metadata);
         if (FAILED(info.Save(storage))) return false;
         timer.Next(FileStage::LinkStream);
-        if (!state->policy.Write(storage) || !state->lines.Write(storage) || !state->client.Write(storage)) return false;
+        if (!state->policy.Write(storage) || !state->modules.Write(storage) || !state->lines.Write(storage) || !state->client.Write(storage)) return false;
         IStreamPtr content;
         if (FAILED(storage->CreateStream(L"CONTENTS", flags, 0, 0, &content))) return false;
         // Direct ownership avoids the game's COM factory and global COMRefCount.
@@ -269,7 +277,9 @@ class AutoSaveJob {
         // replacement discards this optional copy and leaves the old slot intact.
         checkpoint = std::move(state->checkpoint);
         if (checkpoint) checkpoint->Copy(pending->Path());
-        return SUCCEEDED(pending->Publish());
+        if (FAILED(pending->Publish())) return false;
+        if (state->sidecar) state->sidecar->Publish();
+        return true;
     }
 
     void Run() noexcept {

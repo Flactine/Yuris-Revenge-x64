@@ -28,6 +28,9 @@
 
 class ObjectClass;
 class TechnoClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions::Obs { struct ShieldHit; }
+#endif
 class TechnoTypeClass;
 class ObjectTypeClass;
 class HouseClass;
@@ -241,6 +244,9 @@ class ObjectClass : public AbstractClass
 		virtual bool In_Range(Coord const & coord, int which=0) const;
 		virtual int Weapon_Range(int =0) const;
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false, HouseClass * = 0);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ResultType Take_Hull_Damage(int&,int,const WarheadTypeClass*,TechnoClass*,bool,HouseClass*,GameExtensions::Obs::ShieldHit*);
+#endif
 		virtual void Destroy(void) {}
 		virtual void Scatter(Coord const &, bool forced=false, bool nokidding=false);
 		virtual bool Catch_Fire(void);

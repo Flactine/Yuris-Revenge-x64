@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_repair.h"
+#include "yrpp_b2_followup_access.h"
 #include "team_repair_api.h"
 #include "service_lookup.h"
 #include "globals.h"
@@ -96,6 +97,10 @@ bool Step(TeamClass& team, int waypoint)
         const bool capturing = engineer.CurrentMission == MISSION_CAPTURE || engineer.MissionQueue == MISSION_CAPTURE;
         if (!target || !target->House || !api->should_repair(&site, engineer.House->Is_Ally(target->House))) {
             if (capturing) engineer.Guard();
+            continue;
+        }
+        if (!B2::Choose(YR_B2_REPAIR_MEMBER,team.Fetch_ID(),engineer.Fetch_ID(),target->Fetch_ID(),pending,1)) {
+            if (capturing && engineer.TarCom==target) engineer.Guard();
             continue;
         }
         pending = true;

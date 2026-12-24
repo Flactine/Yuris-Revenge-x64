@@ -187,6 +187,21 @@ static void SpawnAssetChecks()
     icons.Reset(window);
     Check(icon(ICON_BIG) == originalBig && icon(ICON_SMALL) == originalSmall,
         "client icon teardown restores borrowed handles");
+    std::wstring custom;
+    char* args[8]{};
+    std::string storage[8];
+    Check(WindowArguments(L"game -IcOn \"Resources\\Test \u4e2d.ico\" -spawn",args,storage,custom)==2 &&
+        custom==L"Resources\\Test \u4e2d.ico" && !strcmp(args[1],"-spawn"), "quoted Unicode icon preserves spawn switch");
+    Check(CopyFileW(source.c_str(),custom.c_str(),TRUE)!=FALSE,"prepare custom icon");
+    icons.Apply(window,false,custom.c_str());
+    Check(icon(ICON_BIG)!=originalBig && icon(ICON_SMALL)!=originalSmall,"standalone custom icons");
+    icons.Reset(window);
+    DeleteFileW(custom.c_str());
+    icons.Apply(window,true,custom.c_str());
+    Check(icon(ICON_BIG)!=originalBig && icon(ICON_SMALL)!=originalSmall,"missing custom icon falls back to client");
+    icons.Reset(window);
+    Check(WindowArguments(L"game -Icon -spawn",args,storage,custom)==2 && custom.empty() &&
+        !strcmp(args[1],"-spawn"),"missing icon argument does not eat next option");
     DestroyWindow(window);
     DeleteFileW(path);
 }
@@ -594,8 +609,8 @@ static void SpawnConfigChecks()
     };
     const std::string resume = "LoadSaveGame=yes\nSaveGameName=SVGM_001.NET\n";
     Check(withNetworkSettings(resume + "SavedGameDir=Profiles/Games\nAutoSaveInterval=9\n"
-        "ShowMPSaveGameButton=no\nEnableReplayRecording=yes\n") && cfg.LiveNetwork() &&
-        !cfg.recordReplay && cfg.autoSaveInterval == 9 && !cfg.showMPSaveGameButton &&
+        "ShowMPSaveGameButton=no\nEnableReplayRecording=yes\nNumberNetworkSaves=yes\n") && cfg.LiveNetwork() &&
+        !cfg.recordReplay && cfg.autoSaveInterval == 9 && !cfg.showMPSaveGameButton && cfg.numberNetworkSaves &&
         !strcmp(cfg.saveGame, "SVGM_001.NET") && !strcmp(cfg.savedGameDir, "Profiles\\Games"),
         "client network resume keeps the roster and disables fresh recording");
     Check(!withNetworkSettings(resume + "DisableSaveLoad=yes\n") &&

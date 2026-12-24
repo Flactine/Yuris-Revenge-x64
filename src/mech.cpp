@@ -16,6 +16,7 @@
 #include "inline.h"
 #include "noinit.h"
 #include "overtype.h"
+#include "crush_policy.h"
 #include "rules.h"
 #include "tactical.h"
 #include "tube.h"
@@ -158,7 +159,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 					int dist = Distance(LinkedTo->Center_Coord(), DestinationCoord);
 
-					if (dist < (int)Rule->CloseEnoughDistance && !LinkedTo->IsTethered) {
+					if (dist < (int)LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) && !LinkedTo->IsTethered) {
 						LinkedTo->Assign_Destination(NULL);
 					} else {
 
@@ -247,7 +248,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 				MoveType can_enter = LinkedTo->Can_Enter_Cell(&Map[what], dir, LinkedTo->Get_Cell_Height(), 0, true);
 
-				if (((can_enter != MOVE_DESTROYABLE && can_enter != MOVE_FRIENDLY_DESTROYABLE) || !LinkedTo->TClass->IsCrusher || what_cell->Overlay != OVERLAY_FIRST) && can_enter != MOVE_OK) {
+				if (((can_enter != MOVE_DESTROYABLE && can_enter != MOVE_FRIENDLY_DESTROYABLE) || !CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass,false) || what_cell->Overlay != OVERLAY_FIRST) && can_enter != MOVE_OK) {
 
 					LinkedTo->Stop_Movement_Animation();
 
@@ -265,7 +266,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 						int dist = LinkedTo->Distance(DestinationCoord);
 
-						if (dist < (int)Rule->CloseEnoughDistance && !LinkedTo->HasAnyLink()
+						if (dist < (int)LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) && !LinkedTo->HasAnyLink()
 							&& abs(DestinationCoord.Z - LinkedTo->Get_Coord().Z) < 2 * LEVEL_LEPTON_H
 							&& Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
 
@@ -277,12 +278,15 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 						} else {
 
 							bool bridge = cellptr->IsUnderBridge && abs(LinkedTo->Get_Coord().Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-							cellptr->Incoming(COORD_NONE, true, true, bridge);
+							cellptr->Incoming_Traffic(LinkedTo,bridge);
 						}
 						return;
 					}
 
 					if (can_enter == MOVE_MOVING_BLOCK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Rule->ExtendedScatterAction) Map[what].Incoming_Traffic(LinkedTo,LinkedTo->IsOnBridge,true);
+#endif
 
 						if (!LinkedTo->IsToPathAroundBlockage) {
 							LinkedTo->IsToPathAroundBlockage = true;
@@ -369,7 +373,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 							CellClass * cellptr = &Map[cell];
 							if (cellptr->Overlay != OVERLAY_NONE) {
 								OverlayTypeClass * otype = OverlayTypes[cellptr->Overlay];
-								if ((LinkedTo->TClass->IsCrusher || LinkedTo->Has_Ability(ABILITY_CRUSHER)) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
+								if (CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
 									LinkedTo->IsCrushing = true;
 									if (LinkedTo->TClass->IsTiltsWhenCrushes) {
 										LinkedTo->RockingForwardsPerFrame = -0.01f;
@@ -446,7 +450,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				CellClass * cellptr = &Map[check_coord];
 				if (cellptr->Overlay != OVERLAY_NONE) {
 					OverlayTypeClass * otype = OverlayTypes[cellptr->Overlay];
-					if ((LinkedTo->TClass->IsCrusher || LinkedTo->Has_Ability(ABILITY_CRUSHER)) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
+					if (CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
 						LinkedTo->IsCrushing = true;
 
 						if (LinkedTo->TClass->IsTiltsWhenCrushes) {

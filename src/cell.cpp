@@ -6,6 +6,11 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_a_claims.h"
+#include "game/extensions/unit_hull.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
 #include "game/extensions/observer_sight.h"
 #define YR_OBSERVER_SIGHT
@@ -20,7 +25,11 @@
 #include "game/extensions/build_range.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/techno_policy.h"
+#include "game/crate_choice.h"
 #include "game/extensions/placing.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/construction_cover.h"
 #include <climits>
 #include <cstdint>
 #endif
@@ -83,6 +92,9 @@
 #include "tactical.h"
 #include "tag.h"
 #include "terrain.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "terrtype.h"
+#endif
 #include "tiberium.h"
 #include "tracker.h"
 #include "tube.h"
@@ -380,6 +392,14 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 {
 	TerrainClass * tptr = Cell_Terrain();
 	if (tptr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (tptr->Class && GameExtensions::Battle::Enabled(YR_B_MINIMAP)) {
+			const int rgb=GameExtensions::Battle::Scene(YR_B_MINIMAP,YR_B_GROUND,tptr->Fetch_ID(),
+				tptr->Class->Fetch_Heap_ID(),{CellID.X,CellID.Y,Height},{},0xc8c8a0,0,0xffffff);
+			lowcolor=highcolor=RGBClass(rgb>>16,(rgb>>8)&255,rgb&255);
+			return;
+		}
+#endif
 		lowcolor = RGBClass(200, 200, 160);
 		highcolor = RGBClass(200, 200, 160);
 		return;
@@ -414,9 +434,16 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 			return;
 		}
 
-		if (Which_Tiberium_Type(overlay) != TIBERIUM_NONE) {
+		const auto ore=Which_Tiberium_Type(overlay);
+		if (ore != TIBERIUM_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int rgb=GameExtensions::Battle::Scene(YR_B_ORE_COLOR,0,-1,int(ore),
+				{CellID.X,CellID.Y,Height},{OverlayData},0xaaaa82,0,0xffffff);
+			lowcolor=highcolor=RGBClass(rgb>>16,(rgb>>8)&255,rgb&255);
+#else
 			lowcolor = RGBClass(170, 170, 130);
 			highcolor = RGBClass(170, 170, 130);
+#endif
 			return;
 		}
 	}
@@ -560,14 +587,28 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who) const
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto* hull=GameExtensions::Hull::At(CellID,false,true);hull && hull!=ignore) return false;
+#endif
 	if (ScenarioInit) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (what && (OccupierPtr || BridgeOccupierPtr)) {
+			const auto sharedTail = [](const ObjectClass* p) {
+				for (;p;p=p->Next)
+					if (p->RTTI==RTTI_TERRAIN && static_cast<const TerrainClass*>(p)->Class->CustomCells) return true;
+				return false;
+			};
+			if (sharedTail(OccupierPtr) || sharedTail(BridgeOccupierPtr)) return false;
+		}
+#endif
 		return true;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     // Cursor checks exclude only the deploying unit. Never remove it from the
     // cell chain or change synchronized occupation/reservation bits.
-    auto occupancy = Flag.Composite;
+    unsigned occupancy = Flag.Composite;
     auto cell_object = [&]() -> ObjectClass * {
+        if (what && OccupierPtr && GameExtensions::RuleViews::CoveredTile(*this,ignore,occupancy)) return nullptr;
         auto *object = Cell_Object(Point2D(0, 0), false);
         if (!ignore || ignore->RTTI != RTTI_UNIT || object != ignore) return object;
         if (ignore->Occupies_Cells() && !ignore->IsOnBridge && ignore->PositionCell == CellID)
@@ -976,8 +1017,15 @@ void CellClass::Recalc_Attributes(int cell_height)
 				Ramp = itype->Ramp_Type(SubTile);
 			}
 			if (Ramp != RAMP_NONE && otype->IsTiberium) {
-				Overlay = OVERLAY_NONE;
-				OverlayData = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto id=Which_Tiberium_Type(overlay);
+				if (unsigned(id)>=unsigned(Tiberiums.Count()) ||
+					!GameExtensions::Battle::OreRamp(Tiberiums[id],int(Ramp)))
+#endif
+				{
+					Overlay = OVERLAY_NONE;
+					OverlayData = 0;
+				}
 			}
 			if (Rule->CliffBackImpassability != 0) {
 				if (Height + 4 <= Map[CellID + Cell(+0, -1)].Height
@@ -1084,7 +1132,15 @@ void CellClass::Recalc_Attributes(int cell_height)
 		int height;
 		itype->Get_Tile_Pixel_Dimensions(SubTile, width, height);
 		Elevation = (height - ISO_TILE_PIXEL_H) / (ISO_TILE_PIXEL_H / 2);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!IsAnimAttached && itype->AttachesTo==SubTile && itype->TileAnimName[0]) {
+			const int id=GameExtensions::Battle::TileAnimation(int(itype->Anim),itype->TileAnimName);
+			itype->Anim=unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id] ? AnimType(id) : ANIM_NONE;
+		}
+		if (!IsAnimAttached && itype->AttachesTo==SubTile && itype->TileAnimName[0] && itype->Anim!=ANIM_NONE) {
+#else
 		if (!IsAnimAttached && itype->Anim != ANIM_NONE && itype->AttachesTo == SubTile) {
+#endif
 			Coord anim_coord = Coord(CellID, LEVEL_LEPTON_H * Height) + TacticalMap->Pixel_To_Coord_Absolute(itype->Offset);
 			AnimClass * anim = new AnimClass(AnimTypes[itype->Anim], anim_coord, 0, -1, ShapeFlags_Type(SHAPE_ZREAD | SHAPE_WIN_REL | SHAPE_CENTER), 0);
 			anim->ZAdjust = itype->ZAdjust;
@@ -1169,11 +1225,28 @@ void CellClass::Destroy_Bridge(void)
 	}
 }
 
+static inline void Set_Bridge_Traversal(CellClass& cell, bool state)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using namespace GameExtensions::Modules;
+	if (!state && cell.IsBridgeTraversable && claimed) {
+		// Invalidate the one swept footprint, never a dock or the ground below.
+		auto& claims = Reservations();
+		const auto key = (1u << 18) + 512u * cell.CellID.Y + cell.CellID.X;
+		if (const auto actor = claims.At(key)) {
+			claims.ReleaseCells(actor);
+			claimed = !claims.Empty();
+		}
+	}
+#endif
+	cell.IsBridgeTraversable = state;
+}
+
 static inline void Set_Bridge_Deck_Flags(CellClass & cell, bool state, bool east_west)
 {
 	cell.IsBridgeDeck = state;
 	cell.IsUnderBridge = state;
-	cell.IsBridgeTraversable = state;
+	Set_Bridge_Traversal(cell, state);
 	cell.IsBridgeSurface = state;
 	cell.IsOvershadowed = state;
 	cell.WasUnderBridge = !state;
@@ -1200,7 +1273,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 	CellClass * across = &Adjacent_Cell(facing);
 	across->BridgeDeckCell = state ? this : NULL;
 	across->IsUnderBridge = state;
-	across->IsBridgeTraversable = state;
+	Set_Bridge_Traversal(*across, state);
 	across->IsBridgeSurface = state;
 	across->IsOvershadowed = state;
 	across->WasUnderBridge = !state;
@@ -1215,7 +1288,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 	across = &across->Adjacent_Cell(facing);
 	across->BridgeDeckCell = state ? this : NULL;
 	across->IsUnderBridge = state;
-	across->IsBridgeTraversable = false;
+	Set_Bridge_Traversal(*across, false);
 	across->IsBridgeSurface = state;
 	across->IsOvershadowed = state;
 	across->WasUnderBridge = !state;
@@ -1231,7 +1304,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 	CellClass * back = &Adjacent_Cell(Facing_Sub(facing, FACING_180));
 	back->BridgeDeckCell = state ? this : NULL;
 	back->IsUnderBridge = state;
-	back->IsBridgeTraversable = state;
+	Set_Bridge_Traversal(*back, state);
 	back->WasUnderBridge = !state;
 	back->IsBridgeSurface = false;
 	back->IsOvershadowed = state;
@@ -1270,7 +1343,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 	CellClass * across = &Adjacent_Cell(facing);
 	across->BridgeDeckCell = state ? this : NULL;
 	across->IsUnderBridge = state;
-	across->IsBridgeTraversable = state;
+	Set_Bridge_Traversal(*across, state);
 	across->IsBridgeSurface = state;
 	across->IsOvershadowed = state;
 	across->WasUnderBridge = !state;
@@ -1285,7 +1358,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 	across = &across->Adjacent_Cell(facing);
 	across->BridgeDeckCell = state ? this : NULL;
 	across->IsUnderBridge = state;
-	across->IsBridgeTraversable = false;
+	Set_Bridge_Traversal(*across, false);
 	across->IsBridgeSurface = state;
 	across->IsOvershadowed = state;
 	across->WasUnderBridge = !state;
@@ -1301,7 +1374,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 	CellClass * back = &Adjacent_Cell(Facing_Sub(facing, FACING_180));
 	back->BridgeDeckCell = state ? this : NULL;
 	back->IsUnderBridge = state;
-	back->IsBridgeTraversable = state;
+	Set_Bridge_Traversal(*back, state);
 	back->WasUnderBridge = !state;
 	back->IsBridgeSurface = false;
 	back->IsOvershadowed = state;
@@ -1323,14 +1396,29 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 // FUNCTION: GAMEMD 0x0047E8A0
 void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (object && object->RTTI==RTTI_BUILDING && !bridge && OccupierPtr)
+		GameExtensions::RuleViews::RemoveCovered(*this,object);
+#endif
 	ObjectClass * optr = Cell_Occupier(bridge);
 
 	if (object == NULL) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool custom = object->RTTI==RTTI_TERRAIN && static_cast<TerrainClass*>(object)->Class->CustomCells;
+	if ((object->RTTI == RTTI_BUILDING || custom) && optr) {
+		// A shared terrain link must stay at the tail in every covered cell.
+		while (optr->Next) {
+			if (optr == object) return;
+			optr = optr->Next;
+		}
+		if (optr == object) return;
+#else
 	if (object->RTTI == RTTI_BUILDING && optr) {
 		while (optr->Next != NULL) {
 			optr = optr->Next;
 		}
+#endif
 		optr->Next = object;
 		object->Next = NULL;
 	} else if (bridge) {
@@ -1350,7 +1438,11 @@ void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 	}
 
 	if (object->RTTI != RTTI_INFANTRY && object->Occupies_Cells()) {
-		if (object->RTTI == RTTI_BUILDING) {
+		if (object->RTTI == RTTI_BUILDING
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| custom
+#endif
+		) {
 			object->Set_Occupy_Bit(CellID);
 		} else {
 			object->Set_Occupy_Bit(object->Get_Coord());
@@ -1384,17 +1476,27 @@ void CellClass::Occupy_Up(ObjectClass * object, bool bridge)
 	}
 
 	if (object->RTTI != RTTI_INFANTRY && object->Occupies_Cells()) {
-		if (object->RTTI == RTTI_BUILDING) {
+		if (object->RTTI == RTTI_BUILDING
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| (object->RTTI==RTTI_TERRAIN && static_cast<TerrainClass*>(object)->Class->CustomCells)
+#endif
+		) {
 			object->Clear_Occupy_Bit(CellID);
 		} else {
 			object->Clear_Occupy_Bit(object->Get_Coord());
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Cell_Occupier(bridge)) GameExtensions::RuleViews::WatchOccupation(*this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0047EBA0
 UnitClass * CellClass::Cell_Unit(bool bridge) const
 {
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto* hull=GameExtensions::Hull::At(CellID,bridge,true)) return hull;
+#endif
 	return((UnitClass*)Cell_Find_Object(RTTI_UNIT, bridge));
 }
 
@@ -1419,6 +1521,9 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 	Point2D point = Point2D(30, -1);
 
 	bool ok = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool vacate=false;
+#endif
 	if (IsCursorHere || IsFoundationCopyHere) {
 		ObjectTypeClass const * pending = IsCursorHere ? Map.PendingObject : Map.CurrentBuildingTypeCopy;
 		SpeedType loco = SPEED_NONE;
@@ -1466,7 +1571,7 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 						&& Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						&& (Is_Clear_To_Build(loco, (BuildingTypeClass *)Map.PendingObject, PlayerPtr) ||
-							GameExtensions::Placing::Preview(*this, *(BuildingTypeClass *)Map.PendingObject, *PlayerPtr))
+							(vacate=GameExtensions::Placing::Preview(*this, *(BuildingTypeClass *)Map.PendingObject, *PlayerPtr)))
 #else
 						&& Is_Clear_To_Build(loco, (BuildingTypeClass *)Map.PendingObject, PlayerPtr)
 #endif
@@ -1477,13 +1582,26 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 		}
 
 		ShapeFlags_Type flags = ShapeFlags_Type(zeroalpha ? 0x10600 : 0x20600);
+		int validFrame=0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Debug_Map && pending && pending->RTTI==RTTI_BUILDINGTYPE) {
+			if (const auto* style=GameExtensions::RuleViews::GridStyle()) {
+				const int alpha=style->alpha==75 ? SHAPE_TRANSLUCENT75 : style->alpha==50 ? SHAPE_TRANSLUCENT50 :
+					style->alpha==25 ? SHAPE_TRANSLUCENT25 : 0;
+				flags=ShapeFlags_Type(flags|alpha);
+				if (ok && style->expand && !IsFoundationCopyHere && DisplayClass::PlacementShapes)
+					validFrame=style->Frame(Land==LAND_WATER,vacate,GameExtensions::BuildRange::Direct(CellID.X,CellID.Y),
+						((ShapeSet*)DisplayClass::PlacementShapes)->Get_Count());
+			}
+		}
+#endif
 
 		if (IsFoundationCopyHere) {
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
 				1, point + xpoint, cliprect, flags, 0, height_offset);
 		} else if (ok) {
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
-				0, point + xpoint, cliprect, flags, 0, height_offset);
+				validFrame, point + xpoint, cliprect, flags, 0, height_offset);
 		} else {
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
 				Ramp + 2, point + xpoint, cliprect, flags, 0, height_offset);
@@ -1617,6 +1735,11 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 
 	Point2D point = Overlay_Draw_Offset() + xpoint;
 	int yoffset = 15 * GetLevel();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_OVERLAY))
+		yoffset=GameExtensions::Battle::Scene(YR_B_OVERLAY,0,-1,int(Overlay),
+			{point.X,point.Y,0},{int(OverlayData),0,0,0,0,TileBrightness},yoffset,-4096,4096);
+#endif
 	point -= cliprect.Top_Left();
 
 	if (Drawer == NULL) {
@@ -1625,6 +1748,26 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 
 	ShapeSet const * shape = (ShapeSet const *)otype->Get_Image_Data();
 
+    ConvertClass* remap=nullptr;
+    int selectedFrame=OverlayData;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::Battle::ScaleScope bScale;
+    if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
+        const auto* owner=unsigned(Owner)<unsigned(Houses.Count()) ? Houses[Owner] : nullptr;
+        const auto r=GameExtensions::Battle::Sprite(0,-1,int(Overlay),OverlayData,point.X,point.Y,TileBrightness,owner);
+        if (r.value<0) return;
+        const int image=int(r.vz)-1;
+        auto* replacement=unsigned(image)<unsigned(OverlayTypes.Count()) && OverlayTypes[image] ?
+            static_cast<const ShapeSet*>(OverlayTypes[image]->Get_Image_Data()) : nullptr;
+        if (!IsBridgeDeck && !otype->IsTiberium && !otype->IsRubble && !otype->IsCrate) {
+            if (replacement && r.value<replacement->Get_Count()) shape=replacement;
+            if (shape && r.value<shape->Get_Count()) selectedFrame=r.value;
+        }
+        remap=GameExtensions::Battle::SpritePalette(r,remap);
+        bScale.set(shape,int(r.vx));
+        point.X+=r.dx; point.Y+=r.dy;
+    }
+#endif
 	if (IsBridgeDeck) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Background passes can wipe depth again within the same frame and redraw generation.
@@ -1644,7 +1787,7 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 				shapenum += _bridge_variation[(CellID.X & 3) | (4 * (CellID.Y & 3))];
 			}
 
-			Draw_Shape(*LogicalSurface, *Drawer, shape, shapenum, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, AltBrightness);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : Drawer), shape, shapenum, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, AltBrightness);
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			LastBridgeDrawFrame = Frame;
 			LastBridgeDrawRect = TacticalRect;
@@ -1664,6 +1807,11 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 
 		OverlayTypeClass * overlaytodisplay = NULL;
 		if (Ramp != RAMP_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Ramp>4) return;
+			if (tiberium->RampVariety<8) overlaytodisplay=otype;
+			else
+#endif
 			overlaytodisplay = OverlayTypes[tiberium->Overlay->HeapID + tiberium->Variety + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4)];
 		} else {
 			overlaytodisplay = OverlayTypes[tiberium->Overlay->HeapID + ((CellID.Y * CellID.X) % tiberium->Variety)];
@@ -1672,22 +1820,22 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		ShapeSet const * tibshape = (ShapeSet const *)overlaytodisplay->Get_Image_Data();
 
 		if (Ramp != RAMP_NONE) {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT, 0, SlopeZShapes[Ramp - 1]);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : TerrainDrawer), tibshape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT, 0, SlopeZShapes[Ramp - 1]);
 		} else {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : TerrainDrawer), tibshape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT);
 		}
 	} else if (otype->IsWall) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto *owner = Owner >= 0 && Owner < Houses.Count() ? Houses[Owner] : nullptr;
-		Draw_Shape(*LogicalSurface, *ColorSchemes[owner ? owner->Scheme : 0]->Converter, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+		Draw_Shape(*LogicalSurface, *(remap ? remap : ColorSchemes[owner ? owner->Scheme : 0]->Converter), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
 #else
-		Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+		Draw_Shape(*LogicalSurface, *(remap ? remap : ColorSchemes[PlayerPtr->Scheme]->Converter), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
 #endif
 	} else if (otype->HeapID == OVERLAY_VEINS) {
 		if (Ramp != RAMP_NONE) {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, SlopeZShapes[Ramp - 1], 0, Point2D(30, -2));
+			Draw_Shape(*LogicalSurface, *(remap ? remap : TerrainDrawer), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, SlopeZShapes[Ramp - 1], 0, Point2D(30, -2));
 		} else {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : TerrainDrawer), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness);
 		}
 	} else {
 		bool flat = otype->IsDrawFlat;
@@ -1696,14 +1844,14 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			offsetY = 0;
 		}
 		if (otype->IsCrate) {
-			Draw_Shape(*LogicalSurface, *Drawer, shape, 0, point, cliprect, flags, 0, offsetY - yoffset - 2, flat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : Drawer), shape, 0, point, cliprect, flags, 0, offsetY - yoffset - 2, flat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
 		} else if (otype->IsRubble) {
 			ShapeSet const * rubble_shape;
 			int frame;
 			if (!Rubble || !Rubble->FUN_0045F160(&rubble_shape, &frame)) return;
-			Draw_Shape(*LogicalSurface, *Drawer, rubble_shape, frame, point, cliprect, flags, 0, offsetY - yoffset - 2, flat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : Drawer), rubble_shape, frame, point, cliprect, flags, 0, offsetY - yoffset - 2, flat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
 		} else {
-			Draw_Shape(*LogicalSurface, *Drawer, shape, OverlayData, point, cliprect, flags, 0, offsetY - yoffset - 2, flat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
+			Draw_Shape(*LogicalSurface, *(remap ? remap : Drawer), shape, selectedFrame, point, cliprect, flags, 0, offsetY - yoffset - 2, flat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
 		}
 	}
 }
@@ -1724,7 +1872,12 @@ Rect CellClass::Overlay_Render_Rect(void) const
 		if (tib != TIBERIUM_NONE) {
 			TiberiumClass * tiberium = Tiberiums[tib];
 			if (Ramp != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				OverlayTypeClass * tib_overlay = tiberium->RampVariety<8 || Ramp>4 ? overlay :
+					OverlayTypes[tiberium->Variety + tiberium->Overlay->HeapID + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4)];
+#else
 				OverlayTypeClass * tib_overlay = OverlayTypes[tiberium->Variety + tiberium->Overlay->HeapID + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4)];
+#endif
 				image = (ShapeSet const *)tib_overlay->Get_Image_Data();
 			} else {
 				OverlayTypeClass * tib_overlay = OverlayTypes[tiberium->Overlay->HeapID + CellID.X * CellID.Y % tiberium->Variety];
@@ -2052,6 +2205,16 @@ bool CellClass::Has_Wall_Or_Gate(OverlayType type, FacingType facing) const
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(type)<unsigned(OverlayTypes.Count()) && OverlayTypes[type] && OverlayTypes[type]->IsWall) {
+		const int axis=(facing==FACING_E || facing==FACING_W) ? 1 :
+			(facing==FACING_N || facing==FACING_S) ? 2 : 0;
+		if (axis) {
+			auto* gate=Cell_Building();
+			if (gate && gate->Strength>0 && (GameExtensions::RuleViews::GateAxes(gate->Class)&axis)) return true;
+		}
+	}
+#endif
 	if (type == OVERLAY_GDI_WALL || type == OVERLAY_SANDBAG_WALL) {
 		BuildingClass * obj = (BuildingClass *)OccupierPtr;
 		while (obj != NULL) {
@@ -2205,7 +2368,14 @@ int CellClass::Reduce_Tiberium(int levels)
 			tiberium->Clear_Spread_State(CellID);
 			for (int facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
 				Cell adjacent = ::Adjacent_Cell(CellID, (FacingType)facing);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Spread storage may be absent. Queue_Spread validates its arena,
+				// neighbor index and membership before reading the state bit.
+				if (!tiberium->SpreadState) break;
+				if (Map.In_Radar(adjacent)) {
+#else
 				if (Map.In_Radar(adjacent) && !tiberium->SpreadState[Map_Cell_Index(adjacent)]) {
+#endif
 					tiberium->Queue_Spread(adjacent);
 				}
 			}
@@ -2434,6 +2604,140 @@ int CellClass::Clear_Icon(IsometricTileType type, int seq_length) const
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_combat.h"
+#include <vector>
+
+bool FootClass::Is_Yielding() const
+{
+	return YieldDeadline && unsigned(YieldDeadline-unsigned(Frame)-1)<61;
+}
+int FootClass::Traffic_Range(int normal) const
+{
+	return Is_Yielding() ? (Fetch_RTTI()==RTTI_INFANTRY ? 128 : 0) : normal;
+}
+
+// Prefer an unobstructed step on the correct level. For an equal fallback
+// keep the first direction so the result depends only on simulation state.
+bool FootClass::Yield_To_Cell(FacingType start)
+{
+	if (Is_Yielding() || IsInLimbo || !IsActive || IsTethered || Movement_Blocked(false)) return false;
+	const Cell origin=Destination_Coord().As_Cell();
+	if (!Map.In_Radar(origin)) return false;
+	const int height=(Map[origin].Height+(IsOnBridge ? BRIDGE_CELL_HEIGHT : 0))*LEVEL_LEPTON_H;
+	const auto rank=[](MoveType move) {
+		switch (move) {
+			case MOVE_OK: return 0;
+			case MOVE_TEMP: return 1;
+			case MOVE_CLOSED_GATE: return 2;
+			case MOVE_DESTROYABLE: return 3;
+			case MOVE_CLOAK: return 4;
+			case MOVE_MOVING_BLOCK: return 5;
+			case MOVE_FRIENDLY_DESTROYABLE: return 6;
+			default: return 7;
+		}
+	};
+	CellClass* best=nullptr;
+	int priority=7;
+	for (int i=0;i<8;++i) {
+		const auto dir=FacingType((unsigned(start)+i)&7);
+		const auto next=::Adjacent_Cell(origin,dir);
+		if (!Map.In_Radar(next)) continue;
+		auto& cell=Map[next];
+		const int score=rank(Can_Enter_Cell(&cell,dir,Get_Cell_Height(),nullptr,true));
+		if (!score && TacticalMap && TacticalMap->Coord_To_Cell(Coord(next,height))==next) {
+			best=&cell;
+			break;
+		}
+		if (score<priority) { priority=score; best=&cell; }
+	}
+	if (!best) return false;
+	const YR::Common::Combat::Engine::Identity self(this);
+	const bool guarding=CurrentMission==MISSION_GUARD_AREA && ArchiveTarget==Get_Cell_Ptr();
+	const auto queued=MissionQueue;
+	QueueMission(MISSION_MOVE,false);
+	if (!self.Matches(this)) return false;
+	if (guarding) Assign_Archive_Target(best);
+	else Assign_Destination(best,true);
+	if (!self.Matches(this)) return false;
+	if ((guarding ? ArchiveTarget : NavCom)!=best) {
+		if (MissionQueue==MISSION_MOVE) MissionQueue=queued;
+		return false;
+	}
+	YieldDeadline=unsigned(Frame)+61;
+	return true;
+}
+
+void CellClass::Incoming_Traffic(TechnoClass* requester,bool bridge,bool path)
+{
+	if (!requester || !Rule || !Rule->ExtendedScatterAction) {
+		if (!path) Incoming(COORD_NONE,true,true,bridge);
+		return;
+	}
+	if (!requester->House) return;
+	using YR::Common::Combat::Engine::Identity;
+	const Identity root(requester);
+	const bool factory=requester->Fetch_RTTI()==RTTI_BUILDING;
+	const bool neighbors=!path && (factory || requester->House->Is_Human_Player());
+	const auto threat=factory ? Center_Coord() : requester->PositionCoord;
+	// Scatter may synchronously move or retire any occupant. Snapshot only
+	// this cell and (for player traffic and factories) its immediate ring.
+	struct Entry { FootClass* unit{}; Identity id{nullptr}; bool center{}; };
+	Entry local[16]{};
+	int count=0;
+	std::vector<Entry> extra;
+	const auto collect=[&](CellClass& tile,bool center) {
+		for (auto* p=tile.Cell_Occupier(bridge);p;p=p->Next) {
+			if (p==requester || !p->Is_Foot()) continue;
+			Entry item{static_cast<FootClass*>(p),Identity(p),center};
+			if (count<16) local[count++]=item;
+			else extra.push_back(item);
+		}
+	};
+	collect(*this,true);
+	if (neighbors) for (int i=0;i<8;++i) {
+		const auto cell=::Adjacent_Cell(CellID,FacingType(i));
+		if (Map.In_Radar(cell)) collect(Map[cell],false);
+	}
+	const auto routine=[](MissionType m) {
+		return m==MISSION_NONE || m==MISSION_GUARD || m==MISSION_GUARD_AREA || m==MISSION_SLEEP || m==MISSION_MOVE;
+	};
+	for (size_t i=0;i<size_t(count)+extra.size();++i) {
+		if (!root.Matches(requester)) return;
+		const auto& item=i<size_t(count) ? local[i] : extra[i-count];
+		auto* u=item.unit;
+		if (!item.id.Matches(u) || !u->House || !u->IsActive || u->IsInLimbo || u->IsTethered ||
+			u->Is_Yielding() || !u->House->Is_Ally(requester) || requester->QueueUpToEnter==u ||
+			requester->ContainsLink(u)) continue;
+		if (path) {
+			// Wrapped difference in a 16-bit turn. Do not disturb a convoy.
+			const auto angle=unsigned(u->PrimaryFacing.Desired().As_Int()-requester->PrimaryFacing.Current().As_Int())&65535u;
+			if (angle<16384 || angle>49152) continue;
+			if (u->Fetch_RTTI()==RTTI_UNIT && ((u->PositionCoord.X&255)!=128 || (u->PositionCoord.Y&255)!=128 ||
+				(u->TarCom && !u->NavCom && !u->Techno_Type_Class()->IsTurretEquipped))) continue;
+		}
+		if (GameExtensions::Modules::scatterActive) {
+			bool occupies=false;
+			if (auto* parent=GameExtensions::Modules::ScatterParent(*u,occupies)) {
+				if (parent==requester || parent->In_Air() || !parent->Is_Foot() || ((factory || path) && !occupies)) continue;
+				u=static_cast<FootClass*>(parent);
+			}
+		}
+		if (!u->House || u->IsInLimbo || u->IsTethered || u->Is_Yielding() || !u->House->Is_Ally(requester)) continue;
+		if (!factory && u->Fetch_RTTI()==RTTI_UNIT && !u->House->Is_Human_Player() &&
+			(!routine(u->CurrentMission) || !routine(u->MissionQueue) || u->TarCom)) continue;
+		if (!GameExtensions::Battle::UnitRule(YR_B_RULE_TRAFFIC_ALLOW,*requester,u,1,0,1,path,item.center)) continue;
+		const Identity receiver(u);
+		AbstractClass* goal=u->NavCom;
+		const bool resume=goal && !u->NavQueue.Count() && u->CurrentMission==MISSION_MOVE &&
+			u->Distance(goal)>=Rule->CloseEnoughDistance && u->NavQueue.Add(goal);
+		u->Scatter(path || u->Fetch_RTTI()==RTTI_INFANTRY || (factory && item.center) ? COORD_NONE : threat,true,true);
+		if (resume && receiver.Matches(u) && u->NavCom==goal && u->NavQueue.Count()==1 && u->NavQueue[0]==goal)
+			u->NavQueue.Clear();
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00481670
 void CellClass::Incoming(Coord const & threat, bool forced, bool nokidding, bool bridge)
 {
@@ -2463,9 +2767,20 @@ void CellClass::Incoming(Coord const & threat, bool forced, bool nokidding, bool
 
 	for (int i = 0; i < objs.Count(); i++) {
 		techno = Dynamic_Cast<TechnoClass *>(objs[i]);
-		if (elite || nokidding || Rule->IsScatter ||
+		auto* receiver=objs[i];
+		bool occupies=false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (techno && GameExtensions::Modules::scatterActive) {
+			if (auto* parent=GameExtensions::Modules::ScatterParent(*techno,occupies)) {
+				// An incoming ground occupation cannot cancel an airborne mission.
+				if (parent->In_Air()) continue;
+				receiver=parent;
+			}
+		}
+#endif
+		if (occupies || elite || nokidding || Rule->IsScatter ||
 			(techno != NULL && ((techno->Has_Ability(ABILITY_SCATTER) || techno->House->IQ >= Rule->IQScatter)))) {
-			objs[i]->Scatter(threat, forced, nokidding);
+			receiver->Scatter(threat, forced, nokidding);
 		}
 	}
 }
@@ -2750,28 +3065,39 @@ crate_money:
 					utp = Rule->UnitCrateType;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!utp) {
+                    const int end=UnitTypes.Count();
+                    const bool allowBase=Session.Options.Bases && (object->House->Is_Human_Player() || force_mcv);
+                    const int pick=GameExtensions::CrateChoice(UNIT_FIRST,end,
+                        [end] { return Random_Pick(UNIT_FIRST,UnitType(end-1)); },
+                        [allowBase](int index,bool roll) {
+                            auto* candidate=UnitTypes[index];
+                            if (!candidate || !candidate->CrateGoodie) return false;
+                            const float chance=GameExtensions::TechnoPolicy::CrateGoodieRerollChance(candidate);
+                            if (chance>0.f && !GameExtensions::CrateRerollKeeps(chance,
+                                roll ? Scen->RandomNumber(1,INT_MAX) : INT_MAX)) return false;
+                            return allowBase || !Rule->BaseUnit.Is_In_List(candidate);
+                        });
+                    if (pick<0) {
+                        powerup=CRATE_MONEY;
+                        data=Powerups::Arguments[powerup];
+                        goto crate_money;
+                    }
+                    utp=UnitTypes[pick];
+                }
+#else
 				while (utp == NULL) {
 					utp = UnitTypes[Random_Pick(UNIT_FIRST, (UnitType)(UnitTypes.Count() - 1))];
 					bool is_base = Rule->BaseUnit.Is_In_List(utp);
 					bool human = object->House->Is_Human_Player();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					bool crateGoodie = utp->CrateGoodie != 0;
-					if (crateGoodie) {
-						const float chance = GameExtensions::TechnoPolicy::CrateGoodieRerollChance(utp);
-						if (chance > 0.0f) {
-							crateGoodie = GameExtensions::CrateRerollKeeps(
-								chance, Scen->RandomNumber(1, INT_MAX));
-						}
-					}
-					if (crateGoodie && (Session.Options.Bases || !is_base) &&
-#else
 					if (utp->CrateGoodie && (Session.Options.Bases || !is_base) &&
-#endif
 							(!Session.Options.Bases || !is_base || human || force_mcv)) {
 						break;
 					}
 					utp = NULL;
 				}
+#endif
 
 				if (utp != NULL) {
 					UnitClass * goodie_unit = (UnitClass *)utp->Create_One_Of(object->House);
@@ -3032,7 +3358,11 @@ void CellClass::Shimmer(void)
 	ObjectClass * object = Cell_Occupier();
 
 	while (object) {
-		object->Do_Shimmer();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* actor=As_Techno(object);
+		if (!actor || !GameExtensions::Modules::cloakActive || !GameExtensions::Modules::CloakFlag(*actor->Techno_Type_Class(),YR_HIDE_BLOCKED))
+#endif
+			object->Do_Shimmer();
 		object = object->Next;
 	}
 }
@@ -3125,7 +3455,11 @@ bool CellClass::Can_Tiberium_Grow(void) const
 
 	TiberiumClass *tptr = Tiberiums[tiberium];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Ramp!=RAMP_NONE && !GameExtensions::Battle::OreRamp(tptr,int(Ramp))) return false;
+#else
 	if (Ramp != RAMP_NONE) return(false);
+#endif
 
 	if (OverlayData >= tptr->FrameCount - 1) return(false);
 
@@ -3145,7 +3479,11 @@ bool CellClass::Can_Tiberium_Spread(void) const
 
 	if (OverlayData <= tiberium / 2) return(false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Ramp!=RAMP_NONE && !GameExtensions::Battle::OreRamp(Tiberiums[tiberium],int(Ramp))) return false;
+#else
 	if (Ramp != RAMP_NONE) return(false);
+#endif
 
 	if (Tiberiums[tiberium]->SpreadPercentage < 0.00001) return(false);
 
@@ -3217,7 +3555,22 @@ bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 
 	if (Overlay != OVERLAY_NONE) return(false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Both possible overlay variants must exist before consuming the draw.
+	// Callers with no resource type cannot safely place a ramp sprite.
+	if (Ramp!=RAMP_NONE) {
+		if (!GameExtensions::Battle::OreRamp(tiberium,int(Ramp))) return false;
+		// An implicit extension must not consume the next mineral's bank.
+		// Resolve just the two candidates at germination, never during draw.
+		if (tiberium->RampVariety<2*int(Ramp)) {
+			const int first=int(tiberium->Overlay->HeapID)+tiberium->Variety+2*(int(Ramp)-1);
+			if (Which_Tiberium_Type(OverlayType(first))!=tiberium->HeapID ||
+				Which_Tiberium_Type(OverlayType(first+1))!=tiberium->HeapID) return false;
+		}
+	}
+#else
 	if (Ramp != RAMP_NONE) return(false);
+#endif
 
 	if (ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count() && !IsometricTileTypes[ITType]->IsAllowTiberium) return(false);
 
@@ -3393,6 +3746,13 @@ void CellClass::Recalc_Passability(void)
 	while (occupier != NULL) {
 		switch (occupier->Fetch_RTTI()) {
 			case RTTI_BUILDING:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (const auto* policy=GameExtensions::RuleViews::BuildingPolicy(static_cast<BuildingClass*>(occupier)->Class);
+					policy && policy->obstacle) {
+					Passability=PASSABLE_BLOCKED;
+					return;
+				}
+#endif
 				if (((BuildingClass *)occupier)->Class->IsFirestormWall) {
 					if (((BuildingClass *)occupier)->House->FirestormDefenseActivated) {
 						Passability = PASSABLE_NO;
@@ -3409,6 +3769,9 @@ void CellClass::Recalc_Passability(void)
 				break;
 
 			case RTTI_TERRAIN:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GameExtensions::RuleViews::PassableTerrain(occupier)) break;
+#endif
 				if ((Scen->Theater != THEATER_SNOW && ((TerrainClass *)occupier)->Class->TemperateOccupationBits != 7) ||
 					(Scen->Theater == THEATER_SNOW && ((TerrainClass *)occupier)->Class->SnowOccupationBits != 7)) {
 
@@ -3579,6 +3942,10 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 		}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Battle::Enabled(YR_B_FIELD_LIGHT))
+			GameExtensions::Battle::FieldLight({cc.X,cc.Y,cc.Z},ambient,red_tint,green_tint,blue_tint);
+#endif
 		brightness += ambient;
 		alt_brightness = brightness;
 

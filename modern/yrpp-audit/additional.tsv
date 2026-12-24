@@ -1,0 +1,75 @@
+﻿读取函数	输入键	读取范围	解析位置	核对结果	取值位置	复核方向	其他同名位置
+Payload	AAOnly	rules	P/src/phase3_rules.cpp:108	有取值证据	H/src/techno.cpp:4364 H/modern/game/extensions/observation_runtime.inc:969	Q03	
+Payload	LifeDuration	rules	P/src/phase3_rules.cpp:110	这条缓存路径未见取值		Q03	
+Payload	PassDetonate	rules	P/src/phase3_rules.cpp:112	这条缓存路径未见取值		Q03	
+Payload	PassDetonateWarhead	rules	P/src/phase3_rules.cpp:114	这条缓存路径未见取值		Q03	
+Payload	PassDetonateDamage	rules	P/src/phase3_rules.cpp:116	这条缓存路径未见取值		Q03	
+Payload	PassDetonateDelay	rules	P/src/phase3_rules.cpp:118	这条缓存路径未见取值		Q03	
+Payload	PassDetonateInitialDelay	rules	P/src/phase3_rules.cpp:120	这条缓存路径未见取值		Q03	
+Payload	PassDetonateLocal	rules	P/src/phase3_rules.cpp:122	这条缓存路径未见取值		Q03	
+Payload	UseDisperseCoord	rules	P/src/phase3_rules.cpp:124	这条缓存路径未见取值		Q03	
+Payload	DisperseWeapons	rules	P/src/phase3_rules.cpp:126	这条缓存路径未见取值		Q03	
+Payload	DisperseBursts	rules	P/src/phase3_rules.cpp:128	这条缓存路径未见取值		Q03	
+Payload	DisperseDelays	rules	P/src/phase3_rules.cpp:130	这条缓存路径未见取值		Q03	
+Payload	RetargetInterval	rules	P/src/phase3_rules.cpp:132	这条缓存路径未见取值		Q03	
+Payload	RetargetRadius	rules	P/src/phase3_rules.cpp:134	这条缓存路径未见取值		Q03	
+Payload	RetargetHouses	rules	P/src/phase3_rules.cpp:136	这条缓存路径未见取值		Q03	
+Delivery	UseWeeds	rules	P/src/phase3_rules.cpp:147	有取值证据	H/src/super.cpp:235	Q14	
+Delivery	UseWeeds.Amount	rules	P/src/phase3_rules.cpp:149	有取值证据	H/src/super.cpp:236	Q14	
+Delivery	UseWeeds.StorageTimer	rules	P/src/phase3_rules.cpp:151	有取值证据	H/src/super.cpp:239	Q14	
+Delivery	UseWeeds.ReadinessAnimationPercentage	rules	P/src/phase3_rules.cpp:153	有取值证据	H/src/super.cpp:238	Q14	
+Delivery	LimboDelivery.Types	rules	P/src/phase3_rules.cpp:155	这条缓存路径未见取值		Q14	
+Delivery	LimboDelivery.IDs	rules	P/src/phase3_rules.cpp:157	这条缓存路径未见取值		Q14	
+Delivery	SW.Next	rules	P/src/phase3_rules.cpp:159	这条缓存路径未见取值		Q14	
+Delivery	SW.Next.RealLaunch	rules	P/src/phase3_rules.cpp:161	这条缓存路径未见取值		Q14	
+Delivery	SW.Next.IgnoreInhibitors	rules	P/src/phase3_rules.cpp:163	这条缓存路径未见取值		Q14	
+Delivery	SW.Next.IgnoreDesignators	rules	P/src/phase3_rules.cpp:165	这条缓存路径未见取值		Q14	
+Delivery	SW.RangeMinimum	rules	P/src/phase3_rules.cpp:167	这条缓存路径未见取值		Q14	H/modern/game/ares_sw.cpp:185
+Delivery	SW.RangeMaximum	rules	P/src/phase3_rules.cpp:169	这条缓存路径未见取值		Q14	H/modern/game/ares_sw.cpp:186
+Delivery	SW.Designators	rules	P/src/phase3_rules.cpp:171	这条缓存路径未见取值		Q14	H/modern/game/ares_sw.cpp:191 H/modern/game/ares_sw.cpp:192
+Delivery	SW.Inhibitors	rules	P/src/phase3_rules.cpp:173	这条缓存路径未见取值		Q14	H/modern/game/ares_sw.cpp:194 H/modern/game/ares_sw.cpp:195
+LimboKill	LimboKill.IDs	rules	P/src/phase3_rules.cpp:221	有取值证据	H/modern/game/extensions/phase3_rules.cpp:218 H/modern/game/extensions/limbo_kill.h:9	Q14	
+LimboKill	LimboKill.Counts	rules	P/src/phase3_rules.cpp:222	有取值证据	H/modern/game/extensions/phase3_rules.cpp:218 H/modern/game/extensions/limbo_kill.h:9	Q14	
+LimboKill	LimboKill.Affected	rules	P/src/phase3_rules.cpp:224	有取值证据	H/modern/game/extensions/phase3_rules.cpp:218 H/modern/game/extensions/limbo_kill.h:9	Q14	
+LimboKill	LimboKill.AffectsHouse	rules	P/src/phase3_rules.cpp:225	有取值证据	H/modern/game/extensions/phase3_rules.cpp:218 H/modern/game/extensions/limbo_kill.h:9	Q14	
+Base	AI.BuildingPlanner	ai	P/src/phase3_rules.cpp:314	有取值证据	H/modern/game/expansion.inc:22	Q15	
+Base	AI.BuildingPlanner.Expand	ai	P/src/phase3_rules.cpp:316	有取值证据	H/modern/game/expansion.inc:27	Q15	
+Base	AI.BuildingPlanner.ExpansionBudget	ai	P/src/phase3_rules.cpp:318	有取值证据	H/modern/game/expansion.inc:32	Q15	
+Base	AI.BuildingPlanner.PlacementTimeout	ai	P/src/phase3_rules.cpp:320	有取值证据	H/modern/game/extensions/core_delivery.cpp:694	Q15	
+Base	AI.BuildingPlanner.ExpansionRetryDelay	ai	P/src/phase3_rules.cpp:322	有取值证据	H/modern/game/expansion.inc:37	Q15	
+Base	AI.ReactiveDefense	ai	P/src/phase3_rules.cpp:324	这条缓存路径未见取值		Q15	
+Base	AIAutoDeployMCV	ai	P/src/phase3_rules.cpp:326	有取值证据	H/modern/game/expansion.inc:61	Q15	
+Base	AI.BasePlan.Rebuild	ai	P/src/phase3_rules.cpp:328	这条缓存路径未见取值		Q15	
+Base	AI.Power.AffectedByEnhancers	ai	P/src/phase3_rules.cpp:330	这条缓存路径未见取值		Q15	P/src/building_policy.cpp:178 P/src/rule_views.cpp:168
+Base	AIAdjacentMax	ai	P/src/phase3_rules.cpp:332	这条缓存路径未见取值		Q15	
+Base	AI.AircraftDockGate	ai	P/src/phase3_rules.cpp:334	有取值证据	H/src/house.cpp:4645	Q15	
+Base	AI.System.Mode	ai	P/src/phase3_rules.cpp:338	有取值证据	H/modern/game/extensions/phase3_rules.cpp:233	Q15	H/modern/game/extensions/team_raid.cpp:95
+Base	AI.Strategy.SellHealthPercent	ai	P/src/phase3_rules.cpp:342	有取值证据	H/modern/game/extensions/phase3_rules.cpp:234	Q15	
+Beam	Anim.Update	rules	P/src/phase3_rules.cpp:480	有取值证据	H/modern/game/extensions/observation_runtime.inc:1741	Q10	
+Beam	FiringAnim.Update	visual	P/src/phase3_rules.cpp:481	有取值证据	H/modern/game/extensions/observation_runtime.inc:1741	Q10	
+Beam	DiskLaser.Radius	rules	P/src/phase3_rules.cpp:483	这条缓存路径未见取值		Q10	
+Beam	FireOnce.ResetSequence	rules	P/src/phase3_rules.cpp:485	这条缓存路径未见取值		Q10	
+Beam	Bolt.Arcs	rules	P/src/phase3_rules.cpp:487	这条缓存路径未见取值		Q10	
+Beam	EBoltZAdjust	rules	P/src/phase3_rules.cpp:489	这条缓存路径未见取值		Q10	
+Beam	LaserZAdjust	rules	P/src/phase3_rules.cpp:491	这条缓存路径未见取值		Q10	
+Beam	IsSingleColor	rules	P/src/phase3_rules.cpp:493	这条缓存路径未见取值		Q10	
+Beam	LaserPositionUpdate	rules	P/src/phase3_rules.cpp:495	这条缓存路径未见取值		Q10	
+Beam	LaserPositionUpdate.StopOnFirerConvert	rules	P/src/phase3_rules.cpp:497	这条缓存路径未见取值		Q10	
+Audio	VoicePickup	rules	P/src/phase3_rules.cpp:508	这条缓存路径未见取值		Q22	
+Audio	DisableDamageSound	rules	P/src/phase3_rules.cpp:510	有取值证据	H/modern/game/extensions/site_rules.inc:43	Q22	
+Audio	VoiceEnterGrinder	rules	P/src/phase3_rules.cpp:512	这条缓存路径未见取值		Q22	
+Audio	EVA.Sold	rules	P/src/phase3_rules.cpp:514	有取值证据	H/modern/game/extensions/site_rules.inc:35	Q22	
+Audio	CombatAlert	rules	P/src/phase3_rules.cpp:516	这条缓存路径未见取值		Q22	
+Scene	LightConvert.AutoFix	player	P/src/phase3_rules.cpp:527	这条缓存路径未见取值		Q22	
+Scene	ChronoSparkleDisplayDelay	general	P/src/phase3_rules.cpp:529	有取值证据	H/modern/game/extensions/phase3_rules.h:51	Q22	
+Scene	IsVoiceCreatedGlobal	visual	P/src/phase3_rules.cpp:531	这条缓存路径未见取值		Q22	
+Scene	DrawTurretShadow	visual	P/src/phase3_rules.cpp:533	这条缓存路径未见取值		Q22	
+Scene	ColorAddUse8BitRGB	visual	P/src/phase3_rules.cpp:535	这条缓存路径未见取值		Q22	
+Scene	WarheadParticleAlphaImageIsLightFlash	visual	P/src/phase3_rules.cpp:537	这条缓存路径未见取值		Q22	
+Scene	Rain	weather	P/src/phase3_rules.cpp:539	这条缓存路径未见取值		Q22	
+Scene	Snow	weather	P/src/phase3_rules.cpp:541	这条缓存路径未见取值		Q22	H/modern/game/ares_requirements.cpp:68 H/src/isotype.cpp:158
+Scene	Fire	weather	P/src/phase3_rules.cpp:543	这条缓存路径未见取值		Q22	H/modern/game/frame_cost.cpp:74 H/src/psystype.cpp:218 H/src/ptype.cpp:320 H/src/warhead.cpp:226
+Scene	Thunder	weather	P/src/phase3_rules.cpp:545	这条缓存路径未见取值		Q22	
+Scene	CloudMode	weather	P/src/phase3_rules.cpp:547	这条缓存路径未见取值		Q22	
+Scene	RainSound	weather	P/src/phase3_rules.cpp:549	这条缓存路径未见取值		Q22	
+Scene	SnowSound	weather	P/src/phase3_rules.cpp:551	这条缓存路径未见取值		Q22	

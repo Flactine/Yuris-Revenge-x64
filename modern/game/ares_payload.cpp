@@ -3,12 +3,14 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_payload.h"
+#include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/unit_spawn.h"
 #include "ares_drop.h"
 #include "building.h"
 #include "builtype.h"
 #include "ccini.h"
 #include "house.h"
+#include "globals.h"
 #include "infantry.h"
 #include "swizzle.h"
 #include <climits>
@@ -87,7 +89,8 @@ void SelfHeal::Read(CCINIClass const &ini, char const *section)
 
 void Manifest::Read(CCINIClass const &ini, TechnoTypeClass const &type)
 {
-    if (type.Fetch_RTTI() == RTTI_INFANTRYTYPE) return;
+    // Infantry use the same ordered manifest. A later map layer may add
+    // capacity without repeating the list, so defer admission until placement.
     if (ini.Is_Present(type.Name(), "InitialPayload.Types")) {
         AresDrop::ReadUnits(ini, type.Name(), "InitialPayload.Types", Types);
         if (Types.Count() == 1 && !Types[0]) Types.Clear();
@@ -107,7 +110,7 @@ void Manifest::Apply(TechnoClass &host) const
     if (host.InitialPayloadApplied || !Types.Count() || !host.House) return;
     host.InitialPayloadApplied = true;
     const auto kind = host.Fetch_RTTI();
-    if (kind != RTTI_BUILDING && kind != RTTI_UNIT && kind != RTTI_AIRCRAFT) return;
+    if (kind != RTTI_BUILDING && kind != RTTI_UNIT && kind != RTTI_AIRCRAFT && kind != RTTI_INFANTRY) return;
     auto *building = kind == RTTI_BUILDING ? static_cast<BuildingClass *>(&host) : nullptr;
     const bool garrison = building && building->Class->CanBeOccupied;
     if (building && !garrison && !building->Class->InfantryAbsorb) return;
@@ -118,16 +121,38 @@ void Manifest::Apply(TechnoClass &host) const
 
     // InitialPayload counts objects. Manual boarding performs the separate size checks.
     int room = capacity - used;
+    int slot=used;
+    if (kind==RTTI_INFANTRY) {
+        room=GameExtensions::Battle::InfantrySeats(host,room);
+        if (!room) return;
+    }
     FootClass *head = nullptr, *first = nullptr;
     for (int i = 0; i < Types.Count() && room; ++i) {
         auto *type = Types[i];
-        if (!type || type->InitialPayload.Types.Count()) continue;
+        if (!type || type==carrier || (type->InitialPayload.Types.Count() &&
+            (type->Fetch_RTTI()!=RTTI_INFANTRYTYPE || type->MaxPassengers>0))) continue;
         if (type->Fetch_RTTI() != RTTI_INFANTRYTYPE && (building || type->Fetch_RTTI() != RTTI_UNITTYPE)) continue;
         const int n = Counts.Count() ? Counts[i < Counts.Count() ? i : Counts.Count() - 1] : 1;
-        for (int left = n; left > 0 && room; --left) {
-            auto *passenger = static_cast<FootClass *>(type->Create_One_Of(host.House));
+        if (n<=0) continue;
+        const int limit=(std::min)(room,n);
+        const int amount=GameExtensions::Battle::UnitRule(YR_B_RULE_LOAD_COUNT,host,nullptr,
+            limit,0,limit,type->Fetch_Heap_ID(),type->Fetch_RTTI());
+        for (int left = amount; left > 0; --left) {
+            auto create=[&]() {
+                // Spawned infantry payload is not another scenario entry.
+                struct Placement {
+                    int saved;
+                    explicit Placement(bool nested) : saved(ScenarioInit) { if (nested) ScenarioInit=0; }
+                    ~Placement() { ScenarioInit=saved; }
+                } placement(kind==RTTI_INFANTRY);
+                return static_cast<FootClass *>(type->Create_One_Of(host.House));
+            };
+            auto* passenger=create();
             if (!passenger) break;
-            passenger->Limbo();
+            if (!passenger->IsInLimbo && !passenger->Limbo()) {
+                delete passenger;
+                break;
+            }
             if (garrison) {
                 if (!building->Occupants.Add(static_cast<InfantryClass *>(passenger))) {
                     delete passenger;
@@ -144,7 +169,8 @@ void Manifest::Apply(TechnoClass &host) const
                     // Preloaded riders never entered the map under their own movement zone.
                     passenger->IsInPlayfield = true;
                     passenger->Transporter = &host;
-                    GameExtensions::Units::InitialRider(host,*passenger,capacity-room);
+                    if (kind==RTTI_INFANTRY) passenger->IsInTransport=true;
+                    GameExtensions::Units::InitialRider(host,*passenger,slot++);
                     if (carrier->OpenTopped) {
                         passenger->Set_Coord(host.PositionCoord);
                         host.EnteredOpenTopped(passenger);

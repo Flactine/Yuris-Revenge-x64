@@ -3,6 +3,7 @@
 #include "team.h"
 #include "teamtype.h"
 #include "game/extensions/map_rules.h"
+#include "game/extensions/simulation_api.h"
 
 static void CheckMapRules(HouseClass& player)
 {
@@ -95,7 +96,12 @@ static void CheckMapRules(HouseClass& player)
     Verify(M::Action(502,9999,0,100,0,0) && M::Action(502,1234,1,20000,0,0) &&
         M::Get(false,1234,number) && number == draw && Scen->RandomNumber() == expected(),
         "one draw for a valid target only");
+    const auto* timer=M::TimerVariable(true,512);
+    Verify(timer && M::Put(false,0,0)==1 && M::Put(true,INT_MAX,101)==1 &&
+        M::Put(false,6,-123)==1 && M::TimerVariable(true,512)==timer && *timer==3,
+        "I009 new keys on either side of declared keys keep timers valid");
     M::StoreGlobals();
+    Verify(M::Put(true,INT_MAX,102)==1,"I011 edit anonymous global after checkpoint");
     Verify(M::Action(501,512,0,-200000,1,0) && M::Action(501,1,0,2000,1,0),
         "edit campaign globals");
     const auto modifiedWord = M::SyncWord();
@@ -153,6 +159,9 @@ static void CheckMapRules(HouseClass& player)
     map.Put_String("SOVMF","BuildLimitGroup.Nums","1");
     ConfigureScenarioDisplay(&map);
     Verify(TechnoRules().digest != summary.digest,"group-only change affects handshake");
+    M::RestoreGlobals();
+    Verify(!M::Get(false,6,number) && !M::Get(true,INT_MAX,number),
+        "I011 subsequent map does not inherit undeclared anonymous keys");
     groups.Pair(player,true);
     map.Put_String("SOVMF","BuildLimitGroup.Nums","2");
     map.Put_String("AI","AI.System.Mode","Observe");
@@ -183,6 +192,9 @@ static void CheckMapRules(HouseClass& player)
     }
     Verify(M::SyncWord() == modifiedWord && M::Event(508,512,"-200000") && M::Get(false,1234,number) && number == draw &&
         M::Event(508,1,"2000"),"saved variables override edited declarations");
+    Verify(M::Get(false,0,number) && !number && M::Get(false,6,number) && number==-123 &&
+        M::Get(true,INT_MAX,number) && number==102 && !M::Insertions(false) && !M::Insertions(true),
+        "I010 loaded sparse keys restored without stale bindings");
     groups.Pair(player,false);
     banner.Restored();
     Verify(DropCrate::Default(&fullName) == CRATE_VETERAN, "type crate restored from policy stream");
@@ -194,6 +206,7 @@ static void CheckMapRules(HouseClass& player)
         "raid flags restored despite edited map");
     M::RestoreGlobals();
     const auto* checkpoint = MissionActions::TimerText(25);
+    Verify(M::Get(true,INT_MAX,number) && number==101,"I011 saved anonymous checkpoint restored");
     Verify(checkpoint && !wcscmp(checkpoint,L"3"),"513 follows campaign checkpoint without a timer tick");
     Verify(M::Event(508,512,"3") && M::Event(508,1,"1000"),"restore full-width campaign checkpoint after loading");
     ClearScenarioDisplay();
@@ -201,6 +214,8 @@ static void CheckMapRules(HouseClass& player)
     banner.Cleared();
     Verify(DropCrate::Default(&fullName) == -1,"crate bindings retired with scenario");
     Verify(!M::Active() && !M::SyncWord() && !M::Event(502,1234,"88"),"retire map state on clear");
+    Verify(M::Put(false,0,1)==YR_SIM_REJECTED && !M::TimerVariable(false,0),
+        "I009 cleared scenario cannot create variables");
     Session.Type = mode;
     Scen->RandomNumber = rng;
     Scen->IsGlobalChanged = changed;

@@ -1,0 +1,136 @@
+﻿仓别	文件	方向	操作范围	函数或用途数	位置数
+K	src/Features/Carryall.cpp	K4.1 Q04 Q11	吊运、登载、取消和失效	26	74
+K	src/Features/CounterDisplay.cpp	K10.1 Q10	计数显示	1	1
+K	src/Features/CounterSystem.cpp	K10.1 K10.9 K10.10	冷却、弹药、显示和恢复	10	25
+K	src/Features/Distributed.cpp	K8.2	自动分配目标	1	3
+K	src/Features/Drain.cpp	K6.5 Q15	吸电与重算	1	1
+K	src/Features/ExtraFire.cpp	K8.11 Q09	额外开火和反射来源	5	25
+K	src/Features/FireArc.cpp	K8.1 Q10	跟火状态和射界绘制	6	18
+K	src/Features/Formation.cpp	K4.3 Q19	队形落点和预览	15	32
+K	src/Features/HouseCounters.cpp	K10.3	共享计数与生产扣除	2	8
+K	src/Features/InfantryMining.cpp	K10.4	采集、停靠、取消与恢复	11	32
+K	src/Features/Laser.cpp	K8.6	追踪激光生命周期	3	16
+K	src/Features/LowHP.cpp	K9.3	低血配置	1	1
+K	src/Features/Main.cpp	K2.1	战术视野、相机与缩放	5	16
+K	src/Features/Observer.cpp	K3.4 Q21	观察者面板和视野	3	4
+K	src/Features/ObserverFog.cpp	K3.4 Q21	观察者面板和视野	2	6
+K	src/Features/SharedDamage.cpp	Q09 Q23	伤害分配、闪避与状态效果	6	8
+K	src/Features/Submarine.cpp	K7.2 Q11	潜航、制导目标与分段运动	3	3
+K	src/Features/SubmarineMotion.h	K7.2 Q11	潜航、制导目标与分段运动	3	7
+K	src/Features/TooltipRound.cpp	K2.5	文本和字形布局	3	20
+K	src/Kaleidoscope.Ext.cpp	Q02	模块存档和跨局清理	3	4
+K	src/Misc/CampaignCinematic.cpp	K2.11	字幕布局	1	6
+K	src/Misc/CompatibilityDiagnostics.cpp	K1.2	兼容与显示诊断	2	2
+K	src/Misc/Hooks.SidebarOverlay.cpp	K3.1	侧栏显示与控件状态	2	5
+K	src/Misc/Hooks.TacticalZoom.cpp	K2.1	战术视野、相机与缩放	2	4
+K	src/Misc/PerformanceDiagnostics.cpp	K1.2	兼容与显示诊断	2	2
+K	src/Modules/Achievements/Achievements.cpp	K12.4	成就与结算	3	3
+K	src/Modules/AircraftOrbit/AircraftOrbit.cpp	K7.3 Q11	环绕、守卫、弹药目标和撤销	7	13
+K	src/Modules/CounterMindControl/CounterMindControl.cpp	K10.14	心控容量核对、转移和释放	6	18
+K	src/Modules/DefenseHub/DefenseHub.cpp	K5.5	防御中枢、移除和恢复	3	4
+K	src/Modules/DynamicTerrain/DynamicTerrain.cpp	K14.1	地形配置与切换	3	3
+K	src/Modules/GiftBox/GiftBox.cpp	K7.5 Q12	礼盒生成和落点	3	11
+K	src/Modules/GlobalLighting/GlobalLighting.cpp	K14.2	格子光照与混色	2	4
+K	src/Modules/IndependentProduction/IndependentProduction.cpp	K5.1 K5.2 K5.4	生产、候选工厂、前提和临时作用域	36	125
+K	src/Modules/KillExperience/ExperienceGrowth.cpp	K8.9 K8.12	击杀经验与伤害归属	2	6
+K	src/Modules/KillExperience/ExperienceShare.cpp	K8.9 K8.12	击杀经验与伤害归属	1	1
+K	src/Modules/MindControlTransfer/MindControlTransfer.cpp	K7.6	心控转移表现	1	1
+K	src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp	K12.1 K13.2	任务链提交及协议奖励	7	17
+K	src/Modules/Protocols/Model.h	K13.2 K13.3	选购、经验、资金与面板	3	3
+K	src/Modules/Protocols/Panel.cpp	K13.2 K13.3	选购、经验、资金与面板	1	1
+K	src/Modules/Protocols/Protocols.cpp	K13.2 K13.3	选购、经验、资金与面板	1	3
+K	src/Modules/SaveGameSuperWeapon/SaveGameSuperWeapon.cpp	K12.2	保存入口	1	1
+K	src/Modules/VecText/VecText.cpp	K2.5	文本和字形布局	5	5
+K	src/Rendering/CncDdrawGpuAdapterDiagnostics.h	客户端专项	已排除的旧图形路径	1	1
+K	src/Rendering/GpuDirectRenderer.h	客户端专项	已排除的旧图形路径	3	9
+K	src/Rendering/GpuDrawEntry.cpp	客户端专项	已排除的旧图形路径	4	7
+K	src/Rendering/GpuGameCanvas.cpp	客户端专项	已排除的旧图形路径	9	12
+K	src/Rendering/GpuResidentBackend.h	客户端专项	已排除的旧图形路径	8	22
+K	src/UI/Sidebar/SidebarModular.cpp	K3.1	侧栏显示与控件状态	2	19
+Mix	src/Commands/Commands.cpp	Q20 Q07	命令按钮、选区与路径点	1	2
+Mix	src/Commands/DistributionMode.cpp	Q20 Q07	命令按钮、选区与路径点	1	1
+Mix	src/Ext/Aircraft/Body.cpp	Q11 Q09	增援、扫射、开火延迟和飞行任务	1	1
+Mix	src/Ext/Aircraft/Hooks.cpp	Q11 Q09	增援、扫射、开火延迟和飞行任务	11	16
+Mix	src/Ext/Anim/Body.cpp	Q10 Q13	附着系统、动画归属和地形绘制	5	10
+Mix	src/Ext/Anim/Hooks.cpp	Q10 Q13	附着系统、动画归属和地形绘制	2	2
+Mix	src/Ext/AnimType/Body.cpp	Q10 Q13	附着系统、动画归属和地形绘制	1	1
+Mix	src/Ext/Building/Body.cpp	Q15 Q19	主工厂、地基、克隆和施工	2	8
+Mix	src/Ext/Building/Hooks.cpp	Q15 Q19	主工厂、地基、克隆和施工	8	12
+Mix	src/Ext/BuildingType/Body.cpp	Q12 Q19	虚拟交付、放置和清理	3	7
+Mix	src/Ext/BuildingType/Hooks.Placing.cpp	Q12 Q19	虚拟交付、放置和清理	3	9
+Mix	src/Ext/BuildingType/Hooks.Upgrade.cpp	Q10	升级件动画参数	1	8
+Mix	src/Ext/Bullet/Body.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	8	21
+Mix	src/Ext/Bullet/Hooks.Obstacles.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	2	5
+Mix	src/Ext/Bullet/Hooks.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	1	1
+Mix	src/Ext/Bullet/Trajectories/ActualTrajectories/BombardTrajectory.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	5	14
+Mix	src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	7	24
+Mix	src/Ext/Bullet/Trajectories/PhobosVirtualTrajectory.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	1	1
+Mix	src/Ext/Bullet/Trajectories/VirtualTrajectories/TracingTrajectory.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	1	1
+Mix	src/Ext/BulletType/Body.cpp	Q03 Q09	弹道创建、重定向、障碍、伤害与恢复	1	7
+Mix	src/Ext/EBolt/Hooks.cpp	Q10 Q13	电弧所有者及绘制	3	5
+Mix	src/Ext/Event/Body.cpp	Q07	模拟事件载荷	7	29
+Mix	src/Ext/Foot/Body.cpp	Q11	入隧道与传送延迟	2	2
+Mix	src/Ext/House/Body.cpp	Q15 Q05	生产、易主、雷达和费用	3	5
+Mix	src/Ext/House/Hooks.cpp	Q15 Q05	生产、易主、雷达和费用	3	12
+Mix	src/Ext/OverlayType/Body.cpp	Q02 Q10	覆盖物恢复	1	1
+Mix	src/Ext/RadSite/Hooks.cpp	N003	辐射强度	1	3
+Mix	src/Ext/SWType/FireSuperWeapon.cpp	Q14	虚拟移除与脉冲超武	2	2
+Mix	src/Ext/Scenario/Body.cpp	Q24 Q02	变量和场景状态	3	4
+Mix	src/Ext/Script/Body.cpp	Q17 Q18	脚本、装载、单元格坐标和任务推进	25	51
+Mix	src/Ext/Script/Hooks.cpp	Q17 Q18	脚本、装载、单元格坐标和任务推进	3	7
+Mix	src/Ext/Script/Mission.Attack.cpp	Q17 Q18	脚本、装载、单元格坐标和任务推进	2	2
+Mix	src/Ext/Script/Mission.Move.cpp	Q17 Q18	脚本、装载、单元格坐标和任务推进	2	4
+Mix	src/Ext/Sidebar/Hooks.cpp	X103 Q20	侧栏选择信息、按钮和命令	4	8
+Mix	src/Ext/Sidebar/SelectedButton/SelectedButtonClass.cpp	X103 Q20	侧栏选择信息、按钮和命令	5	7
+Mix	src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp	X103 Q20	侧栏选择信息、按钮和命令	9	31
+Mix	src/Ext/TAction/Body.cpp	Q18 Q07	地图动作、变量、超武和雷达	9	32
+Mix	src/Ext/TAction/Hooks.cpp	Q18 Q07	地图动作、变量、超武和雷达	1	3
+Mix	src/Ext/Team/Hooks.cpp	Q17 Q04	组队装载、释放和招募	3	7
+Mix	src/Ext/Techno/Body.Update.cpp	Q04 Q05 Q09	乘客、持续状态、换型与死亡效果	10	33
+Mix	src/Ext/Techno/Body.Visuals.cpp	Q10	血条、图标、弹药及范围指示	5	202
+Mix	src/Ext/Techno/Body.cpp	Q04 Q05 Q09	乘客、持续状态、换型与死亡效果	11	45
+Mix	src/Ext/Techno/Hooks.Facing.cpp	Q11 Q09	朝向、连发、子机与伪装	1	1
+Mix	src/Ext/Techno/Hooks.Firing.cpp	Q11 Q09	朝向、连发、子机与伪装	2	2
+Mix	src/Ext/Techno/Hooks.Misc.cpp	Q11 Q09	朝向、连发、子机与伪装	5	13
+Mix	src/Ext/Techno/Hooks.Others.cpp	Q11 Q09	朝向、连发、子机与伪装	9	11
+Mix	src/Ext/Techno/Hooks.Pips.cpp	Q10	血条、图标、弹药及范围指示	2	6
+Mix	src/Ext/Techno/Hooks.Scatter.cpp	Q06	散开、索敌和资格判断	1	1
+Mix	src/Ext/Techno/Hooks.TargetEvaluation.cpp	Q06	散开、索敌和资格判断	3	4
+Mix	src/Ext/Techno/Hooks.Transport.cpp	Q04	进入、卸载和救护	3	12
+Mix	src/Ext/Techno/Hooks.WeaponEffects.cpp	Q09	波形武器临时目标恢复	2	2
+Mix	src/Ext/Techno/Hooks.WeaponRange.cpp	Q10	血条、图标、弹药及范围指示	1	1
+Mix	src/Ext/Techno/Hooks.cpp	Q08 Q10 Q12	初始化、伪装、炮塔和显示	12	26
+Mix	src/Ext/TechnoType/Body.cpp	Q08 Q10 Q12	初始化、伪装、炮塔和显示	5	28
+Mix	src/Ext/TechnoType/Hooks.Teleport.cpp	Q11	传送与速度	2	3
+Mix	src/Ext/TechnoType/Hooks.cpp	Q11	传送与速度	1	1
+Mix	src/Ext/TerrainType/Body.cpp	Q19 Q10	地形邻接、载入和坍塌	5	5
+Mix	src/Ext/TerrainType/Hooks.cpp	Q19 Q10	地形邻接、载入和坍塌	2	2
+Mix	src/Ext/Unit/Body.cpp	Q11 Q09	移动目标、后坐与开火重置	3	22
+Mix	src/Ext/Unit/Hooks.Firing.cpp	Q11 Q09	移动目标、后坐与开火重置	1	1
+Mix	src/Ext/Unit/Hooks.Harvester.cpp	Q11	采矿与精炼厂	6	7
+Mix	src/Ext/Unit/Hooks.Jumpjet.cpp	Q11	飞行状态、部署落地与动画	1	1
+Mix	src/Ext/Unit/Hooks.SimpleDeployer.cpp	Q11	飞行状态、部署落地与动画	4	7
+Mix	src/Ext/Unit/Hooks.cpp	F182	寄生和下沉	1	1
+Mix	src/Ext/VoxelAnim/Hooks.cpp	Q13	体素动画状态	1	1
+Mix	src/Ext/WarheadType/Detonate.cpp	Q09 Q05	去伪装、易主、弹药、炸弹与引爆	4	8
+Mix	src/Ext/WarheadType/Hooks.cpp	Q09 Q05	去伪装、易主、弹药、炸弹与引爆	2	3
+Mix	src/Interop/ScenarioExt.cpp	Q24 Q02	变量和场景状态	1	1
+Mix	src/Interop/TechnoExt.cpp	Q09	经验归属	1	2
+Mix	src/Locomotion/AdvancedDriveLocomotionClass.cpp	Q11	轨道、坡度、速度与移动	9	35
+Mix	src/Misc/AIBaseGrowth.cpp	Q15	AI 扩张、部署、支援、驻防和科技	15	57
+Mix	src/Misc/AICombatDeploy.cpp	Q15	AI 扩张、部署、支援、驻防和科技	4	14
+Mix	src/Misc/AICombatSupport.cpp	Q15	AI 扩张、部署、支援、驻防和科技	5	26
+Mix	src/Misc/AIGarrisonDefense.cpp	Q15	AI 扩张、部署、支援、驻防和科技	10	26
+Mix	src/Misc/AITechRoutes.cpp	Q15	AI 扩张、部署、支援、驻防和科技	1	1
+Mix	src/Misc/Hooks.AI.cpp	Q21	视野边缘、迷雾冻结和重绘	24	59
+Mix	src/Misc/Hooks.Ares.cpp	Q04 Q09	初始乘客、时空与炮手	3	3
+Mix	src/Misc/Hooks.BugFixes.cpp	Q11 Q04 Q09	部署、移动、进入退出、伤害及目标清理	28	38
+Mix	src/Misc/Hooks.UI.cpp	Q10 Q20	显示、选区与命令	3	6
+Mix	src/Misc/Selection.cpp	Q10 Q20	显示、选区与命令	1	2
+Mix	src/Misc/TacticalButtons.cpp	Q10 Q20	显示、选区与命令	1	11
+Mix	src/New/Entity/AttachEffectClass.cpp	N001 Q23	附加效果来源、转移和失效	10	20
+Mix	src/New/Entity/ShieldClass.cpp	N005 Q09	护盾同步、恢复和转换	13	35
+Mix	src/New/Type/Affiliated/DroppodTypeClass.cpp	F118	空降舱输入	1	5
+Mix	src/New/Type/AttachEffectTypeClass.cpp	N001 Q23	附加效果来源、转移和失效	1	2
+Mix	src/Phobos.cpp	配套专项	控件初始化及模板读取	1	2
+Mix	src/Utilities/TemplateDef.h	配套专项	控件初始化及模板读取	3	3

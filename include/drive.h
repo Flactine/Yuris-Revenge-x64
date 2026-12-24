@@ -44,6 +44,11 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual void STDMETHODCALLTYPE Do_Turn(DirStruct coord) override;
 		virtual void STDMETHODCALLTYPE Unlimbo(void) override;
 		virtual void STDMETHODCALLTYPE Force_Track(int track, CoordStruct coord) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static bool Has_Track(int n) {
+			return unsigned(n)<sizeof(TrackControl)/sizeof(TrackControl[0]) && TrackControl[n].Track>0;
+		}
+#endif
 		virtual LayerType STDMETHODCALLTYPE In_Which_Layer(void) override;
 		virtual void STDMETHODCALLTYPE Force_New_Slope(int ramp) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving_Now(void) override;

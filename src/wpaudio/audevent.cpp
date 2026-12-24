@@ -7,6 +7,7 @@
 #include "audio_event_cost.h"
 #include "unit_voice.h"
 #include "audio_prefetch.h"
+#include "game/ares_logging.h"
 static bool prefetchSamples, prefetchEvents;
 #endif
 #include <string.h>
@@ -1590,7 +1591,19 @@ int __fastcall VocClass::Audio_Event_Type_Add_Sample(char const * sample)
 			NumSamples++;
 			return 1;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// This is the actual bank miss after stripping sound flags and
+		// checking loose WAVs. Do not probe files again or log at playback.
+		if (AresDebug::Logging) {
+			FILE* log=nullptr;
+			if (!fopen_s(&log,"debug.log","a")) {
+				std::fprintf(log,"Missing sample %.255s\n",sample);
+				std::fclose(log);
+			}
+		}
+#else
 		FUN_004068E0("Missing sample %s\n", sample);
+#endif
 		SamplesOK = 0;
 	}
 	return 1;

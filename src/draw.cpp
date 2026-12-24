@@ -6,6 +6,9 @@
 #include "always.h"
 
 #include "draw.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_visuals.h"
+#endif
 
 #include "blit.h"
 #include "bsurface.h"
@@ -70,6 +73,10 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		YR::Display::Fully_Shrouded(Intersect(bounds, Rect(bounds.X + left, bounds.Y + top, rect.Width, rect.Height)))) return;
 #endif
 	void const * buffer = shp->GetPixels(shapenum);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!z_shapefile && GameExtensions::Battle::ScaleScope::active(shapefile))
+		GameExtensions::Battle::ScaleScope::sample(shp->HasCompression(shapenum),buffer,rect,width,height);
+#endif
 	BSurface const shape(rect.Width, rect.Height, 1, (void *)buffer);
 
 	Point2D zpoint = z_off;

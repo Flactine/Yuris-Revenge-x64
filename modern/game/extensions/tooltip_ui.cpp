@@ -2,12 +2,15 @@
 #include "always.h"
 #include "geometry.h"
 #include "tooltip_ui.h"
+#include "client_presentation.h"
+#include "yrpp_b2_tip.inc"
 #include <cmath>
 #include "counter_runtime.h"
 #include "stringtable.h"
 #include "observer_sidebar.h"
 #include "tooltip_api.h"
 #include "companion_ui.h"
+#include "client_binding.h"
 #include "game/vector_font.h"
 #include "_surface.h"
 #include "_tactica.h"
@@ -70,6 +73,13 @@ struct Appearance {
         return (radius || fadeIn || fadeOut) && service == ServiceRevision();
     }
     void Configure(const YR_SidebarConfigV2& cfg) {
+        if (const auto* plan=Client::current.Get(ServiceRevision(),YR_CLIENT_TIPS)) {
+            service=ServiceRevision();
+            radius=plan->radius;
+            fadeIn=plan->fade_in;
+            fadeOut=plan->fade_out;
+            return;
+        }
         const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
         if (!hud || !hud->hidden || !cfg.read) return;
         service = ServiceRevision();
@@ -311,8 +321,13 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
                 auto* b = static_cast<const BuildingTypeClass*>(type);
                 v.power = b->Power - b->Drain;
             }
-            if (!selected && !last.locked.empty())
-                v.locked = YR::Common::Production::Build(*PlayerPtr,*type,false) == YR::Common::Production::Reason::Restricted;
+            if (!selected && (!last.locked.empty() || Battle::Enabled(YR_B_TOOLTIP))) {
+                using YR::Common::Production::Reason;
+                const auto reason=YR::Common::Production::Build(*PlayerPtr,*type,false);
+                v.locked = (reason==Reason::Restricted || reason==Reason::MissingPrerequisite) &&
+                    GameExtensions::Client::Visual(YR_UI_LOCK_HINT,1,1,type->Fetch_Heap_ID(),
+                        type->Fetch_RTTI(),reason==Reason::MissingPrerequisite);
+            }
         } else if (sw && opt.enabled) {
             v.price = sw->Class->SW.Amount;
             v.ticks = sw->GetRechargeTime();
@@ -321,6 +336,8 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
         next[0] = 0;
         api.format(&opt,&v,next,4096);
         next[4095] = 0;
+        if (opt.enabled) Battle::Tip::Append(next,PlayerPtr,type ? type->Fetch_RTTI() : RTTI_SPECIAL,
+            type ? type->Fetch_Heap_ID() : index,selected,v.locked!=0);
         if (wcscmp(last.text,next)) {
             wcsncpy_s(last.text,next,_TRUNCATE);
             last.measured = false;

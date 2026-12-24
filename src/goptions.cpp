@@ -10,6 +10,7 @@
 #include "game/spawn.h"
 #include "game/ares_csf.h"
 #include "game/coop_briefing.h"
+#include "game/save_preview.h"
 #include "resource_ids.h"
 extern int VideoModeWidth, VideoModeHeight, SidebarWidth;
 #endif
@@ -82,6 +83,9 @@ extern int WestwoodOnline_Tournament;
 // FUNCTION: GAMEMD 0x004F10E0
 void Game_Options_Dialog(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SavePreview::MenuFrame preview(true);
+#endif
 	int rc = 0;
 
 	HWND dialog;

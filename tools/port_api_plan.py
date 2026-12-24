@@ -123,13 +123,17 @@ def links(caps, actions, original, mapping, mix):
                 old[key] = (items, reason)
     check(old.keys() == {k for k in caps if k[0] in "GE"}, "old groups changed")
     check(set(widgets) == set(mapping["X143"]), "widget actions changed")
+    verify_widgets(widgets, mix)
+    return old, widgets
+
+
+def verify_widgets(widgets, mix):
     flat = [name for names in widgets.values() for name in names]
     check(len(flat) == len(set(flat)) == 51, "UI exports missing or repeated")
     if mix:
         text = (mix / "src/Interop/UIExt/UIExtApi.h").read_text(encoding="utf-8-sig")
         names = re.findall(r"^DEFINE_EXPORT\(\w+,\s*UIExt_(\w+)", text, re.M)
         check(sorted(flat) == sorted(names), "legacy UI exports changed")
-    return old, widgets
 
 
 
@@ -300,7 +304,7 @@ def run(db, args):
         header += ["", f"已按清单固定的旧版提交定位 {len(docs)} 项，涉及 {len({d[0] for d in docs.values()})} 份本地说明，见逐项表最后两列。文档定位仅证明存在对应说明。"]
     if drafts_by_id:
         tally = Counter(drafts_by_id[k]["kind"] for k in routes)
-        header += ["", "DSH gpt-6.1-sol 初判为 " + "、".join(f"{k} {v}" for k,v in sorted(tally.items())) +
+        header += ["", "历史初判为 " + "、".join(f"{k} {v}" for k,v in sorted(tally.items())) +
                    "。R 为复用，E 为扩展，G 为新增，U 为证据不足。原始建议与评审结果分列。F131 按唯一遗漏和原行标题归回。"]
     return rows, header
 

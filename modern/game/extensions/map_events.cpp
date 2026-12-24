@@ -35,9 +35,12 @@ const HouseClass* Resolve(int index)
     return index >= 0 ? HouseClass::FindByCountryIndex(index) : nullptr;
 }
 
-int32_t __cdecl Owns(void* data, int32_t house, const char*)
+int32_t __cdecl Owns(void* data, int32_t house, const char* name)
 {
     auto& event = static_cast<Context*>(data)->event;
+    // The cached lookup belongs to this event only. A foreign name cannot
+    // reuse its positive or negative result (especially for event 602).
+    if (!name || !(event.String==name)) return -1;
     // One name resolution per event, including failed lookups. The native
     // event clears the non-owning cache on detach, read and reconstruction.
     if (!event.TypeLookedUp) {

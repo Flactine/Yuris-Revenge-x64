@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
 #include "geometry.h"
 #include "revent.h"
 #include "_map.h"
@@ -134,7 +137,12 @@ RadarEventClass::RadarEventClass(RadarEventType type, Cell cell):
 {
 	Offset = Map.Cell_To_Radar_Pixel(cell).TopLeft - Map.RadarRect.TopLeft;
 	Radius = MAX(Offset.X, MAX(Offset.Y, MAX(Map.RadarRect.Width - Offset.X, Map.RadarRect.Height - Offset.Y)));
-	Remember_Radar_Event_Cell(cell);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExtensions::Battle::Enabled(YR_B_REMEMBER_RADAR) ||
+		GameExtensions::Battle::Scene(YR_B_REMEMBER_RADAR,0,-1,int(type),
+			{cell.X,cell.Y,0},{},1,0,1))
+#endif
+		Remember_Radar_Event_Cell(cell);
 	RadarEvents.Add(this);
 }
 
@@ -233,9 +241,19 @@ void RadarEventClass::Draw(void)
 	if (color1 == RGBClass(0, 0, 0)) return;
 
 	Get_Event_Rect(event_rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Point2D offset=Offset;
+	if (GameExtensions::Battle::Enabled(YR_B_RADAR))
+		offset.X=GameExtensions::Battle::Scene(YR_B_RADAR,0,-1,int(Type),
+			{Location.X,Location.Y,0},{},Offset.X,-4096,4096);
+#endif
 
 	for (i = 0; i < ARRAY_SIZE(event_rect); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		event_rect[i] += offset;
+#else
 		event_rect[i] += Offset;
+#endif
 	}
 
 	float color_factor = ColorFactor;
@@ -307,9 +325,19 @@ void RadarEventClass::Plot(void)
 	int i;
 
 	Get_Event_Rect(event_rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Point2D offset=Offset;
+	if (GameExtensions::Battle::Enabled(YR_B_RADAR))
+		offset.X=GameExtensions::Battle::Scene(YR_B_RADAR,0,-1,int(Type),
+			{Location.X,Location.Y,0},{},Offset.X,-4096,4096);
+#endif
 
 	for (i = 0; i < ARRAY_SIZE(event_rect); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		event_rect[i] += offset;
+#else
 		event_rect[i] += Offset;
+#endif
 	}
 
 	for (i = 0; i < ARRAY_SIZE(event_rect); i++) {

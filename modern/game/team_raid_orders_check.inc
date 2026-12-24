@@ -109,8 +109,8 @@ static void CheckTeamRaidOrders(HouseClass& player)
     Verify(!Raid::Approach(team,site,5) && truck.orders==1 && truck.paths==1,
         "raid keeps valid move without path restart");
     closest.Flag.Occupy.Building=true;
-    Verify(!Raid::Approach(team,site,5) && truck.NavCom && truck.NavCom!=&closest && truck.paths==2,
-        "raid replans newly obstructed endpoint");
+    Verify(!Raid::Approach(team,site,5) && truck.NavCom==&cells[14] && truck.paths==2 && truck.orders==1,
+        "S9 raid replans to first equal-distance endpoint without duplicating move");
     Raid::Stop(team,&site,false);
     Verify(!truck.NavCom && truck.MissionQueue==MISSION_GUARD,"raid timeout clears matching move");
     truck.NavCom=&cells[49];

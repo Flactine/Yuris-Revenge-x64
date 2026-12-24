@@ -13,6 +13,7 @@
 #include "rules.h"
 #include "scenario.h"
 #include "script.h"
+#include "_script.h"
 #include "session.h"
 #include "taskforc.h"
 #include "team.h"
@@ -122,9 +123,10 @@ void Check_Pending_And_Limits(HouseClass& house, RulesClass& rules,
     Set_Triggers(&fallback, 75, &preferred, 5000);
     Require(Pick(house) == &preferred, "the legal override wins against a normal weight");
 
+    const int initialScripts = Scripts.Count();
     auto pending = std::unique_ptr<TeamClass>(preferred.Create_One_Of(&house));
     Require(pending && !pending->IsMoving, "the normal creator registers an unstarted squad");
-    auto pendingScript = std::unique_ptr<ScriptClass>(pending->Script);
+    Require(pending->Script && Scripts.Count() == initialScripts + 1, "register the pending squad script");
     Set_Triggers(&preferred, 5000);
     Require(Pick(house) == nullptr, "an unstarted squad suppresses another instance of its type");
     Set_Triggers(&fallback, 75, &preferred, 5000);
@@ -137,14 +139,15 @@ void Check_Pending_And_Limits(HouseClass& house, RulesClass& rules,
     preferred.MaxAllowed = 1;
     Require(Pick(house) == &fallback, "a per-type cap excludes the override before sampling");
     pending.reset();
-    pendingScript.reset();
+    Require(Scripts.Count() == initialScripts, "release the pending squad script on disband");
 
     auto other = std::unique_ptr<TeamClass>(unrelated.Create_One_Of(&house));
     Require(other != nullptr, "register an unrelated squad");
-    auto otherScript = std::unique_ptr<ScriptClass>(other->Script);
+    Require(other->Script && Scripts.Count() == initialScripts + 1, "register the unrelated squad script");
     rules.TotalAITeamCap[house.AI_Difficulty()] = 1;
     Require(Pick(house) == nullptr && Teams.Count() == 1, "a full house cap suppresses creation");
     other.reset();
+    Require(Scripts.Count() == initialScripts, "release the unrelated squad script on disband");
 }
 
 } // namespace

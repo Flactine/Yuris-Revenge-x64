@@ -1,0 +1,99 @@
+--- a/modern/game/extensions/selected_display.h
++++ b/modern/game/extensions/selected_display.h
+@@ -6,6 +6,8 @@
+ namespace GameExtensions::SelectedDisplay {
+ bool Experience(TechnoClass& unit,int& current,int& maximum);
+ void Draw();
++void UniqueRestoring(const TechnoClass&,unsigned long long) noexcept;
++void UniqueConverted(const TechnoClass&) noexcept;
+ void UniqueClear();
+ void UniqueBind(const YR_SidebarConfigV2&,const TechnoTypeClass&);
+ void UniqueDraw(unsigned slot);
+--- a/modern/game/extensions/selected_display.cpp
++++ b/modern/game/extensions/selected_display.cpp
+@@ -724,24 +724,77 @@
+ #include "unique_column.inc"
+ 
+ namespace {
++namespace PendingUnique {
++using namespace UniqueColumn;
++struct Item { unsigned long long order; Ref ref; };
++std::vector<Item> pending;
++bool failed{};
++void Reset() noexcept {
++    std::vector<Item>().swap(pending);
++    failed=false;
++}
++void Publish() noexcept {
++    // FinishRestore is in link order. Sort only locally owned candidates
++    // by the restored Techno order. No live objects or borrowed pointers.
++    if (!failed && Start(30)) {
++        try {
++            std::sort(pending.begin(),pending.end(),[](const Item& a,const Item& b) {
++                return a.order<b.order;
++            });
++            for (const auto& item:pending) Update(item.ref);
++        } catch (...) { Clear(); }
++    }
++    Reset();
++}
++}
+ void UniqueSession(const YR::Common::ScenarioNotice& n) noexcept
+ {
+     using Event=YR::Common::ScenarioEvent;
+-    if (n.event==Event::Clearing || n.event==Event::RestoreFailed) UniqueColumn::Clear();
+-    if (n.event==Event::Ready || n.event==Event::Restored) UniqueColumn::Start(30);
+-}
++    if (n.event==Event::Clearing || n.event==Event::RestoreFailed) {
++        PendingUnique::Reset();
++        UniqueColumn::Clear();
++    } else if (n.event==Event::Restored) PendingUnique::Publish();
++    else if (n.event==Event::Ready) {
++        PendingUnique::Reset();
++        UniqueColumn::Start(30);
++    }
++}
++bool UniqueSubscribe() noexcept {
++    static bool attached=false;
++    if (!attached) attached=YR::Common::ObserveScenario(30,UniqueSession);
++    return attached;
++}
++}
++
++// Called only from the resolved branch of FinishRestore. Do not publish
++// Created or call Reference in Loading. Validate the registration again
++// through the normal Update/ResolveRef path after Restored.
++void UniqueRestoring(const TechnoClass& object,unsigned long long order) noexcept {
++    namespace N=YR::Common;
++    const auto state=N::Scenario();
++    if (state.phase!=N::Phase::Loading || !state.generation || !order ||
++        PendingUnique::failed || !object.House || !object.House->Is_Player_Control()) return;
++    const int id=object.Fetch_ID();
++    const auto* node=id>0 ? TargetTracker.Find_Index(id) : nullptr;
++    if (!node || node->Data!=&object || !node->Registration) return;
++    const auto ref=TechnoRefs::Make(N::TechnoRef{state.generation,id,object.Fetch_RTTI(),node->Registration});
++    if (!ref.registration || !UniqueSubscribe()) return;
++    try { PendingUnique::pending.push_back({order,ref}); }
++    catch (...) { PendingUnique::Reset(); PendingUnique::failed=true; }
++}
++
++void UniqueConverted(const TechnoClass& object) noexcept {
++    if (!UniqueColumn::Live()) return;
++    try { UniqueColumn::Update(TechnoRefs::Make(object)); }
++    catch (...) { UniqueColumn::Clear(); }
+ }
+ 
+ void UniqueClear() { UniqueColumn::Clear(); }
+ void UniqueBind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
+ {
+     // Register a host callback, never a DLL address. Local bank only.
+-    static bool attached=false;
+     UniqueColumn::Bind(cfg,type);
+-    if (!attached && !UniqueColumn::cards.types.empty()) {
+-        attached=YR::Common::ObserveScenario(30,UniqueSession);
+-        if (!attached) UniqueColumn::Clear();
+-    }
++    if (!UniqueColumn::cards.types.empty() && !UniqueSubscribe()) UniqueColumn::Clear();
+ }
+ void UniqueDraw(unsigned slot)
+ {

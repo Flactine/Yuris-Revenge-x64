@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by techno.cpp after the native combat types.
 #include "observation_runtime.h"
+#include "ordered_layers.h"
+#include "techno_ref.h"
+#include "layer_rank.h"
 #include "burst_guard.h"
 #include "unit_spawn.h"
 #include "phase3_rules.h"
 #include "attach_runtime.h"
 #include "map_events.h"
 #include "scenario_commands_api.h"
+#include "yrpp_state.hpp"
 #include <string_view>
 #include "attach_effect.h"
 #include "game/ecs/effect_inputs.h"
@@ -39,6 +43,9 @@ struct ObservationBook {
         int64_t start{},end{};
         int32_t invoker{},origin{},duration{},delay=-1,recreate=-1,shots{},hits{};
         uint32_t channel{},applied{},reserved{};
+        int32_t sourceHouseId{};
+        uint32_t sourceKind{};
+        uint64_t serial{};
     };
     struct Factors {
         double speed=1.,firepower=1.,armor=1.,rof=1.,experience=1.;
@@ -46,6 +53,7 @@ struct ObservationBook {
     };
     struct Phobos {
         std::vector<Attached> effects;
+        std::vector<uint64_t> published; // derived, recipient order only
         std::vector<uint8_t> low;
         std::map<std::string,int,std::less<>> active;
         int activeTypes{}; // derived with active, never serialized
@@ -54,6 +62,7 @@ struct ObservationBook {
         int64_t due=0;
         int32_t seeded{},health=-1,maximum=-1;
         uint32_t watch{};
+        bool publishLayers=true; // derived, rebuilt on restore, never stored in a lease
         bool previewed=false; // derived cache only; the next simulation rebuild commits
         bool dirty=true;
     };
@@ -138,10 +147,15 @@ struct ObservationBook {
         int32_t gun{},slot{},target{},cell=-1,x{},y{},z{},body{},delay{},mode{},next{},total{};
     };
     std::multimap<int64_t,Round> bursts;
+    // Positive = elapsed waiting ticks. -1 = already decaying until next spin-up.
+    int32_t rateDownElapsed{};
     struct HitBy { int32_t owner; uint32_t frame; };
     std::map<int32_t,HitBy> contributors;
     int32_t manualTarget=0;
-    std::vector<std::pair<uint32_t,Slot*>> active;
+    // Derived on rebuild, never persisted. Reuse the former pair's alignment gap.
+    struct ActiveSlot { uint32_t id,priority; Slot* slot; };
+    static_assert(sizeof(ActiveSlot)==sizeof(std::pair<uint32_t,Slot*>));
+    std::vector<ActiveSlot> active;
     int64_t due=0;
     uint64_t sequence=0;
     bool frozen=false,invulnerable=false,experience=false,seeded=false,translucent=false,giftMarked=false;
@@ -151,6 +165,10 @@ struct ObservationBook {
 };
 
 namespace GameExtensions {
+namespace LayerOrder {
+void Forget(TechnoClass&) noexcept;
+void Commit(TechnoClass&,ObservationBook::Phobos&,TechnoClass* from=nullptr) noexcept;
+}
 namespace Obs {
 using Api=YR_ObservationPolicyV1;
 using Def=YR_ObservationRuleV1;
@@ -217,6 +235,9 @@ static const Api* Policy() noexcept
     }
     return api && api->index && api->rule && api->source && api->advance ? api : nullptr;
 }
+static const YR_ObservationPlansV1* Decisions() noexcept {
+    return RulesActive() ? Policies::Tail<YR_ObservationPlansV1>(YR_OBSERVATION_POLICY_SERVICE) : nullptr;
+}
 static const Def* RuleAt(const Api& api,uint32_t id)
 {
     const auto* r=api.rule(id);
@@ -279,6 +300,7 @@ static void RetireContributor(const TechnoClass& unit)
 static void Clear(TechnoClass& unit)
 {
     if (unit.Observations) for (auto& item:unit.Observations->slots) EndIndicator(unit,item.second.state);
+    if (unit.Observations) LayerOrder::Forget(unit);
     if (unit.Observations) UnlinkHolders(*unit.Observations);
     if (unit.Observations) UnlinkHits(*unit.Observations);
     delete unit.Observations;
@@ -298,31 +320,46 @@ static bool Attach(TechnoClass& unit,const Def& r,int source,int duration,int ad
 {
     if (!duration) duration=r.duration;
     if (!duration && !adjust) return false;
-    auto& book=Ensure(unit);
-    auto& slot=book.slots[r.name];
-    auto& state=slot.state;
-    if (!*state.name) strcpy_s(state.name,r.name);
+    // A rejected first grant cannot leave a book or an empty serialized slot.
+    // Use the insertion hint to avoid a second search for a new effect.
+    auto* prior=unit.Observations;
+    decltype(Book::slots)::iterator hint{};
+    Book::Slot* current=nullptr;
+    if (prior) {
+        hint=prior->slots.lower_bound(r.name);
+        if (hint!=prior->slots.end() && hint->first==r.name) current=&hint->second;
+    }
     auto adjust_time=[&](Book::Lease& l) {
         if (l.expiry) {
             l.expiry+=adjust;
             if (l.expiry<=Frame) { l.layers=0; l.expiry=0; }
         }
-        book.dirty=true;
     };
     Book::Lease* existing=nullptr;
     bool adjusted=false;
-    for (auto& l:slot.leases) {
+    if (current) for (auto& l:current->leases) {
         if (adjust && l.layers && (!l.expiry || l.expiry>Frame)) { adjust_time(l); adjusted=true; }
         if (l.source==source) existing=&l;
     }
-    if (adjusted) { slot.refreshed=true; return true; }
+    if (adjusted) { prior->dirty=true; current->refreshed=true; return true; }
     if (!duration || (source && existing)) return false;
+    bool add=true;
+    if (auto* p=Decisions(); p && p->attach) {
+        const int choice=p->attach(r.name,unit.TClass ? unit.TClass->Name() : nullptr,source,
+            existing && Active(*existing) ? existing->layers : 0,r.limit,duration);
+        if (!choice) return false;
+        add=choice!=1;
+    }
+    auto& book=Ensure(unit);
+    auto& slot=current ? *current : book.slots.try_emplace(prior ? hint : book.slots.end(),r.name)->second;
+    auto& state=slot.state;
+    if (!*state.name) strcpy_s(state.name,r.name);
     auto& lease=existing ? *existing : slot.leases.emplace_back();
     const int64_t end=duration<0 ? 0 : int64_t(Frame)+duration;
     const bool fresh=!lease.layers || (lease.expiry && Frame>=lease.expiry);
     if (fresh) lease.clockCount=0;
     if (!Active(lease)) lease.layers=1;
-    else if (lease.layers<r.limit) ++lease.layers;
+    else if (add && lease.layers<r.limit) ++lease.layers;
     lease.source=source;
     lease.expiry=fresh ? end : (!end || !lease.expiry ? 0 : (std::max)(end,lease.expiry));
     lease.next=lease.start=int64_t(Frame)+r.initial;
@@ -370,7 +407,7 @@ static YR_ObservationXPV1 Modifiers(TechnoClass& unit,const Api& api,const YR_Gr
     auto& b=*unit.Observations;
     // Only active types on this recipient contribute. The relation is per
     // event, so folding it into cached global multipliers would change XP.
-    for (const auto& [id,slot]:b.active) {
+    for (const auto& [id,priority,slot]:b.active) {
         const auto* r=RuleAt(api,id);
         if (!r) continue;
         const auto& x=r->xp;
@@ -403,7 +440,15 @@ static void Offer(Book& book,const Def& rule,const Book::Lease& lease)
             auto found=weaponIDs.find(id);
             if (found==weaponIDs.end()) continue;
             auto& win=book.guns[2u*unsigned(gun.slot)+rank];
-            if (lease.start<win.start || (lease.start==win.start && lease.order<win.order)) continue;
+            bool take=lease.start>win.start || (lease.start==win.start && lease.order>=win.order);
+            if (win.index>=0) {
+                if (auto* p=Decisions(); p && p->replace) {
+                    const int decision=p->replace(rule.name,gun.slot,rank,win.index,found->second,
+                        win.start,lease.start,win.order,lease.order);
+                    if (unsigned(decision)<=1) take=decision!=0;
+                }
+            }
+            if (!take) continue;
             win.start=lease.start;
             win.order=lease.order;
             win.index=found->second;
@@ -474,6 +519,7 @@ static void Refresh(TechnoClass& unit,const Api& api)
     b.mountDue=INT64_MAX;
     if (b.control) b.control->active=false;
     bool pendingOwner=false;
+    const auto* plans=Decisions();
     uint64_t newestOwner=0;
     int newestTarget=-1;
     for (auto& entry:b.guns) entry.second.index=-1,entry.second.start=-1;
@@ -569,7 +615,8 @@ static void Refresh(TechnoClass& unit,const Api& api)
             if (cooling) b.due=(std::min)(b.due,state.evadeAt);
             if (!state.indicator) state.indicator=EvadeVisual(unit,cooling ? r->evade_delay : r->evade_ready,true);
         }
-        b.active.emplace_back(uint32_t(id),&slot);
+        const auto order=plans && plans->priority ? plans->priority(r->name,id) : uint32_t(id);
+        b.active.push_back({uint32_t(id),order,&slot});
         if (r->mount) {
             b.mounts=true;
             if (r->mount->mode!=YR_MOUNT_FIRE) b.mountDue=0;
@@ -585,20 +632,33 @@ static void Refresh(TechnoClass& unit,const Api& api)
         const auto& x=r->xp;
         b.experience|=x.gain!=1. || x.kill!=1. || x.bonus || x.damage || x.repair;
     }
-    // The registration order is observable for both evasion and training.
-    std::sort(b.active.begin(),b.active.end(),[](const auto& a,const auto& c){return a.first<c.first;});
-    for (const auto& [id,slot]:b.active) {
+    // One key per active effect, never call a provider from the comparator.
+    std::sort(b.active.begin(),b.active.end(),[](const auto& a,const auto& c){
+        return a.priority!=c.priority ? a.priority<c.priority : a.id<c.id;
+    });
+    for (const auto& [id,priority,slot]:b.active) {
         const auto* r=RuleAt(api,id);
         if (!r || (!r->grant && !(r->lock_health && r->period))) continue;
         for (auto& l:slot->leases) {
             if (!Active(l)) continue;
             if (l.next<=Frame) {
-                l.next=r->period>0 ? int64_t(Frame)+r->period : INT64_MAX;
-                if (r->grant>0 && unit.House && Rule && unit.TClass && unit.TClass->IsTrainable) {
+                double grant=Scale(r->grant,l.layers);
+                int32_t period=r->period;
+                if (r->grant>0 && plans && plans->training) {
+                    double amount=grant;
+                    int32_t interval=period;
+                    if (plans->training(r->name,l.layers,unit.Veterancy.Experience,&amount,&interval)==1 &&
+                        std::isfinite(amount) && amount>=0 && interval>=0) {
+                        grant=amount;
+                        if (!r->lock_health) period=interval;
+                    }
+                }
+                l.next=period>0 ? int64_t(Frame)+period : INT64_MAX;
+                if (grant>0 && unit.House && Rule && unit.TClass && unit.TClass->IsTrainable) {
                     const double cap=(std::min)(double(r->max_rank),double(Rule->VeteranCap));
                     const YR_GrowthInputV1 input{sizeof(input),uint32_t(r->percent ? YR_OBS_TRAIN_PERCENT : YR_OBS_TRAIN),
                         0,unit.TClass->Cost_Of(unit.House),unit.TClass->Name(),unit.Veterancy.Experience,
-                        Scale(r->grant,l.layers),Rule->VeteranRatio,cap};
+                        grant,Rule->VeteranRatio,cap};
                     Advance(unit,api,input);
                 }
                 if (r->lock_health && r->period && unit.Strength>0) {
@@ -788,7 +848,10 @@ static bool FilterShot(const TechnoClass& unit,const char* effect,const char* gu
     if ((result&2) && !borrow.slot.Weapon->OmniFire && &unit!=dest) {
         const DirType towards=::Direction(unit.Center_Coord(),dest->Center_Coord());
         const auto facing=unit.Is_Turret_Equipped() ? unit.SecondaryFacing.Current() : unit.PrimaryFacing.Current();
-        if (std::abs(int(int16_t(towards.As_Int()-facing.As_Int())))>2048) return false;
+        const int difference=std::abs(int(int16_t(towards.As_Int()-facing.As_Int())));
+        if (difference>GameExtensions::Battle::UnitRule(YR_B_RULE_EXTRA_ARC,unit,
+            dest->Is_Techno() ? static_cast<const TechnoClass*>(dest) : nullptr,
+            2048,0,32768,difference)) return false;
     }
     if ((result&4) && unit.Fetch_RTTI()==RTTI_INFANTRY && unit.Transporter && unit.Transporter->TClass) {
         // The transport owns five positional offsets. Stop at its last
@@ -1009,7 +1072,7 @@ static bool Mounts(TechnoClass& u,int fired=-1,AbstractClass* aim=nullptr)
     // effect and rebuild this recipient's active vector during dispatch.
     struct PendingShot { const YR_MountV1* mount; Book::Slot* slot; uint64_t epoch; unsigned layer; uint64_t serial; };
     std::vector<PendingShot> due;
-    for (const auto& [id,slot]:b->active) {
+    for (const auto& [id,priority,slot]:b->active) {
         const auto* r=RuleAt(*api,id);
         auto* m=r ? r->mount : nullptr;
         if (!m || unsigned(m->slot)>=TechnoTypeClass::MAX_WEAPONS ||
@@ -1036,6 +1099,11 @@ static bool Mounts(TechnoClass& u,int fired=-1,AbstractClass* aim=nullptr)
     for (auto [m,slot,queuedEpoch,layer,serial]:due) {
         if (slot->state.epoch!=queuedEpoch || !slot->resolve(layer,serial)) continue;
         int rank=u.Veterancy.Is_Elite() ? 1 : 0;
+        if (auto* p=Decisions(); p && p->mount_rank) {
+            const int selected=p->mount_rank(slot->state.name,rank,u.Transporter!=nullptr,layer);
+            if (selected==-1) continue;
+            if (unsigned(selected)<=1) rank=selected;
+        }
         if (!slot->active || !m->weapon[rank] || (m->aboard[rank] && !u.Transporter)) continue;
         auto found=weaponIDs.find(m->weapon[rank]);
         if (found==weaponIDs.end() || unsigned(found->second)>=unsigned(Weapons.Count())) continue;
@@ -1248,9 +1316,41 @@ static bool SpinTick(TechnoClass& u,Book& b)
     if (!done && age<ramp) height=int(s.from+(peak-s.from)*(age+1u)/ramp);
     else if (!done && unsigned(c.duration)-age<ramp)
         height=int(s.base+(peak-s.base)*(unsigned(c.duration)-age)/ramp);
-    const bool pulse=c.duration>0 && s.damage>0 && now-s.lastPulse>=unsigned(c.interval) && age<=unsigned(c.duration);
+    bool pulse=c.duration>0 && s.damage>0 && now-s.lastPulse>=unsigned(c.interval) && age<=unsigned(c.duration);
+    uint32_t phase=(s.phase+unsigned(c.rotation)*256u)&65535u;
+    bool accepted=false;
+    if (c.duration>0 && age<=unsigned(c.duration) && RulesActive()) {
+        const auto* step=Policies::Tail<YR_ObservationStepV1>(YR_OBSERVATION_POLICY_SERVICE);
+        if (step && step->lift_step) {
+            int32_t nextHeight=-1,emit=-1;
+            uint32_t turn=UINT32_MAX;
+            const auto epoch=GameModule().ServiceRevision();
+            try {
+                accepted=step->lift_step(s.warhead,age,s.base,s.from,now-s.lastPulse,s.phase,done,
+                    &nextHeight,&turn,&emit)==1 && unsigned(emit)<=1 &&
+                    (done || (unsigned(nextHeight)<=unsigned(INT_MAX-65536) && turn<=65535)) &&
+                    epoch==GameModule().ServiceRevision();
+            } catch (...) { accepted=false; }
+            if (accepted) {
+                if (!done) { height=nextHeight; phase=turn; }
+                pulse=emit && s.damage>0;
+            }
+        }
+    }
+    if (!done && !accepted) {
+        if (auto* p=Decisions(); p && p->lift) {
+            int32_t nextHeight=height,emit=pulse;
+            uint32_t turn=phase;
+            if (p->lift(s.warhead,age,s.base,s.from,now-s.lastPulse,&nextHeight,&turn,&emit)==1 &&
+                unsigned(nextHeight)<=unsigned(INT_MAX-65536) && turn<=65535 && unsigned(emit)<=1) {
+                height=nextHeight;
+                phase=turn;
+                pulse=emit && s.damage>0;
+            }
+        }
+    }
     if (pulse) s.lastPulse=now;
-    s.phase=(s.phase+unsigned(c.rotation)*256u)&65535u;
+    s.phase=phase;
     const int turn=done ? 0 : int(s.phase);
     const auto snapshot=s;
     const auto attacker=b.attackerRef;
@@ -1323,8 +1423,64 @@ static bool EchoDamage(TechnoClass& victim,const std::vector<const Def*>& groups
     }
     return true;
 }
+// Per-hit scope: a shield break can recurse or detach an effect. Keep only
+// the pre-hit rule IDs and generations, never a borrowed slot across callbacks.
+struct ShieldHit {
+    struct Candidate { uint32_t id,epoch; };
+    Book* book{};
+    Candidate first{};
+    std::vector<Candidate> others;
+    void add(Book& b,Candidate c) {
+        if (!book) { book=&b; first=c; }
+        else others.push_back(c);
+    }
+};
+static bool TryEvade(TechnoClass& victim,Book& b,Book::Slot& slot,const Def& r)
+{
+    auto& state=slot.state;
+    if (!state.remaining || Frame<state.evadeAt) return false;
+    double chance=r.chance;
+    int32_t cooldown=r.cooldown;
+    if (auto* p=Decisions(); p && p->evasion) {
+        double value=chance;
+        int32_t delay=cooldown;
+        if (p->evasion(r.name,state.remaining,victim.Strength,&value,&delay)==1 &&
+            value>=0 && value<=1 && delay>=0) {
+            chance=value;
+            cooldown=delay;
+        }
+    }
+    if (chance>=1. || (chance>0 && Scen && Scen->RandomNumber(1,INT_MAX)/2147483648.0<chance)) {
+        state.evadeAt=int64_t(Frame)+cooldown;
+        b.dirty=true;
+        EvadeVisual(victim,r.evade_success);
+        if (state.remaining>0 && --state.remaining==0) Disable(b,slot);
+        return true;
+    }
+    EvadeVisual(victim,r.evade_failed);
+    return false;
+}
+bool EvadeHull(TechnoClass& victim,ShieldHit& pending) noexcept
+{
+    const auto* api=Policy();
+    if (!api || !pending.book || victim.Observations!=pending.book) return false;
+    try {
+        const auto roll=[&](ShieldHit::Candidate c) {
+            auto* b=victim.Observations;
+            const auto* r=RuleAt(*api,c.id);
+            if (!r || !r->evasion || b!=pending.book) return false;
+            const auto found=b->slots.find(r->name);
+            if (found==b->slots.end() || !found->second.active || found->second.state.epoch!=c.epoch) return false;
+            return TryEvade(victim,*b,found->second,*r);
+        };
+        if (roll(pending.first)) return true;
+        // Additional simultaneous evasion effects roll in registration order.
+        for (auto c:pending.others) if (roll(c)) return true;
+    } catch (...) { Clear(victim); }
+    return false;
+}
 static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int raw,TechnoClass*& source,
-                HouseClass* owner,bool forced,bool noCrew) noexcept
+                HouseClass* owner,bool forced,bool noCrew,ShieldHit& pending) noexcept
 {
     if (!victim.IsActive || victim.IsInLimbo || victim.Strength<=0) return true;
     const auto* api=Policy();
@@ -1345,23 +1501,20 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
         Book::Slot* trigger=nullptr;
         const Def* lock=nullptr;
         std::vector<const Def*> groups;
-        for (auto& [id,slot]:b.active) {
+        for (auto& [id,priority,slot]:b.active) {
             slot->refreshed=false;
             const auto* r=RuleAt(*api,id);
             if (!r || damage<=0) continue;
             if (!echo && r->shared_damage) groups.push_back(r);
             auto& state=slot->state;
             if (r->evasion && (!w || !w->bypass_evasion) && state.remaining && Frame>=state.evadeAt) {
-                if (r->chance>=1. || (r->chance>0 && Scen &&
-                    Scen->RandomNumber(1,INT_MAX)/2147483648.0<r->chance)) {
+                Shield::Sample shield{};
+                if (!forced && wh && Shield::enabled && (pending.book || Shield::Read(victim,shield))) {
+                    pending.add(b,{id,state.epoch});
+                } else if (TryEvade(victim,b,*slot,*r)) {
                     damage=0;
-                    state.evadeAt=int64_t(Frame)+r->cooldown;
-                    b.dirty=true;
-                    EvadeVisual(victim,r->evade_success);
-                    if (state.remaining>0 && --state.remaining==0) Disable(b,*slot);
                     continue;
                 }
-                EvadeVisual(victim,r->evade_failed);
             }
             if (r->lock_health && (Frame<state.lockedUntil || Frame>=state.unlockAt)) {
                 const int candidate=HealthFloor(*r,victim);
@@ -1383,7 +1536,7 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
         if (echo) { Refresh(victim,*api); return true; }
         if (w) AttachList(victim,*api,w->attach,0,w->duration,w->adjust,owner ? owner : source ? source->House : nullptr);
         // No newly granted effect can dodge or be discarded by this hit.
-        for (const auto& [id,slot]:b.active) {
+        for (const auto& [id,priority,slot]:b.active) {
             if (slot->refreshed) continue;
             const auto* r=RuleAt(*api,id);
             if (!r || r->discard<=0) continue;
@@ -1396,6 +1549,28 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
     return true;
 }
 
+void ResetRateDown(TechnoClass& unit) noexcept {
+    if (unit.Observations) unit.Observations->rateDownElapsed=0;
+}
+// Only structural invariants of PAE::Insert/Schedule. Zero denotes an
+// absent source. A positive ID may still await restore or already be dead.
+static bool ValidAttached(const Book::Attached& item) noexcept
+{
+    return item.serial && item.id[0] && !item.id[63] && item.invoker>=0 && item.origin>=0 &&
+        item.start>=0 && item.end>=0 && item.duration &&
+        (item.duration<0 ? !item.end : item.end-item.start==item.duration) &&
+        item.applied<=1 && item.shots>=0 && item.hits>=0 && !item.reserved &&
+        item.sourceHouseId>=0 && item.sourceKind<=9;
+}
+
+static uint32_t BookTag(const Book* b,uint32_t count)
+{
+    return count | (b && b->spin ? 65536u : 0u) | (b && b->flare.left!=-2 ? 131072u : 0u)
+        | (b && !b->extraReady.empty() ? 262144u : 0u) | (b && b->charge.phase ? 524288u : 0u)
+        | (b && !b->contributors.empty() ? 1048576u : 0u) | (b && b->manualTarget ? 2097152u : 0u)
+        | (b && !b->bursts.empty() ? 4194304u : 0u) | (b && b->ph ? 8388608u : 0u)
+        | (b && b->control ? 16777216u : 0u) | (b && b->rateDownElapsed ? 33554432u : 0u);
+}
 HRESULT Save(const TechnoClass& unit,IStream* stream)
 {
     const auto* b=unit.Observations;
@@ -1404,13 +1579,10 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
         ULONG n=0;
         return SUCCEEDED(stream->Write(&value,sizeof(value),&n)) && n==sizeof(value);
     };
-    const uint32_t tag=count | (b && b->spin ? 65536u : 0u) | (b && b->flare.left!=-2 ? 131072u : 0u)
-        | (b && !b->extraReady.empty() ? 262144u : 0u) | (b && b->charge.phase ? 524288u : 0u)
-        | (b && !b->contributors.empty() ? 1048576u : 0u) | (b && b->manualTarget ? 2097152u : 0u)
-        | (b && !b->bursts.empty() ? 4194304u : 0u) | (b && b->ph ? 8388608u : 0u)
-        | (b && b->control ? 16777216u : 0u);
+    const uint32_t tag=BookTag(b,count);
     if (count>65535 || !put(tag)) return STG_E_WRITEFAULT;
     if (!tag) return S_OK;
+    if ((tag&33554432u) && !put(b->rateDownElapsed)) return STG_E_WRITEFAULT;
     if (tag&16777216u) {
         const auto& c=*b->control;
         if (!put(c.original) || !put(c.assigned) || !put(c.target) || !put(c.order)) return STG_E_WRITEFAULT;
@@ -1418,8 +1590,11 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
     if (tag&8388608u) {
         const auto& p=*b->ph;
         const uint32_t layers=uint32_t(p.effects.size()),levels=uint32_t(p.low.size());
-        if (layers>1048576 || levels>65535 || !put(layers) || !put(levels) || !put(p.seeded)) return STG_E_WRITEFAULT;
-        for (const auto& item:p.effects) if (!put(item)) return STG_E_WRITEFAULT;
+        if (p.seeded<0 || layers>1048576 || levels>65535 || !put(layers) || !put(levels) || !put(p.seeded))
+            return STG_E_WRITEFAULT;
+        if (!YRpp::SaveRecords(p.effects,1048576,[&](const auto& item) {
+            return ValidAttached(item) && put(item);
+        })) return STG_E_WRITEFAULT;
         for (auto status:p.low) if (!put(status)) return STG_E_WRITEFAULT;
     }
     if (tag&4194304u) {
@@ -1439,7 +1614,9 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
     if (tag&262144u) {
         const uint32_t n=uint32_t(b->extraReady.size());
         if (n>65535 || !put(n)) return STG_E_WRITEFAULT;
-        for (const auto& [index,next]:b->extraReady) if (!put(index) || !put(next)) return STG_E_WRITEFAULT;
+        if (!YRpp::SaveRecords(b->extraReady,65535,[&](const auto& entry) {
+            return put(entry.first) && put(entry.second);
+        })) return STG_E_WRITEFAULT;
     }
     const uint32_t seeded=b->seeded;
     if (!put(seeded) || !put(b->sequence)) return STG_E_WRITEFAULT;
@@ -1461,11 +1638,13 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
         return SUCCEEDED(stream->Read(&value,sizeof(value),&n)) && n==sizeof(value);
     };
     uint32_t tag=0,seeded=0;
-    if (!get(tag) || tag>=33554432u) return STG_E_INVALIDHEADER;
+    if (unit.Observations || !get(tag) || tag>=67108864u) return STG_E_INVALIDHEADER;
     if (!tag) return S_OK;
     const uint32_t count=tag&65535u;
     try {
         auto b=std::make_unique<Book>();
+        if ((tag&33554432u) && (!get(b->rateDownElapsed) || !b->rateDownElapsed ||
+            b->rateDownElapsed< -1)) return STG_E_INVALIDHEADER;
         if (tag&16777216u) {
             b->control=std::make_unique<Book::Control>();
             auto& c=*b->control;
@@ -1473,19 +1652,19 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
                 c.original<0 || c.assigned< -2 || c.target< -1) return STG_E_INVALIDHEADER;
         }
         if (tag&8388608u) {
-            b->ph=std::make_unique<Book::Phobos>();
-            auto& p=*b->ph;
-            uint32_t layers,levels;
-            if (!get(layers) || !get(levels) || !get(p.seeded) || layers>1048576 || levels>65535) return STG_E_INVALIDHEADER;
-            for (uint32_t i=0;i<layers;++i) {
-                Book::Attached item{};
-                if (!get(item) || !item.id[0] || item.id[63] || item.start<0 || item.end<0 ||
-                    (item.end && item.end<=item.start) || !item.duration || item.applied>1 ||
-                    item.shots<0 || item.hits<0 || item.reserved) return STG_E_INVALIDHEADER;
-                p.effects.push_back(item);
-            }
-            p.low.resize(levels);
-            for (auto& status:p.low) if (!get(status) || status>3) return STG_E_INVALIDHEADER;
+            if (!YRpp::ExtensionSlot(b->ph).Restore([&](Book::Phobos& p) {
+                uint32_t layers,levels;
+                if (!get(layers) || !get(levels) || !get(p.seeded) || p.seeded<0 || levels>65535) return false;
+                if (!YRpp::LoadRecords(p.effects,layers,1048576,[&](auto& rows) {
+                    Book::Attached item{};
+                    if (!get(item) || !ValidAttached(item) || !LayerOrder::AcceptSerial(item.serial)) return false;
+                    rows.push_back(item);
+                    return true;
+                })) return false;
+                p.low.resize(levels);
+                for (auto& status:p.low) if (!get(status) || status>3) return false;
+                return true;
+            })) return STG_E_INVALIDHEADER;
         }
         if (tag&4194304u) {
             uint32_t n;
@@ -1511,7 +1690,7 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
             for (uint32_t i=0;i<n;++i) {
                 Book::HitBy hit{};
                 int32_t id;
-                if (!get(id) || !get(hit) || id<=0 || id==unit.Fetch_ID() || hit.owner<=0 ||
+                if (!get(id) || !get(hit) || id<=0 || id==unit.ID || hit.owner<=0 ||
                     !b->contributors.emplace(id,hit).second) return STG_E_INVALIDHEADER;
             }
         }
@@ -1526,13 +1705,11 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
             return STG_E_INVALIDHEADER;
         if (tag&262144u) {
             uint32_t n=0;
-            if (!get(n) || !n || n>65535) return STG_E_INVALIDHEADER;
-            for (uint32_t i=0;i<n;++i) {
+            if (!get(n) || !n || !YRpp::LoadRecords(b->extraReady,n,65535,[&](auto& clocks) {
                 int32_t index;
                 int64_t next;
-                if (!get(index) || index<0 || !get(next) || next<0 || !b->extraReady.emplace(index,next).second)
-                    return STG_E_INVALIDHEADER;
-            }
+                return get(index) && index>=0 && get(next) && next>=0 && clocks.emplace(index,next).second;
+            })) return STG_E_INVALIDHEADER;
         }
         if (!get(seeded) || seeded>1 || !get(b->sequence)) return STG_E_INVALIDHEADER;
         if (b->control && b->control->order>b->sequence) return STG_E_INVALIDHEADER;
@@ -1563,7 +1740,7 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
             for (const auto& item:b->contributors) hitTargets[item.first].insert(b.get());
             // The concrete loader registers the object after this call.
             // Only stable IDs are indexed here, never the foreign address.
-            for (auto& item:b->slots) IndexHolder(item.second,unit.Fetch_ID());
+            for (auto& item:b->slots) IndexHolder(item.second,unit.ID);
         } catch (...) { UnlinkHits(*b); UnlinkHolders(*b); throw; }
         unit.Observations=b.release();
         return S_OK;
@@ -1571,6 +1748,9 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
 }
 static void CRC(const Book& b,CRCEngine& crc)
 {
+    // Spin-up can leave a lazily allocated, empty book. The stream omits
+    // empty books, so they must contribute the same CRC as a null pointer.
+    if (!BookTag(&b,uint32_t(b.slots.size()))) return;
     if (b.spin) crc(b.spin.get(),sizeof(*b.spin));
     if (b.charge.phase) crc(&b.charge,sizeof(b.charge));
     if (b.ph) {
@@ -1579,6 +1759,7 @@ static void CRC(const Book& b,CRCEngine& crc)
         for (auto status:b.ph->low) crc(int(status));
     }
     crc(b.manualTarget);
+    if (b.rateDownElapsed) crc(b.rateDownElapsed);
     if (b.control) {
         crc(b.control->original); crc(b.control->assigned); crc(b.control->target);
         crc(&b.control->order,sizeof(b.control->order));
@@ -1597,6 +1778,7 @@ static void CRC(const Book& b,CRCEngine& crc)
     }
 }
 }
+#include "ordered_layers.inc"
 #include "effect_commands.inc"
 bool ApplyPhobosEffect(TechnoClass& unit,const char* name,int duration,TechnoClass* source,uint32_t channel) noexcept
 {

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 
@@ -21,7 +24,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "game/extensions/tech_routes.h"
+#include "game/production_admission.h"
 #include "game/extensions/core_delivery.h"
+#include "game/extensions/phase3_rules.h"
+#include "game/cell_spread.h"
 #endif
 #include "vector.h"
 
@@ -236,15 +242,66 @@ int BaseClass::Next_Buildable_Index(StructType type)
 		// Skip disallowed scripted or pre-existing nodes without deleting
 		// their placements or excluding the negative control markers.
 		const auto id=Nodes[i].Type;
+		if (type==STRUCT_NONE && Nodes[i].DeferredUntil && House && ProductionAdmission::Enabled()) {
+			if (int(unsigned(Frame)-unsigned(Nodes[i].DeferredUntil))<0 &&
+			    House->Buildings.Count()==Nodes[i].Roster) continue;
+			Nodes[i].DeferredUntil=0;
+		}
+		if (type==STRUCT_NONE && House && House->Primary_ForDefenses && id>=0 &&
+			ProductionAdmission::DefenseReserved(*House,id)) continue;
 		// A dispatched carrier holds precisely this node until insertion.
 		// Do not clear its coordinates or block a second node of the same type.
 		if (House && Nodes[i].Placed && id>=0 &&
 		    GameExtensions::Core::ReservedNode(*House,id,Nodes[i].CellID)) continue;
 		if (House && unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] &&
 		    !GameExtensions::TechRoutes::Allows(*House,*BuildingTypes[id])) continue;
+		if (House && id>=0 && (type==STRUCT_NONE || id==type) && GameExtensions::Battle::Enabled(YR_B_NODE) &&
+		    !GameExtensions::Battle::Plan(YR_B_NODE,House,{i,Nodes[i].Attempts,0,int(Nodes[i].Placed),YR_TECHNO_BUILDING,int(id)},1,0,1)) continue;
+#endif
+        if (type!=STRUCT_NONE && Nodes[i].Type!=type) continue;
+        bool built=Is_Built(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // A completed site or a generated node without coordinates must never
+        // become a new build request because of a distance constraint.
+        if (!built && House && unsigned(id)<unsigned(BuildingTypes.Count()) &&
+            Nodes[i].CellID!=CELL_NONE && BuildingTypes[id]) {
+            const int limit=GameExtensions::Phase3Rules::NodeRange(Session.Type==GAME_NORMAL);
+            if (limit>=0) {
+                const auto* typeInfo=BuildingTypes[id];
+                const Cell center=Nodes[i].CellID+Cell(typeInfo->Width()/2,typeInfo->Height(false)/2);
+                if (!House->Buildings.Count() || !Map.Is_Valid(center)) continue;
+                // Existing spatial index, center first. No retained references.
+                AreaDamage::Cells cells(center,limit);
+                Cell at;
+                bool adjacent=false;
+                while (cells.Next(at)) {
+                    if (!Map.Is_Valid(at)) continue;
+                    auto* site=Map[at].Cell_Building();
+                    if (!site || site->House!=House || !site->IsActive || !site->IsDown ||
+                        site->IsInLimbo || site->Strength<=0 || site->DestructionSettled ||
+                        site->DeliveryNoBase || !site->Class) continue;
+                    const auto* t=site->Class;
+                    if (t->FactoryRules.ExtendsBase((!t->UndeploysInto || !t->ResourceGatherer) && !site->IsStrange())) {
+                        adjacent=true;
+                        break;
+                    }
+                }
+                if (!adjacent) continue;
+            }
+        }
+        if (built && House && unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] &&
+            GameExtensions::Battle::Enabled(YR_B_NODE_MATCH)) {
+            auto e=GameExtensions::Battle::Native(YR_B_NODE_MATCH,1,House);
+            const auto* t=BuildingTypes[id];
+            e.type_index=int(id);
+            e.position={Nodes[i].CellID.X,Nodes[i].CellID.Y,0};
+            e.data.plan={i,Nodes[i].Attempts,House->Available_Money(),int(Nodes[i].Placed),
+                YR_TECHNO_BUILDING,int(id),t->Width(),t->Height(false),int(Session.Type)};
+            built=GameExtensions::Battle::Reduce(e,0,1)!=0;
+        }
 #endif
 		if (type == STRUCT_NONE) {
-			if (!Is_Built(i)) {
+			if (!built) {
 				if (Session.Type == GAME_NORMAL || !Nodes[i].Placed) {
 					return(i);
 				}
@@ -254,7 +311,7 @@ int BaseClass::Next_Buildable_Index(StructType type)
 				}
 			}
 		} else {
-			if (Nodes[i].Type == type && !Is_Built(i)) {
+			if (!built) {
 				return(i);
 			}
 		}
@@ -268,7 +325,11 @@ void BaseClass::Read_INI(CCINIClass & ini, char const * hname)
 {
 	char buf[128];
 	char uname[12];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BaseNodeClass node(STRUCT_NONE, CELL_NONE);
+#else
 	BaseNodeClass node;
+#endif
 
 	ini.Reset();
 	PercentBuilt = ini.Get_Int(hname, "PercentBuilt", PercentBuilt);
@@ -454,6 +515,10 @@ void BaseClass::Compute_CRC(CRCEngine & crc) const
 		crc(Nodes[i].Type);
 		crc(Nodes[i].CellID.X);
 		crc(Nodes[i].CellID.Y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Nodes[i].Anchor>=0) crc(Nodes[i].Anchor);
+		if (Nodes[i].DeferredUntil) { crc(Nodes[i].DeferredUntil); crc(Nodes[i].Roster); }
+#endif
 	}
 }
 
@@ -503,6 +568,14 @@ int BaseClass::FailedToPlaceNode(BaseNodeClass * node)
 	if (node == NULL) {
 		return(0);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (House && GameExtensions::Battle::Enabled(YR_B_BASENODE_FAILED)) {
+		auto e=GameExtensions::Battle::Native(YR_B_BASENODE_FAILED,node->Attempts<INT_MAX ? node->Attempts+1 : INT_MAX,House);
+		e.position={node->CellID.X,node->CellID.Y,0};
+		e.data.plan={-1,node->Attempts,House->Available_Money(),0,YR_TECHNO_BUILDING,int(node->Type)};
+		return node->Attempts=GameExtensions::Battle::Reduce(e,0,e.original);
+	}
+#endif
 	return(++node->Attempts);
 }
 

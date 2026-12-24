@@ -3,6 +3,8 @@
 #include "geometry.h"
 #include "banners.h"
 #include "banner_api.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_map.h"
 #include "drop_crate.h"
 #include "extension_ui.h"
 #include "service_lookup.h"
@@ -75,6 +77,7 @@ struct Item {
     Record data;
     PH_BannerClockV1 clock;
     const int32_t* watched{};
+    uint32_t seen{};
     std::wstring text;
     int last{}, width{}, height{}, measuredAt{};
     int frame{-1};
@@ -84,6 +87,7 @@ struct Item {
         data = r;
         clock = {r.duration,r.delay,r.frame};
         watched = MapRules::TimerVariable(r.global != 0,r.variable);
+        seen = MapRules::Insertions(r.global != 0);
         dirty = true;
         measuredAt = 0;
     }
@@ -95,6 +99,11 @@ struct Item {
         return r;
     }
     const wchar_t* Text(const Type& t, const Art& a, const PhobosBannerV1& api) {
+        if (!watched && t.format && seen!=MapRules::Insertions(data.global!=0)) {
+            seen=MapRules::Insertions(data.global!=0);
+            watched=MapRules::TimerVariable(data.global!=0,data.variable);
+            if (watched) dirty=true;
+        }
         const int value = watched ? *watched : 0;
         if (dirty || (t.format && last != value)) {
             dirty = false;
@@ -190,7 +199,31 @@ void ReadType(const CCINIClass& ini, const char* section, Type& t)
     axis("Vertical","top","bottom",t.vertical);
 }
 
-void ReadList(const CCINIClass* ini, const CCINIClass* map)
+bool BindStyle(CCINIClass* map,const char* section,Type& t)
+{
+    const auto* p=B2::MapPlan(true);
+    if (!p || !p->style) return false;
+    ConfigView view(map,nullptr);
+    YR_BannerStyleV1 v{};
+    v.struct_size=sizeof(v);
+    if (p->style(&view,section,&v)!=1 || !B2::ValidStyle(v)) return false;
+    strcpy_s(t.pcx,v.pcx);
+    strcpy_s(t.shp,v.shp);
+    strcpy_s(t.palette,v.palette);
+    strcpy_s(t.csf,v.csf);
+    t.duration=v.duration;
+    t.delay=v.delay;
+    t.format=v.format;
+    t.rgb=v.rgb;
+    t.background=v.background;
+    t.refresh=v.refresh;
+    t.clamp=v.clamp;
+    t.horizontal=v.horizontal;
+    t.vertical=v.vertical;
+    return true;
+}
+
+void ReadList(const CCINIClass* ini, CCINIClass* map)
 {
     const auto* list = ini ? ini->Find_Section("BannerTypes") : nullptr;
     if (!list) return;
@@ -200,8 +233,10 @@ void ReadList(const CCINIClass* ini, const CCINIClass* map)
         strcpy_s(t.name,e->Value);
         Upper(t.name);
         if (!scene.names.emplace(t.name,int(scene.types.size())).second) continue;
-        if (RuleINI) ReadType(*RuleINI,e->Value,t);
-        if (map) ReadType(*map,e->Value,t);
+        if (!BindStyle(map,e->Value,t)) {
+            if (RuleINI) ReadType(*RuleINI,e->Value,t);
+            if (map) ReadType(*map,e->Value,t);
+        }
         scene.types.push_back(t);
     }
 }
@@ -232,20 +267,28 @@ void Configure(CCINIClass* map, NativeSave::PolicyBlock* snapshot)
     scene.art.resize(scene.types.size());
     if (snapshot) for (const auto& r : snapshot->banners) scene.Insert(r);
 }
+void Measure(NativeSave::PolicyHeader& h)
+{
+    h.bannerTypes = uint32_t(scene.types.size());
+    h.banners = uint32_t(scene.order.size());
+}
 void Capture(NativeSave::PolicyBlock& dest)
 {
     dest.bannerTypes = scene.types;
     dest.banners.clear();
     dest.banners.reserve(scene.order.size());
     for (const auto& b : scene.order) dest.banners.push_back(b.Save());
-    dest.header.bannerTypes = uint32_t(dest.bannerTypes.size());
-    dest.header.banners = uint32_t(dest.banners.size());
+    Measure(dest.header);
 }
 
 void Execute(const TActionClass& action)
 {
     if (!MapRules::Active() || !Available()) return;
-    if (action.Action == 802) {
+    if (action.Action!=800 && action.Action!=801 && action.Action!=802) return;
+    bool restart=false;
+    const int op=B2::Banner(B2::MapPlan(),action.Action,restart);
+    if (op==YR_B2_BANNER_SKIP) return;
+    if (op==YR_B2_BANNER_DELETE) {
         const auto it=scene.ids.find(action.Data.Value);
         if (it!=scene.ids.end()) {
             scene.repaint = true;
@@ -259,7 +302,7 @@ void Execute(const TActionClass& action)
         }
         return;
     }
-    if ((action.Action!=800 && action.Action!=801) || !*action.Text || action.Text[31]) return;
+    if (!*action.Text || action.Text[31]) return;
     char name[32];
     strcpy_s(name,action.Text);
     Upper(name);
@@ -268,9 +311,11 @@ void Execute(const TActionClass& action)
     const auto& a = action.TriggerRect;
     const auto& type = scene.types[found->second];
     scene.repaint = true;
-    Record r{found->second,a.X,a.Y,a.Width,a.Height,action.Action==801,type.duration,type.delay,0};
+    Record r{found->second,a.X,a.Y,a.Width,a.Height,op==YR_B2_BANNER_GLOBAL,type.duration,type.delay,0};
     auto existing = scene.ids.find(r.id);
-    if (existing==scene.ids.end()) scene.Insert(r);
+    if (existing==scene.ids.end()) {
+        if (MapRules::CanAddBanner()) scene.Insert(r);
+    }
     else {
         // Mix replaces the content in place without restarting its clock.
         auto& item = *existing->second;
@@ -278,9 +323,11 @@ void Execute(const TActionClass& action)
             scene.Release(item.data.type);
             ++scene.art[r.type].users;
         }
-        r.duration = item.clock.duration;
-        r.delay = item.clock.delay;
-        r.frame = item.clock.frame;
+        if (!restart) {
+            r.duration = item.clock.duration;
+            r.delay = item.clock.delay;
+            r.frame = item.clock.frame;
+        }
         item.Bind(r);
     }
 }

@@ -4,6 +4,14 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_visuals.h"
+#include "game/extensions/yrpp_a_spawn.h"
+#include "game/extensions/yrpp_a.h"
+#include "cast.h"
+#include "game/common_space.h"
+#include "tracker.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "rocket.h"
@@ -21,6 +29,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "bullet.h"
 #include "weapon.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/engine_combat.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x00661CB0 SYMBOL
@@ -101,10 +111,37 @@ Coord RocketLocomotionClass::Position_At(int distance)
 	return(result);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool AirImpact(const FootClass& missile,const Coord& point)
+{
+	if (!GameExtensions::Modules::movementActive) return false;
+	const int mode=GameExtensions::Modules::Movement(*missile.TClass,YR_MOVE_TRACE_MISSILE,-1);
+	if (mode<0) return false;
+	if (mode && missile.NavCom) {
+		const auto* target=As_Techno(missile.NavCom);
+		if (target && target->IsActive && !target->IsInLimbo && target->Strength>0) return target->In_Air();
+	}
+	// A fixed shot or lost target may no longer have an airborne NavCom.
+	// A bridge deck alone is never an air target.
+	const auto* cell=YR::Common::Space::Lookup(Map,point);
+	return cell && point.Z>Map.Get_Height_GL(point)+(cell->IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006620F0
 bool RocketLocomotionClass::Reached_Target(RocketStruct const * data)
 {
 	int z = Position_At(data->BodyLength).Z;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AirImpact(*LinkedTo,MovingDestination)) {
+		const int radius=MAX(1,int(CurrentSpeed)+1);
+		if (LinkedTo->Distance(MovingDestination)<=radius || LinkedTo->Get_Height_AGL()<=0) {
+			Detonate();
+			return true;
+		}
+		return false;
+	}
+#endif
 	if (z <= MovingDestination.Z) {
 		Detonate();
 		return(true);
@@ -131,7 +168,12 @@ double RocketLocomotionClass::Pitch_To_Target(void)
 	int dx = diff.X;
 	int dy = diff.Y;
 	int dz = diff.Z;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	double flat = fastmath::sqrt(double(dx)*dx + double(dy)*dy);
+	if (flat==0 && dz>0 && AirImpact(*LinkedTo,MovingDestination)) return 1.5707963267948966;
+#else
 	double flat = fastmath::sqrt((double)(dx * dx + dy * dy));
+#endif
 	if (flat > 0.0) {
 		double pitch = fastmath::atan((double)dz / flat);
 		return(pitch);
@@ -153,6 +195,38 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 {
 	bool detonated = false;
 	bool exploded = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A direct strength write can bypass Take_Damage. Resolve before the
+	// target and takeoff branches, including zero-speed launch frames.
+	if (!LinkedTo) return false;
+	if (LinkedTo->Strength <= 0 && GameExtensions::Modules::InterceptDeath(static_cast<AircraftClass*>(LinkedTo)->Class)) {
+		auto* rocket = LinkedTo;
+		const int id = rocket->Fetch_ID();
+		// Only nested synchronous impacts can revisit this branch. Walk the
+		// active call chain, not the aircraft list (including A -> B -> A).
+		struct Pending {
+			int id;
+			Pending*& head;
+			Pending* previous;
+			~Pending() { head=previous; }
+		};
+		static thread_local Pending* active=nullptr;
+		for (auto* p=active;p;p=p->previous) if (p->id==id) return false;
+		Pending pending{id,active,active};
+		active=&pending;
+		const YR::Common::Combat::Engine::Identity dying(rocket);
+		AircraftTracker.Remove(rocket);
+		namespace Battle=GameExtensions::Battle;
+		Battle::DeathLoadout loadout;
+		const bool replaced=Battle::Enabled(YR_B_DEATH_LOADOUT) &&
+			Battle::UnitRule(YR_B_RULE_DIRECT_INTERCEPT,*rocket,nullptr,0,0,1)==1 &&
+			Battle::DeathChoice(*rocket,nullptr,nullptr,loadout) &&
+			Battle::FireReplacement(*rocket,loadout);
+		if (!replaced && dying.Matches(rocket) && rocket->IsActive) rocket->FireDeathWeapon(0);
+		if (dying.Matches(rocket) && TargetTracker[id]==rocket && rocket->IsActive) rocket->Delete_Me();
+		return false;
+	}
+#endif
 	AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto const *data = type->Rocket_Data();
@@ -167,19 +241,37 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// NavCom already participates in invalidation, sync and load fixups.
+	// Keep the last coordinate after losing the target.
+	const int trace=GameExtensions::Modules::Movement(*type,YR_MOVE_TRACE_MISSILE,-1);
+	if (trace>0 && LinkedTo->NavCom) {
+		auto* live=As_Techno(LinkedTo->NavCom);
+		if (live && live->IsActive && !live->IsInLimbo && live->Strength>0) {
+			MovingDestination=live->Center_Coord();
+			if (MissionState==5) LinkedTo->PrimaryFacing.Set_Desired(LinkedTo->Direction(MovingDestination));
+		}
+	}
+#endif
 	switch (MissionState) {
 		case 1: {
 			CurrentSpeed = 0.0;
 			TechnoClass * spawner = LinkedTo->SpawnOwner;
 			IsElite = spawner != NULL && spawner->Veterancy.Is_Elite();
-			if (data->Type == Rule->CMisl.Type) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool cruise=GameExtensions::Battle::RocketPhase(*LinkedTo,0,data->Type==Rule->CMisl.Type)!=0;
+#else
+			const bool cruise=data->Type==Rule->CMisl.Type;
+#endif
+			if (cruise) {
 				if (TrailerTimer == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					type->Missile_Takeoff(LinkedTo->PositionCoord);
+					TrailerTimer=GameExtensions::Battle::RocketPhase(*LinkedTo,MissionState,24);
 #else
 					new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399AC)], LinkedTo->PositionCoord, 2, 1, ShapeFlags_Type(0x600), -10, false);
-#endif
 					TrailerTimer = 24;
+#endif
 				}
 				if (Unknown50) {
 					LinkedTo->Mark(MARK_UP);
@@ -191,7 +283,7 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 				Unknown50 = true;
 			}
 			if (MissionTimer.Progress() == 1.0) {
-				MissionState = (data->Type == Rule->CMisl.Type) ? 6 : 2;
+				MissionState = cruise ? 6 : 2;
 				MissionTimer = data->TiltFrames;
 			}
 			break;
@@ -203,10 +295,11 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 			if (TrailerTimer == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				type->Missile_Takeoff(LinkedTo->PositionCoord);
+				TrailerTimer=GameExtensions::Battle::RocketPhase(*LinkedTo,MissionState,24);
 #else
 				new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399AC)], LinkedTo->PositionCoord, 2, 1, ShapeFlags_Type(0x600), -10, false);
-#endif
 				TrailerTimer = 24;
+#endif
 			}
 			Coord coord = LinkedTo->PositionCoord;
 			if (MissionTimer.Progress() == 1.0) {
@@ -264,6 +357,14 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 				CurrentSpeed = LinkedTo->TClass->MaxSpeed;
 			}
 			int altitude = LinkedTo->Get_Height_AGL();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (trace>=0) {
+				const int relative=LinkedTo->PositionCoord.Z-MovingDestination.Z;
+				altitude=MIN(altitude,relative);
+				if (trace && !data->LazyCurve && altitude>=data->Altitude/4)
+					LinkedTo->PrimaryFacing.Set_Desired(LinkedTo->Direction(MovingDestination));
+			}
+#endif
 			if (altitude >= data->Altitude) {
 				MissionState = 4;
 				int dist = _Planar_Distance(LinkedTo, MovingDestination);
@@ -302,6 +403,9 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 				Coord dest = MovingDestination;
 				int height = (LinkedTo->PositionCoord - dest).Z;
 				dest.Z = LinkedTo->PositionCoord.Z;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (AirImpact(*LinkedTo,MovingDestination)) height=MAX(abs(height),int(CurrentSpeed)+1);
+#endif
 				if (LinkedTo->Distance(dest) <= height) {
 					MissionState = 5;
 				}
@@ -344,8 +448,10 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 	if (Is_Moving_Now()) {
 		if (TrailerTimer == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (type->MissileTrailerAnim)
-				new AnimClass(type->MissileTrailerAnim, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+			if (type->MissileTrailerAnim) {
+				if (auto* anim=new AnimClass(type->MissileTrailerAnim, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false))
+					GameExtensions::Battle::BindInvoker(*anim,LinkedTo);
+			}
 			TrailerTimer = type->MissileTrailerSeparation;
 #else
 			new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399B0)], LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
@@ -366,6 +472,9 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 		}
 		if (LinkedTo->Strength <= 0) {
 			Detonate();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return false;
+#endif
 		}
 	}
 
@@ -446,11 +555,20 @@ void STDMETHODCALLTYPE RocketLocomotionClass::Move_To(CoordStruct to)
 			MissionState = 1;
 			MissionTimer = data->PauseFrames;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			MissionState = GameExtensions::Battle::RocketPhase(*LinkedTo,0,0) ? 6 : 2;
+#else
 			MissionState = 2;
+#endif
 			MissionTimer = data->TiltFrames;
 		}
 		CurrentPitch = data->PitchInitial * 1.5707963267948966;
 		MovingDestination = to;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (LinkedTo->NavCom && GameExtensions::Modules::Movement(*type,YR_MOVE_TRACE_MISSILE,-1)>=0) {
+			if (const auto* target=As_Techno(LinkedTo->NavCom)) MovingDestination=target->Center_Coord();
+		}
+#endif
 	}
 }
 

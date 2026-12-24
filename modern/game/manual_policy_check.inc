@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/techno_policy.h"
+#include "game/crate_choice.h"
 #include "building.h"
 #include "building_index.h"
 #include "airctype.h"
@@ -61,6 +62,7 @@ static void CheckManualPolicy(HouseClass& player)
     auto* original = RuleINI;
     RuleINI = &rules;
     UnitTypeClass type("P4CARRIER");
+    type.MaxSpeed=MPHType(24); // A movable carrier isolates the NoManualMove policy.
     BuildingTypeClass factory("P4FACTORY");
     factory.UndeploysInto = &type;
     type.MaxPassengers = 2;
@@ -72,6 +74,9 @@ static void CheckManualPolicy(HouseClass& player)
     site.Class = &factory;
     site.House = &player;
     Verify(unit.Can_Player_Move() && site.Can_Player_Move(), "manual movement allowed before policy configuration");
+    type.MaxSpeed=MPHType(0);
+    Verify(!unit.Can_Player_Move(), "F133 zero-speed type has no manual move before policy configuration");
+    type.MaxSpeed=MPHType(24);
     Verify(!type.CanAttackMove(), "unarmed types normally cannot attack-move");
     rules.Put_String(type.Name(), "NoManualMove", "yes");
     rules.Put_String(type.Name(), "NoManualEject", "yes");
@@ -501,7 +506,7 @@ static void CheckTargetingOptionsPolicy()
     ConfigureScenarioDisplay(&map);
     Verify(!TechnoPolicy::DisableOveroptimizationInTargeting() && TechnoRules() == baseline,
         "map false clears the global targeting option");
-    Verify(rules.Put_String(plane.Name(), "IsALoaner", "no") > 0, "write aircraft loaner override");
+    Verify(rules.Put_String(plane.Name(), "IsALoaner", "no"), "write aircraft loaner override");
     map.Clear();
     ConfigureScenarioDisplay(&map);
     const auto active = TechnoRules();
@@ -511,7 +516,7 @@ static void CheckTargetingOptionsPolicy()
         !TechnoFlag(&plane, PH_AIRCRAFT_IS_A_LOANER) &&
         active.digest != disableOnly.digest,
         "aircraft loaner override is explicit and participates in the policy digest");
-    Verify(map.Put_String(plane.Name(), "IsALoaner", "yes") > 0, "write map aircraft loaner override");
+    Verify(map.Put_String(plane.Name(), "IsALoaner", "yes"), "write map aircraft loaner override");
     ConfigureScenarioDisplay(&map);
     const auto loaner = TechnoRules();
     Verify(TechnoPolicy::AircraftIsALoaner(&plane) == 1 &&
@@ -2063,6 +2068,26 @@ static void CheckCrateRerollPolicy()
     RuleINI = &rules;
     rules.Put_String("CrateRules", "HealBaseNoScatter", "no");
     UnitTypeClass active("P4CRATEREROLL"), ordinary("P4CRATEREROLLOFF");
+    {
+        int draws=0,probes=0;
+        auto never=[&](int,bool sample) {
+            if (!sample) ++probes;
+            return CrateRerollKeeps(1.f,INT_MAX);
+        };
+        auto first=[&] { ++draws; return 0; };
+        Verify(CrateChoice(0,0,first,never)==-1 && !draws,"F151 empty pool consumes no random draw");
+        Verify(CrateChoice(0,3,first,never)==-1 && draws==3 && probes==3,
+            "F151 all mandatory rerolls terminate in the money fallback");
+        draws=probes=0;
+        const int pick=CrateChoice(0,2,[&]{return ++draws==4 ? 1 : 0;},[&](int i,bool roll){
+            if (!roll) ++probes;
+            return i==1;
+        });
+        Verify(pick==1 && draws==4 && probes==2,"F151 sparse legal pool preserves original draw order");
+        draws=0;
+        Verify(CrateChoice(0,3,first,[](int,bool roll){return roll;})==0 && draws==1,
+            "F151 ordinary reward does not need a probe");
+    }
     ClearScenarioDisplay();
     Verify(!TechnoPolicy::CrateGoodieRerollChance(&active) &&
         !TechnoPolicy::CrateGoodieRerollChance(&ordinary) &&

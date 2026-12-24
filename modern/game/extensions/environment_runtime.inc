@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "environment_runtime.h"
+#include "environment_binding.h"
 #include "optional_policies.h"
 #include "game/common_object.h"
 #include "cone_geometry.h"
@@ -41,6 +42,7 @@ size_t layerCount{};
 struct Light { YR_EnvLightV1 profile; int64_t start,end; int32_t follow; uint64_t id{}; };
 uint64_t nextLight=1;
 std::map<int,Patch> patches;
+WaterLinks waterLinks[2];
 std::set<std::pair<int64_t,int>> expiry;
 std::vector<Light> lights;
 std::map<std::string,Binding,std::less<>> bindings,lamps;
@@ -49,15 +51,12 @@ std::set<std::string,std::less<>> foundations,platforms;
 std::map<std::string,YR_SurfaceLimitsV1,std::less<>> ice;
 int surface(const char* profile) {
     const auto it=surfaces.find(profile);
-    if (it!=surfaces.end()) {
-        const int tile=it->second;
-        if (tile>0 && tile<IsometricTileTypes.Count()) {
-            auto* t=IsometricTileTypes[tile];
-            if (t && t->Is_Tile_Index_Valid(0,false) && !t->Ramp_Type(0) &&
-                (t->Land_Type(0)==LAND_CLEAR || t->Land_Type(0)==LAND_ICE)) return tile;
-        }
-    }
-    return int(TILE_CLEAR);
+    if (it==surfaces.end()) return int(TILE_CLEAR);
+    return DeckTile(it->second,IsometricTileTypes.Count(),int(TILE_CLEAR),[](int tile) {
+        auto* t=IsometricTileTypes[tile];
+        return t && t->Is_Tile_Index_Valid(0,false) && !t->Ramp_Type(0) &&
+            (t->Land_Type(0)==LAND_CLEAR || t->Land_Type(0)==LAND_ICE);
+    });
 }
 int tileFor(const Layers::Layer& layer) {
     const int normal=surface(layer.name);
@@ -138,10 +137,17 @@ void mix() {
         if (TacticalMap && Map.Array.Length()) FUN_0053C280(); // Reapply any still-active storm, dominator or flash.
     }
 }
-bool clearCell(const CellClass& c) {
-    return !c.OccupiedBy && !c.Cell_Occupier() && !c.Cell_Bridge_Occupier() &&
+bool vacant(const CellClass& c,const BuildingClass* site) {
+    const auto* obj=c.Cell_Occupier();
+    if (!site || obj!=site) return !c.OccupiedBy && !obj;
+    const unsigned owner=unsigned(site->House->HeapID);
+    return !obj->Next && owner<32 && !(c.OccupiedBy & ~(1u<<owner));
+}
+bool clearCell(const CellClass& c,const BuildingClass* site=nullptr) {
+    return vacant(c,site) && !c.Cell_Bridge_Occupier() &&
         c.Overlay==OVERLAY_NONE && !c.IsUnderBridge && !c.IsBridgeDeck && !c.Rubble &&
-        !c.Flag.Occupy.Building && !c.Flag.Occupy.Monolith && !c.Has_Tunnel() && !c.Ramp;
+        ((!c.Flag.Occupy.Building && !c.Flag.Occupy.Monolith) || (site && c.Cell_Occupier()==site)) &&
+        !c.Has_Tunnel() && !c.Ramp;
 }
 struct Dirty {
     DynamicVectorClass<Cell> cells;
@@ -211,6 +217,7 @@ bool platform(const CellClass& c,const Patch& a) {
 }
 void change(int key,Cell id,const Binding* place,int damage,bool top,bool restore,Dirty& dirty) {
     auto it=patches.find(key);
+    if (place || it!=patches.end()) InvalidateWater();
     if (!Map.In_Radar(id)) {
         if (it!=patches.end()) {
             expiry.erase({it->second.layers.wake,key});
@@ -294,6 +301,7 @@ void change(int key,Cell id,const Binding* place,int damage,bool top,bool restor
 }
 }
 void Begin(const YR_SidebarConfigV2& cfg,YR_EntryExistsV1 has,YR_ListEntriesV1 keys) {
+    InvalidateWater();
     foundations.clear(); platforms.clear(); paving=false;
     ice.clear(); iceEnabled=false;
     bindings.clear(); lamps.clear(); surfaces.clear(); cones=bound=false;
@@ -305,10 +313,10 @@ void Begin(const YR_SidebarConfigV2& cfg,YR_EntryExistsV1 has,YR_ListEntriesV1 k
 }
 void Bind(const YR_SidebarConfigV2& cfg,YR_EntryExistsV1 has,const char* name,bool unit) {
     if (!enabled || !name) return;
-    if (unit && !has(cfg.context,YR_INI_MAP,name,"Spotlight.Cone") &&
-        !has(cfg.context,YR_INI_RULES,name,"Spotlight.Cone")) return;
+    // The provider may derive a binding without a literal per-type key.
+    // Share the existing rules pass; never probe configuration during draw.
     Binding value{};
-    if (const auto* p=api(); p && p->bind(&cfg,has,name,unit,&value)) {
+    if (const auto* p=api(); ReadBinding(p,cfg,has,name,unit,value)) {
         if (!unit && (value.duration || value.restore)) {
             const auto* extra=p->struct_size>=sizeof(YR_EnvironmentLayersV1) ?
                 reinterpret_cast<const YR_EnvironmentLayersV1*>(p) : nullptr;
@@ -340,6 +348,7 @@ void Bind(const YR_SidebarConfigV2& cfg,YR_EntryExistsV1 has,const char* name,bo
     }
 }
 void Clear() {
+    for (auto& links:waterLinks) links.Reset();
     Relief::journal={};
     if (auto* ext=Policies::Tail<YR_EnvironmentLightingV1>(YR_ENVIRONMENT_SERVICE); ext && ext->attach)
         ext->attach(nullptr,nullptr);
@@ -354,8 +363,7 @@ void Clear() {
     if (auto* p=api()) p->begin(nullptr,nullptr,nullptr);
 }
 void BindFoundation(const YR_SidebarConfigV2& cfg,YR_EntryExistsV1 has,const char* id) {
-    if (!enabled || !id || (!has(cfg.context,YR_INI_MAP,id,"DynamicTerrain.Type") &&
-        !has(cfg.context,YR_INI_RULES,id,"DynamicTerrain.Type"))) return;
+    if (!enabled || !id) return;
     Bind(cfg,has,id);
     const auto it=bindings.find(id);
     if (it!=bindings.end() && it->second.duration && it->second.profile[0]) {
@@ -363,14 +371,55 @@ void BindFoundation(const YR_SidebarConfigV2& cfg,YR_EntryExistsV1 has,const cha
         paving=true;
     }
 }
+// Check the same footprint that Impact will visit, ignoring only the
+// construction carrier. Never consume a completed structure for a no-op.
+bool CanPave(const Binding& b,Cell center,const BuildingClass& site) {
+    const int r=std::clamp(b.radius,0,16);
+    if (b.relief.mode) {
+        Relief::Plan plan;
+        plan.carrier=&site;
+        plan.anyLand=b.relief.affect_all_land!=0;
+        if (b.relief.mode==YR_SURFACE_FILL) {
+            Relief::IDs overlap;
+            for (int y=-r;y<=r;++y) for (int x=-r;x<=r;++x)
+                if (x*x+y*y<=r*r) Relief::Touch(overlap,center.X+x,center.Y+y);
+            for (int id:overlap) {
+                plan.edits.clear();
+                const auto& area=Relief::journal.areas.at(id);
+                if (plan.build(b.relief.mode,center,r,b.relief.height,&area)==YR_RELIEF_READY && !plan.edits.empty()) return true;
+            }
+            return false;
+        }
+        return plan.build(b.relief.mode,center,r,b.relief.height)==YR_RELIEF_READY && !plan.edits.empty();
+    }
+    if (b.strength<=0) return false;
+    for (int y=-r;y<=r;++y) for (int x=-r;x<=r;++x) {
+        if (x*x+y*y>r*r) continue;
+        const Cell id(center.X+x,center.Y+y);
+        if (!Map.In_Radar(id)) continue;
+        const auto& c=Map[id];
+        if (!clearCell(c,&site)) continue;
+        const auto pos=patches.find(id.X+MAP_CELL_W*id.Y);
+        if (pos==patches.end()) {
+            if (c.Land==LAND_WATER && c.ITType>=0 && layerCount<maxLayers) return true;
+        } else if (ours(c,pos->second) || platform(c,pos->second)) {
+            const auto& stack=pos->second.layers.stack;
+            if (stack.size()<Layers::limit && layerCount<maxLayers) return true;
+            for (const auto& layer:stack) if (!strcmp(layer.name,b.profile)) return true;
+        }
+    }
+    return false;
+}
 bool Pave(BuildingClass& site) {
     if (!paving || !site.ActuallyPlacedOnMap || site.CurrentMission==MISSION_CONSTRUCTION ||
         site.MissionQueue==MISSION_CONSTRUCTION || site.CurrentMission==MISSION_DECONSTRUCTION ||
         site.MissionQueue==MISSION_DECONSTRUCTION || !RulesActive() || !api() ||
-        !foundations.contains(site.Class->Name())) return false;
+        !site.House || !foundations.contains(site.Class->Name()) || !PaveDue(site.PaveRetry)) return false;
     const auto where=site.Center_Coord();
     const auto* name=site.Class->Name();
-    if (!Map.In_Radar(where.As_Cell()) || !site.Limbo()) return false;
+    const auto binding=bindings.find(name);
+    if (binding==bindings.end() || !Map.In_Radar(where.As_Cell()) || !CanPave(binding->second,where.As_Cell(),site)) return false;
+    if (!site.Limbo()) { site.PaveRetry=30; return false; }
     // Release the occupied foundation before applying the normal terrain
     // placement checks. The type and its INI name outlive this instance.
     site.Delete_Me();
@@ -412,6 +461,40 @@ bool IsPlatform(const CellClass& cell) {
     const auto id=cell.CellID;
     const auto it=patches.find(id.X+id.Y*MAP_CELL_W);
     return it!=patches.end() && platform(cell,it->second);
+}
+void InvalidateWater() {
+    for (auto& links:waterLinks) links.Invalidate();
+}
+bool PlatformRoute(const FootClass& mover,const Cell& from,const Cell& to,int zone) {
+    if (patches.empty() || platforms.empty() || (zone!=MZONE_WATER && zone!=MZONE_WATER_BEACH) ||
+        mover.Fetch_RTTI()!=RTTI_UNIT || mover.IsOnBridge || !enabled || !RulesActive()) return false;
+    const auto& boat=static_cast<const UnitClass&>(mover);
+    if (boat.DiveDepth<=0 || !boat.Class || !boat.Class->Underwater || boat.IsSinking) return false;
+    const auto* traits=Units::Traits(boat.Class->Name());
+    if (!traits || !(traits->flags&YR_DIVE_ENABLE) || (traits->flags&YR_DIVE_NO_BRIDGE)) return false;
+    auto node=[&](Cell id) {
+        if (!Map.In_Local_Radar(id) || !Map.In_Radar(id)) return 0;
+        const auto& c=Map[id];
+        if (c.Land_Type()==LAND_WATER || (zone==MZONE_WATER_BEACH && c.Land_Type()==LAND_BEACH))
+            return WaterLinks::Zone(Map.Get_Cell_Zone(&id,MZoneType(zone),false));
+        return IsPlatform(c) ? WaterLinks::Deck(id.X+MAP_CELL_W*id.Y) : 0;
+    };
+    const int start=node(from),end=node(to);
+    if (!start || !end || start==end) return false;
+    auto& links=waterLinks[zone==MZONE_WATER_BEACH];
+    if (!links.ready) {
+        // Only materialized terrain patches and their eight neighbors, once
+        // on first cross-zone request after topology or layer changes.
+        links.Reset();
+        for (const auto& [key,p]:patches) {
+            const Cell id(p.x,p.y);
+            if (!Map.In_Local_Radar(id) || !Map.In_Radar(id) || !platform(Map[id],p)) continue;
+            for (int i=0;i<8;++i)
+                links.Join(WaterLinks::Deck(key),node(::Adjacent_Cell(id,FacingType(i))));
+        }
+        links.ready=true;
+    }
+    return links.Cross(start,end);
 }
 bool UnderPlatform(const UnitClass& unit,const CellClass& cell) {
     if (!unit.Class || !unit.Class->Underwater || unit.DiveDepth<=0 || unit.IsOnBridge) return false;
@@ -514,6 +597,7 @@ long Save(IStream* s) {
 long Load(IStream* s) {
     Relief::journal={};
     auto get=[&](auto& v){ULONG n{};return s && s->Read(&v,sizeof v,&n)==S_OK && n==sizeof v;};
+    InvalidateWater();
     patches.clear(); expiry.clear(); lights.clear(); scheduled=tinted=false; nativeMask=0; layerCount=0; due=INT64_MAX;
     uint32_t cells{},count{};
     nextLight=1;
@@ -591,7 +675,7 @@ void Draw(const TechnoClass& unit,const Rect& clip) {
         Rect row=Intersect(Rect(x,y,width,1),clip);
         if (row.Width>0 && row.Height>0) LogicalSurface->Fill_Rect_Trans(row,RGBClass(b.color[0],b.color[1],b.color[2]),alpha);
     };
-    const int radius=std::clamp(b.cone*30/256,4,120);
+    const int radius=int(std::clamp<int64_t>(int64_t(b.cone)*30/256,4,120));
     const int height=(std::max)(1,radius/2);
     const bool depth=DepthBuffer && AlphaBuffer && LogicalSurface==CompositeSurface;
     const int plane=-TacticalMap->Z_Lepton_To_Pixel(hit[2])-2;

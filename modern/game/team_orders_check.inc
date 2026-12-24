@@ -19,7 +19,10 @@ static void CheckTeamOrders(HouseClass& player)
         map.Put_String(type.Name(),"0","10100,2");
         map.Put_String(type.Name(),"1","10101,0");
         map.Put_String(type.Name(),"2","10102,0");
-        Verify(type.Read_INI(map) && type.MissionCount == 3,"native order script parser");
+        map.Put_String(type.Name(),"3","24,-1");
+        map.Put_String(type.Name(),"4","24,2147483647");
+        map.Put_String(type.Name(),"5","24,0");
+        Verify(type.Read_INI(map) && type.MissionCount == 6,"native order script parser");
         ScriptClass script(&type);
         TeamTypeClass group("P5GUARD");
         TeamClass team(nullptr,&player);
@@ -40,6 +43,15 @@ static void CheckTeamOrders(HouseClass& player)
         Verify(team.IsNextMission,"10101 empty team advances");
         team.AI();
         Verify(team.IsNextMission,"10102 no leader advances");
+        team.AI();
+        Verify(team.IsNextMission && script.Get_Current_Mission().Mission==TMISSION_PLAY_SPEECH &&
+            script.Get_Current_Mission().Data.Value==-1,"24 skips a negative speech index");
+        team.AI();
+        Verify(team.IsNextMission && script.Get_Current_Mission().Data.Value==INT32_MAX,
+            "24 advances on an out-of-range speech index");
+        team.AI();
+        Verify(team.IsNextMission && script.Get_Current_Mission().Data.Value==0,
+            "24 accepts index zero and advances without waiting for audio");
         team.Script = nullptr;
         team.Class = nullptr;
     }

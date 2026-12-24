@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "network/spawn_handshake.h"
+#include "game/yrpp_module_protocol.h"
+#include "game/extensions/yrpp_a.h"
 #include "game/spawn_save.h"
 #include "game/client_options.h"
 #include "persistence/network_save.h"
@@ -233,6 +235,7 @@ public:
     {
         if (loaded) return -2;
         loaded.emplace(hello.LoadedRules(policy.semantics, policy.types, policy.features, policy.digest));
+        loaded->BindModules(GameExtensions::ModuleProtocol::Loaded());
         return Exchange(*loaded);
     }
 
@@ -270,8 +273,9 @@ bool ConfirmTechnoRules()
     const auto policy = GameExtensions::TechnoRules();
     const int host = transport->Confirm(policy);
     if (host == -1) return Fail(L"Timed out waiting for the other players to confirm the loaded rules.");
-    if (host < 0) return Fail(L"The loaded Phobos type rules differ or could not be prepared.");
+    if (host < 0) return Fail(L"The loaded type rules or simulation module settings differ or could not be prepared.");
     if (policy.semantics) GameExtensions::TechnoPolicy::ConfirmNetwork();
+    GameExtensions::Modules::ConfirmNetwork();
     return true;
 }
 
@@ -312,6 +316,8 @@ bool StartNetwork(Config& config)
     Handshake match(config, RulesClass::Get_Rule_Unique_ID(), RulesClass::Get_AI_Unique_ID(),
         RulesClass::Get_Art_Unique_ID(), 0, GameExtensions::TechnoPolicy::Capabilities());
     if (match.Failed()) return Fail(L"Invalid network roster.");
+    GameExtensions::ModuleProtocol::network=0;
+    match.BindModules(GameExtensions::ModuleProtocol::Declared());
     config.networkKey = match.MatchKey();
     if (config.saveGame[0]) {
         NativeSave::NetworkLoad load{{config.networkKey, unsigned(config.players[0].house), 0, 0, 0},
@@ -346,6 +352,7 @@ bool StartNetwork(Config& config)
     Session.HostAddress = Session.Players[host]->Address;
     wcscpy_s(Session.MasterPlayerName, config.players[host].name);
     wcscpy_s(Session.GameName, config.players[host].name);
+    if (config.saveGame[0] && !ConfirmTechnoRules()) return abort(L"Resume rule negotiation failed.");
     Ipx.Set_Timing(30, static_cast<unsigned>(-1), 600);
     return true;
 }

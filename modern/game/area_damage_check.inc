@@ -51,12 +51,27 @@ static void MissionFixChecks(RulesClass& rules, CellClass& center, WarheadTypeCl
     // The shared fixture references pad aircraft and other types outside
     // this stream. Round-trip a self-contained rules image with both layers.
     RulesClass savedRules, restored;
+    Check(!savedRules.UpdatePassengers && !savedRules.UpdateOccupiers && !savedRules.UpdateParasites,
+        "hidden updates default off");
+    Check(!savedRules.ExtendedScatterAction,"traffic yielding defaults off");
+    base.Put_String("General","ExtendedScatterAction","yes");
+    mission.Put_String("General","ExtendedScatterAction","no");
+    base.Put_String("General","UpdateInLimbo.Occupier","yes");
+    base.Put_String("General","UpdateInLimbo.NormalPassenger","yes");
+    mission.Put_String("General","UpdateInLimbo.Occupier","no");
+    mission.Put_String("General","UpdateInLimbo.Parasite","true");
     savedRules.General(base);
+    Check(savedRules.ExtendedScatterAction,"general enables traffic yielding");
+    Check(savedRules.UpdatePassengers && savedRules.UpdateOccupiers && !savedRules.UpdateParasites,
+        "occupier, passenger and launch scheduling are independent");
     savedRules.General(mission);
     IStream* stream = nullptr;
     const bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
         SUCCEEDED(savedRules.Save(stream)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
         SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset());
+    Check(loaded && !restored.ExtendedScatterAction,"map override of traffic yielding round-trips");
+    Check(loaded && !restored.UpdateOccupiers && restored.UpdatePassengers && restored.UpdateParasites,
+        "hidden update rules retain layered overrides across save and restore");
     Check(loaded && !restored.FixCratesOnLoad && !restored.FixDestroyableCliffs,
         "saved mission compatibility settings override fresh rules before map load");
     if (stream) stream->Release();
@@ -314,6 +329,8 @@ static void AreaChecks(RulesClass& rules)
             Check(host.Strength == 200 && friendUnit.Strength == 200 && b.Strength == 190,
                 "AE animation warhead spares host and allies but damages enemies");
             host.Set_Owner(&enemy);
+            Check(aura.End==16 && aura.LoopEnd==16 && anim->Type==&aura,
+                "non-mobile product owner transfer preserves adjacent animation state");
             Check(anim->Owner == &enemy, "AE animation changes owner before the next tick");
             tick();
             Check(host.Strength == 200 && friendUnit.Strength == 190 && b.Strength == 190,
@@ -478,7 +495,11 @@ static void AreaChecks(RulesClass& rules)
     WeaponTypeClass weapon("AREA_WPN");
     weapon.IsSonic = true;
     Check(!weapon.Deals_Damage(), "sonic defaults to no conventional damage");
+    Check(weapon.AbductorResetDriver && !weapon.AbductorIgnoreDriver, "abduction driver defaults");
+    layer.Put_String(weapon.Name(), "Abductor.ChangeOwner.ResetDriverKilled", "no");
+    layer.Put_String(weapon.Name(), "Abductor.ChangeOwner.IgnoreDriverKilled", "yes");
     layer.Put_String(weapon.Name(), "ApplyDamage", "yes");
     weapon.Read_INI(layer);
     Check(weapon.Deals_Damage(), "ApplyDamage overrides sonic default");
+    Check(!weapon.AbductorResetDriver && weapon.AbductorIgnoreDriver, "abduction reads both driver flags");
 }

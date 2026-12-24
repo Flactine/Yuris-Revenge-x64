@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extension_host.h"
+#include "../ui_controls.h"
 #include "settlement_api.h"
 
 #include <cstdlib>
@@ -30,6 +31,8 @@ bool Is_Local_Path(const wchar_t* path)
 // Lookup uses a name/version index. No module scan or allocation on lookup.
 struct Module::Group {
     struct Resident {
+        Controls::Client controls;
+        bool subscribed{};
         YR_ExtensionHostV1 host{};
         HMODULE library{};
         const YR_ExtensionApiV1* api{};
@@ -38,7 +41,7 @@ struct Module::Group {
         bool started{}, bound{};
 
         ~Resident() {
-            if (started) api->stop(state);
+            if (started) { try { api->stop(state); } catch (...) {} }
             if (library) FreeLibrary(library);
         }
     };
@@ -52,6 +55,43 @@ struct Module::Group {
     std::vector<const Resident*> frames;
     enum Phase { Idle, Publishing, Binding } phase = Idle;
     bool badPublication = false;
+    std::unique_ptr<Controls::Scene> widgets;
+    Resident* binding{};
+    struct Listener { YR_LocalCallbackV1 callback; void* user; };
+    std::vector<Listener> management, objects, maps;
+    Watch watch{};
+    Lifecycle lifecycle{};
+    uint32_t channels{};
+    const std::thread::id thread=std::this_thread::get_id();
+    bool notifying{};
+    static void __cdecl Deliver(void* context,const YR_LocalNoticeV1* notice) {
+        auto& g=*static_cast<Group*>(context);
+        if (!notice || g.thread!=std::this_thread::get_id() || g.phase!=Idle || g.notifying ||
+            !g.channels || notice->struct_size<sizeof(*notice)) return;
+        const auto& list=notice->channel==YR_NOTICE_OBJECT ? g.objects :
+                         notice->channel==YR_NOTICE_MAP ? g.maps : g.management;
+        g.notifying=true;
+        for (const auto& listener:list) {
+            try { listener.callback(listener.user,notice); } catch (...) { continue; }
+        }
+        g.notifying=false;
+    }
+    static int32_t __cdecl Subscribe(void* context,uint32_t mask,YR_LocalCallbackV1 callback,void* user) {
+        if (!context || !mask || (mask&~7u) || !callback) return 0;
+        auto& g=*static_cast<Group*>(context);
+        if (g.thread!=std::this_thread::get_id() || g.phase!=Binding ||
+            !g.binding || g.binding->subscribed || !g.watch) return 0;
+        const auto next=g.channels | mask | YR_NOTICE_SESSION;
+        if (next!=g.channels && !g.watch(next,Deliver,&g)) return 0;
+        g.channels=next;
+        g.binding->subscribed=true;
+        const Listener listener{callback,user};
+        g.management.push_back(listener);
+        if (mask&YR_NOTICE_OBJECT) g.objects.push_back(listener);
+        if (mask&YR_NOTICE_MAP) g.maps.push_back(listener);
+        return 1;
+    }
+    YR_LocalEventsV1 events{sizeof(events),this,Subscribe};
     YR_SettlementEventsV1 decisions{sizeof(YR_SettlementEventsV1)};
     bool escapeConflict{}, experienceConflict{};
 
@@ -77,12 +117,24 @@ struct Module::Group {
     }
 
     ~Group() {
+        phase=Idle;
+        binding=nullptr;
+        if (lifecycle) lifecycle(Stage::Stopping);
+        if (channels) {
+            channels=0;
+            watch(0,nullptr,this);
+        }
+        if (widgets) widgets->Shutdown();
         decisions = {};
         // Even an unsuccessful connect may already hold references.
         for (auto it = loaded.rbegin(); it != loaded.rend(); ++it) {
             auto& dll = **it;
-            if (dll.bound) dll.hooks->disconnect(dll.state);
+            if (dll.bound) {
+                // One broken cleanup callback must not leak the remaining providers.
+                try { dll.hooks->disconnect(dll.state); } catch (...) {}
+            }
         }
+        if (lifecycle) lifecycle(Stage::Disconnected);
         registry.clear();
         while (!loaded.empty()) loaded.pop_back();
     }
@@ -114,7 +166,11 @@ struct Module::Group {
     static const void* __cdecl FindDuringConnect(void* context, const char* name,
         uint32_t version, uint32_t minimum) {
         auto& group = *static_cast<Group*>(context);
-        return group.phase == Binding ? group.Find(name, version, minimum) : nullptr;
+        if (group.phase != Binding || !group.binding) return nullptr;
+        auto* table = group.Find(name, version, minimum);
+        if (group.widgets && table == &group.widgets->api)
+            return &group.binding->controls.api;
+        return table;
     }
 
     const char* Start(const wchar_t* path, const YR_ExtensionHostV1& host) {
@@ -157,7 +213,10 @@ struct Module::Group {
     const char* Bind(Publisher host) {
         const YR_ServicesV1 services{sizeof(YR_ServicesV1), YR_SERVICES_ABI_V1, this, Publish, FindDuringConnect};
         phase = Publishing;
-        if (host && (host(&services) || badPublication)) {
+        if ((watch && services.publish(services.context,YR_LOCAL_EVENTS_SERVICE,1,&events,sizeof(YR_LocalEventsV1))) ||
+            (widgets && services.publish(services.context, YR_CONTROLS_SERVICE, 1,
+                &widgets->api, sizeof(YR_ControlsV1))) ||
+            (host && (host(&services) || badPublication))) {
             phase = Idle;
             return "Native game service registration failed";
         }
@@ -171,20 +230,28 @@ struct Module::Group {
         phase = Binding;
         for (const auto& dll : loaded) {
             if (dll->hooks && dll->hooks->connect) {
+                binding = dll.get();
+                if (widgets) widgets->Bind(dll->controls);
                 dll->bound = true;
-                if (dll->hooks->connect(dll->state, &services)) {
+                if (lifecycle) lifecycle(Stage::Connecting);
+                int32_t failed=1;
+                try { failed=dll->hooks->connect(dll->state, &services); }
+                catch (...) { failed=1; }
+                if (lifecycle) lifecycle(Stage::Connected);
+                if (failed) {
                     phase = Idle;
                     return "Native extension service connection failed";
                 }
             }
         }
+        binding = nullptr;
         phase = Idle;
         return nullptr;
     }
 };
 
-Module::Module(Logger logger, void* log_context, Publisher publisher)
-    : Host{sizeof(Host), YR_EXTENSION_ABI_V1, log_context, logger}, PublishHost(publisher)
+Module::Module(Logger logger, void* log_context, Publisher publisher, SkinCheck check, Watch watch, Lifecycle lifecycle)
+    : Host{sizeof(Host), YR_EXTENSION_ABI_V1, log_context, logger}, PublishHost(publisher), CheckSkin(check), WatchLocal(watch), Notify(lifecycle)
 {
 }
 
@@ -194,10 +261,16 @@ Module::~Module()
 }
 
 const char* Module::Activate(const wchar_t* primary, const wchar_t* companions, bool& retry_primary)
-{
+try {
     retry_primary = false;
+    if (Changing) return "Native extension lifecycle is busy";
+    struct Reset { bool& value; ~Reset() { value=false; } } reset{Changing};
+    Changing=true;
     if (Active) return "Native extension is already loaded";
     auto group = std::make_unique<Group>();
+    group->watch=WatchLocal;
+    group->lifecycle=Notify;
+    if (CheckSkin) group->widgets = std::make_unique<Controls::Scene>(CheckSkin);
     if (auto error = group->Start(primary, Host)) return error;
     if (companions && *companions) {
         retry_primary = true;
@@ -237,6 +310,8 @@ const char* Module::Activate(const wchar_t* primary, const wchar_t* companions, 
     ++ServiceEpoch;
     Active = std::move(group);
     return nullptr;
+} catch (...) {
+    return "Native extension activation failed";
 }
 
 const char* Module::Load(const wchar_t* path)
@@ -292,6 +367,8 @@ const void* Module::FindService(const char* name, uint32_t version, uint32_t min
     return Active ? Active->Find(name, version, minimum_bytes) : nullptr;
 }
 
+Controls::Scene* Module::Widgets() const { return Active ? Active->widgets.get() : nullptr; }
+
 void Module::After_Logic(uint32_t frame) const
 {
     if (Active) {
@@ -344,7 +421,8 @@ const YR_SidebarLabelsV2& Module::Labels(const YR_SidebarValuesV2& v, bool hidde
 
 void Module::Stop()
 {
-    if (!Active) return;
+    if (Changing || !Active || Active->notifying || (Notify && !Notify(Stage::CanStop))) return;
+    Changing=true;
     InvalidateSidebar();
     State = nullptr;
     Api = {};
@@ -352,6 +430,7 @@ void Module::Stop()
     ++Revision;
     ++ServiceEpoch;
     Active.reset();
+    Changing=false;
 }
 
 } // namespace GameExtensions

@@ -37,6 +37,8 @@ inline CommandResult Assign(TechnoRef ref, TechnoRef target, Slot slot) {
     const bool destination = slot == Slot::Destination;
     if ((!destination && slot != Slot::Target) || actor == next || !CanOrder(*actor) || !CanOrder(*next) || (destination && !actor->Is_Foot()))
         return CommandResult::ConditionFailed;
+    if (destination && static_cast<const FootClass*>(actor)->Movement_Blocked(true))
+        return CommandResult::ConditionFailed;
     if (destination) actor->Assign_Destination(next, true);
     else actor->Assign_Target(next);
     const auto* live = Resolve(ref).object;
@@ -49,6 +51,8 @@ inline CommandResult Request(TechnoRef ref, MissionType mission, bool start) {
     auto* actor = const_cast<TechnoClass*>(Resolve(ref).object);
     if (!actor) return CommandResult::InvalidReference;
     if (!CanOrder(*actor) || mission < MISSION_FIRST || mission >= MISSION_COUNT || !Accepts(*actor, mission))
+        return CommandResult::ConditionFailed;
+    if (mission==MISSION_MOVE && actor->Is_Foot() && static_cast<const FootClass*>(actor)->Movement_Blocked(true))
         return CommandResult::ConditionFailed;
     actor->QueueMission(mission, start);
     const auto* live = Resolve(ref).object;

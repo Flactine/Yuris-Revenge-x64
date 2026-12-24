@@ -160,7 +160,7 @@ struct Writer {
         const int camera[]{x, y}, count = int(selection.size());
         const int sideCount = int(side.size());
         // A standard length-prefixed extension identifies x64 event semantics.
-        constexpr NativeMarker marker{};
+        const NativeMarker marker{};
         if (!Append(&record, sizeof record) ||
             ((flags & Camera) && !Append(camera, sizeof camera)) ||
             ((flags & Selection) && (!Append(&count, 4) || !Append(selection.data(), count * 4))) ||

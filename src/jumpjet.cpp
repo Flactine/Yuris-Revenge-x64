@@ -4,6 +4,12 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/common_space.h"
+#endif
 #include "geometry.h"
 #include "jumpjet.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -98,6 +104,22 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Link_To_Object(void * object)
 	Wobbles = foot->TClass->JumpjetWobbles;
 	Deviation = foot->TClass->JumpjetDeviation;
 	NoWobbles = foot->TClass->JumpjetNoWobbles;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_JET_PROFILE)) {
+		YR_BJetV1 p{sizeof(p),TurnRate,Speed,Height,Deviation,NoWobbles,Climb,Crash,Accel,Wobbles};
+		if (GameExtensions::Battle::JetProfile(*foot,p)) {
+			TurnRate=p.turn;
+			Speed=p.speed;
+			Height=MAX(p.height,LEVEL_LEPTON_H * 2);
+			Deviation=p.deviation;
+			NoWobbles=p.no_wobbles!=0;
+			Climb=float(p.climb);
+			Crash=float(p.crash);
+			Accel=float(p.accel);
+			Wobbles=float(p.wobbles);
+		}
+	}
+#endif
 	FacingClass turning(TurnRate);
 	Facing = turning;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -119,6 +141,15 @@ JumpjetLocomotionClass * JumpjetLocomotionClass::From(ILocomotion * motion)
 	CLSID id;
 	return persist && SUCCEEDED(persist->GetClassID(&id)) && id == CLSID_JumpjetLocomotion
 		? static_cast<JumpjetLocomotionClass *>(motion) : nullptr;
+}
+
+void JumpjetLocomotionClass::Cancel_Deploy_Landing()
+{
+	if (CurrentState != DESCENDING) return;
+	if (IsLanding && HeadToCoord != COORD_NONE) LinkedTo->Clear_Occupy_Bit(HeadToCoord);
+	IsLanding = false;
+	FlightLevel = Height;
+	CurrentState = ASCENDING;
 }
 
 void STDMETHODCALLTYPE JumpjetLocomotionClass::Unlimbo(void)
@@ -210,12 +241,28 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Move_To(CoordStruct to)
 
 	if ((Coord)to != COORD_NONE) {
 		Cell cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto speed=SpeedType(GameExtensions::Modules::Movement(*LinkedTo->TClass,YR_MOVE_JET_SPEED_TYPE,SPEED_HOVER));
+#else
+		const auto speed=SPEED_HOVER;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool overflight=GameExtensions::Modules::BalloonPath(*LinkedTo) && LinkedTo->Get_Mission()!=MISSION_ENTER &&
+			LinkedTo->MissionQueue!=MISSION_ENTER && Map.In_Radar(((Coord&)to).As_Cell()) &&
+			YR::Common::Space::Lookup(Map,(Coord)to);
+		if (overflight) cell=((Coord&)to).As_Cell();
+		else
+#endif
 		if (LinkedTo->RTTI == RTTI_UNIT && !((UnitClass *)LinkedTo)->Class->BalloonHover) {
-			cell = Map.Nearby_Location(((Coord&)to).As_Cell(), SPEED_HOVER, -1, MZONE_FLYER, false, Point2D(1, 1), false, false, false, false);
+			cell = Map.Nearby_Location(((Coord&)to).As_Cell(), speed, -1, MZONE_FLYER, false, Point2D(1, 1), false, false, false, false);
 		} else {
-			cell = Map.Nearby_Location(((Coord&)to).As_Cell(), SPEED_HOVER, -1, MZONE_FLYER, Map[to].IsUnderBridge);
+			cell = Map.Nearby_Location(((Coord&)to).As_Cell(), speed, -1, MZONE_FLYER, Map[to].IsUnderBridge);
 		}
-		Coord free = Closest_Free_Spot(Coord(cell, 0));
+		Coord free =
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			overflight ? (Coord)to :
+#endif
+			Closest_Free_Spot(Coord(cell, 0));
 		if (free != COORD_NONE) {
 			if (LinkedTo->RTTI != RTTI_UNIT || (!LinkedTo->TClass->BalloonHover && LinkedTo->MissionQueue != MISSION_ENTER && LinkedTo->Get_Mission() != MISSION_ENTER)) {
 				HeadToCoord = free;
@@ -429,7 +476,13 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 		TechnoClass * contact = LinkedTo->FUN_0065AD30(0);
 		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING) {
 			BuildingTypeClass * btype = ((BuildingClass *)contact)->Class;
-			if (btype->IsWeaponsFactory || btype->IsGDIBarracks || btype->IsNODBarracks || btype->IsYuriBarracks) {
+			const bool barracks=btype->IsGDIBarracks || btype->IsNODBarracks || btype->IsYuriBarracks;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* view=GameExtensions::RuleViews::Type(btype);
+			if (btype->IsWeaponsFactory || barracks || (view && view->has_exit)) {
+#else
+			if (btype->IsWeaponsFactory || barracks) {
+#endif
 				LinkedTo->INoticeSink_Unknown(0x117b, 0);
 			}
 		}
@@ -617,6 +670,19 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 // FUNCTION: GAMEMD 0x0054C550
 void JumpjetLocomotionClass::Process_Descent(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo->InAir && !LinkedTo->IsAttackedByLocomotor && LinkedTo->Fetch_RTTI() == RTTI_UNIT) {
+		auto& unit = *static_cast<UnitClass*>(LinkedTo);
+		if (unit.Class->IsSimpleDeployer && unit.Class->DeployToLand && !unit.Deploying && !unit.Deployed &&
+			!GameExtensions::RuleViews::DeploymentAllowed(unit,true)) {
+			unit.InAir = false;
+			Cancel_Deploy_Landing();
+			if (unit.MissionQueue == MISSION_NONE || unit.MissionQueue == MISSION_UNLOAD)
+				unit.QueueMission(MISSION_GUARD,true);
+			return;
+		}
+	}
+#endif
 	CellClass * cellptr = &Map[HeadToCoord];
 
 	if (!LinkedTo->IsAttackedByLocomotor) {
@@ -751,7 +817,10 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 		Crash += 1.0f;
 	} else {
 		coord.Z -= Crash;
-		Facing.Set_Desired(Facing.Current() + DirType((Dir256)0x2D));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (LinkedTo->TClass->JumpjetRotateOnCrash)
+#endif
+            Facing.Set_Desired(Facing.Current() + DirType((Dir256)0x2D));
 	}
 
 	int bridge_height = Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT;
@@ -943,7 +1012,7 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	bool at_destination = LinkedTo->Get_Cell() == HeadToCoord.As_Cell();
 	if ((CurrentState == HOVERING || CurrentState == CRUISING) && !NoWobbles
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& !LinkedTo->Deactivated && !LinkedTo->EMPLockRemaining
+		&& Wobbles>0 && !LinkedTo->Deactivated && !LinkedTo->EMPLockRemaining
 #endif
 	) {
 		CurrentWobble += DEG_TO_RAD(360) / (15.0 / Wobbles);
@@ -991,7 +1060,11 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		height_diff = MAX(height_diff, 0);
 		moved = true;
 	}
-	if (LinkedTo->Get_Cell() != HeadToCoord.As_Cell()) {
+	if (LinkedTo->Get_Cell() != HeadToCoord.As_Cell()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !GameExtensions::Modules::Movement(*LinkedTo->TClass,YR_MOVE_JET_NO_STOP,0)
+#endif
+	) {
 		if (height_diff < desired_height / 2) CurrentSpeed = 0;
 		if (height_diff < desired_height / 4) CurrentSpeed = 0;
 	}
@@ -1051,6 +1124,33 @@ int JumpjetLocomotionClass::Desired_Flight_Level(void) const
 {
 	Coord coord = LinkedTo->PositionCoord;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* rules=GameExtensions::Modules::MovementFor(*LinkedTo->TClass)) {
+		const bool ignore=rules->Get(YR_MOVE_JET_IGNORE_BUILDINGS,0)!=0;
+		const bool predict=rules->Get(YR_MOVE_JET_PREDICT,0)!=0;
+		if (ignore || predict) {
+			const auto level=[ignore](const CellClass& cell) {
+				const int z=ignore && cell.Cell_Building() ? cell.Get_Height() : cell.Occupier_Height();
+				return z+(cell.IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			};
+			int result=level(Map[coord]);
+			if (CurrentSpeed<=0) return result;
+			const auto facing=FacingType(Facing.Current().As_Dir8());
+			// One probe per intervening cell: endpoints alone miss narrow obstacles.
+			const int probes=predict ? GameExtensions::Battle::UnitRule(YR_B_RULE_LOOKAHEAD,
+				*LinkedTo,nullptr,5,1,5,predict,ignore) : 1;
+			for (int i=0; i<probes && coord.As_Cell()!=HeadToCoord.As_Cell(); ++i) {
+				coord=Adjacent_Cell(coord,facing);
+				const auto* next=YR::Common::Space::Lookup(Map,coord);
+				if (!next) break;
+				const int z=level(*next);
+				if (!predict && z<result) return (result+z)/2;
+				if (z>result) result=z;
+			}
+			return result;
+		}
+	}
+#endif
 	int height = Map[coord].Occupier_Height();
 	if (Map[coord].IsUnderBridge) {
 		height += BRIDGE_LEPTON_HEIGHT;
@@ -1187,7 +1287,15 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::QueryInterface(REFIID riid, LP
 // FUNCTION: GAMEMD 0x0054DCC0
 Matrix3DStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Draw_Matrix(int * key)
 {
-	if (LinkedTo->TClass->TiltCrashJumpjet && ((float)fabs(LinkedTo->AngleRotatedSideways) >= 0.005 || (float)fabs(LinkedTo->AngleRotatedForwards) >= 0.005)) {
+	float forward=LinkedTo->AngleRotatedForwards, side=LinkedTo->AngleRotatedSideways;
+	bool tilt=LinkedTo->TClass->TiltCrashJumpjet;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Modules::jetTiltActive && CurrentState!=GROUNDED && CurrentState!=CRASHING &&
+		LinkedTo->Strength>0 && !LinkedTo->IsAttackedByLocomotor && CurrentSpeed>0 &&
+		GameExtensions::Modules::JetTilt(*LinkedTo->TClass,CurrentSpeed,Accel,
+			Facing.Is_Rotating() ? Facing.Difference().Facing : 0,forward,side)) tilt=true;
+#endif
+	if (tilt && ((float)fabs(side) >= 0.005 || (float)fabs(forward) >= 0.005)) {
 		if (key) {
 			*key = -1;
 		}
@@ -1198,28 +1306,28 @@ Matrix3DStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Draw_Matrix(int * key)
 		float val2 = LinkedTo->TClass->VoxelCenterX;
 
 		float scos, fcos, fsin;
-		fcos = fastmath::cos(LinkedTo->AngleRotatedForwards);
-		fsin = fastmath::sin(LinkedTo->AngleRotatedForwards);
+		fcos = fastmath::cos(forward);
+		fsin = fastmath::sin(forward);
 
-		scos = fastmath::cos(LinkedTo->AngleRotatedSideways);
-		float ssin = fastmath::sin(LinkedTo->AngleRotatedSideways);
+		scos = fastmath::cos(side);
+		float ssin = fastmath::sin(side);
 
 		int num = fabs(ssin) * val + fabs(fsin) * val2;
 
 		int x_offset = (int)(val2 - (float)(int)(fcos * val2));
 		int y_offset = (int)(val - (float)(int)(scos * val));
-		if (LinkedTo->AngleRotatedForwards < 0.0f) {
+		if (forward < 0.0f) {
 			x_offset = -x_offset;
 		}
-		if (LinkedTo->AngleRotatedSideways > 0.0f) {
+		if (side > 0.0f) {
 			y_offset = -y_offset;
 		}
 
 		m1.Translate_Z(num);
 		m2.Translate_X(x_offset);
 		m2.Translate_Y(y_offset);
-		m2.Rotate_X(LinkedTo->AngleRotatedSideways);
-		m2.Rotate_Y(LinkedTo->AngleRotatedForwards);
+		m2.Rotate_X(side);
+		m2.Rotate_Y(forward);
 
 		return((Matrix3DStruct &)((m1 * BASECLASS::Draw_Matrix(key)) * m2));
 	}

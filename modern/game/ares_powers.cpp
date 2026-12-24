@@ -5,6 +5,7 @@
 #include "rect.h"
 #include "geometry.h"
 #include "ares_powers.h"
+#include "extensions/yrpp_b_native.h"
 #include "game/extensions/team_chrono.h"
 #include "ares_sw.h"
 #include "ares_triggers.h"
@@ -276,45 +277,47 @@ static bool Usable(BuildingClass const *b)
         b->CurrentMission != MISSION_CONSTRUCTION && b->CurrentMission != MISSION_DECONSTRUCTION &&
         b->CurrentMission != MISSION_MISSILE && !b->IsBeingWarpedOut() && b->IsPowerOnline();
 }
-static WeaponTypeClass const *Cannon(SuperClass const &sw, BuildingClass *b, Cell const &cell, bool linked)
+static WeaponTypeClass const *Cannon(SuperClass const &sw, BuildingClass *b, Cell const &cell, int phase, int& index)
 {
     auto &p = sw.Class->Powers;
-    if (!b || (p.Cannons.Any() ? !p.Cannons.Contains(b->Class->HeapID) : !b->Class->IsEMPulseCannon) || !Usable(b))
+    if (!b || !b->Class || b->House!=sw.House || b->PulseIndex>=0 || b->MissionQueue==MISSION_MISSILE ||
+        (p.Cannons.Any() ? !p.Cannons.Contains(b->Class->HeapID) : !b->Class->IsEMPulseCannon) || !Usable(b))
         return nullptr;
-    auto slot = b->Get_Class_Weapon_Data(0);
-    auto weapon = slot ? slot->Weapon : nullptr;
-    if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return nullptr;
-    if (!p.Self && !linked) {
-        auto &s = sw.Class->SW;
-        int distance = b->Distance(cell.As_Coord());
-        if (distance < (s.MinRange < 0 ? weapon->MinimumRange : s.MinRange * CELL_LEPTON) ||
-            distance > (s.MaxRange < 0 ? weapon->Range : s.MaxRange * CELL_LEPTON)) return nullptr;
-    }
-    return weapon;
+    if (!p.Self && b->Class->IsNukeSilo && b->Class->IsEMPulseCannon) return nullptr;
+    return GameExtensions::Battle::PulseWeapon(*b,*sw.Class,cell,phase,index);
 }
 bool CanPulse(SuperClass const &sw, Cell const &cell)
 {
-    if (!sw.Class->SW.MaxCount) return false;
+    if (!sw.House || !sw.Class || !sw.Class->SW.MaxCount || GameExtensions::Battle::SuperBlocked(sw)) return false;
+    int slot;
     auto &buildings = sw.House->Buildings;
     for (int i = 0; i < buildings.Count(); ++i)
-        if (Cannon(sw, buildings[i], cell, false)) return true;
+        if (Cannon(sw, buildings[i], cell, YR_B_PULSE_CANDIDATE, slot)) return true;
     return false;
 }
 static bool Pulse(SuperClass &sw, Cell const &cell)
 {
     const auto &p = sw.Class->Powers;
-    if (p.Linked && !CanPulse(sw, cell)) return false;
+    if (!sw.House || !sw.Class->SW.MaxCount ||
+        (p.Linked ? !CanPulse(sw,cell) : GameExtensions::Battle::SuperBlocked(sw))) return false;
     auto &buildings = sw.House->Buildings;
     int fired = 0;
     // Backwards iteration permits self-targeting shots to remove the firing site.
     for (int i = buildings.Count(); i > 0 && fired != sw.Class->SW.MaxCount;) {
         if (--i >= buildings.Count()) continue;
         auto b = buildings[i];
-        auto weapon = Cannon(sw, b, cell, p.Linked);
+        int slot;
+        auto weapon = Cannon(sw, b, cell, YR_B_PULSE_FIRE, slot);
         if (!weapon) continue;
+        // Snapshot identity before firing. A self detonation can destroy its launcher.
+        auto receipt=GameExtensions::Battle::PulseReceipt(*b,*sw.Class,cell,slot,weapon);
+        int status=YR_B_PULSE_FIRED;
         if (p.Self) {
             auto shot = Create_Bullet(weapon->Bullet, b, b, weapon->Attack, weapon->WarheadPtr, weapon->MaxSpeed, false);
-            if (!shot) continue;
+            if (!shot) {
+                GameExtensions::Battle::PulseResult(receipt,YR_B_PULSE_CANCELLED);
+                continue;
+            }
             shot->Set_Weapon_Type(const_cast<WeaponTypeClass *>(weapon));
             shot->Detonate(b->Center_Coord());
             shot->Delete_Me();
@@ -322,10 +325,16 @@ static bool Pulse(SuperClass &sw, Cell const &cell)
             b->PulseIndex = sw.Class->HeapID;
             b->PulseTarget = cell;
             b->QueueMission(MISSION_MISSILE, false);
-            b->Commence();
-        } else {
-            b->Fire_At(&Map[cell], 0);
+            if (b->MissionQueue!=MISSION_MISSILE || !b->Commence() || b->CurrentMission!=MISSION_MISSILE) {
+                GameExtensions::Battle::EndPulse(*b);
+                continue;
+            }
+            status=YR_B_PULSE_QUEUED;
+        } else if (!b->Fire_At(&Map[cell], slot)) {
+            GameExtensions::Battle::PulseResult(receipt,YR_B_PULSE_CANCELLED);
+            continue;
         }
+        GameExtensions::Battle::PulseResult(receipt,status);
         ++fired;
     }
     return fired != 0;
@@ -470,7 +479,7 @@ static bool Select(SuperClass &sw, Cell const &cell, bool player)
     sw.House->ChronoSourceIndex = sw.Class->HeapID;
     sw.ChronoMapCoords = cell;
     sw.DetachAnimation();
-    if (player) {
+    if (player && &sw != GameExtensions::TeamChrono::Detail::source) {
         auto anim = Animation(sw.Class->SW.Animation, Rule->ChronoPlacement);
         if (anim) {
             auto where = Map[cell].Center_Coord();

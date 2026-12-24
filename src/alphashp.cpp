@@ -14,6 +14,8 @@
 #include "object.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "techno.h"
+#include "building.h"
+#include "game/extensions/building_presentation.h"
 #include "foot.h"
 #include <bit>
 
@@ -235,7 +237,12 @@ void AlphaShapeClass::Update_All(void)
 		if (frame >= 0 && owner->Is_Techno()) {
 			auto *techno = static_cast<TechnoClass *>(owner);
 			auto *mask = techno->IsDisguised() ? techno->GetDisguise(true) : nullptr;
-			if (techno->Cloak == CLOAKED || (techno->Is_Foot() && static_cast<FootClass *>(techno)->CurrentTube >= 0) ||
+			bool buildingUp=false;
+			if (techno->Fetch_RTTI()==RTTI_BUILDING && (techno->Get_Mission()==MISSION_CONSTRUCTION ||
+				techno->Get_Mission()==MISSION_DECONSTRUCTION)) {
+				buildingUp=GameExtensions::BuildingPresentation::HideAlpha(*static_cast<BuildingClass*>(techno));
+			}
+			if (buildingUp || techno->Cloak == CLOAKED || (techno->Is_Foot() && static_cast<FootClass *>(techno)->CurrentTube >= 0) ||
 				techno->Get_Height_AGL() < 0 ||
 				(mask && mask->Fetch_RTTI() == RTTI_TERRAINTYPE)) {
 				frame = -1;

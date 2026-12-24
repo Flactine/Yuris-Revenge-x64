@@ -10,6 +10,10 @@
 #include "_warhead.h"
 #include "animtype.h"
 #include "ccini.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ini_type_value.h"
+#include "game/extensions/yrpp_b3_early.inc"
+#endif
 #include "findmake.h"
 #include "globals.h"
 #include "partsys.h"
@@ -113,6 +117,9 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	Airstrike(false),
 	Psychedelic(false),
 	BombDisarm(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UnlimboDetonate(false), ReturnExact(false), ReturnKeepTarget(true), ReturnKeepSelected(true),
+#endif
 	Paralyzes(0),
 	Culling(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -129,7 +136,7 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AffectsEnemies(true),
 	AffectsOwner(-1),
-	AllowZeroDamage(false), Malicious(true), PreventScatter(false), SuppressUnitLost(false),
+	AllowZeroDamage(false), Malicious(true), PreventScatter(false), SuppressUnitLost(false), PreventScatterExplicit(false),
 	EffectsRequireDamage(false), EffectsRequireVerses(true),
 	KillDriver(false), RemoveDriverVeterancy(false), DriverChance(1.0), DriverBelow(1.0), DriverOwner(DriverHouse::Special),
 	FlashDuration(0), SonarDuration(0), DisableWeaponsDuration(0),
@@ -198,6 +205,12 @@ WarheadTypeClass::~WarheadTypeClass(void)
 bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (YR::Config::ReadValue(ini,Name(),"PreventScatter",PreventScatter))
+        PreventScatterExplicit=true;
+    else if (!PreventScatterExplicit)
+        YR::Config::ReadValue(ini,"CombatDamage","Warhead.PreventScatter",PreventScatter);
+#endif
 	if (ini.Is_Present(Name())) {
 		SpreadFactor = ini.Get_Float(Name(), "CellSpread", SpreadFactor);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -248,6 +261,21 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		Airstrike = ini.Get_Bool(Name(), "Airstrike", Airstrike);
 		Psychedelic = ini.Get_Bool(Name(), "Psychedelic", Psychedelic);
 		BombDisarm = ini.Get_Bool(Name(), "BombDisarm", BombDisarm);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR_ReturnPlanV1 plan{};
+		const int prior=int(UnlimboDetonate)|(int(ReturnExact)<<1)|(int(ReturnKeepTarget)<<2)|(int(ReturnKeepSelected)<<3);
+		if (GameExtensions::B3::ReturnPlan(ini,Name(),prior,plan)) {
+			UnlimboDetonate=plan.enabled!=0;
+			ReturnExact=plan.exact!=0;
+			ReturnKeepTarget=plan.keep_target!=0;
+			ReturnKeepSelected=plan.keep_selected!=0;
+		} else {
+			UnlimboDetonate=ini.Get_Bool(Name(),"UnlimboDetonate",UnlimboDetonate);
+			ReturnExact=ini.Get_Bool(Name(),"UnlimboDetonate.ForceLocation",ReturnExact);
+			ReturnKeepTarget=ini.Get_Bool(Name(),"UnlimboDetonate.KeepTarget",ReturnKeepTarget);
+			ReturnKeepSelected=ini.Get_Bool(Name(),"UnlimboDetonate.KeepSelected",ReturnKeepSelected);
+		}
+#endif
 		Paralyzes = ini.Get_Int(Name(), "Paralyzes", Paralyzes);
 		Culling = ini.Get_Bool(Name(), "Culling", Culling);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -285,7 +313,6 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		if (ini.Is_Present(Name(), "AffectsOwner")) AffectsOwner = ini.Get_Bool(Name(), "AffectsOwner", AffectsAllies);
 		AllowZeroDamage = ini.Get_Bool(Name(), "AllowZeroDamage", AllowZeroDamage);
 		Malicious = ini.Get_Bool(Name(), "Malicious", Malicious);
-		PreventScatter = ini.Get_Bool(Name(), "PreventScatter", PreventScatter);
 		SuppressUnitLost = ini.Get_Bool(Name(), "UnitLost.Suppress", SuppressUnitLost);
 		EffectsRequireDamage = ini.Get_Bool(Name(), "EffectsRequireDamage", EffectsRequireDamage);
 		KillDriver = ini.Get_Bool(Name(), "KillDriver", KillDriver);
@@ -467,7 +494,8 @@ void WarheadTypeClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(AffectsAllies); crc(AffectsEnemies); crc((int)AffectsOwner);
-	crc(AllowZeroDamage); crc(Malicious); crc(PreventScatter); crc(SuppressUnitLost);
+	if (UnlimboDetonate) crc(1 | (int(ReturnExact)<<1) | (int(ReturnKeepTarget)<<2) | (int(ReturnKeepSelected)<<3));
+	crc(AllowZeroDamage); crc(Malicious); crc(PreventScatter); crc(PreventScatterExplicit); crc(SuppressUnitLost);
 	crc(EffectsRequireDamage); crc(EffectsRequireVerses);
 	crc(KillDriver); crc(RemoveDriverVeterancy); crc(DriverChance); crc(DriverBelow); crc((int)DriverOwner);
 	crc(FlashDuration); crc(SonarDuration); crc(DisableWeaponsDuration);

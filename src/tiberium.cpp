@@ -310,13 +310,13 @@ bool TiberiumClass::Process(CCINIClass & ini)
 	char buffer[24];
 	int count = ini.Entry_Count("Tiberiums");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// A map can override an existing resource without redeclaring the registry.
-	if (!count) {
-		for (int i = 0; i < Tiberiums.Count(); ++i) {
-			auto *resource = Tiberiums[i];
-			if (resource && ini.Is_Present(resource->Name())) resource->Read_INI(ini);
-		}
-		return true;
+	// A mode or map may redeclare only part of the registry. Its numeric
+	// entries cannot identify the omitted sections. Resolve existing names
+	// once per INI layer, without a second pass or a temporary name index.
+	const int existing=Tiberiums.Count();
+	for (int i=0;i<existing;++i) {
+		auto* resource=Tiberiums[i];
+		if (resource && ini.Is_Present(resource->Name())) resource->Read_INI(ini);
 	}
 #endif
 	for (int i = 0; i < count; i++) {
@@ -324,7 +324,7 @@ bool TiberiumClass::Process(CCINIClass & ini)
 		if (ini.Get_String("Tiberiums", index, "", buffer, sizeof(buffer)) > 0) {
 			int tibindex = atoi(index);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (tibindex < 0) continue;
+			if (tibindex < existing) continue;
 #endif
 			TiberiumClass * tib;
 			if (tibindex < Tiberiums.Count()) {
@@ -522,7 +522,7 @@ void TiberiumClass::Spread_AI(void)
         }
         int eligible = 0;
         for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
-            if (cell.Adjacent_Cell(facing).Can_Tiberium_Germinate(nullptr)) ++eligible;
+            if (cell.Adjacent_Cell(facing).Can_Tiberium_Germinate(this)) ++eligible;
         }
         // An occupied source may have empty neighbors but cannot actually spread.
         // Count that attempt and retire it instead of requeueing it forever.

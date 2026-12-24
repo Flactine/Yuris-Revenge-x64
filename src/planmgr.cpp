@@ -27,6 +27,14 @@
 #include "event.h"
 #include "target.h"
 #include "planning.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/deployment_selection.h"
+#include "game/yrpp_b2_page.inc"
+#include "game/spawn_replay.h"
+#include "game/spawn_playback.h"
+#include "session.h"
+#include "game/extensions/rule_views.h"
+#endif
 #include <stddef.h>
 #undef LoadString
 #include "stringtable.h"
@@ -1593,7 +1601,8 @@ void __fastcall Planning_Store_Event(EventClass const & source)
 	if (event->Type == EventClass::MEGAMISSION) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Preserve deploy-on-arrival through the normal node queue.
-		event->Data.MegaMission.IsPlanningEvent = source.Data.MegaMission.IsPlanningEvent==3 ? 4 : 2;
+		event->Data.MegaMission.IsPlanningEvent = source.Data.MegaMission.IsPlanningEvent==GameExtensions::Units::PlanMove
+			? GameExtensions::Units::ExecuteMove : 2;
 #else
 		event->Data.MegaMission.IsPlanningEvent = 2;
 #endif
@@ -1846,6 +1855,22 @@ bool __fastcall Planning_Add_Order(TechnoClass * techno, EventClass * event)
 	bool mine = event->ID == PlayerPtr->HeapID;
 	Coord where = Planning_Event_Coord(*event);
 	if (where == Coord(-1, -1, -1)) return false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool deploy=event->Type==EventClass::MEGAMISSION &&
+		event->Data.MegaMission.IsPlanningEvent==GameExtensions::Units::PlanMove;
+	if (deploy) {
+		// Upgrade the owner's last open move before native same-frame
+		// coalescing. Never change another member's packet or a closed loop.
+		auto* path=techno->FUN_00705D20();
+		if (path && path->Node_Count() && !path->Loop_Start_Valid()) {
+			auto* member=path->Last_Node()->Get_Member(techno);
+			auto* prev=member ? member->Get_Packet() : nullptr;
+			if (prev && prev->Type==EventClass::MEGAMISSION && prev->ID==event->ID &&
+				GameExtensions::Units::UpgradeDeployMove(prev->Data.MegaMission,event->Data.MegaMission,
+					MISSION_MOVE,RTTI_CELL)) return true;
+		}
+	}
+#endif
 	PlanningNodeClass * node = Planning_Find_Node(event->ID, where, event->Frame);
 	if (node && node->Has_Member(techno)) return true;
 	int status = Planning_Order_Kind(techno, *event);
@@ -1894,6 +1919,11 @@ bool __fastcall Planning_Add_Order(TechnoClass * techno, EventClass * event)
 		PlanningNodeClass::Unknown1.Add(node);
 	}
 	PlanningNodeClass * last = token->Last_Node();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Individual D packets already passed the membership filter. Copying
+	// the previous node here would silently re-enlist excluded units.
+	if (deploy) last=nullptr;
+#endif
 	if (last) {
 		Planning_Copy_Members(node, last, *event);
 	} else {
@@ -1998,7 +2028,14 @@ bool __fastcall Planning_Order_Stays_Put(TechnoClass * techno, int mission, Targ
 // FUNCTION: GAMEMD 0x00638C20
 bool __fastcall Planning_Terminal_Mission(int mission)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Both the immediate warning and admission of the next waypoint use
+	// this predicate. Cell orders and closed loops have separate rules.
+	return (mission==MISSION_ENTER || mission==MISSION_CAPTURE || mission==MISSION_EATEN) &&
+		GameExtensions::RuleViews::StopPlanningOnEnter();
+#else
 	return mission == 7 || mission == 8 || mission == 9;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00638C40
@@ -2876,15 +2913,31 @@ void __fastcall FUN_0063B090(void)
 
 void __fastcall Planning_Draw_Techno(TechnoClass * techno);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Extra_Planning_Paths()
+{
+	return GameExtensions::Battle::LocalUI::ShowRoutes(
+		Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH,
+		YR::Spawn::Replay::Active() || YR::Spawn::Replay::Playing());
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0063B0A0
 void __fastcall Planning_Redraw(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool extra = Extra_Planning_Paths();
+#endif
 	PlanningNodeClass::Unknown2.Clear();
 	int nodes = PlanningNodeClass::Unknown1.Count();
 	for (int i = 0; i < nodes; i++) {
 		PlanningNodeClass * node = PlanningNodeClass::Unknown1[i];
 		HouseClass * house = node->PlanningMembers[0]->Owner->House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (house && PlayerPtr && (extra || house->Is_Player_Control() || house->Is_Ally(PlayerPtr))) {
+#else
 		if (house->Is_Ally(PlayerPtr)) {
+#endif
 			Planning_Draw_Node(node);
 		}
 	}
@@ -2892,7 +2945,11 @@ void __fastcall Planning_Redraw(void)
 	for (int j = 0; j < count; j++) {
 		TechnoClass * techno = Technos[j];
 		HouseClass * house = techno->House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (house && PlayerPtr && (extra || house->Is_Player_Control() || house->Is_Ally(PlayerPtr))) {
+#else
 		if (house->Is_Ally(PlayerPtr)) {
+#endif
 			Planning_Draw_Techno(techno);
 		}
 	}
@@ -2903,18 +2960,29 @@ void __fastcall Draw_Filled_Unit_Waypoints(TechnoClass * techno);
 // FUNCTION: GAMEMD 0x0063B150
 void __fastcall Planning_Draw_All(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool extra = Extra_Planning_Paths();
+#endif
 	int nodes = PlanningNodeClass::Unknown1.Count();
 	for (int i = 0; i < nodes; i++) {
 		PlanningNodeClass * node = PlanningNodeClass::Unknown1[i];
 		HouseClass * house = node->PlanningMembers[0]->Owner->House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (house && PlayerPtr && (extra || house->Is_Player_Control() || house->Is_Ally(PlayerPtr))) {
+#else
 		if (house->Is_Ally(PlayerPtr)) {
+#endif
 			Planning_Draw_Filled_Node(node);
 		}
 	}
 	for (int j = 0; j < nodes; j++) {
 		PlanningNodeClass * node = PlanningNodeClass::Unknown1[j];
 		HouseClass * house = node->PlanningMembers[0]->Owner->House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (house && PlayerPtr && (extra || house->Is_Player_Control() || house->Is_Ally(PlayerPtr))) {
+#else
 		if (house->Is_Ally(PlayerPtr)) {
+#endif
 			node->Fill_Lead_Box(node->Node_Color());
 		}
 	}
@@ -2922,7 +2990,11 @@ void __fastcall Planning_Draw_All(void)
 	for (int k = 0; k < count; k++) {
 		TechnoClass * techno = Technos[k];
 		HouseClass * house = techno->House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (house && PlayerPtr && (extra || house->Is_Player_Control() || house->Is_Ally(PlayerPtr))) {
+#else
 		if (house->Is_Ally(PlayerPtr)) {
+#endif
 			Draw_Filled_Unit_Waypoints(techno);
 		}
 	}

@@ -83,6 +83,14 @@ static void CheckTeamLoad(HouseClass& player)
     rider.Strength = 0;
     Verify(Load::Step(team) && !rider.orders, "10103 skips dead members");
     rider.Strength = 100;
+    carrier.BoardingRider = rider.Fetch_ID();
+    Verify(!Load::Step(team) && !rider.orders, "10103 existing reservation waits without another order");
+    carrier.BoardingRider = cargo.Fetch_ID();
+    Verify(Load::Step(team) && !rider.orders, "10103 foreign reservation cannot be displaced");
+    carrier.BoardingRider = -1;
+    carrier.LiftRequest = cargo.Fetch_ID();
+    Verify(Load::Step(team) && !rider.orders, "10103 pending lift blocks team boarding");
+    carrier.LiftRequest = -1;
     carrier.airborne = true;
     Verify(!Load::Step(team) && !rider.orders, "10103 ordinary aircraft must land first");
     carrier.airborne = false;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/spawn_replay_orders.h"
+#include "game/common_sync_report.h"
 #include "queue.h"
 
 static void SpawnReplayOrderChecks()
@@ -84,6 +85,27 @@ static void SpawnReplayOrderChecks()
     Compute_Game_CRC();
     const auto crc = DAT_00AC51FC;
     const auto advancedHash = Scen->RandomNumber.Diagnostic_State_Hash();
+    namespace Report = YR::Common::SyncReport;
+    const auto ordinary = Report::latest;
+    const auto generation = YR::Common::Scenario().generation;
+    char line[192];
+    Check(ordinary.Format(line, sizeof(line), generation, 0) && ordinary.crc == crc &&
+        ordinary.random == DAT_00AFA26C && std::strstr(line, " modules=") && std::strstr(line, " variables="),
+        "ordinary sync report retains the exact sampled CRC and random word");
+    Check(!ordinary.Format(line, 8, generation, 0) && !line[0] &&
+        !ordinary.Format(line, sizeof(line), generation + 1, 0) &&
+        !ordinary.Format(line, sizeof(line), generation, 256) &&
+        Scen->RandomNumber.Diagnostic_State_Hash() == advancedHash && DAT_00AC51FC == crc,
+        "truncated, stale and cross-game diagnostics leave CRC and random stream intact");
+    Scen->RandomNumber = initialRandom;
+    Game::EnableMPSyncDebug = 1;
+    Compute_Game_CRC();
+    const auto& history = Report::history[0];
+    Check(history.Format(line, sizeof(line), generation, 0) && history.crc == crc &&
+        history.random == ordinary.random && DAT_00AC51FC == crc &&
+        Scen->RandomNumber.Diagnostic_State_Hash() == advancedHash,
+        "debug history and ordinary network sampling have identical CRC and random consumption");
+    Game::EnableMPSyncDebug = 0;
     Scen->RandomNumber = initialRandom;
     Check(AdvanceNetwork(crc) && Scen->RandomNumber.Diagnostic_State_Hash() == advancedHash,
         "IPX replay checks frame zero with normal network random draws");

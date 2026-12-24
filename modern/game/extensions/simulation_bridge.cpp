@@ -2,16 +2,23 @@
 #include "always.h"
 #include "geometry.h"
 #include "simulation_bridge.h"
+#include "yrpp_a_guard.h"
+#include "yrpp_a.h"
 #include "game/common_contract.h"
 #include "scenario.h"
 #include "techno_ref.h"
+#include "yrpp_space.hpp"
 #include "map_rules.h"
 #include "attach_runtime.h"
 #include "rules_session.h"
 #include "extension.h"
 #include "airctype.h"
 #include "foot.h"
+#include "parasite.h"
 #include "game/common_space.h"
+#include "game/common_house.h"
+#include "game/common_economy.h"
+#include "weapon.h"
 #include "_map.h"
 #include "mouse.h"
 #include <cstring>
@@ -19,6 +26,7 @@
 #include <unordered_map>
 
 namespace GameExtensions::SimulationBridge {
+#include "local_events.inc"
 namespace {
 namespace Native = YR::Common;
 namespace Runtime = YR::Common::Detail;
@@ -28,9 +36,11 @@ namespace Runtime = YR::Common::Detail;
 uint64_t sequence{}, active{};
 bool CanDispatch() noexcept
 {
-    return Native::OnSimulationThread() && !Runtime::localAccess &&
+    return !ReadOnlyScope::Active() && Native::OnSimulationThread() && !Runtime::localAccess && (OfflineSession() || Modules::Coordinated()) &&
         Runtime::phase == Native::Phase::Running && Runtime::dispatch == Runtime::Dispatch::Simulation &&
         Runtime::batch.phase == Runtime::BatchPhase::Collecting;
+}
+
 }
 
 bool Authorized(uint64_t token) noexcept
@@ -38,6 +48,7 @@ bool Authorized(uint64_t token) noexcept
     return CanDispatch() && token && token == active;
 }
 
+namespace {
 int32_t __cdecl RandomRange(uint64_t token, int32_t low, int32_t high, int32_t* out) noexcept
 {
     if (!Authorized(token)) return YR_SIM_DENIED;
@@ -105,6 +116,7 @@ int32_t __cdecl Attach(uint64_t token,const YR_TechnoRefV1* target,const YR_Tech
     auto* unit=Actor(target);
     auto* invoker=source ? Actor(source) : nullptr;
     if (!unit || (source && !invoker)) return YR_SIM_EXPIRED;
+    ReadOnlyScope guard;
     return Result(CommandAttach(*unit,invoker,items,count),out);
 }
 int32_t __cdecl Detach(uint64_t token,const YR_TechnoRefV1* target,int32_t filter,
@@ -116,6 +128,7 @@ int32_t __cdecl Detach(uint64_t token,const YR_TechnoRefV1* target,int32_t filte
     for (uint32_t i=0;i<count;++i) if (!ValidName(ids[i])) return YR_SIM_BAD_ARGUMENT;
     auto* unit=Actor(target);
     if (!unit) return YR_SIM_EXPIRED;
+    ReadOnlyScope guard;
     return Result(CommandDetach(*unit,filter==YR_EFFECT_GROUP,ids,count),out);
 }
 int32_t __cdecl Transfer(uint64_t token,const YR_TechnoRefV1* from,const YR_TechnoRefV1* to,
@@ -127,6 +140,7 @@ int32_t __cdecl Transfer(uint64_t token,const YR_TechnoRefV1* from,const YR_Tech
     auto* target=Actor(to);
     if (!source || !target) return YR_SIM_EXPIRED;
     if (source==target) return YR_SIM_BAD_ARGUMENT;
+    ReadOnlyScope guard;
     return Result(CommandTransfer(*source,*target),out);
 }
 int32_t __cdecl ReadVariable(uint64_t token,int32_t scope,int32_t index,int32_t* out) noexcept
@@ -142,7 +156,26 @@ int32_t __cdecl WriteVariable(uint64_t token,int32_t scope,int32_t index,int32_t
     if (!Authorized(token)) return YR_SIM_DENIED;
     if (unsigned(scope)>1 || index<0) return YR_SIM_BAD_ARGUMENT;
     try {
+        ReadOnlyScope guard;
         return MapRules::Set(scope==YR_VARIABLE_GLOBAL,index,value) ? 1 : YR_SIM_REJECTED;
+    } catch (...) { return YR_SIM_REJECTED; }
+}
+int32_t __cdecl GetOrZero(uint64_t token,int32_t scope,int32_t index,int32_t* out) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (!out || unsigned(scope)>1 || index<0) return YR_SIM_BAD_ARGUMENT;
+    if (!MapRules::Active()) return YR_SIM_REJECTED;
+    if (MapRules::Get(scope==YR_VARIABLE_GLOBAL,index,*out)) return 1;
+    *out=0;
+    return YR_VARIABLE_MISSING;
+}
+int32_t __cdecl PutVariable(uint64_t token,int32_t scope,int32_t index,int32_t value) noexcept
+{
+    if (!Authorized(token)) return YR_SIM_DENIED;
+    if (unsigned(scope)>1 || index<0) return YR_SIM_BAD_ARGUMENT;
+    try {
+        ReadOnlyScope guard;
+        return MapRules::Put(scope==YR_VARIABLE_GLOBAL,index,value);
     } catch (...) { return YR_SIM_REJECTED; }
 }
 }
@@ -154,8 +187,9 @@ const YR_EffectCommandsV1* Effects() noexcept
 }
 const YR_ScenarioVariablesV1* Variables() noexcept
 {
-    static constexpr YR_ScenarioVariablesV1 service{sizeof(service),ReadVariable,WriteVariable};
-    return &service;
+    static constexpr YR_ScenarioUpsertV1 service{
+        {sizeof(service),ReadVariable,WriteVariable},GetOrZero,PutVariable};
+    return &service.base;
 }
 const YR_SimulationV1* Service() noexcept
 {
@@ -174,6 +208,126 @@ bool Invoke(YR_SimulationCallbackV1 callback, void* context) noexcept
 }
 
 namespace GameExtensions::TechnoRefs {
+#include "techno_space.inc"
+
+int32_t __cdecl ReadStatus(const YR_TechnoRefV1* ref,int32_t expected,int32_t slot,
+    YR_ActorStatusV1* out) noexcept
+{
+    if (!out) return YR_TECHNO_INVALID;
+    *out={};
+    if (slot < YR_STATUS_NO_SLOT || slot >= TechnoTypeClass::MAX_WEAPONS) return YR_TECHNO_INVALID;
+    const TechnoClass* actor{};
+    YR_TechnoSnapshotV1 basic{};
+    const auto result=ResolveRef(ref,expected,actor,&basic);
+    if (result!=YR_TECHNO_OK) return result;
+    if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
+    const auto* type=actor->Techno_Type_Class();
+    out->techno=basic;
+    out->max_strength=type->MaxStrength;
+    out->ammo=actor->Ammo;
+    out->capacity=type->MaxAmmo;
+    out->mission=int32_t(actor->CurrentMission);
+    out->queued_mission=int32_t(actor->MissionQueue);
+    if (actor->IsDown) out->flags|=YR_STATUS_ON_MAP;
+    if (ref->kind==YR_TECHNO_BUILDING) out->flags|=YR_STATUS_BUILDING;
+    if (type->Reload) out->flags|=YR_STATUS_SELF_RELOAD;
+    if (actor->CurrentMission==MISSION_ATTACK || actor->MissionQueue==MISSION_ATTACK)
+        out->flags|=YR_STATUS_ATTACKING;
+    if (const AbstractClass* target=actor->TarCom) {
+        out->flags|=YR_STATUS_HAS_TARGET;
+        if (target->Is_Techno()) {
+            const auto& unit=*static_cast<const TechnoClass*>(target);
+            const auto handle=Make(unit);
+            if (!handle.registration) { *out={}; return YR_TECHNO_EXPIRED; }
+            out->target=handle;
+            out->flags|=YR_STATUS_TECHNO_TARGET;
+        }
+    }
+    // Dynamic weapon selection can invoke effects. Read only the requested
+    // normal type slot and keep the actual fire decision in the host.
+    if (slot>=0) {
+        const auto* data=type->GetWeapon(slot);
+        if (data && data->Weapon) {
+            const auto& weapon=*data->Weapon;
+            out->weapon_id=weapon.Fetch_ID();
+            out->range=weapon.Range;
+            out->minimum_range=weapon.MinimumRange;
+            out->ammo_cost=weapon.AmmoCost;
+            out->flags|=YR_STATUS_BASE_WEAPON;
+        }
+    }
+    return YR_TECHNO_OK;
+}
+
+int32_t __cdecl ReadPose(const YR_TechnoRefV1* ref,int32_t expected,YR_ObjectPoseV1* out) noexcept
+{
+    if (!out) return YR_TECHNO_INVALID;
+    *out={};
+    const TechnoClass* actor{};
+    YR_TechnoSnapshotV1 snapshot{};
+    const auto status=ResolveRef(ref,expected,actor,&snapshot);
+    if (status!=YR_TECHNO_OK) return status;
+    if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
+    // In_Air may read ground height at the object's location.
+    if (!YR::Common::Space::Lookup(Map,actor->Position)) return YR_TECHNO_INVALID;
+    const auto at=actor->Position.As_Cell();
+    if (!Map.In_Radar(at)) return YR_TECHNO_INVALID;
+    const auto center=actor->Center_Coord();
+    uint32_t flags=0;
+    if (actor->IsDown) flags|=YR_POSE_ON_MAP;
+    if (actor->In_Air()) flags|=YR_POSE_AIRBORNE;
+    if (actor->IsOnBridge) flags|=YR_POSE_ON_BRIDGE;
+    if (actor->IsMindControlled()) flags|=YR_POSE_MIND_CONTROLLED;
+    *out={snapshot,center.X,center.Y,center.Z,at.X,at.Y,actor->Get_Height(),
+        actor->Techno_Type_Class()->MaxStrength,flags};
+    return YR_TECHNO_OK;
+}
+
+static int32_t OwnerInfo(const HouseClass* h,YR_OwnerInfoV1* out) noexcept
+{
+    if (!h || !h->Class) return YR_TECHNO_INVALID;
+    const auto relation=HouseFlags(h,h);
+    uint32_t flags=0;
+    if (h->IsHuman) flags|=YR_OWNER_HUMAN;
+    if (h->Is_Human_Player()) flags|=YR_OWNER_HUMAN_CONTROL;
+    if (relation&YR_HOUSE_PASSIVE) flags|=YR_OWNER_PASSIVE;
+    if (relation&YR_HOUSE_NEUTRAL_ID) flags|=YR_OWNER_NEUTRAL_ID;
+    if (relation&YR_HOUSE_SPECIAL_ID) flags|=YR_OWNER_SPECIAL_ID;
+    if (h->IsDefeated) flags|=YR_OWNER_DEFEATED;
+    const int difficulty=Scen ? int(h->AI_Difficulty()) : -1;
+    *out={h->Fetch_ID(),h->Fetch_Heap_ID(),int(h->Class->HeapID),int(h->Class->Side),
+        unsigned(difficulty)<DIFF_COUNT ? difficulty : -1,flags};
+    return YR_TECHNO_OK;
+}
+
+int32_t __cdecl ReadOwner(const YR_TechnoRefV1* ref,YR_OwnerInfoV1* out) noexcept
+{
+    if (!out) return YR_TECHNO_INVALID;
+    *out={};
+    const TechnoClass* actor{};
+    const auto status=ResolveRef(ref,YR_TECHNO_ANY_TYPE,actor);
+    if (status!=YR_TECHNO_OK) return status;
+    if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
+    return OwnerInfo(actor->House,out);
+}
+
+#include "techno_facts.inc"
+
+int32_t __cdecl ReadEconomy(const YR_TechnoRefV1* ref,YR_OwnerEconomyV1* out) noexcept
+{
+    if (!out) return YR_TECHNO_INVALID;
+    *out={};
+    const TechnoClass* actor{};
+    const auto result=ResolveRef(ref,YR_TECHNO_ANY_TYPE,actor);
+    if (result!=YR_TECHNO_OK) return result;
+    if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
+    HouseClass* owner=actor->House;
+    if (!owner || !owner->Class) return YR_TECHNO_INVALID;
+    *out={owner->Fetch_ID(),owner->Fetch_Heap_ID(),YR::Common::Economy::Available(*owner),
+          int32_t(owner->Power_Output()),int32_t(owner->Power_Drain())};
+    return YR_TECHNO_OK;
+}
+
 int32_t __cdecl ReadFoot(const YR_TechnoRefV1* ref,int32_t expected,YR_FootSnapshotV1* out) noexcept
 {
     if (!out) return YR_TECHNO_INVALID;
@@ -202,11 +356,12 @@ struct TypeMetadata { std::string label; uint32_t flags{}; };
 std::unordered_map<int,TypeMetadata> metadata;
 }
 
-void ClearTypes() noexcept { metadata.clear(); }
+void ClearTypes() noexcept { metadata.clear(); Modules::Configure(nullptr,-1,-1,nullptr); }
 void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
 {
     const int key=YR::Common::TypeKey::From(type).UnscoredIndex();
     if (key<0 || !cfg.read) return;
+    Modules::Configure(&cfg,key%4,key/4,type.Name());
     char value[256]{};
     const auto read=[&](const char* field) {
         return cfg.read(cfg.context,YR_INI_MAP,type.Name(),field,value,sizeof(value)) ||

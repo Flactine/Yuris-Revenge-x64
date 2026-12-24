@@ -19,6 +19,7 @@ struct Placement { TechnoClass* producer{}; FactoryClass* factory{}; };
 bool ManagedBuilding(HouseClass&,int productObjectId);
 Placement ReadyBuilding(HouseClass&,int productObjectId,bool retry=false);
 void Placed(HouseClass&,int productObjectId);
+int TrimWaiting(HouseClass&,const TechnoTypeClass&,int maximum);
 bool HasOrder(HouseClass&,const TechnoTypeClass&);
 void HideCards(TechnoClass&);
 bool Capture(NativeSave::LineSnapshot&);

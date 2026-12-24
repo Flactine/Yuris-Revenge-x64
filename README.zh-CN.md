@@ -1,5 +1,7 @@
 # 尤里的复仇64位重建版
 
+> [第六阶段交接与 617 项迁移记录](modern/phase6/README.md)
+
 [English](README.md)
 
 本项目把《命令与征服：红色警戒 2——尤里的复仇》的 `gamemd.exe` 重建为原生 Windows x64 程序，使用 Visual Studio 2026 和 MSVC v145 工具集编译。项目的目标包括实现原生 GPU 渲染，以及为 MOD 提供有文档的扩展接口。

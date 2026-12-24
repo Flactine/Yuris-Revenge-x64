@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "factory_overlay.h"
+#include "yrpp_b2_followup_access.h"
 #include "service_lookup.h"
 #include "line_job.h"
 #include "production_lines.h"
@@ -16,13 +17,18 @@
 #include "session.h"
 #include "factory.h"
 #include "shapeset.h"
+#include "super.h"
+#include "temporal.h"
+#include <cstring>
 #include <algorithm>
 
 namespace GameExtensions::FactoryOverlay {
 namespace {
 YR_FactoryStyleV1 style{};
 const ShapeSet* art{};
-uint64_t revision{};
+uint64_t revision{}, extraRevision{};
+struct Meter { YR_FactoryStyleV1 style; const ShapeSet* art; };
+Meter meters[YR_PROGRESS_BUILDING_TEMPORAL+1]{};
 
 const YR_FactoryBarsV1* Service() {
     return Lookup<YR_FactoryBarsV1>(YR_FACTORY_BARS_SERVICE,1);
@@ -53,7 +59,8 @@ bool Progress(const BuildingClass& b,bool independent,int& first,int& second) {
         if (b.Class->ToBuild==RTTI_BUILDINGTYPE && (h.Primary_ForDefenses || plugin>=0) &&
             (b.Factory || (h.ConYards.Count() && h.ConYards[0]==&b))) {
             second=Read(h.Primary_ForDefenses);
-            if (second<0) second=plugin;
+            if (second<0 || (plugin>=0 && B2::Choose(YR_B2_DEFENSE_BAR,h.HeapID,b.Fetch_ID(),second,plugin,0)))
+                second=plugin;
             if (b.Factory==h.Primary_ForDefenses)
                 first=h.BuildingFactory!=b.Factory ? Read(h.BuildingFactory) : -1;
         }
@@ -74,8 +81,30 @@ void Configure(const YR_SidebarConfigV2* cfg) {
     style={};
     revision=0;
     art=nullptr;
-    if (!cfg || !Available()) return;
-    Service()->configure(cfg,&style);
+    extraRevision=0;
+    // At scenario bind or withdrawal only. Seven independent optional styles,
+    // copied once so rendering never calls a provider or parses a name.
+    for (auto& m:meters) m={};
+    const auto* api=cfg ? Service() : nullptr;
+    if (!api || !api->configure) return;
+    if (api->struct_size>=sizeof(YR_ProgressBarsV1)) {
+        const auto* raw=GameModule().FindService(YR_FACTORY_BARS_SERVICE,1,sizeof(YR_ProgressBarsV1));
+        const auto* ext=raw==api ? static_cast<const YR_ProgressBarsV1*>(raw) : nullptr;
+        if (ext && ext->style) for (int kind=YR_PROGRESS_SUPER;kind<=YR_PROGRESS_BUILDING_TEMPORAL;++kind) {
+            YR_FactoryStyleV1 v{};
+            try { ext->style(cfg,kind,&v); } catch (...) { continue; }
+            if (v.enabled!=1 || unsigned(v.visibility)>7 || v.frame<0 ||
+                v.x < -32768 || v.x>32767 || v.y < -32768 || v.y>32767 ||
+                !std::memchr(v.shape,0,sizeof(v.shape))) continue;
+            const auto* shape=!*v.shape || !_stricmp(v.shape,"pips.shp") ?
+                static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes) :
+                static_cast<const ShapeSet*>(AresUI::Shape(v.shape));
+            if (!shape && *v.shape && _stricmp(v.shape,"pips.shp")) continue;
+            meters[kind]={v,shape};
+            extraRevision=GameModule().ServiceRevision();
+        }
+    }
+    try { api->configure(cfg,&style); } catch (...) { style={}; return; }
     style.shape[sizeof(style.shape)-1]=0;
     if (!style.enabled) return;
     if (!*style.shape || !_stricmp(style.shape,"pips.shp"))
@@ -85,6 +114,48 @@ void Configure(const YR_SidebarConfigV2* cfg) {
         if (!art) art=static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
     }
     revision=GameModule().ServiceRevision();
+}
+
+bool HasExtras() { return extraRevision && extraRevision==GameModule().ServiceRevision(); }
+int Extra(const TechnoClass& u,ExtraBars& out) {
+    if (!extraRevision || extraRevision!=GameModule().ServiceRevision() || !u.TClass || !u.House ||
+        !u.IsActive || u.IsInLimbo || u.Strength<=0 || u.DestructionSettled) return 0;
+    const auto* b=u.Fetch_RTTI()==RTTI_BUILDING ? static_cast<const BuildingClass*>(&u) : nullptr;
+    if (!b && !u.Is_Foot()) return 0;
+    int count=0;
+    auto add=[&](int kind,int64_t value,int64_t total) {
+        const auto& m=meters[kind];
+        const auto& v=m.style;
+        if (!v.enabled || total<=0 || value<0) return;
+        if (!Session.MultiplayerObserver && (!PlayerPtr ||
+            !(v.visibility & (u.House==PlayerPtr ? 1 : u.House->Is_Ally(PlayerPtr) ? 2 : 4)))) return;
+        const int length=b ? (std::clamp)(b->Class->Height(false),1,32)*15/2 :
+            u.Fetch_RTTI()==RTTI_INFANTRY ? 8 : 17;
+        auto& row=out.rows[count++];
+        row={m.art,v.frame,v.x,v.y,length,1};
+        row.filled[0]=int(((std::min)(total,value)*length+total-1)/total);
+    };
+    if (b && meters[YR_PROGRESS_SUPER].style.enabled) {
+        const auto slot=b->Class->SuperWeapon;
+        if (unsigned(slot)<unsigned(b->House->SuperWeapon.Count())) {
+            auto* power=b->House->SuperWeapon[slot];
+            if (power && power->Class && power->IsPresent && !power->IsReady) {
+                const int total=power->GetRechargeTime();
+                add(YR_PROGRESS_SUPER,int64_t(total)-power->Control.Value(),total);
+            }
+        }
+    }
+    const auto& timer=u.IronCurtainTimer;
+    if (timer.Is_Active()) {
+        const int left=timer.Value();
+        if (left>0) add(b ? (u.ForceShielded ? YR_PROGRESS_BUILDING_FORCE : YR_PROGRESS_BUILDING_IRON) :
+            (u.ForceShielded ? YR_PROGRESS_UNIT_FORCE : YR_PROGRESS_UNIT_IRON),
+            left,int64_t(left)+timer.BasicTimerClass<FrameTimerClass>::Value());
+    }
+    if (const auto* t=u.TemporalTargetingMe; t && t->Target==&u && t->WarpRemaining>0)
+        add(b ? YR_PROGRESS_BUILDING_TEMPORAL : YR_PROGRESS_UNIT_TEMPORAL,
+            t->WarpRemaining,int64_t(u.TClass->MaxStrength)*10);
+    return count;
 }
 
 bool Plan(const BuildingClass& b,Bars& out) {

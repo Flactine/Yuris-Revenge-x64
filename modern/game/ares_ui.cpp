@@ -18,6 +18,7 @@
 #include "palette.h"
 #include "_theater.h"
 #include "convert.h"
+#include "scheme.h"
 #include "dsurface.h"
 #include "pcx.h"
 #include <vector>
@@ -228,20 +229,43 @@ struct Colors {
 	std::unique_ptr<ConvertClass> drawer;
 };
 Cache<Colors> palettes;
+Cache<std::map<int,Colors>> remappedPalettes;
+unsigned remapCount;
 Cache<std::unique_ptr<Surface>> pictures;
 Cache<const void*> shapes;
 std::unique_ptr<SHPStruct> banner;
 ConvertClass* bannerColors = nullptr;
+int preparedSide = -1;
+}
+
+static unsigned long long assetRevision;
+unsigned long long AssetRevision() noexcept {return assetRevision;}
+
+static void ResetPalettes()
+{
+	++assetRevision;
+	bannerColors = nullptr;
+	remappedPalettes.clear();
+	remapCount=0;
+	palettes.clear();
+}
+
+// A restore prepares the side before switching theater archives. Discard
+// early hits and misses together, without retiring shapes or icons.
+void RebindTheaterPalettes()
+{
+	ResetPalettes();
+	bannerColors = Palette(ForSide(preparedSide).bannerPal, nullptr);
 }
 
 void ResetAssets()
 {
+	preparedSide = -1;
+	ResetPalettes();
 #if defined(YR_X64_DX11)
 	YR::Text::ResetIcons();
 #endif
 	banner.reset();
-	bannerColors = nullptr;
-	palettes.clear();
 	pictures.clear();
 	shapes.clear();
 }
@@ -251,6 +275,7 @@ void ResetAssets()
 void PrepareSide(int id)
 {
 	ResetAssets();
+	preparedSide = id;
 	const auto& ui = ForSide(id);
 	if (auto name = Asset(ui.banner, nullptr)) {
 		CCFileClass file(name);
@@ -267,24 +292,55 @@ ConvertClass* Palette(const char* name, ConvertClass* fallback)
 	if (!name || !*name) return fallback;
 	auto it = palettes.find(name);
 	if (it == palettes.end()) {
-		auto& entry = palettes.try_emplace(name).first->second;
+		if (!VisibleSurface) return fallback;
+		const auto opening = AssetRevision();
 		Name path{};
 		strcpy_s(path, name);
 		if (auto token = strstr(path, "~~~")) {
 			if (!Scen || Scen->Theater < 0 || Scen->Theater >= THEATER_COUNT) return fallback;
 			memcpy(token, Theaters[Scen->Theater].Suffix, 3);
 		}
-		if (!Asset(path, nullptr, true)) return fallback;
+		// Reserve first so a same-name lookup from the file resolver
+		// falls back. A resource reset invalidates the reservation.
+		auto& entry = palettes.try_emplace(name).first->second;
+		if (!Asset(path, nullptr, true) || opening!=AssetRevision()) return fallback;
 		CCFileClass file(path);
 		unsigned char rgb[768];
-		if (!VisibleSurface || !file.Is_Available() || file.Read(rgb, sizeof rgb) != sizeof rgb) return fallback;
+		if (!file.Is_Available() || file.Read(rgb, sizeof rgb) != sizeof rgb ||
+			opening!=AssetRevision() || !VisibleSurface) return fallback;
 		for (int i = 0; i < 256; ++i)
 			entry.colors[i] = RGBClass(rgb[3*i] << 2, rgb[3*i+1] << 2, rgb[3*i+2] << 2);
-		entry.drawer = std::make_unique<ConvertClass>(entry.colors, GamePalette, *VisibleSurface, 0x35, false);
+		auto drawer = std::make_unique<ConvertClass>(entry.colors,GamePalette,*VisibleSurface,0x35,false);
+		if (opening!=AssetRevision()) return fallback;
+		entry.drawer=std::move(drawer);
 		return entry.drawer.get();
 	}
 	return it->second.drawer ? it->second.drawer.get() : fallback;
 }
+
+// The same theater lifetime as Palette(). Each requested pair is built
+// once. Scheme palette entries already contain the native HSV conversion,
+// so no temporary ColorScheme or global scheme registration is needed.
+ConvertClass* RemappedPalette(const char* name,int scheme,ConvertClass* fallback)
+{
+	if (unsigned(scheme)>=unsigned(ColorSchemes.Count()) || !ColorSchemes[scheme] ||
+		!VisibleSurface || !Palette(name,nullptr)) return fallback;
+	auto& schemes=remappedPalettes[name];
+	auto i=schemes.find(scheme);
+	if (i==schemes.end()) {
+		if (remapCount>=256) return fallback;
+		i=schemes.try_emplace(scheme).first;
+		++remapCount;
+		auto& entry=i->second;
+		entry.colors=palettes.find(name)->second.colors;
+		// Only the 16 independently specified remap colors change.
+		for (int j=16;j<32;++j) entry.colors[j]=ColorSchemes[scheme]->Palette[j];
+		entry.drawer=std::make_unique<ConvertClass>(entry.colors,GamePalette,*VisibleSurface,0x35,false);
+	}
+	return i->second.drawer ? i->second.drawer.get() : fallback;
+}
+
+#include "yrpp_b2_pcx.inc"
 
 // These little indexed UI images can be shared by multiple menus. Own their
 // pixels independently of the menu cache, which deletes entries on replacement.
@@ -299,9 +355,12 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 	const int size = file.Size();
 	PCX_HEADER hdr{};
 	constexpr int trailer = 1 + 256 * 3;
-	if (size <= int(sizeof hdr) + trailer || size > (page ? 129 : 1) * 1024 * 1024 ||
+	if (size <= int(sizeof hdr) || size > (page ? 129 : 1) * 1024 * 1024 ||
 		file.Read(&hdr, sizeof hdr) != sizeof hdr || hdr.id != 10 || hdr.version != 5 ||
-		hdr.encoding != 1 || hdr.pixelsize != 8 || hdr.color_planes != 1) return {};
+		hdr.encoding != 1 || hdr.pixelsize != 8) return {};
+	if (hdr.color_planes == 3)
+		return ReadPlanarPicture(file, hdr, size - int(sizeof hdr), icon, page);
+	if (hdr.color_planes != 1 || size <= int(sizeof hdr) + trailer) return {};
 	const int width = hdr.width - hdr.x + 1, height = hdr.height - hdr.y + 1;
 	// Bound transient pages separately from the theater cache. Individual
 	// HUD consumers check their own artwork dimensions before drawing.
@@ -360,6 +419,12 @@ Surface* Picture(const char* name)
 	return pictures.emplace(name, ReadPicture(name)).first->second.get();
 }
 
+// External stamps share the existing theater cache, including misses.
+// Bound new names without evicting native art or retaining provider data.
+bool AllowLocalArt(const char* image,const char* palette) {
+    return (shapes.size()<1024 || shapes.contains(image)) &&
+        (palettes.size()<256 || palettes.contains(palette));
+}
 const void* Shape(const char* name)
 {
 	if (!name || !*name) return nullptr;

@@ -58,12 +58,36 @@ static void CheckAdjacency(HouseClass& h)
         ConfigureScenarioDisplay(overlay);
         GameActive=true;
     };
+    R::Coverage preview;
+    {
+        // One valid horizontal origin, one isolated cell and a veto.
+        R::Coverage c;
+        c.w=5; c.h=1; c.cells.resize(5);
+        c.cells[0].allow=c.cells[2].allow=c.cells[3].allow=1;
+        c.cells[4].deny=1;
+        std::vector<unsigned char> tiles{2,2,3,2,2};
+        const Cell two[]{Cell(0,0),Cell(1,0),REFRESH_EOL};
+        c.classify(two,tiles);
+        Verify(tiles==std::vector<unsigned char>({1,1,3,2,2}),
+            "X042 whole legal foundations extend green, occupied red and isolated yellow stay distinct");
+        c.w=2; c.h=2; c.cells.resize(4); tiles={2,3,2,2};
+        const Cell corner[]{Cell(0,0),Cell(0,1),Cell(1,1),REFRESH_EOL};
+        c.classify(corner,tiles);
+        Verify(tiles==std::vector<unsigned char>({1,3,1,1}),"X042 an occupied hole does not block an irregular footprint");
+    }
+    auto visible=[&](int x) {
+        R::Project(preview,h,target,7,6,10,5);
+        if (!preview.contains(x,8)) return false;
+        const auto v=preview.at(x,8);
+        return v.allow && !v.deny;
+    };
     ini.Put_String(target.Name(),"Adjacent.Allowed","P6BASE");
     ini.Put_String(base.Name(),"NoBuildAreaOnBuildup","yes");
     configure(nullptr);
+    Verify(visible(10) && !visible(11),"X041 projected footprint changes grid style only at the range boundary");
     Verify(allowed(10) && !allowed(11) && !allowed(8),"target Adjacent governs distance and skips footprint");
     provider.CurrentMission=MISSION_CONSTRUCTION;
-    Verify(!allowed(10),"buildup suppression applies in normal target radius mode");
+    Verify(!allowed(10) && !visible(10),"buildup suppression applies in normal target radius mode");
     provider.CurrentMission=MISSION_GUARD;
     provider.DeliveryNoBase=true;
     Verify(!allowed(10),"delivery without base rights cannot grant range");
@@ -79,7 +103,7 @@ static void CheckAdjacency(HouseClass& h)
         GameActive=true;
         Verify(!allowed(10),"enemy cannot grant range even when whitelisted");
         peer.Add_Starting_Allies(1u<<h.HeapID);
-        Verify(allowed(10),"whitelisted allied provider grants range with BuildOffAlly");
+        Verify(allowed(10) && visible(10),"whitelisted allied provider grants range with BuildOffAlly");
         Session.Options.BuildOffAlly=false;
         Verify(!allowed(10),"disabling BuildOffAlly removes allied range");
         provider.House=&h;
@@ -104,7 +128,7 @@ static void CheckAdjacency(HouseClass& h)
     Verify(!allowed(9),"strict veto may extend beyond normal placement range");
     map.Put_String(target.Name(),"Adjacent.Disallowed.ProhibitDistance","1");
     configure(&map);
-    Verify(allowed(9) && !allowed(10),"positive override measures from footprint edge");
+    Verify(allowed(9) && !allowed(10) && visible(9) && !visible(10),"positive override measures from footprint edge");
     Session.Record=true;
     Verify(R::Proximity(h,target,10,8)==R::Decision::Native,"recording retires offline proximity override");
     Session.Record=false;
@@ -112,11 +136,11 @@ static void CheckAdjacency(HouseClass& h)
         map.Put_String(faction.Name(),"Construction.AdjacentProvider","yes");
         right.OccupierPtr=nullptr;
         configure(&map);
-        Verify((R::Policy(&h,&target)&YR_PROVIDER_RADIUS) && allowed(13) && !allowed(14),
+        Verify((R::Policy(&h,&target)&YR_PROVIDER_RADIUS) && allowed(13) && !allowed(14) && visible(13) && !visible(14),
             "companion provider radius remains independent of target radius");
         map.Put_String(target.Name(),"Construction.UnlimitedPlacement","yes");
         configure(&map);
-        Verify(allowed(16),"companion unlimited placement retains precedence");
+        Verify(allowed(16) && !visible(16),"companion unlimited placement retains precedence and hides projection");
     }
     left.OccupierPtr=right.OccupierPtr=nullptr;
     GameActive=false;

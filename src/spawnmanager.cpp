@@ -30,13 +30,137 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_space.h"
+#include "game/extensions/yrpp_a_spawn.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/battle_visuals.h"
+#include "building.h"
+#include "tracker.h"
 #include "game/extensions/weapon_runtime.h"
+#include "game/extensions/yrpp_b3_policy.inc"
+#include "game/extensions/yrpp_b_native.h"
 #include "scenario.h"
 #include "rocket.h"
+#include <algorithm>
 #include <cmath>
 #include <climits>
 
+namespace GameExtensions::Modules {
+static bool HitAirborne(TechnoClass& carrier, SpawnManagerClass& manager, AircraftClass& unit)
+{
+	int damage = unit.Strength;
+	if (damage <= 0) return true;
+	const int id = carrier.Fetch_ID();
+	unit.Take_Damage(damage,0,Rule->C4Warhead,nullptr,true,false,nullptr);
+	// A death weapon can destroy the carrier or change its type.
+	return TargetTracker[id] == &carrier && carrier.SpawnManager == &manager;
+}
+
+// Called only on the native online -> offline edge. Only the manager knows
+// which aircraft are in combat, so visit this roster once, never all aircraft.
+bool LostCarrierPower(BuildingClass& carrier)
+{
+	auto* manager = static_cast<SpawnManagerClass*>(carrier.SpawnManager);
+	const auto* plan = Spawns(carrier.Techno_Type_Class());
+	if (!manager || !plan || !(plan->flags & YR_SPAWN_POWER_LOSS)) return true;
+	if (manager->Target || manager->NewTarget || manager->Status) manager->ResetTarget();
+	for (int i = manager->SpawnedNodes.Count()-1; i >= 0; --i) {
+		auto* node = manager->SpawnedNodes[i];
+		if (!node->Unit || (node->Status != SPAWN_ATTACKING && node->Status != SPAWN_RETURNING)) continue;
+		if (!HitAirborne(carrier,*manager,*node->Unit)) return false;
+	}
+	return true;
+}
+
+static Coord RecoveryPoint(const TechnoClass& owner, const SpawnPlan& plan)
+{
+	if (!plan.forward && !plan.lateral && !plan.height) return owner.PositionCoord;
+	Matrix3D matrix;
+	const auto* foot = As_Foot(&owner);
+	const bool moving = foot && foot->Locomotion;
+	if (moving) matrix = foot->Locomotion->Draw_Matrix(nullptr);
+	else matrix.Make_Identity();
+	const double base = owner.PrimaryFacing.Current().As_Radian32();
+	if (plan.flags & YR_SPAWN_RECOVER_TURRET) {
+		matrix.Translate(owner.Techno_Type_Class()->TurretOffset,0,0);
+		matrix.Rotate_Z(owner.Turret_Facing().As_Radian32() - (moving ? base : 0.));
+	} else if (!moving) matrix.Rotate_Z(base);
+	const auto offset = matrix * Vector3(float(plan.forward),float(plan.lateral),float(plan.height));
+	return owner.Render_Coord() + Coord(int(offset.X),-int(offset.Y),int(offset.Z));
+}
+
+void RecoveryOffset(const TechnoClass& owner,int& x,int& y,int& z) noexcept
+{
+	const auto* plan = Spawns(owner.Techno_Type_Class());
+	if (!plan || !plan->recovery) return;
+	const auto at = RecoveryPoint(owner,*plan);
+	x += at.X - owner.PositionCoord.X;
+	y += at.Y - owner.PositionCoord.Y;
+	z += at.Z - owner.PositionCoord.Z;
+}
+
+static bool CanRecover(const TechnoClass& owner, const AircraftClass& plane, const SpawnPlan* plan)
+{
+	if (!plan || !plan->recovery)
+		return plane.Get_Cell() == owner.Get_Cell() && plane.PositionCoord.Z - owner.PositionCoord.Z < 20;
+	const Coord point = RecoveryPoint(owner,*plan);
+	const double dx = double(plane.PositionCoord.X)-point.X;
+	const double dy = double(plane.PositionCoord.Y)-point.Y;
+	const double dz = double(plane.PositionCoord.Z)-point.Z;
+	if (plan->range >= 0) return dx*dx+dy*dy+dz*dz <= double(plan->range)*plan->range;
+	if (owner.Fetch_RTTI() == RTTI_BUILDING &&
+		GameExtensions::Battle::UnitRule(YR_B_RULE_RECOVERY_BOX,owner,&plane,1,0,1))
+		return std::abs(dx)<=182 && std::abs(dy)<=182 && dz<20;
+	return plane.Get_Cell()==point.As_Cell() && dz<20;
+}
+}
+
 namespace {
+using GameExtensions::Modules::Spawns;
+
+void FillBay(SpawnManagerClass& manager, SpawnManagerClass::SpawnControl& bay, AircraftTypeClass* type)
+{
+	auto* plane = type ? static_cast<AircraftClass*>(type->Create_One_Of(manager.Owner->Owner_HouseClass())) : nullptr;
+	bay.Unit = nullptr;
+	bay.IsSpawnMissile = false;
+	bay.Status = SPAWN_DEAD;
+	bay.SpawnTimer = manager.RegenRate;
+	if (!plane) return;
+	if (!plane->IsInLimbo && !plane->Limbo()) {
+		plane->Delete_Me();
+		return;
+	}
+	plane->SpawnOwner = manager.Owner;
+	bay.Unit = plane;
+	bay.IsSpawnMissile = type->CustomMissile || type == Rule->V3Rocket.Type ||
+		type == Rule->DMisl.Type || type == Rule->CMisl.Type;
+	bay.Status = SPAWN_IDLE;
+	bay.SpawnTimer = 0;
+}
+
+bool RepairDone(AbstractClass* target, unsigned flags)
+{
+	if (!(flags & YR_SPAWN_RECALL_GREEN)) return false;
+	const auto* patient = As_Techno(target);
+	if (!patient) return false;
+	const auto ratio=patient->Get_Health_Ratio();
+	return GameExtensions::Battle::UnitRule(YR_B_RULE_RECALL,*patient,nullptr,
+		ratio>=Rule->ConditionGreen,0,1,0,0,ratio,Rule->ConditionGreen)!=0;
+}
+
+static float PromotionStep(float current,float owner,int fraction)
+{
+	if (fraction==1000) return owner;
+	if (fraction<=0 || fraction>1000) return current;
+	return float(current+(double(owner)-current)*fraction/1000.);
+}
+
+void AttackNow(AircraftClass& plane, AbstractClass* target)
+{
+	plane.Assign_Target(target);
+	plane.QueueMission(MISSION_ATTACK,true);
+	plane.IsReturningFromAttackRun = false;
+}
+
 bool AssignScatteredMissile(AircraftClass *unit, AbstractClass *destination)
 {
 	if (!destination || !unit->Class->MissileSpawn || !Scen) return false;
@@ -46,10 +170,12 @@ bool AssignScatteredMissile(AircraftClass *unit, AbstractClass *destination)
 	const int low = rule->scatter_min, high = rule->scatter_max;
 	const Coord center = destination->As_Coord();
 	Coord point = center;
-	const int radius = high > low ? Scen->RandomNumber(low,high) : high;
+	const int radius = high > low ? GameExtensions::B3::Aim(YR_AIM_RADIUS,unit->Class->Name(),
+		unit->Fetch_ID(),Frame,0,Scen->RandomNumber(low,high),low,high) : high;
 	if (radius > 0) {
 		// Original RandomDouble draws from 1..INT_MAX, divided by 2^31.
-		const double sample = Scen->RandomNumber(1,INT_MAX) / 2147483648.0;
+		const double sample = GameExtensions::B3::Aim(YR_AIM_ANGLE,unit->Class->Name(),
+			unit->Fetch_ID(),Frame,0,Scen->RandomNumber(1,INT_MAX),1,INT_MAX) / 2147483648.0;
 		const double angle = sample * 6.2831853071795864769;
 		const int64_t x = int64_t(center.X) + int(radius * std::cos(angle));
 		const int64_t y = int64_t(center.Y) + int(radius * std::sin(angle));
@@ -120,17 +246,22 @@ SpawnManagerClass::SpawnManagerClass(TechnoClass * owner, AircraftTypeClass * ty
 	SpawnCount = number;
 	RegenRate = regen;
 	ReloadRate = reload;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* plan = Spawns(Owner->Techno_Type_Class());
+#endif
 	for (int index = 0; index < SpawnCount; index++) {
 		SpawnControl * control = new SpawnControl;
 		if (!control) {
 			break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!SpawnedNodes.Add(control)) { delete control; break; }
+		const bool empty = plan && plan->initial >= 0 && index >= plan->initial;
+		FillBay(*this,*control,empty ? nullptr : plan ? plan->Select(*this,index) : SpawnType);
+#else
 		control->Unit = (AircraftClass *)SpawnType->Create_One_Of(Owner->Owner_HouseClass());
 		if (control->Unit) {
 			if (
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				SpawnType->CustomMissile ||
-#endif
 				SpawnType == Rule->V3Rocket.Type || SpawnType == Rule->DMisl.Type || SpawnType == Rule->CMisl.Type) {
 				control->IsSpawnMissile = 1;
 			} else {
@@ -142,6 +273,7 @@ SpawnManagerClass::SpawnManagerClass(TechnoClass * owner, AircraftTypeClass * ty
 			control->SpawnTimer = 0;
 			SpawnedNodes.Add(control);
 		}
+#endif
 	}
 	UpdateTimer = 20;
 	Target = 0;
@@ -246,16 +378,58 @@ int DAT_008400A0 = 40;
 // FUNCTION: GAMEMD 0x006B7230
 void SpawnManagerClass::AI()
 {
-	if (UpdateTimer.Value()) {
-		return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner || !Owner->House) return;
+	if (!Target && UpdateTimer.Value()) return;
+	auto* plan = Spawns(Owner->Techno_Type_Class());
+	const unsigned flags = plan ? plan->flags : 0;
+	if (Target && (flags & YR_SPAWN_LIMIT_RANGE)) {
+		const int limit = Owner->Veterancy.Is_Elite() ? plan->eliteRange : plan->normalRange;
+		if (Owner->Distance(Target)>limit) {
+			auto* pending = NewTarget;
+			ResetTarget();
+			if (pending) SetTarget(pending);
+		}
 	}
+#endif
+	if (UpdateTimer.Value()) return;
 	UpdateTimer = 10;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool offline = (flags & YR_SPAWN_POWER_LOSS) && Owner->Fetch_RTTI()==RTTI_BUILDING && !Owner->IsPowerOnline();
+	if (offline && (Target || NewTarget || Status)) ResetTarget();
+	if (flags & YR_SPAWN_RECALL_GREEN) {
+		if (NewTarget) UpdateTarget();
+		if (RepairDone(Target,flags)) ResetTarget();
+	}
+#endif
 
 	for (int i = 0; i < SpawnedNodes.Count(); i++) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		bool burst = false;
+#endif
 		AircraftClass *unit = SpawnedNodes[i]->Unit;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Also cover a loaded offline manager and a preparing plane
+		// which entered the returning state after the power event.
+		if (offline && unit && (SpawnedNodes[i]->Status==SPAWN_ATTACKING || SpawnedNodes[i]->Status==SPAWN_RETURNING)) {
+			if (!GameExtensions::Modules::HitAirborne(*Owner,*this,*unit)) return;
+			continue;
+		}
+		// Fold the docked predicate into the existing pass. A fresh
+		// launch may otherwise spend ten frames waiting for a shorter delay.
+		if (plan && plan->delay>=0 && plan->delay<10 && Status==1 &&
+			(SpawnedNodes[i]->Status==SPAWN_IDLE || SpawnedNodes[i]->Status==SPAWN_RELOADING))
+			UpdateTimer = plan->delay;
+		if (unit && (flags & YR_SPAWN_PROMOTE) && unit->Veterancy.Experience < Owner->Veterancy.Experience) {
+			const auto current=unit->Veterancy.Experience;
+			const auto owner=Owner->Veterancy.Experience;
+			const int fraction=GameExtensions::Battle::UnitRule(YR_B_RULE_PROMOTE,*unit,Owner,
+				1000,0,1000,0,0,current,owner);
+			unit->Veterancy.Experience=PromotionStep(current,owner,fraction);
+		}
+#endif
 		switch (SpawnedNodes[i]->Status) {
-		case 0:
+		case 0: {
 			if (Target == 0 || SpawnTimer.Value() || Status == 2 ||
 				Owner->House->IonSensitivesShouldBeOffline()) {
 				break;
@@ -279,21 +453,61 @@ void SpawnManagerClass::AI()
 				As_Foot(Owner)->IsAttackedByLocomotor) {
 				break;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* primary = Owner->Get_Class_Weapon_Data(0);
+			const int slot = primary && primary->Weapon && primary->Weapon->Spawner ? 0 : 1;
+			const auto* launcher = slot ? Owner->Get_Class_Weapon_Data(slot) : primary;
+			if (!launcher || !launcher->Weapon || !launcher->Weapon->Spawner) break;
+			const int savedBurst = Owner->BurstIndex;
+			const bool alternate = SpawnedNodes[i]->IsSpawnMissile && (flags & YR_SPAWN_BURST_OFFSETS);
+			const int port = alternate ? GameExtensions::B3::SpawnPort(Owner->Techno_Type_Class()->Name(),
+				Owner->Fetch_ID(),Frame,launcher->Weapon->Fetch_ID(),i,launcher->Weapon->Burst) : 0;
+			if (plan && plan->delay >= 0) SpawnTimer = plan->delay;
+			else
+#endif
 			if (Owner->Techno_Type_Class()->MissileSpawn) {
 				SpawnTimer = 9;
 			} else {
 				SpawnTimer = 20;
 			}
 			if (SpawnedNodes[i]->IsSpawnMissile == 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto* weapon = launcher->Weapon;
+#else
 				WeaponTypeClass *weapon =
 					Owner->Get_Class_Weapon_Data(0)->Weapon;
+#endif
 				if (weapon != 0 && weapon->Burst > 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Owner->BurstIndex = alternate ? port : i & 1;
+#else
 					burst = true;
 					Owner->BurstIndex = i & 1;
+#endif
 				}
 			}
 			SpawnedNodes[i]->Status = 2;
 			{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Coord coord = alternate ? Owner->Fire_Coord(-1 - port, Coord(0,0,0))
+					: Owner->Fire_Coord(slot, Owner->BurstIndex ? Owner->Techno_Type_Class()->SecondSpawnOffset : Coord(0,0,0));
+				Owner->BurstIndex = savedBurst;
+				coord.Z += 10;
+				const bool cruise = unit->Class == Rule->CMisl.Type;
+				if (cruise) {
+					coord.X -= DAT_0084009C;
+					coord.Y -= DAT_008400A0;
+				}
+				auto facing = (flags & YR_SPAWN_TURRET_FACING) && Owner->Is_Turret_Equipped()
+					? Owner->SecondaryFacing.Current() : Owner->PrimaryFacing.Current();
+				if (!unit->Unlimbo(coord, facing.As_Dir256())) {
+					if (SpawnedNodes[i]->Unit == unit) SpawnedNodes[i]->Status = SPAWN_IDLE;
+					SpawnTimer = 0;
+					break;
+				}
+				if (SpawnedNodes[i]->Unit != unit) break;
+				if (cruise) unit->Class->Missile_Takeoff(unit->PositionCoord);
+#else
 				WeaponDataStruct const *data =
 					Owner->Get_Class_Weapon_Data(0);
 				int which = 0;
@@ -313,19 +527,18 @@ void SpawnManagerClass::AI()
 				unit->Unlimbo(
 					coord, Owner->PrimaryFacing.Current().As_Dir256());
 				if (SpawnType == Rule->CMisl.Type) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					SpawnType->Missile_Takeoff(unit->PositionCoord);
-#else
 					new AnimClass(
 						AnimTypes[AnimTypeClass::From_Name(DAT_00840098)],
 						unit->PositionCoord, 2, 1,
 						ShapeFlags_Type(0x600), -10, false);
-#endif
 				}
+#endif
 			}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			if (burst) {
 				Owner->BurstIndex = 0;
 			}
+#endif
 			if (SpawnedNodes[i]->IsSpawnMissile == 1) {
 				if (NewTarget != 0) {
 					Target = NewTarget;
@@ -333,9 +546,16 @@ void SpawnManagerClass::AI()
 					YR_LINKS_CHANGED(Owner);
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!AssignScatteredMissile(unit,Target))
+				const int trace=unit->Class->MissileSpawn ?
+					GameExtensions::Modules::Movement(*unit->Class,YR_MOVE_TRACE_MISSILE,-1) : -1;
+				if (!(trace>0 || (trace==0 && Target && Target->In_Air())) && !AssignScatteredMissile(unit,Target))
 #endif
 				unit->Assign_Destination(Target, 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (flags & YR_SPAWN_ATTACK_NOW) {
+				AttackNow(*unit,Target);
+				break;
+#endif
 			} else {
 				CellClass &cell = Map[Owner->Get_Cell()];
 				unit->Assign_Destination(&cell.Adjacent_Cell(FACING_N), 1);
@@ -343,6 +563,7 @@ void SpawnManagerClass::AI()
 			unit->QueueMission(MISSION_MOVE, false);
 			break;
 
+		}
 		case 1:
 			if (!SpawnedNodes[i]->SpawnTimer.Value()) {
 				UnlinkPointer(unit);
@@ -363,6 +584,10 @@ void SpawnManagerClass::AI()
 				unit->Assign_Target(0);
 				unit->QueueMission(MISSION_MOVE, false);
 				SpawnedNodes[i]->Status = 4;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (flags & YR_SPAWN_ATTACK_NOW) {
+				AttackNow(*unit,Target);
+#endif
 			} else {
 				CellClass &cell = Map[Owner->Get_Cell()];
 				unit->Assign_Destination(&cell.Adjacent_Cell(FACING_S), 1);
@@ -397,13 +622,22 @@ void SpawnManagerClass::AI()
 				SpawnedNodes[i]->Status = 3;
 				SpawnedNodes[i]->Unit->Assign_Target(Target);
 				SpawnedNodes[i]->Unit->QueueMission(MISSION_ATTACK, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (GameExtensions::Modules::CanRecover(*Owner,*unit,plan)) {
+				const auto at = unit->PositionCoord;
+				if (!YR::Game::PassengerLimbo::Enter(*unit) || SpawnedNodes[i]->Unit!=unit) break;
+				if (plan && plan->recovery) {
+					unit->Set_Coord(Owner->PositionCoord);
+					if (!plan->animations.empty()) {
+						const auto& ids = plan->animations;
+						const int id = ids[ids.size()==1 ? 0 : Scen->RandomNumber(0,int(ids.size())-1)];
+						if (unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id])
+							if (auto* anim=new AnimClass(AnimTypes[id],at)) GameExtensions::Battle::BindInvoker(*anim,unit);
+					}
+				}
+#else
 			} else if (unit->Get_Cell() == Owner->Get_Cell() &&
 					   unit->PositionCoord.Z - Owner->PositionCoord.Z < 20) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				// Docking sends a full detach just like deletion. Keep this live
-				// plane associated with its bay during that notification only.
-				YR::Game::PassengerLimbo::Enter(*unit);
-#else
 				unit->Limbo();
 #endif
 				SpawnedNodes[i]->Status = 6;
@@ -426,13 +660,14 @@ void SpawnManagerClass::AI()
 
 		case 7:
 			if (!SpawnedNodes[i]->SpawnTimer.Value()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FillBay(*this,*SpawnedNodes[i],plan ? plan->Select(*this,-1) : SpawnType);
+				YR_LINKS_CHANGED(Owner);
+#else
 				SpawnedNodes[i]->Unit = (AircraftClass *)
 					SpawnType->Create_One_Of(Owner->Owner_HouseClass());
 				YR_LINKS_CHANGED(Owner);
 				if (
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				SpawnType->CustomMissile ||
-#endif
 				SpawnType == Rule->V3Rocket.Type ||
 					SpawnType == Rule->DMisl.Type ||
 					SpawnType == Rule->CMisl.Type) {
@@ -443,6 +678,7 @@ void SpawnManagerClass::AI()
 				SpawnedNodes[i]->Unit->Limbo();
 				SpawnedNodes[i]->Unit->SpawnOwner = Owner;
 				SpawnedNodes[i]->Status = 0;
+#endif
 			}
 			break;
 		}
@@ -481,7 +717,7 @@ void SpawnManagerClass::AI()
 			if (SpawnedNodes[index]->Status == 2) {
 				if (
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					SpawnType->CustomMissile ||
+					SpawnedNodes[index]->Unit->Class->CustomMissile ||
 #endif
 					SpawnedNodes[index]->Unit->Class->MissileSpawn) {
 					flag = true;
@@ -490,11 +726,13 @@ void SpawnManagerClass::AI()
 					if (SpawnedNodes[index]->IsSpawnMissile == 1) {
 						SpawnedNodes[index]->Status = 1;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (SpawnType->CustomMissile) {
-							SpawnedNodes[index]->SpawnTimer = SpawnType->Missile.PauseFrames + SpawnType->Missile.TiltFrames;
-						} else
-#endif
+						const auto* launched = SpawnedNodes[index]->Unit->Class;
+						if (launched->CustomMissile) {
+							SpawnedNodes[index]->SpawnTimer = launched->Missile.PauseFrames + launched->Missile.TiltFrames;
+						} else if (launched == Rule->V3Rocket.Type) {
+#else
 						if (SpawnType == Rule->V3Rocket.Type) {
+#endif
 							SpawnedNodes[index]->SpawnTimer =
 								Rule->V3Rocket.PauseFrames +
 								Rule->V3Rocket.TiltFrames;

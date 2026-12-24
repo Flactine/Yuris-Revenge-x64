@@ -6,6 +6,11 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#include "_tactica.h"
+#include <algorithm>
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "light.h"
 #include "game/extensions/environment_runtime.h"
@@ -478,6 +483,11 @@ void IonStormClass::Ion_Storm_Begin(int duration, int deferment, Cell cell, Hous
 	LightningStorm::Duration = duration;
 	LightningStorm::StartTime = ::Frame;
 	LightningStorm::Active = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_WEATHER))
+		GameExtensions::Battle::Scene(YR_B_WEATHER,1,-1,AresPowers::StormIndex,{cell.X,cell.Y,0},
+			{int(duration)},1,1,1);
+#endif
 	for (int i = 0; i < Houses.Count(); i++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto &p = PowerSettings(AresPowers::StormIndex);
@@ -530,6 +540,11 @@ void IonStormClass::Ion_Storm_End(void)
 void FUN_0053A0B0(void)
 {
 	if (LightningStorm::Active) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Battle::Enabled(YR_B_WEATHER))
+			GameExtensions::Battle::Scene(YR_B_WEATHER,1,-1,AresPowers::StormIndex,
+				{LightningStorm::Coords.X,LightningStorm::Coords.Y,0},{},0,0,0);
+#endif
 		LightningStorm::Active = false;
 		LightningStorm::Owner = NULL;
 		LightningStorm::Coords = CELL_NONE;
@@ -921,6 +936,12 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 	int i;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::Environment::OverrideTint(r,g,b,tint);
+	if (tint && r>=0 && g>=0 && b>=0 && GameExtensions::Battle::Enabled(YR_B_LIGHT)) {
+		const YR_BPointV1 rgb{r,g,b};
+		r=GameExtensions::Battle::Scene(YR_B_LIGHT,0,-1,-1,rgb,{},r,0,4000);
+		g=GameExtensions::Battle::Scene(YR_B_LIGHT,1,-1,-1,rgb,{},g,0,4000);
+		b=GameExtensions::Battle::Scene(YR_B_LIGHT,2,-1,-1,rgb,{},b,0,4000);
+	}
 	// A permanent change needs the local tint of each cell. Do not overwrite
 	// the normal RGB keys of shared terrain converters with a single value.
 	const bool retint = !tint && r != -1;
@@ -969,6 +990,34 @@ void __fastcall FUN_0053AD00(int r, int g, int b, bool tint)
 	}
 #endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void GameExtensions::Battle::MapLighting(const YR_BMapChangeV1& change)
+{
+	if (!Scen) return;
+	auto& lighting=Scen->NormalLighting;
+	const bool overlay=LightningStorm::Active || NukeFlash::Status==1 || DAT_00A9FAB0 ||
+		(PsyDom::Status!=0 && PsyDom::Status!=5);
+	auto apply=[](int& field,int next) {
+		if (next<0 || next>400 || next==field) return false;
+		field=next;
+		return true;
+	};
+	const bool ambient=apply(Scen->AmbientLight,change.ambient);
+	if (ambient && !overlay)
+		Scen->CurrentAmbientLight=Scen->DesiredAmbientLight=Scen->AmbientLight;
+	const bool red=apply(lighting.RedTint,change.red);
+	const bool green=apply(lighting.GreenTint,change.green);
+	const bool blue=apply(lighting.BlueTint,change.blue);
+	if (!(red || green || blue || (ambient && !overlay)) || !TacticalMap) return;
+	// Native permanent lighting updates cell-local light sources and
+	// palette caches together. One refresh for all edited channels, only
+	// on actual changes. Restore the temporary weather tint afterwards.
+	auto tint=[](int n) { return int(std::clamp<int64_t>(int64_t(n)*10,0,INT_MAX)); };
+	FUN_0053AD00(tint(lighting.RedTint),tint(lighting.GreenTint),tint(lighting.BlueTint),false);
+	if (overlay) FUN_0053C280();
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0053AE00
 void LightningStorm::PrintMessage(void)

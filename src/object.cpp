@@ -5,6 +5,13 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/unit_parts.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/common_space.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/yard_ui.h"
 #endif
@@ -26,6 +33,12 @@
 #include "game/extensions/rules_session.h"
 #include "game/extensions/environment_runtime.h"
 #include "game/extensions/shields.h"
+#include "game/extensions/shield_break.h"
+#include "game/extensions/yrpp_b2_settled.inc"
+#include "game/extensions/yrpp_b2_share.inc"
+#include "game/extensions/observation_runtime.h"
+#include "game/extensions/battle_visuals.h"
+#include "game/extensions/battle_scene.h"
 #include "game/extensions/map_events.h"
 #include "game/extensions/unit_runtime.h"
 #include "unit.h"
@@ -212,10 +225,20 @@ void const * ObjectClass::Get_Image_Data(void) const
 	return(Class_Of()->Get_Image_Data());
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_mount.inc"
+#include "game/extensions/yrpp_b3_special.inc"
+#include "bullet.h"
+#include "bullettype.h"
+#endif
 char const *ObjectClass::Selection_Group() const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (auto *type = Techno_Type_Class()) return type->Selection_Group();
+	if (auto *type = Techno_Type_Class()) {
+		if (Fetch_RTTI()==RTTI_UNIT && GameExtensions::Battle::Enabled(YR_B_MOUNT_DRAW))
+			return GameExtensions::Battle::Mount::Group(*static_cast<const TechnoClass*>(this),type->Selection_Group());
+		return type->Selection_Group();
+	}
 #endif
 	return Class_Of()->IniName;
 }
@@ -239,12 +262,21 @@ void ObjectClass::AI(void)
 	}
 
 	if (IsFalling) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool parachuted=false;
+		if (Is_Foot() && GameExtensions::Battle::DisplaceStep(*static_cast<FootClass*>(this),true) &&
+			(!IsActive || IsInLimbo || HeightAGL>0)) return;
+#endif
 		LayerType layer = In_Which_Layer();
 
 		Height += Riser.Z;
 		if (HeightAGL <= 0) {
 			HeightAGL = 0;
 			IsFalling = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			parachuted=Parachute!=nullptr;
+			if (Is_Foot()) GameExtensions::Battle::Descent(*static_cast<FootClass*>(this),false);
+#endif
 			Per_Cell_Process(PCP_END);
 
 			if (Parachute != NULL) {
@@ -257,7 +289,16 @@ void ObjectClass::AI(void)
 			const auto *type = Is_Techno() ? Techno_Type_Class() : nullptr;
 			const bool chute = type ? Parachute != nullptr : IsAnimAttached;
 			const int cap = chute ? Rule->ParachuteMaxFallRate : Rule->NoParachuteMaxFallRate;
-			Riser.Z = type ? type->Flight.Fall_Speed(Riser.Z, chute, cap) : MAX(Riser.Z - 1, cap);
+			const int prior = Riser.Z;
+			const int next = type ? type->Flight.Fall_Speed(prior, chute, cap) : MAX(prior - 1, cap);
+			Riser.Z = next;
+			if (IsFalling && IsActive && Fetch_RTTI()==RTTI_BULLET && GameExtensions::Battle::Enabled(YR_B_UNIT_RULE)) {
+				const auto* projectile=static_cast<const BulletClass*>(this);
+				if (projectile->Class) {
+					Riser.Z=GameExtensions::Battle::Special::ProjectileFall(Fetch_ID(),projectile->Class->Fetch_ID(),
+						prior,next,Rule->ParachuteMaxFallRate,Rule->NoParachuteMaxFallRate,chute);
+				}
+			}
 #else
 			if (IsAnimAttached) {
 				Riser.Z -= 1;
@@ -275,7 +316,14 @@ void ObjectClass::AI(void)
 			if (!IsFalling) {
 				if (IsToExplode && Strength > 0) {
 					int damage = Strength;
-					Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Is_Foot() && GameExtensions::Battle::Enabled(YR_B_FALL_DAMAGE)) {
+						const auto* cell=YR::Common::Space::Lookup(Map,Get_Coord().As_Cell());
+						damage=GameExtensions::Battle::LandingDamage(*static_cast<FootClass*>(this),damage,cell,parachuted);
+					}
+					if (damage>0)
+#endif
+						Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true);
 				}
 
 				if (Fetch_RTTI() == RTTI_ANIM) {
@@ -315,6 +363,9 @@ void ObjectClass::Fall_From_Height(void)
 		} else {
 			foot->Locomotion->Mark_All_Occupation_Bits(MARK_UP);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Battle::Descent(*foot,true);
+#endif
 	}
 }
 
@@ -533,7 +584,12 @@ bool ObjectClass::Select(void)
 	if (CurrentObject.Count() > 0) {
 		HouseClass * tryhptr = Owner_HouseClass();
 		HouseClass * oldhptr = CurrentObject[0]->Owner_HouseClass();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((!oldhptr->Is_Player_Control() && !GameExtensions::Battle::SharedOrders::Local(CurrentObject[0])) ||
+			(!tryhptr->Is_Player_Control() && !GameExtensions::Battle::SharedOrders::Local(this))) {
+#else
 		if (oldhptr->Is_Player_Control() != tryhptr->Is_Player_Control() || !oldhptr->Is_Player_Control()) {
+#endif
 			Unselect_All();
 		}
 	}
@@ -549,6 +605,9 @@ bool ObjectClass::Select(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::Spawn::Replay::SelectionChanged();
 	GameExtensions::SelectionChanged();
+	if (techno && techno->House && techno->House->Is_Player_Control()) {
+		if (const int duration = GameExtensions::RuleViews::SelectionFlash()) Clicked_As_Target(duration);
+	}
 	if (Fetch_RTTI() == RTTI_BUILDING)
 		GameExtensions::Yard::Building(*static_cast<BuildingClass*>(this), false);
 #endif
@@ -622,7 +681,11 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 	if (Debug_Map || !MainWindow || (forced || IsToDisplay) && !IsInLimbo) {
 		IsToDisplay = false;
 
-		if (TacticalMap->Coord_To_Pixel(Render_Coord(), point) || RTTI == RTTI_PARTICLESYSTEM) {
+		if (TacticalMap->Coord_To_Pixel(Render_Coord(), point) || RTTI == RTTI_PARTICLESYSTEM
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| (RTTI == RTTI_ANIM && GameExtensions::Battle::ExtendFrame(*this,point.X,point.Y))
+#endif
+		) {
 
 			cliprect = Intersect(cliprect, TacticalRect);
 
@@ -687,6 +750,9 @@ void ObjectClass::Mark_For_Redraw(void)
 bool ObjectClass::Limbo(void)
 {
 	if (GameActive && !IsInLimbo) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsFalling && Is_Foot()) GameExtensions::Battle::Descent(*static_cast<FootClass*>(this),false);
+#endif
 
 		Unselect();
 
@@ -750,11 +816,32 @@ bool ObjectClass::Unlimbo(Coord const & coord, Dir256 )
 
 					if (objclass != NULL) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (objclass->IsSentient && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Fetch_ID() != -2)) {
+							bool submit = RTTI != RTTI_TERRAIN;
+							if (!submit) {
+								const auto* terrain = static_cast<const TerrainTypeClass*>(objclass);
+								submit = terrain->IsTiberiumSpawn;
+								if (!submit && terrain->IsAnimated && GameExtensions::Battle::Enabled(YR_B_TERRAIN_CYCLE)) {
+									YR_BSceneV1 scene{};
+									scene.flags = 2;
+									submit = GameExtensions::Battle::Scene(YR_B_TERRAIN_CYCLE,YR_B_GROUND,
+										Fetch_ID(),terrain->Fetch_Heap_ID(),{},scene,0,0,1)==1;
+								}
+							}
+							if (submit) Logic.Submit(this);
+						}
+#else
 						if (objclass->IsSentient && (RTTI != RTTI_TERRAIN || (RTTI == RTTI_TERRAIN && ((TerrainTypeClass const *)objclass)->IsTiberiumSpawn)) && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Fetch_ID() != -2)) {
 							Logic.Submit(this);
 						}
+#endif
 
-						if (objclass->AlphaImageData != NULL) {
+						if (objclass->AlphaImageData != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& GameExtensions::Battle::AllowAlpha(*this)
+#endif
+						) {
 
 							Point2D point;
 							Coord center = Center_Coord();
@@ -793,6 +880,9 @@ bool ObjectClass::Unlimbo(Coord const & coord, Dir256 )
 							LineTrailer->Owner = this;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (IsFalling && Is_Foot()) GameExtensions::Battle::Descent(*static_cast<FootClass*>(this),true);
+#endif
 				}
 				return(true);
 			} else {
@@ -902,9 +992,53 @@ RadioMessageType ObjectClass::Receive_Message(RadioClass *, RadioMessageType mes
 	return(RADIO_STATIC);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool GameExtensions::Shield::FinishBreak(TechnoClass& u,TechnoClass*& source,
+    const WarheadTypeClass* wh,const char* planned)
+{
+    // Resolve the fallback only for ordinary depletion. Copy the name before
+    // a map action can destroy either actor or invalidate the rules session.
+    char fallback[128]{};
+    if (!planned) {
+        BrokenWeapon(u,wh,fallback);
+        planned=fallback;
+    }
+    const int profile=u.ShieldProfile;
+    const YR::Common::Combat::Engine::Identity subject(&u), attacker(source);
+    const auto live=[&] {
+        if (source && !attacker.Matches(source)) source=nullptr;
+        return subject.Matches(&u) && u.IsActive && u.Strength>0 && !u.DestructionSettled;
+    };
+    if (u.Tag) u.Tag->Spring(TEventType(GameExtensions::MapEvents::ShieldBroken),&u);
+    if (!live()) return false;
+    if (!u.IsInLimbo && !u.ShieldPoints && u.ShieldProfile==profile) {
+        const int id=BreakArt(u,wh);
+        if (!live()) return false;
+        if (unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id] &&
+            !u.IsInLimbo && !u.ShieldPoints && u.ShieldProfile==profile) {
+            auto* effect=new AnimClass(AnimTypes[id],u.PositionCoord);
+            if (!live()) return false;
+            if (effect) Battle::BindInvoker(*effect,&u,u.House);
+        }
+    }
+    if (*planned && RulesActive() && !u.IsInLimbo && !u.ShieldPoints) {
+        Battle::EmitShieldWeapon(u,planned);
+        return live();
+    }
+    return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F5390
 ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool, HouseClass * killer)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Take_Hull_Damage(damage,distance,warhead,source,forced,killer,nullptr);
+}
+ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadTypeClass* warhead,
+	TechnoClass* source,bool forced,HouseClass* killer,GameExtensions::Obs::ShieldHit* pending)
+{
+#endif
 	ResultType result = RESULT_NONE;
 	int oldstrength = Strength;
 
@@ -923,15 +1057,19 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			} else {
 				damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
 			}
-			if (unscaled>0 && damage>=0 && GameExtensions::Shield::enabled && Is_Techno() &&
-				GameExtensions::Shield::Damage(*static_cast<TechnoClass*>(this),damage,unscaled,distance,warhead) && Tag) {
-				// Notify after scheduling recovery, even when no hull damage
-				// gets through. Trigger actions may remove either endpoint.
-				const YR::Common::Combat::Engine::Identity subject(this), attacker(source);
-				Tag->Spring(TEventType(GameExtensions::MapEvents::ShieldBroken),this);
-				if (!subject.Matches(this) || !IsActive || Strength<=0) return RESULT_ALREADY_DESTROYED;
-				if (source && !attacker.Matches(source)) source=nullptr;
+			bool broken=false;
+			if (unscaled>0 && damage>=0 && GameExtensions::Shield::enabled && Is_Techno()) {
+				auto& victim=*static_cast<TechnoClass*>(this);
+				const int prior=victim.ShieldPoints;
+				broken=GameExtensions::Shield::Damage(victim,damage,unscaled,distance,warhead);
+				if (prior>victim.ShieldPoints && GameExtensions::Battle::Enabled(YR_B_SETTLED))
+					GameExtensions::Battle::Settled::Change(YR_B_SETTLED_SHIELD,prior,victim.ShieldPoints,
+						warhead ? warhead->Fetch_ID() : -1,victim.House,victim,source);
 			}
+			if (broken && !GameExtensions::Shield::FinishBreak(*static_cast<TechnoClass*>(this),source,warhead))
+				return RESULT_ALREADY_DESTROYED;
+			if (damage>0 && pending && GameExtensions::Obs::EvadeHull(*static_cast<TechnoClass*>(this),*pending))
+				damage=0;
 			if (!damage) return RESULT_NONE;
 		}
 		if (damage < 0 && !relative && RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->CanC4) {
@@ -1128,7 +1266,13 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool notifyHit=IsActive && source && Tag && result!=RESULT_DESTROYED &&
+				GameExtensions::Battle::Provokes(YR_B_RESPONSE_TAG,*this,source,warhead);
+			if (notifyHit) {
+#else
 			if (IsActive) {
+#endif
 				if (source) {
 					if (Tag && result != RESULT_DESTROYED) {
 						Tag->Spring(TEVENT_ATTACKED, this, CELL_NONE, 0, source);
@@ -1139,7 +1283,11 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				}
 			}
 
-			if (IsActive) {
+			if (IsActive
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& notifyHit
+#endif
+			) {
 				if (source) {
 					if (Tag && result != RESULT_DESTROYED) {
 						Tag->Spring(TEVENT_ATTACKED_BY, this, CELL_NONE, 0, source);
@@ -1250,11 +1398,24 @@ bool ObjectClass::Paradrop(Coord const & coord)
 					}
 					if (anim != NULL) {
 						anim->Attach_To(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!anim->Owner) anim->Owner=Owner_HouseClass();
+						if (Fetch_RTTI()!=RTTI_BULLET && anim->Type && anim->Type->ShouldUseCellDrawer) {
+#else
 						if (Fetch_RTTI() != RTTI_BULLET) {
+#endif
 							anim->LightConvert = GetRemapColour();
 							anim->TintColor = Get_Cell_Ptr()->Brightness;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Infantry already issues its native order in InfantryClass::Paradrop.
+					if (Fetch_RTTI()==RTTI_UNIT && GameExtensions::Battle::Enabled(YR_B_SPECIAL_RULE)) {
+						auto* unit=static_cast<UnitClass*>(this);
+						auto mission=GameExtensions::Battle::Special::Landing(*unit,MISSION_NONE);
+						if (mission!=MISSION_NONE) unit->QueueMission(mission,false);
+					}
+#endif
 					return(true);
 				}
 			}
@@ -1442,6 +1603,9 @@ void ObjectClass::Set_Occupy_Bit(Coord const & coord)
 	} else {
 		Map[coord].Flag.Occupy.Monolith = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::RuleViews::WatchOccupation(Map[coord]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F6120
@@ -1612,6 +1776,13 @@ void ObjectClass::Delete_Me(void)
 		AttachedBomb->Disarm();
 	}
 	if (this != NULL && (AbstractFlags & 1)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto& actor=*static_cast<TechnoClass*>(this);
+		if (actor.IsInLimbo && actor.HiddenTick!=TechnoClass::HiddenRole::None) {
+			Logic.Remove(this);
+			actor.HiddenTick=TechnoClass::HiddenRole::None;
+		}
+#endif
 		((TechnoClass *)this)->Kill_Cargo(NULL);
 	}
 	Detach_This_From_All(this, true);
@@ -1789,6 +1960,9 @@ TechnoTypeClass const * ObjectClass::Techno_Type_Class(void) const
 // FUNCTION: GAMEMD 0x005F6BD0
 int ObjectClass::Sort_Y(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Is_Techno()) return GameExtensions::Units::Parts::Sort(*static_cast<const TechnoClass*>(this),Render_Coord().Y+Render_Coord().X);
+#endif
 	return(Render_Coord().Y + Render_Coord().X);
 }
 
@@ -1802,6 +1976,7 @@ bool ObjectClass::Considered_Vehicle(void) const
 bool ObjectClass::CanBeSelected(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Is_Techno() && GameExtensions::Units::Parts::Transparent(*static_cast<const TechnoClass*>(this))) return false;
 	if (!Session.MultiplayerObserver && IsDisguisedAs(PlayerPtr)) {
 #else
 	if (IsDisguisedAs(PlayerPtr)) {
@@ -1837,6 +2012,25 @@ void ObjectClass::Set_Ambient_Sound(int sound)
 // FUNCTION: GAMEMD 0x005F6CD0
 bool ObjectClass::IsCrushable(TechnoClass * crusher) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    using namespace GameExtensions::Modules;
+    if (crushActive && crusher) {
+        const auto* source=crusher->Techno_Type_Class();
+        if (!source) return false;
+        const auto& type=*source;
+        if (const auto* row=CrushLevels(type)) {
+            if (crusher==this || !crusher->House) return false;
+            const int power=CrushPower(*crusher,type,*row);
+            if (power<=0) return false;
+            if (!Is_Techno()) return Class_Of() && Class_Of()->IsCrushable;
+            if (crusher->House->Is_Ally(this) || IsIronCurtained()) return false;
+            const auto* target=Techno_Type_Class();
+            if (!target) return false;
+            if (const auto* defense=CrushLevels(*target))
+                return power>CrushDefense(*static_cast<const TechnoClass*>(this),*defense);
+        }
+    }
+#endif
 	if (crusher != NULL && crusher->Techno_Type_Class()->OmniCrusher && this != NULL && (AbstractFlags & 1) && !Techno_Type_Class()->OmniCrushResistant && Fetch_RTTI() != RTTI_BUILDING && !crusher->House->Is_Ally(this) && !IsIronCurtained()) {
 		return(true);
 	}

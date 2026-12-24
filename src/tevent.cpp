@@ -7,8 +7,12 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
+#include "infantry.h"
+#include "infatype.h"
 #include "game/extensions/map_rules.h"
 #include "game/extensions/map_events.h"
+#include "game/extensions/yrpp_b2_followup_access.h"
+#include "game/extensions/battle_scene.h"
 #endif
 #include "tevent.h"
 #include "geometry.h"
@@ -106,14 +110,25 @@ static constexpr bool IsVariableComparison(int event)
 bool TEventClass::operator () (TEventType event, HouseClass const * house, ObjectClass const * object, CDTimerClass<FrameTimerClass> & timer, bool & tripped, TechnoClass * source)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_CONDITION)) {
+		auto e=GameExtensions::Battle::Native(YR_B_CONDITION,-1,house,source,object);
+		e.instance=ID;
+		e.data.dispatch={YR_B_EVENT_ID,int(Event),int(event),NewINIFormat,Data.Value,int(tripped),
+			-1,0,0,0,0,String};
+		int result=GameExtensions::Battle::Reduce(e,-1,1);
+		if (result>=0) return result!=0;
+	}
 	// A live condition, like LOCAL_SET. It can accompany any raised event
 	// and must be tested again on the next activation of a repeating tag.
 	if (IsVariableComparison(Event))
 		return String[0] && GameExtensions::MapRules::Event(Event, Data.Value, String);
 
-	if (Event==GameExtensions::MapEvents::ShieldBroken)
-		return event==Event && object && object->Is_Techno() && GameExtensions::MapRules::Active() &&
-			GameExtensions::MapEvents::Available() && !static_cast<const TechnoClass*>(object)->ShieldPoints;
+	if (Event==GameExtensions::MapEvents::ShieldBroken) {
+		if (event!=Event || !object || !object->Is_Techno() || !GameExtensions::MapRules::Active() ||
+			!GameExtensions::MapEvents::Available()) return false;
+		const int points=static_cast<const TechnoClass*>(object)->ShieldPoints;
+		return GameExtensions::B2::Choose(YR_B2_SHIELD_EVENT,int(event),object->Fetch_ID(),points,0,!points)!=0;
+	}
 	if (Event==GameExtensions::MapEvents::EffectAttached)
 		return event==Event && GameExtensions::MapEvents::Evaluate(*this,house,object);
 	if (GameExtensions::MapEvents::Ownership(Event))
@@ -252,12 +267,23 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		EventHouse = object->Owner_HouseClass();
 		return(true);
 	}
-	else if (Event == 53) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (event != Event || object == NULL || Data.House == HOUSE_NONE || eventOwner == NULL || object->GetDisguiseHouse(true) == NULL || object->GetDisguiseHouse(true)->HeapID != eventOwner->HeapID) return(false);
+	else if (Event==TEVENT_SPIED || Event==53 || Event==54) {
+		static_assert(TEVENT_SPIED==2);
+		if (event!=Event || !object || object->Fetch_RTTI()!=RTTI_INFANTRY) return false;
+		const auto& agent=*static_cast<const InfantryClass*>(object);
+		if (!agent.Class || !agent.Class->IsAgent) return false;
+		// Presentation getters fall back to PlayerPtr or the country's default
+		// image. Only the agent's actual disguise can satisfy a map condition.
+		if (Event==53 && (!eventOwner || !agent.Disguised || agent.DisguisedAsHouse!=eventOwner)) return false;
+		if (Event==54 && (!agent.Disguised || !agent.Disguise || Data.Value<0 ||
+			agent.Disguise->Fetch_RTTI()!=RTTI_INFANTRYTYPE || agent.Disguise->Fetch_Heap_ID()!=Data.Value)) return false;
+		tripped=true;
+		return true;
+	}
 #else
+	else if (Event == 53) {
 		if (event != Event || object == NULL || Data.House == HOUSE_NONE || HouseClass::FindByCountryIndex(Data.House) == NULL || object->GetDisguiseHouse(true) == NULL || object->GetDisguiseHouse(true)->HeapID != HouseClass::FindByCountryIndex(Data.House)->HeapID) return(false);
-#endif
 		tripped = true;
 		return(true);
 	}
@@ -268,6 +294,7 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		tripped = true;
 		return(true);
 	}
+#endif
 	else if (Event == TEVENT_NEAR_WAYPOINT) {
 		if (event != Event) return(false);
 		Coord waypoint_coord(Scen->Get_Waypoint_Coord(Data.Value));
@@ -599,6 +626,9 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_ENTER_YELLOW:
 		case TEVENT_ENTER_RED:
 		case TEVENT_SPIED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 53: case 54:
+#endif
 		case TEVENT_PLAYER_ENTERED:
 		case TEVENT_DISCOVERED:
 		case TEVENT_DESTROYED:
@@ -780,6 +810,7 @@ bool TEventClass::Is_Time_Based(void) const
 bool TEventClass::Is_To_Flag_As_Tripped(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Event==TEVENT_SPIED || Event==53 || Event==54) return false;
 	if (Event >= 60 && Event <= 88)
 		return (Event >= 67 && Event <= 70) || (Event >= 75 && Event <= 77) ||
 			Event == 79 || Event == 80 || Event == 85 || Event == 87 || Event == 88;

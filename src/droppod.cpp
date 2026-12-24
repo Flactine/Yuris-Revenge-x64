@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_visuals.h"
+#endif
 #include "geometry.h"
 #include "droppod.h"
 #include "_map.h"
@@ -24,6 +27,9 @@
 #include "layer.hh"
 #include <new.h>
 #include <math.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_pod.inc"
+#endif
 
 // SYNTHETIC: GAMEMD 0x004B58A0 SYMBOL
 // _$E2
@@ -86,6 +92,14 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 	Coord coord = LinkedTo->Position;
 	Coord smoke_coord = coord;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int minimum=GameExtensions::Battle::Pod::Value(*LinkedTo,3,Rule->DropPodSpeed,1,32767);
+	const int speed=(std::max)(LinkedTo->HeightAGL/10+2,minimum);
+	const double angle=GameExtensions::Battle::Pod::Angle(*LinkedTo,Rule->DropPodAngle);
+	if (Flipped) coord.X+=fastmath::cos(angle)*speed;
+	else coord.X-=fastmath::cos(angle)*speed;
+	coord.Z-=fastmath::sin(angle)*speed;
+#else
 	int speed = LinkedTo->HeightAGL / 10 + 2;
 	if (Rule->DropPodSpeed > speed) {
 		speed = Rule->DropPodSpeed;
@@ -97,6 +111,7 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 		coord.X -= fastmath::cos(Rule->DropPodAngle) * speed;
 	}
 	coord.Z -= fastmath::sin(Rule->DropPodAngle) * speed;
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int height = coord.Z - DestinationCoord.Z;
@@ -126,9 +141,9 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 			}
 			linked->Delete_Me();
 		} else {
-			if (Rule->DropPodPuff) new AnimClass(Rule->DropPodPuff, coord);
-			int index = Flipped && Rule->DropPod.Count() > 1 ? 1 : 0;
-			if (Rule->DropPod.Count() && Rule->DropPod[index]) new AnimClass(Rule->DropPod[index], coord);
+			GameExtensions::Battle::Pod::Effect(*linked,7,Rule->DropPodPuff,coord,Flipped);
+			const int index=Flipped && Rule->DropPod.Count()>1 ? 1 : 0;
+			GameExtensions::Battle::Pod::Effect(*linked,8,Rule->DropPod.Count() ? Rule->DropPod[index] : nullptr,coord,Flipped);
 #else
 			Explosion_Damage(coord, 100, LinkedTo, Rule->C4Warhead, true, NULL);
 			new AnimClass(Combat_Anim(100, Rule->C4Warhead, LAND_CLEAR, coord), coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
@@ -152,8 +167,12 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 		WeaponTypeClass const * weapon = Rule->DropPodWeapon;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (Frame % 6 == 0 && Rule->DropPodTrailer) new AnimClass(Rule->DropPodTrailer, smoke_coord);
-		if (weapon && weapon->WarheadPtr) {
+		const int interval=GameExtensions::Battle::Pod::Value(*LinkedTo,4,6,0,65535);
+		if (interval && Frame%interval==0) GameExtensions::Battle::Pod::Effect(*LinkedTo,9,Rule->DropPodTrailer,smoke_coord,Flipped);
+		if (Frame%3==0) weapon=GameExtensions::Battle::Pod::Weapon(*LinkedTo,weapon);
+		if (weapon && weapon->WarheadPtr && Frame%3==0 &&
+			(Map[DestinationCoord].Land_Type()!=LAND_WATER || Map[DestinationCoord].IsUnderBridge ||
+			 !GameExtensions::Battle::Pod::Value(*LinkedTo,11,0,0,1))) {
 #else
 		if (weapon != NULL) {
 			if (Frame % 6 == 0) {
@@ -192,8 +211,20 @@ void STDMETHODCALLTYPE DropPodLocomotionClass::Move_To(CoordStruct to)
 		DestinationCoord.Z = Map.Get_Height_GL(DestinationCoord);
 
 		Coord dropcoord = DestinationCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int height=GameExtensions::Battle::Pod::Value(*LinkedTo,2,Rule->DropPodHeight,1,32767);
+		const double angle=GameExtensions::Battle::Pod::Angle(*LinkedTo,Rule->DropPodAngle);
+		const double lateral=double(height)/fastmath::tan(angle);
+		if (height<=0 || height>INT_MAX/2 || !(lateral>=-1. && lateral<INT_MAX/2)) {
+			DestinationCoord=COORD_NONE;
+			return;
+		}
+		dropcoord.Z+=height;
+		dropcoord.X+=lateral;
+#else
 		dropcoord.Z += Rule->DropPodHeight;
 		dropcoord.X += (double)Rule->DropPodHeight / fastmath::tan(Rule->DropPodAngle);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!Map.In_Radar(dropcoord) || !Map.In_Local_Radar(dropcoord)) {
@@ -201,7 +232,11 @@ void STDMETHODCALLTYPE DropPodLocomotionClass::Move_To(CoordStruct to)
 		if (!Map.In_Local_Radar(dropcoord)) {
 #endif
 			Flipped = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			dropcoord.X=DestinationCoord.X-lateral;
+#else
 			dropcoord.X = DestinationCoord.X - (double)Rule->DropPodHeight / fastmath::tan(Rule->DropPodAngle);
+#endif
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -216,7 +251,7 @@ void STDMETHODCALLTYPE DropPodLocomotionClass::Move_To(CoordStruct to)
 			LinkedTo->PositionCoord = dropcoord;
 			LinkedTo->PrimaryFacing.Set(DIR_S << 8);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Rule->AtmosphereEntry) new AnimClass(Rule->AtmosphereEntry, dropcoord);
+			GameExtensions::Battle::Pod::Effect(*LinkedTo,6,Rule->AtmosphereEntry,dropcoord,Flipped);
 #else
 			new AnimClass(Rule->AtmosphereEntry, dropcoord);
 		} else {

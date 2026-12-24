@@ -7,7 +7,8 @@ extern "C" {
 #endif
 #pragma pack(push,8)
 // Game-thread calls. All borrowed views and callbacks expire on return.
-// IDs are building type indices in the current rules session. Radius is
+// Sources retain building type indices. Plant keys are opaque nonnegative
+// values assigned by the host resolver for this session. Radius is
 // in leptons, nonpositive means unrestricted. Count only active sources.
 typedef int32_t (__cdecl *YR_CountEnhancersV1)(void*,int32_t source,int32_t radius);
 typedef int32_t (__cdecl *YR_FindPlantV1)(const char* name);

@@ -2,7 +2,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_raid.h"
+#include "yrpp_timer.hpp"
 #include "team_raid_api.h"
+#include "yrpp_b2_access.h"
 #include "team_raid_orders.h"
 #include "map_rules.h"
 #include "service_lookup.h"
@@ -87,6 +89,11 @@ void Clear() { flags=0; }
 uint32_t Configure(CCINIClass* map,bool restoring,uint32_t saved)
 {
     if (restoring) return flags=saved;
+    if (const auto* p=B2::Team(true); p && p->raid) {
+        ConfigView view(map,nullptr);
+        uint32_t selected=UINT32_MAX;
+        if (p->raid(&view,&selected)==1 && !(selected & ~(Assisted|CaptureRaids))) return flags=selected;
+    }
     auto source=[&](const char* key) {
         return map && map->Is_Present("AI",key) ? map : RuleINI;
     };
@@ -135,11 +142,12 @@ bool Step(TeamClass& team,bool capture)
         state={unsigned(Frame),capture ? 0u : unsigned(team.CreationFrame)+unsigned(Frame)/20u*31u,0,phase};
     }
     PH_RaidPlanV1 plan{};
-    switch (api->review(capture,unsigned(Frame)-state.started,state.nextReview,&plan)) {
+    switch (api->review(capture,YRpp::ElapsedFrames(unsigned(Frame),state.started),state.nextReview,&plan)) {
     case PH_RAID_SLEEP: return false;
     case PH_RAID_REVIEW: break;
     default: return finish();
     }
+    if (plan.next_review>1219 || plan.radius<0) return finish();
     state.nextReview=uint16_t(plan.next_review);
     auto* enemy=unsigned(owner->Enemy)<unsigned(Houses.Count()) ? Houses[owner->Enemy] : nullptr;
     if (!enemy || enemy->IsDefeated || owner->Is_Ally(enemy)) return finish();

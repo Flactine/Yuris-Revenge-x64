@@ -1,0 +1,1307 @@
+﻿path,first,last,same_in_function,noref_line_hits,marker,decision,function
+src/_warhead.cpp,51,64,13,9,audit_hit_0000,review_skip,WarheadType Warhead_From_Name
+src/_warhead.cpp,67,72,5,4,audit_hit_0001,review_skip,char const * Warhead_Name
+src/abuffer.cpp,50,73,17,13,audit_hit_0002,review_skip,void ABuffer::Copy_To
+src/ahandle.cpp,655,668,12,7,audit_hit_0003,review_skip,void Pause_All_Audio_Handler
+src/ahandle.cpp,671,684,12,7,audit_hit_0004,review_skip,void Resume_All_Audio_Handler
+src/ahandle2.cpp,71,74,4,2,audit_hit_0005,review_skip,void __fastcall Tracker_Debug_String
+src/ahandle2.cpp,265,268,4,3,audit_hit_0006,review_skip,int FUN_00413590
+src/aircraft.cpp,437,439,3,2,audit_hit_0007,review_skip,void AircraftClass::Draw_Rotors
+src/aircraft.cpp,442,455,13,5,audit_hit_0008,review_skip,bool AircraftClass::FUN_00414A20
+src/airstrike.cpp,363,369,7,5,audit_hit_0009,review_skip,void AirstrikeClass::FUN_0041DC60
+src/aitrig.cpp,1016,1019,4,2,audit_hit_0010,review_skip,AITriggerTypeClass * AITriggerTypeClass::Find_Or_Make
+src/aitrig.cpp,1022,1025,4,3,audit_hit_0011,review_skip,void AITriggerTypeClass::Set_Condition_Object
+src/aitrig.cpp,1028,1031,4,3,audit_hit_0012,review_skip,void AITriggerTypeClass::Set_First_TeamType
+src/aitrig.cpp,1034,1037,4,3,audit_hit_0013,review_skip,void AITriggerTypeClass::Set_Second_TeamType
+src/alphalighting.cpp,72,74,3,2,audit_hit_0014,keep,AlphaLightingRemapClass::~AlphaLightingRemapClass
+src/animfile.cpp,23,34,12,9,audit_hit_0015,review_skip,AnimFile::AnimFile
+src/animfile.cpp,37,40,4,3,audit_hit_0016,review_skip,AnimFile::~AnimFile
+src/animfile.cpp,43,46,4,3,audit_hit_0017,review_skip,int AnimFile::Get_Header_Size
+src/animfile.cpp,49,60,12,8,audit_hit_0018,review_skip,bool AnimFile::Load
+src/animfile.cpp,84,108,25,21,audit_hit_0019,review_skip,bool AnimFile::Process
+src/animfile.cpp,111,140,25,10,audit_hit_0020,review_skip,bool AnimFile::Is_Valid
+src/animfile.cpp,143,152,8,3,audit_hit_0021,review_skip,int AnimFile::Get_Frame_Count
+src/animfile.cpp,155,158,4,3,audit_hit_0022,review_skip,int AnimFile::Get_Width
+src/animfile.cpp,161,164,4,3,audit_hit_0023,review_skip,int AnimFile::Get_Height
+src/animfile.cpp,167,202,36,19,audit_hit_0024,review_skip,Surface *AnimFile::Load_Frame
+src/animfile.cpp,205,208,4,3,audit_hit_0025,review_skip,int AnimFile::Large_Page_Size_In_File
+src/animfile.cpp,211,225,15,9,audit_hit_0026,review_skip,bool AnimFile::Load_Large_Page
+src/animfile.cpp,228,242,13,7,audit_hit_0027,review_skip,int AnimFile::Find_Large_Page_For_Record
+src/animfile.cpp,245,264,20,12,audit_hit_0028,review_skip,void *AnimFile::Get_Large_Page_Pointer_For_Record
+src/animfile.cpp,267,285,19,12,audit_hit_0029,review_skip,int AnimFile::Get_Large_Page_Size_For_Record
+src/animfile.cpp,288,397,110,40,audit_hit_0030,review_skip,bool AnimFile::Decode_Frame
+src/animtype.cpp,316,321,5,4,audit_hit_0031,review_skip,char const * AnimTypeClass::Name_From
+src/bar.cpp,22,34,13,6,audit_hit_0032,review_skip,ProgressBarClass::ProgressBarClass
+src/bar.cpp,37,41,5,2,audit_hit_0033,review_skip,bool ProgressBarClass::Is_Horizontal
+src/bar.cpp,44,53,9,7,audit_hit_0034,review_skip,bool ProgressBarClass::Update
+src/bar.cpp,56,61,6,4,audit_hit_0035,review_skip,void ProgressBarClass::Outline
+src/bar.cpp,64,106,35,23,audit_hit_0036,review_skip,void ProgressBarClass::Redraw
+src/base.cpp,70,73,4,3,audit_hit_0037,review_skip,bool BaseNodeClass::operator > 
+src/base.cpp,123,126,4,3,audit_hit_0038,review_skip,bool BaseClass::Is_Placed
+src/base.cpp,185,192,8,3,audit_hit_0039,review_skip,bool BaseClass::Is_Node
+src/base.cpp,209,217,9,6,audit_hit_0040,review_skip,BaseNodeClass * BaseClass::Get_Node
+src/base.cpp,475,485,11,8,audit_hit_0041,review_skip,BaseNodeClass * BaseClass::FUN_0042F340
+src/beacon.cpp,138,140,3,2,audit_hit_0042,review_skip,void __stdcall FUN_00430580
+src/beacon.cpp,155,158,4,3,audit_hit_0043,review_skip,void BeaconClass::SetFlashing
+src/beacon.cpp,161,163,3,2,audit_hit_0044,review_skip,void FUN_00430600
+src/beacon.cpp,166,169,4,3,audit_hit_0045,review_skip,void BeaconClass::ClearActive
+src/beacon.cpp,383,386,4,3,audit_hit_0046,review_skip,Point2D __stdcall FUN_00430F60
+src/bench.cpp,14,19,6,3,audit_hit_0047,review_skip,Benchmark::Benchmark
+src/bench.cpp,22,27,6,4,audit_hit_0048,review_skip,void Benchmark::Reset
+src/bench.cpp,30,34,5,4,audit_hit_0049,review_skip,void Benchmark::Begin
+src/bench.cpp,37,49,12,7,audit_hit_0050,review_skip,void Benchmark::End
+src/bench.cpp,52,62,8,6,audit_hit_0051,review_skip,unsigned int Benchmark::Step
+src/bench.cpp,65,71,7,5,audit_hit_0052,review_skip,unsigned int Benchmark::Value
+src/bfiofile.cpp,11,30,20,12,audit_hit_0053,review_skip,BufferIOFileClass::BufferIOFileClass
+src/bfiofile.cpp,60,149,90,52,audit_hit_0054,review_skip,bool BufferIOFileClass::Cache
+src/bfiofile2.cpp,752,755,4,3,audit_hit_0055,review_skip,int BinkHandle::Current_Time
+src/bfiofile2.cpp,758,772,15,10,audit_hit_0056,review_skip,void BinkHandle::Update_Focus
+src/bfiofile2.cpp,841,856,16,10,audit_hit_0057,review_skip,unsigned int __fastcall Bit_Unstuff
+src/bitfont.cpp,214,224,11,8,audit_hit_0058,review_skip,bool BitFont::Load
+src/bitfont.cpp,266,271,6,4,audit_hit_0059,review_skip,bool BitFont::SetFlag40
+src/bitfont.cpp,364,374,11,7,audit_hit_0060,review_skip,int BitFont::Bold_String_Pixel_Width
+src/bitfont.cpp,432,441,10,7,audit_hit_0061,review_skip,bool BitFont::Bold_Text_Dimensions
+src/bitfont.cpp,444,449,6,4,audit_hit_0062,review_skip,int BitFont::Set_Tab_Width
+src/bitfont.cpp,774,783,10,8,audit_hit_0063,review_skip,void BitFont::Widen_Space
+src/bitfont.cpp,786,801,16,12,audit_hit_0064,review_skip,void BitFont::Set_Wide_Space
+src/bitfont.cpp,891,906,16,6,audit_hit_0065,review_skip,void BitFont::Init
+src/bittext.cpp,95,105,11,8,audit_hit_0066,review_skip,int BitText::PrintChar
+src/bittext.cpp,121,145,25,20,audit_hit_0067,review_skip,int BitText::PrintBold
+src/bittext.cpp,329,346,18,12,audit_hit_0068,review_skip,bool BitText::DrawBold
+src/blit.cpp,32,35,4,3,audit_hit_0069,review_skip,int Buffer_Size
+src/blit.cpp,38,44,6,5,audit_hit_0070,review_skip,bool To_Buffer
+src/blit.cpp,47,53,6,5,audit_hit_0071,review_skip,bool From_Buffer
+src/blit.cpp,56,59,4,3,audit_hit_0072,review_skip,bool Bit_Blit
+src/blit.cpp,471,474,4,3,audit_hit_0073,review_skip,bool RLE_Blit
+src/blowpipe.cpp,12,21,10,6,audit_hit_0074,review_skip,int BlowPipe::Flush
+src/blowpipe.cpp,24,71,41,30,audit_hit_0075,review_skip,int BlowPipe::Put
+src/blowpipe.cpp,74,82,9,6,audit_hit_0076,review_skip,void BlowPipe::Key
+src/bomb.cpp,186,189,4,3,audit_hit_0077,review_skip,BOOL BombClass::Is_Death_Bomb
+src/bomb.cpp,354,356,3,2,audit_hit_0078,review_skip,void BombListClass::FUN_00438E60
+src/bomb.cpp,405,408,4,3,audit_hit_0079,review_skip,void BombListClass::Add_Bomb
+src/bounce.cpp,72,75,4,3,audit_hit_0080,review_skip,inline double Bounce_Random
+src/bounce.cpp,78,89,12,10,audit_hit_0081,review_skip,void BounceClass::Init
+src/brain.cpp,107,110,4,3,audit_hit_0082,review_skip,BrainClass::~BrainClass
+src/brain.cpp,113,122,9,7,audit_hit_0083,review_skip,void BrainClass::Deinit
+src/brain.cpp,125,130,6,5,audit_hit_0084,review_skip,void BrainClass::Init
+src/brain.cpp,133,141,9,6,audit_hit_0085,review_skip,bool BrainClass::Add_Neuron
+src/brain.cpp,144,164,18,11,audit_hit_0086,review_skip,HRESULT BrainClass::Save
+src/brain.cpp,167,194,23,15,audit_hit_0087,review_skip,HRESULT BrainClass::Load
+src/buff.cpp,34,43,10,7,audit_hit_0088,review_skip,Buffer::Buffer
+src/buff.cpp,58,63,6,5,audit_hit_0089,review_skip,Buffer::Buffer
+src/buff.cpp,66,77,12,8,audit_hit_0090,review_skip,Buffer & Buffer::operator = 
+src/buff.cpp,91,99,9,7,audit_hit_0091,review_skip,void Buffer::Reset
+src/buffer.cpp,12,23,11,6,audit_hit_0092,review_skip,BufferClass::BufferClass
+src/buffer.cpp,26,31,6,5,audit_hit_0093,review_skip,BufferClass::BufferClass
+src/buffer.cpp,34,39,6,5,audit_hit_0094,review_skip,BufferClass::BufferClass
+src/buffer.cpp,42,47,6,4,audit_hit_0095,review_skip,BufferClass::~BufferClass
+src/building.cpp,7015,7021,7,5,audit_hit_0096,review_skip,int BuildingClass::Flush_For_Placement
+src/building.cpp,7143,7172,24,11,audit_hit_0097,review_skip,Cell BuildingClass::Check_Point
+src/building.cpp,7191,7204,4,2,audit_hit_0098,review_skip,void BuildingClass::Update_Radar_Spied
+src/building.cpp,7559,7561,3,2,audit_hit_0099,review_skip,void BuildingClass::Rotation_AI
+src/building.cpp,8183,8197,15,8,audit_hit_0100,review_skip,void BuildingClass::HideNthAnim
+src/building.cpp,10845,10856,12,8,audit_hit_0101,review_skip,void BuildingClass::Produce_Cash
+src/building.cpp,10859,10863,5,4,audit_hit_0102,review_skip,bool BuildingClass::FUN_004587D0
+src/building.cpp,11287,11293,7,5,audit_hit_0103,review_skip,bool BuildingClass::FUN_004598D0
+src/builtype.cpp,477,487,11,7,audit_hit_0104,review_skip,StructType BuildingTypeClass::From_Given_Name
+src/builtype.cpp,1853,1863,8,5,audit_hit_0105,review_skip,Cell const * BuildingTypeClass::Exit_List
+src/builtype.cpp,1930,1939,10,5,audit_hit_0106,review_skip,int BuildingTypeClass::Get_Max_Drain
+src/bullettype.cpp,232,244,13,9,audit_hit_0107,review_skip,BulletType BulletTypeClass::From_Name
+src/bullettype.cpp,247,253,7,5,audit_hit_0108,review_skip,const char * BulletTypeClass::Name_From
+src/campscor.cpp,1170,1180,11,8,audit_hit_0109,review_skip,bool Campaign_Score_Service
+src/campscor.cpp,1605,1611,7,5,audit_hit_0110,review_skip,void FUN_00471400
+src/capturemanager.cpp,373,376,4,3,audit_hit_0111,review_skip,bool CaptureManagerClass::FUN_004722E0
+src/carry.cpp,56,86,26,11,audit_hit_0112,review_skip,CarryoverClass::CarryoverClass
+src/carry.cpp,89,122,28,16,audit_hit_0113,review_skip,bool CarryoverClass::Create
+src/category.cpp,29,35,7,5,audit_hit_0114,review_skip,char const * Description_From_Category
+src/ccini.cpp,251,254,4,2,audit_hit_0115,review_skip,bool CCINIClass::Put_Lepton
+src/ccini.cpp,257,263,6,4,audit_hit_0116,review_skip,bool CCINIClass::Put_Angle
+src/ccini.cpp,266,274,8,5,audit_hit_0117,review_skip,int CCINIClass::Get_Angle
+src/ccini.cpp,277,287,10,6,audit_hit_0118,review_skip,Cell CCINIClass::Get_Cell
+src/ccini.cpp,290,295,6,4,audit_hit_0119,review_skip,bool CCINIClass::Put_Cell
+src/ccini.cpp,308,311,4,3,audit_hit_0120,review_skip,bool CCINIClass::Put_MPHType
+src/ccini.cpp,341,347,7,5,audit_hit_0121,review_skip,bool CCINIClass::Put_PipEnum
+src/ccini.cpp,378,384,7,5,audit_hit_0122,review_skip,bool CCINIClass::Put_PipScaleType
+src/ccini.cpp,396,402,7,5,audit_hit_0123,review_skip,bool CCINIClass::Put_CategoryType
+src/ccini.cpp,405,410,6,4,audit_hit_0124,review_skip,TargetStruct CCINIClass::Get_xTarget
+src/ccini.cpp,413,416,4,2,audit_hit_0125,review_skip,bool CCINIClass::Put_xTarget
+src/ccini.cpp,459,465,6,4,audit_hit_0126,review_skip,bool CCINIClass::Put_RGBClass
+src/ccini.cpp,484,490,6,4,audit_hit_0127,review_skip,bool CCINIClass::Put_HSVClass
+src/ccini.cpp,507,513,7,5,audit_hit_0128,review_skip,bool CCINIClass::Put_BSizeType
+src/ccini.cpp,530,536,7,5,audit_hit_0129,review_skip,bool CCINIClass::Put_MZoneType
+src/ccini.cpp,592,595,4,3,audit_hit_0130,review_skip,bool CCINIClass::Put_RTTIType
+src/ccini.cpp,607,610,4,3,audit_hit_0131,review_skip,bool CCINIClass::Put_BuildCat
+src/ccini.cpp,635,663,20,12,audit_hit_0132,review_skip,bool CCINIClass::Put_Owners
+src/ccini.cpp,745,752,3,3,audit_hit_0133,review_skip,bool CCINIClass::Put_ArmorType
+src/ccini.cpp,755,761,7,5,audit_hit_0134,review_skip,bool CCINIClass::Put_VocType
+src/ccini.cpp,775,778,4,3,audit_hit_0135,review_skip,bool CCINIClass::Put_LandType
+src/ccini.cpp,835,842,8,5,audit_hit_0136,review_skip,bool CCINIClass::Put_Side
+src/ccini.cpp,930,933,4,2,audit_hit_0137,review_skip,bool CCINIClass::Put_CrateType
+src/ccini.cpp,936,972,30,15,audit_hit_0138,review_skip,int CCINIClass::Get_Buildings
+src/ccini.cpp,975,995,13,9,audit_hit_0139,review_skip,bool CCINIClass::Put_Buildings
+src/ccini.cpp,998,1012,10,9,audit_hit_0140,review_skip,bool CCINIClass::Put_VocType_List
+src/ccini.cpp,1048,1074,26,19,audit_hit_0141,review_skip,TypeList<int> CCINIClass::Get_Target_List
+src/ccini.cpp,1078,1092,14,11,audit_hit_0142,review_skip,bool CCINIClass::Put_Target_List
+src/ccini.cpp,1200,1215,10,9,audit_hit_0143,review_skip,bool CCINIClass::Put_House_List
+src/ccini.cpp,1324,1331,8,5,audit_hit_0144,review_skip,bool CCINIClass::Put_Target
+src/ccini.cpp,1345,1348,4,3,audit_hit_0145,review_skip,bool CCINIClass::Put_SpeedType
+src/ccini.cpp,1362,1365,4,3,audit_hit_0146,review_skip,bool CCINIClass::Put_LayerType
+src/cdcntrl.cpp,17,22,6,3,audit_hit_0147,review_skip,CDControlClass::CDControlClass
+src/cdcntrl.cpp,25,27,3,2,audit_hit_0148,review_skip,CDControlClass::~CDControlClass
+src/cdcntrl.cpp,30,37,8,3,audit_hit_0149,review_skip,void CDControlClass::Force_CD_Eject
+src/cdcntrl.cpp,40,72,27,11,audit_hit_0150,review_skip,HANDLE CDControlClass::Open_Removable_Volume
+src/cdcntrl.cpp,75,78,4,3,audit_hit_0151,review_skip,bool CDControlClass::Close_Removable_Volume
+src/cdcntrl.cpp,81,93,12,8,audit_hit_0152,review_skip,bool CDControlClass::Lock_Volume
+src/cdcntrl.cpp,96,106,10,7,audit_hit_0153,review_skip,bool CDControlClass::Unlock_Volume
+src/cdcntrl.cpp,109,118,9,5,audit_hit_0154,review_skip,bool CDControlClass::Dismount_Volume
+src/cdcntrl.cpp,121,134,11,5,audit_hit_0155,review_skip,bool CDControlClass::Prevent_Removal_Of_Volume
+src/cdcntrl.cpp,137,146,9,5,audit_hit_0156,review_skip,bool CDControlClass::Auto_Eject_Volume
+src/cdcntrl.cpp,149,167,14,8,audit_hit_0157,review_skip,bool CDControlClass::Eject_CD
+src/cdcntrl.cpp,170,189,15,9,audit_hit_0158,review_skip,bool CDControlClass::Lock_CD_Drive
+src/cdcntrl.cpp,192,211,15,9,audit_hit_0159,review_skip,bool CDControlClass::Unlock_CD_Drive
+src/cdcntrl.cpp,214,239,21,11,audit_hit_0160,review_skip,void CDControlClass::Eject_CD_Win95
+src/cdcntrl.cpp,242,278,27,11,audit_hit_0161,review_skip,bool CDControlClass::Lock_CD_Drive_95
+src/cdcntrl.cpp,281,316,27,11,audit_hit_0162,review_skip,bool CDControlClass::Unlock_CD_Drive_95
+src/cdcntrl.cpp,319,373,3,3,audit_hit_0163,review_skip,bool CDControlClass::Unlock_Volume_95
+src/cdcntrl.cpp,376,402,3,3,audit_hit_0164,review_skip,bool CDControlClass::Lock_Volume_95
+src/cdcntrl.cpp,405,423,15,7,audit_hit_0165,review_skip,bool CDControlClass::Auto_Eject_Volume_95
+src/cdfile.cpp,26,30,5,4,audit_hit_0166,review_skip,CDFileClass::CDFileClass
+src/cdfile.cpp,39,54,13,7,audit_hit_0167,review_skip,int Is_Disk_Inserted
+src/cell.cpp,3681,3701,19,12,audit_hit_0168,review_skip,void CellClass::Force_New_Slope_For_Occupiers
+src/cell.cpp,3986,3994,8,5,audit_hit_0169,review_skip,bool CellClass::Is_Tile_Ramp
+src/cell.cpp,4096,4105,9,5,audit_hit_0170,review_skip,bool CellClass::Is_Tile_Dirt_Road
+src/cell.cpp,4128,4135,7,4,audit_hit_0171,review_skip,bool CellClass::Is_Tile_Paved_Road_Slope
+src/cell.cpp,4197,4210,14,8,audit_hit_0172,review_skip,bool CellClass::Should_Draw_As_Cloaked
+src/cell.cpp,4680,4683,4,3,audit_hit_0173,review_skip,bool CellClass::IsRadiated
+src/checkbox.cpp,21,34,14,11,audit_hit_0174,review_skip,int CheckBoxClass::Draw_Me
+src/checkbox.cpp,37,47,11,8,audit_hit_0175,review_skip,int CheckBoxClass::Action
+src/cheklist.cpp,22,27,6,3,audit_hit_0176,review_skip,CheckListClass::CheckListClass
+src/cheklist.cpp,30,38,8,6,audit_hit_0177,review_skip,CheckListClass::~CheckListClass
+src/cheklist.cpp,41,45,5,4,audit_hit_0178,review_skip,int CheckListClass::Add_Item
+src/cheklist.cpp,48,55,8,4,audit_hit_0179,review_skip,wchar_t const * CheckListClass::Current_Item
+src/cheklist.cpp,58,65,8,4,audit_hit_0180,review_skip,wchar_t const * CheckListClass::Get_Item
+src/cheklist.cpp,68,78,11,7,audit_hit_0181,review_skip,void CheckListClass::Remove_Item
+src/cheklist.cpp,81,90,10,6,audit_hit_0182,review_skip,void CheckListClass::Set_Selected_Index
+src/cheklist.cpp,93,100,8,6,audit_hit_0183,review_skip,void CheckListClass::Check_Item
+src/cheklist.cpp,103,110,8,4,audit_hit_0184,review_skip,bool CheckListClass::Is_Checked
+src/cheklist.cpp,113,128,12,8,audit_hit_0185,review_skip,int CheckListClass::Action
+src/cheklist.cpp,131,170,25,22,audit_hit_0186,review_skip,void CheckListClass::Draw_Entry
+src/colrlist.cpp,21,27,7,4,audit_hit_0187,review_skip,ColorListClass::ColorListClass 
+src/colrlist.cpp,30,34,5,4,audit_hit_0188,review_skip,ColorListClass::~ColorListClass
+src/colrlist.cpp,37,41,5,4,audit_hit_0189,review_skip,int ColorListClass::Add_Item
+src/colrlist.cpp,44,51,8,6,audit_hit_0190,review_skip,void ColorListClass::Remove_Item
+src/colrlist.cpp,54,60,7,5,audit_hit_0191,review_skip,void ColorListClass::Remove_Item
+src/colrlist.cpp,63,67,5,4,audit_hit_0192,review_skip,void ColorListClass::Set_Selected_Style
+src/colrlist.cpp,70,175,34,28,audit_hit_0193,review_skip,void ColorListClass::Draw_Entry
+src/combat.cpp,749,784,27,19,audit_hit_0194,review_skip,void Wide_Area_Damage
+src/combat.cpp,853,864,12,8,audit_hit_0195,review_skip,bool Calculate_Projectile_Dir
+src/conquer.cpp,127,129,3,2,audit_hit_0196,review_skip,void Conquer_Nop
+src/conquer.cpp,822,828,7,5,audit_hit_0197,review_skip,char const * Name_From_Source
+src/conquer.cpp,842,874,25,13,audit_hit_0198,review_skip,FacingType KN_To_Facing
+src/control.cpp,22,27,6,4,audit_hit_0199,review_skip,ControlClass::ControlClass
+src/coopcamp.cpp,95,98,4,3,audit_hit_0200,review_skip,int __fastcall Hex_Value
+src/coopcamp.cpp,387,406,19,15,audit_hit_0201,review_skip,bool CoopCampaignClass::Clear_Saved_Campaign
+src/coopcamp.cpp,668,676,9,7,audit_hit_0202,review_skip,bool CoopCampaignClass::Get_Player1
+src/coopcamp.cpp,679,687,9,7,audit_hit_0203,review_skip,bool CoopCampaignClass::Get_Player2
+src/crc.cpp,188,195,8,6,audit_hit_0204,review_skip,unsigned int CRC::String
+src/crcpipe.cpp,10,14,5,4,audit_hit_0205,review_skip,int CRCPipe::Put
+src/crcpipe.cpp,17,20,4,3,audit_hit_0206,review_skip,int CRCPipe::Result
+src/crcstraw.cpp,10,19,9,7,audit_hit_0207,review_skip,int CRCStraw::Get
+src/crcstraw.cpp,22,25,4,3,audit_hit_0208,review_skip,int CRCStraw::Result
+src/data.cpp,39,75,34,20,audit_hit_0209,review_skip,Texture3D::Texture3D
+src/data.cpp,78,88,11,8,audit_hit_0210,review_skip,void Texture3D::FUN_004A3370
+src/data.cpp,91,147,49,31,audit_hit_0211,review_skip,int Texture3D::FUN_004A33A0
+src/data.cpp,174,177,4,3,audit_hit_0212,review_skip,Texture3DCache::Texture3DCache
+src/data.cpp,180,183,4,3,audit_hit_0213,review_skip,void Texture3DCache::FUN_004A3640
+src/data.cpp,186,188,3,2,audit_hit_0214,review_skip,void Texture3DCache::FUN_004A3650
+src/data.cpp,191,243,47,34,audit_hit_0215,review_skip,HRESULT Texture3DCache::Flush
+src/data.cpp,313,356,36,24,audit_hit_0216,review_skip,int Load_Uncompress
+src/data.cpp,359,362,4,3,audit_hit_0217,review_skip,int FUN_004A3B30
+src/data.cpp,381,384,4,3,audit_hit_0218,review_skip,int Load_Picture
+src/data.cpp,387,401,13,8,audit_hit_0219,review_skip,void * Hires_Load
+src/data.cpp,410,413,4,3,audit_hit_0220,review_skip,void Get_Language_Version
+src/ddraw.cpp,85,210,16,10,audit_hit_0221,review_skip,void Process_DD_Result
+src/ddraw.cpp,213,255,27,17,audit_hit_0222,review_skip,void Check_Overlapped_Blit_Capability
+src/ddraw.cpp,528,545,4,3,audit_hit_0223,review_skip,unsigned int Get_Free_Video_Memory
+src/ddraw.cpp,548,584,3,3,audit_hit_0224,review_skip,unsigned Get_Video_Hardware_Capabilities
+src/ddraw.cpp,587,602,3,2,audit_hit_0225,review_skip,void Wait_Vert_Blank
+src/ddraw.cpp,672,686,12,8,audit_hit_0226,review_skip,int __cdecl CompareModes
+src/delay.cpp,46,48,3,2,audit_hit_0227,review_skip,void FUN_004A5090
+src/dial8.cpp,24,81,41,18,audit_hit_0228,review_skip,Dial8Class::Dial8Class
+src/dial8.cpp,84,115,27,19,audit_hit_0229,review_skip,int Dial8Class::Action
+src/dial8.cpp,119,140,16,12,audit_hit_0230,review_skip,int Dial8Class::Draw_Me
+src/dial8.cpp,143,146,4,3,audit_hit_0231,review_skip,Dir256 Dial8Class::Get_Direction
+src/dial8.cpp,149,155,7,5,audit_hit_0232,review_skip,void Dial8Class::Set_Direction
+src/dialog.cpp,47,86,32,20,audit_hit_0233,review_skip,void Draw_Box
+src/dialog.cpp,89,99,11,7,audit_hit_0234,review_skip,int Count_Text_Lines
+src/dialog.cpp,178,240,46,29,audit_hit_0235,review_skip,Point2D Conquer_Clip_Text_Print_Wide
+src/dialog.cpp,243,248,6,5,audit_hit_0236,review_skip,Point2D Conquer_Clip_Text_Print_Wide
+src/dialog.cpp,251,257,7,5,audit_hit_0237,review_skip,Point2D Plain_Text_Print_Wide
+src/dialog.cpp,269,276,7,4,audit_hit_0238,review_skip,unsigned char * Font_Palette
+src/dib.cpp,14,80,57,44,audit_hit_0239,review_skip,DIB8Class::DIB8Class
+src/dib.cpp,83,88,6,5,audit_hit_0240,review_skip,DIB8Class::~DIB8Class
+src/dib.cpp,91,96,6,4,audit_hit_0241,review_skip,void DIB8Class::Clear
+src/display.cpp,2596,2599,4,3,audit_hit_0242,review_skip,bool DisplayClass::Is_Spot_Free
+src/display.cpp,3000,3085,58,36,audit_hit_0243,review_skip,int DisplayClass::Stash_Map_State
+src/display.cpp,3088,3150,45,22,audit_hit_0244,review_skip,void DisplayClass::Restore_Map_State
+src/display.cpp,3232,3249,18,9,audit_hit_0245,review_skip,void DisplayClass::Constrained_Look
+src/display.cpp,3389,3392,4,2,audit_hit_0246,review_skip,LRESULT DisplayClass::Windows_Message_Proc
+src/drive.cpp,1473,1475,3,2,audit_hit_0247,review_skip,void DriveLocomotionClass::Lay_Track
+src/drop.cpp,17,28,12,11,audit_hit_0248,review_skip,DropListClass::DropListClass
+src/drop.cpp,31,37,7,6,audit_hit_0249,review_skip,void DropListClass::Zap
+src/drop.cpp,40,44,5,4,audit_hit_0250,review_skip,LinkClass & DropListClass::Add
+src/drop.cpp,47,51,5,4,audit_hit_0251,review_skip,LinkClass & DropListClass::Add_Tail
+src/drop.cpp,54,58,5,4,audit_hit_0252,review_skip,LinkClass & DropListClass::Add_Head
+src/drop.cpp,61,68,8,6,audit_hit_0253,review_skip,LinkClass * DropListClass::Remove
+src/drop.cpp,71,76,6,5,audit_hit_0254,review_skip,int DropListClass::Add_Item
+src/drop.cpp,79,82,4,2,audit_hit_0255,review_skip,wchar_t const * DropListClass::Current_Item
+src/drop.cpp,85,88,4,2,audit_hit_0256,review_skip,int DropListClass::Current_Index
+src/drop.cpp,91,99,9,6,audit_hit_0257,review_skip,void DropListClass::Set_Selected_Index
+src/drop.cpp,102,105,4,2,audit_hit_0258,review_skip,void DropListClass::Clear_Focus
+src/drop.cpp,108,126,18,13,audit_hit_0259,review_skip,void DropListClass::Peer_To_Peer
+src/drop.cpp,129,140,12,10,audit_hit_0260,review_skip,void DropListClass::Expand
+src/drop.cpp,143,149,7,5,audit_hit_0261,review_skip,void DropListClass::Collapse
+src/drop.cpp,152,163,12,8,audit_hit_0262,review_skip,DropListClass & DropListClass::operator = 
+src/drop.cpp,166,175,10,8,audit_hit_0263,review_skip,DropListClass::DropListClass
+src/drop.cpp,178,183,6,5,audit_hit_0264,review_skip,void DropListClass::Set_Position
+src/drop.cpp,186,196,11,6,audit_hit_0265,review_skip,void DropListClass::Set_Selected_Index
+src/dropship.cpp,115,135,17,13,audit_hit_0266,review_skip,bool DropshipLoadoutClass::Remove
+src/dropship.cpp,138,148,11,8,audit_hit_0267,review_skip,void DropshipLoadoutClass::Clear
+src/dropship.cpp,159,162,4,3,audit_hit_0268,review_skip,TechnoTypeClass * DropshipLoadoutClass::Fetch
+src/dsurface.cpp,487,497,11,9,audit_hit_0269,review_skip,DSurface::DSurface
+src/dsurface.cpp,714,741,14,14,audit_hit_0270,review_skip,DSurface::DSurface
+src/dsurface.cpp,799,824,3,7,audit_hit_0271,review_skip,HDC DSurface::GetDC
+src/dsurface.cpp,827,848,3,7,audit_hit_0272,review_skip,int DSurface::ReleaseDC
+src/dsurface.cpp,3693,3708,14,11,audit_hit_0273,review_skip,int FUN_004C1440
+src/dsurface.cpp,3714,3718,5,4,audit_hit_0274,review_skip,static inline void Clear_Desc
+src/dsurface.cpp,3721,3743,21,17,audit_hit_0275,review_skip,int FUN_004C14D0
+src/dsurface.cpp,3746,3757,12,8,audit_hit_0276,review_skip,int FUN_004C1600
+src/dsurface.cpp,3764,3844,70,45,audit_hit_0277,review_skip,int FUN_004C16A0
+src/ebolt.cpp,296,302,7,5,audit_hit_0278,review_skip,Coord EBolt::GetSourceCoords
+src/edit.cpp,29,56,25,20,audit_hit_0279,review_skip,EditClass::EditClass
+src/edit.cpp,59,64,6,4,audit_hit_0280,review_skip,EditClass::~EditClass
+src/edit.cpp,67,73,7,6,audit_hit_0281,review_skip,void EditClass::Set_Text
+src/edit.cpp,76,86,11,9,audit_hit_0282,review_skip,int EditClass::Draw_Me
+src/edit.cpp,89,134,42,23,audit_hit_0283,review_skip,int EditClass::Action
+src/edit.cpp,137,140,4,3,audit_hit_0284,review_skip,void EditClass::Draw_Background
+src/edit.cpp,143,175,13,11,audit_hit_0285,review_skip,void EditClass::Draw_Text
+src/edit.cpp,178,225,39,20,audit_hit_0286,review_skip,bool EditClass::Handle_Key
+src/edit.cpp,228,235,8,6,audit_hit_0287,review_skip,void EditClass::Set_Focus
+src/effects.cpp,48,74,25,17,audit_hit_0288,review_skip,void * Conquer_Build_Fading_Table
+src/effects.cpp,77,80,4,3,audit_hit_0289,review_skip,int Translucent_Table_Size
+src/effects.cpp,83,105,20,13,audit_hit_0290,review_skip,void * Build_Translucent_Table
+src/effects.cpp,108,129,19,13,audit_hit_0291,review_skip,void * Conquer_Build_Translucent_Table
+src/effects.cpp,132,145,12,8,audit_hit_0292,review_skip,void * Make_Fading_Table
+src/effects.cpp,148,161,12,9,audit_hit_0293,review_skip,void * Build_Fading_Table
+src/egos.cpp,111,118,7,6,audit_hit_0294,review_skip,void EgoClass::Wipe 
+src/emember.cpp,86,93,8,6,audit_hit_0295,review_skip,void EnlistedMemberClass::Compute_CRC
+src/empulse.cpp,66,76,11,10,audit_hit_0296,review_skip,EMPulseClass::EMPulseClass
+src/empulse.cpp,124,186,60,39,audit_hit_0297,review_skip,void EMPulseClass::Create
+src/ending.cpp,10,12,3,2,audit_hit_0298,review_skip,void GDI_Ending
+src/ending.cpp,15,17,3,2,audit_hit_0299,review_skip,void Nod_Ending
+src/event.cpp,84,90,7,5,audit_hit_0300,review_skip,unsigned char FUN_004C6570
+src/event.cpp,93,105,13,8,audit_hit_0301,review_skip,EventClass::EventClass
+src/event.cpp,196,211,16,10,audit_hit_0302,review_skip,EventClass::EventClass
+src/event.cpp,234,252,19,13,audit_hit_0303,review_skip,EventClass::EventClass
+src/event.cpp,273,289,17,13,audit_hit_0304,review_skip,EventClass::EventClass
+src/event.cpp,292,308,17,10,audit_hit_0305,review_skip,EventClass::EventClass
+src/event.cpp,347,361,15,8,audit_hit_0306,review_skip,EventClass::EventClass
+src/facing.cpp,596,599,4,3,audit_hit_0307,review_skip,int FUN_004C9150
+src/facing.cpp,602,606,5,4,audit_hit_0308,review_skip,bool Expansion_Present
+src/facing.cpp,609,613,5,3,audit_hit_0309,review_skip,bool Expansion_Dialog
+src/facing.cpp,728,731,4,3,audit_hit_0310,review_skip,DirType FacingClass::Difference
+src/factory.cpp,193,206,11,11,audit_hit_0311,review_skip,void FactoryClass::Set
+src/factory.cpp,543,550,3,3,audit_hit_0312,review_skip,bool FactoryClass::Remove_From_Queue
+src/fastmath.cpp,34,55,20,10,audit_hit_0313,review_skip,static void Sabotage_Routine
+src/fastmath.cpp,106,108,3,2,audit_hit_0314,review_skip,void FUN_004CAEF0
+src/fastmath.cpp,111,113,3,2,audit_hit_0315,review_skip,void FUN_004CAF00
+src/fastmath.cpp,116,118,3,2,audit_hit_0316,review_skip,void FUN_004CAF10
+src/fastmath.cpp,121,139,16,8,audit_hit_0317,review_skip,void init_sqrt_tab
+src/fastmath.cpp,171,179,8,5,audit_hit_0318,review_skip,void init_sin_tab
+src/fastmath.cpp,223,231,8,5,audit_hit_0319,review_skip,void init_asin_tab
+src/fastmath.cpp,248,256,8,5,audit_hit_0320,review_skip,void init_tan_tab
+src/fastmath.cpp,269,282,13,7,audit_hit_0321,review_skip,float init_atan_tab
+src/fastmath.cpp,330,333,4,2,audit_hit_0322,review_skip,float fastmath::atanf
+src/fastmath.cpp,336,339,4,2,audit_hit_0323,review_skip,void Sabotage_Sine
+src/field.cpp,11,19,9,7,audit_hit_0324,review_skip,FieldClass::FieldClass
+src/field.cpp,33,41,9,7,audit_hit_0325,review_skip,FieldClass::FieldClass
+src/field.cpp,44,52,9,7,audit_hit_0326,review_skip,FieldClass::FieldClass
+src/fog.cpp,109,133,23,22,audit_hit_0327,review_skip,FoggedObjectClass::FoggedObjectClass
+src/fog.cpp,136,166,28,25,audit_hit_0328,review_skip,FoggedObjectClass::FoggedObjectClass
+src/fog.cpp,223,247,22,21,audit_hit_0329,review_skip,FoggedObjectClass::FoggedObjectClass
+src/foot.cpp,3706,3783,71,57,audit_hit_0330,review_skip,Cell FootClass::Search_For_Tiberium_Weighted
+src/foot.cpp,4099,4108,10,7,audit_hit_0331,review_skip,void FootClass::RemovePassenger
+src/foot.cpp,4547,4557,11,7,audit_hit_0332,review_skip,void FootClass::ResolveMegaTarget
+src/gadget.cpp,56,66,11,10,audit_hit_0333,review_skip,GadgetClass::GadgetClass
+src/gamedlg.cpp,389,415,20,8,audit_hit_0334,review_skip,void __fastcall Game_Controls_Dialog_On_COMMAND
+src/gametime.cpp,37,40,4,2,audit_hit_0335,review_skip,unsigned int Get_Game_Time
+src/gauge.cpp,25,36,10,8,audit_hit_0336,review_skip,GaugeClass::GaugeClass
+src/gauge.cpp,39,47,9,7,audit_hit_0337,review_skip,int GaugeClass::Set_Maximum
+src/gauge.cpp,50,59,10,8,audit_hit_0338,review_skip,int GaugeClass::Set_Value
+src/gauge.cpp,62,76,14,11,audit_hit_0339,review_skip,int GaugeClass::Pixel_To_Value
+src/gauge.cpp,79,92,14,4,audit_hit_0340,review_skip,int GaugeClass::Value_To_Pixel
+src/gauge.cpp,95,121,24,19,audit_hit_0341,review_skip,int GaugeClass::Draw_Me
+src/gauge.cpp,124,166,35,19,audit_hit_0342,review_skip,int GaugeClass::Action
+src/gauge.cpp,169,186,15,10,audit_hit_0343,review_skip,void GaugeClass::Draw_Thumb
+src/gauge.cpp,189,194,6,3,audit_hit_0344,review_skip,TriColorGaugeClass::TriColorGaugeClass
+src/gauge.cpp,197,205,9,7,audit_hit_0345,review_skip,int TriColorGaugeClass::Set_Red_Limit
+src/gauge.cpp,208,216,9,7,audit_hit_0346,review_skip,int TriColorGaugeClass::Set_Yellow_Limit
+src/gauge.cpp,219,263,41,36,audit_hit_0347,review_skip,int TriColorGaugeClass::Draw_Me
+src/gdlgsupp.cpp,87,98,12,10,audit_hit_0348,review_skip,int __fastcall Player_Flag_Slot
+src/gdlgsupp.cpp,913,916,4,3,audit_hit_0349,review_skip,bool __fastcall FUN_004E5B40
+src/grphmenu.cpp,122,130,9,6,audit_hit_0350,review_skip,void GraphicMenu::Set_Item_Enabled
+src/grphmenu.cpp,238,241,4,2,audit_hit_0351,review_skip,void GraphicMenu::Set_Background_Name
+src/grphmitm.cpp,79,85,7,5,audit_hit_0352,review_skip,void GraphicMenuItem::Set_Enabled
+src/hashstr.cpp,50,53,4,3,audit_hit_0353,review_skip,bool HashString::operator != 
+src/hicolor.cpp,9,15,7,5,audit_hit_0354,review_skip,void rgb24_clamp
+src/hicolor.cpp,18,32,12,7,audit_hit_0355,review_skip,void rgb32_to_rgb24_clamped
+src/hicolor.cpp,35,45,10,5,audit_hit_0356,review_skip,void rgb24_to_rgb555
+src/hicolor.cpp,48,64,17,8,audit_hit_0357,review_skip,void rgb24_to_rgb1555
+src/hicolor.cpp,67,87,17,7,audit_hit_0358,review_skip,void rgb32_to_rgb24
+src/house.cpp,828,834,7,4,audit_hit_0359,review_skip,double HouseClass::Tiberium_Fraction
+src/house.cpp,1728,1739,12,8,audit_hit_0360,review_skip,void HouseClass::Super_Weapon_Handler
+src/house.cpp,1784,1803,20,12,audit_hit_0361,review_skip,BuildingClass * HouseClass::Emptiest_Silo
+src/house.cpp,1900,1916,16,11,audit_hit_0362,review_skip,void HouseClass::Silo_Redraw_Check
+src/house.cpp,2478,2498,18,12,audit_hit_0363,review_skip,void HouseClass::Special_Weapon_AI
+src/house.cpp,2886,2896,10,7,audit_hit_0364,review_skip,bool HouseClass::Does_Enemy_Building_Exist
+src/house.cpp,3481,3487,7,5,audit_hit_0365,review_skip,BuildingTypeClass const * HouseClass::Suggest_New_Building
+src/house.cpp,3490,3504,15,10,audit_hit_0366,review_skip,BuildingClass * HouseClass::Find_Building
+src/house.cpp,3507,3510,4,3,audit_hit_0367,review_skip,Coord HouseClass::Find_Build_Location
+src/house.cpp,4594,4597,4,3,audit_hit_0368,review_skip,ZoneType HouseClass::Which_Zone
+src/house.cpp,4600,4622,18,9,audit_hit_0369,review_skip,Cell HouseClass::Zone_Cell
+src/house.cpp,4747,4750,4,3,audit_hit_0370,review_skip,void HouseClass::Set_Factory
+src/house.cpp,5111,5159,38,23,audit_hit_0371,review_skip,void HouseClass::Adjust_Power
+src/house.cpp,5235,5238,4,3,audit_hit_0372,review_skip,Cell HouseClass::Find_Cell_In_Zone
+src/house.cpp,5313,5318,6,4,audit_hit_0373,review_skip,void HouseClass::Make_Ally
+src/house.cpp,5321,5326,6,4,audit_hit_0374,review_skip,void HouseClass::Make_Enemy
+src/house.cpp,5329,5335,7,5,audit_hit_0375,review_skip,void HouseClass::Place_Waypoint
+src/house.cpp,5338,5342,5,4,audit_hit_0376,review_skip,bool HouseClass::Select_Waypoint
+src/house.cpp,5345,5357,13,9,audit_hit_0377,review_skip,bool HouseClass::Can_Place_Waypoint
+src/house.cpp,6518,6623,99,66,audit_hit_0378,review_skip,void HouseClass::FUN_005048A0
+src/house.cpp,6679,6693,9,6,audit_hit_0379,review_skip,BuildingTypeClass const * HouseClass::Get_First_Ownable
+src/house.cpp,7213,7229,17,11,audit_hit_0380,review_skip,Cell Clamp_Cell
+src/house.cpp,8334,8349,14,12,audit_hit_0381,review_skip,void HouseClass::AI_Multi_Missile
+src/house.cpp,8352,8357,6,4,audit_hit_0382,review_skip,void HouseClass::AI_Hunter_Seeker
+src/house.cpp,8360,8375,14,12,audit_hit_0383,review_skip,void HouseClass::AI_Chem_Missile
+src/house.cpp,8378,8380,3,2,audit_hit_0384,review_skip,void HouseClass::AI_Drop_Pods
+src/house.cpp,8383,8402,18,15,audit_hit_0385,review_skip,void HouseClass::Fire_ParaDrop
+src/house.cpp,8405,8420,16,12,audit_hit_0386,review_skip,void HouseClass::Fire_LightningStorm
+src/house.cpp,8423,8436,14,9,audit_hit_0387,review_skip,void HouseClass::FUN_00509EC0
+src/house.cpp,8440,8498,47,25,audit_hit_0388,review_skip,void HouseClass::Fire_GenMutator
+src/house.cpp,8503,8550,38,24,audit_hit_0389,review_skip,void HouseClass::Fire_PsyDom
+src/house.cpp,8553,8577,25,17,audit_hit_0390,review_skip,void HouseClass::AI_Strike_Best_Building
+src/house.cpp,9341,9344,4,3,audit_hit_0391,review_skip,float HouseClass::Income_Multiplier
+src/house.cpp,9794,9800,7,4,audit_hit_0392,review_skip,void HouseClass::FUN_0050D560
+src/house.cpp,9803,9809,7,5,audit_hit_0393,review_skip,void HouseClass::FUN_0050D5D0
+src/house.cpp,9913,9916,4,3,audit_hit_0394,review_skip,void HouseClass::FUN_0050DA40
+src/house.cpp,10117,10132,16,11,audit_hit_0395,review_skip,void HouseClass::FUN_0050E1C0
+src/house.cpp,10135,10150,16,11,audit_hit_0396,review_skip,void HouseClass::FUN_0050E280
+src/house2.cpp,52,86,35,18,audit_hit_0397,review_skip,void __fastcall FUN_00510D10
+src/hsv.cpp,20,32,10,8,audit_hit_0398,review_skip,void HSVClass::Adjust
+src/hsv.cpp,35,47,10,6,audit_hit_0399,review_skip,int HSVClass::Difference
+src/hsv.cpp,116,119,4,3,audit_hit_0400,review_skip,bool operator!=
+src/ini.cpp,643,685,35,22,audit_hit_0401,review_skip,bool INIClass::Put_TextBlock
+src/ini.cpp,688,713,22,17,audit_hit_0402,review_skip,int INIClass::Get_TextBlock
+src/ini.cpp,807,818,11,7,audit_hit_0403,review_skip,bool INIClass::Put_CLSID
+src/ini.cpp,830,838,8,6,audit_hit_0404,review_skip,bool INIClass::Put_Rect
+src/ini.cpp,860,866,6,4,audit_hit_0405,review_skip,bool INIClass::Put_Hex
+src/ini.cpp,869,877,8,6,audit_hit_0406,review_skip,bool INIClass::Put_Hex
+src/ini.cpp,880,889,9,6,audit_hit_0407,review_skip,int INIClass::Get_Hex
+src/ini.cpp,918,926,8,6,audit_hit_0408,review_skip,bool INIClass::Put_Float
+src/ini.cpp,1057,1060,4,3,audit_hit_0409,review_skip,bool INIClass::Put_UnicodeString
+src/ini.cpp,1107,1118,12,6,audit_hit_0410,review_skip,int INIClass::ReadStringtableEntry
+src/ini.cpp,1174,1182,8,6,audit_hit_0411,review_skip,bool INIClass::Put_Point
+src/ini.cpp,1207,1212,6,4,audit_hit_0412,review_skip,bool INIClass::Put_Point
+src/ini.cpp,1215,1223,8,6,audit_hit_0413,review_skip,bool INIClass::Put_Point
+src/ini.cpp,1242,1245,4,3,audit_hit_0414,review_skip,TPoint3D<int> const INIClass::Get_Point
+src/ini.cpp,1248,1253,6,4,audit_hit_0415,review_skip,bool INIClass::Put_Point
+src/ini.cpp,1256,1264,8,6,audit_hit_0416,review_skip,bool INIClass::Put_Point
+src/ini.cpp,1267,1280,9,6,audit_hit_0417,review_skip,TPoint3D<float> const INIClass::Get_Point
+src/ini.cpp,1283,1286,4,3,audit_hit_0418,review_skip,TPoint3D<float> const INIClass::Get_Point
+src/ini.cpp,1301,1311,9,7,audit_hit_0419,review_skip,bool INIClass::Put_PKey
+src/init.cpp,799,801,3,2,audit_hit_0420,review_skip,void FUN_0052D610
+src/init.cpp,804,806,3,2,audit_hit_0421,review_skip,void FUN_0052D620
+src/init.cpp,809,811,3,2,audit_hit_0422,review_skip,void FUN_0052D630
+src/init.cpp,2425,2429,5,4,audit_hit_0423,review_skip,void Anim_Init
+src/init.cpp,2721,2726,6,5,audit_hit_0424,review_skip,void Blank_Hidden_Surface
+src/init.cpp,3463,3486,14,10,audit_hit_0425,review_skip,void Version_Dialog
+src/init.cpp,3653,3655,3,2,audit_hit_0426,review_skip,void FUN_00532140
+src/init.cpp,5949,5952,4,2,audit_hit_0427,review_skip,ThemeType Fetch_Main_Menu_Theme
+src/interpal.cpp,49,59,10,8,audit_hit_0428,review_skip,void Read_Interpolation_Palette 
+src/interpal.cpp,62,71,9,7,audit_hit_0429,review_skip,void Write_Interpolation_Palette 
+src/interpal.cpp,74,147,64,21,audit_hit_0430,review_skip,void Create_Palette_Interpolation_Table
+src/interpal.cpp,150,161,11,9,audit_hit_0431,review_skip,void Increase_Palette_Luminance 
+src/interpal.cpp,164,229,33,18,audit_hit_0432,review_skip,void Interpolate_2X_Scale
+src/intro.cpp,48,53,6,4,audit_hit_0433,review_skip,void Choose_Side
+src/ion.cpp,448,451,4,3,audit_hit_0434,review_skip,void IonStormClass::Set_Ion_Storm_Active
+src/ion.cpp,940,948,9,7,audit_hit_0435,review_skip,void LightningStorm::PrintMessage
+src/ion.cpp,1117,1119,3,2,audit_hit_0436,review_skip,void FUN_0053B3F0
+src/ion.cpp,1131,1139,9,7,audit_hit_0437,review_skip,void PsyDom::PrintMessage
+src/ion.cpp,1265,1348,81,49,audit_hit_0438,review_skip,void __fastcall FUN_0053B780
+src/ion.cpp,1612,1631,20,8,audit_hit_0439,review_skip,bool TechnoClass::CanBePermaMindControlled
+src/ipxaddr.cpp,980,983,4,3,audit_hit_0440,review_skip,bool IPXAddressClass::operator > 
+src/ipxaddr.cpp,986,989,4,3,audit_hit_0441,review_skip,bool IPXAddressClass::operator < 
+src/ipxaddr.cpp,992,995,4,3,audit_hit_0442,review_skip,bool IPXAddressClass::operator >= 
+src/ipxaddr.cpp,998,1001,4,3,audit_hit_0443,review_skip,bool IPXAddressClass::operator <= 
+src/ipxmgr.cpp,229,232,4,3,audit_hit_0444,review_skip,int IPXManagerClass::Is_IPX
+src/ipxmgr.cpp,468,475,7,5,audit_hit_0445,review_skip,void IPXManagerClass::Set_Connection_Parms
+src/ipxmgr.cpp,498,516,17,9,audit_hit_0446,review_skip,int IPXManagerClass::Send_Global_Message_To_Player
+src/ipxmgr.cpp,977,980,4,3,audit_hit_0447,review_skip,int IPXManagerClass::Get_Bad_Connection
+src/ipxmgr.cpp,1123,1131,9,5,audit_hit_0448,review_skip,unsigned int IPXManagerClass::Lobby_Response_Time
+src/ipxmgr.cpp,1368,1407,33,13,audit_hit_0449,review_skip,void * IPXManagerClass::Oldest_Send
+src/isotype.cpp,2477,2483,7,6,audit_hit_0450,review_skip,void World_To_Screen
+src/isotype.cpp,2486,2499,12,8,audit_hit_0451,review_skip,int IsometricTileTypeClass::Get_Y_Offset
+src/isotype.cpp,2518,2525,8,4,audit_hit_0452,review_skip,void IsometricTileTypeClass::Clear_Z_Shapes
+src/isotype.cpp,2613,2616,4,3,audit_hit_0453,review_skip,unsigned short IsometricTileTypeClass::Preview_Tile_Color
+src/jshell.cpp,38,47,9,6,audit_hit_0454,review_skip,void Set_Bit
+src/jshell.cpp,50,54,5,4,audit_hit_0455,review_skip,int Get_Bit
+src/jshell.cpp,57,69,13,6,audit_hit_0456,review_skip,int First_True_Bit
+src/jshell.cpp,72,84,13,6,audit_hit_0457,review_skip,int First_False_Bit
+src/jumpjet.cpp,901,903,3,2,audit_hit_0458,review_skip,void JumpjetLocomotionClass::Process_Unknown
+src/keyboard.cpp,57,59,3,2,audit_hit_0459,review_skip,void WWKeyboardClass::Noop
+src/link.cpp,14,18,5,4,audit_hit_0460,review_skip,LinkClass::LinkClass
+src/link.cpp,34,42,7,5,audit_hit_0461,review_skip,LinkClass & LinkClass::operator = 
+src/list.cpp,26,48,22,20,audit_hit_0462,review_skip,ListClass::ListClass
+src/list.cpp,51,68,18,17,audit_hit_0463,review_skip,ListClass::ListClass
+src/list.cpp,71,81,11,9,audit_hit_0464,review_skip,void ListClass::Set_Position
+src/list.cpp,84,87,4,3,audit_hit_0465,review_skip,ListClass::~ListClass
+src/list.cpp,90,105,14,10,audit_hit_0466,review_skip,int ListClass::Add_Item
+src/list.cpp,108,136,25,18,audit_hit_0467,review_skip,void ListClass::Remove_Item
+src/list.cpp,139,144,6,4,audit_hit_0468,review_skip,void ListClass::Remove_Item
+src/list.cpp,147,174,28,21,audit_hit_0469,review_skip,int ListClass::Action
+src/list.cpp,177,198,18,13,audit_hit_0470,review_skip,int ListClass::Draw_Me
+src/list.cpp,201,209,9,6,audit_hit_0471,review_skip,void ListClass::Bump
+src/list.cpp,212,220,9,6,audit_hit_0472,review_skip,void ListClass::Step
+src/list.cpp,223,230,8,6,audit_hit_0473,review_skip,wchar_t const * ListClass::Get_Item
+src/list.cpp,233,239,7,5,audit_hit_0474,review_skip,wchar_t const * ListClass::Current_Item
+src/list.cpp,242,245,4,3,audit_hit_0475,review_skip,int ListClass::Current_Index
+src/list.cpp,248,262,14,9,audit_hit_0476,review_skip,void ListClass::Peer_To_Peer
+src/list.cpp,265,277,13,9,audit_hit_0477,review_skip,int ListClass::Set_View_Index
+src/list.cpp,280,307,22,20,audit_hit_0478,review_skip,int ListClass::Add_Scroll_Bar
+src/list.cpp,310,322,13,10,audit_hit_0479,review_skip,int ListClass::Remove_Scroll_Bar
+src/list.cpp,325,328,4,3,audit_hit_0480,review_skip,void ListClass::Set_Tabs
+src/list.cpp,331,355,14,11,audit_hit_0481,review_skip,void ListClass::Draw_Entry
+src/list.cpp,358,366,9,7,audit_hit_0482,review_skip,LinkClass & ListClass::Add
+src/list.cpp,369,377,9,7,audit_hit_0483,review_skip,LinkClass & ListClass::Add_Head
+src/list.cpp,380,389,10,8,audit_hit_0484,review_skip,LinkClass & ListClass::Add_Tail
+src/list.cpp,392,400,9,7,audit_hit_0485,review_skip,LinkClass * ListClass::Remove
+src/list.cpp,403,417,15,10,audit_hit_0486,review_skip,void ListClass::Set_Selected_Index
+src/list.cpp,420,425,6,5,audit_hit_0487,review_skip,int ListClass::Step_Selected_Index
+src/list.cpp,428,436,9,7,audit_hit_0488,review_skip,void ListClass::Flag_To_Redraw
+src/list.cpp,439,449,11,6,audit_hit_0489,review_skip,void ListClass::Set_Selected_Index
+src/load.cpp,12,49,26,8,audit_hit_0490,review_skip,unsigned int Uncompress_Data
+src/logic.cpp,388,406,17,12,audit_hit_0491,review_skip,void LogicClass::Environment_AI
+src/logic.cpp,422,469,48,35,audit_hit_0492,review_skip,void FUN_0055B8F0
+src/mainloop.cpp,125,128,4,3,audit_hit_0493,review_skip,void Enter_Main_Loop
+src/mainloop.cpp,131,134,4,3,audit_hit_0494,review_skip,void FUN_0055CC10
+src/mainopt.cpp,158,182,15,11,audit_hit_0495,review_skip,bool Mode_Prompt_Dialog
+src/map.cpp,257,261,5,4,audit_hit_0496,review_skip,Cell MapClass::PlayRect_To_Cell
+src/map.cpp,264,268,5,4,audit_hit_0497,review_skip,Cell MapClass::LocalRect_To_Cell
+src/map.cpp,271,275,5,4,audit_hit_0498,review_skip,Cell MapClass::Cell_To_PlayRect
+src/map.cpp,729,732,4,3,audit_hit_0499,review_skip,void MapClass::RevealArea0
+src/map.cpp,993,1014,18,15,audit_hit_0500,review_skip,void MapClass::Unshroud_Gap_Area
+src/map.cpp,1566,1570,5,3,audit_hit_0501,review_skip,static inline bool Is_Severely_Damaged_Bridge_Middle
+src/map.cpp,1573,1631,47,28,audit_hit_0502,review_skip,void MapClass::Repair_All_High_Bridges
+src/map.cpp,1634,1701,68,34,audit_hit_0503,review_skip,void MapClass::Repair_High_Bridge_From_Cell
+src/map.cpp,1704,1771,68,34,audit_hit_0504,review_skip,void MapClass::Repair_Train_Bridge_From_Cell
+src/map.cpp,1774,1809,31,24,audit_hit_0505,review_skip,int MapClass::Write_Binary_1
+src/map.cpp,1812,1843,28,21,audit_hit_0506,review_skip,int MapClass::Write_Binary_2
+src/map.cpp,1846,1869,21,15,audit_hit_0507,review_skip,int MapClass::Write_Binary_3
+src/map.cpp,1872,1898,24,19,audit_hit_0508,review_skip,int MapClass::Write_Binary_4
+src/map.cpp,2175,2178,4,3,audit_hit_0509,review_skip,Cell MapClass::Region_To_Cell
+src/map.cpp,2265,2268,4,3,audit_hit_0510,review_skip,int FUN_0056C200
+src/map.cpp,2271,2323,20,18,audit_hit_0511,review_skip,ObjectClass * MapClass::Close_Object
+src/map.cpp,3201,3217,16,10,audit_hit_0512,review_skip,bool MapClass::Base_Region
+src/map.cpp,6383,6410,25,17,audit_hit_0513,review_skip,CellClass * MapClass::Get_Local_Grid_Cell
+src/map.cpp,6445,6469,19,8,audit_hit_0514,review_skip,int MapClass::Cell_To_Local_Sector_Index
+src/map.cpp,6472,6495,17,11,audit_hit_0515,review_skip,Cell MapClass::Local_Sector_Index_To_Cell
+src/map.cpp,6498,6503,5,4,audit_hit_0516,review_skip,bool MapClass::Is_Tile_Shore
+src/map.cpp,7040,7065,23,12,audit_hit_0517,review_skip,int MapClass::Straight_Shore_Length
+src/map.cpp,9702,9737,33,22,audit_hit_0518,review_skip,int MapClass::Find_Largest_Water_Zone
+src/map.cpp,9740,9770,31,23,audit_hit_0519,review_skip,void MapClass::Find_Water_Cells_Around
+src/map.cpp,9773,9790,18,12,audit_hit_0520,review_skip,bool MapClass::Is_Area_Shore_Or_Water
+src/map.cpp,10141,10171,28,19,audit_hit_0521,review_skip,void MapClass::Initialize_Wall_Ownership
+src/map.cpp,10174,10239,55,44,audit_hit_0522,review_skip,bool MapClass::Rebuild_Shores_At
+src/map.cpp,10241,10245,5,4,audit_hit_0523,review_skip,static inline void Init_Fill_Cells
+src/map.cpp,10248,10302,47,33,audit_hit_0524,review_skip,void MapClass::Mark_Fill_Area
+src/map.cpp,10305,10357,44,34,audit_hit_0525,review_skip,bool MapClass::Rebuild_Cliffs_At
+src/map.cpp,10572,10580,9,7,audit_hit_0526,review_skip,void MapClass::Deinit_Fog_System
+src/map.cpp,11010,11094,70,32,audit_hit_0527,review_skip,bool MapClass::Check_Map_Integrity
+src/mapgen.cpp,234,237,4,3,audit_hit_0528,review_skip,int FUN_0058B7E0
+src/mapgen.cpp,240,243,4,3,audit_hit_0529,review_skip,int FUN_0058B7F0
+src/mapgen.cpp,246,249,4,3,audit_hit_0530,review_skip,int FUN_0058B800
+src/mapgen.cpp,252,255,4,3,audit_hit_0531,review_skip,int FUN_0058B810
+src/mapgen.cpp,354,357,4,3,audit_hit_0532,review_skip,bool Is_Not_Inland_Or_Mountain_Map
+src/mapgen.cpp,366,369,4,3,audit_hit_0533,review_skip,bool Is_Mountain_Or_Inland_Map
+src/mapgen.cpp,372,375,4,3,audit_hit_0534,review_skip,bool FUN_0058BD60
+src/mapgen.cpp,495,498,4,3,audit_hit_0535,review_skip,bool MapRegionClass::CellData::Is_Interior
+src/mapgen.cpp,507,510,4,3,audit_hit_0536,review_skip,void MapRegionClass::CellData::Clear_Inviolate
+src/mapgen.cpp,513,519,7,5,audit_hit_0537,review_skip,void MapRegionClass::CellData::Clear_Inviolates
+src/mapgen.cpp,564,576,13,7,audit_hit_0538,review_skip,Cell MapRegionClass::Pick_Random_Clear_Cell
+src/mapgen.cpp,579,591,13,9,audit_hit_0539,review_skip,Cell MapRegionClass::Pick_Random_Clear_Interior_Cell
+src/mapgen.cpp,594,611,18,10,audit_hit_0540,review_skip,Cell MapRegionClass::Pick_Random_Clear_Cell_In_Zone
+src/mapgen.cpp,817,835,18,13,audit_hit_0541,review_skip,void MapRegionClass::Clear_Cells
+src/mapgen.cpp,838,881,38,25,audit_hit_0542,review_skip,void MapRegionClass::Reassign_Border_Cells
+src/mapgen.cpp,1357,1374,16,11,audit_hit_0543,review_skip,void MapRegionClass::Mark_Interior_Cells
+src/mapgen.cpp,2318,2370,47,34,audit_hit_0544,review_skip,bool MapRegionClass::Build_Corner_Ramp_SE
+src/mapgen.cpp,3697,3708,12,11,audit_hit_0545,review_skip,void MapSeedClass::Randomize
+src/mapgen.cpp,3964,3967,4,2,audit_hit_0546,review_skip,bool MapSeedClass::Delete
+src/mapgen.cpp,5744,5754,11,8,audit_hit_0547,review_skip,void MapGeneratorClass::Set_Height_Of_ID
+src/mapgen.cpp,5757,5767,11,8,audit_hit_0548,review_skip,void MapGeneratorClass::Increase_Height_Of_ID
+src/mapgen.cpp,6421,6432,12,9,audit_hit_0549,review_skip,void MapGeneratorClass::Increase_Height_Except_ID
+src/mapgen.cpp,7930,7948,17,11,audit_hit_0550,review_skip,bool MapGeneratorClass::Is_Area_Cliff_Free
+src/mapgen.cpp,8248,8272,25,16,audit_hit_0551,review_skip,bool MapGeneratorClass::Can_Place_Tile
+src/mapgen.cpp,8275,8295,21,13,audit_hit_0552,review_skip,void MapGeneratorClass::Remove_Tile
+src/mapgen.cpp,8298,8316,19,12,audit_hit_0553,review_skip,void MapGeneratorClass::Mark_Tile
+src/mapgen.cpp,8319,8354,32,16,audit_hit_0554,review_skip,void MapGeneratorClass::Generate_Rural_Areas
+src/mapgen.cpp,8357,8467,99,34,audit_hit_0555,review_skip,void MapGeneratorClass::Generate_Rural_Buildings
+src/mapgen.cpp,8470,8525,49,26,audit_hit_0556,review_skip,void MapGeneratorClass::Generate_Rural_Units
+src/mapgen.cpp,8599,8602,4,3,audit_hit_0557,review_skip,static inline bool Road_Tile_Set
+src/mapgen.cpp,8605,8739,124,73,audit_hit_0558,review_skip,bool MapGeneratorClass::Generate_Rural_Roads
+src/mapgen.cpp,8742,8792,51,32,audit_hit_0559,review_skip,bool MapGeneratorClass::Find_Dirt_Road_Tile
+src/mapgen.cpp,8795,8843,44,28,audit_hit_0560,review_skip,void MapGeneratorClass::Generate_Lights
+src/mapgen.cpp,8929,8933,5,4,audit_hit_0561,review_skip,DirtRoadLink::DirtRoadLink
+src/mapgen.cpp,8936,8943,8,7,audit_hit_0562,review_skip,DirtRoadNode::DirtRoadNode
+src/mapgen.cpp,8946,8953,8,5,audit_hit_0563,review_skip,DirtRoadNode::DirtRoadNode
+src/mapgen.cpp,8956,8963,8,7,audit_hit_0564,review_skip,DirtRoadNode::DirtRoadNode
+src/mapgen.cpp,9140,9149,10,7,audit_hit_0565,review_skip,int Dirt_Road_Tile_Index
+src/mapgen.cpp,9152,9161,10,4,audit_hit_0566,review_skip,void Init_Dirt_Roads
+src/mapsel.cpp,318,321,4,3,audit_hit_0567,review_skip,const char * MapSelect::Process_Input
+src/mapsel.cpp,324,333,9,6,audit_hit_0568,review_skip,void MapSelect::Play_Sound
+src/mapsel.cpp,336,340,5,4,audit_hit_0569,review_skip,void MapSelect::Queue_Voice
+src/mapsel.cpp,343,345,3,2,audit_hit_0570,keep,void MapSelect::Start_Voice
+src/mapsel.cpp,348,350,3,2,audit_hit_0571,review_skip,void MapSelect::Stop_Voice
+src/matrix3d.cpp,68,78,11,5,audit_hit_0572,review_skip,Matrix3D::Matrix3D 
+src/matrix3d.cpp,81,103,21,14,audit_hit_0573,review_skip,Matrix3D::Matrix3D 
+src/matrix3d.cpp,199,210,12,10,audit_hit_0574,review_skip,void Matrix3D::Scale
+src/matrix3d.cpp,237,242,6,5,audit_hit_0575,review_skip,void Matrix3D::Shear_YZ
+src/matrix3d.cpp,245,250,6,5,audit_hit_0576,review_skip,void Matrix3D::Shear_XY
+src/matrix3d.cpp,253,258,6,5,audit_hit_0577,review_skip,void Matrix3D::Shear_XZ
+src/matrix3d.cpp,261,286,22,9,audit_hit_0578,review_skip,void Matrix3D::Pre_Rotate_X
+src/matrix3d.cpp,289,313,22,9,audit_hit_0579,review_skip,void Matrix3D::Pre_Rotate_Y
+src/matrix3d.cpp,316,341,22,9,audit_hit_0580,review_skip,void Matrix3D::Pre_Rotate_Z
+src/matrix3d.cpp,366,381,13,10,audit_hit_0581,review_skip,void Matrix3D::Rotate_X
+src/matrix3d.cpp,406,421,13,10,audit_hit_0582,review_skip,void Matrix3D::Rotate_Y
+src/matrix3d.cpp,446,461,13,10,audit_hit_0583,review_skip,void Matrix3D::Rotate_Z
+src/matrix3d.cpp,464,468,5,4,audit_hit_0584,review_skip,float Matrix3D::Get_X_Val
+src/matrix3d.cpp,471,475,5,4,audit_hit_0585,review_skip,float Matrix3D::Get_Y_Val
+src/matrix3d.cpp,478,482,5,4,audit_hit_0586,review_skip,float Matrix3D::Get_Z_Val
+src/matrix3d.cpp,485,489,5,4,audit_hit_0587,review_skip,float Matrix3D::Get_X_Rotation
+src/matrix3d.cpp,499,503,5,4,audit_hit_0588,review_skip,float Matrix3D::Get_Z_Rotation
+src/matrix3d.cpp,516,552,31,17,audit_hit_0589,review_skip,void Matrix3D::Look_At
+src/matrix3d.cpp,555,608,41,28,audit_hit_0590,review_skip,void Matrix3D::Obj_Look_At
+src/mission.cpp,497,500,4,3,audit_hit_0591,review_skip,int MissionClass::Mission_Timer_Value
+src/mixfile.cpp,47,52,6,4,audit_hit_0592,review_skip,int __cdecl compfunc
+src/mixfile.cpp,115,124,9,5,audit_hit_0593,review_skip,bool MixFileClass::Free
+src/mixfile.cpp,248,265,16,9,audit_hit_0594,review_skip,MixFileClass * MixFileClass::Finder
+src/mixfile.cpp,280,287,8,4,audit_hit_0595,review_skip,void MixFileClass::Free
+src/modemhst.cpp,1023,1075,43,26,audit_hit_0596,review_skip,void ModemHost::SelectRandomMap
+src/motlib.cpp,122,129,8,5,audit_hit_0597,review_skip,void Debug_Window_Show_Or_Defer
+src/motlib.cpp,155,161,7,4,audit_hit_0598,review_skip,int Debug_Window_Is_Shown
+src/motlib.cpp,433,435,3,2,audit_hit_0599,review_skip,void FUN_005BCC20
+src/motlib.cpp,451,457,7,3,audit_hit_0600,review_skip,void DebugPage::Set_Window
+src/motlib.cpp,473,476,4,3,audit_hit_0601,review_skip,bool DebugPage::Is_Dirty
+src/motlib.cpp,491,496,6,4,audit_hit_0602,review_skip,void DebugPage::Set_Pad
+src/motlib.cpp,499,513,15,10,audit_hit_0603,review_skip,void DebugPage::Fill
+src/motlib.cpp,516,544,29,21,audit_hit_0604,review_skip,void DebugPage::Scroll_Vertical
+src/motlib.cpp,547,575,29,21,audit_hit_0605,review_skip,void DebugPage::Scroll_Horizontal
+src/motlib.cpp,619,630,12,7,audit_hit_0606,review_skip,void __cdecl Printf
+src/motlib.cpp,633,641,9,7,audit_hit_0607,review_skip,void DebugPage::Print_At
+src/motlib.cpp,644,654,11,8,audit_hit_0608,review_skip,void DebugPage::Print_At
+src/motlib.cpp,723,729,7,5,audit_hit_0609,review_skip,MotionLibrary::MotionLibrary
+src/movie.cpp,89,96,8,5,audit_hit_0610,review_skip,void Rebuild_Interpolated_Palette
+src/movie.cpp,99,102,4,3,audit_hit_0611,review_skip,void Play_Movie
+src/movie.cpp,188,201,14,12,audit_hit_0612,review_skip,void __fastcall Play_Movie_Simple
+src/movie.cpp,215,226,12,9,audit_hit_0613,review_skip,void __fastcall Play_Ingame_Movie
+src/movie.cpp,286,289,4,3,audit_hit_0614,review_skip,bool Has_Ingame_Movies
+src/movies.cpp,464,467,4,3,audit_hit_0615,review_skip,bool Movie_Is_Playing
+src/movies.cpp,470,477,8,4,audit_hit_0616,review_skip,void Movie_Pause
+src/movies.cpp,480,487,8,4,audit_hit_0617,review_skip,void Movie_Resume
+src/mpcoop.cpp,102,124,23,14,audit_hit_0618,review_skip,int __fastcall Map_Player_Count
+src/mpcoop.cpp,1065,1094,30,16,audit_hit_0619,review_skip,int MPCooperative::FUN_005C34F0
+src/mpcoop.cpp,1097,1126,30,16,audit_hit_0620,review_skip,int MPCooperative::FUN_005C35F0
+src/mpmath.cpp,29,32,4,3,audit_hit_0621,review_skip,unsigned short const * XMP_Fetch_Prime_Table
+src/mpmath.cpp,35,38,4,3,audit_hit_0622,review_skip,int XMP_Fetch_Prime_Size
+src/mpmath.cpp,102,115,14,7,audit_hit_0623,review_skip,unsigned XMP_Encode
+src/mpmath.cpp,154,165,12,8,audit_hit_0624,review_skip,void XMP_Unsigned_Decode
+src/mpmath.cpp,209,214,6,3,audit_hit_0625,review_skip,void XMP_Abs
+src/mpmath.cpp,305,315,11,7,audit_hit_0626,review_skip,bool XMP_Rotate_Left
+src/mpmath.cpp,350,360,11,7,audit_hit_0627,review_skip,int XMP_Count_Bytes
+src/mpmath.cpp,384,396,12,8,audit_hit_0628,review_skip,bool XMP_Add
+src/mpmath.cpp,399,411,12,8,audit_hit_0629,review_skip,bool XMP_Add_Int
+src/mpmath.cpp,432,447,14,7,audit_hit_0630,review_skip,bool XMP_Sub_Int
+src/mpmath.cpp,450,476,24,14,audit_hit_0631,review_skip,int XMP_Unsigned_Mult
+src/mpmath.cpp,479,492,14,7,audit_hit_0632,review_skip,int XMP_Unsigned_Mult_Int
+src/mpmath.cpp,495,519,24,10,audit_hit_0633,review_skip,int XMP_Signed_Mult_Int
+src/mpmath.cpp,522,551,29,15,audit_hit_0634,review_skip,int XMP_Signed_Mult
+src/mpmath.cpp,554,584,27,14,audit_hit_0635,review_skip,unsigned short XMP_Unsigned_Div_Int
+src/mpmath.cpp,587,619,29,19,audit_hit_0636,review_skip,int XMP_Unsigned_Div
+src/mpmath.cpp,622,650,25,18,audit_hit_0637,review_skip,void XMP_Signed_Div
+src/mpmath.cpp,653,676,20,13,audit_hit_0638,review_skip,void XMP_Inverse_A_Mod_B
+src/mpmath.cpp,712,763,43,26,audit_hit_0639,review_skip,void XMP_Decode_ASCII
+src/mpmath.cpp,977,985,9,7,audit_hit_0640,review_skip,void memrev
+src/mpmath.cpp,996,1003,7,6,audit_hit_0641,review_skip,bool XMP_Is_Small_Prime
+src/mpmath.cpp,1006,1014,8,5,audit_hit_0642,review_skip,bool XMP_Small_Divisors_Test
+src/mpmath.cpp,1017,1033,15,9,audit_hit_0643,review_skip,bool XMP_Fermat_Test
+src/mpmath.cpp,1036,1081,41,20,audit_hit_0644,review_skip,bool XMP_Rabin_Miller_Test
+src/mpmath.cpp,1084,1094,9,7,audit_hit_0645,review_skip,void XMP_Randomize
+src/mpmath.cpp,1097,1106,10,7,audit_hit_0646,review_skip,void XMP_Randomize
+src/mpmath.cpp,1109,1120,8,7,audit_hit_0647,review_skip,bool XMP_Is_Prime
+src/mpobserver.cpp,52,55,4,3,audit_hit_0648,review_skip,Megawealth::Megawealth
+src/mpobserver.cpp,58,60,3,2,audit_hit_0649,review_skip,Megawealth::~Megawealth
+src/mpobserver.cpp,63,67,5,4,audit_hit_0650,review_skip,bool Megawealth::vt_entry_8C
+src/mpsiegeteam.cpp,58,66,9,6,audit_hit_0651,review_skip,bool __stdcall Siege_Only_Spectators_Remain
+src/msanim.cpp,518,540,23,20,audit_hit_0652,review_skip,MSVQAnim::MSVQAnim
+src/msanim.cpp,737,760,24,21,audit_hit_0653,review_skip,MSPrintAnim::MSPrintAnim
+src/msanim.cpp,763,781,16,12,audit_hit_0654,review_skip,void MSPrintAnim::Set_Dimensions
+src/msanim.cpp,844,871,24,17,audit_hit_0655,review_skip,int MSPrintAnim::Paginate
+src/msanim.cpp,874,943,58,44,audit_hit_0656,review_skip,bool MSPrintAnim::Advance
+src/msanim.cpp,946,983,36,29,audit_hit_0657,review_skip,void MSPrintAnim::Redraw
+src/msanim.cpp,986,1040,45,33,audit_hit_0658,review_skip,bool MSWordAnim::Advance
+src/msanim.cpp,1043,1046,4,3,audit_hit_0659,review_skip,Rect MSPrintAnim::Get_Rect
+src/msanim.cpp,1049,1054,6,4,audit_hit_0660,review_skip,void MSPrintAnim::Set_Transient
+src/msanim.cpp,1057,1060,4,3,audit_hit_0661,review_skip,bool MSPrintAnim::Has_Finished
+src/msanim.cpp,1063,1071,9,5,audit_hit_0662,review_skip,int MSPrintAnim::Get_Line_Width
+src/msanim.cpp,1074,1095,20,10,audit_hit_0663,review_skip,void MSWordAnim::Redraw
+src/mschoice.cpp,226,240,15,13,audit_hit_0664,review_skip,MSSfxEntry * MapChoice::Find_Sound
+src/mschoice.cpp,369,383,15,12,audit_hit_0665,review_skip,MapSelection * MapStage::Find_Selection_By_Name
+src/mschoice.cpp,386,394,9,6,audit_hit_0666,review_skip,Wstring MapStage::Find_Selection_By_Index
+src/msengine.cpp,277,303,17,11,audit_hit_0667,review_skip,void MSEngine::Blit_Rect
+src/msengine.cpp,360,371,10,5,audit_hit_0668,review_skip,bool MSEngine::Add_Sound_Effect
+src/msengine.cpp,374,387,13,7,audit_hit_0669,review_skip,void MSEngine::Play_Sound_Effect
+src/msfont.cpp,146,176,23,13,audit_hit_0670,review_skip,void MSFont::Get_String_Rect
+src/msglist.cpp,270,285,14,7,audit_hit_0671,review_skip,wchar_t * MessageListClass::Get_Message
+src/msglist.cpp,288,303,14,6,audit_hit_0672,review_skip,TextLabelClass * MessageListClass::Get_Label
+src/msglist.cpp,379,382,4,3,audit_hit_0673,review_skip,void MessageListClass::Set_Edit_Focus 
+src/msglist.cpp,385,392,8,5,audit_hit_0674,review_skip,bool MessageListClass::Has_Edit_Focus 
+src/msglist.cpp,474,479,6,4,audit_hit_0675,review_skip,void MessageListClass::Set_Edit_Color
+src/msgloop.cpp,137,148,11,7,audit_hit_0676,review_skip,HWND Get_Modeless_Dialog_From_Name
+src/msgloop.cpp,151,154,4,3,audit_hit_0677,review_skip,void Add_Accelerator
+src/msgloop.cpp,157,165,9,5,audit_hit_0678,review_skip,void Remove_Accelerator
+src/mssfx.cpp,14,22,9,6,audit_hit_0679,review_skip,MSSfx::MSSfx
+src/mssfx.cpp,33,35,3,2,audit_hit_0680,review_skip,void MSSfx::Play
+src/mstimer.cpp,31,34,4,2,audit_hit_0681,review_skip,MillisecondSystemTimerClass::operator int 
+src/multiplayer.cpp,187,200,14,11,audit_hit_0682,review_skip,void __fastcall Fill_Game_Mode_Combo
+src/multiplayerteam.cpp,77,86,10,4,audit_hit_0683,review_skip,int MultiplayerTeam::CountMembers
+src/netdlg.cpp,201,215,12,7,audit_hit_0684,review_skip,unsigned int Compute_Name_CRC
+src/netdlg.cpp,234,244,10,7,audit_hit_0685,review_skip,void Clear_Listbox
+src/netshare.cpp,518,527,10,7,audit_hit_0686,review_skip,void __fastcall FUN_005E2F20
+src/nullconn.cpp,86,89,4,3,audit_hit_0687,review_skip,int NullModemConnClass::Packet_Overhead_Size 
+src/nulldlg.cpp,88,265,145,77,audit_hit_0688,review_skip,GameType Select_Serial_Dialog
+src/nulldlg.cpp,305,332,24,14,audit_hit_0689,review_skip,void Select_Serial_On_INITDIALOG
+src/nulldlg.cpp,377,526,114,68,audit_hit_0690,review_skip,static int Test_Null_Modem
+src/nullmgr.cpp,310,385,62,30,audit_hit_0691,review_skip,DetectPortType NullModemClass::Detect_Port
+src/nullmgr.cpp,594,613,18,8,audit_hit_0692,review_skip,void * NullModemClass::Oldest_Send
+src/object.cpp,1303,1306,4,3,audit_hit_0693,review_skip,bool ObjectClass::Is_Green_HP
+src/object.cpp,1425,1428,4,3,audit_hit_0694,review_skip,bool ObjectClass::operator < 
+src/object.cpp,1431,1434,4,3,audit_hit_0695,review_skip,bool ObjectClass::operator > 
+src/object.cpp,1588,1618,28,18,audit_hit_0696,review_skip,Rect Vector_Rect
+src/objtype.cpp,1019,1027,9,6,audit_hit_0697,review_skip,ObjectTypeClass const * ObjectTypeClass::From_Name
+src/options.cpp,508,511,4,3,audit_hit_0698,review_skip,int OptionsClass::Normalize_Volume
+src/overtype.cpp,117,127,11,7,audit_hit_0699,review_skip,OverlayType OverlayTypeClass::From_Name
+src/ownrdraw.cpp,1680,1683,4,3,audit_hit_0700,review_skip,bool FUN_00603DF0
+src/ownrdraw.cpp,1686,1689,4,2,audit_hit_0701,review_skip,LRESULT FUN_00603E10
+src/ownrdraw.cpp,3172,3175,4,2,audit_hit_0702,review_skip,BOOL FUN_006071C0
+src/ownrdraw.cpp,3178,3181,4,2,audit_hit_0703,review_skip,BOOL FUN_006071D0
+src/ownrdraw.cpp,3739,3746,7,5,audit_hit_0704,review_skip,void FUN_006084A0
+src/ownrdraw.cpp,5123,5130,8,4,audit_hit_0705,review_skip,unsigned char __fastcall FUN_0060C8D0
+src/ownrdraw.cpp,5144,5150,7,5,audit_hit_0706,review_skip,void __fastcall FUN_0060C9D0
+src/ownrdraw.cpp,5153,5159,7,5,audit_hit_0707,review_skip,void __fastcall FUN_0060CA30
+src/ownrdraw.cpp,5162,5169,8,4,audit_hit_0708,review_skip,unsigned char __fastcall FUN_0060CA90
+src/ownrdraw.cpp,5223,5230,8,4,audit_hit_0709,review_skip,unsigned char __fastcall FUN_0060CD50
+src/ownrdraw.cpp,5828,5833,6,5,audit_hit_0710,review_skip,BOOL __fastcall ODCleanupDicts
+src/ownrdraw.cpp,5897,5914,13,11,audit_hit_0711,review_skip,bool OwnerDraw::Start_Tooltip
+src/ownrdraw.cpp,10567,10571,5,4,audit_hit_0712,review_skip,COLORREF ODPixelToPaletteColor
+src/ownrdraw.cpp,10641,10678,30,17,audit_hit_0713,review_skip,void ODDrawButtonRect
+src/ownrdraw.cpp,10731,10756,23,7,audit_hit_0714,review_skip,float ODCalcTextRemapFactor
+src/ownrdraw.cpp,11011,11036,22,15,audit_hit_0715,review_skip,void ODDrawBitsStrand
+src/ownrdraw.cpp,11668,11677,10,6,audit_hit_0716,review_skip,int OwnerDraw::Capture_Mouse
+src/ownrdraw.cpp,11971,12006,29,11,audit_hit_0717,review_skip,int OwnerDraw::Move_Dialog
+src/ownrdraw.cpp,12187,12198,12,11,audit_hit_0718,review_skip,OwnerDraw::WinData::WinData
+src/packet.cpp,118,125,8,6,audit_hit_0719,review_skip,bool PacketClass::Get_Field
+src/packet.cpp,138,145,8,6,audit_hit_0720,review_skip,bool PacketClass::Get_Field
+src/packet.cpp,148,155,8,6,audit_hit_0721,review_skip,bool PacketClass::Get_Field
+src/packet.cpp,158,165,8,6,audit_hit_0722,review_skip,bool PacketClass::Get_Field
+src/packet.cpp,168,175,8,6,audit_hit_0723,review_skip,bool PacketClass::Get_Field
+src/palette.cpp,31,35,5,4,audit_hit_0724,review_skip,bool PaletteClass::operator == 
+src/palette.cpp,47,52,6,4,audit_hit_0725,review_skip,void PaletteClass::Adjust
+src/palette.cpp,63,70,8,5,audit_hit_0726,review_skip,void PaletteClass::Partial_Adjust
+src/palette.cpp,73,80,8,5,audit_hit_0727,review_skip,void PaletteClass::Partial_Adjust
+src/palette.cpp,319,331,11,8,audit_hit_0728,review_skip,DynamicVectorClass<ColorScheme *> *Next
+src/palette.cpp,337,350,12,8,audit_hit_0729,review_skip,int __fastcall Palette_Scheme_Count
+src/palette.cpp,362,365,4,3,audit_hit_0730,review_skip,void SchemeLibrary_Create
+src/particle.cpp,694,697,4,3,audit_hit_0731,review_skip,int Approximate_Distance
+src/phoneed.cpp,104,144,23,16,audit_hit_0732,review_skip,bool PhoneEdit::Dialog
+src/phoneed.cpp,251,287,31,24,audit_hit_0733,review_skip,bool PhoneEdit::Dial
+src/phoneed.cpp,290,359,56,40,audit_hit_0734,review_skip,void PhoneEdit::Build_Phone_Listbox
+src/phoneed.cpp,362,376,14,10,audit_hit_0735,review_skip,void PhoneEdit::Select
+src/phoneed.cpp,379,420,37,28,audit_hit_0736,review_skip,void PhoneEdit::Add
+src/phoneed.cpp,423,461,33,21,audit_hit_0737,review_skip,void PhoneEdit::Edit
+src/phoneed.cpp,464,487,20,13,audit_hit_0738,review_skip,void PhoneEdit::Delete
+src/phoneed.cpp,490,528,21,17,audit_hit_0739,review_skip,bool PhoneEntryEdit::Dialog
+src/phoneed.cpp,621,662,37,27,audit_hit_0740,review_skip,void PhoneEntryEdit::Save
+src/phoneed.cpp,665,692,24,17,audit_hit_0741,review_skip,void PhoneEntryEdit::Init
+src/phoneed.cpp,695,710,12,7,audit_hit_0742,review_skip,int __cdecl Phone_Compare
+src/pixelfx.cpp,37,40,4,3,audit_hit_0743,review_skip,PixelFXClass::PixelFXClass
+src/pixelfx.cpp,76,80,5,4,audit_hit_0744,review_skip,void PixelFXClass::Set_Offset
+src/pk.cpp,11,16,6,5,audit_hit_0745,review_skip,PKey::PKey
+src/pk.cpp,19,25,7,5,audit_hit_0746,review_skip,int PKey::Encode_Modulus
+src/pk.cpp,28,34,7,5,audit_hit_0747,review_skip,int PKey::Encode_Exponent
+src/pk.cpp,50,80,25,19,audit_hit_0748,review_skip,void PKey::Generate
+src/pkpipe.cpp,11,20,10,8,audit_hit_0749,review_skip,PKPipe::PKPipe
+src/pkpipe.cpp,23,41,18,13,audit_hit_0750,review_skip,void PKPipe::Put_To
+src/pkpipe.cpp,44,58,14,9,audit_hit_0751,review_skip,void PKPipe::Key
+src/pkpipe.cpp,61,100,32,25,audit_hit_0752,review_skip,int PKPipe::Put
+src/pkpipe.cpp,103,107,5,4,audit_hit_0753,review_skip,int PKPipe::Encrypted_Key_Length
+src/pkpipe.cpp,110,114,5,4,audit_hit_0754,review_skip,int PKPipe::Plain_Key_Length
+src/planmgr.cpp,2474,2482,9,5,audit_hit_0755,review_skip,int __fastcall Planning_Count
+src/planmgr.cpp,2851,2854,4,3,audit_hit_0756,review_skip,void __fastcall FUN_0063B090
+src/planmgr.cpp,3204,3211,7,7,audit_hit_0757,review_skip,void __fastcall Planning_Fill_Node
+src/planmgr.cpp,3214,3219,6,5,audit_hit_0758,review_skip,int __fastcall FUN_0063CF10
+src/planmgr.cpp,3228,3233,6,5,audit_hit_0759,review_skip,int __fastcall Planning_Bright_Color
+src/planmgr.cpp,3302,3308,7,4,audit_hit_0760,review_skip,int __fastcall FUN_0063D500
+src/progress.cpp,163,173,8,6,audit_hit_0761,review_skip,void ProgressScreenClass::Free_Buffer
+src/progress.cpp,740,768,17,13,audit_hit_0762,review_skip,void ProgressScreenClass::Add_Progress_Percent
+src/psystype.cpp,162,168,7,5,audit_hit_0763,review_skip,const char * ParticleSystemTypeClass::Name_From
+src/ptype.cpp,197,203,7,5,audit_hit_0764,review_skip,const char * ParticleTypeClass::Name_From
+src/quarry.cpp,27,35,9,6,audit_hit_0765,review_skip,QuarryType Quarry_From_Name
+src/quarry.cpp,38,41,4,3,audit_hit_0766,review_skip,char const * Name_From_Quarry
+src/quat.cpp,79,96,14,11,audit_hit_0767,review_skip,Quaternion & Quaternion::Make_Closest
+src/quat.cpp,126,129,4,3,audit_hit_0768,review_skip,Quaternion operator / 
+src/quat.cpp,132,135,4,3,audit_hit_0769,review_skip,Quaternion Inverse
+src/quat.cpp,138,141,4,3,audit_hit_0770,review_skip,Quaternion Conjugate
+src/quat.cpp,143,157,13,8,audit_hit_0771,review_skip,static float project_to_sphere
+src/quat.cpp,160,187,28,13,audit_hit_0772,review_skip,Quaternion Trackball
+src/queue.cpp,293,296,4,3,audit_hit_0773,review_skip,void Queue_Ipx_Set
+src/queue.cpp,363,374,8,6,audit_hit_0774,review_skip,bool Queue_Mission
+src/queue.cpp,904,906,3,2,audit_hit_0775,keep,void Check_Mirror
+src/radar.cpp,534,536,3,2,audit_hit_0776,review_skip,void RadarClass::Noop
+src/radar.cpp,859,862,4,2,audit_hit_0777,review_skip,bool RadarClass::Cell_On_Radar
+src/radar.cpp,1478,1486,3,4,audit_hit_0778,review_skip,int RadarTrackingStruct::Hash_Old
+src/radar.cpp,1991,1994,4,3,audit_hit_0779,review_skip,bool RadarClass::Is_Radar_Active
+src/radbeam.cpp,227,230,4,3,audit_hit_0780,review_skip,unsigned char RadBeam::Is_Visible
+src/radsite.cpp,144,147,4,3,audit_hit_0781,review_skip,int RadSiteClass::GetSpread
+src/radsite.cpp,264,277,14,10,audit_hit_0782,review_skip,double RadSiteClass::GetRadLevelAt
+src/random.cpp,10,15,5,4,audit_hit_0783,review_skip,int RandomClass::operator 
+src/random.cpp,18,21,4,2,audit_hit_0784,review_skip,int RandomClass::operator
+src/random.cpp,104,107,4,2,audit_hit_0785,review_skip,int Random3Class::operator
+src/rc_ptr_base.cpp,14,19,6,4,audit_hit_0786,review_skip,rc_ptr_base::rc_ptr_base
+src/rc_ptr_base.cpp,49,54,6,5,audit_hit_0787,review_skip,rc_ptr_base::rc_ptr_base
+src/readline.cpp,16,20,5,4,audit_hit_0788,review_skip,int Read_Line
+src/reinf.cpp,69,72,4,3,audit_hit_0789,review_skip,bool FUN_0065D8D0
+src/reinf.cpp,501,504,4,3,audit_hit_0790,review_skip,bool Create_Special_Reinforcement
+src/reinf.cpp,537,585,43,31,audit_hit_0791,review_skip,int __fastcall Create_Paradrop_Planes
+src/revent.cpp,280,292,13,8,audit_hit_0792,review_skip,bool Try_Suppress_Radar_Event
+src/rgb.cpp,112,115,4,2,audit_hit_0793,review_skip,void RGBClass::Save
+src/rgb.cpp,118,121,4,2,audit_hit_0794,review_skip,void RGBClass::Load
+src/rle.cpp,59,80,20,14,audit_hit_0795,review_skip,int RLEEngine::Decompress
+src/rle.cpp,83,88,6,3,audit_hit_0796,review_skip,int RLEEngine::Line_Decompress
+src/rndstraw.cpp,35,42,8,3,audit_hit_0797,review_skip,int RandomStraw::Seed_Bits_Needed
+src/rndstraw.cpp,70,76,7,5,audit_hit_0798,review_skip,void RandomStraw::Seed_Short
+src/rndstraw.cpp,79,85,7,5,audit_hit_0799,review_skip,void RandomStraw::Seed_Long
+src/rocket2.cpp,170,189,20,10,audit_hit_0800,review_skip,char OwnerTalkClass::Mask_From_Address
+src/rocket2.cpp,481,491,10,7,audit_hit_0801,review_skip,void OwnerTalkClass::Send_Port_Blitz
+src/rules.cpp,2448,2457,10,7,audit_hit_0802,review_skip,bool RulesClass::Do_TeamTypes
+src/rules.cpp,4156,4159,4,3,audit_hit_0803,review_skip,DynamicVectorClass<VoxelAnimTypeClass const *> * Copy_Voxel_Vector
+src/rules.cpp,4161,4164,4,3,audit_hit_0804,review_skip,DynamicVectorClass<SmudgeTypeClass const *> * Copy_Smudge_Vector
+src/saveload.cpp,181,252,65,58,audit_hit_0805,review_skip,CRCEngine Object_CRCs
+src/saveload.cpp,1763,1765,3,2,audit_hit_0806,review_skip,void FUN_0067FDC0
+src/savever.cpp,114,118,5,3,audit_hit_0807,review_skip,void SaveVersionInfo::Set_Unknown_String
+src/savever.cpp,121,124,4,3,audit_hit_0808,review_skip,const char * SaveVersionInfo::Get_Unknown_String
+src/savever.cpp,127,131,5,3,audit_hit_0809,review_skip,void SaveVersionInfo::Set_Player_Name
+src/savever.cpp,134,137,4,3,audit_hit_0810,review_skip,const char * SaveVersionInfo::Get_Player_Name
+src/savever.cpp,147,150,4,3,audit_hit_0811,review_skip,const char * SaveVersionInfo::Get_Executable_Name
+src/savever.cpp,159,162,4,3,audit_hit_0812,review_skip,FILETIME SaveVersionInfo::Get_Start_Time
+src/savever.cpp,171,174,4,3,audit_hit_0813,review_skip,FILETIME SaveVersionInfo::Get_Play_Time
+src/savever.cpp,183,186,4,3,audit_hit_0814,review_skip,FILETIME SaveVersionInfo::Get_Last_Time
+src/scenario.cpp,3167,3174,8,6,audit_hit_0815,review_skip,bool ScenarioClass::Set_Global_To
+src/scenario.cpp,3187,3194,8,6,audit_hit_0816,review_skip,bool ScenarioClass::Fetch_Global_Value
+src/scenario.cpp,3197,3205,9,6,audit_hit_0817,review_skip,int ScenarioClass::Global_From_Name
+src/scenario.cpp,3237,3244,8,6,audit_hit_0818,review_skip,bool ScenarioClass::Set_Local_To
+src/scenario.cpp,3257,3264,8,6,audit_hit_0819,review_skip,bool ScenarioClass::Fetch_Local_Value
+src/scenario.cpp,3267,3275,9,6,audit_hit_0820,review_skip,int ScenarioClass::Local_From_Name
+src/scenario.cpp,3326,3335,10,4,audit_hit_0821,review_skip,int ScenarioClass::Used_Local_Count
+src/scenario.cpp,3338,3346,9,5,audit_hit_0822,review_skip,int ScenarioClass::First_Unused_Local
+src/scenario.cpp,3694,3722,21,9,audit_hit_0823,review_skip,int Adjust_To_CPU_Timing
+src/scenario.cpp,3725,3774,50,49,audit_hit_0824,review_skip,void ScenarioClass::Compute_CRC
+src/scenario.cpp,3868,3871,4,3,audit_hit_0825,review_skip,void ScenarioClass::Clear_Waypoint
+src/scenario.cpp,3880,3883,4,2,audit_hit_0826,review_skip,CellClass * ScenarioClass::Get_Waypoint_CellClass
+src/scenario.cpp,3886,3894,9,6,audit_hit_0827,review_skip,char const * ScenarioClass::First_Unused_Waypoint_Name
+src/scheme.cpp,83,112,23,18,audit_hit_0828,review_skip,ConvertClass *Build_Converter
+src/scheme.cpp,115,126,9,9,audit_hit_0829,review_skip,ColorScheme::ColorScheme
+src/scheme.cpp,188,191,4,3,audit_hit_0830,review_skip,bool ColorScheme::operator==
+src/scheme.cpp,194,197,4,3,audit_hit_0831,review_skip,bool ColorScheme::operator!=
+src/score.cpp,412,415,4,3,audit_hit_0832,review_skip,int ScoreClass::Alloc_Object
+src/score.cpp,418,423,6,4,audit_hit_0833,review_skip,bool ScoreClass::Score_Object_Not_Present
+src/score.cpp,426,465,33,22,audit_hit_0834,review_skip,void ScoreClass::Cycle_Wait_Click
+src/score.cpp,468,506,28,19,audit_hit_0835,review_skip,unsigned int ScoreClass::Do_Calc
+src/score.cpp,509,539,26,16,audit_hit_0836,review_skip,void ScoreClass::Do_Graphs
+src/score.cpp,542,641,80,59,audit_hit_0837,review_skip,void ScoreClass::Do_Graph
+src/score.cpp,644,658,11,8,audit_hit_0838,review_skip,void ScoreClass::Show_Credits
+src/score.cpp,661,683,17,12,audit_hit_0839,review_skip,void ScoreClass::Print_Minutes
+src/score.cpp,686,694,8,6,audit_hit_0840,review_skip,Rect ScoreClass::Count_Up_Print
+src/score.cpp,697,762,55,43,audit_hit_0841,review_skip,void ScoreClass::Input_Name
+src/score.cpp,765,791,22,16,audit_hit_0842,review_skip,void ScoreClass::Animate_Cursor
+src/score.cpp,797,829,21,16,audit_hit_0843,review_skip,void ScoreClass::Call_Back_Delay
+src/score.cpp,832,848,15,10,audit_hit_0844,review_skip,void ScoreClass::Animate_Score_Objs
+src/score.cpp,851,869,10,9,audit_hit_0845,review_skip,void ScoreClass::Draw
+src/score.cpp,872,892,17,10,audit_hit_0846,review_skip,void ScoreClass::Timing
+src/score.cpp,895,907,11,6,audit_hit_0847,review_skip,void ScoreClass::DoSound
+src/score.cpp,910,918,9,6,audit_hit_0848,review_skip,ScoreFontClass::ScoreFontClass
+src/score.cpp,921,929,9,5,audit_hit_0849,review_skip,ScoreFontClass::ScoreFontClass
+src/score.cpp,932,947,15,10,audit_hit_0850,review_skip,ScoreFontClass::~ScoreFontClass
+src/score.cpp,952,981,30,26,audit_hit_0851,review_skip,void ScoreFontClass::Load_Sounds
+src/score.cpp,984,992,9,4,audit_hit_0852,review_skip,int ScoreFontClass::String_Width
+src/score.cpp,994,999,6,4,audit_hit_0853,review_skip,static int Score_Glyph_Index
+src/score.cpp,1002,1016,11,7,audit_hit_0854,review_skip,int ScoreFontClass::Char_Width
+src/score.cpp,1019,1029,9,6,audit_hit_0855,review_skip,void ScoreFontClass::Print_Char
+src/score.cpp,1032,1063,29,9,audit_hit_0856,review_skip,void ScoreFontClass::Print_String
+src/score.cpp,1066,1081,16,15,audit_hit_0857,review_skip,ScoreFullFontClass::ScoreFullFontClass
+src/score.cpp,1084,1099,16,15,audit_hit_0858,review_skip,ScoreBigFontClass::ScoreBigFontClass
+src/score.cpp,1102,1109,8,6,audit_hit_0859,review_skip,ScoreTimeClass::ScoreTimeClass
+src/score.cpp,1112,1121,10,7,audit_hit_0860,review_skip,bool ScoreTimeClass::Update
+src/score.cpp,1124,1131,8,4,audit_hit_0861,review_skip,ScorePrintClass::ScorePrintClass
+src/score.cpp,1134,1180,38,24,audit_hit_0862,review_skip,bool ScorePrintClass::Update
+src/score.cpp,1183,1191,9,6,audit_hit_0863,review_skip,SfxEntry::SfxEntry
+src/score.cpp,1194,1199,6,4,audit_hit_0864,review_skip,SfxEntry::~SfxEntry
+src/score.cpp,1202,1208,7,4,audit_hit_0865,review_skip,ScoreAnimClass::ScoreAnimClass
+src/script.cpp,247,257,11,7,audit_hit_0866,review_skip,ScriptTypeClass * ScriptTypeClass::From_Name
+src/script.cpp,260,270,11,7,audit_hit_0867,review_skip,ScriptTypeClass * ScriptTypeClass::From_Given_Name
+src/serialed.cpp,92,127,22,12,audit_hit_0868,review_skip,bool SerialEdit::Dialog
+src/serialed.cpp,290,423,114,68,audit_hit_0869,review_skip,bool SerialEdit::Save
+src/serialed.cpp,426,467,33,25,audit_hit_0870,review_skip,void SerialEdit::Init
+src/serialed.cpp,470,565,83,47,audit_hit_0871,review_skip,void SerialEdit::Build_Port_Listbox
+src/serialed.cpp,568,613,37,19,audit_hit_0872,review_skip,void SerialEdit::Build_Baud_Rate_Listbox
+src/serialed.cpp,616,631,14,9,audit_hit_0873,review_skip,void SerialEdit::Build_Call_Wait_Listbox
+src/serialed.cpp,634,653,20,13,audit_hit_0874,review_skip,void SerialEdit::Build_Init_String_Listbox
+src/serialed.cpp,656,669,13,8,audit_hit_0875,review_skip,void SerialEdit::Set_Dial_Method
+src/serialed.cpp,672,688,17,14,audit_hit_0876,review_skip,void SerialEdit::Set_String
+src/serialed.cpp,691,754,52,23,audit_hit_0877,review_skip,void SerialEdit::Set_Port
+src/serialed.cpp,757,769,13,11,audit_hit_0878,review_skip,void SerialEdit::Set_Init_String
+src/serialed.cpp,772,792,20,14,audit_hit_0879,review_skip,void SerialEdit::Set_Custom_Port
+src/serialed.cpp,795,823,27,20,audit_hit_0880,review_skip,void SerialEdit::Add_Init_String
+src/serialed.cpp,826,846,20,13,audit_hit_0881,review_skip,void SerialEdit::Delete_Init_String
+src/session.cpp,396,398,3,2,audit_hit_0882,review_skip,void SessionClass::Init
+src/session.cpp,820,886,58,40,audit_hit_0883,review_skip,bool SessionClass::Log_To_File
+src/shapebtn.cpp,192,195,4,3,audit_hit_0884,review_skip,bool ShapeButtonClass::IsFlashing
+src/shapebtn.cpp,198,201,4,3,audit_hit_0885,review_skip,bool ShapeButtonClass::IsFlashOn
+src/shapipe.cpp,79,90,12,8,audit_hit_0886,review_skip,void __fastcall SHPUnloadFrom
+src/shastraw.cpp,12,23,11,8,audit_hit_0887,review_skip,int SHAStraw::Get
+src/shastraw.cpp,26,29,4,2,audit_hit_0888,review_skip,int SHAStraw::Result
+src/ship.cpp,1451,1453,3,2,audit_hit_0889,review_skip,void ShipLocomotionClass::Lay_Track
+src/sidebar.cpp,1526,1543,11,12,audit_hit_0890,review_skip,void SidebarClass::FUN_006A74A0
+src/sidebar.cpp,1560,1566,7,6,audit_hit_0891,review_skip,void SidebarClass::Start_Tab_Flash
+src/sidebar.cpp,1569,1572,4,2,audit_hit_0892,review_skip,void SidebarClass::Stop_Tab_Flash
+src/sidebar.cpp,4028,4036,9,7,audit_hit_0893,review_skip,bool SidebarClass::Page
+src/slider.cpp,24,49,24,20,audit_hit_0894,review_skip,SliderClass::SliderClass
+src/slider.cpp,52,62,11,8,audit_hit_0895,review_skip,SliderClass::~SliderClass
+src/slider.cpp,65,72,8,4,audit_hit_0896,review_skip,int SliderClass::Set_Maximum
+src/slider.cpp,75,81,7,6,audit_hit_0897,review_skip,void SliderClass::Set_Thumb_Size
+src/slider.cpp,84,93,9,5,audit_hit_0898,review_skip,int SliderClass::Set_Value
+src/slider.cpp,96,103,8,6,audit_hit_0899,review_skip,void SliderClass::Recalc_Thumb
+src/slider.cpp,106,140,33,18,audit_hit_0900,review_skip,int SliderClass::Action
+src/slider.cpp,143,149,7,5,audit_hit_0901,review_skip,int SliderClass::Bump
+src/slider.cpp,152,158,7,4,audit_hit_0902,review_skip,int SliderClass::Step
+src/slider.cpp,161,168,8,6,audit_hit_0903,review_skip,void SliderClass::Draw_Thumb
+src/slider.cpp,171,181,11,8,audit_hit_0904,review_skip,int SliderClass::Draw_Me
+src/slider.cpp,184,194,11,7,audit_hit_0905,review_skip,void SliderClass::Peer_To_Peer
+src/smartdeform.cpp,227,267,34,17,audit_hit_0906,review_skip,bool Can_Deform_Cell
+src/smartdeform.cpp,270,346,62,36,audit_hit_0907,review_skip,void Init_Deform_Grid
+src/smartdeform.cpp,412,566,124,88,audit_hit_0908,review_skip,bool Commit_Deform_Grid
+src/smartdeform.cpp,704,748,38,20,audit_hit_0909,review_skip,bool Deform_Cell
+src/smudge.cpp,97,99,3,2,audit_hit_0910,review_skip,void SmudgeClass::Disown
+src/spawnmanager.cpp,516,525,9,7,audit_hit_0911,review_skip,bool SpawnManagerClass::UpdateTarget
+src/sprite.cpp,77,244,143,72,audit_hit_0912,review_skip,void Scale_Rotate
+src/srfcache.cpp,19,24,6,5,audit_hit_0913,review_skip,int SurfaceCacheConvertPixel
+src/srfcache.cpp,27,40,13,8,audit_hit_0914,review_skip,void SurfaceCacheConvertPalette
+src/srfcache.cpp,259,269,11,8,audit_hit_0915,review_skip,void SurfaceCacheClass::Remove
+src/srfcache.cpp,338,341,4,3,audit_hit_0916,review_skip,bool SurfaceCacheClass::DrawNullsub
+src/srfcache.cpp,344,445,91,65,audit_hit_0917,review_skip,bool SurfaceCacheClass::DrawMasked
+src/startup.cpp,283,321,29,23,audit_hit_0918,review_skip,HRESULT UnregisterServer
+src/statbtn.cpp,26,42,16,12,audit_hit_0919,review_skip,StaticButtonClass::StaticButtonClass
+src/statbtn.cpp,45,50,6,5,audit_hit_0920,review_skip,StaticButtonClass::StaticButtonClass
+src/statbtn.cpp,53,58,6,4,audit_hit_0921,review_skip,StaticButtonClass::~StaticButtonClass
+src/statbtn.cpp,61,69,9,7,audit_hit_0922,review_skip,int StaticButtonClass::Draw_Me
+src/statbtn.cpp,72,94,21,16,audit_hit_0923,review_skip,void StaticButtonClass::Set_Text
+src/statbtn.cpp,97,109,12,8,audit_hit_0924,review_skip,void StaticButtonClass::Draw_Background
+src/statbtn.cpp,112,134,12,11,audit_hit_0925,review_skip,void StaticButtonClass::Draw_Text
+src/stbuffer.cpp,73,105,28,20,audit_hit_0926,review_skip,StaticBufferClass::Entry * StaticBufferClass::Add
+src/stimer.cpp,19,22,4,3,audit_hit_0927,review_skip,SystemTimerClass::operator int 
+src/storage.cpp,110,118,8,4,audit_hit_0928,review_skip,StorageClass StorageClass::operator+
+src/storage.cpp,131,139,8,4,audit_hit_0929,review_skip,StorageClass StorageClass::operator-
+src/super.cpp,93,104,12,10,audit_hit_0930,review_skip,void Init_006CAE00
+src/super.cpp,194,202,9,7,audit_hit_0931,review_skip,void SuperClass::CreateChronoAnim
+src/super.cpp,299,302,4,3,audit_hit_0932,review_skip,void SuperClass::SetReadiness
+src/super.cpp,324,379,3,3,audit_hit_0933,review_skip,bool SuperClass::Discharged
+src/suprtype.cpp,376,384,9,6,audit_hit_0934,review_skip,SuperWeaponTypeClass * SuperWeaponTypeClass::From_Action
+src/tab.cpp,124,127,4,3,audit_hit_0935,review_skip,int TabClass::Get_Command_Position
+src/tab.cpp,651,660,10,7,audit_hit_0936,review_skip,void __cdecl Free_Button_Shapes
+src/tactical.cpp,486,488,3,2,audit_hit_0937,review_skip,void Tactical_noop
+src/taction.cpp,1472,1475,4,3,audit_hit_0938,review_skip,bool TActionClass::TAction_CHANGE_ZOOM
+src/taction.cpp,2358,2375,18,10,audit_hit_0939,review_skip,void TActionClass::Set_Text
+src/taction.cpp,2378,2381,4,3,audit_hit_0940,review_skip,char * TActionClass::Get_Text
+src/tag.cpp,146,149,4,3,audit_hit_0941,review_skip,bool TagClass::Is_Marked_To_Delete
+src/tag.cpp,189,192,4,3,audit_hit_0942,review_skip,bool TagClass::Is_Allow_Win
+src/tag.cpp,304,308,5,4,audit_hit_0943,review_skip,void TagClass::Link
+src/tag.cpp,311,328,18,12,audit_hit_0944,review_skip,bool TagClass::Unlink
+src/tag.cpp,421,430,10,7,audit_hit_0945,review_skip,bool TagClass::Is_One_Of_A_Kind
+src/tagtype.cpp,94,102,9,6,audit_hit_0946,review_skip,bool TagTypeClass::Link
+src/tagtype.cpp,105,120,16,11,audit_hit_0947,review_skip,bool TagTypeClass::Unlink
+src/tagtype.cpp,273,283,11,8,audit_hit_0948,review_skip,bool TagTypeClass::Is_Linked
+src/target.cpp,95,103,9,5,audit_hit_0949,review_skip,TargetClass::TargetClass
+src/target.cpp,106,110,5,4,audit_hit_0950,review_skip,TargetClass::TargetClass
+src/target.cpp,113,119,7,5,audit_hit_0951,review_skip,AbstractTypeClass * xTargetClass::As_TypeClass
+src/target.cpp,122,128,7,5,audit_hit_0952,review_skip,TagClass * xTargetClass::As_Tag
+src/target.cpp,131,137,7,5,audit_hit_0953,review_skip,TagTypeClass * xTargetClass::As_TagType
+src/target.cpp,172,178,7,5,audit_hit_0954,review_skip,FootClass * xTargetClass::As_Foot
+src/target.cpp,181,187,7,5,audit_hit_0955,review_skip,TriggerClass * xTargetClass::As_Trigger
+src/target.cpp,190,196,7,5,audit_hit_0956,review_skip,HouseClass * xTargetClass::As_House
+src/target.cpp,199,205,7,5,audit_hit_0957,review_skip,TechnoTypeClass * xTargetClass::As_TechnoType
+src/target.cpp,208,214,7,5,audit_hit_0958,review_skip,TriggerTypeClass * xTargetClass::As_TriggerType
+src/target.cpp,217,223,7,5,audit_hit_0959,review_skip,TeamTypeClass * xTargetClass::As_TeamType
+src/target.cpp,226,232,7,5,audit_hit_0960,review_skip,TerrainClass * xTargetClass::As_Terrain
+src/target.cpp,235,241,7,5,audit_hit_0961,review_skip,BulletClass * xTargetClass::As_Bullet
+src/target.cpp,244,250,7,5,audit_hit_0962,review_skip,AnimClass * xTargetClass::As_Anim
+src/target.cpp,253,259,7,5,audit_hit_0963,review_skip,TeamClass * xTargetClass::As_Team
+src/target.cpp,262,268,7,5,audit_hit_0964,review_skip,InfantryClass * xTargetClass::As_Infantry
+src/target.cpp,271,277,7,5,audit_hit_0965,review_skip,UnitClass * xTargetClass::As_Unit
+src/target.cpp,289,295,7,5,audit_hit_0966,review_skip,AircraftClass * xTargetClass::As_Aircraft
+src/taskforc.cpp,80,90,10,8,audit_hit_0967,review_skip,TaskForceClass::TaskForceClass
+src/taskforc.cpp,93,105,12,9,audit_hit_0968,review_skip,TaskForceClass TaskForceClass::operator=
+src/taskforc.cpp,118,128,11,7,audit_hit_0969,review_skip,TaskForceClass * TaskForceClass::From_Name
+src/taskforc.cpp,131,141,11,7,audit_hit_0970,review_skip,TaskForceClass * TaskForceClass::From_Given_Name
+src/taskforc.cpp,235,243,9,6,audit_hit_0971,review_skip,bool TaskForceClass::Has_Only_Infantry
+src/team.cpp,2146,2154,9,6,audit_hit_0972,review_skip,void TeamClass::TMission_BERZERK
+src/team.cpp,2735,2751,16,11,audit_hit_0973,review_skip,void TeamClass::Team_Members
+src/team.cpp,3089,3099,11,5,audit_hit_0974,review_skip,bool TeamClass::Has_Ammo
+src/teamtype.cpp,66,83,16,9,audit_hit_0975,review_skip,int _ahtoi
+src/techno.cpp,5657,5677,21,12,audit_hit_0976,review_skip,int TechnoClass::Elevation_Bonus
+src/temporal.cpp,395,397,3,2,audit_hit_0977,review_skip,void TemporalClass::FUN_0071AD30
+src/tevent.cpp,762,765,4,3,audit_hit_0978,review_skip,void TEventClass::Set_Event_House
+src/textbtn.cpp,22,38,17,13,audit_hit_0979,review_skip,TextButtonClass::TextButtonClass
+src/textbtn.cpp,41,47,7,5,audit_hit_0980,review_skip,TextButtonClass::TextButtonClass
+src/textbtn.cpp,50,59,9,7,audit_hit_0981,review_skip,int TextButtonClass::Draw_Me
+src/textbtn.cpp,62,72,10,8,audit_hit_0982,review_skip,void TextButtonClass::Set_Text
+src/textbtn.cpp,75,96,18,10,audit_hit_0983,review_skip,void TextButtonClass::Draw_Background
+src/textbtn.cpp,99,134,25,17,audit_hit_0984,review_skip,void TextButtonClass::Draw_Text
+src/theme.cpp,346,350,5,3,audit_hit_0985,review_skip,void ThemeClass::Fade_Stream
+src/theme.cpp,379,388,10,7,audit_hit_0986,review_skip,void ThemeClass::Suspend
+src/theme.cpp,441,448,8,5,audit_hit_0987,review_skip,bool ThemeClass::IsNormal
+src/tmission.cpp,73,152,61,23,audit_hit_0988,review_skip,NeedType TeamMission_Needs
+src/tooltip.cpp,142,145,4,3,audit_hit_0989,review_skip,int ToolTipManager::Get_Timer_Delay
+src/tooltip.cpp,166,169,4,3,audit_hit_0990,review_skip,int ToolTipManager::Get_Lifetime
+src/tooltip.cpp,172,175,4,3,audit_hit_0991,review_skip,void ToolTipManager::Set_Lifetime
+src/tooltip.cpp,178,181,4,3,audit_hit_0992,review_skip,int ToolTipManager::Get_Count
+src/tooltip.cpp,365,368,4,3,audit_hit_0993,review_skip,void ToolTipManager::Hide
+src/trigger.cpp,93,99,7,5,audit_hit_0994,review_skip,bool TriggerClass::Is_Cross_Horizontal
+src/trigger.cpp,102,108,7,5,audit_hit_0995,review_skip,bool TriggerClass::Is_Cross_Vertical
+src/trigger.cpp,111,117,7,5,audit_hit_0996,review_skip,bool TriggerClass::Is_Enters_Zone
+src/trigger.cpp,120,126,7,5,audit_hit_0997,review_skip,bool TriggerClass::Is_Allow_Win
+src/trigger.cpp,129,135,7,5,audit_hit_0998,review_skip,bool TriggerClass::Is_Linked_To_Global
+src/trigger.cpp,263,275,11,6,audit_hit_0999,review_skip,TriggerClass * Find_Or_Make
+src/trigger.cpp,403,406,4,3,audit_hit_1000,review_skip,void TriggerClass::Set_House
+src/trigtype.cpp,224,234,11,7,audit_hit_1001,review_skip,TriggerTypeClass * TriggerTypeClass::From_Name
+src/trigtype.cpp,238,246,9,6,audit_hit_1002,review_skip,PersistentType Persistence_From_Name
+src/trigtype.cpp,249,252,4,3,audit_hit_1003,review_skip,char const * Name_From_Persistence
+src/trigtype.cpp,463,481,18,10,audit_hit_1004,review_skip,bool TriggerTypeClass::Delete_Action
+src/trigtype.cpp,484,502,18,10,audit_hit_1005,review_skip,bool TriggerTypeClass::Delete_Event
+src/tube.cpp,190,207,15,10,audit_hit_1006,review_skip,bool TubeClass::Not_In_Tube
+src/tube.cpp,210,218,8,6,audit_hit_1007,review_skip,void TubeClass::Add_Direction
+src/txtlabel2.cpp,100,103,4,3,audit_hit_1008,review_skip,void __fastcall Assign_Point
+src/txtlabel2.cpp,356,359,4,3,audit_hit_1009,review_skip,PaletteClass * FUN_0072AFE0
+src/txtlabel2.cpp,368,371,4,3,audit_hit_1010,review_skip,PaletteClass * FUN_0072B000
+src/txtlabel2.cpp,380,383,4,3,audit_hit_1011,review_skip,PaletteClass * FUN_0072B020
+src/txtlabel2.cpp,392,395,4,3,audit_hit_1012,review_skip,PaletteClass * FUN_0072B040
+src/txtlabel2.cpp,522,525,4,3,audit_hit_1013,review_skip,PaletteClass * FUN_0072B330
+src/txtlabel2.cpp,534,537,4,3,audit_hit_1014,review_skip,PaletteClass * FUN_0072B350
+src/txtlabel2.cpp,546,549,4,3,audit_hit_1015,review_skip,PaletteClass * FUN_0072B370
+src/txtlabel2.cpp,621,624,4,3,audit_hit_1016,review_skip,PaletteClass * FUN_0072B4F0
+src/txtlabel2.cpp,633,636,4,3,audit_hit_1017,review_skip,PaletteClass * FUN_0072B510
+src/txtlabel2.cpp,786,789,4,3,audit_hit_1018,review_skip,bool FUN_0072B9B0
+src/txtlabel2.cpp,792,795,4,3,audit_hit_1019,review_skip,PaletteClass * FUN_0072B9C0
+src/txtlabel2.cpp,877,880,4,3,audit_hit_1020,review_skip,bool FUN_0072BB90
+src/txtlabel2.cpp,883,886,4,3,audit_hit_1021,review_skip,PaletteClass * FUN_0072BBA0
+src/txtlabel2.cpp,968,971,4,3,audit_hit_1022,review_skip,bool FUN_0072BD70
+src/txtlabel2.cpp,974,977,4,3,audit_hit_1023,review_skip,PaletteClass * FUN_0072BD80
+src/txtlabel2.cpp,1059,1062,4,3,audit_hit_1024,review_skip,bool FUN_0072BF50
+src/txtlabel2.cpp,1065,1068,4,3,audit_hit_1025,review_skip,PaletteClass * FUN_0072BF60
+src/txtlabel2.cpp,1150,1153,4,3,audit_hit_1026,review_skip,bool FUN_0072C130
+src/txtlabel2.cpp,1156,1159,4,3,audit_hit_1027,review_skip,PaletteClass * FUN_0072C140
+src/txtlabel2.cpp,1241,1244,4,3,audit_hit_1028,review_skip,bool FUN_0072C310
+src/txtlabel2.cpp,1247,1250,4,3,audit_hit_1029,review_skip,PaletteClass * FUN_0072C320
+src/txtlabel2.cpp,1332,1335,4,3,audit_hit_1030,review_skip,bool FUN_0072C4F0
+src/txtlabel2.cpp,1338,1341,4,3,audit_hit_1031,review_skip,PaletteClass * FUN_0072C500
+src/txtlabel2.cpp,1423,1426,4,3,audit_hit_1032,review_skip,bool FUN_0072C6D0
+src/txtlabel2.cpp,1429,1432,4,3,audit_hit_1033,review_skip,PaletteClass * FUN_0072C6E0
+src/txtlabel2.cpp,1514,1517,4,3,audit_hit_1034,review_skip,bool FUN_0072C8B0
+src/txtlabel2.cpp,1520,1523,4,3,audit_hit_1035,review_skip,PaletteClass * FUN_0072C8C0
+src/txtlabel2.cpp,1605,1608,4,3,audit_hit_1036,review_skip,bool FUN_0072CA90
+src/txtlabel2.cpp,1611,1614,4,3,audit_hit_1037,review_skip,PaletteClass * FUN_0072CAA0
+src/txtlabel2.cpp,1683,1690,8,5,audit_hit_1038,review_skip,void FUN_0072CBE0
+src/txtlabel2.cpp,1693,1696,4,3,audit_hit_1039,review_skip,bool FUN_0072CC60
+src/txtlabel2.cpp,1699,1702,4,3,audit_hit_1040,review_skip,PaletteClass * FUN_0072CC70
+src/txtlabel2.cpp,1723,1732,10,5,audit_hit_1041,review_skip,void FUN_0072CCD0
+src/txtlabel2.cpp,1735,1745,11,8,audit_hit_1042,review_skip,void FUN_0072CD20
+src/txtlabel2.cpp,1781,1784,4,3,audit_hit_1043,review_skip,bool FUN_0072CE30
+src/txtlabel2.cpp,1787,1790,4,3,audit_hit_1044,review_skip,PaletteClass * FUN_0072CE40
+src/txtlabel2.cpp,1871,1874,4,3,audit_hit_1045,review_skip,bool FUN_0072D010
+src/txtlabel2.cpp,1877,1880,4,3,audit_hit_1046,review_skip,PaletteClass * FUN_0072D020
+src/txtlabel2.cpp,1961,1964,4,3,audit_hit_1047,review_skip,bool FUN_0072D1F0
+src/txtlabel2.cpp,1967,1970,4,3,audit_hit_1048,review_skip,PaletteClass * FUN_0072D200
+src/txtlabel2.cpp,2091,2094,4,3,audit_hit_1049,review_skip,bool FUN_0072D430
+src/txtlabel2.cpp,2097,2100,4,3,audit_hit_1050,review_skip,PaletteClass * FUN_0072D440
+src/txtlabel2.cpp,2269,2272,4,3,audit_hit_1051,review_skip,bool FUN_0072D800
+src/txtlabel2.cpp,2275,2278,4,3,audit_hit_1052,review_skip,PaletteClass * FUN_0072D810
+src/txtlabel2.cpp,2421,2424,4,3,audit_hit_1053,review_skip,PaletteClass * FUN_0072DAB0
+src/txtlabel2.cpp,2445,2448,4,3,audit_hit_1054,review_skip,ConvertClass * FUN_0072DAF0
+src/txtlabel2.cpp,2594,2597,4,3,audit_hit_1055,review_skip,PaletteClass * FUN_0072E270
+src/txtlabel2.cpp,2606,2609,4,3,audit_hit_1056,review_skip,PaletteClass * FUN_0072E290
+src/txtlabel2.cpp,2618,2621,4,3,audit_hit_1057,review_skip,PaletteClass * FUN_0072E2B0
+src/txtlabel2.cpp,3126,3129,4,3,audit_hit_1058,review_skip,PaletteClass * FUN_0072F4C0
+src/txtlabel2.cpp,3144,3147,4,3,audit_hit_1059,review_skip,ConvertClass * FUN_0072F4F0
+src/txtlabel2.cpp,3150,3153,4,3,audit_hit_1060,review_skip,PaletteClass * FUN_0072F500
+src/txtlabel2.cpp,3162,3165,4,3,audit_hit_1061,review_skip,PaletteClass * FUN_0072F520
+src/txtlabel2.cpp,3786,3790,5,4,audit_hit_1062,review_skip,void FUN_00730660
+src/txtlabel2.cpp,3793,3797,5,4,audit_hit_1063,review_skip,void FUN_00730670
+src/txtlabel2.cpp,3800,3804,5,4,audit_hit_1064,review_skip,void __fastcall Relayout_Sidebar_Art
+src/txtlabel2.cpp,3807,3810,4,3,audit_hit_1065,review_skip,int FUN_00730740
+src/txtlabel2.cpp,3813,3816,4,3,audit_hit_1066,review_skip,int FUN_00730750
+src/uicmnds.cpp,162,165,4,3,audit_hit_1067,review_skip,int Command_Message_Style
+src/uicmnds.cpp,168,171,4,3,audit_hit_1068,review_skip,int Command_Message_Time
+src/uicmnds.cpp,561,564,4,2,audit_hit_1069,review_skip,bool FUN_00731A90
+src/uicmnds.cpp,581,584,4,2,audit_hit_1070,review_skip,bool FUN_00731AA0
+src/uicmnds.cpp,602,605,4,3,audit_hit_1071,review_skip,void FUN_00731BE0
+src/uicmnds.cpp,1400,1442,38,31,audit_hit_1072,review_skip,void __fastcall FUN_007339B0
+src/uicmnds.cpp,1445,1452,8,6,audit_hit_1073,review_skip,int __fastcall FUN_00733C60
+src/uicmnds2.cpp,495,503,9,6,audit_hit_1074,review_skip,int __fastcall Is_Narrow_Text
+src/uicmnds2.cpp,571,583,7,7,audit_hit_1075,review_skip,int Is_Language_English
+src/uicmnds2.cpp,609,612,4,3,audit_hit_1076,review_skip,int FUN_00734FB0
+src/uicmnds2.cpp,615,618,4,3,audit_hit_1077,review_skip,int FUN_00734FC0
+src/unit.cpp,4410,4415,6,4,audit_hit_1078,review_skip,void UnitClass::APC_Open_Door
+src/unit.cpp,5305,5309,5,4,audit_hit_1079,review_skip,int UnitClass::Credit_Load
+src/unit.cpp,6362,6373,7,2,audit_hit_1080,review_skip,bool UnitClass::FUN_00746D10
+src/unittype.cpp,234,237,4,3,audit_hit_1081,review_skip,TPoint2D<int> UnitTypeClass::Turret_Adjust
+src/vanim.cpp,260,265,6,4,audit_hit_1082,review_skip,void VoxelAnimClass::Init_Clear
+src/vanimtype.cpp,185,189,5,4,audit_hit_1083,review_skip,char const * VoxelAnimTypeClass::Name_From
+src/vanimtype.cpp,192,202,11,7,audit_hit_1084,review_skip,VoxelAnimType VoxelAnimTypeClass::From_Name
+src/vector.cpp,12,19,8,7,audit_hit_1085,review_skip,BooleanVectorClass::BooleanVectorClass
+src/vector.cpp,22,26,5,4,audit_hit_1086,review_skip,BooleanVectorClass::BooleanVectorClass
+src/vector.cpp,29,37,9,8,audit_hit_1087,review_skip,BooleanVectorClass & BooleanVectorClass::operator =
+src/vector.cpp,40,44,5,4,audit_hit_1088,review_skip,bool BooleanVectorClass::operator == 
+src/vector.cpp,47,68,17,12,audit_hit_1089,review_skip,int BooleanVectorClass::Resize
+src/vector.cpp,71,76,6,4,audit_hit_1090,review_skip,void BooleanVectorClass::Clear
+src/vector.cpp,79,85,7,5,audit_hit_1091,review_skip,void BooleanVectorClass::Reset
+src/vector.cpp,88,94,7,5,audit_hit_1092,review_skip,void BooleanVectorClass::Set
+src/vector.cpp,97,114,15,8,audit_hit_1093,review_skip,void BooleanVectorClass::Fixup
+src/vein.cpp,295,306,12,7,audit_hit_1094,review_skip,void VeinholeMonsterClass::Update_All
+src/vein.cpp,427,432,6,4,audit_hit_1095,review_skip,void VeinholeMonsterClass::Draw_All
+src/vein.cpp,445,464,18,11,audit_hit_1096,review_skip,void VeinholeMonsterClass::Draw_It
+src/vein.cpp,808,815,8,5,audit_hit_1097,review_skip,void VeinholeMonsterClass::Remove_Dead
+src/voc.cpp,496,504,9,6,audit_hit_1098,review_skip,void SoundNode::Pause
+src/voc.cpp,677,680,4,3,audit_hit_1099,review_skip,bool __fastcall FUN_007515F0
+src/voc.cpp,745,750,6,4,audit_hit_1100,review_skip,void __fastcall Controller_Set_Voc
+src/volinfo.cpp,79,103,24,17,audit_hit_1101,review_skip,void __fastcall CountFiles
+src/vox.cpp,428,442,15,9,audit_hit_1102,review_skip,void VoxClass::SilenceIndex
+src/vox.cpp,696,709,11,8,audit_hit_1103,review_skip,VoxClass * FUN_007532D0
+src/vox.cpp,712,718,7,5,audit_hit_1104,review_skip,char const * Vox_Name
+src/vox.cpp,721,724,4,3,audit_hit_1105,review_skip,int __fastcall FUN_00753350
+src/vox.cpp,746,749,4,3,audit_hit_1106,review_skip,bool FUN_007533A0
+src/vox.cpp,840,848,6,4,audit_hit_1107,review_skip,int Aux_Stream_Hold
+src/vox.cpp,851,859,9,6,audit_hit_1108,review_skip,void Aux_Stream_Unblock
+src/voxdrsys.cpp,95,100,6,4,audit_hit_1109,review_skip,void VoxelDrawSystem::Init_256_Array
+src/voxdrsys.cpp,103,111,9,5,audit_hit_1110,review_skip,void VoxelDrawSystem::Convert_Voxel_Colors
+src/voxdrsys.cpp,114,117,4,3,audit_hit_1111,review_skip,unsigned char * VoxelDrawSystem::Get_Surface_Buffer
+src/voxdrsys.cpp,410,413,4,2,audit_hit_1112,review_skip,void VoxelDrawSystem::Clear_Buffer
+src/voxdrsys.cpp,416,425,10,7,audit_hit_1113,review_skip,void VoxelDrawSystem::Clear_Buffer
+src/voxdrsys.cpp,428,437,10,6,audit_hit_1114,review_skip,void VoxelDrawSystem::Clear_Buffer
+src/voxdrsys.cpp,440,443,4,2,audit_hit_1115,review_skip,void VoxelDrawSystem::Clear_Z_Buffer
+src/voxdrsys.cpp,446,451,6,4,audit_hit_1116,review_skip,void VoxelDrawSystem::Clear_Z_Buffer
+src/voxdrsys.cpp,454,459,6,4,audit_hit_1117,review_skip,void VoxelDrawSystem::Clear_Z_Buffer
+src/voxel.cpp,265,268,4,3,audit_hit_1118,review_skip,void Get_Screen_Slope_Matrix
+src/voxel.cpp,277,284,8,5,audit_hit_1119,review_skip,void Get_Screen_Slope_Transition_Matrix
+src/voxel.cpp,297,300,4,3,audit_hit_1120,review_skip,int Get_Some_Voxel_Number
+src/voxel.cpp,303,308,6,4,audit_hit_1121,review_skip,unsigned char _Direction256
+src/voxel.cpp,311,317,7,6,audit_hit_1122,review_skip,void Apply_Light_Transform
+src/voxel.cpp,320,324,5,4,audit_hit_1123,review_skip,Vector3 Get_Light_Vector
+src/voxel.cpp,327,330,4,2,audit_hit_1124,review_skip,void __fastcall Game_DestroyVoxelCaches
+src/voxlib.cpp,145,154,10,8,audit_hit_1125,review_skip,VoxelLibrary::VoxelLibrary
+src/voxlib.cpp,355,362,8,5,audit_hit_1126,review_skip,Vector3 VoxelLibrary::Get_Bounding_Box_Center
+src/voxlib.cpp,365,368,4,3,audit_hit_1127,review_skip,int VoxelLibrary::Memory_Used
+src/voxlib.cpp,636,650,14,12,audit_hit_1128,review_skip,void VoxelLibrary::Compute_Bounding_Box
+src/voxlib.cpp,1497,1516,17,13,audit_hit_1129,review_skip,void Precalculate_Normal_Lookup
+src/voxlib.cpp,1559,1581,18,12,audit_hit_1130,review_skip,int Find_Closest_Normal
+src/voxlib.cpp,1584,1587,4,2,audit_hit_1131,review_skip,void Init_Normal_Lookup
+src/voxpal.cpp,42,54,10,6,audit_hit_1132,review_skip,int VoxelPaletteLibrary::Read_Colors
+src/voxpal.cpp,97,134,31,18,audit_hit_1133,review_skip,int VoxelPaletteLibrary::Write_File
+src/voxpal.cpp,216,240,20,12,audit_hit_1134,review_skip,unsigned char VoxelPaletteLibrary::Closest_Color
+src/vqa.cpp,239,299,33,29,audit_hit_1135,review_skip,long VQAClass::Cache_VQA
+src/vqa.cpp,302,368,3,9,audit_hit_1136,review_skip,long VQAClass::CacheHandler
+src/vqa.cpp,438,444,7,4,audit_hit_1137,review_skip,int VQAClass::Get_VQA_Version
+src/vqa.cpp,508,518,11,6,audit_hit_1138,review_skip,bool VQAClass::Seek_To_Stored_Frame
+src/vqa.cpp,627,643,14,10,audit_hit_1139,review_skip,void VQAClass::Play_VQA_Frame
+src/vqa.cpp,1029,1036,7,2,audit_hit_1140,review_skip,long VQACacheHandler
+src/vqa.cpp,1132,1135,4,3,audit_hit_1141,review_skip,int vqanoop1
+src/vqa.cpp,1138,1141,4,2,audit_hit_1142,review_skip,void vqanoop2
+src/vqa.cpp,1144,1147,4,2,audit_hit_1143,review_skip,void vqanoop3
+src/vqalib/drawer.cpp,804,807,4,3,audit_hit_1144,review_skip,long PageFlip_Nop
+src/vqalib/task.cpp,1036,1039,4,3,audit_hit_1145,review_skip,int VQA_GetLoopCount
+src/vqalib/task.cpp,1122,1125,4,3,audit_hit_1146,review_skip,char *VQA_Version
+src/vqalib/task.cpp,1128,1138,11,7,audit_hit_1147,review_skip,long VQA_GetClipping
+src/vqalib/task.cpp,1155,1158,4,3,audit_hit_1148,review_skip,char *VQA_IDString
+src/vqalib/task.cpp,1229,1239,8,5,audit_hit_1149,review_skip,long VQA_GetXYPos
+src/vqoption.cpp,48,56,9,5,audit_hit_1150,review_skip,int Toggle_Option
+src/warhead.cpp,62,69,7,5,audit_hit_1151,review_skip,float _Parse_Percentage
+src/wave.cpp,1210,1222,13,9,audit_hit_1152,review_skip,void WaveClass::Sonic_AI
+src/wave.cpp,1225,1234,10,7,audit_hit_1153,review_skip,void WaveClass::FUN_007610A0
+src/wave.cpp,1237,1243,7,5,audit_hit_1154,review_skip,void WaveClass::Laser_AI
+src/waypoint.cpp,100,103,4,3,audit_hit_1155,review_skip,WaypointClass::WaypointClass
+src/waypoint.cpp,154,162,9,6,audit_hit_1156,review_skip,bool WaypointPathClass::Add_Waypoint
+src/waypoint.cpp,165,174,10,7,audit_hit_1157,review_skip,bool WaypointPathClass::Select_Waypoint
+src/waypoint.cpp,177,183,7,5,audit_hit_1158,review_skip,void WaypointPathClass::Replace_Waypoint
+src/waypoint.cpp,186,194,9,6,audit_hit_1159,review_skip,void WaypointPathClass::Delete_Waypoint
+src/wdtcampaign.cpp,47,57,11,9,audit_hit_1160,review_skip,int WDT_Get_Campaign_ID
+src/wdtcampaign.cpp,165,177,13,12,audit_hit_1161,review_skip,void WorldDominationTour::Campaign::Reset_INI
+src/wdtconflict.cpp,82,85,4,3,audit_hit_1162,review_skip,bool Conflict::operator==
+src/wdtconflict.cpp,95,98,4,3,audit_hit_1163,review_skip,bool Conflict::Is_Territory_Set
+src/wdtconflict.cpp,138,141,4,2,audit_hit_1164,review_skip,void Conflict::Deinit_Game_Options
+src/wdtgameoptions.cpp,65,74,10,8,audit_hit_1165,review_skip,WideWstring RangedGameOption::Get_String
+src/wdtgameoptions.cpp,78,93,16,9,audit_hit_1166,review_skip,int RangedGameOption::In_Range_Of
+src/wdtgameoptions.cpp,97,103,7,3,audit_hit_1167,review_skip,int RangedGameOption::Get_Display_Priority
+src/wdtgameoptions.cpp,138,141,4,3,audit_hit_1168,review_skip,int NumberOfPlayersGameOption::Get_Display_Priority
+src/wdtgameoptions.cpp,145,153,9,7,audit_hit_1169,review_skip,WideWstring NumberOfPlayersGameOption::Get_String
+src/wdthistory.cpp,60,63,4,3,audit_hit_1170,review_skip,bool WorldDominationTour::History::Is_Tick_Valid
+src/wdtmap.cpp,74,77,4,3,audit_hit_1171,review_skip,MSFrameAnim::MSFrameAnim
+src/wdtmap.cpp,80,82,3,2,audit_hit_1172,review_skip,MSFrameAnim::~MSFrameAnim
+src/wdtmap.cpp,85,91,7,4,audit_hit_1173,review_skip,bool MSFrameAnim::Advance
+src/wdtmap.cpp,94,107,14,10,audit_hit_1174,review_skip,void MSFrameAnim::Redraw
+src/wdtmap.cpp,110,113,4,3,audit_hit_1175,review_skip,Rect MSFrameAnim::Get_Rect
+src/wdtmap.cpp,423,427,5,3,audit_hit_1176,review_skip,Centroid::Centroid
+src/wdtmap.cpp,431,437,7,5,audit_hit_1177,review_skip,Centroid const & Centroid::operator+=
+src/wdtmap.cpp,441,444,4,3,audit_hit_1178,review_skip,Point2D Centroid::Center_Point
+src/wdtmap.cpp,448,451,4,3,audit_hit_1179,review_skip,bool Centroid::operator==
+src/wdtmap.cpp,454,460,7,2,audit_hit_1180,review_skip,unsigned int __fastcall Territory_Index_From_Click_Map_Color
+src/wdtmap.cpp,470,473,4,3,audit_hit_1181,review_skip,inline RECT_ITER Rect_Cursor
+src/wdtmap.cpp,475,478,4,3,audit_hit_1182,review_skip,inline void Rewind
+src/wdtnet.cpp,121,130,10,8,audit_hit_1183,review_skip,WDTState::WDTState
+src/wdtprops.cpp,104,113,10,6,audit_hit_1184,review_skip,Wstring WorldDominationTour::CampaignProperties::Get_Web_URL
+src/wdtvoice.cpp,196,201,6,5,audit_hit_1185,review_skip,void YRVoices::Category::Read
+src/wdtvoice.cpp,316,318,3,2,audit_hit_1186,review_skip,void FUN_00771780
+src/wdtvoice.cpp,321,323,3,2,audit_hit_1187,review_skip,void FUN_00771790
+src/webbrowser.cpp,146,157,12,7,audit_hit_1188,review_skip,bool WebBrowser::Init
+src/webbrowser.cpp,197,203,7,5,audit_hit_1189,review_skip,void WebBrowser::Hide
+src/wincomm.cpp,129,155,21,15,audit_hit_1190,review_skip,bool Get_Modem_Name_From_Registry
+src/windlg.cpp,199,207,9,6,audit_hit_1191,review_skip,HWND WS_Next_Upper_Dialog
+src/windlg.cpp,288,291,4,3,audit_hit_1192,review_skip,WPARAM WS_Last_Response
+src/windlg.cpp,305,319,10,8,audit_hit_1193,review_skip,BOOL Get_Dialog_Resolution
+src/windlg.cpp,427,459,26,17,audit_hit_1194,review_skip,HFONT WS_Get_Font
+src/windlg.cpp,462,511,41,21,audit_hit_1195,review_skip,HFONT Ez_Create_Font 
+src/winfix.cpp,53,84,23,17,audit_hit_1196,review_skip,bool TreeView_Begin_Drag
+src/winfix.cpp,87,115,20,16,audit_hit_1197,review_skip,bool TreeView_End_Drag
+src/winfix.cpp,118,158,25,17,audit_hit_1198,review_skip,item_data TreeView_get_item_data
+src/winfix.cpp,161,201,28,17,audit_hit_1199,review_skip,void TreeView_handle_item_drag
+src/winfix.cpp,204,231,22,16,audit_hit_1200,review_skip,bool TreeView_On_Mouse_Move
+src/winfix.cpp,234,259,22,13,audit_hit_1201,review_skip,bool TreeView_set_item_image
+src/winfix.cpp,262,270,9,7,audit_hit_1202,review_skip,void TreeView_set_edit_text
+src/winfix.cpp,273,287,15,9,audit_hit_1203,review_skip,int TreeView_set_item_text
+src/winfix.cpp,359,394,31,16,audit_hit_1204,review_skip,void read_views_from_ini
+src/winfix.cpp,450,460,11,8,audit_hit_1205,review_skip,void write_views_to_ini
+src/winfix.cpp,463,476,13,5,audit_hit_1206,review_skip,const char *Make_Identifier
+src/winfix.cpp,529,540,12,7,audit_hit_1207,review_skip,void Capture_Or_Release_Mouse
+src/winfix.cpp,543,545,3,2,audit_hit_1208,review_skip,void noop
+src/winfix.cpp,577,606,23,12,audit_hit_1209,review_skip,char *WindowsVersionInfo::Version_String
+src/winfix.cpp,657,678,19,2,audit_hit_1210,review_skip,void Prefetch_Audio_Buffer
+src/winstub.cpp,672,674,3,2,audit_hit_1211,review_skip,void Build_Info
+src/winstub.cpp,709,720,11,7,audit_hit_1212,review_skip,char *Build_By_Initials
+src/winstub.cpp,723,730,7,4,audit_hit_1213,review_skip,char *Build_Version_String
+src/winstub.cpp,848,883,12,16,audit_hit_1214,review_skip,void __fastcall IME_Get_Candidate_Text
+src/winstub.cpp,919,937,19,10,audit_hit_1215,review_skip,void __fastcall IME_Send_Result
+src/winstub.cpp,995,1000,6,4,audit_hit_1216,review_skip,void IME_Close
+src/winstub.cpp,1003,1008,6,4,audit_hit_1217,review_skip,void IME_Close_Alt
+src/wolpersonainformation.cpp,254,257,4,3,audit_hit_1218,review_skip,char __fastcall FUN_00779670
+src/wonline.cpp,370,377,8,6,audit_hit_1219,review_skip,void __fastcall Spaces_To_Underscores
+src/wonline.cpp,599,602,4,2,audit_hit_1220,review_skip,void FUN_0077D8D0
+src/wonline.cpp,617,620,4,2,audit_hit_1221,review_skip,void FUN_0077D900
+src/wonline.cpp,1910,1925,16,9,audit_hit_1222,review_skip,void __fastcall FUN_007813E0
+src/wonline.cpp,7787,7809,23,14,audit_hit_1223,review_skip,unsigned short __fastcall Get_Port_Blitz_Port_Number
+src/wonline.cpp,9026,9028,3,2,audit_hit_1224,review_skip,void FUN_00796B20
+src/wonline.cpp,9152,9172,21,14,audit_hit_1225,review_skip,void FUN_00796DE0
+src/wonline.cpp,9175,9195,21,14,audit_hit_1226,review_skip,void FUN_00796ED0
+src/wonline.cpp,9198,9219,22,15,audit_hit_1227,review_skip,void Add_Test_Player_Potato_Too
+src/wonline.cpp,9233,9394,161,113,audit_hit_1228,review_skip,void FUN_007970D0
+src/wonline.cpp,9594,9605,12,11,audit_hit_1229,review_skip,void Deinit_WDT_Sounds
+src/wonline.cpp,9613,9626,14,10,audit_hit_1230,review_skip,int __fastcall Wait_For_Wait_Event
+src/wonline.cpp,9637,9652,15,7,audit_hit_1231,review_skip,void FUN_00798360
+src/wpaudio/audbag.cpp,317,329,7,7,audit_hit_1232,review_skip,int __fastcall AudioIDXData::GetSampleSize
+src/wpaudio/audbag.cpp,357,375,11,10,audit_hit_1233,review_skip,void __fastcall AudioIDXData::SetSampleInformation
+src/wpaudio/audcache.cpp,106,118,9,6,audit_hit_1234,review_skip,void __fastcall AudioCacheInvalidate
+src/wpaudio/audcache.cpp,299,302,4,3,audit_hit_1235,review_skip,int __fastcall AudioCacheItemId
+src/wpaudio/audchanl.cpp,184,187,4,3,audit_hit_1236,review_skip,int __fastcall AudioChannelTaken
+src/wpaudio/auddev.cpp,147,163,15,6,audit_hit_1237,review_skip,void AudioServiceAllDevices
+src/wpaudio/auddev.cpp,274,286,12,7,audit_hit_1238,review_skip,int AudioNumberOfDevices
+src/wpaudio/auddev.cpp,421,427,7,4,audit_hit_1239,review_skip,void __fastcall AudioDeviceClose
+src/wpaudio/auddev.cpp,437,440,4,3,audit_hit_1240,review_skip,int __fastcall AudioDeviceSetFormat
+src/wpaudio/auddev.cpp,443,446,4,2,audit_hit_1241,review_skip,void __fastcall AudioDeviceSetVolume
+src/wpaudio/auddev.cpp,449,452,4,2,audit_hit_1242,review_skip,void __fastcall AudioDeviceAdjustVolume
+src/wpaudio/auddev.cpp,455,458,4,3,audit_hit_1243,review_skip,int __fastcall AudioDeviceMaxChannels
+src/wpaudio/auddev.cpp,461,464,4,3,audit_hit_1244,review_skip,int __fastcall AudioDeviceChannels
+src/wpaudio/auddev.cpp,725,741,16,12,audit_hit_1245,review_skip,void __fastcall AudioServiceInfoDump
+src/wpaudio/auddev.cpp,744,807,54,29,audit_hit_1246,review_skip,void __fastcall AudioDeviceDump
+src/wpaudio/audevent.cpp,1185,1194,9,6,audit_hit_1247,review_skip,void AudioController::StopLooping
+src/wpaudio/audevent.cpp,1317,1322,6,5,audit_hit_1248,review_skip,void __fastcall AudioEventSetAdjustDuration
+src/wpaudio/audevent.cpp,1331,1334,4,2,audit_hit_1249,review_skip,int __fastcall AudioEventNeverEnds
+src/wpaudio/audevent.cpp,1533,1548,15,7,audit_hit_1250,review_skip,void __fastcall AudioEventPlayByName
+src/wpaudio/audevent.cpp,1551,1554,4,3,audit_hit_1251,review_skip,void AudioEventTurnOff
+src/wpaudio/audevent.cpp,1557,1560,4,3,audit_hit_1252,review_skip,void AudioEventTurnOn
+src/wpaudio/audevent.cpp,1563,1566,4,3,audit_hit_1253,review_skip,int AudioEventOn
+src/wpaudio/audevent.cpp,1569,1579,10,7,audit_hit_1254,review_skip,void __fastcall AudioEventsDump
+src/wpaudio/audio.cpp,211,233,16,10,audit_hit_1255,review_skip,int Audio_Open_Device
+src/wpaudio/audio.cpp,236,242,7,5,audit_hit_1256,review_skip,void Audio_Close_Device
+src/wpaudio/audio.cpp,378,381,4,2,audit_hit_1257,review_skip,void AudioLevelFull
+src/wpaudio/audio.cpp,390,393,4,2,audit_hit_1258,review_skip,void FUN_00407080
+src/wpaudio/audio.cpp,396,399,4,3,audit_hit_1259,review_skip,int __fastcall AudioLevelIsFading
+src/wpaudio/audlevel.cpp,25,28,4,3,audit_hit_1260,review_skip,void __fastcall AudioLevelForce
+src/wpaudio/audlists.cpp,23,42,18,7,audit_hit_1261,review_skip,int __fastcall ListAddNodeSortAscending
+src/wpaudio/audlists.cpp,45,60,14,5,audit_hit_1262,review_skip,void __fastcall ListAddNode
+src/wpaudio/audlists.cpp,63,83,17,10,audit_hit_1263,review_skip,void __fastcall ListMerge
+src/wpaudio/audmpool.cpp,94,105,11,5,audit_hit_1264,review_skip,int __fastcall MemoryPoolCount
+src/wpaudio/audplay.cpp,528,531,4,3,audit_hit_1265,review_skip,void __fastcall AudioStreamerLock
+src/wpaudio/audplay.cpp,534,537,4,3,audit_hit_1266,review_skip,void __fastcall AudioStreamerUnlock
+src/wpaudio/audplay.cpp,623,637,14,9,audit_hit_1267,review_skip,void AudioStreamerStarve
+src/wpaudio/audstrm.cpp,178,192,13,6,audit_hit_1268,review_skip,int __fastcall STM_StreamCreateSBuffers
+src/wpaudio/audstrm.cpp,216,219,4,2,audit_hit_1269,review_skip,unsigned __fastcall STM_StreamTotalBytesIn
+src/wpaudio/audstrm.cpp,222,225,4,2,audit_hit_1270,review_skip,unsigned __fastcall STM_StreamTotalBytesTillFull
+src/wpaudio/audstrm.cpp,234,237,4,3,audit_hit_1271,review_skip,int __fastcall STM_StreamFull
+src/wpaudio/audstrm.cpp,317,321,5,4,audit_hit_1272,review_skip,int __fastcall STM_AccessSetMode
+src/wpaudio/audstrm.cpp,324,327,4,3,audit_hit_1273,review_skip,int __fastcall STM_AccessMode
+src/wpaudio/audstrm.cpp,330,333,4,3,audit_hit_1274,review_skip,int __fastcall STM_AccessID
+src/wpaudio/audstrm.cpp,336,370,29,12,audit_hit_1275,review_skip,int __fastcall STM_AccessTransfer
+src/wpaudio/audstrm.cpp,426,476,42,21,audit_hit_1276,review_skip,int __fastcall STM_AccessCRTFileTransfer
+src/wpaudio/audstrm.cpp,479,482,4,3,audit_hit_1277,review_skip,int __fastcall STM_AccessGetError
+src/wpaudio/audstrm.cpp,592,601,8,5,audit_hit_1278,review_skip,int __fastcall STM_AccessNextBlock
+src/wpaudio/audstrm.cpp,625,628,4,3,audit_hit_1279,review_skip,unsigned __fastcall STM_AccessPosition
+src/wpaudio/drv_dsnd.cpp,983,986,4,3,audit_hit_1280,review_skip,void * GetPrimaryBuffer
+src/wstring.cpp,274,278,5,4,audit_hit_1281,review_skip,void Wstring::removeSpaces
+src/wstring.cpp,313,320,8,6,audit_hit_1282,review_skip,void Wstring::setSize
+src/wstring.cpp,323,331,8,5,audit_hit_1283,review_skip,void Wstring::cellCopy
+src/wstring.cpp,358,363,6,3,audit_hit_1284,review_skip,char Wstring::operator[]
+src/wstring.cpp,366,371,6,3,audit_hit_1285,review_skip,char Wstring::getChar
+src/wstring.cpp,486,494,7,6,audit_hit_1286,review_skip,char Wstring::set
+src/wstring.cpp,534,543,9,5,audit_hit_1287,review_skip,void Wstring::toUpper
+src/wstring.cpp,546,551,6,5,audit_hit_1288,review_skip,Wstring Wstring::toUpper
+src/wstring.cpp,607,628,19,11,audit_hit_1289,review_skip,int Wstring::getLine
+src/wstring.cpp,678,681,4,3,audit_hit_1290,review_skip,bool Wstring::containsAny
+src/wstring.cpp,745,757,11,7,audit_hit_1291,review_skip,bool WideWstring::operator!=
+src/wstring.cpp,760,772,11,7,audit_hit_1292,review_skip,bool WideWstring::operator!=
+src/wstring.cpp,953,957,5,4,audit_hit_1293,review_skip,void WideWstring::removeSpaces
+src/wstring.cpp,960,974,14,10,audit_hit_1294,review_skip,void WideWstring::trimLeading
+src/wstring.cpp,1000,1007,8,6,audit_hit_1295,review_skip,void WideWstring::setSize
+src/wstring.cpp,1010,1018,8,6,audit_hit_1296,review_skip,void WideWstring::cellCopy
+src/wstring.cpp,1029,1034,6,5,audit_hit_1297,review_skip,wchar_t WideWstring::get
+src/wstring.cpp,1223,1232,9,5,audit_hit_1298,review_skip,void WideWstring::toUpper
+src/wstring.cpp,1235,1240,6,5,audit_hit_1299,review_skip,WideWstring WideWstring::toUpper
+src/wstring.cpp,1296,1317,19,11,audit_hit_1300,review_skip,int WideWstring::getLine
+src/wstring.cpp,1397,1403,7,6,audit_hit_1301,review_skip,bool WideWstring::containsAny
+src/wstring.cpp,1408,1411,4,3,audit_hit_1302,review_skip,bool WideWstring::containsAny
+src/xsurface.cpp,1092,1098,7,5,audit_hit_1303,review_skip,bool XSurface::Blit_Plain
+src/xsurface.cpp,1101,1107,7,5,audit_hit_1304,review_skip,bool XSurface::Blit_Trans
+src/zbuffer.cpp,142,163,17,12,audit_hit_1305,review_skip,void ZBuffer::Copy_To

@@ -92,15 +92,19 @@ void Run(void (*check)(bool, const char *))
         "a truncated gunner stream never publishes an incomplete table");
     if (stream) stream->Release();
     stream = nullptr;
-    bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
-        SUCCEEDED(car.Save(stream, FALSE)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+    check(!car.NumberedWeapons, "ordinary turret modes do not opt into numbered weapons");
+    car.NumberedWeapons = true;
+    const bool savedType = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(car.Save(stream, FALSE)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+    car.NumberedWeapons = false;
+    const bool loaded = savedType &&
         SUCCEEDED(car.Load(stream)) &&
         SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&normal), &normal)) &&
         SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&elite), &elite)) &&
         SUCCEEDED(Swizzler.Reset());
     Swizzler.Discard();
     if (stream) stream->Release();
-    check(loaded && car.GunnerModes && car.Get_Turret_Weapon(126) == 126 &&
+    check(loaded && car.NumberedWeapons && car.GunnerModes && car.Get_Turret_Weapon(126) == 126 &&
         car.GetWeapon(126)->Weapon == &normal && car.GetEliteWeapon(126)->Weapon == &elite,
         "unit type post-load constructor keeps the gunner table and both extended slots");
     if (!loaded) return;

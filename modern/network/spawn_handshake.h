@@ -107,6 +107,12 @@ public:
             local.settings = (local.settings ^ word) * 1099511628211ULL;
     }
 
+    // Fold the canonical provider manifest into both barriers. No process
+    // pointers, load positions, local shortcuts or presentation channels.
+    void BindModules(std::uint64_t manifest) noexcept {
+        if (manifest) local.settings=(local.settings ^ manifest)*1099511628211ULL;
+    }
+
     // Before binding a map or a resume frame, this identifies the original
     // match independently of the client's local-first order and UDP endpoints.
     std::uint64_t MatchKey() const

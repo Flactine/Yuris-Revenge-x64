@@ -5,13 +5,19 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_a_bridges.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
 #ifdef YR_PATH_BENCHMARK
 #include "game/traffic_probe.h"
 #endif
+#include "game/extensions/battle_orders.h"
+#include <algorithm>
 namespace Game { extern int ObserverMode; }
 #include "game/spawn_playback.h"
 #include "game/extensions/observer_sight.h"
+#include "game/sight_cells.h"
 #include "game/spysat_cells.h"
 #include "game/map_pack.h"
 #include "game/extensions/techno_policy.h"
@@ -26,6 +32,9 @@ namespace Game { extern int ObserverMode; }
 #include "map.h"
 #include "_alpha.h"
 #include "_map.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/environment_runtime.h"
+#endif
 #include "_rtti.h"
 #include "_rules.h"
 #include "_tactica.h"
@@ -314,7 +323,12 @@ CellClass & MapClass::operator[](Coord const & coord) const
 
 	int cellnum = x + y * MAP_CELL_H;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(coord.X)<MAP_CELL_W*CELL_LEPTON_W && unsigned(coord.Y)<MAP_CELL_H*CELL_LEPTON_H &&
+		cellnum<Array.Length() && Array[cellnum]!=NULL) {
+#else
 	if (cellnum >= 0 && cellnum < Array.Length() && Array[cellnum] != NULL) {
+#endif
 		return(*Array[cellnum]);
 	}
 
@@ -327,7 +341,14 @@ CellClass & MapClass::operator[](Cell const & cell) const
 {
 	int cellnum = cell.X + cell.Y * MAP_CELL_H;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Projections can reach beyond a partially constructed map. Check
+	// axes separately as well: (-1,y) must not alias the previous row.
+	if (unsigned(cell.X)<MAP_CELL_W && unsigned(cell.Y)<MAP_CELL_H &&
+		cellnum<Array.Length() && Array[cellnum]!=NULL) {
+#else
 	if (cellnum >= 0 && cellnum < MAP_CELL_TOTAL && Array[cellnum] != NULL) {
+#endif
 		return(*Array[cellnum]);
 	}
 
@@ -591,11 +612,15 @@ void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_
 			cptr = Iterate();
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        Scen->Shift_Waypoints(offset);
+#else
 		for (i = 0; i < WAYPT_COUNT; i++) {
 			if (Scen->Is_Valid_Waypoint(i)) {
 				Scen->Set_Waypoint(i, Scen->Get_Waypoint_Cell(i) + offset);
 			}
 		}
+#endif
 
 		for (i = 0; i < Tubes.Count(); i++) {
 			TubeClass *tube = Tubes[i];
@@ -790,6 +815,15 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 	Cell hoffset = cell - xcoord->As_Cell() - Cell(2, 2);
 
 	if (!In_Radar(cell)) return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (sightrange <= 0) return;
+	if (sightrange > MAP_CELL_W) sightrange = MAP_CELL_W;
+	const int inner = !Rule->IsRevealByHeight && incremental && sightrange > 2 ? sightrange - 3 : -1;
+	const int xx = cell.X;
+	constexpr bool capture = false;
+	YR::Sight::Cells cells(sightrange,inner,capture,RadiusCount,Unsorted::CellSpreadTable,
+		byheight && Rule->IsRevealByHeight ? OcclusionOffset : nullptr);
+#else
 	if (!sightrange) return;
 	if (sightrange >= 11 || sightrange > 10) {
 		sightrange = 10;
@@ -807,6 +841,7 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 		}
 	}
 	ptr2--;
+#endif
 
 	if (house != NULL && PlayerPtr != NULL) {
 		if (house != PlayerPtr) {
@@ -825,16 +860,25 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const int choice=GameExtensions::Battle::SightAudience::Choice(); choice>=0)
+		house=choice ? PlayerPtr : nullptr;
+#endif
 	if (house != PlayerPtr) {
 		return;
 	}
 
 	bool edge = Multiplayer_Shroud_Edge();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	while (cells.Next()) {
+		Cell newcell = cell + cells.offset;
+#else
 	while (count--) {
 		Cell newcell;
 		newcell = cell + *ptr++;
 		ptr2++;
+#endif
 
 		if (!In_Radar(newcell)) continue;
 		if (abs(newcell.X - xx) > sightrange) continue;
@@ -850,7 +894,13 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 			Cell offcell;
 			offcell.X = newcell.X - hoffset.X;
 			offcell.Y = newcell.Y - hoffset.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const Cell sample = cells.blocker + offcell;
+			if (unsigned(sample.X)<MAP_CELL_W && unsigned(sample.Y)<MAP_CELL_H &&
+				Map[sample].Height > cell_height + 3) continue;
+#else
 			if (Map[*ptr2 + offcell].Height > cell_height + 3) continue;
+#endif
 		}
 
 		int cx = cellptr->CellID.X;
@@ -901,6 +951,17 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 	bool edge = Multiplayer_Shroud_Edge();
 
 	if (!In_Radar(cell)) return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (sightrange <= 0) return;
+	if (sightrange > MAP_CELL_W) sightrange = MAP_CELL_W;
+	const int inner = !Rule->IsRevealByHeight && incremental && sightrange > 2 ? sightrange - 3 : -1;
+	auto* observer=GameExtensions::ObserverCards::trackSight && !unfog ?
+		GameExtensions::ObserverCards::Capture(house) : nullptr;
+	const int viewer=observer ? int(house->HeapID) : -1;
+	const bool capture = observer != nullptr;
+	YR::Sight::Cells cells(sightrange,inner,capture,RadiusCount,Unsorted::CellSpreadTable,
+		byheight && Rule->IsRevealByHeight ? OcclusionOffset : nullptr);
+#else
 	if (!sightrange) return;
 	if (sightrange >= 11 || sightrange > 10) {
 		sightrange = 10;
@@ -915,18 +976,6 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			ptr2 += RadiusCount[sightrange - 3];
 			count -= RadiusCount[sightrange - 3];
 		}
-	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	auto* observer=GameExtensions::ObserverCards::trackSight && !unfog ?
-		GameExtensions::ObserverCards::Capture(house) : nullptr;
-	const int nativeCount=count;
-	const int viewer=observer ? int(house->HeapID) : -1;
-	// A spectator tracks complete disks, including the inner cells skipped
-	// by incremental native reveals. Keep native writes on the original rim.
-	if (observer) {
-		count=RadiusCount[sightrange];
-		ptr=&Unsorted::CellSpreadTable[0];
-		ptr2=&OcclusionOffset[0];
 	}
 #endif
 
@@ -948,6 +997,10 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Spectator capture above belongs to the original house. The local
+	// decision must not reassign or suppress those counters.
+	if (const int choice=GameExtensions::Battle::SightAudience::Choice(); choice>=0)
+		house=choice ? PlayerPtr : nullptr;
 	if (!observer && house!=PlayerPtr) return;
 #else
 	if (house != PlayerPtr) {
@@ -958,7 +1011,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Normal full sight disk. Leave observer accounting, fogging, partial
 	// rings, special multiplayer edges and diamond clipping to the original.
-	if (this == &Map && !observer && !edge && !unfog && (!Scen || !Scen->Special.IsFogOfWar) && !incremental && sightrange > 0 &&
+	if (this == &Map && !observer && !edge && !unfog && (!Scen || !Scen->Special.IsFogOfWar) && !incremental && sightrange <= 10 &&
 		unsigned(cell.X - 10) < MAP_CELL_W - 20 && unsigned(cell.Y - 10) < MAP_CELL_H - 20 &&
 		In_Radar(Cell(cell.X - 10, cell.Y - 10)) && In_Radar(Cell(cell.X + 10, cell.Y + 10)) &&
 		In_Radar(Cell(cell.X - 10, cell.Y + 10)) && In_Radar(Cell(cell.X + 10, cell.Y - 10))
@@ -978,7 +1031,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			return result;
 		}();
 		const bool heights = byheight && Rule->IsRevealByHeight;
-		for (int i = 0; i < count; ++i) {
+		for (int i = 0; i < RadiusCount[sightrange]; ++i) {
 			const auto& offset = offsets[i];
 			if (offset.minRadius > sightrange) continue;
 			const Cell next = cell + offset.delta;
@@ -1000,11 +1053,14 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 		}
 		return;
 	}
-#endif
+	while (cells.Next()) {
+		Cell newcell = cell + cells.offset;
+#else
 	while (count--) {
 		Cell newcell;
 		const Cell& occluder = *ptr2++;
 		newcell = cell + *ptr++;
+#endif
 
 		if (!In_Radar(newcell)) continue;
 		if (abs(newcell.X - cell.X) > sightrange) continue;
@@ -1015,7 +1071,13 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			Cell offcell;
 			offcell.X = newcell.X - hoffset.X;
 			offcell.Y = newcell.Y - hoffset.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const Cell sample = cells.blocker + offcell;
+			if (unsigned(sample.X)<MAP_CELL_W && unsigned(sample.Y)<MAP_CELL_H &&
+				Map[sample].Height > cell_height + 3) continue;
+#else
 			if (Map[occluder + offcell].Height > cell_height + 3) continue;
+#endif
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1028,7 +1090,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 				Changed(offset,mask,increase);
 				if (viewed>=0 && (participants&mask) && TacticalMap) cellptr->Register_As_Dirty();
 			}
-			if (house!=PlayerPtr || count>=nativeCount) continue;
+			if (house!=PlayerPtr || !cells.local) continue;
 		}
 #endif
 		int cx = cellptr->CellID.X;
@@ -1066,6 +1128,12 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 // FUNCTION: GAMEMD 0x00567DA0
 void MapClass::RevealArea3(Coord const & coord, int height, int radius, int skipreveal)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (radius < 3) radius = 3;
+	if (radius > MAP_CELL_W + 3) radius = MAP_CELL_W + 3;
+	if (height < 0) height = 0;
+	if (height > radius || !TacticalMap) return;
+#else
 	if (radius > 11) {
 		radius = 11;
 	} else if (radius < 3) {
@@ -1078,24 +1146,39 @@ void MapClass::RevealArea3(Coord const & coord, int height, int radius, int skip
 		height = 8;
 	}
 	int count = height == 0 ? RadiusCount[radius] : RadiusCount[radius] - RadiusCount[height - 1];
+#endif
 
 	if (!skipreveal) {
 		Coord c = coord;
 		c.X += (Tactical::Z_Lepton_To_Pixel(c.Z) / -30) * CELL_LEPTON;
 		c.Y += (Tactical::Z_Lepton_To_Pixel(c.Z) / -30) * CELL_LEPTON;
 		Cell center = c.As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Sight::Cells cells(radius,height-1,false,RadiusCount,Unsorted::CellSpreadTable,nullptr);
+		while (cells.Next()) {
+			Cell cell = cells.offset + center;
+			if (unsigned(cell.X)>=MAP_CELL_W || unsigned(cell.Y)>=MAP_CELL_H) continue;
+#else
 		Cell const * ptr = Unsorted::CellSpreadTable;
 		if (height != 0) {
 			ptr += RadiusCount[height - 1];
 		}
 		while (count--) {
 			Cell cell = *ptr++ + center;
+#endif
 			CellClass * cptr = &(*this)[cell];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (cptr->ShadowFrame == -1 && cptr->IsMapped && ShroudChanges::state.open.Known(cell, Frame)) continue;
 #endif
 			char occ = TacticalMap->Cell_Shadow(cell, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const char fog = Scen && Scen->Special.IsFogOfWar ?
+				char(TacticalMap->Cell_Shadow(cell,true)) : cptr->FogFrame;
+			if (occ != cptr->ShadowFrame || fog != cptr->FogFrame) {
+				cptr->FogFrame = fog;
+#else
 			if (occ != cptr->ShadowFrame) {
+#endif
 				cptr->ShadowFrame = occ;
 				cptr->VisibilityChanged = true;
 				TacticalMap->Flag_Cell(*cptr);
@@ -1128,6 +1211,46 @@ void MapClass::Shroud_Gap_Area(Coord const & coord, int radius)
 		}
 	}
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions::Battle {
+bool CoverDisk(int cellX,int cellY,int radius) noexcept
+{
+    if (!PlayerPtr || PlayerPtr->IsDefeated || radius<1 || radius>40 ||
+        unsigned(cellX)>=MAP_CELL_W || unsigned(cellY)>=MAP_CELL_H ||
+        !YR::Common::Space::Lookup(Map,Cell(cellX,cellY))) return false;
+    // Once per local shroud impact. Only cells in the clipped disk need
+    // individual counters and shadow invalidation. Integer scanline spans
+    // avoid a map scan, a radius cache, and floating point edge rounding.
+    const int limit=radius*(radius+1); // floor((r+0.5)^2)
+    int half=0;
+    for (int dy=-radius;dy<=radius;++dy) {
+        const int span=limit-dy*dy;
+        while ((half+1)*(half+1)<=span) ++half;
+        while (half*half>span) --half;
+        const int y=cellY+dy;
+        if (unsigned(y)>=MAP_CELL_H) continue;
+        const int last=(std::min)(cellX+half,int(MAP_CELL_W)-1);
+        for (int x=(std::max)(0,cellX-half);x<=last;++x) {
+            const int index=x+y*MAP_CELL_H;
+            if (index>=Map.Array.Length()) break;
+            auto* tile=Map.Array[index];
+            if (!tile || (!tile->IsMapped && !tile->IsVisible &&
+                tile->ShroudCounter==1 && !tile->GapsCoveringThisCell)) continue;
+            tile->IsMapped=false;
+            tile->IsVisible=false;
+            tile->ShroudCounter=1;
+            tile->GapsCoveringThisCell=0;
+            ShroudChanges::state.Changed(tile->CellID);
+            if (TacticalMap) tile->Register_As_Dirty();
+            Map.Radar_Cell(tile->CellID);
+        }
+    }
+    PlayerPtr->IsVisionary=false;
+    return true;
+}
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00568140
 void MapClass::Unshroud_Gap_Area(Coord const & coord, int radius)
@@ -2502,6 +2625,7 @@ static unsigned Zone_Pack8(int zone1, int zone2)
 int MapClass::Zone_Reset(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Environment::InvalidateWater();
 	auto& graph = YR::Navigation::graph;
 #ifdef YR_PATH_BENCHMARK
 	if (YR::Navigation::reference) YR::Navigation::InvalidateTerrain();
@@ -3024,6 +3148,9 @@ void MapClass::Compute_Zone_Connections(void)
 	};
 
 	ZoneConnections.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Modules::bridges.Reset(&ZoneConnections);
+#endif
 	Reset_Iterator();
 	CellClass * cptr = Iterate();
 
@@ -3043,6 +3170,9 @@ void MapClass::Compute_Zone_Connections(void)
 						con.IsPassable = true;
 						con.Type = 1;
 						ZoneConnections.Add(con);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						GameExtensions::Modules::bridges.Appended(ZoneConnections);
+#endif
 					}
 				}
 			}
@@ -3085,6 +3215,9 @@ void MapClass::Compute_Zone_Connections(void)
 					con.IsPassable = passable;
 					con.Type = 0;
 					ZoneConnections.Add(con);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					GameExtensions::Modules::bridges.Appended(ZoneConnections);
+#endif
 				}
 			}
 		}
@@ -3096,6 +3229,11 @@ void MapClass::Compute_Zone_Connections(void)
 // FUNCTION: GAMEMD 0x0056DA10
 int MapClass::Zone_Connection_Index(Cell const & cell, int maxdist, int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index<0 || maxdist<0) return -1;
+	int match;
+	if (GameExtensions::Modules::bridges.Find(ZoneConnections,cell.X,cell.Y,maxdist,index,match)) return match;
+#endif
 	for (int i = index; i < ZoneConnections.Count(); i++) {
 		ZoneConnectionClass * con = &ZoneConnections[i];
 		if (con->Type == 0) {
@@ -6474,12 +6612,16 @@ void MapClass::FUN_00578100(void)
 		updates.ForEach(updates.shadow, [&](int x, int y) {
 			CellClass* cellptr = Array[x + y * MAP_CELL_W];
 			Cell cell = cellptr->CellID;
-			char frame = TacticalMap->Cell_Shadow(cell, false);
-			if (frame != cellptr->ShadowFrame) {
+			const char frame = TacticalMap->Cell_Shadow(cell, false);
+			const bool changed = frame != cellptr->ShadowFrame;
+			const char fog = Scen && Scen->Special.IsFogOfWar ?
+				char(TacticalMap->Cell_Shadow(cell, true)) : cellptr->FogFrame;
+			if (changed || fog != cellptr->FogFrame) {
 				cellptr->ShadowFrame = frame;
+				cellptr->FogFrame = fog;
 				cellptr->VisibilityChanged = true;
 				TacticalMap->Flag_Cell(*cellptr);
-				if (cellptr->ShadowFrame == -2) {
+				if (changed && frame == -2) {
 					Map.Reveal_Nearby_Technos(cellptr, PlayerPtr, true);
 				}
 			}

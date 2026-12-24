@@ -4,6 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#endif
 #include "geometry.h"
 #include "rect.h"
 #include "ship.h"
@@ -19,6 +26,7 @@
 #include "inline.h"
 #include "noinit.h"
 #include "overtype.h"
+#include "crush_policy.h"
 #include "rules.h"
 #include "spawnmgr.h"
 #include "team.h"
@@ -32,6 +40,150 @@
 #include <new.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/environment_runtime.h"
+#include "game/extensions/unit_hull.h"
+#include "game/extensions/sea_traffic.h"
+#include "game/extensions/rules_session.h"
+#include <array>
+#include <memory>
+#include <unordered_map>
+
+namespace GameExtensions::Sea {
+namespace {
+// Only incoming reservations live here. Stationary hulls are already in
+// Cell_Occupier. Pages are allocated once per visited row, never per step.
+struct Slot {
+    unsigned count=0, owner=0;
+};
+struct Route {
+    int head=-1, bend=-1;
+};
+using Row=std::array<Slot,MAP_CELL_W>;
+std::array<std::unique_ptr<Row>,MAP_CELL_H> lanes;
+std::unordered_map<const UnitClass*,Route> routes;
+int Key(const Cell& c) {
+    return unsigned(c.X)<MAP_CELL_W && unsigned(c.Y)<MAP_CELL_H ? c.Y*MAP_CELL_W+c.X : -1;
+}
+Cell Tile(int key) { return Cell(key%MAP_CELL_W,key/MAP_CELL_W); }
+void Change(const UnitClass& boat,int& current,int next) {
+    if (current==next) return;
+    if (current>=0) {
+        auto& slot=(*lanes[current/MAP_CELL_W])[current%MAP_CELL_W];
+        --slot.count;
+        slot.owner^=unsigned(boat.Fetch_ID());
+    }
+    current=next;
+    if (next<0) return;
+    auto& row=lanes[next/MAP_CELL_W];
+    if (!row) row=std::make_unique<Row>();
+    auto& slot=(*row)[next%MAP_CELL_W];
+    ++slot.count;
+    slot.owner^=unsigned(boat.Fetch_ID());
+}
+void Release(const UnitClass& boat,Route& r) {
+    Change(boat,r.head,-1);
+    Change(boat,r.bend,-1);
+}
+}
+bool Diver(const UnitClass& boat) {
+    return boat.Class && boat.Class->Underwater && boat.Class->SeaDepth>0 && !boat.IsOnBridge &&
+        !boat.IsInLimbo && !boat.IsSinking && RulesActive();
+}
+int MotionHeight(const FootClass& boat) {
+    if (boat.Fetch_RTTI()!=RTTI_UNIT) return 0;
+    const auto& sub=static_cast<const UnitClass&>(boat);
+    return sub.DiveDepth>0 && Diver(sub) ? -sub.DiveDepth : 0;
+}
+bool Reserved(const UnitClass& boat,const CellClass& tile) {
+    const auto c=tile.CellID;
+    if (Key(c)<0 || !lanes[c.Y]) return false;
+    const auto& slot=(*lanes[c.Y])[c.X];
+    return slot.count>1 || (slot.count && slot.owner!=unsigned(boat.Fetch_ID()));
+}
+void ForgetRoute(const UnitClass& boat) {
+    if (routes.empty()) return;
+    const auto it=routes.find(&boat);
+    if (it==routes.end()) return;
+    Release(boat,it->second);
+    routes.erase(it);
+}
+void ResetRoutes() { routes.clear(); lanes={}; }
+static void Track(UnitClass& boat,const Coord& dest,int bend) {
+    auto& r=routes[&boat];
+    const int head=Key(dest.As_Cell());
+    Change(boat,r.head,head);
+    Change(boat,r.bend,bend==head ? -1 : bend);
+}
+static void Stop(UnitClass& boat) {
+    const auto it=routes.find(&boat);
+    if (it!=routes.end()) Release(boat,it->second);
+}
+static void PastBend(UnitClass& boat) {
+    const auto it=routes.find(&boat);
+    if (it!=routes.end()) Change(boat,it->second.bend,-1);
+}
+bool LowerBlocked(const UnitClass& boat,const CellClass& tile) {
+    if (Reserved(boat,tile)) return true;
+    // The incoming reservation ends at arrival. A stationary hull is then
+    // represented by this cell's occupancy chain, not a second index.
+    for (auto* o=tile.Cell_Occupier(false);o;o=o->Next)
+        if (o!=&boat && o->Fetch_RTTI()==RTTI_UNIT && MotionHeight(*static_cast<UnitClass*>(o))) return true;
+    return false;
+}
+bool SurfaceBlocked(const UnitClass& boat,const CellClass& tile) {
+    // A submerged hull never owns the native surface bit. It can be set
+    // by an incoming surface ship even with no occupant in the cell yet.
+    if (tile.Flag.Occupy.Vehicle || tile.IsUnderBridge || Environment::IsPlatform(tile)) return true;
+    // Only on attempted ascent. The first local occupant may be the boat
+    // itself and moving surface units can have released the stationary bit.
+    for (auto* o=tile.Cell_Occupier(false);o;o=o->Next)
+        if (o!=&boat && o->Fetch_RTTI()==RTTI_UNIT && !MotionHeight(*static_cast<UnitClass*>(o))) return true;
+    return false;
+}
+bool RouteBlocked(const UnitClass& boat) {
+    const auto it=routes.find(&boat);
+    if (it==routes.end()) return false;
+    const auto& r=it->second;
+    return (r.head>=0 && SurfaceBlocked(boat,Map[Tile(r.head)])) ||
+        (r.bend>=0 && SurfaceBlocked(boat,Map[Tile(r.bend)]));
+}
+void ChangeLayer(UnitClass& boat,CellClass& tile,bool diving) {
+    const auto mark=[&](CellClass& c) {
+        c.Flag.Occupy.Vehicle=!diving;
+        GameExtensions::RuleViews::WatchOccupation(c);
+    };
+    if (boat.IsDown && boat.Occupies_Cells()) mark(tile);
+    const auto it=routes.find(&boat);
+    if (it==routes.end()) return;
+    if (it->second.head>=0) mark(Map[Tile(it->second.head)]);
+    if (it->second.bend>=0) mark(Map[Tile(it->second.bend)]);
+}
+void RestoreRoute(UnitClass& boat) {
+    if (!Diver(boat) || !boat.Locomotion) return;
+    ILocomotion* motion=boat.Locomotion;
+    IPersistPtr persist(motion);
+    CLSID id;
+    if (persist && SUCCEEDED(persist->GetClassID(&id)) && id==CLSID_ShipLocomotion)
+        static_cast<ShipLocomotionClass*>(motion)->Restore_Dive_Route();
+}
+}
+
+void ShipLocomotionClass::Restore_Dive_Route()
+{
+    using namespace GameExtensions::Sea;
+    if (!LinkedTo || HeadToCoord==COORD_NONE || !IsDriving || LinkedTo->Fetch_RTTI()!=RTTI_UNIT) return;
+    auto& boat=*static_cast<UnitClass*>(LinkedTo);
+    if (!Diver(boat)) return;
+    int bend=-1;
+    if (!IsOnShortTrack && Has_Track(TrackNumber)) {
+        const auto& raw=RawTracks[TrackControl[TrackNumber].Track-1];
+        if (raw.Cell>=0 && TrackIndex<raw.Cell) {
+            const auto& point=raw.Track[raw.Cell];
+            auto dir=point.Facing;
+            bend=Key(Coord(Smooth_Turn(point.Offset,dir),0).As_Cell());
+        }
+    }
+    Track(boat,HeadToCoord,bend);
+}
 #endif
 
 // SYNTHETIC: GAMEMD 0x0069EA40 SYMBOL
@@ -299,7 +451,11 @@ void STDMETHODCALLTYPE ShipLocomotionClass::Move_To(CoordStruct to)
 	if (!LinkedTo->IsUnderEMP() && !LinkedTo->IsParalyzed() && !LinkedTo->IsBeingWarpedOut() && !LinkedTo->IsWarpingIn()) {
 		DestinationCoord = to;
 		if (Coord(to) != COORD_NONE) {
-			if (Map[to].IsUnderBridge) {
+			if (Map[to].IsUnderBridge
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                && !GameExtensions::Sea::MotionHeight(*LinkedTo)
+#endif
+            ) {
 				DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
 			}
 		}
@@ -474,9 +630,14 @@ boolean STDMETHODCALLTYPE ShipLocomotionClass::Process(void)
 
 	if (Is_Moving_Now() && (Frame % 8) == 0) {
 		if (!LinkedTo->Techno_Type_Class()->Underwater && !LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto* wake=GameExtensions::Battle::Wake(*LinkedTo,YR_B_SAILING,Rule->Wake))
+				new AnimClass(wake, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#else
 			if (Rule->Wake != NULL) {
 				new AnimClass(Rule->Wake, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 			}
+#endif
 		}
 	}
 
@@ -492,6 +653,14 @@ boolean STDMETHODCALLTYPE ShipLocomotionClass::Process(void)
 // FUNCTION: GAMEMD 0x006A01A0
 void ShipLocomotionClass::Mark_Track(Coord const & headto, MarkType type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (LinkedTo && LinkedTo->Fetch_RTTI()==RTTI_UNIT) {
+        auto& boat=*static_cast<UnitClass*>(LinkedTo);
+        if (type==MARK_UP) GameExtensions::Sea::Stop(boat);
+        else if (type==MARK_DOWN || type==MARK_DOWN_FORCED) Restore_Dive_Route();
+        if (GameExtensions::Sea::MotionHeight(boat)) return;
+    }
+#endif
 	if (headto != COORD_NONE) {
 		if (!IsOnShortTrack && TrackNumber != -1) {
 			int tracknum = TrackControl[TrackNumber].Track;
@@ -530,6 +699,23 @@ void ShipLocomotionClass::Mark_Track(Coord const & headto, MarkType type)
 // FUNCTION: GAMEMD 0x006A0310
 void STDMETHODCALLTYPE ShipLocomotionClass::Force_Track(int track, CoordStruct coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A reset without a destination must not leave the previous driver
+	// moving underneath a replacement locomotor. A teleport supplies a
+	// destination with -1 and follows the native handoff below.
+	if (track==-1 && (Coord)coord==COORD_NONE) {
+		if (LinkedTo && IsDriving && HeadToCoord!=COORD_NONE) Mark_Track(HeadToCoord,MARK_UP);
+		Stop_Driver();
+		IsDriving=false;
+		DestinationCoord=COORD_NONE;
+		TargetSpeed=0;
+		SpeedAccum=0;
+		TrackNumber=-1;
+		TrackIndex=0;
+		return;
+	}
+	if (track!=-1 && !Has_Track(track)) return;
+#endif
 	TrackNumber = track;
 	TrackIndex = 0;
 	if ((Coord)coord != COORD_NONE) {
@@ -543,6 +729,10 @@ void STDMETHODCALLTYPE ShipLocomotionClass::Force_Track(int track, CoordStruct c
 // FUNCTION: GAMEMD 0x006A0470
 bool ShipLocomotionClass::Stop_Driver(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (LinkedTo && LinkedTo->Fetch_RTTI()==RTTI_UNIT)
+        GameExtensions::Sea::Stop(*static_cast<UnitClass*>(LinkedTo));
+#endif
 	if (HeadToCoord != COORD_NONE) {
 		HeadToCoord = COORD_NONE;
 		IsDriving = false;
@@ -574,6 +764,16 @@ bool ShipLocomotionClass::Start_Driver(Coord const & headto)
 // FUNCTION: GAMEMD 0x006A05C0
 void STDMETHODCALLTYPE ShipLocomotionClass::Do_Turn(DirStruct coord)
 {
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExtensions::Hull::Turn(*LinkedTo,((DirType&)coord).Round_To_8())) {
+		// Invalidate only the blocked route. A* will reject this first sweep and try another.
+		if (GameExtensions::Hull::Assist(*LinkedTo) && LinkedTo->Path[0]==((DirType&)coord).Round_To_8()) {
+			LinkedTo->Path[0]=FACING_NONE;
+			LinkedTo->PathDelay=CDTimerClass<FrameTimerClass>(Rule->BlockagePathDelay);
+		}
+		return;
+	}
+#endif
 	LinkedTo->PrimaryFacing.Set_Desired(coord);
 }
 
@@ -588,7 +788,12 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 		bool not_passive = LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->Passive;
 		if (TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
 			Coord dest_coord = DestinationCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            const int depth=GameExtensions::Sea::MotionHeight(*LinkedTo);
+            dest_coord.Z=Map.Get_Height_GL(dest_coord)+(depth ? depth : (Map[dest_coord].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0));
+#else
 			dest_coord.Z = Map.Get_Height_GL(dest_coord) + (Map[dest_coord].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+#endif
 			int distance = (LinkedTo->PositionCoord - dest_coord).Length();
 
 			bool forced_speed = false;
@@ -604,8 +809,14 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 				forced_speed = true;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			double crushCap;
+			if (LinkedTo->IsCrushing && GameExtensions::Modules::CrushCap(*LinkedTo->TClass,crushCap)) {
+				TargetSpeed = MIN(TargetSpeed, crushCap);
+#else
 			if (LinkedTo->IsCrushing) {
 				TargetSpeed = MIN(TargetSpeed, 0.2);
+#endif
 				LinkedTo->Set_Speed(TargetSpeed);
 			} else if (forced_speed) {
 				LinkedTo->Set_Speed(speed);
@@ -718,6 +929,11 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 
 				dir = ptr[TrackIndex].Facing;
 				Coord newcoord = Coord(Smooth_Turn(offset, dir), 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                // Publish the new cell at the correct Z even during MARK_DOWN callbacks.
+                const int stepDepth=GameExtensions::Sea::MotionHeight(*LinkedTo);
+                if (stepDepth) newcoord.Z=Map.Get_Height_GL(newcoord)+stepDepth;
+#endif
 				Cell step_cell = newcoord.As_Cell();
 				Cell current_cell = LinkedTo->PositionCoord.As_Cell();
 				Cell newcell = step_cell;
@@ -755,8 +971,14 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 
 					if (newcellptr->Overlay != OVERLAY_NONE) {
 						OverlayTypeClass * otype = OverlayTypes[newcellptr->Overlay];
-						if (IsRocking && (LinkedTo->TClass->IsCrusher || LinkedTo->Has_Ability(ABILITY_CRUSHER)) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
+						if (IsRocking && CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
 							LinkedTo->IsCrushing = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (GameExtensions::Modules::crushActive && GameExtensions::Modules::CrushFor(*LinkedTo->TClass)) {
+								const float step=GameExtensions::Modules::CrushStep(*LinkedTo->TClass,true,-0.02f);
+								if (step!=0.f) LinkedTo->RockingForwardsPerFrame=step;
+							} else
+#endif
 							if (LinkedTo->TClass->IsTiltsWhenCrushes) {
 								LinkedTo->RockingForwardsPerFrame = -0.02f;
 							}
@@ -775,16 +997,28 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 
 				bool down = LinkedTo->IsDown;
 				LinkedTo->IsDown = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!stepDepth || LinkedTo->IsOnBridge) LinkedTo->HeightAGL = 0;
+#else
 				LinkedTo->HeightAGL = 0;
+#endif
 				LinkedTo->IsDown = down;
 
 				LinkedTo->PrimaryFacing.Set(dir);
 
 				if (TrackIndex && RawTracks[tracknum-1].Cell == TrackIndex) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    if (LinkedTo->Fetch_RTTI()==RTTI_UNIT)
+                        GameExtensions::Sea::PastBend(*static_cast<UnitClass*>(LinkedTo));
+#endif
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 				}
 
-				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex) {
+				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& GameExtensions::Hull::Shape(LinkedTo->TClass,0).empty()
+#endif
+				) {
 					TurnTrackType const * newtrack;
 					int	tnum;
 
@@ -837,7 +1071,7 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 									} else {
 										bridge = true;
 									}
-									Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+									Map[HeadToCoord].Incoming_Traffic(LinkedTo,bridge);
 								}
 								break;
 						}
@@ -857,13 +1091,21 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 
 					LinkedTo->Mark(MARK_UP);
 					LinkedTo->PositionCoord = HeadToCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					LinkedTo->HeightAGL = GameExtensions::Sea::MotionHeight(*LinkedTo);
+#else
 					LinkedTo->HeightAGL = 0;
+#endif
 					LinkedTo->Mark(MARK_DOWN);
 				} else {
 					bool down = LinkedTo->IsDown;
 					LinkedTo->IsDown = false;
 					LinkedTo->PositionCoord = HeadToCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					LinkedTo->HeightAGL = GameExtensions::Sea::MotionHeight(*LinkedTo);
+#else
 					LinkedTo->HeightAGL = 0;
+#endif
 					LinkedTo->IsDown = down;
 				}
 
@@ -948,6 +1190,10 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 			}
 
 			CellClass * newcellptr = &Map[Coord(coord)];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (const int depth=GameExtensions::Sea::MotionHeight(*LinkedTo))
+                coord.Z=Map.Get_Height_GL(coord)+depth;
+#endif
 
 			if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
 				LinkedTo->Mark(MARK_UP);
@@ -1026,7 +1272,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 				return false;
 
 			if (!LinkedTo->Is_On_Priority_Mission() &&
-				LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+				LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 				(LinkedTo->Get_Mission() == MISSION_MOVE || LinkedTo->Get_Mission() == MISSION_GUARD_AREA)) {
 				Stop_Driver();
 				if (Abandon_Navigation())
@@ -1048,7 +1294,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 							Point2D(0, 0), altitude > Map.Get_Height_GL(cell) + 2 * LEVEL_LEPTON_H);
 						if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) &&
 							!LinkedTo->Techno_Type_Class()->IsTrain) {
-							if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+							if (LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 								!LinkedTo->HasAnyLink()) {
 								if (abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
 									if (Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
@@ -1062,7 +1308,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 							}
 							bool is_bridge = cellptr->IsUnderBridge &&
 											 abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-							cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+							cellptr->Incoming_Traffic(LinkedTo,is_bridge);
 						}
 					}
 				}
@@ -1110,7 +1356,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 					Point2D(0, 0), LinkedTo->Get_Coord().Z > Map.Get_Height_GL(cell) + 2 * LEVEL_LEPTON_H);
 				if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) &&
 					!LinkedTo->Techno_Type_Class()->IsTrain) {
-					if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+					if (LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 						!LinkedTo->HasAnyLink()) {
 						if (abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
 							if (Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
@@ -1121,7 +1367,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 					}
 					bool is_bridge = cellptr->IsUnderBridge &&
 									 abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-					cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+					cellptr->Incoming_Traffic(LinkedTo,is_bridge);
 				}
 			}
 		}
@@ -1164,7 +1410,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 		if (cando < MOVE_NO && LinkedTo->Techno_Type_Class()->IsTrain) {
 			cando = MOVE_OK;
 		} else if ((cando == MOVE_DESTROYABLE || cando == MOVE_FRIENDLY_DESTROYABLE) &&
-				   LinkedTo->Techno_Type_Class()->IsCrusher && destptr->Overlay == OVERLAY_SANDBAG_WALL) {
+				   CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass,false) && destptr->Overlay == OVERLAY_SANDBAG_WALL) {
 			cando = MOVE_OK;
 		}
 
@@ -1172,7 +1418,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 			crushable_dest = true;
 		} else if (destptr->Overlay != OVERLAY_NONE && cando == MOVE_OK &&
 				   OverlayTypes[destptr->Overlay]->IsWall &&
-				   LinkedTo->Techno_Type_Class()->MZone == MZONE_CRUSHER_ALL) {
+				   CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass)) {
 			crushable_dest = true;
 		}
 
@@ -1186,13 +1432,13 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 						LinkedTo->PathDelay = CDTimerClass<FrameTimerClass>(0);
 						return Start_Of_Move(stop_processing, false, false);
 					}
-					if (LinkedTo->Distance(DestinationCoord) >= Rule->CloseEnoughDistance ||
+					if (LinkedTo->Distance(DestinationCoord) >= LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) ||
 						abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) >= 2 * LEVEL_LEPTON_H ||
 						Map[LinkedTo->Get_Coord()].Land_Type() == LAND_TUNNEL) {
 						bool is_bridge =
 							Map[destcell].IsUnderBridge &&
 							abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[destcell].Height) > 2;
-						Map[destcell].Incoming(COORD_NONE, true, true, is_bridge);
+						Map[destcell].Incoming_Traffic(LinkedTo,is_bridge);
 					} else {
 						Stop_Driver();
 						if (Abandon_Navigation()) {
@@ -1212,6 +1458,9 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 
 			Stop_Driver();
 			if (cando == MOVE_MOVING_BLOCK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Rule->ExtendedScatterAction) Map[destcell].Incoming_Traffic(LinkedTo,LinkedTo->IsOnBridge,true);
+#endif
 				if (!LinkedTo->IsToPathAroundBlockage) {
 					LinkedTo->IsToPathAroundBlockage = true;
 					LinkedTo->BlockagePathDelay = CDTimerClass<FrameTimerClass>(Rule->BlockagePathDelay);
@@ -1305,7 +1554,11 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 			speed = 0.5;
 
 		if (LinkedTo->Get_Health_Ratio() <= Rule->ConditionYellow) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			speed *= GameExtensions::RuleViews::DamagedSpeed(LinkedTo->Techno_Type_Class());
+#else
 			speed *= 0.75;
+#endif
 		}
 		if (TrackNumber < FACING_COUNT * FACING_COUNT) {
 			TargetSpeed = speed;
@@ -1345,7 +1598,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 				adjcell->Overlay != OVERLAY_NONE &&
 				(OverlayTypes[adjcell->Overlay]->IsCrushable ||
 				 OverlayTypes[adjcell->Overlay]->IsWall &&
-					 LinkedTo->Techno_Type_Class()->MZone == MZONE_CRUSHER_ALL) ||
+					 CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass)) ||
 			crushable_dest) {
 			nextface = facing;
 			IsRocking = true;
@@ -1354,6 +1607,9 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 		}
 
 		IsOnShortTrack = false;
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!GameExtensions::Hull::Shape(LinkedTo->TClass,0).empty()) nextface=facing;
+#endif
 		TrackNumber = facing * FACING_COUNT + nextface;
 		if (TrackControl[TrackNumber].Track == 0) {
 			TrackNumber = facing * FACING_COUNT + facing;
@@ -1374,7 +1630,7 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 				if (nextcando < MOVE_NO && LinkedTo->Techno_Type_Class()->IsTrain) {
 					nextcando = MOVE_OK;
 				} else if ((nextcando == MOVE_FRIENDLY_DESTROYABLE || nextcando == MOVE_DESTROYABLE) &&
-						   LinkedTo->Techno_Type_Class()->IsCrusher &&
+						   CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass,false) &&
 						   Map[destcell].Overlay == OVERLAY_SANDBAG_WALL) {
 					nextcando = MOVE_OK;
 				}
@@ -1394,13 +1650,13 @@ bool ShipLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool 
 							LinkedTo->PathDelay = CDTimerClass<FrameTimerClass>(0);
 							return Start_Of_Move(stop_processing, false, false);
 						}
-						if (LinkedTo->Distance(DestinationCoord) >= Rule->CloseEnoughDistance ||
+						if (LinkedTo->Distance(DestinationCoord) >= LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) ||
 							abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) >= 2 * LEVEL_LEPTON_H ||
 							Map[LinkedTo->Get_Coord()].Land_Type() == LAND_TUNNEL) {
 							CellClass *cellptr = &Map[destcell];
 							bool is_bridge = cellptr->IsUnderBridge &&
 											 abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-							cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+							cellptr->Incoming_Traffic(LinkedTo,is_bridge);
 						} else {
 							Stop_Driver();
 							if (Abandon_Navigation()) {
@@ -1603,7 +1859,11 @@ boolean STDMETHODCALLTYPE ShipLocomotionClass::Will_Jump_Tracks(void)
 			adj = true;
 		}
 
-		if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex) {
+		if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& GameExtensions::Hull::Shape(LinkedTo->TClass,0).empty()
+#endif
+				) {
 			TurnTrackType const * newtrack;
 			int	tnum;
 

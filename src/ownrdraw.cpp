@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
+#include "game/yrpp_b2_input.inc"
 #endif
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
@@ -7804,7 +7805,12 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 		wchar_t ch = 0;
 		if (message == WM_CHAR) {
 			if (wparam > 31) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				ch = wparam < 256 && !IsWindowUnicode(window)
+					? YR::Input::LayoutCharacter(unsigned(wparam)) : wchar_t(wparam);
+#else
 				ch = (wchar_t)wparam;
+#endif
 			}
 		} else if (message == WM_KEYDOWN) {
 			switch (wparam) {

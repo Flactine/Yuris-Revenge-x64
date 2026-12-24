@@ -273,7 +273,7 @@ int main()
 
     // A compressed run only sends Whom for subsequent orders. Check both ends.
     Session.FrameSendRate = 1;
-    auto roundTrip = [](char planning, bool follow, bool same, bool differentLeader = false) {
+    auto roundTrip = [](char planning, bool follow, bool same, bool differentLeader = false, bool cached = false) {
         OutList.Init();
         DoList.Init();
         EventClass first;
@@ -287,6 +287,15 @@ int main()
         second.Data.MegaMission.IsPlanningEvent = planning;
         if (follow) second.Data.MegaMission.Follow = {103, RTTI_UNIT};
         if (differentLeader) first.Data.MegaMission.Follow = {104, RTTI_UNIT};
+        if (planning == 6) {
+            // The list cache keys on Whom alone, independently of planning and ownership.
+            first.Data.MegaMission.Whom = {201, RTTI_UNIT};
+            second.Data.MegaMission.Whom = {202, RTTI_UNIT};
+            first.Data.MegaMission.IsPlanningEvent = 6;
+            first.Data.MegaMission.Mission = second.Data.MegaMission.Mission = MISSION_GUARD;
+            first.Data.MegaMission.Follow = {104, RTTI_NONE};
+            second.Data.MegaMission.Follow = {103, RTTI_NONE};
+        }
         if (same) {
             first.Data.MegaMission.IsPlanningEvent = planning;
             first.Data.MegaMission.Follow = second.Data.MegaMission.Follow;
@@ -302,7 +311,7 @@ int main()
         std::memcpy(packet, &header, prefix);
         int added = 0;
         int size = Add_Compressed_Events(packet, sizeof(packet), 1, prefix, 2, &added);
-        Require(added == 2 && DoList.Count == 2 && packet[prefix + 1] == (same ? 2 : 1),
+        Require(added == 2 && DoList.Count == 2 && packet[prefix + 1] == (cached ? 0 : same ? 2 : 1),
                 "only merge orders with matching planning and follow state");
         DoList.Init();
         Require(Extract_Compressed_Events(packet, size) == 2, "decode both orders with valid cache slots");
@@ -310,7 +319,11 @@ int main()
                 DoList[1].Data.MegaMission.IsPlanningEvent == planning &&
                 DoList[0].Data.MegaMission.Follow == first.Data.MegaMission.Follow &&
                 DoList[1].Data.MegaMission.Follow == second.Data.MegaMission.Follow &&
+                DoList[0].Data.MegaMission.Whom == first.Data.MegaMission.Whom &&
                 DoList[1].Data.MegaMission.Whom == second.Data.MegaMission.Whom, "preserve order state on peer");
+        if (planning == 6)
+            Require(DoList[0].Data.MegaMission.Follow.ID == (same ? 103 : 104) &&
+                    DoList[1].Data.MegaMission.Follow.ID == 103, "preserve original owners of shared orders");
         DoList.Init();
     };
     roundTrip(1, false, false);
@@ -318,6 +331,9 @@ int main()
     roundTrip(0, true, false);
     roundTrip(0, true, false, true);
     roundTrip(1, true, true);
+    roundTrip(6, false, false);
+    roundTrip(6, false, true);
+    roundTrip(6, false, true, false, true);
 
     EventClass move;
     move.Type = EventClass::MEGAMISSION;

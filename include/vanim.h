@@ -46,7 +46,7 @@ class VoxelAnimClass : public ObjectClass, public BounceClass
 
 	public:
 
-		int Unused1;
+		int Unused1; // x64 layout 0x64000070: first custom trailer frame, -1 until started
 
 		VoxelAnimTypeClass * Class;
 

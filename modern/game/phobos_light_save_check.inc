@@ -2,9 +2,91 @@
 
 #include "game/extensions/unit_spawn.h"
 #include "game/extensions/hub_geometry.h"
+#include "game/extensions/unit_parts.h"
+#include "game/extensions/carrier_deck.h"
+#include "game/extensions/observation_runtime.h"
+
+// Exercise the native techno stream independently of a foot locomotor.
+// The final NoInit follows the same success/failure boundary as LoadTechnoImage.
+static void NativePartImageChecks()
+{
+    namespace Parts = GameExtensions::Units::Parts;
+    namespace Deck = GameExtensions::Units::Deck;
+    alignas(UnitClass) unsigned char storage[sizeof(UnitClass)]{};
+    auto* unit = new (storage) UnitClass(NoInitClass());
+    unit->ID = 70002;
+    IStream *data=nullptr, *image=nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&data)) ||
+        FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&image))) {
+        if (data) data->Release();
+        Check(false,"native part image streams");
+        return;
+    }
+    auto stage=[&](const auto& record) {
+        ULONG bytes{};
+        return data->Seek({},STREAM_SEEK_SET,nullptr)==S_OK && data->SetSize({})==S_OK &&
+            data->Write(record,sizeof record,&bytes)==S_OK && bytes==sizeof record &&
+            data->Seek({},STREAM_SEEK_SET,nullptr)==S_OK;
+    };
+    const int child[]={70001,63,0}, parent[]={-1,-1,1,70003,-1};
+    const int selfParent[]={70002,0,0}, selfChild[]={-1,-1,1,70002,-1};
+    const int repeated[]={-1,-1,2,70003,-1,70003,-1}, truncated[]={-1,-1,1,70003};
+    const int plane[]={1,70004,0,0,-1,0}, selfPlane[]={1,70002,0,0,-1,0};
+    const int hits[]={1048576,1,70005,70006,21,0,0,0};
+    auto badPart=[&](const auto& words,bool vehicle) {
+        return stage(words) && Parts::Load(*unit,data,vehicle)==STG_E_INVALIDHEADER && !Parts::Word(*unit);
+    };
+    Check(badPart(child,false) && badPart(selfParent,true) && badPart(selfChild,true) &&
+        badPart(repeated,true) && badPart(truncated,true),"native parts reject wrong type, both self-links, duplicates and truncation");
+    Check(stage(plane) && Deck::Load(*unit,data,false)==STG_E_INVALIDHEADER &&
+        stage(selfPlane) && Deck::Load(*unit,data,true)==STG_E_INVALIDHEADER && !Deck::Word(*unit),
+        "native deck rejects wrong type and self-link");
+    auto roundTrip=[&](const auto& relation,bool damage) {
+        if (!stage(relation) || Parts::Load(*unit,data,true)!=S_OK ||
+            !stage(plane) || Deck::Load(*unit,data,true)!=S_OK ||
+            image->Seek({},STREAM_SEEK_SET,nullptr)!=S_OK || image->SetSize({})!=S_OK ||
+            unit->TechnoClass::Save(image,FALSE)!=S_OK) return false;
+        const auto parts=Parts::Word(*unit), deck=Deck::Word(*unit);
+        Parts::Forget(*unit);
+        Deck::DiscardLoad(*unit);
+        if (damage) {
+            ULARGE_INTEGER size{};
+            if (image->Seek({},STREAM_SEEK_CUR,&size)!=S_OK || !size.QuadPart) return false;
+            --size.QuadPart;
+            if (image->SetSize(size)!=S_OK) return false;
+        }
+        LARGE_INTEGER pos{};
+        pos.QuadPart=sizeof(SwizzleID)+(reinterpret_cast<unsigned char*>(static_cast<IRTTITypeInfo*>(unit))-storage);
+        const void* empty=nullptr;
+        ULONG n{};
+        if (image->Seek(pos,STREAM_SEEK_SET,nullptr)!=S_OK ||
+            image->Write(&empty,sizeof empty,&n)!=S_OK || n!=sizeof empty ||
+            image->Seek({},STREAM_SEEK_SET,nullptr)!=S_OK) return false;
+        Swizzler.Discard();
+        const auto hr=unit->TechnoClass::Load(image);
+        unit=new (storage) UnitClass(NoInitClass());
+        const bool valid=damage ? FAILED(hr) && !Parts::Word(*unit) && !Deck::Word(*unit) && !unit->Observations :
+            hr==S_OK && SUCCEEDED(Swizzler.Reset()) && unit->Fetch_ID()==70002 && unit->Fetch_RTTI()==RTTI_UNIT &&
+            parts && parts==Parts::Word(*unit) && deck && deck==Deck::Word(*unit) && unit->Observations;
+        Swizzler.Discard();
+        Parts::Forget(*unit);
+        Deck::DiscardLoad(*unit);
+        return valid;
+    };
+    Check(stage(hits) && GameExtensions::Obs::Load(*unit,data)==S_OK &&
+        roundTrip(parent,false),"native foreign image restores a positive child ID, deck and contributor");
+    Check(roundTrip(child,true),"native truncated tail drops part, deck and observation indexes");
+    Check(stage(hits) && GameExtensions::Obs::Load(*unit,data)==S_OK &&
+        roundTrip(child,false),"native foreign image restores parent slot 63 and reuses aircraft ID after failure");
+    // A second late failure must also drop the restored contributor index.
+    Check(roundTrip(parent,true),"native part cleanup after second load");
+    image->Release();
+    data->Release();
+}
 
 static void PhobosLightSaveChecks()
 {
+    NativePartImageChecks();
     auto *building = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
     BuildingTypeClass type("PHOBOSLIGHTSAVE");
     // This fixture bypasses the normal constructor. Slot zero means a live
@@ -23,6 +105,27 @@ static void PhobosLightSaveChecks()
         namespace Units=GameExtensions::Units;
         const uint64_t expected[]={1ull|(1ull<<63),101,701};
         const int32_t expectedTotals[]={50,900};
+        {
+            ULONG count{};
+            uint64_t readBack[3]{};
+            timers->Write(expected,sizeof expected,&count);
+            timers->Seek({},STREAM_SEEK_SET,nullptr);
+            Check(SUCCEEDED(Units::LoadPatrol(*building,timers)),"patrol restores independent deadlines for first and last slots");
+            timers->Seek({},STREAM_SEEK_SET,nullptr);
+            Check(SUCCEEDED(Units::SavePatrol(*building,timers)) && SUCCEEDED(timers->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                timers->Read(readBack,sizeof readBack,&count)==S_OK && count==sizeof readBack &&
+                !memcmp(readBack,expected,sizeof expected),"patrol preserves each pending deadline without postponing the first");
+            ULARGE_INTEGER length{}; length.QuadPart=sizeof(uint64_t);
+            timers->SetSize(length);
+            timers->Seek({},STREAM_SEEK_SET,nullptr);
+            Check(FAILED(Units::LoadPatrol(*building,timers)),"truncated patrol slot dates fail closed");
+            timers->Seek({},STREAM_SEEK_SET,nullptr);
+            Check(SUCCEEDED(Units::SavePatrol(*building,timers)) && SUCCEEDED(timers->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                timers->Read(readBack,sizeof(uint64_t),&count)==S_OK && readBack[0]==0,"failed patrol load removes previous deadlines");
+            length.QuadPart=0;
+            timers->SetSize(length);
+            timers->Seek({},STREAM_SEEK_SET,nullptr);
+        }
         struct ManualSites {
             int32_t source;
             uint32_t count;
@@ -142,6 +245,17 @@ static void PhobosLightSaveChecks()
     Swizzler.Discard();
     bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
         SUCCEEDED(building->Save(stream, FALSE));
+    // A different process cannot use the writer's IRTTITypeInfo vtable.
+    // Clear just that slot in the saved image, after the swizzle identifier.
+    const int savedID = building->ID;
+    LARGE_INTEGER slot{};
+    slot.QuadPart = sizeof(SwizzleID) +
+        (reinterpret_cast<const unsigned char*>(static_cast<IRTTITypeInfo*>(building)) -
+         reinterpret_cast<const unsigned char*>(building));
+    const void* emptyTable = nullptr;
+    ULONG written{};
+    ok = ok && SUCCEEDED(stream->Seek(slot, STREAM_SEEK_SET, nullptr)) &&
+        stream->Write(&emptyTable, sizeof(emptyTable), &written) == S_OK && written == sizeof(emptyTable);
     building->LightSource = nullptr;
     building->PluginOrder.delay = -1;
     ok = ok && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
@@ -149,6 +263,7 @@ static void PhobosLightSaveChecks()
         SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&type), &type)) &&
         SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&original), &restored)) &&
         SUCCEEDED(Swizzler.Reset());
+    Check(ok && building->Fetch_ID()==savedID,"native load restores RTTI before querying the saved identity");
     Check(ok && building->PluginOrder.delay==17,"saved building keeps its independent upgrade delay");
     Check(ok && building->LightSource == &restored && LightSources.Count() == lights,
         "building load relocates its saved light without creating a duplicate source");

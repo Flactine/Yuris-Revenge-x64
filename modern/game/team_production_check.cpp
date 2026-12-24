@@ -15,12 +15,11 @@ struct Foot {
     int Checks = 0;
     bool Is_Recruitable(Owner const * owner) { ++Checks; return Free && House == owner; }
 };
-struct MemberLink { Type const * TClass; MemberLink * Member; };
 struct Team {
     Owner * House;
     TeamType * Class;
     int CreationFrame;
-    MemberLink * Member = nullptr;
+    int Quantity[6]{};
     bool IsFullStrength = false, IsForcedActive = false, IsHasBeen = false;
 };
 template<class T>
@@ -47,13 +46,14 @@ bool Check()
     pass.Try(Pass::Soldiers,miss);
     if (searches != 6) return false;
 
-    Type a{0}, b{1}, c{2}, extra{3};
+    Type a{0}, b{1}, c{2};
     Owner home, away;
     Force force{4, {{1,&a},{2,&b},{3,&a},{1,&c}}};
     Force single{1, {{2,&c}}};
     TeamType mix{&force,false}, reinforce{&single,true};
-    MemberLink passenger{&extra,nullptr}, first{&a,&passenger}, second{&a,&first};
-    Team one{&home,&mix,15,&second}, two{&home,&reinforce,7}, foreign{&away,&mix,1};
+    // Two admitted members split across rows. Forced passengers do not
+    // change these counters even if their type matches another row.
+    Team one{&home,&mix,15,{1,0,1,0}}, two{&home,&reinforce,7}, foreign{&away,&mix,1};
     two.IsHasBeen = true;
     List<Team> teams{&one, nullptr, &two, &foreign};
     TeamProduction::Demand demand;
@@ -81,7 +81,6 @@ bool Check()
     demand.Cover(feet,&home);
     if (earliest() != 0 || choices != std::vector<int>{0,1}) return false; // 2,1,0
     occupied.Free = true;
-    one.Member = nullptr;
     one.IsForcedActive = true;
     collect(&home);
     demand.Cover(feet,&home);

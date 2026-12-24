@@ -20,6 +20,12 @@ class TerrainTypeClass : public ObjectTypeClass
 		TerrainType HeapID;
 
 		BSizeType Foundation;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned CustomCells;
+		void Read_Footprint();
+		HRESULT Load_Footprint(IStream* stream, unsigned count);
+		HRESULT Save_Footprint(IStream* stream) const;
+#endif
 
 		RGBClass RadarColor;
 

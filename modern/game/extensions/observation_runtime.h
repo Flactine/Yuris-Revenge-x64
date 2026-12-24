@@ -9,10 +9,13 @@ void RedirectIncoming(TechnoClass&,BulletClass&);
 struct YR_SidebarConfigV2;
 struct VoxelDataStruct;
 namespace GameExtensions {
-// Internal engine stream section. Load requires a fresh recipient.
 namespace Obs {
-HRESULT Save(const TechnoClass&,IStream*);
-HRESULT Load(TechnoClass&,IStream*);
+// Per-unit stream. Load into an empty observation slot after pointer reset.
+void ResetRateDown(TechnoClass&) noexcept;
+HRESULT Save(const TechnoClass&, IStream*);
+HRESULT Load(TechnoClass&, IStream*);
+struct ShieldHit;
+bool EvadeHull(TechnoClass&,ShieldHit&) noexcept;
 }
 const VoxelDataStruct* ChargeModel(const TechnoClass&) noexcept;
 void ResetObservationWeapons() noexcept;

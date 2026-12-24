@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "production_index.h"
+#include "production_admission.h"
+#include "extensions/airport_exit.h"
 #include "extensions/core_delivery.h"
 #include "extensions/upgrade_work.h"
 #include "engine_production.h"
@@ -39,6 +41,9 @@ struct Record {
 };
 Order lastOrder{};
 std::unordered_map<HouseClass const*,int> defenses;
+// Only active independent orders. Stable house IDs also define teardown order.
+std::map<int,FactoryClass*> independent;
+bool badIndependent{};
 std::unordered_map<FactoryClass const *, Record> records;
 // Factories is append-only except for stable erases. The ordinal breaks
 // ties exactly as that vector does, even if a later factory starts first.
@@ -70,7 +75,7 @@ struct PadRules {
         // Once per rule revision. Preserve duplicate INI entries, which
         // multiply both the active and the reserved count in the old sum.
         for (int i = 0; i < count; ++i)
-            if (auto *type = rules->PadAircraft[i]) ++weights[type->Fetch_Heap_ID()];
+            if (auto *type = rules->PadAircraft[i]; type && !GameExtensions::AirportExit::Proxy(type)) ++weights[type->Fetch_Heap_ID()];
     }
     void Adjust(CounterClass const *counts, int id, int delta) {
         if (auto it = active.find(counts); it != active.end())
@@ -119,10 +124,64 @@ int Hidden(HouseClass const &owner, int id) {
 bool DefenseBusy(HouseClass const& owner) {
     return defenses.contains(&owner) || GameExtensions::UpgradeWork::DefenseProduct(owner);
 }
+FactoryClass* Independent(const HouseClass& h) noexcept {
+    const auto it=independent.find(h.Fetch_ID());
+    return it==independent.end() ? nullptr : it->second;
+}
+static bool Separate(const HouseClass& h,const FactoryClass* f) noexcept {
+    // Fixed native queue slots. A malformed restored alias must never let a
+    // provider claim or delete a house queue, even on failed-load teardown.
+    return h.Primary_ForDefenses!=f && h.BuildingFactory!=f && h.AircraftFactory!=f &&
+        h.InfantryFactory!=f && h.UnitFactory!=f && h.Primary_ForShips!=f &&
+        h.Primary_Unused1!=f && h.Primary_Unused2!=f && h.Primary_Unused3!=f &&
+        h.AIProduction[0]!=f && h.AIProduction[1]!=f && h.AIProduction[2]!=f &&
+        h.AIProduction[3]!=f && h.AIProduction[4]!=f;
+}
+bool BindIndependent(FactoryClass& f) noexcept try {
+    auto* h=f.Get_House();
+    return h && h->Fetch_ID()>0 && f.ModuleProvider && Separate(*h,&f) && independent.emplace(h->Fetch_ID(),&f).second;
+} catch (...) { return false; }
+void CancelIndependent(const HouseClass& h) {
+    auto* f=Independent(h);
+    if (!f || f->Get_House()!=&h) return;
+    independent.erase(h.Fetch_ID());
+    if (!Separate(h,f)) return;
+    if (f->Get_Object()) f->Abandon();
+    delete f;
+}
+void StopIndependent() {
+    // On disconnect visit only the outstanding module orders, once.
+    while (!independent.empty()) {
+        auto* f=independent.begin()->second;
+        independent.erase(independent.begin());
+        if (!f->Get_House() || !Separate(*f->Get_House(),f)) continue;
+        if (f->Get_Object()) f->Abandon();
+        delete f;
+    }
+}
+bool ValidateIndependent(bool (*registered)(std::uint64_t)) noexcept {
+    if (badIndependent) return false;
+    // Save/restore barrier only. Check both endpoints after reference fixup.
+    for (const auto& [id,f]:independent) {
+        auto* h=f->Get_House();
+        auto* p=f->Get_Object();
+        if (!h || h->Fetch_ID()!=id || h->IsDefeated || h->Is_Human_Player() || h->Is_Player_Control() ||
+            !registered(f->ModuleProvider) || !p || p->Fetch_RTTI()!=RTTI_BUILDING ||
+            p->House!=h || !p->IsActive || !p->IsInLimbo || p->Strength<=0 || !p->TClass ||
+            p->Fetch_ID()<=0 || f->PendingCount() || f->Is_AI_Site() ||
+            ProductFactory(*p)!=f || !Separate(*h,f) ||
+            static_cast<const BuildingTypeClass*>(p->Techno_Type_Class())->BuildCat!=5) return false;
+    }
+    return true;
+}
 void Register(FactoryClass &factory) {
     records[&factory].order = ++lastOrder;
 }
 void Remove(FactoryClass &factory) {
+    if (factory.ModuleProvider && !independent.empty()) {
+        auto* h=factory.Get_House();
+        if (h && Independent(*h)==&factory) independent.erase(h->Fetch_ID());
+    }
     auto it = records.find(&factory);
     if (it == records.end()) return;
     Unlink(it->second);
@@ -186,6 +245,21 @@ bool InProduction(TechnoClass const &product) {
     auto *f = ProductFactory(product);
     return f && f->Is_Building();
 }
+void ReserveAircraft(const HouseClass& owner,ProductionAdmission::Docks& docks) {
+    // Accepted orders share factory pointers across sites. Enumerate occupied
+    // orders once per owner, not the sites. Skip the gatherer alias.
+    auto it=products.lower_bound({&owner,nullptr,0});
+    for (;it!=products.end() && std::get<0>(it->first)==&owner;++it) {
+        if (!std::get<1>(it->first)) continue;
+        const auto& r=records.at(it->second);
+        if (r.product && r.product->IsInLimbo && r.type->Fetch_RTTI()==RTTI_AIRCRAFTTYPE)
+            docks.Reserve(*static_cast<const AircraftTypeClass*>(r.type),1);
+        if (r.waiting) for (const auto& [type,count]:*r.waiting)
+            if (type->Fetch_RTTI()==RTTI_AIRCRAFTTYPE)
+                docks.Reserve(*static_cast<const AircraftTypeClass*>(type),count);
+    }
+}
+
 void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta) {
     // Teardown can remove queued entries after the indexes are retired.
     auto it = records.find(&factory);
@@ -250,6 +324,7 @@ std::int64_t Pads(HouseClass const &owner, FactoryClass const *factory) {
     return it->second + r.queuedPads + pads.Weight(r.type);
 }
 void Forget(HouseClass const &owner) {
+    if (!independent.empty()) independent.erase(owner.Fetch_ID());
     GameExtensions::Core::Forget(owner);
     hidden.erase(&owner);
     pads.active.erase(&owner.AAQuantity);
@@ -264,6 +339,8 @@ void Forget(HouseClass const &owner) {
 }
 void Clear() {
     GameExtensions::Core::Clear();
+    independent.clear();
+    badIndependent=false;
     defenses.clear();
     records.clear();
     products.clear();
@@ -281,6 +358,7 @@ void Rebuild() {
         auto &f = *Factories[i];
         Register(f);
         ProductChanged(f);
+        if (f.ModuleProvider && !BindIndependent(f)) badIndependent=true;
         GameExtensions::Core::Restore(f);
         for (int n = 0; auto *type = YR::Common::Production::Engine::Orders::Queued(f, n); ++n)
             AdjustQueue(f, *type, 1);

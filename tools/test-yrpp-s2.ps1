@@ -12,12 +12,21 @@ if (![IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir
 $build = (Resolve-Path -LiteralPath $BuildDir).Path
 $cmake = ((Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_COMMAND:INTERNAL=').Line -split '=',2)[1]
 $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
-foreach ($header in 'placing_candidates.h','phobos_rule_views.h','placing_api.h','techno_ref_api.h','yrpp_read.hpp','yrpp_coord.hpp') {
+$toolchain = @()
+$entry = Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_CXX_COMPILER:[^=]+=(.+)$'
+if ($entry -and (Test-Path -LiteralPath $entry.Matches[0].Groups[1].Value -PathType Leaf)) {
+    $toolchain += "-DCMAKE_CXX_COMPILER=$($entry.Matches[0].Groups[1].Value)"
+}
+foreach ($header in 'placing_candidates.h','phobos_rule_views.h','yrpp_building.h','phase3_rules_api.h','placing_api.h','techno_ref_api.h','yrpp_read.hpp','yrpp_coord.hpp',
+                     'yrpp_timer.hpp','yrpp_events.hpp','yrpp_ini.hpp') {
     $native = [IO.File]::ReadAllText((Join-Path $root "modern/game/extensions/$header"))
     $sdk = [IO.File]::ReadAllText((Join-Path $source "sdk/$header"))
     # The standalone SDK ships the same SelectedDisplay contract under a shorter name.
     if ($header -eq 'phobos_rule_views.h') {
         $sdk = $sdk.Replace('#include "selected_display.h"', '#include "selected_display_api.h"')
+    }
+    if ($header -eq 'phase3_rules_api.h') {
+        $sdk = $sdk -replace '(?s)\r?\n// Provider-local entry points.*?(?=#ifdef __cplusplus)', ''
     }
     if ($native.Replace("`r`n","`n") -cne $sdk.Replace("`r`n","`n")) { throw "SDK mismatch in $header" }
 }
@@ -25,7 +34,7 @@ foreach ($header in 'placing_candidates.h','phobos_rule_views.h','placing_api.h'
 if ($LASTEXITCODE) { throw 'Release engine build failed' }
 foreach ($mode in 'OFF','ON') {
     $dir = Join-Path $build "yrpp-s2/$mode"
-    & $cmake -S $source -B $dir -G 'Visual Studio 18 2026' -A x64 -T v145 -DBUILD_TESTING=ON -DYRPP_S1_PROBE=OFF "-DYRPP_S2_PLACEMENT=$mode"
+    & $cmake -S $source -B $dir -G 'Visual Studio 18 2026' -A x64 -T v145 @toolchain -DBUILD_TESTING=ON -DYRPP_S1_PROBE=OFF "-DYRPP_S2_PLACEMENT=$mode"
     if ($LASTEXITCODE) { throw "Cannot configure S2 $mode" }
     & $cmake --build $dir --config Release --parallel 6
     if ($LASTEXITCODE) { throw "Cannot build S2 $mode" }

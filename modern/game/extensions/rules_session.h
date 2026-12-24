@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstdint>
 class HouseClass;
 class TechnoTypeClass;
 class SuperWeaponTypeClass;
@@ -9,7 +10,12 @@ struct YR_SidebarConfigV2;
 struct YR_IniKeysV1;
 
 namespace GameExtensions {
+// Session-local type keys shared with the range and unit type bindings.
+int RuleTypeKey(const TechnoTypeClass&);
+int RuleTypeKey(const char*);
 const YR_IniKeysV1* IniKeys() noexcept;
+int32_t __cdecl ConfigEntryExists(void*,uint32_t,const char*,const char*);
+bool OfflineSession() noexcept;
 bool RulesActive() noexcept;
 bool QueueBuildings() noexcept;
 bool HaveRulesServices();

@@ -2,6 +2,7 @@
 #pragma once
 #include "production_gate.h"
 #include "ini_keys.h"
+#include "yrpp_b2_pipeline.h"
 enum YR_LineStatus { YR_LINE_IDLE, YR_LINE_WAITING, YR_LINE_DISABLED,
     YR_LINE_PAUSED, YR_LINE_FUNDS, YR_LINE_WORKING, YR_LINE_READY };
 #define YR_DISPATCH_SERVICE "yr.production.dispatch"
@@ -81,4 +82,11 @@ typedef struct YR_DispatchUpgradeV1 {
     int32_t (__cdecl *bind_upgrade)(const YR_UpgradeBindingV1* live,
         const YR_UpgradeBindingV1* previous,int32_t slot_count,YR_UpgradeBindingV1* result);
 } YR_DispatchUpgradeV1;
+// Offline only. Borrow the same 2..16 YR_PLAN_QUEUE items as Pipeline
+// for this call. Return 1 and an array index for the first attempt, or
+// defer to Pipeline and then FIFO. No reservation, mutation or reentry.
+typedef struct YR_DispatchQueueV1 {
+    YR_DispatchUpgradeV1 base;
+    int32_t (__cdecl *priority)(const YR_PlanItemV1*,uint32_t count,int32_t* out);
+} YR_DispatchQueueV1;
 #pragma pack(pop)

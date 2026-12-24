@@ -182,14 +182,18 @@ void Configure(CCINIClass* map, NativeSave::PolicyBlock* snapshot)
     digest = IndexAndHash();
 }
 
+void Measure(NativeSave::PolicyHeader& h)
+{
+    h.targetGroups = uint32_t(targets.ends.size());
+    h.targetSlots = uint32_t(targets.slots.size());
+    h.scriptGroups = uint32_t(state.ends.size());
+    h.scriptSlots = uint32_t(state.slots.size());
+}
 void Capture(NativeSave::PolicyBlock& dest)
 {
     dest.targets = targets;
-    dest.header.targetGroups = uint32_t(targets.ends.size());
-    dest.header.targetSlots = uint32_t(targets.slots.size());
     dest.scripts = state;
-    dest.header.scriptGroups = uint32_t(state.ends.size());
-    dest.header.scriptSlots = uint32_t(state.slots.size());
+    Measure(dest.header);
 }
 
 bool Matches(const NativeSave::PolicyBlock& saved)

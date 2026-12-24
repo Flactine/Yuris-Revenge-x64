@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "team_chrono.h"
 #include "team_chrono_api.h"
+#include "yrpp_b2_access.h"
 #include "service_lookup.h"
 #include "game/engine_super.h"
 #include "globals.h"
@@ -63,18 +64,19 @@ FootClass* Leader(TeamClass& team, bool ready)
     return leader;
 }
 
-bool Launch(SuperClass& sphere, SuperClass& warp, Cell from, Cell to)
+bool Launch(SuperClass& sphere, SuperClass& warp, Cell from, Cell to, bool player=false)
 {
     namespace SW = YR::Common::SuperWeapons;
     if (from == to || sphere.House->ChronoSourceIndex >= 0 || Detail::source) return false;
-    if (SW::Engine::ExecuteOrder(sphere,from,false,false) != SW::Result::Selected) return false;
     // Match only this ordered pair, even for a map override that differs
     // from SW.PostDependent. Never mutate a weapon type or a player's UI.
     struct Pair {
-        Pair(SuperClass& a, SuperClass& b) { Detail::source = &a; Detail::destination = &b; }
+        explicit Pair(SuperClass& a) { Detail::source = &a; }
         ~Pair() { Detail::source = nullptr; Detail::destination = nullptr; }
-    } scope(sphere,warp);
-    if (SW::Engine::ExecuteOrder(warp,to,false,false) == SW::Result::Activated) return true;
+    } scope(sphere);
+    if (SW::Engine::ExecuteOrder(sphere,from,player,false) != SW::Result::Selected) return false;
+    Detail::destination = &warp;
+    if (SW::Engine::ExecuteOrder(warp,to,player,false) == SW::Result::Activated) return true;
     SW::Engine::CancelSelection(sphere);
     return false;
 }
@@ -86,6 +88,25 @@ void Clear() { sourceIndex = targetIndex = -1; }
 void Configure(CCINIClass* map, int32_t& sphere, int32_t& warp, bool restoring)
 {
     if (!restoring) {
+        if (const auto* p=B2::Team(true); p && p->chrono) {
+            ConfigView view(map,nullptr);
+            int32_t first=-1,second=-1;
+            const auto lookup=[](int32_t i,const char** name,int32_t* next)->int32_t {
+                if (!name || !next) return 0;
+                const bool source=Matches(i,SUPER_CHRONO_SPHERE);
+                if (!source && !Matches(i,SUPER_CHRONO_WARP)) return 0;
+                const auto* t=SuperWeaponTypes[i];
+                *name=t->Name();
+                *next=source && Matches(t->Powers.Warp,SUPER_CHRONO_WARP) ? int(t->Powers.Warp) : -1;
+                return source ? 1 : 2;
+            };
+            if (p->chrono(&view,SuperWeaponTypes.Count(),lookup,&first,&second)==1 &&
+                Matches(first,SUPER_CHRONO_SPHERE) && Matches(second,SUPER_CHRONO_WARP)) {
+                sourceIndex=sphere=first;
+                targetIndex=warp=second;
+                return;
+            }
+        }
         const auto read = [&](const char* key) {
             const auto* ini = map && map->Is_Present("General",key) ? map : RuleINI;
             return ini ? int(ini->Get_SuperWeaponType("General",key,SUPER_NONE)) : -1;
@@ -107,6 +128,28 @@ void Configure(CCINIClass* map, int32_t& sphere, int32_t& warp, bool restoring)
     }
     sourceIndex = sphere;
     targetIndex = warp;
+}
+
+bool ScriptPair(HouseClass& owner,SuperClass*& sphere,SuperClass*& warp)
+{
+    sphere=warp=nullptr;
+    if (owner.IsDefeated) return false;
+    auto* first=Weapon(owner,sourceIndex,SUPER_CHRONO_SPHERE);
+    auto* second=Weapon(owner,targetIndex,SUPER_CHRONO_WARP);
+    if (!first || !second || !first->IsPresent || first->IsSuspended) return false;
+    sphere=first;
+    warp=second;
+    return true;
+}
+
+bool IssuePair(SuperClass& sphere,SuperClass& warp,const Cell& from,const Cell& to)
+{
+    if (!sphere.House || sphere.House!=warp.House || sphere.House->IsDefeated ||
+        !sphere.Class || !warp.Class || sphere.Class->Type!=SUPER_CHRONO_SPHERE ||
+        warp.Class->Type!=SUPER_CHRONO_WARP || !sphere.IsPresent || sphere.IsSuspended ||
+        !sphere.IsReady || !TacticalMap || from==CELL_NONE || to==CELL_NONE ||
+        !Map.In_Radar(from) || !Map.Is_Valid(from) || !Map.In_Radar(to) || !Map.Is_Valid(to)) return false;
+    return Launch(sphere,warp,from,to,sphere.House==PlayerPtr);
 }
 
 bool Step(TeamClass& team, int argument)

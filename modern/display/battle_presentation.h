@@ -97,7 +97,8 @@ struct BattleHud {
     static constexpr unsigned BalanceSlot = MissionSlot + 1;
     static constexpr unsigned SidebarBalanceSlot = BalanceSlot + 1;
     static constexpr unsigned UpgradeSlot = SidebarBalanceSlot + 1;
-    static constexpr unsigned LightingSlot = UpgradeSlot + 1;
+    static constexpr unsigned ControlSlot = UpgradeSlot + 1;
+    static constexpr unsigned LightingSlot = ControlSlot + 1;
     static constexpr unsigned Capacity = LightingSlot + 1;
     Layer layers[Capacity]{};
     unsigned mask{};

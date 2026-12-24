@@ -9,13 +9,24 @@
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
 #include "game/team_production.h"
+#include "game/production_admission.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/map_rules.h"
 #include "game/extensions/team_orders.h"
+#include "game/extensions/unit_hull.h"
+#include "game/extensions/lift_action.h"
+#include "game/engine_combat.h"
+#include "game/engine_scenario.h"
+#include "game/extensions/placing.h"
 #include "game/extensions/team_load.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/team_chrono.h"
 #include "game/extensions/team_repair.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_b2_followup_access.h"
+#include "game/extensions/b2_p5_access.h"
+#include "game/extensions/yrpp_b2_schedule.inc"
+#include "game/extensions/yrpp_b2_rally.inc"
 #endif
 #include "geometry.h"
 #include "cast.h"
@@ -166,7 +177,22 @@ static inline bool _Conscript(TeamClass * team, FootClass * unit)
 	if (_Is_It_Breathing(unit) && !unit->IsInitiated) {
 		TeamMissionType action = team->Script->Get_Current_Mission().Mission;
 		int stray = (action == (TeamMissionType)0x36 || action == (TeamMissionType)0x35) ? Rule->RelaxedStray : Rule->StrayDistance;
-		if (unit->Distance(team->Zone) > stray) {
+		const int distance=unit->Distance(team->Zone);
+		bool outside=distance>stray;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (outside && team->Zone && stray>0) {
+			const YR_PlanItemV1 item{0,team->Fetch_ID(),unit->Fetch_ID(),distance,stray,0,nullptr};
+			const int answer=GameExtensions::Pipeline::Ask(GameExtensions::Pipeline::Get(),YR_PLAN_RALLY,&item,1,0,2,-1);
+			if (answer==1) outside=false;
+			else if (answer==2 || (answer<0 && GameExtensions::Battle::Enabled(YR_B_ECONOMY) &&
+			GameExtensions::B2::Choose(YR_B2_STRAY_RANGE,team->Fetch_ID(),distance,stray,0,
+				distance<=12*CELL_LEPTON_W && stray<=12*CELL_LEPTON_W))) {
+			const Cell goal=team->Zone->Center_Coord().As_Cell();
+			outside=!GameExtensions::Battle::Rally::Close(team->House,unit,team->Fetch_ID(),goal.X,goal.Y,stray,false);
+			}
+		}
+#endif
+		if (outside) {
 			if (unit->NavCom == NULL) {
 				unit->QueueMission(MISSION_MOVE, false);
 				unit->Assign_Target(NULL);
@@ -223,6 +249,9 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	NeedsReinforcement(false)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Native saves restore this ID with the abstract image. The loader
+	// restores the scenario counter after constructing its COM placeholders.
+	if (Scen) Create_ID();
 	Flow = {};
 	Combat = {};
 	YR_RAW_LINK(RaidObjective) = nullptr;
@@ -252,6 +281,10 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 			Tag = new TagClass(Class->Tag);
 		}
 		Script = new ScriptClass(Class->Script);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_CREATED,
+			GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
+#endif
 	}
 }
 
@@ -259,6 +292,8 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 TeamClass::~TeamClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_ENDED,
+		GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
 	GameExtensions::TeamFlow::Clear(Flow);
 #endif
 	for (int i = 0; i < AITriggerTypes.Count(); i++) {
@@ -287,6 +322,15 @@ TeamClass::~TeamClass(void)
 			}
 			Tag = NULL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A live team owns its script instance, never the shared type.
+		// Whole-world disposal drains Scripts separately, even on failed loads.
+		if (Script && !YR::Common::Engine::MapDisposal::Active()) {
+			ScriptClass *instance = Script;
+			Script = nullptr;
+			delete instance;
+		}
+#endif
 	}
 	Detach_This_From_All(this);
 
@@ -369,6 +413,10 @@ void TeamClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_UPDATE,
+		GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH)) return;
+#endif
 	if (IsMoving && IsUnderStrength) {
 		Regroup();
 	}
@@ -469,6 +517,18 @@ void TeamClass::AI(void)
 		if (Raid.phase && started && !(Raid.phase==2 &&
 		    (mission.Mission==TMISSION_UNLOAD || int(mission.Mission)==20003)))
 			GameExtensions::TeamRaid::Cancel(*this);
+        if (GameExtensions::Battle::Enabled(YR_B_STEP)) {
+            const int disposition=GameExtensions::Battle::ScriptStep(this,int(mission.Mission),mission.Data.Value,is_next);
+            if (disposition) {
+                IsNextMission=disposition==2;
+                return;
+            }
+        }
+        if (GameExtensions::Battle::Enabled(YR_B_SCRIPT) &&
+            GameExtensions::Battle::Team(YR_B_SCRIPT,ID,int(mission.Mission),mission.Data.Value,is_next,Member,0)) {
+            IsNextMission=true;
+            return;
+        }
 #endif
 
 		#define INVOKE(e) case TMISSION_ ## e: TMission_ ## e (&mission, is_next); break;
@@ -546,30 +606,61 @@ void TeamClass::AI(void)
 				if (!GameExtensions::RulesActive()) break;
 				const bool collect=int(mission.Mission)==20001;
 				const int wp=mission.Data.Value;
-				if (collect && (unsigned(wp)>=WAYPT_COUNT || !Scen->Is_Valid_Waypoint(wp))) break;
-				// This command addresses the first capable team member. Do not
-				// look up waypoint occupants until outstanding requests settle.
-				for (auto* member=Get_Member();member;member=member->Member) {
+				Cell at;
+				if (collect && (!Scen || !Scen->WaypointAt(wp,at) ||
+					(!at.X && !at.Y) || !Map.In_Radar(at))) break;
+				using namespace GameExtensions::LiftAction;
+				using YR::Common::Combat::Engine::Identity;
+				IsNextMission=Complete(Get_Member(),[&](FootClass* member) {
 					if (!member->IsActive || member->IsInLimbo || member->Strength<=0 ||
-						member->Fetch_RTTI()!=RTTI_UNIT) continue;
+						member->Fetch_RTTI()!=RTTI_UNIT) return Result::Done;
 					auto* carrier=static_cast<UnitClass*>(member);
+					if (!carrier->Class || !carrier->House || !carrier->Locomotion || carrier->DestructionSettled)
+						return Result::Done;
 					const auto* cfg=GameExtensions::Units::Traits(carrier->Class->Name());
-					if (!cfg || !(cfg->flags&YR_LIFT_ENABLE)) continue;
+					if (!cfg || !(cfg->flags&YR_LIFT_ENABLE)) return Result::Done;
+					if (!GameExtensions::B2::Choose(YR_B2_LIFT_MEMBER,Fetch_ID(),
+						carrier->Fetch_ID(),carrier->Class->Fetch_Heap_ID(),collect ? wp : -1,1)) return Result::Done;
+					auto* const previousTeam=carrier->Team;
 					if (!collect) {
-						if (carrier->LiftedUnit>=0 && !carrier->IsDeactivated())
-							IsNextMission=!carrier->Locomotion->Is_Moving_Now() && carrier->Drop_Lift();
-					} else if (carrier->LiftedUnit<0) {
-						if (carrier->LiftRequest>=0) { IsNextMission=false; break; }
-						const Cell at=Scen->Get_Waypoint_Cell(wp);
-						if (!Map.In_Radar(at)) break;
-						auto* rider=Map[at].Cell_Unit(false);
-						if (!rider || !carrier->Can_Lift_Unit(*rider)) break;
-						carrier->QueueMission(MISSION_MOVE,false);
-						carrier->Assign_Destination(rider,true);
-						IsNextMission=carrier->LiftRequest<0;
+						if (carrier->LiftedUnit<0 || carrier->IsDeactivated()) return Result::Done;
+						if (carrier->Locomotion->Is_Moving_Now()) return Result::Pending;
+						const Identity owner(carrier);
+						const bool dropped=carrier->Drop_Lift();
+						if (!owner.Matches(carrier) || carrier->Team!=previousTeam) return Result::Invalidated;
+						if (!dropped) return Result::Pending;
+						// Clear only this carrier and the two team focus links. The
+						// normal team scheduler advances once, after all drops finish.
+						carrier->Assign_Target(nullptr);
+						if (!owner.Matches(carrier) || carrier->Team!=previousTeam) return Result::Invalidated;
+						carrier->Assign_Destination(nullptr,false);
+						if (!owner.Matches(carrier) || carrier->Team!=previousTeam) return Result::Invalidated;
+						MissionTarget=nullptr;
+						Target=nullptr;
+						return Result::Done;
 					}
-					break;
-				}
+					if (carrier->LiftedUnit>=0) return Result::Done;
+					if (carrier->LiftRequest>=0 || carrier->BoardingRider>=0) return Result::Pending;
+					if (carrier->IsDeactivated()) return Result::Done;
+					auto* rider=static_cast<UnitClass*>(First<ObjectClass>(GameExtensions::Hull::At(at,false,true),
+						Map[at].Cell_Occupier(false),[&](ObjectClass* object) {
+							if (object==carrier || object->Fetch_RTTI()!=RTTI_UNIT) return false;
+							auto* candidate=static_cast<UnitClass*>(object);
+							return candidate->Locomotion && candidate->House && candidate->Class &&
+								!candidate->DestructionSettled && carrier->Can_Lift_Unit(*candidate);
+						}));
+					if (!rider) return Result::Done;
+					const Identity owner(carrier),target(rider);
+					carrier->QueueMission(MISSION_MOVE,false);
+					if (!owner.Matches(carrier) || carrier->Team!=previousTeam) return Result::Invalidated;
+					if (!target.Matches(rider) || !carrier->IsActive || carrier->IsInLimbo ||
+						carrier->Strength<=0 || carrier->DestructionSettled || !carrier->Locomotion ||
+						!rider->Locomotion || rider->DestructionSettled) return Result::Done;
+					// Assign_Destination rechecks Can_Tote before binding the request.
+					carrier->Assign_Destination(rider,true);
+					if (!owner.Matches(carrier) || carrier->Team!=previousTeam) return Result::Invalidated;
+					return carrier->LiftRequest<0 ? Result::Done : Result::Pending;
+				});
 				break;
 			}
 			case (TeamMissionType)20002:
@@ -790,6 +881,11 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 
 	int typeindex;
 	if (!Can_Add(obj, typeindex, flag)) return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Reject before leaving the previous team or touching its task-force quota.
+	if (GameExtensions::Battle::Enabled(YR_B_ADMIT) &&
+		!GameExtensions::Battle::Team(YR_B_ADMIT,ID,-1,typeindex,false,obj,1)) return false;
+#endif
 
 	if (obj->Team != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -799,6 +895,9 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 #endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	obj->RecruitRow=flag ? -1 : static_cast<signed char>(typeindex);
+#endif
 	if (!flag) {
 		Quantity[typeindex]++;
 	}
@@ -820,24 +919,27 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 
 	IsAltered = JustAltered = true;
 	obj->IsAutocreateRecruitable = Class->AreTeamMembersRecruitable;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::Battle::Team(YR_B_JOIN,ID,-1,typeindex,false,obj,1);
+#endif
 	return(true);
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-// The native exact slot always has first refusal. Only search a second
-// time on a miss/full slot and only in the six task-force rows.
-static int Recruit_Slot(TeamClass const& team, TechnoTypeClass const* actual, int exact, bool leaving)
+// The first available exact row wins, even for a split group. Only
+// query directional aliases on a miss, over at most six requested rows.
+static int Recruit_Slot(TeamClass const& team,TechnoTypeClass const* actual)
 {
-	const auto& force = *team.Class->TaskForce;
-	const int n = force.ClassCount;
-	if (n <= 0 || n > MAX_TEAM_CLASSCOUNT) return exact;
-	auto available = [&](int i) {
-		return leaving ? team.Quantity[i] > 0 : team.Quantity[i] < force.Members[i].Quantity;
-	};
-	if ((exact >= 0 && exact < n && available(exact)) || !GameExtensions::RecruitAliases(team.House)) return exact;
-	for (int i = 0; i < n; ++i)
-		if (available(i) && GameExtensions::SameRecruit(actual, force.Members[i].Class)) return i;
-	return exact;
+	const auto& force=*team.Class->TaskForce;
+	const int n=force.ClassCount;
+	for (int i=0;i<n;++i)
+		if (actual==force.Members[i].Class && team.Quantity[i]<force.Members[i].Quantity) return i;
+	if (GameExtensions::RecruitAliases(team.House)) {
+		for (int i=0;i<n;++i)
+			if (team.Quantity[i]<force.Members[i].Quantity &&
+				GameExtensions::SameRecruit(actual,force.Members[i].Class)) return i;
+	}
+	return n;
 }
 #endif
 
@@ -858,15 +960,17 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool flag) const
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class || !Class->TaskForce || unsigned(Class->TaskForce->ClassCount)>MAX_TEAM_CLASSCOUNT) return false;
+	if (!flag) typeindex=Recruit_Slot(*this,obj->TClass);
+	else
+#endif
 	for (typeindex = 0; typeindex < Class->TaskForce->ClassCount; typeindex++) {
 		if (Class->TaskForce->Members[typeindex].Class == obj->Class_Of()) {
 			break;
 		}
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!flag) typeindex = Recruit_Slot(*this, obj->TClass, typeindex, false);
-#endif
 	if (typeindex == Class->TaskForce->ClassCount && !flag) {
 		return(false);
 	}
@@ -911,7 +1015,7 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool flag) const
 		return(false);
 	}
 
-	if (Quantity[typeindex] >= Class->TaskForce->Members[typeindex].Quantity && !flag) {
+	if (!flag && Quantity[typeindex] >= Class->TaskForce->Members[typeindex].Quantity) {
 		return(false);
 	}
 
@@ -940,21 +1044,25 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool flag)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A changed type or an overlapping alias cannot identify the charged row.
+	typeindex=obj->RecruitRow;
+	obj->RecruitRow=-1;
+	if (unsigned(typeindex)<MAX_TEAM_CLASSCOUNT && Quantity[typeindex]>0) --Quantity[typeindex];
+#else
 	if (typeindex == -1 && Class != NULL && Class->TaskForce != NULL) {
 		for (typeindex = 0; typeindex < Class->TaskForce->ClassCount; typeindex++) {
 			if (Class->TaskForce->Members[typeindex].Class == obj->Class_Of()) {
 				break;
 			}
 		}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		typeindex = Recruit_Slot(*this, obj->TClass, typeindex, true);
-#endif
 	}
 
 	if (Class != NULL && Class->TaskForce != NULL && (unsigned)typeindex < (unsigned)Class->TaskForce->ClassCount) {
 		Quantity[typeindex]--;
 	}
 
+#endif
 	bool initiated = false;
 	FootClass * prev = 0;
 	FootClass * curr = Member;
@@ -976,6 +1084,12 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool flag)
 			Total--;
 			found = true;
 			Risk -= obj->Risk();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            GameExtensions::Battle::Team(YR_B_LEAVE,ID,-1,typeindex,false,obj,1);
+            if (GameExtensions::Battle::Enabled(YR_B_RECRUIT))
+                obj->IsAutocreateRecruitable=GameExtensions::Battle::Team(YR_B_RECRUIT,ID,-1,typeindex,
+                    false,obj,obj->IsAutocreateRecruitable)!=0;
+#endif
 			continue;
 		}
 
@@ -1050,10 +1164,16 @@ int TeamClass::Recruit(int typeindex)
 						}
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    if (best && AddMember(best, false)) {
+                        best->Assign_Target(NULL);
+                        ++added;
+#else
 					if (best) {
 						best->Assign_Target(NULL);
 						AddMember(best, false);
 						added++;
+#endif
 					}
 				}
 				goto done;
@@ -1083,10 +1203,16 @@ int TeamClass::Recruit(int typeindex)
 						}
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    if (best && AddMember(best, false)) {
+                        best->Assign_Target(NULL);
+                        ++added;
+#else
 					if (best) {
 						best->Assign_Target(NULL);
 						AddMember(best, false);
 						added++;
+#endif
 					}
 				}
 				goto done;
@@ -1133,10 +1259,16 @@ int TeamClass::Recruit(int typeindex)
 						}
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    if (best && AddMember(best, false)) {
+                        best->Assign_Target(NULL);
+                        ++added;
+#else
 					if (best) {
 						best->Assign_Target(NULL);
 						AddMember(best, false);
 						added++;
+#endif
 
 						FootClass * f = best->Cargo.Attached_Object();
 						while (f) {
@@ -1486,6 +1618,19 @@ void TeamClass::Coordinate_Move(void)
 					found = true;
 
 					int dist = unit->Distance(Target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (dist>stray && stray>0 && Target && Target->Fetch_RTTI()==RTTI_CELL) {
+			const YR_PlanItemV1 item{1,Fetch_ID(),unit->Fetch_ID(),dist,stray,0,nullptr};
+			const int answer=GameExtensions::Pipeline::Ask(GameExtensions::Pipeline::Get(),YR_PLAN_RALLY,&item,1,0,2,-1);
+			if (answer==1) dist=stray;
+			else if (answer==2 || (answer<0 && GameExtensions::Battle::Enabled(YR_B_ECONOMY) &&
+						GameExtensions::B2::Choose(YR_B2_STRAY_RANGE,Fetch_ID(),dist,stray,1,
+				dist<=12*CELL_LEPTON_W && stray<=12*CELL_LEPTON_W))) {
+						const Cell goal=Target->Center_Coord().As_Cell();
+						if (GameExtensions::Battle::Rally::Close(House,unit,Fetch_ID(),goal.X,goal.Y,stray,true)) dist=stray;
+			}
+					}
+#endif
 
 					if (dist > stray ||
 						(unit->HeightAGL < 0 && Script->Get_Next_Mission().Mission != TMISSION_MOVE) ||
@@ -1686,6 +1831,14 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 		Swizzle_Pointer(&YR_RAW_LINK(UnusedPtr1));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&YR_RAW_LINK(RaidObjective));
+		// A counted member consumes one row. Check the six persisted
+		// counters once per load, before resolving the membership chain.
+		if (Total<0) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		int remaining=Total;
+		for (int charged:Quantity) {
+			if (charged<0 || charged>remaining) return Swizzler.Fail(STG_E_INVALIDHEADER);
+			remaining-=charged;
+		}
 		if (!GameExtensions::TeamRaid::Valid(Raid)) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (!GameExtensions::TeamCombat::Valid(Combat)) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (FAILED(result = GameExtensions::TeamFlow::Load(Flow,stream))) return Swizzler.Fail(result);
@@ -1784,8 +1937,19 @@ void TeamClass::TMission_MOVECELL(TeamMissionClass * mission, bool first_time)
 {
 	if (first_time) {
 		Cell cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        YR_BPointV1 p{};
+        if (!GameExtensions::Battle::Service()->decode_cell(NewINIFormat,mission->Data.Value,
+                MAP_CELL_W,MAP_CELL_H,&p) || !Map.Is_Valid(Cell(p.x,p.y))) {
+            Assign_Mission_Target(nullptr);
+            IsNextMission=true;
+            return;
+        }
+        cell=Cell(p.x,p.y);
+#else
 		cell.X = mission->Data.Value % 128;
 		cell.Y = mission->Data.Value / 128;
+#endif
 		Assign_Mission_Target(&Map[cell]);
 	}
 	Coordinate_Move();
@@ -1952,11 +2116,28 @@ void TeamClass::TMission_GARRISON_STRUCTURE(TeamMissionClass * mission, bool)
 void TeamClass::TMission_PATROL(TeamMissionClass * mission, bool first_time)
 {
 	CellClass * trgt = (CellClass *)Scen->Get_Waypoint_Target(mission->Data.Value);
-	if (first_time) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const int patrol=GameExtensions::Battle::Patrol(this,mission->Data.Value,first_time,trgt);
+    if (patrol==2) {
+        IsNextMission=true;
+        return;
+    }
+#endif
+    if (first_time) {
 		Assign_Mission_Target(trgt);
 	}
 
-	if (Target == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // A resolved extended waypoint is just as valid as a built-in one.
+    // Keep a live combat target until the native patrol check releases it.
+    if (!Target && trgt) Assign_Mission_Target(trgt);
+    const double ticks=Rule->PatrolTime*TICKS_PER_MINUTE;
+    const int normal=!(ticks>=1.0) ? 1 : ticks>=INT_MAX ? INT_MAX : int(ticks);
+    const int period=patrol==1 ? GameExtensions::B2::Choose(YR_B2_PATROL_PERIOD,Fetch_ID(),
+        mission->Data.Value,first_time,normal,normal,1,INT_MAX) : normal;
+    if (Frame % period == 0) {
+#else
+    if (Target == NULL) {
 		TeamMissionClass mission = Script->Get_Current_Mission();
 		if ((unsigned)mission.Data.Value < WAYPT_COUNT) {
 			Assign_Mission_Target(trgt);
@@ -1964,7 +2145,8 @@ void TeamClass::TMission_PATROL(TeamMissionClass * mission, bool first_time)
 	}
 
 	if (Frame % int(Rule->PatrolTime * TICKS_PER_MINUTE) == 0) {
-		FootClass * leader = Fetch_A_Leader();
+#endif
+        FootClass * leader = Fetch_A_Leader();
 		if (leader != NULL) {
 			AbstractClass * target = leader->Greatest_Threat(ThreatType(THREAT_NORMAL | THREAT_RANGE), leader->PositionCoord, false);
 
@@ -2134,6 +2316,10 @@ void TeamClass::TMission_DEPLOY(TeamMissionClass * mission, bool)
 {
 	bool finished = true;
 	FootClass * obj = Member;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (obj && !obj->Member && obj->RTTI==RTTI_UNIT &&
+		ProductionAdmission::PlanExpansion(*static_cast<UnitClass*>(obj),true)) return;
+#endif
 
 	while (obj != NULL) {
 		Coordinate_Conscript(obj);
@@ -2146,6 +2332,9 @@ void TeamClass::TMission_DEPLOY(TeamMissionClass * mission, bool)
 			if (deploys) {
 				UnitClass * unit = (UnitClass *)obj;
 				finished = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!GameExtensions::Placing::ScriptDeploy(*unit))
+#endif
 				if (unit->Mission != MISSION_UNLOAD) {
 					unit->Mark(MARK_UP);
 					if (!unit->Class->DeploysInto->Legal_Placement(unit->PositionCell, NULL)) {
@@ -2365,6 +2554,16 @@ void TeamClass::TMission_LOSE(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006EDE80
 void TeamClass::TMission_PLAY_SPEECH(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static_assert(TMISSION_PLAY_SPEECH == 24);
+	if (mission && GameExtensions::MapRules::Active() && GameExtensions::TeamOrders::Available()) {
+		// Use the EVA entry's own speech type and priority, just like ScriptExt.
+		extern DynamicVectorClass<VoxClass*> VoxArray;
+		const int index=GameExtensions::B2::Choose(YR_B2_SPEECH,mission->Data.Value,Fetch_ID(),
+			0,0,mission->Data.Value,-1,VoxArray.Count()-1);
+		if (index>=0) VoxClass::PlayIndex(index);
+	}
+#endif
 	IsNextMission = true;
 }
 
@@ -2914,29 +3113,22 @@ void TeamClass::Team_Members(TEAM_MEMBER_LIST & list)
 	for (int i = 0; i < Class->TaskForce->ClassCount; i++) {
 		TechnoTypeClass const * techtype = Class->TaskForce->Members[i].Class;
 		int count = Class->TaskForce->Members[i].Quantity;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		count -= Quantity[i];
+#endif
 		while (count > 0) {
 			list.Add(techtype);
 			count--;
 		}
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	FootClass *unit = Member;
 	while (unit != NULL) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!list.Delete(unit->TClass) && GameExtensions::RecruitAliases(House)) {
-			// Preserve the original expanded list order and consume one slot.
-			for (int i = 0; i < list.Count(); ++i) {
-				if (GameExtensions::SameRecruit(unit->TClass, list[i])) {
-					list.Delete_Index(i);
-					break;
-				}
-			}
-		}
-#else
 		list.Delete(unit->TClass);
-#endif
 		unit = unit->Member;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EF5C0
@@ -3087,13 +3279,21 @@ void TeamClass::TMission_MOVE_TO_BASE_FRONT(TeamMissionClass * mission, bool fir
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static void TeamChronoPair(HouseClass &house, SuperClass *&sphere, SuperClass *&warp)
 {
+	if (GameExtensions::MapRules::Active()) {
+		GameExtensions::TeamChrono::ScriptPair(house,sphere,warp);
+		return;
+	}
+	// Without map rules the native choice depends on current charge.
 	for (int i = 0; i < house.SuperWeapon.Count(); ++i) {
 		auto source = house.SuperWeapon[i];
-		if (!source->IsPresent || source->IsSuspended || source->Class->Type != SUPER_CHRONO_SPHERE) continue;
+		if (!source || !source->Class || source->House!=&house || !source->IsPresent ||
+			source->IsSuspended || source->Class->Type != SUPER_CHRONO_SPHERE) continue;
 		int dest = AresPowers::WarpIndex(*source->Class);
 		if (unsigned(dest) >= unsigned(house.SuperWeapon.Count())) continue;
+		auto* next=house.SuperWeapon[dest];
+		if (!next || !next->Class || next->House!=&house || next->Class->Type!=SUPER_CHRONO_WARP) continue;
 		sphere = source;
-		warp = house.SuperWeapon[dest];
+		warp = next;
 		if (sphere->IsReady) break;
 	}
 }
@@ -3160,6 +3360,10 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 		SuperClass * sphere = NULL;
 		SuperClass * warp = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!house || !mission || !Class || house->IsDefeated) {
+			IsNextMission = true;
+			return;
+		}
 		TeamChronoPair(*house, sphere, warp);
 #else
 		for (int index = 0; index < house->SuperWeapon.Count(); index++) {
@@ -3176,6 +3380,13 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
 				TargetPropertyType prop = TargetPropertyType((unsigned short)mission->Data.Prop);
 				int type = mission->Data.Type;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (unsigned(type)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[type] ||
+					(house->Enemy!=HOUSE_NONE && unsigned(house->Enemy)>=unsigned(Houses.Count()))) {
+					IsNextMission=true;
+					return;
+				}
+#endif
 				BuildingTypeClass * btype = BuildingTypes[type];
 				HouseClass * enemy = NULL;
 				if (leader->House->Enemy != HOUSE_NONE) enemy = Houses[leader->House->Enemy];
@@ -3184,8 +3395,7 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					Cell from = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
 					Cell to = target->Center_Coord().As_Cell();
-					if (house->Place_Special_Blast(sphere->Class->HeapID, from) &&
-						house->Place_Special_Blast(warp->Class->HeapID, to))
+					if (GameExtensions::TeamChrono::IssuePair(*sphere,*warp,from,to))
 						Assign_Mission_Target(&Map[to]);
 #else
 					_Fire_Super(house, sphere, Zone->Center_Coord().As_Cell());
@@ -3197,7 +3407,11 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 			} else {
 				int left = sphere->Control;
 				double recharge = sphere->GetRechargeTime();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (sphere->IsPresent && recharge>0 && !sphere->IsReady && sphere->Control.Is_Active()) {
+#else
 				if (sphere->IsPresent) {
+#endif
 					if ((double)left / recharge <= 1.0f - Rule->AIMinorSuperReadyPercent) {
 						return;
 					}
@@ -3219,6 +3433,10 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 		SuperClass * sphere = NULL;
 		SuperClass * warp = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!house || !mission || !Class || house->IsDefeated) {
+			IsNextMission = true;
+			return;
+		}
 		TeamChronoPair(*house, sphere, warp);
 #else
 		for (int index = 0; index < house->SuperWeapon.Count(); index++) {
@@ -3239,8 +3457,7 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					Cell from = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
 					Cell to = target->Center_Coord().As_Cell();
-					if (house->Place_Special_Blast(sphere->Class->HeapID, from) &&
-						house->Place_Special_Blast(warp->Class->HeapID, to))
+					if (GameExtensions::TeamChrono::IssuePair(*sphere,*warp,from,to))
 						Assign_Mission_Target(&Map[to]);
 #else
 					_Fire_Super(house, sphere, Zone->Center_Coord().As_Cell());
@@ -3252,7 +3469,11 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 			} else {
 				int left = sphere->Control;
 				double recharge = sphere->GetRechargeTime();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (sphere->IsPresent && recharge>0 && !sphere->IsReady && sphere->Control.Is_Active()) {
+#else
 				if (sphere->IsPresent) {
+#endif
 					if ((double)left / recharge <= 1.0f - Rule->AIMinorSuperReadyPercent) {
 						return;
 					}

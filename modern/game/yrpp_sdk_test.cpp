@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "yrpp_read.hpp"
+#include "yrpp_sdk.hpp"
+#include "ui_controls.h"
+#include "yrpp_simulation.hpp"
+#include "yrpp_space.hpp"
 #include "yrpp_target.hpp"
 #include "yrpp_timer.hpp"
+#include "yrpp_ini.hpp"
+#include "yrpp_counter.hpp"
+#include "yrpp_state.hpp"
+#include <map>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -16,15 +25,55 @@ void Verify(bool ok, const char* label) {
     ++checks;
 }
 
+#include "yrpp_controls_test.inc"
 #include "yrpp_coord_test.inc"
 #include "yrpp_timer_test.inc"
 #include "yrpp_target_test.inc"
+#include "yrpp_cell_test.inc"
+#include "yrpp_port_test.inc"
 }
 
 int main() {
+    CheckControls();
     CheckYRppCoords();
     CheckYRppTimer();
     CheckYRppTargets();
+    CheckCellTargets();
+    CheckPortSDK();
+    {
+        using namespace YRpp;
+        Runtime sdk;
+        YR_IniKeysV1 keys{sizeof(keys),[](void*,uint32_t,const char*,YR_EntryVisitV1 visit,void* context) {
+            visit(context,"X");
+        }};
+        const YR_ServicesV1 registry{sizeof(registry),YR_SERVICES_ABI_V1,&keys,nullptr,
+            [](void* context,const char* key,uint32_t version,uint32_t size)->const void* {
+                return !std::strcmp(key,YR_INI_KEYS_SERVICE) && version==1 && size<=sizeof(YR_IniKeysV1) ? context : nullptr;
+            }};
+        int calls=0;
+        const auto visit=[](void* c,const char* key){ if (!std::strcmp(key,"X")) ++*static_cast<int*>(c); };
+        const auto enumerate=[&](uint32_t source){return sdk.VisitKeys({},source,"S",visit,&calls);};
+        Verify(!enumerate(YR_INI_RULES),"S16 unbound key service");
+        sdk.Connect(&registry);
+        Verify(enumerate(YR_INI_RULES) && enumerate(YR_INI_MAP) && !enumerate(YR_INI_PLAYER) && calls==2,
+            "S16 only binding sources expose keys");
+        keys.struct_size--;
+        sdk.Connect(&registry);
+        Verify(!enumerate(YR_INI_RULES),"S16 short advertised key table clears old binding");
+        keys.struct_size++;
+        sdk.Connect(&registry);
+        sdk.Disconnect();
+        Verify(!enumerate(YR_INI_RULES) && calls==2,"S16 keys revoked at disconnect");
+        PoseView pose{};
+        double ratio=-1.;
+        Verify(!pose.GetHealthPercentage(ratio) && ratio==-1.,"S16 no ratio for missing maximum");
+        pose.value.techno.strength=150; pose.value.max_strength=100;
+        Verify(pose.GetHealthPercentage(ratio) && ratio==1.5,"S16 legacy overstrength not clipped");
+        OwnerView control{};
+        control.value.flags=YR_OWNER_HUMAN_CONTROL|YR_OWNER_SPECIAL_ID|YR_OWNER_PASSIVE;
+        Verify(control.IsControlledByHuman() && !control.IsHumanPlayer() && control.IsPassive() &&
+            control.IsSpecialCountry() && !control.IsNeutralCountry(),"S16 independent country and control facts");
+    }
     using namespace YRpp;
     static_assert(EnumFunctions::IsTechnoEligible({TargetTechnoKind::Aircraft}, AffectedTarget::Unit));
     static_assert(EnumFunctions::IsCellEligible({false, false, false}, AffectedTarget::Land));

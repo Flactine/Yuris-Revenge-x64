@@ -6,6 +6,27 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_a_loss.h"
+#include "game/extensions/unit_hull.h"
+#include "game/extensions/advanced_drive.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/site.h"
+#include "game/extensions/yrpp_b2_economy.inc"
+#include "game/extensions/yrpp_b2_weeds.inc"
+#include "game/extensions/yrpp_b2_rally.inc"
+#include "game/extensions/yrpp_b_commands.h"
+#include "game/extensions/yrpp_a_part_shadow.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/construction_cover.h"
+#include "game/production_admission.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/phase3_rules.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
 #ifdef YR_PATH_BENCHMARK
 #include "game/traffic_probe.h"
@@ -13,11 +34,15 @@
 #include "game/building_status.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/refund.h"
+#include "game/extensions/yrpp_b2_settled.inc"
 #include "game/extensions/placing.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/unit_runtime.h"
+#include "event.h"
+bool __fastcall Planning_Active(void);
 #include "game/extensions/transport_geometry.h"
 #include "game/extensions/sea_coverage.h"
+#include "game/extensions/sea_traffic.h"
 #include "index.h"
 #include "game/extensions/observation_runtime.h"
 #include "game/extensions/counter_runtime.h"
@@ -97,6 +122,7 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "mono.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "crush_policy.h"
 #include "partsys.h"
 #include "revent.h"
 #include "rules.h"
@@ -119,6 +145,9 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "tube.h"
 #include "stbuffer.h"
 #include "unittype.h"
+#if defined(YR_X64_DX11)
+#include "game/extensions/visible_art.h"
+#endif
 #include "voc.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "wpaudio/audio_prefetch.h"
@@ -130,6 +159,9 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "capmgr.h"
 #include "loco.h"
 #include "cast.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_combat.h"
+#endif
 namespace Unsorted { }
 #include "bench.hh"
 #include "color.hh"
@@ -146,6 +178,11 @@ namespace Unsorted { }
 #include "display/building_shadow.h"
 #include <optional>
 #include "xsurface.h"
+#include "game/extensions/yrpp_b3_death.inc"
+#include "game/extensions/yrpp_b3_mount.inc"
+#include "game/extensions/yrpp_b3_rig.inc"
+#include "game/extensions/yrpp_b3_delay.inc"
+#include "game/extensions/yrpp_b3_air.inc"
 
 namespace YR::Display {
 UnitVoxelPoseCache UnitVoxelPoses{};
@@ -372,7 +409,9 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SeekerIndex(-1), SeekerRetry(0),
 	AutoDeployCell(0), AutoDeployOwner(-1), AutoDeployDeadline(0),
-	LiftRequest(-1), LiftedUnit(-1), DiveDepth(0), SurfaceDelay(0), DiveDirection(0), BoardingRider(-1), VerifiedLanding(false),
+	LiftRequest(-1), LiftedUnit(-1), DiveDepth(0), SurfaceDelay(0), DiveDirection(0), BoardingRider(-1),
+	DriveX(0), DriveY(0), DriveSeen(-1), DriveDistance(0), DriveAltitude(0), ReverseOrder(0), DriveBack(0), VerifiedLanding(false),
+	DeploySiteOnly(0), RetainMoveTarget(0),
 #endif
 	IsDumping(false),
 	IsHarvesting(false),
@@ -409,8 +448,12 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 			Ammo = Class->InitialAmmo;
 		}
 		IsCloakable = Class->IsCloakable;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		EstimatedHealth = Strength = GameExtensions::Modules::InitialStrength(*Class);
+#else
 		Strength = Class->MaxStrength;
 		EstimatedHealth = Strength;
+#endif
 	}
 
 	ReloadTimer = 0;
@@ -433,13 +476,19 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 UnitClass::~UnitClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Sea::ForgetRoute(*this);
+	GameExtensions::Hull::Remove(*this);
 	GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
 	GameExtensions::Core::Removed(*this);
 	GameExtensions::Placing::EndAuto(*this);
 	const YR::Common::Engine::Removal removal(*this);
 #endif
 	if (ElectricBolt != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ElectricBolt->ClearOwner();
+#else
 		ElectricBolt->~EBolt();
+#endif
 		ElectricBolt = NULL;
 	}
 
@@ -643,7 +692,9 @@ bool UnitClass::LowerForCargo() const
 		auto* target=entry ? entry->Data : nullptr;
 		if (!target || target->Fetch_RTTI()!=RTTI_UNIT || target->Fetch_ID()!=LiftRequest) return false;
 		const auto& unit=*static_cast<UnitClass*>(target);
-		return unit.Get_Cell_Ptr()==Get_Cell_Ptr() && !unit.Locomotion->Is_Moving() && Can_Tote(*this,unit);
+		const auto* goal=unit.Get_Cell_Ptr();
+		return goal && goal==Get_Cell_Ptr() && unit.Locomotion &&
+			!unit.Locomotion->Is_Moving() && Can_Tote(*this,unit);
 	}
 	if (BoardingRider<0 || NavCom || !House) return false;
 	auto* entry=TargetTracker.Find_Index(BoardingRider);
@@ -651,22 +702,28 @@ bool UnitClass::LowerForCargo() const
 	if (!obj || obj->Fetch_ID()!=BoardingRider || (obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_INFANTRY)) return false;
 	auto* rider=static_cast<FootClass*>(obj);
 	return rider->IsActive && !rider->IsInLimbo && rider->Strength>0 && rider->House &&
-		House->Is_Ally(rider) && rider->House->Is_Ally(this) && rider->Get_Mission()==MISSION_ENTER &&
-		rider->MissionQueue==MISSION_NONE && (rider->NavCom==this || rider->ArchiveTarget==this || rider->ContainsLink(this)) &&
+		House->Is_Ally(rider) && rider->House->Is_Ally(this) &&
+		(rider->MissionQueue==MISSION_ENTER || (rider->CurrentMission==MISSION_ENTER && rider->MissionQueue==MISSION_NONE)) && (rider->NavCom==this || rider->ArchiveTarget==this || rider->ContainsLink(this)) &&
 		std::abs(PositionCell.X-rider->PositionCell.X)<=1 && std::abs(PositionCell.Y-rider->PositionCell.Y)<=1;
 }
 
 void UnitClass::Update_Lift()
 {
-	auto* obj=TargetTracker[LiftRequest];
+	// A replacement order takes precedence even before Commence(). The
+	// target or either locomotor can disappear while approaching the cell.
+	auto* entry=LiftRequest>=0 ? TargetTracker.Find_Index(LiftRequest) : nullptr;
+	auto* obj=entry ? entry->Data : nullptr;
 	if (!obj || obj->Fetch_ID()!=LiftRequest || obj->Fetch_RTTI()!=RTTI_UNIT ||
+		!Locomotion || !static_cast<UnitClass*>(obj)->Locomotion ||
 		!Can_Tote(*this,*static_cast<UnitClass*>(obj)) ||
-		(CurrentMission!=MISSION_MOVE && MissionQueue!=MISSION_MOVE && CurrentMission!=MISSION_GUARD)) {
+		(MissionQueue!=MISSION_NONE ? MissionQueue!=MISSION_MOVE :
+			CurrentMission!=MISSION_MOVE && CurrentMission!=MISSION_GUARD)) {
 		LiftRequest=-1;
 		return;
 	}
 	auto& unit=*static_cast<UnitClass*>(obj);
 	auto* goal=unit.Get_Cell_Ptr();
+	if (!goal) { LiftRequest=-1; return; }
 	if (Get_Cell_Ptr()!=goal) {
 		if (NavCom!=goal && (Frame&3)==0) {
 			Assign_Destination(goal,true);
@@ -697,29 +754,8 @@ bool UnitClass::Drop_Lift()
 		return false;
 	}
 	auto* tile=Get_Cell_Ptr();
-	if (!tile || tile->IsUnderBridge || tile->Cell_Building() || tile->Cell_Unit(false) ||
-		unit->Can_Enter_Cell(tile,FACING_NONE,-1,nullptr,true)!=MOVE_OK) return false;
-	Coord pos(tile->CellID);
-	pos.Z=Map.Get_Height_GL(pos);
-	const int before=Cargo.How_Many();
-	Cargo.Detach(unit);
-	if (before==Cargo.How_Many()) return false;
-	const YR::Common::Engine::UnloadScope unloading(unit);
-	if (!unit->Unlimbo(pos,SecondaryFacing.Current().As_Dir256())) {
-		Cargo.Attach(unit);
-		return false;
-	}
-	LiftedUnit=-1;
-	GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
-	if (unit->InOpenToppedTransport) ExitedOpenTopped(unit);
-	unit->IsInTransport=false;
-	unit->Transporter=nullptr;
-	unit->Assign_Destination(nullptr,true);
-	const auto* cfg=GameExtensions::Units::Traits(Class->Name());
-	auto mission=cfg && cfg->drop_mission[0] && !cfg->drop_mission[31] ?
-		MissionClass::Mission_From_Name(cfg->drop_mission) : MISSION_NONE;
-	unit->QueueMission(mission==MISSION_NONE ? MISSION_GUARD : mission,false);
-	return true;
+	// Use the same transactional splice for sling and seat unloading.
+	return tile && Cargo.TryUnload(*this,*unit,*tile,false);
 }
 
 void UnitClass::Update_Dive()
@@ -730,7 +766,8 @@ void UnitClass::Update_Dive()
 	const auto* api=GameExtensions::Units::Policy();
 	if (!api || !api->depth) return;
 	const bool deploy=(p->flags&YR_DIVE_DEPLOY) && (CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD);
-	const auto* tile=Get_Cell_Ptr();
+	auto* tile=Get_Cell_Ptr();
+	if (!tile) return;
 	const bool platform=GameExtensions::Environment::UnderPlatform(*this,*tile);
 	const bool water=tile->Land_Type()==LAND_WATER || platform;
 	int exposure=0,hold=0;
@@ -741,8 +778,10 @@ void UnitClass::Update_Dive()
 		if (data && data->Weapon && In_Range(TarCom,slot))
 			firing=api->dive(p,data->Weapon->Name(),nullptr,0,&exposure,&hold)!=0;
 	}
-	const int next=api->depth(p,DiveDepth,SurfaceDelay,deploy || !water || firing || Deployed);
-	if (next<0 || next>32767) return;
+	const bool stayUp=(p->flags&YR_DIVE_DEPLOY) && Class->IsSimpleDeployer && Deployed;
+	const int next=api->depth(p,DiveDepth,SurfaceDelay,deploy || !water || firing || stayUp);
+	if (next<0 || next>32767 || (next>p->dive_depth && next>=DiveDepth)) return;
+	if (!DiveDepth && next && GameExtensions::Sea::LowerBlocked(*this,*tile)) return;
 	if (next<DiveDepth && water) {
 		if (tile->IsUnderBridge || platform) {
 			if (firing && !NavCom && (unsigned(Frame)+unsigned(Fetch_ID()))%15==0) {
@@ -762,8 +801,7 @@ void UnitClass::Update_Dive()
 			}
 			return;
 		}
-		auto* surface=tile->Cell_Unit(false);
-		if (surface && surface!=this) return;
+		if (GameExtensions::Sea::SurfaceBlocked(*this,*tile) || GameExtensions::Sea::RouteBlocked(*this)) return;
 	}
 	const int dir=(next>DiveDepth)-(next<DiveDepth);
 	if (dir && dir!=DiveDirection) GameExtensions::Sea::Sound(*this,dir);
@@ -773,17 +811,20 @@ void UnitClass::Update_Dive()
 	else if (!next && !deploy && SurfaceDelay>0) --SurfaceDelay;
 	Coord pos=PositionCoord;
 	const int z=Map.Get_Height_GL(pos)-next;
-	if ((next || DiveDepth) && pos.Z!=z) {
+	const bool movingDepth=next || DiveDepth;
+	if ((!next)!=(!DiveDepth)) GameExtensions::Sea::ChangeLayer(*this,*tile,next!=0);
+	DiveDepth=next;
+	if (movingDepth && pos.Z!=z) {
 		pos.Z=z;
 		Set_Coord(pos);
 	}
-	DiveDepth=next;
 }
 
-void UnitClass::Plan_Deploy(Cell dest, unsigned duration)
+void UnitClass::Plan_Deploy(Cell dest, unsigned duration, bool siteOnly)
 {
-	if (!House || !Class || (!Class->DeploysInto && (!Class->IsSimpleDeployer || Class->Max_Passengers() ||
-		Deployed || Deploying || Undeploying)) || !duration || !Map.In_Radar(dest)) return;
+	if (!House || !Class || (siteOnly && !Class->DeploysInto) || !duration ||
+		!GameExtensions::Units::CanPlanDeployment(*this) || !Map.In_Radar(dest)) return;
+	DeploySiteOnly=siteOnly;
 	AutoDeployCell = dest.Y*MAP_CELL_W + dest.X + 1;
 	AutoDeployOwner = House->Fetch_ID();
 	AutoDeployDeadline = unsigned(Frame) + duration;
@@ -793,10 +834,31 @@ void UnitClass::Check_Planned_Deploy()
 {
 	const int cell = AutoDeployCell - 1;
 	if (!House || House->Fetch_ID()!=AutoDeployOwner || !Class ||
-		(!Class->DeploysInto && (!Class->IsSimpleDeployer || Class->Max_Passengers() || Deployed || Deploying || Undeploying)) ||
-		!GameExtensions::RulesActive() || int(unsigned(Frame)-AutoDeployDeadline)>=0 ||
-		cell<0 || cell>=Map.Array.Length() || !Map.Array[cell] ||
-		(NavCom && NavCom!=Map.Array[cell]) || (MissionQueue!=MISSION_NONE && MissionQueue!=MISSION_MOVE) ||
+		!GameExtensions::Units::CanPlanDeployment(*this) ||
+		(!GameExtensions::RulesActive() && (DeploySiteOnly || !GameExtensions::Modules::Active())) ||
+		int(unsigned(Frame)-AutoDeployDeadline)>=0 ||
+		cell<0 || cell>=Map.Array.Length() || !Map.Array[cell]) {
+		DeploySiteOnly=0;
+		AutoDeployCell=0;
+		return;
+	}
+	if (DeploySiteOnly) {
+		// The selected MCV keeps its existing route. A full outbound queue
+		// leaves the marker live, so the next AI tick can try the same order.
+		if (!Class->DeploysInto || House!=PlayerPtr || !GameExtensions::Units::WaypointDuration()) {
+			DeploySiteOnly=0;
+			AutoDeployCell=0;
+			return;
+		}
+		if (Planning_Active() || Get_Cell_Ptr()!=Map.Array[cell] || IsDeactivated() ||
+			IsInLimbo || IsSinking || IsBeingWarpedOut()) return;
+		if (ClickedEvent(EventClass::DEPLOY)) {
+			DeploySiteOnly=0;
+			AutoDeployCell=0;
+		}
+		return;
+	}
+	if ((NavCom && NavCom!=Map.Array[cell]) || (MissionQueue!=MISSION_NONE && MissionQueue!=MISSION_MOVE) ||
 		(CurrentMission!=MISSION_MOVE && MissionQueue!=MISSION_MOVE && CurrentMission!=MISSION_GUARD &&
 		 CurrentMission!=MISSION_GUARD_AREA && CurrentMission!=MISSION_NONE)) {
 		AutoDeployCell=0;
@@ -806,7 +868,43 @@ void UnitClass::Check_Planned_Deploy()
 	if (!Class->DeploysInto && (!Can_Deploy_Now() || Manual_Unload_Blocked())) return;
 	AutoDeployCell=0;
 	Assign_Destination(nullptr);
+	if (!Class->DeploysInto && Class->Max_Passengers()>0) Assign_Target(nullptr);
 	QueueMission(MISSION_UNLOAD,false);
+}
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool UnitClass::Keep_Move_Target()
+{
+	if (!TarCom || !Class || IsInLimbo) return false;
+	const auto* view=GameExtensions::RuleViews::Type(Class);
+	if (!view || !(view->movement_rules.present&8u) || !view->movement_rules.keep_target_on_move ||
+		!IsCloseEnoughToAttack(TarCom)) return false;
+	RetainMoveTarget=1;
+	return true;
+}
+
+void UnitClass::Update_Move_Target()
+{
+	if (!TarCom) { RetainMoveTarget=0; return; }
+	const auto* view=GameExtensions::RuleViews::Type(Class);
+	if (view && (view->movement_rules.present&8u) && view->movement_rules.keep_target_on_move) {
+		if (CurrentMission==MISSION_GUARD) {
+			if (!view->noMorePursuit && MissionQueue!=MISSION_MOVE) {
+				RetainMoveTarget=0;
+				QueueMission(MISSION_ATTACK,false);
+				return;
+			}
+		} else if (CurrentMission!=MISSION_MOVE) return;
+		const int which=view->keepWeapon<0 ? What_Weapon_Should_I_Use(TarCom) : view->keepWeapon;
+		if (unsigned(which)<TechnoTypeClass::MAX_WEAPONS && which<(Class->WeaponCount>0 ? Class->WeaponCount : 2)) {
+			const auto* slot=Get_Class_Weapon_Data(which);
+			if (slot && slot->Weapon && (view->keepDistance ? In_Move_Range(TarCom,which,view->keepDistance)
+				: In_Range(TarCom,which))) return;
+		}
+	}
+	RetainMoveTarget=0;
+	Assign_Target(nullptr);
 }
 #endif
 
@@ -816,10 +914,23 @@ void UnitClass::AI(void)
 	PathBench::Traffic::Scope phase(PathBench::Traffic::Unit);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Hull::Place(*this);
+	GameExtensions::AdvancedDrive::Update(*this);
 	if (Observations && GameExtensions::PauseForObservation(*this)) return;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (AutoDeployCell) Check_Planned_Deploy();
+	if (RetainMoveTarget) Update_Move_Target();
+	if (GameExtensions::RuleViews::AutoAmmoDeploy()) GameExtensions::RuleViews::CheckDeployAmmo(*this);
+	if (AutoDeployCell) {
+		if (House && House->Expansion.vehicle==Fetch_ID() && House->Expansion.step<0 &&
+			House->Expansion.team!=int(Team!=nullptr)) {
+			const bool ours=!DeploySiteOnly && AutoDeployOwner==House->Fetch_ID() &&
+				AutoDeployCell==House->Expansion.preferred;
+			House->Expansion={};
+			if (ours) AutoDeployCell=0;
+			else Check_Planned_Deploy();
+		} else Check_Planned_Deploy();
+	}
 	if (Class && Class->IsHunterSeeker && AresPowers::SeekerAI(*this)) return;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -851,7 +962,11 @@ void UnitClass::AI(void)
 	}
 
 	if (IsBeingWarpedOut() || IsWarpingIn()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (::Frame % GameExtensions::Phase3Rules::SparkleDelay() == 0 && Rule->ChronoSparkle1 != NULL) {
+#else
 		if (::Frame % 24 == 0 && Rule->ChronoSparkle1 != NULL) {
+#endif
 			new AnimClass(Rule->ChronoSparkle1, PositionCoord + Coord(0x78, 0x78, 0), 0, 1, ShapeFlags_Type(0x600), 0, false);
 		}
 	}
@@ -897,6 +1012,10 @@ void UnitClass::AI(void)
 #endif
 
 	if (Class->DeploysInto != NULL && Rule->BuildConst.Is_In_List(Class->DeploysInto)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Team && House && !House->Is_Human_Player() && House->ConYards.Count())
+			ProductionAdmission::PlanExpansion(*this,false);
+#endif
 		if (House->IsBaseBuilding && !House->Is_Human_Player() && Session.Type != GAME_NORMAL && House->ConYards.Count() == 0) {
 			if (CurrentMission != MISSION_HUNT && CurrentMission != MISSION_UNLOAD) {
 				QueueMission(MISSION_HUNT, false);
@@ -922,7 +1041,11 @@ void UnitClass::AI(void)
 
 	if (IsSinking) {
 		Coord coord = PositionCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Set_Coord(coord - Coord(0, 0, GameExtensions::Modules::Movement(*Class, YR_MOVE_SINK_SPEED, 5)));
+#else
 		Set_Coord(coord - Coord(0, 0, 5));
+#endif
 		if (Get_Height_AGL() < -400) {
 			RegisterDestruction(NULL);
 			Delete_Me();
@@ -932,7 +1055,12 @@ void UnitClass::AI(void)
 			int rx = Random_Pick(-170, 170);
 			int ry = Random_Pick(-170, 170);
 			coord = PositionCoord + Coord(ry, rx, -Get_Height_AGL());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto* wake=GameExtensions::Battle::Wake(*this,YR_B_SINKING,Rule->Wake))
+				new AnimClass(wake, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#else
 			new AnimClass(Rule->Wake, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#endif
 		}
 	}
 
@@ -1023,11 +1151,26 @@ void UnitClass::Rotation_AI(void)
 
 		if (Class->IsTurretEquipped) {
 			WeaponDataStruct const * weapon = GetTurretWeapon();
-			if (FUN_0070E240(weapon) && !weapon->Weapon->OmniFire) {
+			if (FUN_0070E240(weapon) && (!weapon->Weapon->OmniFire
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| (GameExtensions::Modules::omniActive && !Class->TurretSpins &&
+					(GameExtensions::Modules::OmniAim(*Class,*weapon->Weapon) & YR_OMNI_TURRET))
+#endif
+			)) {
 				if (((YRWeaponDataStruct const *)weapon)->TurretLocked) {
 					SecondaryFacing.Set_Desired(PrimaryFacing.Current());
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (GameExtensions::Battle::Enabled(YR_B_ROTATION) && !NavCom && !IsAttackedByLocomotor &&
+						Locomotion && !Locomotion->Is_Moving()) {
+						const auto body=PrimaryFacing.Current();
+						const auto wanted=GameExtensions::Battle::Rig::Direction(*this,TarCom,body,17);
+						if (wanted!=body) PrimaryFacing.Set_Desired(wanted);
+					}
+					SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,TarCom,dir,1));
+#else
 					SecondaryFacing.Set_Desired(dir);
+#endif
 				}
 			}
 		} else {
@@ -1063,10 +1206,20 @@ void UnitClass::Rotation_AI(void)
 #endif
 					) {
 						if (!IsAttackedByLocomotor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,NavCom,GetTargetDirection(NavCom),18));
+#else
 							SecondaryFacing.Set_Desired(GetTargetDirection(NavCom));
+#endif
 						}
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (locked) SecondaryFacing.Set_Desired(PrimaryFacing.Current());
+						else if (GameExtensions::Battle::Mount::Choice(*this,false,2,1,0,1))
+							SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,nullptr,PrimaryFacing.Current(),19));
+#else
 						SecondaryFacing.Set_Desired(PrimaryFacing.Current());
+#endif
 					}
 				}
 			}
@@ -1148,6 +1301,30 @@ void UnitClass::Firing_AI(void)
 			return;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ok==FIRE_REARM && !Class->IsTurretEquipped && !Class->TurretSpins && !NavCom && !IsWarpingIn() &&
+			GameExtensions::Battle::Enabled(YR_B_ROTATION) && Locomotion && !Locomotion->Is_Moving_Now() &&
+			GameExtensions::Battle::Mount::Choice(*this,false,3,0,0,1,primary)) {
+			const auto toward=GetTargetDirection(TarCom);
+			if (auto* jet=JumpjetLocomotionClass::From(Locomotion)) jet->Face_Target(toward);
+			else PrimaryFacing.Set_Desired(toward);
+		}
+		// Aim after the native fire decision. Aiming never queues a move or retries a shot.
+		if (GameExtensions::Modules::omniActive && (ok == FIRE_OK || ok == FIRE_REARM) &&
+			!Class->TurretSpins && (!Class->IsTurretEquipped || Class->HasTurret) && !IsWarpingIn() &&
+			!(CurrentMission == MISSION_UNLOAD && (Class->DeployFire || Class->DeployFireWeapon == primary))) {
+			auto const* slot = Get_Class_Weapon_Data(primary);
+			if (slot && slot->Weapon && slot->Weapon->OmniFire) {
+				const unsigned flags = GameExtensions::Modules::OmniAim(*Class,*slot->Weapon);
+				if ((flags & (ok == FIRE_OK ? YR_OMNI_BODY : YR_OMNI_REARM)) &&
+					Locomotion && !Locomotion->Is_Moving_Now()) {
+					const auto dir = GetTargetDirection(TarCom);
+					if (auto* jet = JumpjetLocomotionClass::From(Locomotion)) jet->Face_Target(dir);
+					else PrimaryFacing.Set_Desired(dir);
+				}
+			}
+		}
+#endif
 		switch (ok) {
 			case FIRE_ILLEGAL:
 				if (Combat_Damage(primary) < 0) {
@@ -1173,7 +1350,12 @@ void UnitClass::Firing_AI(void)
 				}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				GameExtensions::TechnoPolicy::FireBurstNoDelay(*this, TarCom, primary);
+				{
+					if (GameExtensions::Battle::PreFire::Gate(*this,TarCom,primary,1)) return;
+					const GameExtensions::Battle::PreFire::Launch checked(*this,primary);
+					if (!GameExtensions::Battle::VehicleSequence(*this,primary))
+						GameExtensions::TechnoPolicy::FireBurstNoDelay(*this, TarCom, primary);
+				}
 #else
 				Fire_At(TarCom, primary);
 #endif
@@ -1454,7 +1636,12 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 					Assign_Destination(from, true);
 					return(RADIO_DOCKING);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (NavCom == NULL && (IsOnBridge || (cellptr->Land_Type() == LAND_WATER &&
+					!GameExtensions::RuleViews::AmphibiousEnter(Class)))) {
+#else
 				if (NavCom == NULL && cellptr->Land_Type() == 2) {
+#endif
 					Assign_Destination(from, true);
 					return(RADIO_DOCKING);
 				}
@@ -1561,7 +1748,14 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int beforeHit=Strength;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Combat::Engine::Identity responseSource(
+		source && GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN) ? source : nullptr);
+#endif
 	ResultType res = BASECLASS::Take_Damage(damage, distance, warhead, source, forced, no_crew, source_house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (source && !responseSource.Matches(source)) source=nullptr;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (res!=RESULT_ALREADY_DESTROYED && res!=RESULT_DESTROYED && Strength!=beforeHit && Class->Underwater) {
 		const auto* cfg=GameExtensions::Units::Traits(Class->IniName);
@@ -1599,7 +1793,13 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			}
 			Strength = 1;
 			IsActive = true;
-		} else if (Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight >= Rule->ShipSinkingWeight && Get_Cell_Ptr()->Land_Type() == LAND_WATER && !WarpingOut) {
+		} else if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Modules::Movement(*Class, YR_MOVE_SINKABLE, Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight >= Rule->ShipSinkingWeight) &&
+#else
+			Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight >= Rule->ShipSinkingWeight &&
+#endif
+			Get_Cell_Ptr()->Land_Type() == LAND_WATER && !WarpingOut) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);
 #else
@@ -1616,7 +1816,12 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			Death_Announcement(source);
 #endif
 			if (HeightAGL <= 10 && IsToExplode && Map[Get_Coord()].Land_Type() == LAND_WATER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto* wake=GameExtensions::Battle::Wake(*this,YR_B_SINKING,Rule->Wake))
+					new AnimClass(wake, PositionCoord);
+#else
 				new AnimClass(Rule->Wake, PositionCoord);
+#endif
 				new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], PositionCoord + Coord(0, 0, 5));
 			} else {
 				Explode();
@@ -1626,7 +1831,8 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		Mark(MARK_UP);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Spawn_Survivors(source, forced, no_crew, select);
+		Spawn_Survivors(source, forced, no_crew ||
+			(GameExtensions::Modules::LossFor(Class,warhead).flags & YR_LOSS_NO_CREW), select);
 #else
 		if (Class->OpenTopped) {
 			MarkPassengersAsExited();
@@ -1742,7 +1948,8 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		}
 	} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (res != RESULT_NONE && Class->Harvester && House == PlayerPtr && (!warhead || warhead->Malicious)) {
+		if (res != RESULT_NONE && Class->Harvester && House == PlayerPtr && (!warhead || warhead->Malicious) &&
+			GameExtensions::Battle::Provokes(YR_B_RESPONSE_ALERT,*this,source,warhead)) {
 #else
 		if (res != RESULT_NONE && Class->Harvester && House == PlayerPtr) {
 #endif
@@ -1782,6 +1989,26 @@ static void Shake_On_Explosion(int strength)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void ExplosiveCargo(UnitClass& unit)
+{
+	if (Rule->IsExplosiveHarvester && !Scen->Special.IsHarvesterImmune &&
+		(Rule->TiberiumExplosiveWarhead || Rule->TiberiumExplosiveAnim)) {
+		// StorageClass has four independent cargo slots, including fractional bails.
+		double power = 0;
+		for (int slot = 0; slot < 4 && slot < Tiberiums.Count(); ++slot)
+			power += trunc(double(unit.Storage.Get_Amount(slot)) * Tiberiums[slot]->Power);
+		if (power > 0) {
+			const Coord pos = unit.PositionCoord;
+			if (Rule->TiberiumExplosiveWarhead) Explosion_Damage(pos, power > INT_MAX ? INT_MAX : int(power),
+				&unit, Rule->TiberiumExplosiveWarhead, false);
+			if (Rule->TiberiumExplosiveAnim)
+				new AnimClass(Rule->TiberiumExplosiveAnim, pos, 0, 1, ShapeFlags_Type(0x2600), -15, false);
+		}
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00738680
 void UnitClass::Explode(void)
 {
@@ -1810,29 +2037,16 @@ void UnitClass::Explode(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Rule->IsExplosiveHarvester && !Scen->Special.IsHarvesterImmune &&
-		(Rule->TiberiumExplosiveWarhead || Rule->TiberiumExplosiveAnim)) {
-		// StorageClass has four independent cargo slots, including fractional bails.
-		double power = 0;
-		for (int slot = 0; slot < 4 && slot < Tiberiums.Count(); ++slot)
-			power += trunc(double(Storage.Get_Amount(slot)) * Tiberiums[slot]->Power);
-		if (power > 0) {
-			const Coord pos = PositionCoord;
-			if (Rule->TiberiumExplosiveWarhead) Explosion_Damage(pos, power > INT_MAX ? INT_MAX : int(power),
-				this, Rule->TiberiumExplosiveWarhead, false);
-			if (Rule->TiberiumExplosiveAnim)
-				new AnimClass(Rule->TiberiumExplosiveAnim, pos, 0, 1, ShapeFlags_Type(0x2600), -15, false);
-		}
-	}
+	ExplosiveCargo(*this);
 #endif
 
 	if (Class->DestroyAnim.Count() > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		AnimTypeClass const * anim = Class->DestroyAnim.Random_Pick(Scen->RandomNumber);
+		GameExtensions::Battle::DeathArt::Destroy(*this);
 #else
 		AnimTypeClass const * anim = Class->DestroyAnim.Pick(Scen->RandomNumber);
-#endif
 		new AnimClass(anim, PositionCoord);
+#endif
 	}
 }
 
@@ -1954,7 +2168,11 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 		if (House->IQ < Rule->IQGuardArea && !Has_Ability(ABILITY_GUARD_AREA) && !Class->DefaultToGuardArea || Team != NULL || SlaveOwner != NULL || SlaveManager != NULL) {
 			order = MISSION_GUARD;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            order = GameExtensions::Battle::InitialGuard(*this) ? MISSION_GUARD_AREA : MISSION_GUARD;
+#else
 			order = MISSION_GUARD_AREA;
+#endif
 		}
 	}
 
@@ -2162,7 +2380,12 @@ bool UnitClass::Try_To_Deploy(void)
 
 						building->IsReadyToCommence = true;
 
-						if (!House->Is_Human_Player() && building->Class->IsConstructionYard && Session.Type != GAME_NORMAL) {
+						if (!House->Is_Human_Player() && building->Class->IsConstructionYard && Session.Type != GAME_NORMAL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& !ProductionAdmission::StartExpansion(*building)
+							&& (House->ConYards.Count()<=1 || !GameExtensions::Battle::Rally::Keep(House,building))
+#endif
+						) {
 							Cell center = building->PositionCoord.As_Cell();
 							House->Set_Base_Spawn_Cell(center);
 							House->Begin_Construction();
@@ -2229,6 +2452,71 @@ bool UnitClass::Try_To_Deploy(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool GameExtensions::RuleViews::DeploymentAllowed(const UnitClass& u,bool land)
+{
+	if (!u.Class || u.BunkerLinkedItem) return true;
+	const auto* v=Type(u.Class);
+	if (v && !v->ammoDeploy.unlocked(u.Ammo)) return false;
+	if (!u.Class->IsSimpleDeployer || u.Deployed) return true;
+	if (!land && !u.IsOnBridge && (!v || (!v->blockBuildings && !v->checkPath))) return true;
+	auto* cell=u.Get_Cell_Ptr();
+	// Bridge geometry can outlive traversal during a break. Never let the
+	// path test silently select the ground below a missing deck.
+	if (!cell || (u.IsOnBridge && (!cell->IsUnderBridge || !cell->IsBridgeTraversable)) ||
+		(v && v->blockBuildings && cell->Cell_Building())) return false;
+	if (!land && (!v || !v->checkPath)) return true;
+	const auto terrain=cell->Land_Type();
+	if (v && v->customLand) {
+		if (unsigned(terrain)>=LAND_COUNT || (v->blockedLand & (1u<<terrain))) return false;
+	} else if (u.Class->DeployToLand && !u.IsOnBridge &&
+		(u.Class->Locomotor==CLSID_HoverLocomotion || u.Class->Locomotor==CLSID_JumpjetLocomotion) &&
+		(terrain==LAND_WATER || terrain==LAND_BEACH)) return false;
+	if (!v || !v->checkPath) return true;
+	const auto* type=u.Class->Conversion.Deploy ? u.Class->Conversion.Deploy : u.Class;
+	return type->Speed==SPEED_NONE || type->MZone==MZONE_NONE ||
+		cell->Is_Clear_To_Move(type->Speed,true,true,-1,type->MZone,
+			u.IsOnBridge ? cell->Height+BRIDGE_CELL_HEIGHT : cell->Height,u.IsOnBridge);
+}
+
+void GameExtensions::RuleViews::CheckDeployAmmo(UnitClass& u)
+{
+	if (!u.Class || u.Class->MaxAmmo<=0 || u.IsInLimbo || u.BunkerLinkedItem ||
+		(!u.Class->IsSimpleDeployer && !u.Class->DeploysInto && !u.Class->DeployFire &&
+		 u.Class->MaxPassengers<1 && !u.Cargo.How_Many())) return;
+	const auto* view=Type(u.Class);
+	if (!view || !view->ammoDeploy.automatic()) return;
+	const bool ready=view->ammoDeploy.ready(u.Ammo);
+	const bool unloading=u.MissionQueue==MISSION_UNLOAD || u.CurrentMission==MISSION_UNLOAD;
+	if (ready==unloading) return;
+	const int intent=GameExtensions::Battle::UnitRule(YR_B_RULE_DEPLOY_INTENT,u,nullptr,
+		ready ? 1 : 2,0,2,u.Ammo,unloading);
+	// Only a hold can suppress a transition. Opposite intent falls back to the legal direction.
+	if (!intent) return;
+	if (ready) u.QueueMission(MISSION_UNLOAD,true);
+	if (!ready && u.MissionQueue!=MISSION_GUARD) {
+		u.QueueMission(MISSION_GUARD,true);
+		if (u.Class->IsSimpleDeployer && u.InAir) {
+			u.InAir=false;
+			if (auto* jet=JumpjetLocomotionClass::From(u.Locomotion)) jet->Cancel_Deploy_Landing();
+		}
+	}
+}
+
+static void DeploymentAmmo(UnitClass& u)
+{
+	const auto* view=GameExtensions::RuleViews::Type(u.Class);
+	if (!view || !view->ammoDeploy.delta) return;
+	const auto* to=u.Deployed ? u.Class->Conversion.Deploy : nullptr;
+	const int capacity=to && to->MaxAmmo>=0 ? to->MaxAmmo : u.Class->MaxAmmo;
+	if (capacity<0) return;
+	const auto sum=int64_t(u.Ammo)+view->ammoDeploy.delta;
+	const int after=sum<0 ? 0 : sum>capacity ? capacity : int(sum);
+	if (after==u.Ammo) return;
+	u.Ammo=after;
+	u.StartReloading();
+	u.Mark(MARK_CHANGE);
+}
+
 static bool Can_Convert_Here(UnitClass const &unit)
 {
 	auto const *to = unit.Class->Conversion.Deploy;
@@ -2245,6 +2533,7 @@ void UnitClass::Deploy(void)
 	if (Class->IsSimpleDeployer) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Deployed) return;
+		if (!Deploying && !GameExtensions::RuleViews::DeploymentAllowed(*this,true)) return;
 		if (Class->Conversion.Deploy && !Deploying && (WarpingOut || !Can_Convert_Here(*this))) return;
 		if (Class->DeployToLand && Get_Height_AGL() > 0) {
 			InAir = true;
@@ -2257,6 +2546,7 @@ void UnitClass::Deploy(void)
 			if (!DeployAnim) {
 				Deploying = false;
 				Deployed = true;
+				DeploymentAmmo(*this);
 			}
 			return;
 		}
@@ -2271,6 +2561,14 @@ void UnitClass::Deploy(void)
 			InAir = true;
 		}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int playback=GameExtensions::Battle::DeathArt::Playback(*this,false);
+		if (playback && Deploying) {
+			if (DeployAnim && Animation.Fetch_Stage()<GameExtensions::Battle::DeathArt::DurationFrames(*DeployAnim)) return;
+			Deployed=true;
+			Deploying=false;
+		} else
+#endif
 		if (Deploying && DeployAnim != NULL) {
 			if (Animation.Fetch_Stage() >= DeployAnim->Type->End + DeployAnim->Type->Start - 1) {
 				Deployed = true;
@@ -2279,17 +2577,35 @@ void UnitClass::Deploy(void)
 		} else if (!InAir) {
 			if (Class->DeployingAnim != NULL) {
 				if (DeployAnim == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					DeployAnim = new AnimClass(Class->DeployingAnim, PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, playback==2);
+					if (!DeployAnim || DeployAnim->IsInLimbo) {
+						if (DeployAnim) DeployAnim->Release();
+						DeployAnim=nullptr;
+						return;
+					}
+#else
 					DeployAnim = new AnimClass(Class->DeployingAnim, PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#endif
 					DeployAnim->Attach_To(this);
 					DeployAnim->LightConvert = GetRemapColour();
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Animation.Set_Stage(playback ? 0 : DeployAnim->Type->Start);
+				Animation.Set_Rate(playback ? DeployAnim->Animation.Fetch_Rate() : DeployAnim->Type->Rate);
+#else
 				Animation.Set_Stage(DeployAnim->Type->Start);
 				Animation.Set_Rate(DeployAnim->Type->Rate);
+#endif
 				Deploying = true;
 			} else {
 				Deployed = true;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Deployed) return;
+		DeploymentAmmo(*this);
+#endif
 		if (Techno_Type_Class()->DeploySound != -1) {
 			VocClass::PlayAt(Techno_Type_Class()->DeploySound, PositionCoord, NULL);
 		}
@@ -2300,6 +2616,15 @@ void UnitClass::Deploy(void)
 void UnitClass::Undeploy(void)
 {
 	if (Deployed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int playback=GameExtensions::Battle::DeathArt::Playback(*this,true);
+		if (playback && Undeploying) {
+			if (DeployAnim && Animation.Fetch_Stage()<GameExtensions::Battle::DeathArt::DurationFrames(*DeployAnim)) return;
+			Deployed=false;
+			Undeploying=false;
+			if (Techno_Type_Class()->DeployToLand) Assign_Destination(&Map[Nearby_Location(this)],true);
+		} else
+#endif
 		if (Undeploying && DeployAnim != NULL) {
 			if (Animation.Fetch_Stage() >= DeployAnim->Type->End + DeployAnim->Type->Start - 2) {
 				Deployed = false;
@@ -2310,12 +2635,26 @@ void UnitClass::Undeploy(void)
 			}
 		} else if (Class->DeployingAnim != NULL) {
 			if (DeployAnim == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				DeployAnim = new AnimClass(Class->DeployingAnim, PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, playback!=1);
+				if (!DeployAnim || DeployAnim->IsInLimbo) {
+					if (DeployAnim) DeployAnim->Release();
+					DeployAnim=nullptr;
+					return;
+				}
+#else
 				DeployAnim = new AnimClass(Class->DeployingAnim, PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, true);
+#endif
 				DeployAnim->Attach_To(this);
 				DeployAnim->LightConvert = GetRemapColour();
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Animation.Set_Stage(playback ? 0 : DeployAnim->Type->Start);
+			Animation.Set_Rate(playback ? DeployAnim->Animation.Fetch_Rate() : DeployAnim->Type->Rate);
+#else
 			Animation.Set_Stage(DeployAnim->Type->Start);
 			Animation.Set_Rate(DeployAnim->Type->Rate);
+#endif
 			Undeploying = true;
 		} else {
 			Deployed = false;
@@ -2324,6 +2663,10 @@ void UnitClass::Undeploy(void)
 		if (IsDisguised()) {
 			ClearDisguise();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Deployed) return;
+		DeploymentAmmo(*this);
+#endif
 		if (Techno_Type_Class()->UndeploySound != -1) {
 			VocClass::PlayAt(Techno_Type_Class()->UndeploySound, PositionCoord, NULL);
 		}
@@ -2376,14 +2719,19 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 			}
 
-			if (Techno_Type_Class()->VoiceDie.Count() > 0 && House->Is_Player_Control()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool deathAudio=GameExtensions::Battle::Settled::Death(*building,*this);
+#else
+			const bool deathAudio=true;
+#endif
+			if (deathAudio && Techno_Type_Class()->VoiceDie.Count() > 0 && House->Is_Player_Control()) {
 				Coord coord = PositionCoord;
 				TypeList<int> const & sounds = Techno_Type_Class()->VoiceDie;
 				unsigned int rnd = NonCriticalRandomNumber();
 				VocClass::PlayAt(sounds[rnd % (unsigned int)sounds.Count()], coord, NULL);
 			}
 
-			if (Techno_Type_Class()->DieSound.Count() > 0) {
+			if (deathAudio && Techno_Type_Class()->DieSound.Count() > 0) {
 				Coord coord = PositionCoord;
 				TypeList<int> const & sounds = Techno_Type_Class()->DieSound;
 				unsigned int rnd = NonCriticalRandomNumber();
@@ -2391,6 +2739,15 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool receipt=building->Class->Grinding && GameExtensions::Battle::Enabled(YR_B_SETTLED);
+			const bool result=building->Class->Grinding && GameExtensions::Battle::Enabled(YR_B_GRIND_RESULT);
+			YR_BEventV1 grind;
+			if (result) {
+				grind=GameExtensions::Battle::Native(YR_B_GRIND_RESULT,-1,building->House,building,this);
+				grind.type_index=building->Class->Fetch_Heap_ID();
+			}
+			auto* const recipient=building->House;
+			const int balanceBefore=(receipt || result) ? recipient->Credits : 0;
 			building->House->Refund_Money(GameExtensions::GrindingRefund(*this));
 			if (EnteredByInfType >= 0 && EnteredByInfType < InfantryTypes.Count()) {
 				auto *thief = InfantryTypes[EnteredByInfType];
@@ -2429,6 +2786,13 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				ParasiteEatingMe->ParasiteImUsing->ExitUnit();
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (receipt && building->House==recipient)
+				GameExtensions::Battle::Settled::Change(YR_B_SETTLED_GRIND,recipient->Credits,
+					balanceBefore,-1,recipient,*building,this);
+			if (result) grind.data.grind_result.credits=building->House==recipient ?
+				GameExtensions::Battle::Settled::Delta(recipient->Credits,balanceBefore) : -1;
+#endif
 			if (Tag != NULL) {
 				Tag->Spring(TEVENT_DESTROYED_ANY, this);
 			}
@@ -2437,13 +2801,22 @@ void UnitClass::Per_Cell_Process(PCPType why)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				AresRequirements::Reverse(*building, *Class);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int sound=GameExtensions::Battle::Settled::Audio(2,Rule->EnterGrinderSound,
+					VocArray.Count(),building->House,building,this);
+				if (sound>=0) VocClass::PlayAt(sound,Center_Coord(),0);
+#else
 				VocClass::PlayAt(Rule->EnterGrinderSound, Center_Coord(), NULL);
+#endif
 				if (building->Anims[BANIM_ACTIVE_ONE] != NULL) {
 					building->End_Anim(BANIM_ACTIVE_ONE);
 					building->PlayNthAnim(BANIM_SPECIAL_ONE, building->Get_Health_Ratio() <= Rule->ConditionYellow, false);
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (result && !GameExtensions::Battle::FinishGrind(grind)) return;
+#endif
 			Delete_Me();
 			return;
 		}
@@ -2696,17 +3069,25 @@ void UnitClass::Per_Cell_Process(PCPType why)
 	}
 
 	CellClass * cellptr = &Map[cell];
-	if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && cellptr->Overlay != OVERLAY_NONE) {
+	if (cellptr->Overlay != OVERLAY_NONE) {
 		OverlayTypeClass const * optr = OverlayTypes[cellptr->Overlay];
-		if (optr->IsCrushable || (optr->IsWall && Class->MZone == MZONE_CRUSHER_ALL)) {
+		if (CrushPolicy::Overlay(*this,*Class,*optr,false)) {
 			VocClass::PlayAt(optr->CrushSound, Center_Coord(), NULL);
 			cellptr->Reduce_Wall(-1);
 			IsCrushing = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const auto* rule=GameExtensions::Modules::CrushFor(*Class)) {
+				if (rule->flags&YR_CRUSH_OVERLAY) RockingForwardsPerFrame+=rule->extra;
+			} else
+#endif
 			RockingForwardsPerFrame += 0.02f;
 		}
 	}
 
 	Overrun_Square(Get_Cell(), false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsActive) GameExtensions::Hull::Overrun(*this);
+#endif
 
 	if (IsActive) {
 		FootClass::Per_Cell_Process(why);
@@ -2814,7 +3195,12 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 	if (IsBeingWarpedOut() || IsWarpingIn()) {
 		flags |= SHAPE_TRANSLUCENT50;
 	}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Modules::BlinkVisible(*this)) {
+#else
 	if (House->Is_Player_Control() && IsDisguised()) {
+#endif
 		flags = GetDisguiseFlags(flags);
 	}
 	ConvertClass * converter = ColorSchemes[House->Scheme]->Converter;
@@ -2822,6 +3208,10 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 	Rect rect(UnitCompositeDirtyRect.X + drawpoint.X - 128,
 		UnitCompositeDirtyRect.Y + drawpoint.Y - 128,
 		UnitCompositeDirtyRect.Width, UnitCompositeDirtyRect.Height);
+#if defined(YR_X64_DX11)
+	if (auto* pass=GameExtensions::Battle::Marker::ArtPass::active; pass && pass->actor==this)
+		pass->include(rect.X,rect.Width,Class->IsVoxel);
+#endif
 	if (fudge && UnitCompositeDirtyRect.Height > 16) {
 		Rect source_rect = UnitCompositeDirtyRect;
 		rect.Height = UnitCompositeDirtyRect.Height - 16;
@@ -2868,12 +3258,24 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 #endif
 	int frame = TotalFramesWalked % drawclass->Voxel.MotLib->Get_Frame_Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool multiTurret=Has_Turret_Weapons() && !Class->IsGattling;
+	const int mode=multiTurret ? GameExtensions::Battle::Mount::Model(*this,*drawclass,FUN_0070DCF0()) : -1;
+	const auto* motion=multiTurret ?
+		(unsigned(mode)<unsigned(drawclass->ChargerCount) ? drawclass->ChargerTurrets[mode].MotLib : nullptr) :
+		drawclass->AuxVoxel.MotLib;
+	const int frames=motion ? motion->Get_Frame_Count() : 0;
+	const int original=multiTurret || frame!=0 ? frame : frames>0 ? TurretAnimFrame%frames : 0;
+	const int turretframe=frames>0 ? GameExtensions::Battle::TurretFrame(*this,drawclass->Fetch_Heap_ID(),
+		frame,TurretAnimFrame,frames,original) : 0;
+#else
 	int turretframe = 0;
 	if (frame != 0) {
 		turretframe = frame;
 	} else if (drawclass->AuxVoxel.MotLib != NULL) {
 		turretframe = TurretAnimFrame % drawclass->AuxVoxel.MotLib->Get_Frame_Count();
 	}
+#endif
 
 	Rect cliprect = xcliprect;
 	int key = 0;
@@ -2890,6 +3292,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		key = -1;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool pictureOverride=GameExtensions::Battle::Enabled(YR_B_VOXEL);
+	if (pictureOverride) key=-1;
+	const VoxelDataStruct *shadowTurret=nullptr, *shadowBarrel=nullptr;
+	int shadowTurretFrame=turretframe;
+#endif
 	main_matrix = Locomotion->Draw_Matrix(&key);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A suspended vehicle is drawn from its carrier. Preserve the cargo's
@@ -2913,6 +3321,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	int shadowbits = (key >> 5) & 0x3ff;
 	Rect rect = cliprect;
 	UnitCompositeDirtyRect = RECT_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int rigLayout=drawclass==Class && !multiTurret && drawclass->AuxVoxel.VoxLib && frames>0 ?
+		GameExtensions::Battle::Rig::Picture(*this) : 0;
+#endif
 
 #if defined(YR_X64_DX11)
 	// A keyed part can only use the pose captured for its original RLE entry.
@@ -2924,7 +3336,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	unsigned partFlags = 0;
 	if (canCapture) {
 		if (IsBeingWarpedOut() || IsWarpingIn()) partFlags |= SHAPE_TRANSLUCENT50;
-		if (House->Is_Player_Control() && IsDisguised()) partFlags = GetDisguiseFlags(partFlags);
+		if (GameExtensions::Modules::BlinkVisible(*this)) partFlags = GetDisguiseFlags(partFlags);
 	}
 
 	const bool plainShadow = Class->BalloonHover || Class->Speed == SPEED_TRACK || Class->Speed == SPEED_WHEEL;
@@ -2943,7 +3355,8 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		!IsInTransport && Cloak==UNCLOAKED && !partFlags &&
 		Locomotion->Is_To_Have_Shadow() && !IsDisguised() &&
 		!Map[Center_Coord().As_Cell()].Is_Shrouded();
-	bool canProject = canCapture;
+	// Direct projection skips TechnoClass::Draw_Voxel and its overrides.
+	bool canProject = canCapture && !pictureOverride && !rigLayout;
 	bool composited = false;
 
 	struct PartDraw {
@@ -3020,10 +3433,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_PIVOT) || turretframe>255) tkey=-1;
 	// An unmapped mode (-1) has no turret. The render type may also differ
 	// from Class when disguised, so use the loaded model count as the bound.
-	if (Has_Turret_Weapons() && !Class->IsGattling &&
-		unsigned(FUN_0070DCF0()) >= unsigned(drawclass->ChargerCount)) {
+	if (multiTurret && unsigned(mode)>=unsigned(drawclass->ChargerCount)) {
 		// Preserve the hull and all subsequent compositing.
 	} else
 #endif
@@ -3038,13 +3451,43 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		int charger = 0;
 		bool has_barrel;
 		if (Has_Turret_Weapons() && !Class->IsGattling) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			charger = mode;
+#else
 			charger = FUN_0070DCF0();
-			tkey |= charger << 24;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (charger>127) tkey=-1;
+			else
+#endif
+				tkey |= charger << 24;
 			has_barrel = drawclass->ChargerBarrels[charger].VoxLib != NULL && drawclass->ChargerBarrels[charger].MotLib != NULL;
 		} else {
 			has_barrel = drawclass->AuxVoxel2.VoxLib != NULL && drawclass->AuxVoxel2.MotLib != NULL;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Battle::Enabled(YR_B_PART_SHADOW)) {
+			const bool multi=Has_Turret_Weapons() && !Class->IsGattling;
+			shadowTurret=multi ? &drawclass->ChargerTurrets[charger] : &drawclass->AuxVoxel;
+			shadowTurretFrame=turretframe;
+			if (has_barrel) shadowBarrel=multi ? &drawclass->ChargerBarrels[charger] : &drawclass->AuxVoxel2;
+		}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (rigLayout) {
+			Matrix3D pivot=main_matrix;
+			GameExtensions::Battle::Pivot(pivot,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,3);
+			const bool ahead=GameExtensions::Battle::Mount::Choice(*this,true,1,Is_Barrel_Ahead(SecondaryFacing),0,1,charger)!=0;
+			GameExtensions::Battle::Rig::Draw(*this,rigLayout,has_barrel,ahead,pivot,PIXELS_PER_LEPTON,
+				[&](bool barrel,const Matrix3D& pose) {
+					Draw_A_VXL(barrel ? drawclass->AuxVoxel2 : drawclass->AuxVoxel,barrel ? 0 : turretframe,-1,
+						barrel ? &drawclass->AuxVoxel2Index : &drawclass->AuxVoxelIndex,cliprect,drawpoint,
+						Get_Isometric_View_Matrix()*pose,brightness,ShapeFlags_Type(0x2800),0);
+				});
+		} else
+#endif
+		{
 		bool turret_cached = Is_Cached(&drawclass->AuxVoxelIndex, tkey);
 		bool barrel_cached = has_barrel ? Is_Cached(&drawclass->AuxVoxel2Index, tkey) : false;
 
@@ -3061,7 +3504,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			turret_matrix = main_matrix;
 			barrel_matrix = main_matrix;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Battle::Pivot(main_matrix,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,3);
+#else
 			main_matrix.Translate_X(drawclass->TurretOffset * PIXELS_PER_LEPTON);
+#endif
 			main_matrix.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
 
 			Matrix3D bmatrix = main_matrix;
@@ -3076,7 +3523,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 		if (Has_Turret_Weapons() && !Class->IsGattling) {
 			bool draw_barrel;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (drawclass==Class ? GameExtensions::Battle::Mount::Choice(*this,true,1,Is_Barrel_Ahead(SecondaryFacing),0,1,charger)!=0 :
+				Is_Barrel_Ahead(SecondaryFacing)) {
+#else
 			if (Is_Barrel_Ahead(SecondaryFacing)) {
+#endif
 				draw_barrel = true;
 			} else {
 				draw_barrel = false;
@@ -3085,14 +3537,24 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 			}
 
-			Draw_A_VXL(drawclass->ChargerTurrets[charger], frame, tkey, &drawclass->AuxVoxelIndex, cliprect, drawpoint, turret_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Draw_A_VXL(drawclass->ChargerTurrets[charger], turretframe, tkey,
+#else
+			Draw_A_VXL(drawclass->ChargerTurrets[charger], frame, tkey,
+#endif
+				&drawclass->AuxVoxelIndex, cliprect, drawpoint, turret_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 
 			if (draw_barrel && has_barrel) {
 				Draw_A_VXL(drawclass->ChargerBarrels[charger], 0, tkey, &drawclass->AuxVoxel2Index, cliprect, drawpoint, barrel_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 			}
 		} else {
 			bool draw_barrel;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (drawclass==Class ? GameExtensions::Battle::Mount::Choice(*this,true,1,Is_Barrel_Ahead(SecondaryFacing),0,1,charger)!=0 :
+				Is_Barrel_Ahead(SecondaryFacing)) {
+#else
 			if (Is_Barrel_Ahead(SecondaryFacing)) {
+#endif
 				draw_barrel = true;
 			} else {
 				draw_barrel = false;
@@ -3110,6 +3572,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					Draw_A_VXL(*voxl, 0, tkey, &drawclass->AuxVoxel2Index, cliprect, drawpoint, barrel_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 				}
 			}
+		}
 		}
 	}
 #if defined(YR_X64_DX11)
@@ -3162,6 +3625,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #endif
 
 #if defined(YR_X64_DX11)
+	if (GameExtensions::Battle::Enabled(YR_B_TINT)) tint=GameExtensions::Battle::Tint(*this,tint);
+	if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
+		GameExtensions::Battle::Colorize(*this,YR_B_COLOR_VEHICLE,Map[Center_Coord().As_Cell()].Is_Shrouded(),brightness,tint);
 	bool projected = false;
 	bool sunDrawn=false;
 	if (sunCaster && partCount) {
@@ -3363,6 +3829,28 @@ plain:
 		} else {
 			Draw_Voxel_Shadow(drawclass->Voxel, drawclass->ShadowIndex, key, &drawclass->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true, shadow_surface, Locomotion->Shadow_Point().X, Locomotion->Shadow_Point().Y);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (shadowTurret && IsClearlyVisibleTo(PlayerPtr)) {
+			auto drawShadow=[&](const VoxelDataStruct* v,int part,int f,const Matrix3D& transform) {
+				if (!v || !v->VoxLib || !v->MotLib) return;
+				GameExtensions::PartShadowScope scope(part,f);
+				Draw_Voxel_Shadow(*v,0,-1,nullptr,xcliprect,shadow_drawpoint,
+					Get_Isometric_View_Matrix()*transform,false,shadow_surface,
+					Locomotion->Shadow_Point().X,Locomotion->Shadow_Point().Y+(height>0));
+			};
+			Matrix3D pivot=main_matrix;
+			GameExtensions::Battle::Pivot(pivot,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,4);
+			pivot.Rotate_Z(SecondaryFacing.Current().As_Radian32()-PrimaryFacing.Current().As_Radian32());
+			drawShadow(shadowTurret,1,shadowTurretFrame,pivot);
+			if (shadowBarrel) {
+				const Vector3 center=pivot.Get_Translation();
+				pivot.Translate(-center);
+				pivot.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+				pivot.Translate(center);
+				drawShadow(shadowBarrel,2,0,pivot);
+			}
+		}
+#endif
 	}
 
 #if defined(YR_X64_DX11)
@@ -3444,19 +3932,36 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		const auto turretFrame = ((SecondaryFacing.Current().As_Dir32() + 4) % 32U) + 8 * art->WalkFrames;
+		const unsigned facing=(SecondaryFacing.Current().As_Dir32()+4)%32U;
+		const auto* turret=GameExtensions::Battle::TurretImage(*this,*art,int(facing));
+		const auto turretFrame = facing + unsigned(art->Facings) * unsigned(art->WalkFrames);
 		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
+			GameExtensions::Battle::ShapePart part(2);
+			GameExtensions::Battle::ScaleScope scale;
+			if (GameExtensions::Battle::Enabled(YR_B_SHP)) {
+				const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,shapenum+shapefile->Get_Count()/2,brightness);
+				scale.set(shapefile,opt.scale);
+			}
 #if defined(YR_X64_DX11)
 			const bool flying=YR::Display::Jumpjet_Caster(*this);
-			if (!(YR::Display::sunLight.shadows && !IsInTransport && (flying || !HeightAGL) && Cloak==UNCLOAKED &&
+			if (!(!turret && YR::Display::sunLight.shadows && !IsInTransport && (flying || !HeightAGL) && Cloak==UNCLOAKED &&
 				Visual_Character()==VISUAL_NORMAL && !Map[Center_Coord().As_Cell()].Is_Shrouded() &&
 				!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
 				YR::Display::Draw_Mobile_Shadow(*LogicalSurface,xcliprect,xdrawpoint,Get_Z_Adjust()-2,
 					shapefile,shapenum,false,turretFrame<unsigned(shapefile->Get_Count()/2) ? int(turretFrame) : -1,
 					flying ? this : nullptr)))
 #endif
-			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+			{
+				const auto flags=ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD);
+				Draw_Shape(*LogicalSurface,*NormalDrawer,shapefile,shapenum+shapefile->Get_Count()/2,drawpoint,xcliprect,flags,NULL,Get_Z_Adjust()-2);
+				if (turret) {
+					GameExtensions::Battle::ScaleScope turretScale;
+					if (GameExtensions::Battle::Enabled(YR_B_SHP))
+						turretScale.set(turret,GameExtensions::Battle::Picture(YR_B_SHP,this,int(facing)+32,brightness).scale);
+					Draw_Shape(*LogicalSurface,*NormalDrawer,turret,int(facing)+32,drawpoint,xcliprect,flags,NULL,Get_Z_Adjust()-2);
+				}
+			}
 		}
 #else
 		Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
@@ -3475,7 +3980,11 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
 			int key = -1;
 			Matrix3D mtx = Locomotion->Draw_Matrix(&key);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Battle::Pivot(mtx,*this,art->TurretOffset,.125f,5);
+#else
 			mtx.Translate_X(art->TurretOffset / 8);
+#endif
 			mtx.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
 
 			nmtx = mtx;
@@ -3524,12 +4033,45 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (turretFrame < unsigned(shapefile->Get_Count()))
+		const auto* turretArt=turret ? turret : shapefile;
+		const auto drawnTurretFrame=turret ? facing : turretFrame;
+		if (drawnTurretFrame < unsigned(turretArt->Get_Count())) {
+			Point2D turretPoint = pt;
+			if ((!voxl->VoxLib || !voxl->MotLib) && Class && TacticalMap && GameExtensions::Battle::Enabled(YR_B_PIVOT)) {
+				// Use the actor's local axes. Voxel scale and the viewer's art do not enter SHP placement.
+				auto e = GameExtensions::Battle::Native(YR_B_PIVOT,0,House,this);
+				if (e.actor.registration && e.actor.generation) {
+					e.instance = Fetch_ID();
+					e.kind = 3;
+					e.type_index = Class->Fetch_Heap_ID();
+					e.position = {Class->TurretOffset,0,0};
+					const auto r = GameExtensions::Battle::Decide(e);
+					const float x = r.value == 1 ? float(r.vx) : 0.f;
+					const float y = r.value == 1 ? float(r.vy) : 0.f;
+					const float z = r.value == 1 ? float(r.vz) : 0.f;
+					if ((x || y || z) && x >= -32768.f && x <= 32767.f) {
+						Matrix3D local;
+						local.Make_Identity();
+						local.Rotate_Z(PrimaryFacing.Current().As_Radian32());
+						local.Translate(x,y,z);
+						const auto v = local.Get_Translation();
+						const auto delta = TacticalMap->Coord_To_Pixel_Absolute(Coord(int(v.X),int(-v.Y),int(v.Z)));
+						if (delta.X >= -4096 && delta.X <= 4096 && delta.Y >= -4096 && delta.Y <= 4096)
+							turretPoint += delta;
+					}
+				}
+			}
+			GameExtensions::Battle::ShapePart part(1);
 #else
 		Dir32 d = SecondaryFacing.Current().As_Dir32();
-		const auto turretFrame = ((d + 4) % 32U) + 8 * art->WalkFrames;
+		const auto drawnTurretFrame = ((d + 4) % 32U) + 8 * art->WalkFrames;
+		const auto* turretArt=shapefile;
+		auto& turretPoint = pt;
 #endif
-			Draw_Object(shapefile, turretFrame, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
+			Draw_Object(turretArt, drawnTurretFrame, turretPoint, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		}
+#endif
 
 		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL && barrel_above_turret) {
@@ -3537,7 +4079,18 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 		int apparent_brightness = Apparent_Brightness(brightness);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Apply RGB once, when the indexed body and turret are combined.
+		WORD compositeTint=WORD(tint);
+		if (GameExtensions::Battle::Enabled(YR_B_TINT))
+			compositeTint=GameExtensions::Battle::Tint(*this,compositeTint);
+		if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
+			GameExtensions::Battle::Colorize(*this,YR_B_COLOR_TURRET,Map[Center_Coord().As_Cell()].Is_Shrouded(),
+				apparent_brightness,compositeTint);
+		Unit_Blit_Voxel(old_surface,xdrawpoint,xcliprect,apparent_brightness,compositeTint);
+#else
 		Unit_Blit_Voxel(old_surface, xdrawpoint, xcliprect, apparent_brightness, tint);
+#endif
 		LogicalSurface->Fill_Rect(UnitCompositeDirtyRect, 0);
 		LogicalSurface = old_surface;
 		TerrainPalette = false;
@@ -3597,8 +4150,16 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			brightness = Map[cell].Brightness + offset;
 		}
 		brightness += Rule->ExtraUnitLight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (height>0 && IsClearlyVisibleTo(PlayerPtr))
+			brightness=GameExtensions::Battle::AirArt::Draw(*this,2,brightness);
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((Class->Harvester || Class->Weeder) && IsHarvesting && !Locomotion->Is_Moving_Now()) {
+#else
 		if (Class->Harvester && IsHarvesting && !Locomotion->Is_Moving_Now()) {
+#endif
 			Point2D pixel;
 			FacingType face = (FacingType)PrimaryFacing.Current().As_Dir8();
 			Coord_Pixel(Move_Coord(Render_Coord(), face, 30), pixel);
@@ -3607,7 +4168,26 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			if (TemporalTargetingMe == NULL) {
 				if (!IsBeingWarpedOut()) {
 					if (!IsWarpingIn()) {
+						#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const auto* shape=harvesting_shape;
+						int frame=row*15+int((uint32_t(Frame)+uint32_t(TotalFramesWalked))%15u);
+						if (GameExtensions::Battle::Enabled(YR_B_AIR_DRAW) && IsClearlyVisibleTo(PlayerPtr)) {
+							const int ore=int(cptr->Tiberium_Type_Here());
+							const int id=GameExtensions::Battle::AirArt::Draw(*this,3,-2,ore,frame,row);
+							if (id==-1) shape=nullptr;
+							if (unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id]) {
+								const auto* art=static_cast<const ShapeSet*>(AnimTypes[id]->Get_Image_Data());
+								if (art && art->Get_Count()>0) {
+									shape=art;
+									frame=GameExtensions::Battle::AirArt::Draw(*this,4,frame%art->Get_Count(),ore,frame,row,art->Get_Count());
+								}
+							}
+						}
+						if (shape && unsigned(frame)<unsigned(shape->Get_Count()))
+							Draw_Shape(*LogicalSurface,*AnimDrawer,shape,frame,pixel,cliprect,ShapeFlags_Type(0x2a00),NULL,Get_Z_Adjust()-2,ZGRAD_GROUND,brightness);
+#else
 						Draw_Shape(*LogicalSurface, *AnimDrawer, harvesting_shape, row * 15 + (Frame + TotalFramesWalked) % 15, pixel, cliprect, ShapeFlags_Type(0x2a00), NULL, Get_Z_Adjust() - 2, ZGRAD_GROUND, brightness);
+#endif
 					}
 				}
 			}
@@ -3630,6 +4210,12 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			drawclass = disguise;
 		} else {
 			if (Class->WaterImage) water = Class->Water_Art(cptr->Land_Type(), IsOnBridge);
+			if (CurrentTube==TUBE_NONE && !Deployed && oldclass==Class &&
+				GameExtensions::Battle::Enabled(YR_B_UNIT_ART) &&
+				IsClearlyVisibleTo(PlayerPtr) && Visual_Character()==VISUAL_NORMAL) {
+				if (auto* art=GameExtensions::Battle::UnitArt(*this,cptr->Land_Type()==LAND_WATER))
+					water=static_cast<UnitTypeClass*>(art);
+			}
 			if (water) drawclass = water;
 			else if (Deployed && Class->UnloadingClass && !(Observations && GameExtensions::ChargeModel(*this))) drawclass = Class->UnloadingClass;
 		}
@@ -3695,6 +4281,26 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	}
 }
 
+static int HarvesterRate(const UnitClass& unit)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Modules::Interested(YR_PARAM_HARVEST_RATE))
+		return GameExtensions::Modules::Parameter(unit,YR_PARAM_HARVEST_RATE,Rule->HarvesterLoadRate,0,INT_MAX/3);
+#endif
+	return Rule->HarvesterLoadRate;
+}
+static double DumpThreshold(const UnitClass& unit)
+{
+	double ticks=Rule->HarvesterDumpRate*TICKS_PER_MINUTE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Modules::rateMask&YR_RATE_DUMP) {
+		double end=ticks;
+		GameExtensions::Modules::Rates(unit,YR_RATE_DUMP,ticks,end);
+	}
+#endif
+	return ticks;
+}
+
 // FUNCTION: GAMEMD 0x0073D450
 bool UnitClass::Harvesting(void)
 {
@@ -3704,12 +4310,36 @@ bool UnitClass::Harvesting(void)
 		return(true);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int collect=0;
+	if (Class->Capacity>0 && Tiberium_Load()<1) {
+		const auto land=ptr->Land_Type();
+		const bool veins=land==LAND_WEEDS && ptr->OverlayData>=OVERLAYDATA_FIRST_SOLID_VEIN;
+		const bool ore=land==LAND_TIBERIUM;
+		const bool weed=Class->Weeder,miner=Class->Harvester;
+		if (GameExtensions::Battle::Weeds::Collect(weed,miner,veins,ore)) collect=weed ? 2 : 1;
+		if ((weed || miner) && (ore || veins) && GameExtensions::Battle::Enabled(YR_B_ECONOMY)) {
+			auto event=GameExtensions::Battle::Native(YR_B_ECONOMY,-1,House,this);
+			event.kind=YR_B_ECON_COLLECT;
+			event.type_index=Class->Fetch_Heap_ID();
+			event.instance=(miner ? 1 : 0)|(weed ? 2 : 0)|(ore ? 4 : 0)|(veins ? 8 : 0);
+			const int selected=GameExtensions::Battle::Reduce(event,0,2);
+			// A read-only decision can veto, never grant an unsupported resource.
+			if (!selected) collect=0;
+			else if (selected==1 && miner && ore) collect=1;
+			else if (selected==2 && weed && veins) collect=2;
+		}
+	}
+	if (collect) {
+		if (collect==2) {
+#else
 	if (Class->Harvester && Tiberium_Load() < 1 && ptr->Land_Type() == LAND_TIBERIUM) {
 		if (Class->Weeder) {
+#endif
 			ptr->Reduce_Weed();
 			Storage.Increase_Amount(1, 0);
 			Animation.Set_Stage(0);
-			Animation.Set_Rate(Rule->HarvesterLoadRate * 3);
+			Animation.Set_Rate(HarvesterRate(*this) * 3);
 		} else {
 			TiberiumType tib = ptr->Tiberium_Type_Here();
 			int reducer = (int)MIN(1.0f, Class->Capacity - Storage.Get_Total_Amount());
@@ -3724,7 +4354,7 @@ bool UnitClass::Harvesting(void)
 			}
 			Storage.Increase_Amount(reducer, tib);
 			Animation.Set_Stage(0);
-			Animation.Set_Rate(Rule->HarvesterLoadRate);
+			Animation.Set_Rate(HarvesterRate(*this));
 		}
 		return(true);
 	}
@@ -3746,12 +4376,34 @@ static bool Deploy_Uses_Passengers(const UnitClass& unit, bool executing)
 		skip |= PH_DEPLOY_NO_PASSENGER;
 	return !GameExtensions::TechnoFlag(unit.Class, skip);
 }
+static bool Deploy_Harvester(const UnitClass& u)
+{
+	// A refinery docking order must continue to unload, even before the
+	// first animation tick. Only an actual alternative deploy action competes.
+	if (!(u.Class->Harvester || u.Class->Weeder) ||
+		!(u.Class->DeploysInto || u.Class->DeployFire || u.Class->IsSimpleDeployer) ||
+		(u.RadioLinkCount() && u.RadioLinks[0] && u.RadioLinks[0]->Fetch_RTTI()==RTTI_BUILDING)) return false;
+	const auto* v = GameExtensions::RuleViews::Type(u.Class);
+	return GameExtensions::RuleViews::CanDeployHarvester(u.Class, u.IsDumping,
+		v && v->deploy_without_ore && u.Storage.Get_Total_Value() != 0);
+}
 #endif
 
 // FUNCTION: GAMEMD 0x0073D630
 int UnitClass::Do_MISSION_UNLOAD(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (BunkerLinkedItem) {
+		auto* bunker = As_Building(BunkerLinkedItem);
+		if (bunker && bunker->BunkerLinkedItem == this) bunker->EmptyBunker();
+		else BunkerLinkedItem = nullptr;
+		if (BunkerLinkedItem || MissionQueue != MISSION_MOVE) QueueMission(MISSION_GUARD,false);
+		return 1;
+	}
+	if (!Deploying && !Undeploying && !IsDeploying && !GameExtensions::RuleViews::DeploymentAllowed(*this,false)) {
+		QueueMission(MISSION_GUARD,false);
+		return 1;
+	}
 	if (LiftedUnit>=0) {
 		if (Locomotion->Is_Moving_Now() || HeightAGL>16) return 1;
 		const bool dropped=Drop_Lift();
@@ -3793,11 +4445,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 	}
 #endif
 	Cell cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Deploy_Uses_Passengers(*this, true)) {
+#else
 	if (BunkerLinkedItem != NULL) {
 		if (Get_Cell_Ptr()->Cell_Building() != NULL) Get_Cell_Ptr()->Cell_Building()->EmptyBunker();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	} else if (Deploy_Uses_Passengers(*this, true)) {
-#else
 	} else if (Class->Max_Passengers() > 0) {
 #endif
 		enum { INITIAL, MANEUVERING, OPENING_DOOR, UNLOADING, CLOSING_DOOR };
@@ -3885,6 +4537,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							if (Class->OpenTopped) ExitedOpenTopped(passenger);
 							if (Class->OpenTopped && House != passenger->House) passenger->Assign_Target(NULL);
 							passenger->Transporter = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							passenger->IsInTransport=false;
+#endif
 							if (instant) {
 								passenger->Assign_Destination(NULL,true);
 								passenger->QueueMission(MISSION_GUARD,false);
@@ -3924,12 +4579,21 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			break;
 		}
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
-	} else if (Class->DeployFire && !Class->IsSimpleDeployer) {
+	} else if (Class->DeployFire && !Class->IsSimpleDeployer
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& (!(Class->Harvester || Class->Weeder) ||
+			!GameExtensions::RuleViews::CanDeployHarvester(Class,false,false) || Deploy_Harvester(*this))
+#endif
+	) {
 		Assign_Target(&Map[Get_Cell()]);
 		if (Can_Fire(TarCom, 0, true) == FIRE_OK) Fire_At(TarCom, 0);
 		return(Random_Pick(0, 2) + 14);
 	}
-	if (!Class->Harvester && !Class->Weeder) {
+	if ((!Class->Harvester && !Class->Weeder)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| Deploy_Harvester(*this)
+#endif
+	) {
 		if (Class->DeploysInto != NULL) {
 			switch (Status) {
 			case 2:
@@ -3998,14 +4662,10 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 						Commence();
 						return 1;
 					}
-					if (Class->DeployToLand && !IsOnBridge &&
-						(Class->Locomotor == CLSID_HoverLocomotion || Class->Locomotor == CLSID_JumpjetLocomotion)) {
-						const auto land = Get_Cell_Ptr()->Land_Type();
-						if (land == LAND_WATER || land == LAND_BEACH) {
-							QueueMission(MISSION_GUARD, false);
-							Commence();
-							return 1;
-						}
+					if (!GameExtensions::RuleViews::DeploymentAllowed(*this,true)) {
+						QueueMission(MISSION_GUARD,false);
+						Commence();
+						return 1;
 					}
 					if (Class->DeployingAnim) {
 						DirType face(static_cast<Dir256>(Class->Deploy_Direction(Rule->DeployDir)));
@@ -4108,7 +4768,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 				QueueMission(MISSION_HARVEST, true);
 				return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 			} else {
-				if (Animation.Fetch_Stage() >= Rule->HarvesterDumpRate * TICKS_PER_MINUTE) {
+				if (Animation.Fetch_Stage() >= DumpThreshold(*this)) {
 					building->UpdateRefinerySmokeSystems();
 					if (!building->Anim_Active(BANIM_SPECIAL_ONE)) building->PlayNthAnim(BANIM_SPECIAL_ONE, building->HealthRatio <= Rule->ConditionYellow, false, 0);
 					int slot = Storage.First_Used_Slot();
@@ -4126,6 +4786,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += Rule->AIVirtualPurifiers[owner->Difficulty];
 #endif
 					float amount = slot != -1 ? Storage.Get_Amount(slot) : 0.0f;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					amount=GameExtensions::RuleViews::DumpAmount(Class,amount);
+#endif
 					float bonus = (float)purifiers * Rule->PurifierBonus * amount;
 					float removed;
 					if (slot != -1 && (removed = Storage.Decrease_Amount(amount, slot)) > 0.0f) {
@@ -4197,7 +4860,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 	bool teleporter = Class->Teleporter;
 	switch (Status) {
 		case LOOKING:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->Capacity>0 && Tiberium_Load()>=1) {
+#else
 			if (!Class->Weeder && Tiberium_Load() >= 1) {
+#endif
 				Status = FINDHOME;
 				return(1);
 			}
@@ -4222,6 +4889,13 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					IPersistPtr persist(Locomotion);
 					CLSID clsid;
 					persist->GetClassID(&clsid);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Teleport resets navigation before the station check. Keep the
+						// archived map cell for the native return comparison only.
+						AbstractClass* returnCell = nullptr;
+						if (!hastarget && clsid == CLSID_TeleportLocomotion && NavCom && Is_Target_Cell(NavCom))
+							returnCell = NavCom;
+#endif
 					if (clsid == CLSID_TeleportLocomotion && NavCom != NULL) {
 						Assign_Destination(NULL, true);
 					}
@@ -4234,7 +4908,27 @@ int UnitClass::Do_MISSION_HARVEST(void)
 						case OreRun::Return: Status=FINDHOME; return 1;
 						case OreRun::MineHere: ok=true; break;
 						case OreRun::NoOre: ok=false; break;
-						default: ok=Goto_Tiberium(scan,hastarget); break;
+						default:
+							if (!hastarget && (NavCom || returnCell) && GameExtensions::Battle::Enabled(YR_B_ECONOMY) &&
+								GameExtensions::Battle::Economy::Query(YR_B_ECON_RESCAN,Class->Fetch_Heap_ID(),
+									Class->Fetch_RTTI(),0,House,this)) {
+								// Once on return with an archived destination. The native search
+								// stops at the first usable ring. Cap by distance as well as long
+								// scan range. Caching the result would require tracking ore and
+								// occupancy changes for every prospective tile per miner.
+								const int previous=Distance(NavCom ? NavCom : returnCell);
+								const int limit=GameExtensions::Battle::UnitRule(YR_B_RULE_ORE_LIMIT,*this,nullptr,
+									previous,0,INT_MAX,scan);
+								const int radius=GameExtensions::Battle::Economy::Radius(scan,limit,CELL_LEPTON_W);
+								const Cell ore=radius ? ScanForTiberium(radius,false) : CELL_NONE;
+								ok=false;
+								if (ore!=CELL_NONE && Map.Is_Valid(ore) &&
+									GameExtensions::Battle::Economy::Nearer(Distance(&Map[ore]),limit)) {
+									ok=ore==Center_Coord().As_Cell();
+									Assign_Destination(ok ? nullptr : &Map[ore],true);
+								} else if (!NavCom && returnCell) Assign_Destination(returnCell,true);
+							} else ok=Goto_Tiberium(scan,hastarget);
+							break;
 					}
 #else
 					ok = Goto_Tiberium(Rule->TiberiumLongScan / CELL_LEPTON_W, hastarget);
@@ -4269,16 +4963,24 @@ int UnitClass::Do_MISSION_HARVEST(void)
 		case HARVESTING:
 			if (Animation.Fetch_Rate() == 0) {
 				Animation.Set_Stage(0);
-				Animation.Set_Rate(Rule->HarvesterLoadRate);
+				Animation.Set_Rate(HarvesterRate(*this));
 			}
 
 			if (Animation.Fetch_Stage() < 9) return(1);
 			if (!Harvesting()) {
 				IsHarvesting = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Class->Capacity>0 && Tiberium_Load()>=1) {
+#else
 				if (Class->Harvester && Tiberium_Load() == 1) {
+#endif
 					Status = FINDHOME;
 					Cell cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!Class->Weeder) {
+#else
 					if (Class->Harvester) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						cell = ScanForTiberium(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W), false);
 #else
@@ -4299,7 +5001,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					return(1);
 				}
 				bool ok;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!Class->Weeder) {
+#else
 				if (Class->Harvester) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					ok = Goto_Tiberium(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W), false);
 #else
@@ -4324,6 +5030,9 @@ int UnitClass::Do_MISSION_HARVEST(void)
 			return(1);
 
 		case FINDHOME:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Modules::quickUnloadActive && GameExtensions::Modules::TryQuickUnload(*this)) return 1;
+#endif
 			if (NavCom != NULL && teleporter && TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Class->Dock, 0, 0) != NULL) {
 				AbortMotion();
 			}
@@ -4347,10 +5056,24 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					Status = HEADINGHOME;
 					break;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BuildingClass* const declined = close ? nearest : nullptr;
+#endif
 				ScenarioInit++;
 				nearest = TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Class->Dock, 0, 1);
 				ScenarioInit--;
 				if (nearest != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Queue distance must not prevent taking a released berth.
+					if (GameExtensions::Modules::reserveDockActive && nearest != declined) {
+						const int reserved = GameExtensions::Modules::ReserveDock(*this, *nearest);
+						if (reserved < 0) return 1;
+						if (reserved > 0) {
+							Status = HEADINGHOME;
+							break;
+						}
+					}
+#endif
 					if (Distance_To(nearest) > 3 * CELL_LEPTON_W || teleporter) {
 						Cell cell(nearest->Get_Coord());
 						Cell nearby = cell;
@@ -4420,7 +5143,20 @@ int UnitClass::Do_MISSION_HARVEST(void)
 // FUNCTION: GAMEMD 0x0073EFC0
 int UnitClass::Do_MISSION_HUNT(void)
 {
-	if (Class->DeploysInto != NULL && (Rule->BuildConst.Is_In_List(Class->DeploysInto) || TarCom != NULL || House->Is_Human_Player())) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Movement_Blocked(true)) {
+		QueueMission(MISSION_GUARD,false);
+		Commence();
+		return Do_MISSION_GUARD();
+	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool scripted=Status==2 && GameExtensions::RulesActive();
+	if (scripted) Status=0;
+#else
+	const bool scripted=false;
+#endif
+	if (Class->DeploysInto != NULL && (scripted || Rule->BuildConst.Is_In_List(Class->DeploysInto) || TarCom != NULL || House->Is_Human_Player())) {
 		switch (Status) {
 			case 0:
 				if (Goto_Clear_Spot()) {
@@ -4446,6 +5182,19 @@ int UnitClass::Do_MISSION_HUNT(void)
 MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int cell_height, CellClass const *cellptr2,
                                    bool use_locomotor_enter_check) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (dir!=FACING_COUNT && cellptr && cellptr!=&InvalidCell && GameExtensions::Modules::BalloonPath(*this) &&
+		Map.In_Radar(cellptr->CellID)) return MOVE_OK;
+	if (!cellptr || cellptr==&InvalidCell) return MOVE_NO;
+	const bool deck=cellptr->IsUnderBridge && (cell_height==-1 || abs(cell_height-cellptr->Height)>1);
+	if (!DiveDepth && !GameExtensions::Hull::Fits(*this,*cellptr,dir,cell_height,cellptr2,use_locomotor_enter_check,deck))
+		return MOVE_NO;
+	return Can_Enter_Single(cellptr,dir,cell_height,cellptr2,use_locomotor_enter_check);
+}
+MoveType UnitClass::Can_Enter_Single(const CellClass* cellptr,FacingType dir,int cell_height,
+	const CellClass* cellptr2,bool use_locomotor_enter_check) const
+{
+#endif
 	bool bridge = cellptr->IsUnderBridge && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
 	unsigned char flags = cellptr->Flag.Composite;
 	bool vehicle = cellptr->Flag.Occupy.Vehicle;
@@ -4453,7 +5202,18 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 	TubeClass *tunnel = cellptr->Get_Tunnel();
 	LandType movement_land=cellptr->Land_Type();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExtensions::Environment::UnderPlatform(*this,*cellptr)) movement_land=LAND_WATER;
+	const bool belowDeck=GameExtensions::Environment::UnderPlatform(*this,*cellptr);
+	if (belowDeck) movement_land=LAND_WATER;
+	const bool waterLane=movement_land==LAND_WATER && !IsOnBridge;
+	const bool diver=waterLane && GameExtensions::Sea::Diver(*this);
+	const bool submerged=diver && DiveDepth>0;
+	if (diver && GameExtensions::Sea::Reserved(*this,*cellptr)) return MOVE_MOVING_BLOCK;
+	if (submerged) {
+		bridge=false;
+		flags &= belowDeck ? ~0x3f : ~0x20;
+		if (belowDeck) inftype=HOUSE_NONE;
+		vehicle=false;
+	}
 #endif
 
 	if (Class->MovementRestrictedTo != LAND_NONE) {
@@ -4498,6 +5258,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 		const auto* dive=GameExtensions::Units::Traits(Class->Name());
 		if (dive && (dive->flags&YR_DIVE_NO_BRIDGE)) return MOVE_NO;
 	}
+	if (submerged && cellptr->IsUnderBridge && cell_height==-1) cell_height=cellptr->Height;
 #endif
 	MoveType retval = Can_Reach(cellptr, dir, cell_height, bridge, cellptr2);
 	if (retval == MOVE_NO)
@@ -4518,8 +5279,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 		if (optr->IsCrate && !House->Is_Human_Player() && Session.Type == GAME_NORMAL)
 			return (MOVE_NO);
 		if (optr->IsWall) {
-			if ((optr->IsCrushable && (Class->IsCrusher || Has_Ability(ABILITY_CRUSHER))) ||
-			    (optr->IsWall && Class->MZone == MZONE_CRUSHER_ALL)) {
+			if (CrushPolicy::Overlay(*this,*Class,*optr,true)) {
 				if (House->Is_Ally(cellptr->Owner)) {
 					if (retval < MOVE_FRIENDLY_DESTROYABLE)
 						retval = MOVE_FRIENDLY_DESTROYABLE;
@@ -4548,6 +5308,26 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 	bool crushable = false;
 	ObjectClass *obj = cellptr->Cell_Occupier(bridge);
 	while (obj != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((belowDeck && obj->RTTI==RTTI_INFANTRY) ||
+			(!waterLane && obj->RTTI==RTTI_UNIT && static_cast<const UnitClass*>(obj)->DiveDepth>0 &&
+			GameExtensions::Environment::UnderPlatform(*static_cast<const UnitClass*>(obj),*cellptr))) {
+			obj=obj->Next;
+			continue;
+		}
+		if (waterLane && obj->RTTI==RTTI_UNIT && obj!=this) {
+			const auto& other=*static_cast<const UnitClass*>(obj);
+			const bool otherDiver=GameExtensions::Sea::Diver(other);
+			if ((belowDeck || !(diver && otherDiver)) && submerged!=(otherDiver && other.DiveDepth>0)) {
+				obj=obj->Next;
+				continue;
+			}
+		}
+		if (obj->RTTI==RTTI_TERRAIN && GameExtensions::RuleViews::PassableTerrain(obj)) {
+			obj=obj->Next;
+			continue;
+		}
+#endif
 		if (static_cast<ObjectClass const *>(this) != obj) {
 			if (ParasiteImUsing != NULL && ParasiteImUsing->Victim != NULL) {
 				if (obj->Get_Cell() == ParasiteImUsing->Victim->Get_Cell())
@@ -4629,7 +5409,12 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 					&& building->House->Is_Ally(this)
 #endif
 				) {
-					if (Map[Adjacent_Cell(cellptr->CellID, FACING_E)].Cell_Building() != building) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto side=FacingType(GameExtensions::RuleViews::BibDirection(building->Class));
+#else
+					const auto side=FACING_E;
+#endif
+					if (Map[Adjacent_Cell(cellptr->CellID,side)].Cell_Building() != building) {
 						obj = obj->Next;
 						continue;
 					}
@@ -4679,7 +5464,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 					if (retval < MOVE_CLOAK)
 						retval = MOVE_CLOAK;
 				} else {
-					if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && obj->IsCrushable((TechnoClass *)this)) {
+					if (CrushPolicy::Enabled(*this,*Class) && obj->IsCrushable((TechnoClass *)this)) {
 						if (!House->Is_Ally(obj))
 							crushable = true;
 					} else {
@@ -4721,7 +5506,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 			if (inftype != HOUSE_NONE && House->Is_Ally(inftype)) {
 				retval = MOVE_MOVING_BLOCK;
 			} else {
-				if (!Class->IsCrusher && !Has_Ability(ABILITY_CRUSHER)) {
+				if (!CrushPolicy::Enabled(*this,*Class)) {
 					if (Class->IsTrain || (Get_Class_Weapon_Data(0)->Weapon != NULL &&
 					                       Get_Class_Weapon_Data(0)->Weapon->Bullet->IsAntiGround)) {
 						retval = MOVE_DESTROYABLE;
@@ -4777,7 +5562,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 	}
 
 	if (action == ACTION_ATTACK && !Can_Player_Fire()) {
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) &&
+		if (CrushPolicy::Enabled(*this,*Class) &&
 			object->IsCrushable((UnitClass *)this)) {
 			action = ACTION_MOVE;
 		} else {
@@ -4787,6 +5572,13 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 
 	if (action == ACTION_SELF) {
 		if (Planning_Allows_Event_Type(action)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!GameExtensions::RuleViews::DeploymentAllowed(*this,false)) return ACTION_NO_DEPLOY;
+			if ((Class->Harvester || Class->Weeder) &&
+				(Class->DeploysInto || Class->DeployFire || Class->IsSimpleDeployer) &&
+				!Deploy_Uses_Passengers(*this,false) && !Deploy_Harvester(*this) &&
+				GameExtensions::RuleViews::CanDeployHarvester(Class,false,false)) return ACTION_NO_DEPLOY;
+#endif
 			if (Class->DeploysInto != NULL) {
 				Cell cell = Center_Coord().As_Cell();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5092,7 +5884,12 @@ int UnitClass::Do_MISSION_GUARD(void)
 		}
 	}
 
-	if (Class->DeploysInto != NULL && Rule->BuildConst.Is_In_List(Class->DeploysInto) && House->IsBaseBuilding && !House->Is_Human_Player()) {
+	if (Class->DeploysInto != NULL && Rule->BuildConst.Is_In_List(Class->DeploysInto) && House->IsBaseBuilding && !House->Is_Human_Player()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& GameExtensions::Battle::Rally::Deploy(House->ConYards.Count(),ProductionAdmission::AutoDeployAllowed(),
+			House->Expansion.vehicle,Fetch_ID())
+#endif
+	) {
 		QueueMission(MISSION_UNLOAD, false);
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
@@ -5285,6 +6082,10 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which, bool check_
 	}
 
 	FireErrorType fire = BASECLASS::Can_Fire(target, which, check_range);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (fire==FIRE_RANGE && Movement_Blocked(true)) return FIRE_ILLEGAL;
+	if (fire==FIRE_OK && !GameExtensions::Hull::CanAim(*this,target)) return FIRE_FACING;
+#endif
 
 	if (fire == FIRE_OK || fire == FIRE_FACING) {
 		bool buildable = Map[(Coord const &)PositionCoord].Can_Build_Here();
@@ -5350,7 +6151,14 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which, bool check_
 				}
 			}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto aim=GetTargetDirection(target);
+			const auto required=Class->IsTurretEquipped ?
+				GameExtensions::Battle::Rig::Direction(*this,target,aim,1) : aim;
+			if (rot < (turret - required)) {
+#else
 			if (rot < (turret - GetTargetDirection(target))) {
+#endif
 				return(FIRE_FACING);
 			}
 		}
@@ -5390,7 +6198,11 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 			}
 #endif
 
-			if (!sync && Class->FiringFrames > 0) {
+			if (!sync && Class->FiringFrames > 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !GameExtensions::Battle::SequenceActive(*this,which)
+#endif
+			) {
 				FiringSyncDelay = 2 * Class->FiringFrames - 1;
 			}
 
@@ -5435,7 +6247,7 @@ AbstractClass * UnitClass::Approach_Target(bool force)
 {
 	if (!House->Is_Human_Player() && TarCom != NULL && NavCom == NULL) {
 		TechnoClass * target = As_Techno(TarCom);
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target != NULL && ((ObjectClass *)target)->IsCrushable(this) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
+		if (CrushPolicy::Enabled(*this,*Class) && Distance(TarCom) < Rule->CrushDistance && target != NULL && ((ObjectClass *)target)->IsCrushable(this) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
 			if (!force) {
 				Assign_Destination(TarCom, true);
 			}
@@ -5453,7 +6265,7 @@ AbstractClass * UnitClass::Approach_Target(bool force)
 		}
 	}
 
-	if (Class->OmniCrusher &&
+	if (CrushPolicy::Aggressive(*this,*Class) &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Class->OmniCrusherAggressive &&
 #endif
@@ -5480,7 +6292,7 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 		isbridge = IsOnBridge || (Map[Center_Coord().As_Cell()].Height == (cellptr->Height + BRIDGE_CELL_HEIGHT));
 	}
 
-	if (Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) {
+	if (CrushPolicy::Enabled(*this,*Class)) {
 		if (threaten) {
 			if (isbridge) {
 				if (cellptr->BridgeFlag.Composite & 0x1F) {
@@ -5496,7 +6308,14 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 			bool crushed = false;
 			bool crushed_unit = false;
 			while (object != NULL) {
-				if (object->IsCrushable(this) && (!House->Is_Ally(object) || Class->IsTrain) && Relative_Distance(object->Center_Coord()) < CELL_LEPTON * 64 && !object->IsFalling) {
+				if (object->IsCrushable(this) && (!House->Is_Ally(object) || Class->IsTrain) && !object->IsFalling &&
+					(Relative_Distance(object->Center_Coord()) < CELL_LEPTON * 64
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					 || (object->Fetch_RTTI()==RTTI_BUILDING && Relative_Distance(cell.As_Coord())<CELL_LEPTON*64 &&
+						GameExtensions::Battle::DeathGate(YR_B_DEATH_FOUNDATION,
+							*static_cast<BuildingClass*>(object),this,nullptr,false))
+#endif
+					)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (object->Fetch_RTTI() == RTTI_INFANTRY && static_cast<InfantryClass *>(object)->NavCom == this &&
 						object->Get_Mission() == MISSION_CAPTURE && AresHijack::Enter(*static_cast<InfantryClass *>(object), *this)) {
@@ -5517,6 +6336,15 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 							crushed_unit = true;
 						}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						namespace Battle=GameExtensions::Battle;
+						using YR::Common::Combat::Engine::Identity;
+						const bool policy=Battle::Enabled(YR_B_DEATH_GATE) && object->Is_Techno();
+						auto* dying=policy ? static_cast<TechnoClass*>(object) : nullptr;
+						const bool fire=dying && Battle::DeathGate(YR_B_DEATH_CRUSHED,*dying,this,nullptr,false);
+						const Identity crusher(fire ? this : nullptr),target(fire ? object : nullptr),following(fire ? next : nullptr);
+						const auto originalOwner=fire ? Battle::HouseKey(dying->House) : YR_BHouseV1{};
+						Battle::DeathLoadout loadout;
+						const bool replace=fire && Battle::DeathChoice(*dying,this,nullptr,loadout);
 						// Keep the rank and warhead before the victim leaves the cell.
 						int damage = 0;
 						WarheadTypeClass const *warhead = nullptr;
@@ -5530,10 +6358,34 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 #endif
 						VocClass::PlayAt(object->Class_Of()->CrushSound, PositionCoord, NULL);
 						object->Destroy();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (fire && (!target.Matches(object) || !crusher.Matches(this) || !dying->IsActive ||
+							dying->IsInLimbo || !dying->House || dying->House->Fetch_ID()!=originalOwner.id)) return;
+#endif
 						object->RegisterDestruction(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (fire && (!target.Matches(object) || !dying->IsActive || dying->IsInLimbo)) return;
+#endif
 						object->Mark(MARK_UP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Unlink the crushed object before its own area effect. The
+						// blast may retire the crusher or reorder the rest of the cell.
+						if (fire && target.Matches(object) && dying->IsActive && !dying->IsInLimbo &&
+							dying->House && dying->House->Fetch_ID()==originalOwner.id) {
+							if (!replace) dying->FireDeathWeapon(0);
+							else if (dying->Fetch_RTTI()!=RTTI_BUILDING ||
+								GameExtensions::Site::DeathWeapon(*static_cast<BuildingClass*>(dying))) {
+								if (!Battle::FireReplacement(*dying,loadout)) dying->FireDeathWeapon(0);
+							}
+						}
+						if (fire && (!target.Matches(object) || !dying->IsActive || dying->IsInLimbo)) return;
+#endif
 						object->Limbo();
 						object->Delete_Me();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (fire && (!crusher.Matches(this) || !IsActive || IsInLimbo || Strength<=0)) return;
+						if (fire && next && (!following.Matches(next) || !next->IsActive || next->IsInLimbo)) next=nullptr;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (damage && warhead) {
 							const auto result = Take_Damage(damage, 0, warhead, nullptr, false, false, nullptr);
@@ -5548,9 +6400,16 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 				}
 			}
 			if (crushed) {
-				Do_Uncloak(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!GameExtensions::Modules::CloakFlag(*Class,YR_HIDE_CRUSH))
+#endif
+					Do_Uncloak(false);
 				if (crushed_unit && RockingForwardsPerFrame == 0.0f) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					RockingForwardsPerFrame=GameExtensions::Modules::CrushStep(*Class,false,-0.05f);
+#else
 					RockingForwardsPerFrame = -0.05f;
+#endif
 				}
 			}
 		}
@@ -5561,12 +6420,19 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && Movement_Blocked(false)) return;
+	if (SpeedHeld) {
+		HeldSpeedDestination=target;
+		if (target) return;
+	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (target && target->Fetch_RTTI()==RTTI_UNIT && (CurrentMission==MISSION_MOVE || MissionQueue==MISSION_MOVE) &&
 		Can_Tote(*this,*static_cast<UnitClass*>(target))) {
 		LiftRequest=target->Fetch_ID();
 		target=static_cast<UnitClass*>(target)->Get_Cell_Ptr();
 	}
-	if (AutoDeployCell && target && (!Is_Target_Cell(target) ||
+	if (AutoDeployCell && !DeploySiteOnly && target && (!Is_Target_Cell(target) ||
 		As_Cell(target)->CellID.Y*MAP_CELL_W+As_Cell(target)->CellID.X+1 != AutoDeployCell)) AutoDeployCell=0;
 #endif
 	if (Class->BalloonHover && target == NULL && NavCom != NULL && TarCom != NULL) {
@@ -5883,6 +6749,10 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	if (Is_Target_Building(wf) && wf->Class->IsWeaponsFactory && CurrentMission != MISSION_ENTER) {
 		if (LocomotorSource == NULL) {
 			Cell exitcell = wf->Get_Coord().As_Cell() + Cell(4, 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			exitcell=GameExtensions::RuleViews::FactoryDoor(*wf,exitcell);
+			if (!Map.Is_Valid(exitcell)) return;
+#endif
 			if (target != &Map[exitcell]) {
 				NavQueue.Clear();
 				RouteQueue.Clear();
@@ -6160,7 +7030,7 @@ int UnitClass::Credit_Load(void) const
 // FUNCTION: GAMEMD 0x007438F0
 bool UnitClass::Should_Crush_It(TechnoClass const * it) const
 {
-	if (!(Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) || it == NULL || !((ObjectClass const *)it)->IsCrushable((TechnoClass *)this)) return(false);
+	if (!CrushPolicy::Enabled(*this,*Class) || it == NULL || !((ObjectClass const *)it)->IsCrushable((TechnoClass *)this)) return(false);
 
 	if ((Center_Coord() - it->Center_Coord()).Length() > Rule->CrushDistance) return(false);
 
@@ -6176,6 +7046,9 @@ bool UnitClass::Should_Crush_It(TechnoClass const * it) const
 // FUNCTION: GAMEMD 0x00743A50
 void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Movement_Blocked(true)) return;
+#endif
 	if (!Can_Scatter()) return;
 
 	IPersistPtr persist(Locomotion);
@@ -6192,6 +7065,15 @@ void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 	if (Deployed || Deploying || Undeploying) return;
 	if (!Locomotion->Is_Powered()) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Rule->ExtendedScatterAction) {
+		if (Is_Yielding() || IsDumping || IsRotating || Current_Mission_Control().IsParalyzed) return;
+		auto facing=threat==COORD_NONE ? PrimaryFacing.Current().As_Dir8() :
+			DirType().Direction(threat,PositionCoord).As_Dir8();
+		Yield_To_Cell(Facing_Add(facing,Random_Pick(FACING_0,FACING_90)-FACING_45));
+		return;
+	}
+#endif
 	if (threat == COORD_NONE) {
 		Cell nearby = Map.Nearby_Location(
 			Destination_Coord().As_Cell(), Class->Speed, -1,
@@ -6278,9 +7160,13 @@ bool UnitClass::Limbo(void)
 #endif
 	if (BASECLASS::Limbo()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DeploySiteOnly=0;
+		RetainMoveTarget=0;
 		AutoDeployCell=0;
 		LiftRequest=-1;
+		GameExtensions::Sea::ForgetRoute(*this);
 		DiveDepth=SurfaceDelay=DiveDirection=0;
+		DriveSeen=-1; DriveAltitude=DriveDistance=DriveX=DriveY=DriveBack=ReverseOrder=0;
 		VerifiedLanding=false;
 		BoardingRider=-1;
         GameExtensions::Placing::EndAuto(*this);
@@ -6324,17 +7210,26 @@ bool UnitClass::Is_Ready_To_Move(void) const
 // FUNCTION: GAMEMD 0x007441B0
 void UnitClass::Set_Occupy_Bit(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DiveDepth>0 && Class && Class->Underwater && !IsOnBridge) return;
+#endif
 	CellClass &cell = Map[coord];
 	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z && cell.IsUnderBridge) {
 		cell.BridgeFlag.Occupy.Vehicle = true;
 	} else {
 		cell.Flag.Occupy.Vehicle = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::RuleViews::WatchOccupation(cell);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00744210
 void UnitClass::Clear_Occupy_Bit(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DiveDepth>0 && Class && Class->Underwater && !IsOnBridge) return;
+#endif
 	CellClass &cell = Map[coord];
 	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z) {
 		cell.BridgeFlag.Occupy.Vehicle = false;
@@ -6398,15 +7293,23 @@ HRESULT STDMETHODCALLTYPE UnitClass::Load(IStream * stream)
 	ElectricBolt = nullptr;
 	const auto failed=[&](HRESULT error) {
 		GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
+		DeploySiteOnly=0;
+		AutoDeployCell=0;
+		RetainMoveTarget=0;
+		AutoDeployOwner=-1;
+		AutoDeployDeadline=0;
 		LiftRequest=LiftedUnit=BoardingRider=-1;
 		VerifiedLanding=false;
 		return error;
 	};
 	if (FAILED(result)) return failed(result);
 	const HRESULT following = NativeSave::RequestReference(YR_RAW_LINK(FollowingMe), RTTI_UNIT);
-	if (unsigned(AutoDeployCell)>MAP_CELL_W*MAP_CELL_H) return failed(Swizzler.Fail(STG_E_INVALIDHEADER));
+	if (unsigned(AutoDeployCell)>MAP_CELL_W*MAP_CELL_H || RetainMoveTarget>1 || DeploySiteOnly>1 || (DeploySiteOnly && !AutoDeployCell) ||
+		(AutoDeployCell && AutoDeployOwner<0)) return failed(Swizzler.Fail(STG_E_INVALIDHEADER));
 	if (!GameExtensions::Transport::ValidLiftReferences(Fetch_ID(),LiftRequest,LiftedUnit) ||
-		unsigned(DiveDepth)>32767 || SurfaceDelay<0 || DiveDirection < -1 || DiveDirection > 1 || BoardingRider < -1) return failed(Swizzler.Fail(STG_E_INVALIDHEADER));
+		ReverseOrder>1 || DriveBack>1 || DriveSeen < -1 || DriveDistance<0 || unsigned(DriveAltitude)>32767 ||
+		unsigned(DiveDepth)>32767 || SurfaceDelay<0 || DiveDirection < -1 || DiveDirection > 1 || BoardingRider < -1 ||
+		BoardingRider==Fetch_ID()) return failed(Swizzler.Fail(STG_E_INVALIDHEADER));
 	if (FAILED(following)) return failed(following);
 	const HRESULT registered=NativeSave::RegisterLoadedTechno(*this);
 	return FAILED(registered) ? failed(registered) : registered;
@@ -6437,7 +7340,11 @@ HRESULT STDMETHODCALLTYPE UnitClass::Load(IStream * stream)
 HRESULT STDMETHODCALLTYPE UnitClass::Save(IStream * stream, BOOL cleardirty)
 {
 	if (ElectricBolt != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ElectricBolt->ClearOwner();
+#else
 		ElectricBolt->~EBolt();
+#endif
 		ElectricBolt = NULL;
 	}
 	return(BASECLASS::Save(stream, cleardirty));
@@ -6448,6 +7355,12 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DriveSeen>=0) { crc(DriveSeen); crc(DriveX); crc(DriveY); crc(DriveDistance); }
+	if (DriveBack || ReverseOrder || DriveAltitude) { crc(int(DriveBack)); crc(int(ReverseOrder)); crc(DriveAltitude); }
+	if (RetainMoveTarget) crc(int(RetainMoveTarget));
+	if (AutoDeployCell) {
+		crc(AutoDeployCell); crc(AutoDeployOwner); crc(int(AutoDeployDeadline)); crc(int(DeploySiteOnly));
+	}
 	if (SeekerIndex >= 0 || SeekerRetry > 0) { crc(SeekerIndex); crc(SeekerRetry); }
 #endif
 
@@ -6467,6 +7380,7 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 void UnitClass::Detach(AbstractClass const * target, bool all)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && target==TarCom) RetainMoveTarget=0;
 	if (target && target->Fetch_ID()==LiftRequest) LiftRequest=-1;
 	if (target && target->Fetch_ID()==BoardingRider) BoardingRider=-1;
 	if (target && target->Fetch_ID()==LiftedUnit) {
@@ -6808,8 +7722,17 @@ bool UnitClass::AStarAttempt(Cell const * from, Cell const * to)
 		if (distance == 1) {
 			return(false);
 		}
-		if (distance < 12 && Map.In_Local_Radar(*from, true) && Map.In_Local_Radar(*to, true)) {
-			return(Search.Test_Cell_Walk(*from, *to, this, false, Map[*to].IsUnderBridge, MZONE_NORMAL) > 15);
+		int direct=12, path=15;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Modules::Interested(YR_PARAM_TUNNEL_DISTANCE))
+			direct=GameExtensions::Modules::Parameter(*this,YR_PARAM_TUNNEL_DISTANCE,direct,0,INT_MAX);
+#endif
+		if (distance < direct && Map.In_Local_Radar(*from, true) && Map.In_Local_Radar(*to, true)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Modules::Interested(YR_PARAM_TUNNEL_PATH))
+				path=GameExtensions::Modules::Parameter(*this,YR_PARAM_TUNNEL_PATH,path,0,INT_MAX);
+#endif
+			return(Search.Test_Cell_Walk(*from, *to, this, false, Map[*to].IsUnderBridge, MZONE_NORMAL) > path);
 		}
 	}
 	return(true);
@@ -6898,7 +7821,13 @@ bool UnitClass::Captured(HouseClass * newowner, bool announce)
 			follower->IsFollowing = true;
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool changed=BASECLASS::Captured(newowner,true);
+		if (changed) RetainMoveTarget=0;
+		return changed;
+#else
 		return(BASECLASS::Captured(newowner, true));
+#endif
 	}
 	return(false);
 }
@@ -7057,6 +7986,19 @@ unsigned UnitClass::DisguiseAs(AbstractClass * target)
 // FUNCTION: GAMEMD 0x00746720
 void UnitClass::ClearDisguise(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Modules::ApplyDisguise(*this,true)) {
+		Plot_On_Radar();
+		return;
+	}
+	if (Class && Class->PermaDisguise && House) {
+		Disguised=true;
+		Disguise=Class;
+		DisguisedAsHouse=House;
+		Plot_On_Radar();
+		return;
+	}
+#endif
 	Disguised = false;
 	Plot_On_Radar();
 	Disguise = NULL;
@@ -7101,6 +8043,13 @@ inline void UnitClass::Init(void)
 // FUNCTION: GAMEMD 0x007468C0
 void UnitClass::UpdateDisguise(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Movement removes a stationary terrain mask, not a vehicle identity.
+	if (Disguised && Disguise && Disguise->Fetch_RTTI()==RTTI_UNITTYPE) {
+		if (MindControlRingAnim) MindControlRingAnim->Invisible=!House->Is_Player_Control();
+		return;
+	}
+#endif
 	bool still = false;
 	if (!IsDisguised()) {
 		if (!Locomotion->Is_Moving() && Class->DisguiseWhenStill && FUN_0065AD30(0) == NULL) {
@@ -7127,9 +8076,18 @@ void UnitClass::UpdateDisguise(void)
 
 	if (still) {
 		if (InfantryBlinkTimer.Value() == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ObjectTypeClass* image=nullptr;
+			if (!GameExtensions::Modules::ChooseTerrain(Class,image)) {
+				const int count=Rule->DefaultMirageDisguises.Count();
+				if (count>0) image=(ObjectTypeClass*)Rule->DefaultMirageDisguises[Random_Pick(0,count-1)];
+			}
+			if (image) Disguise_As_Type(image);
+#else
 			int index = Random_Pick(0, Rule->DefaultMirageDisguises.Count() - 1);
 			index = MIN(index, Rule->DefaultMirageDisguises.Count() - 1);
 			Disguise_As_Type((ObjectTypeClass *)Rule->DefaultMirageDisguises[index]);
+#endif
 		}
 	}
 
@@ -7249,7 +8207,12 @@ bool UnitClass::FUN_00746D10(void) const
 // FUNCTION: GAMEMD 0x00746D60
 void UnitClass::Destroy(void)
 {
-	Explode();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExtensions::Battle::DeathGate(YR_B_DEATH_DESTROY_FX,*this,nullptr,nullptr,true))
+		ExplosiveCargo(*this);
+	else
+#endif
+		Explode();
 	TechnoClass::Destroy();
 }
 

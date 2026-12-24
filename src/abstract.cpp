@@ -15,6 +15,7 @@
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "game/extensions/yrpp_ref_hooks.h"
 #endif
 #include "vector.h"
 #include <math.h>
@@ -73,6 +74,9 @@ AbstractClass::AbstractClass(NoInitClass const & x)
 // FUNCTION: GAMEMD 0x004101F0
 AbstractClass::~AbstractClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::References::retired) GameExtensions::References::retired(*this,ID);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00410210
@@ -90,7 +94,16 @@ int STDMETHODCALLTYPE AbstractClass::Fetch_ID(void) const
 // FUNCTION: GAMEMD 0x00410230
 VOID STDMETHODCALLTYPE AbstractClass::Create_ID(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::References::retired) GameExtensions::References::retired(*this,ID);
+#endif
 	ID = (Scen == NULL ? 0 : Scen->Get_Unique_ID());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// TechnoClass assigns its first ID while Fetch_RTTI is still pure.
+	// Technos already use TargetTracker, never the auxiliary registry.
+	if (!(AbstractFlags & 1) && GameExtensions::References::created)
+		GameExtensions::References::created(*this,Fetch_RTTI(),false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00410260
@@ -172,9 +185,13 @@ HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LONG references = RefCount;
-	HRESULT result = Read_Native_Object(stream, this, Fetch_Object_Size(), Fetch_RTTI());
+	if (GameExtensions::References::retired) GameExtensions::References::retired(*this,ID);
+	// The raw image has no usable vtable until the final NoInit constructor.
+	const auto nativeType = Fetch_RTTI();
+	HRESULT result = Read_Native_Object(stream, this, Fetch_Object_Size(), nativeType);
 	if (FAILED(result)) return result;
 	RefCount = references;
+	if (GameExtensions::References::created) GameExtensions::References::created(*this,nativeType,true);
 	return S_OK;
 #else
 	if (stream == NULL) {

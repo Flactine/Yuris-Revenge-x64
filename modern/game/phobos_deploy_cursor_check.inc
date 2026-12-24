@@ -11,6 +11,7 @@ struct JumpjetChecks {
     {
         using Jet = JumpjetLocomotionClass;
         UnitTypeClass type("B06JET");
+    type.MaxSpeed = MPHType(24);
         type.JumpjetTurnRate = 8;
         type.JumpjetSpeed = 16;
         type.JumpjetClimb = 4;

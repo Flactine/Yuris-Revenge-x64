@@ -437,7 +437,15 @@ bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim)
     if (!building.House || !building.Class || !building.Class->Grinding ||
         !building.Class->Requirements.ReverseVictims || !victim.Requirements.Reversible ||
         (kind != RTTI_UNITTYPE && kind != RTTI_INFANTRYTYPE)) return false;
-    auto &owner = *building.House;
+    if (!Reverse(*building.House,victim)) return false;
+    if (building.Tag) AresTriggers::Reverse(const_cast<BuildingClass &>(building), victim);
+    return true;
+}
+
+bool Reverse(HouseClass &owner, TechnoTypeClass const &victim)
+{
+    if (!victim.Requirements.Reversible) return false;
+    const auto kind=victim.Fetch_RTTI();
     const auto &target = victim.Requirements.ReversedAs ? *victim.Requirements.ReversedAs : victim;
     const int key = ReverseKey(target);
     if (key < 0 || Reversed(owner, target)) return false;
@@ -447,10 +455,10 @@ bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim)
     bits[key / 32] |= Bit(key & 31);
     owner.Production_Status_Changed();
     if (owner.Is_Player_Control()) {
-        VoxClass::Play(kind == RTTI_UNITTYPE ? "EVA_ReverseEngineeredVehicle" : "EVA_ReverseEngineeredInfantry", -1, -1);
+        if (kind==RTTI_UNITTYPE || kind==RTTI_INFANTRYTYPE)
+            VoxClass::Play(kind == RTTI_UNITTYPE ? "EVA_ReverseEngineeredVehicle" : "EVA_ReverseEngineeredInfantry", -1, -1);
         VoxClass::Play("EVA_NewTechnologyAcquired", -1, -1);
     }
-    if (building.Tag) AresTriggers::Reverse(const_cast<BuildingClass &>(building), victim);
     return true;
 }
 

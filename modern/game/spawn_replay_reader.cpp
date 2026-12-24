@@ -106,7 +106,7 @@ struct Reader {
     size_t index{}, length{};
     bool final{}, network{}, incompatible{};
     int next{}, last{};
-    std::uint64_t session{};
+    std::uint64_t session{},loadedModules{};
     DecodedFrame staged;
     Header header{};
     Archive::Index archive{};
@@ -255,6 +255,7 @@ struct Reader {
         if (next == 0) {
             NativeMarker marker;
             if (!Take(&marker, sizeof marker)) return false;
+            loadedModules=marker.Loaded();
             if (!marker.Compatible()) {
                 incompatible = true;
                 return false;
@@ -299,6 +300,7 @@ static bool StartReader(HANDLE file, Metadata& out, std::wstring& error)
     }
     out = std::move(meta);
     current = std::move(reader);
+    GameExtensions::ModuleProtocol::playback=current->loadedModules;
     return true;
 }
 
@@ -449,5 +451,5 @@ bool ResumeCursor(const StreamCursor& cursor, std::wstring& error)
     return true;
 }
 
-void Close() { current.reset(); }
+void Close() { current.reset(); GameExtensions::ModuleProtocol::playback=0; }
 }

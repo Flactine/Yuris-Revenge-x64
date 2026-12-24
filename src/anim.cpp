@@ -5,9 +5,22 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include <cstring>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/ares_ui.h"
+#include "ccini.h"
+#include "builtype.h"
+#include <vector>
+#include "game/extensions/yrpp_a.h"
+#include "voc.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/anim_attachment.h"
+#include "game/common_coverage.h"
+#include "swizzle.h"
 #include "game/extensions/control_session.h"
+#include "game/extensions/rule_views.h"
 #include "display/bloom_settings.h"
 #if defined(YR_X64_DX11)
 #include "display/water_settings.h"
@@ -73,6 +86,12 @@
 #include "zbuffer.h"
 #include "dsurface.h"
 #include "building.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_B3_ART_V1)
+#include "game/extensions/yrpp_b3_expiry.inc"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/engine_combat.h"
+#endif
 
 inline int AnimClass::Fetch_Object_Size(void) const
 {
@@ -162,6 +181,9 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	unknown_D0(-1),
 	LightConvert(NULL),
 	LightConvertIndex(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PaletteName{},
+#endif
 	TintColor(1000),
 	ZAdjust(0),
 	YSortAdjust(0),
@@ -196,6 +218,9 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	SkipProcessOnce(true),
 	Invisible(false),
 	PowerOff(false)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, AnchorMode(0), YR_RAW_LINK(AnimationInvoker)(nullptr)
+#endif
 {
 	PaletteName[0] = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -305,6 +330,25 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	loop = MAX(loop, 1);
 	RemainingIterations = loop * Type->LoopCount;
 	RemainingIterations = MAX(RemainingIterations, 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Type && GameExtensions::Battle::Enabled(YR_B_SPAWN))
+		GameExtensions::Battle::Life(YR_B_SPAWN,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},OwnerObject,Owner);
+	// Only fresh live animations. Load restores the system's own source link.
+	if (Type && !IsInLimbo && GameExtensions::Battle::Enabled(YR_B_ANIM_SYSTEM) &&
+		Map.Is_Valid(PositionCoord.As_Cell())) {
+		auto e=GameExtensions::Battle::Native(YR_B_ANIM_SYSTEM,-1,Owner,OwnerObject);
+		e.instance=ID;
+		e.type_index=Type->Fetch_Heap_ID();
+		e.kind=HasExtras;
+		e.position={PositionCoord.X,PositionCoord.Y,PositionCoord.Z};
+		e.data.scene.type_name=Type->Name();
+		const auto index=GameExtensions::Battle::Reduce(e,-1,ParticleSystemTypes.Count()-1);
+		if (index>=0 && ParticleSystemTypes[index])
+			new ParticleSystemClass(ParticleSystemTypes[index],PositionCoord,&Map[PositionCoord],
+				this,PositionCoord,Owner,true);
+	}
+#endif
 
 	if (LoopDelay == 0) {
 		Start();
@@ -320,6 +364,9 @@ AnimClass::AnimClass(void) :
 	unknown_D0(-1),
 	LightConvert(NULL),
 	LightConvertIndex(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PaletteName{},
+#endif
 	TintColor(1000),
 	ZAdjust(0),
 	YSortAdjust(0),
@@ -345,6 +392,9 @@ AnimClass::AnimClass(void) :
 	SkipProcessOnce(true),
 	Invisible(false),
 	PowerOff(false)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, AnchorMode(0), YR_RAW_LINK(AnimationInvoker)(nullptr)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FiringWeapon = -1;
@@ -364,6 +414,11 @@ AnimClass::AnimClass(void) :
 #endif
 AnimClass::~AnimClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Type && GameExtensions::Battle::Enabled(YR_B_DESTROY))
+		GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z});
+#endif
 #if defined(YR_X64_DX11)
 	if (IsBuildingAnim) {
 		YR::Display::buildingWaterLines.Forget(this);
@@ -371,6 +426,7 @@ AnimClass::~AnimClass(void)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (OwnerObject && OwnerObject->Parachute==this) OwnerObject->Parachute=nullptr;
 	// Custom short animations may expire between storm AI ticks.
 	GameExtensions::Control::ReleaseSpawn(*this);
 	if (PsyDom::Anim == this) PsyDom::Anim = nullptr;
@@ -397,7 +453,11 @@ AnimClass::~AnimClass(void)
 				to->IsAnimAttached = false;
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
+			    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+			        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
 			AnimAttachments.Remove(this);
+		AnchorMode=0;
 #endif
 			OwnerObject = NULL;
 		}
@@ -416,7 +476,11 @@ AnimClass::~AnimClass(void)
 	StopSoundAudioController.FUN_00405C00();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
+	    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+	        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
 	AnimAttachments.Remove(this);
+	AnchorMode=0;
 #endif
 	OwnerObject = NULL;
 	Type = NULL;
@@ -468,9 +532,68 @@ int AnimClass::Sort_Y(void) const
 }
 
 // FUNCTION: GAMEMD 0x00422BE0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool GameExtensions::Battle::ExtendFrame(const ObjectClass& obj,int x,int y) noexcept
+{
+	if (!Enabled(YR_B_EXTEND_FRAME) || obj.Fetch_RTTI()!=RTTI_ANIM) return false;
+	const auto& a=static_cast<const AnimClass&>(obj);
+	if (!a.Type) return false;
+	auto e=Native(YR_B_EXTEND_FRAME,0,a.Owner,a.OwnerObject,a.AnimationInvoker);
+	e.instance=a.Fetch_ID();
+	e.type_index=a.Type->Fetch_Heap_ID();
+	e.position={x,y,a.ZAdjust};
+	e.data.scene.type_name=a.Type->Name();
+	return Reduce(e,0,1)==1;
+}
+
+YR_BReplyV1 GameExtensions::Battle::AnimDraw(const AnimClass& a) noexcept
+{
+	if (!a.Type || !Enabled(YR_B_ANIM_DRAW)) return {};
+	auto e=Native(YR_B_ANIM_DRAW,0,a.Owner,a.OwnerObject,a.AnimationInvoker);
+	e.instance=a.Fetch_ID();
+	e.type_index=a.Type->Fetch_Heap_ID();
+	const Coord point=a.Center_Coord();
+	e.position={point.X,point.Y,point.Z};
+	e.kind=a.Type->AltPalette ? 4 : 0;
+	if (a.OwnerObject) {
+		if (a.OwnerObject->IsInLimbo) e.kind|=1;
+		else if (PlayerPtr && a.OwnerObject->Visual_Character(true,PlayerPtr)==VISUAL_HIDDEN) e.kind|=2;
+	}
+	auto& d=e.data.anim_draw;
+	d.name=a.Type->Name();
+	d.viewer=HouseKey(PlayerPtr);
+	d.stage=a.Animation.Fetch_Stage();
+	d.frames=a.Type->End;
+	d.level=a.TranslucencyLevel;
+	d.tiled=a.Type->Tiled;
+	d.translucent=a.Type->Translucent;
+	d.observer=Session.MultiplayerObserver!=0;
+	const TechnoClass* attached=a.OwnerObject && a.OwnerObject->Is_Techno() ?
+		static_cast<const TechnoClass*>(a.OwnerObject) : nullptr;
+	const auto* actor=attached ? attached : a.AnimationInvoker;
+	d.parent_owner=HouseKey(attached ? attached->House : a.Owner);
+	if (actor) {
+		d.cloaked=actor->Cloak==CLOAKED || actor->Cloak==CLOAKING;
+		d.allied=PlayerPtr && actor->House && actor->House->Is_Ally(PlayerPtr);
+		if (d.cloaked && PlayerPtr && Map.Is_Valid(actor->PositionCoord.As_Cell()))
+			d.sensed=YR::Common::Coverage::Sensed(Map[actor->PositionCoord],PlayerPtr->HeapID);
+	}
+	d.invoker_allied=PlayerPtr && a.AnimationInvoker && a.AnimationInvoker->House &&
+		a.AnimationInvoker->House->Is_Ally(PlayerPtr);
+	return Decide(e);
+}
+#endif
+
 Coord AnimClass::Center_Coord(void) const
 {
 	if (OwnerObject != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (AnchorMode) {
+			Coord anchor = OwnerObject->Get_Coord() + BASECLASS::Center_Coord();
+			if (AnchorMode==2 && Map.Is_Valid(anchor.As_Cell())) anchor.Z=Map.Get_Height_GL(anchor);
+			return anchor;
+		}
+#endif
 		return(OwnerObject->Center_Coord() + BASECLASS::Center_Coord());
 	}
 	return(BASECLASS::Center_Coord());
@@ -502,9 +625,69 @@ bool YR::Display::Animated_Shadow_Caster(const AnimClass& a)
 }
 #endif
 
-// FUNCTION: GAMEMD 0x00422CA0
-void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int AnimBracketX(const AnimClass& anim, int clipX, int originX, int fallback) noexcept
 {
+	if (!anim.OwnerObject || !anim.OwnerObject->Is_Techno() || !TacticalMap) return fallback;
+	const int index = anim.Type->Fetch_Heap_ID();
+	if (unsigned(index) >= unsigned(AnimTypes.Count()) || AnimTypes[index] != anim.Type) return fallback;
+	const auto key = GameExtensions::Battle::Ref(anim.OwnerObject);
+	if (!key.registration || !key.generation || unsigned(key.kind) > YR_TECHNO_BUILDING) return fallback;
+	// Animation types are session slots. Keep values only, never an owner or an asset.
+	struct Entry {
+		uint64_t generation{}, revision{};
+		int adjust{}, building{};
+		bool enabled{}, left{};
+	};
+	static std::vector<Entry> slots;
+	if (size_t(index) >= slots.size()) {
+		try { slots.resize(AnimTypes.Count()); } catch (...) { return fallback; }
+	}
+	auto& rule = slots[index];
+	const auto revision = AresUI::AssetRevision();
+	if (rule.generation != key.generation || rule.revision != revision) {
+		const char* section = anim.Type->Name();
+		Entry next{key.generation, revision};
+		next.enabled = ArtINI.Get_Bool(section, "XDrawOffset.ApplyBracketWidth", false);
+		if (next.enabled) {
+			next.left = ArtINI.Get_Bool(section, "XDrawOffset.InvertBracketShift", false);
+			next.adjust = ArtINI.Get_Int(section, "XDrawOffset.BracketAdjust", 0);
+			next.building = ArtINI.Get_Int(section, "XDrawOffset.BracketAdjust.Buildings", next.adjust);
+		}
+		rule = next;
+	}
+	if (!rule.enabled) return fallback;
+	const auto* parent = static_cast<const TechnoClass*>(anim.OwnerObject);
+	Point2D pos;
+	if (!TacticalMap->Coord_To_Pixel(parent->Get_Coord(), pos)) return fallback;
+	int64_t x = int64_t(pos.X) + TacticalRect.X - clipX;
+	if (key.kind == YR_TECHNO_BUILDING) {
+		const auto* type = static_cast<const BuildingClass*>(parent)->Class;
+		if (!type) return fallback;
+		const int width = type->Width(), height = type->Height(false);
+		if (width <= 0 || height <= 0 || width > 256 || height > 256) return fallback;
+		const auto box = type->Lepton_Dimensions();
+		const auto fix = TacticalMap->Coord_To_Pixel_Absolute(Coord(-box.X/2, box.Y/2, box.Z));
+		x += int64_t(fix.X) + 3 + 4*(height*7 + height/2) + (rule.left ? -30 : 30)*width + rule.building;
+	} else {
+		const bool infantry = key.kind == YR_TECHNO_INFANTRY;
+		const int half = infantry ? 8 : 17;
+		x += int64_t(rule.adjust) + 1 + int(infantry) + (rule.left ? -half : half);
+	}
+	const auto dx = x - originX;
+	return dx >= -4096 && dx <= 4096 && x >= INT32_MIN && x <= INT32_MAX ? int(dx) : fallback;
+}
+#endif
+
+// FUNCTION: GAMEMD 0x00422CA0
+void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Type) return;
+	const auto draw=GameExtensions::Battle::AnimDraw(*this);
+	if (draw.value==2) return;
+#endif
+	Point2D point=inputPoint;
 	if (Game::bDirect3DIsUseable && DepthBuffer != NULL && Is_Type_Named("RING1")) {
 		int elapsed = Animation.Fetch_Stage() * Animation.Fetch_Rate() - Animation.Timer.Value();
 		int rate = Animation.Fetch_Rate();
@@ -548,6 +731,13 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		if (shapefile != NULL) {
 			int flags = AnimFlags;
 			int shapenum = Type->Start + Animation.Fetch_Stage();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Battle::Enabled(YR_B_DRAW)) {
+				const int count=shapefile->Get_Count()/(Type->Shadow ? 2 : 1);
+				shapenum=GameExtensions::Battle::Scene(YR_B_DRAW,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+					{point.X,point.Y,ZAdjust},{shapenum,0,LightConvertIndex},shapenum,0,count-1);
+			}
+#endif
 			if (UnderTemporal) {
 				if (Type->DoubleThick) {
 					flags |= SHAPE_TRANSLUCENT75;
@@ -569,6 +759,13 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 					} else if (Animation.Fetch_Stage() > Type->End * 0.2) {
 						flags |= SHAPE_TRANSLUCENT25;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				} else if (draw.count) {
+					if (TranslucencyLevel>=15) return;
+					if (draw.count==2) flags |= SHAPE_TRANSLUCENT25;
+					if (draw.count==3) flags |= SHAPE_TRANSLUCENT50;
+					if (draw.count==4) flags |= SHAPE_TRANSLUCENT75;
+#endif
 				} else if (Type->Translucency > 0) {
 					if (TranslucencyLevel >= 15) {
 						return;
@@ -624,6 +821,9 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			} else {
 				convert = AnimDrawer;
 				if (Type->AltPalette) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (ColorSchemes.Count() && ColorSchemes[0] && ColorSchemes[0]->Converter)
+#endif
 					convert = ColorSchemes[0]->Converter;
 				}
 				if (!Type->UseNormalLight) {
@@ -633,8 +833,33 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (Type->CustomPalette[0]) convert = AresUI::Palette(Type->CustomPalette, convert);
+			ConvertClass* paletteOverride=GameExtensions::Battle::AnimPalette(draw);
+			if (paletteOverride) convert=paletteOverride;
+			GameExtensions::Battle::ScaleScope bScale;
+			if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
+				auto r=GameExtensions::Battle::Sprite(YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),shapenum,
+					point.X,point.Y,brightness,Owner,OwnerObject,Type->Tiled);
+				if (r.value<0) return;
+				const int image=int(r.vz)-1;
+				auto* replacement=unsigned(image)<unsigned(AnimTypes.Count()) && AnimTypes[image] ?
+					static_cast<const ShapeSet*>(AnimTypes[image]->Get_Image_Data()) : nullptr;
+				if (replacement && r.value<replacement->Get_Count()/(Type->Shadow ? 2 : 1)) shapefile=replacement;
+				if (r.value<shapefile->Get_Count()/(Type->Shadow ? 2 : 1)) shapenum=r.value;
+				paletteOverride=GameExtensions::Battle::SpritePalette(r,paletteOverride);
+				if (paletteOverride) convert=paletteOverride;
+				point.X+=AnimBracketX(*this,cliprect.X,point.X,r.dx); point.Y+=r.dy;
+				bScale.set(shapefile,int(r.vx));
+				if (r.vy) brightness=int(r.vy)-1;
+			}
 #endif
-			if (HasExtras) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!convert && (HasExtras || !Type->Tiled)) return;
+#endif
+			if (HasExtras
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& GameExtensions::Battle::ExtraShadow(YR_B_ANIMATION,Type->Fetch_Heap_ID(),Type->Name())
+#endif
+			) {
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, point + Point2D(0, Type->YDrawOffset + TacticalMap->Z_Lepton_To_Pixel(height)), cliprect, ShapeFlags_Type(SHAPE_ZGRAD | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), 0, Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, 1000, 0, 0, 0, Point2D(0, 0));
 			}
 
@@ -666,6 +891,12 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 						default: tint |= (((green >> 1) | (red << 5)) << 5) | blue;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    if (GameExtensions::Battle::Enabled(YR_B_TINT))
+                        tint=GameExtensions::Battle::Tint(*building,tint);
+                    if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
+                        GameExtensions::Battle::Colorize(*building,YR_B_COLOR_ATTACHMENT,Map[Center_Coord()].Is_Shrouded(),brightness,tint);
+#endif
 				}
 			}
 #if defined(YR_X64_DX11)
@@ -710,11 +941,18 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			if (Type->Tiled) {
 				int frameheight = ((SHPStruct const *)shapefile)->GetFrameBounds(0).Height;
 				Point2D origin = point;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (draw.dx) frameheight=draw.dx;
+				if (frameheight<=0) return;
+				Point2D drawpoint = origin - Point2D(0, draw.dy ? 0 : frameheight / 2);
+#else
 				Point2D drawpoint = origin - Point2D(0, frameheight / 2);
+#endif
 				bool done = false;
 				int height_offset = ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 50;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				auto* tiledDrawer = AresUI::Palette(Type->CustomPalette, AnimDrawer);
+				auto* tiledDrawer = paletteOverride ? paletteOverride : AresUI::Palette(Type->CustomPalette, AnimDrawer);
+				if (!tiledDrawer) return;
 #endif
 				while (!done) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -820,6 +1058,11 @@ BounceResultType AnimClass::Bounce_AI(void)
 void AnimClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Type && GameExtensions::Battle::Enabled(YR_B_UPDATE))
+		GameExtensions::Battle::Life(YR_B_UPDATE,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},OwnerObject,Owner);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FiringWeapon>=0) Update_Firing_Anim();
 #endif
 	if (!IsInert && Type->Report != -1) {
@@ -844,12 +1087,32 @@ void AnimClass::AI(void)
 	}
 
 	if (Type->HideIfNoOre) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool subscribed=GameExtensions::Battle::Enabled(YR_B_ORE_THRESHOLD);
+		// Attach_To stores a relative offset. The ore event and its comparison need the same world cell.
+		const bool attached=subscribed && OwnerObject!=nullptr;
+		const Coord native=Get_Coord();
+		const Coord point=attached ? Center_Coord() : native;
+		const int value=Map[point].Tiberium_Value();
+		if (subscribed) {
+			auto e=GameExtensions::Battle::Native(YR_B_ORE_THRESHOLD,0,Owner,OwnerObject);
+			e.kind=YR_B_ANIMATION;
+			e.instance=ID;
+			e.type_index=Type->Fetch_Heap_ID();
+			e.position={point.X,point.Y,point.Z};
+			e.data.scene.resource=value;
+			const int64_t limit=GameExtensions::Battle::Reduce(e,INT_MIN,INT_MAX);
+			if (limit) Invisible=value<=(limit<0 ? -limit : limit);
+			else Invisible=!(attached ? Map[native].Tiberium_Value() : value);
+		} else Invisible=!value;
+#else
 		CellClass * cellptr = Get_Cell_Ptr();
 		if (cellptr != NULL && cellptr->Tiberium_Value() != 0) {
 			Invisible = false;
 		} else {
 			Invisible = true;
 		}
+#endif
 	}
 
 	if (Type->MakeInfantry != -1) {
@@ -866,6 +1129,24 @@ void AnimClass::AI(void)
 			bool water = Map[Get_Coord()].Land_Type() == LAND_WATER;
 			bool bridge = PositionCoord.Z >= Map.Get_Height_GL(PositionCoord) + BRIDGE_LEPTON_HEIGHT;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (water && !bridge && GameExtensions::Battle::Enabled(YR_B_ANIM_WATER))
+				water=!GameExtensions::Battle::Scene(YR_B_ANIM_WATER,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+					{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{},0,0,1);
+			const auto at=Bounce.Get_Bounce_Coord();
+			const int handled=GameExtensions::Battle::DebrisImpact(YR_B_ANIMATION,Type->Fetch_Heap_ID(),
+				Type->Name(),Owner,AnimationInvoker,{at.X,at.Y,at.Z},water && !bridge,Type->IsMeteor,
+				int(Type->Damage),Type->Warhead,Type->ExpireAnim);
+			if (handled>=0) {
+				water=handled==0;
+			} else if (water && !bridge) {
+				if (!Type->IsMeteor && Rule->Wake) new AnimClass(Rule->Wake,PositionCoord);
+				const int n=Rule->SplashList.Count();
+				if (n>0) {
+					const auto* splash=Rule->SplashList[Type->IsMeteor ? n-1 : 0];
+					if (splash) new AnimClass(splash,PositionCoord+Coord(0,0,3));
+				}
+#else
 			if (water && !bridge) {
 				if (Type->IsMeteor) {
 					new AnimClass(Rule->SplashList[Rule->SplashList.Count()-1], PositionCoord + Coord(0, 0, 3));
@@ -873,6 +1154,7 @@ void AnimClass::AI(void)
 					new AnimClass(Rule->Wake, PositionCoord);
 					new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0, 0, 3));
 				}
+#endif
 			} else {
 				if (Type->ExpireAnim != NULL) {
 					Vector3 bouncecoord = Bounce.MyCoord;
@@ -928,6 +1210,10 @@ void AnimClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!UnableToContinue && GameExtensions::Battle::Enabled(YR_B_CELL_PULSE) &&
+		!GameExtensions::Battle::CellPulse(this)) return;
+#endif
 	if (Type == Rule->FlareAnim && Map[Center_Coord()].Cell_Building()) {
 		UnableToContinue = true;
 	}
@@ -972,15 +1258,50 @@ void AnimClass::AI(void)
 
 			if (Type->Damage > 0 && !HasExtras) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				const int damage = Type->Damage_Tick(Accum, OwnerObject && OwnerObject->Fetch_RTTI() == RTTI_TERRAIN, IsInert);
+				int damage = Type->Damage_Tick(Accum, OwnerObject && OwnerObject->Fetch_RTTI() == RTTI_TERRAIN, IsInert);
+				if (!IsInert && GameExtensions::Battle::Enabled(YR_B_ANIM_DAMAGE)) {
+					auto event=GameExtensions::Battle::Native(YR_B_ANIM_DAMAGE,damage,Owner,OwnerObject,AnimationInvoker);
+					event.instance=ID;
+					event.type_index=Type->Fetch_Heap_ID();
+					const auto point=Center_Coord();
+					event.position={point.X,point.Y,point.Z};
+					event.data.scene.frame=stage;
+					event.data.scene.layer=Type->End;
+					event.data.scene.resource=Type->DamageWeapon ? Type->DamageWeapon->Fetch_ID() : -1;
+					event.data.scene.type_name=Type->Name();
+					damage=GameExtensions::Battle::Reduce(event,0,INT_MAX);
+				}
 				if (damage > 0) {
 					const Coord position = Center_Coord();
+					TechnoClass* firer=nullptr;
+					HouseClass* damageOwner=Owner;
+					int credit=0;
+					if (GameExtensions::Battle::Enabled(YR_B_ANIM_HIT)) {
+						auto e=GameExtensions::Battle::Native(YR_B_ANIM_HIT,0,Owner,OwnerObject,AnimationInvoker);
+						e.instance=ID;
+						e.type_index=Type->Fetch_Heap_ID();
+						e.position={position.X,position.Y,position.Z};
+						e.data.scene.frame=stage;
+						e.data.scene.layer=Type->End;
+						e.data.scene.resource=Type->DamageWeapon ? Type->DamageWeapon->Fetch_ID() : -1;
+						e.data.scene.type_name=Type->Name();
+						credit=GameExtensions::Battle::AnimCredit(e,damageOwner);
+						if (credit&1) firer=AnimationInvoker;
+						if (!firer && (credit&2) && OwnerObject && OwnerObject->Is_Techno())
+							firer=static_cast<TechnoClass*>(OwnerObject);
+						if (!firer && (credit&4) && IsBuildingAnim && Map.Is_Valid(position.As_Cell()))
+							firer=Map[position].Cell_Building();
+					}
 					if (auto *weapon = Type->DamageWeapon) {
 						if (weapon->Bullet && weapon->WarheadPtr && Map.In_Radar(position.As_Cell())) {
-							auto *bullet = Create_Bullet(weapon->Bullet, &Map[position.As_Cell()], nullptr,
+							auto *bullet = Create_Bullet(weapon->Bullet, &Map[position.As_Cell()], firer,
 								damage, weapon->WarheadPtr, 0, weapon->IsBright);
 							if (bullet) {
 								bullet->Set_Weapon_Type(weapon);
+								if ((credit&8) && damageOwner) {
+									bullet->FiringOwnerSlot=damageOwner->HeapID;
+									bullet->FiringOwnerID=damageOwner->Fetch_ID();
+								}
 								bullet->Limbo();
 								bullet->Detonate(position);
 								bullet->Release();
@@ -989,8 +1310,8 @@ void AnimClass::AI(void)
 					} else {
 						const auto *warhead = Type->Warhead ? Type->Warhead :
 							(_stricmp(Type->IniName, "INVISO") == 0 ? Rule->C4Warhead : Rule->FlameDamage2);
-						// Preserve house filters without making the host the firing unit.
-						if (warhead) Explosion_Damage(position, damage, nullptr, warhead, true, Owner);
+						// Preserve native house filters independently of unit credit.
+						if (warhead) Explosion_Damage(position, damage, firer, warhead, true, damageOwner);
 					}
 #else
 				if (OwnerObject != NULL && OwnerObject->Fetch_RTTI() == RTTI_TERRAIN) {
@@ -1037,6 +1358,19 @@ void AnimClass::AI(void)
 						LoopDelay = Random_Pick(Type->RandomLoopDelay.Min, Type->RandomLoopDelay.Max);
 					}
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_B3_ART_V1)
+					GameExtensions::Battle::Expiry::Emit(*this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!Type->Next) {
+						if (Type->MakeInfantry!=-1) Clear_Occupy_Bit(PositionCoord);
+						if (GameExtensions::Modules::animationPlacementActive) {
+							const YR::Common::Combat::Engine::Identity live(this);
+							GameExtensions::Modules::AnimationPlacement(*this);
+							if (!live.Matches(this) || !IsActive || !Type) return;
+						}
+					}
+#endif
 					if (Type->Next != NULL) {
 						Type = Type->Next;
 
@@ -1065,7 +1399,9 @@ void AnimClass::AI(void)
 						Animation.Set_Stage(Type->Start);
 						Start();
 					} else if (Type->MakeInfantry != -1) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 						Clear_Occupy_Bit(PositionCoord);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (Type->MakeInfantry >= 0 && Type->MakeInfantry < Rule->AnimToInfantry.Count()) {
 #else
@@ -1149,7 +1485,11 @@ void AnimClass::Attach_To(ObjectClass * owner)
 
 		Coord center = Center_Coord();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
+		    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+		        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
 		AnimAttachments.Remove(this);
+		AnchorMode=0;
 #endif
 		OwnerObject = NULL;
 
@@ -1168,6 +1508,19 @@ void AnimClass::Attach_To(ObjectClass * owner)
 	OwnerObject = owner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AnimAttachments.Add(this);
+	if (Type && GameExtensions::Battle::Enabled(YR_B_LINK))
+		GameExtensions::Battle::Life(YR_B_LINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+			{center.X,center.Y,center.Z},owner,Owner,owner->Fetch_ID());
+	if (Type && GameExtensions::Battle::Enabled(YR_B_ANCHOR)) {
+		auto e=GameExtensions::Battle::Native(YR_B_ANCHOR,0,Owner,owner,AnimationInvoker);
+		e.instance=ID;
+		e.type_index=Type->Fetch_Heap_ID();
+		e.position={center.X,center.Y,center.Z};
+		e.data.scene.type_name=Type->Name();
+		AnchorMode=static_cast<unsigned char>(GameExtensions::Battle::Reduce(e,0,2));
+	}
+	if (AnchorMode) Set_Coord(Coord(0,0,0));
+	else
 #endif
 	Set_Coord(center - owner->Center_Coord());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1193,6 +1546,11 @@ void AnimClass::FUN_00424CA0(HouseClass * house)
 // FUNCTION: GAMEMD 0x00424CB0
 LayerType AnimClass::In_Which_Layer(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Type && OwnerObject && OwnerObject!=this && OwnerObject->Is_Techno() &&
+		GameExtensions::Battle::Scene(YR_B_LAYER,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{},0,0,1)) return OwnerObject->In_Which_Layer();
+#endif
 	if (OwnerObject != NULL) {
 		return(LAYER_GROUND);
 	}
@@ -1213,6 +1571,20 @@ void AnimClass::Start(void)
 		StartSoundAudioController.Stop();
 	}
 	StopSoundAudioController.Stop();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Type && GameExtensions::Battle::Enabled(YR_B_VOICE)) {
+		const Coord at = Center_Coord();
+		auto e = GameExtensions::Battle::Native(YR_B_VOICE,-1,Owner,OwnerObject,AnimationInvoker);
+		e.kind = YR_B_ANIM_VOICE;
+		e.instance = ID;
+		e.type_index = Type->Fetch_Heap_ID();
+		e.position = {at.X,at.Y,at.Z};
+		e.data.scene.type_name = Type->Name();
+		e.data.scene.resource = Type->Report;
+		const int voc = GameExtensions::Battle::Reduce(e,-1,VocArray.Count()-1);
+		if (voc >= 0) VocClass::PlayAt(voc,at);
+	}
+#endif
 
 	if (Type->MiddleFrameIndex == 0) {
 		Middle();
@@ -1307,7 +1679,11 @@ void AnimClass::Middle(void)
 		if (Type->Scorch && (!Type->Crater || Scen->RandomNumber(0, 0x7FFFFFFE) * (1.0 / 2147483646.0) < 0.5)) {
 			SmudgeTypeClass::Scorch_The_Ground(Center_Coord(), width, height, false);
 		} else if (Type->Crater) {
-			cellptr->Reduce_Tiberium(6);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Battle::Scene(YR_B_CRATER,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+					{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{},1,0,1))
+#endif
+				cellptr->Reduce_Tiberium(6);
 			if (Type->ForceBigCraters) {
 				SmudgeTypeClass::Crater_The_Ground(Center_Coord(), 300, 300, true);
 			} else {
@@ -1321,11 +1697,25 @@ void AnimClass::Middle(void)
 void AnimClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!all && target && target==OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_KEEP_ANIM)) {
+		auto e=GameExtensions::Battle::Native(YR_B_KEEP_ANIM,0,Owner,OwnerObject,AnimationInvoker);
+		e.instance=ID;
+		e.type_index=Type->Fetch_Heap_ID();
+		e.data.scene.type_name=Type->Name();
+		if (GameExtensions::Battle::Reduce(e,0,1)==1) return;
+	}
+	if (all && target && AnimationInvoker==target) AnimationInvoker=nullptr;
+#endif
 	if (OwnerObject == target && target != NULL) {
 		Map.Remove(this);
 		OwnerObject->AnimPointerExpired(this);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
+		    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
+		        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
 		AnimAttachments.Remove(this);
+		AnchorMode=0;
 #endif
 		OwnerObject = NULL;
 		UnableToContinue = true;
@@ -1339,6 +1729,9 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 		Delete_Me();
 	}
 	if (Owner == target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Owner=nullptr;
+#endif
 		AttachedBullet = NULL;
 		Delete_Me();
 	}
@@ -1378,10 +1771,25 @@ HRESULT STDMETHODCALLTYPE AnimClass::Load(IStream * stream)
 		StartSoundAudioController.Init();
 		StopSoundAudioController.Init();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Request clears the slot immediately. Check presence in the image,
+		// then queue every fixup before rejecting an invalid anchor.
+		const bool validAnchor=AnchorMode<=2 && (!AnchorMode || YR_RAW_LINK(OwnerObject));
+#endif
 		Swizzle_Pointer(&Type);
 		Swizzle_Pointer(&YR_RAW_LINK(OwnerObject));
 		Swizzle_Pointer(&YR_RAW_LINK(AttachedBullet));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&YR_RAW_LINK(AnimationInvoker));
+#endif
 		Swizzle_Pointer(&Owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A saved converter is a process-local pointer. Only a resolved
+		// palette or scheme below may publish a converter in this process.
+		LightConvert=nullptr;
+		if (!validAnchor || !std::memchr(PaletteName,0,sizeof PaletteName))
+			return Swizzler.Fail(STG_E_INVALIDHEADER);
+#endif
 
 		if (LightConvertIndex > -1) {
 			if (LightConvertIndex < ColorSchemes.Count()) {
@@ -1428,6 +1836,10 @@ void AnimClass::Compute_CRC(CRCEngine & crc) const
 	if (OwnerObject != NULL) {
 		crc(OwnerObject->Fetch_ID());
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(AnchorMode));
+	crc(AnimationInvoker ? AnimationInvoker->Fetch_ID() : -1);
+#endif
 	crc((int)unknown_D0);
 	crc(TintColor);
 	crc(ZAdjust);
@@ -1731,6 +2143,9 @@ void AnimClass::Set_Occupy_Bit(Coord const & coord)
 		cell.Flag.Composite |= (1 << spot_index);
 		cell.InfType = ((AbstractClass *)this)->Owner();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::RuleViews::WatchOccupation(cell);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00426300

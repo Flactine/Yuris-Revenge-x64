@@ -5,6 +5,7 @@
 #include "cstream.h"
 #include "persiststream.h"
 #include "saveformat.h"
+#include "game/extensions/ordered_layers.h"
 #include "savever.h"
 #include "save_file.h"
 #include "network_save.h"
@@ -17,6 +18,8 @@
 #include "save_stream.h"
 #include "policy_block.h"
 #include "line_snapshot.h"
+#include "game/extensions/yrpp_a_modules.h"
+#include "game/extensions/yrpp_a.h"
 #include "stream_fixture.h"
 #include <array>
 #include <cstdio>
@@ -35,6 +38,33 @@ void Require(bool result, const char *message)
     if (!result) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
 }
 
+// This fixture has no TechnoClass registry or attached layers. Match the
+// empty-watermark path and verify that the loader ends each transaction.
+namespace GameExtensions::LayerOrder {
+static bool loading{};
+void Clear() noexcept { loading = false; }
+void BeginRestore(uint64_t high) noexcept {
+    Require(!loading && high == 0, "empty layer restore starts once");
+    loading = true;
+}
+bool Restore(uint64_t high) noexcept {
+    const bool empty = loading && high == 0;
+    Clear();
+    return empty;
+}
+}
+
+// The storage fixture has no engine tracker or DLLs. Use the production
+// codec with an empty registry. Any unexpected saved owner fails preflight.
+namespace GameExtensions::Modules {
+Hub fixtureHub;
+bool restoredModules{};
+bool NetworkState() noexcept { return false; }
+bool Preflight(const Bytes& bytes,bool offline) noexcept { return fixtureHub.Decode(bytes,offline); }
+bool Restore(const Bytes& bytes,bool offline) noexcept {
+    return restoredModules=fixtureHub.Restore(bytes,offline,[](YR_SavedActorV1,YR_TechnoRefV1*) -> int32_t { return 0; });
+}
+}
 int Frame = 0;
 static NativeSave::AutoSaveJob autoSave;
 void NativeSave::WaitForAutoSave(bool)
@@ -169,6 +199,7 @@ static void FillPolicy(NativeSave::PolicyBlock& policy, int gameType)
 
 bool CaptureGraph(SaveVersionInfo& info, IStream* stream, NativeSave::AutoSaveState& state)
 {
+    if (!GameExtensions::Modules::fixtureHub.Capture(state.modules.bytes)) return false;
     FillPolicy(state.policy, NativeSave::Skirmish);
     info.Set_Version(SaveFormat::Version);
     info.Set_Internal_Version(SaveFormat::Layout);
@@ -390,6 +421,8 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     NativeSave::PolicyBlock policy;
     FillPolicy(policy, gameType);
     if (!policy.Write(storage)) return E_FAIL;
+    NativeSave::ModuleSnapshot modules;
+    if (!GameExtensions::Modules::fixtureHub.Capture(modules.bytes) || !modules.Write(storage)) return E_FAIL;
     if (!NativeSave::LineSnapshot{}.Write(storage)) return E_FAIL;
     IStreamPtr contents;
     result = storage->CreateStream(L"CONTENTS", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &contents);
@@ -531,13 +564,21 @@ struct ScenarioFixture {
     bool paused = false;
     bool finished = false;
     bool wrongCategory = false;
-    unsigned rebuilds = 0, discards = 0;
+    unsigned rebuilds = 0, discards = 0, radarRebuilds = 0;
     Node *derived = nullptr;
     int priorSeed = matchSeed;
     unsigned long long priorRandom = matchRandom.Diagnostic_State_Hash();
 };
 
 ScenarioFixture *scenario;
+void GameExtensions::Modules::RebuildRestoredRadar()
+{
+    Require(restoredModules && scenario->finished && scenario->active &&
+        Scenario().phase == Phase::Running && !scenario->radarRebuilds,
+        "radar grid restored once after module activation, including empty registries");
+    ++scenario->radarRebuilds;
+    restoredModules = false;
+}
 void CheckLoadBoundary(const ScenarioNotice& notice) noexcept
 {
     Require(!CommandsAllowed(), "no commands during load callbacks");
@@ -560,7 +601,7 @@ void CheckLoadBoundary(const ScenarioNotice& notice) noexcept
     } else if (notice.event == ScenarioEvent::RestoreFailed) {
         Require(matchSeed == scenario->priorSeed && matchRandom.Diagnostic_State_Hash() == scenario->priorRandom,
             "failure observers see the previous random stream even after cleanup");
-        Require(!scenario->rebuilds && scenario->discards == 1 && !scenario->derived &&
+        Require(!scenario->radarRebuilds && !scenario->rebuilds && scenario->discards == 1 && !scenario->derived &&
             notice.state.phase == Phase::Idle && notice.state.mode == -1 && !scenario->finished &&
             !scenario->active && !scenario->graph.first.next && !scenario->graph.second.next,
             "N06 leaves failed references unpublished");
@@ -632,6 +673,7 @@ bool NativeSave::ValidateScenarioRoots()
 
 void NativeSave::DiscardScenarioRestore()
 {
+    Require(!GameExtensions::LayerOrder::loading, "incomplete load clears layer restore state");
     Require(!scenario->graph.first.next && !scenario->graph.second.next,
         "the load barrier revokes resolved references before world cleanup");
     for (int i = 0; i < scenario->graph.references.Count(); ++i)
@@ -646,6 +688,7 @@ void NativeSave::DiscardScenarioRestore()
 namespace GameExtensions::Lines { bool Supported() { return false; } }
 bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 {
+    Require(!GameExtensions::LayerOrder::loading, "layer restore completed before activation");
     Require(lines.words.empty(), "unmodded save needs no order provider");
     Require(restoringPolicy && MatchesPolicyTypes(*restoringPolicy), "validated policy survives to activation");
     Require(COMRefCount == 0, "finishing releases compressed stream interfaces");
@@ -737,6 +780,10 @@ void CheckProductionLoad(const SaveFixture &file)
             Scenario().mode == initial.mode && Frame == initial.frame && !early.objectReads,
             "version mismatch emits exactly one preflight N06 without changing the current game");
     };
+    rejectVersion(83, 0x64000081U); // before the default projectile in the saved type vector
+    rejectVersion(82, 0x64000080U); // before dynamic variables and module state budgets
+    rejectVersion(77, 0x6400006FU); // before persistent debris trailer phase
+    rejectVersion(SaveFormat::Version, SaveFormat::Layout - 1);
     rejectVersion(SaveFormat::Version - 1, SaveFormat::Layout);
     rejectVersion(4, 0x64000022U);
     rejectVersion(5, 0x64000024U);
@@ -870,7 +917,7 @@ void CheckProductionLoad(const SaveFixture &file)
         Require(notices[i].event == ScenarioEvent::LoadRejected, "one rejection per failed preflight");
     factory.fault = StreamFault::None;
     Require(autoSave.Start(file.name.c_str(), {0, 2}, CaptureGraph), "submit before production load");
-    Require(Load_Game(file.name.c_str()) && early.finished && early.type == savedType && early.active && early.objectReads == 2,
+    Require(Load_Game(file.name.c_str()) && early.finished && early.radarRebuilds == 1 && early.type == savedType && early.active && early.objectReads == 2,
         "retry after early failures loads a same-version scenario");
     Require(!autoSave.Busy(), "no writer left after production load");
 
@@ -1002,7 +1049,7 @@ void CheckProductionLoad(const SaveFixture &file)
     ScenarioFixture resumed{{}, file};
     scenario = &resumed;
     publish(&stamp);
-    Require(resume() && resumed.finished && resumed.type == NativeSave::Network &&
+    Require(resume() && resumed.finished && resumed.radarRebuilds == 1 && resumed.type == NativeSave::Network &&
         request.record.frame == 9900 && request.record.crc == 77 && request.record.map == 122,
         "network save retry restores the graph, map and synchronization point");
 
@@ -1062,6 +1109,12 @@ void CheckAutoSave(const SaveFixture& file)
         bool readable{};
         unsigned discarded{};
     } log;
+    struct TestSidecar final : NativeSave::AutoSaveSidecar {
+        unsigned& published;
+        explicit TestSidecar(unsigned& count) : published(count) {}
+        void Publish() noexcept override { ++published; }
+    };
+    unsigned published=0;
     struct TestCheckpoint final : NativeSave::AutoSaveCheckpoint {
         CheckpointLog& log;
         explicit TestCheckpoint(CheckpointLog& l) : log(l) {}
@@ -1077,12 +1130,14 @@ void CheckAutoSave(const SaveFixture& file)
         void Publish() noexcept override { log.publishThread = GetCurrentThreadId(); }
     };
     auto capture = [&](SaveVersionInfo& info, IStream* stream, NativeSave::AutoSaveState& state) {
+        state.sidecar=std::make_unique<TestSidecar>(published);
         state.checkpoint = std::make_unique<TestCheckpoint>(log);
         return CaptureGraph(info, stream, state);
     };
     Require(autoSave.Start(name, {27, 2}, capture) && autoSave.Busy(), "submit autosave");
     Require(!autoSave.Start(name, {0, 2}, CaptureGraph), "reject overlapping capture");
     Require(autoSave.Finish() && autoSave.Ready() && !COMRefCount, "publish without engine COM references");
+    Require(published==1,"one optional thumbnail after successful publication");
     Require(log.readable && log.copyThread && log.copyThread != GetCurrentThreadId() &&
         log.publishThread == GetCurrentThreadId() && log.discarded == 1,
         "copy the sealed image on the worker and publish its checkpoint on the owner");
@@ -1109,10 +1164,13 @@ void CheckAutoSave(const SaveFixture& file)
     HANDLE lock = CreateFileW(file.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     Require(lock != INVALID_HANDLE_VALUE, "lock previous slot");
     Require(autoSave.Start(name, {0, 2}, [&](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState& state) {
+        state.sidecar=std::make_unique<TestSidecar>(published);
         state.checkpoint = std::make_unique<TestCheckpoint>(log);
+        if (!GameExtensions::Modules::fixtureHub.Capture(state.modules.bytes)) return false;
         int value = 5;
         return SUCCEEDED(Write_Exact(stream, &value, sizeof(value)));
     }) && !autoSave.Finish(), "publication failure reported");
+    Require(published==1,"locked autosave leaves thumbnail intact");
     Require(log.readable && !log.publishThread && log.discarded == 1,
         "locked autosave slot discards the staged checkpoint without publication");
     CloseHandle(lock);
@@ -1127,7 +1185,8 @@ void CheckAutoSave(const SaveFixture& file)
     std::vector<BYTE> bytes(2 * 1024 * 1024 + 7, 41);
     bytes[1024 * 1024] = 23;
     bytes.back() = 59;
-    Require(autoSave.Start(name, {0, 2}, [&](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState&) {
+    Require(autoSave.Start(name, {0, 2}, [&](SaveVersionInfo&, IStream* stream, NativeSave::AutoSaveState& state) {
+        if (!GameExtensions::Modules::fixtureHub.Capture(state.modules.bytes)) return false;
         if (FAILED(Write_Exact(stream, bytes.data(), 5)) ||
             FAILED(Write_Exact(stream, bytes.data() + 5, ULONG(bytes.size() - 5)))) return false;
         // Interleaved IDs, changing record lengths, unaligned source, empty,

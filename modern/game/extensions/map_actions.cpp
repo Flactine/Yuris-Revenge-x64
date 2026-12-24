@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "map_actions.h"
+#include "yrpp_b2_followup_access.h"
 #include "map_actions_api.h"
 #include "map_rules.h"
 #include "techno_policy.h"
@@ -102,13 +103,17 @@ int32_t __cdecl Attach(void* context, int32_t index)
     if (!trigger || !trigger->Class) return 1;
     auto* follower = Units[index];
 
-    // Mix visits every associated leader in array order. Only the last
-    // keeps the car. Validate first, then unlink in one linear pass instead
-    // of searching the entire array once for every matched unit.
+    // Legacy Mix replaces every matching link in array order. With an
+    // explicit selection leave unselected leaders' other cars attached.
+    bool selective=false;
     UnitClass* leader = nullptr;
     for (int i = 0; i < Units.Count(); ++i) {
         auto* candidate = Units[i];
-        if (candidate != follower && Tagged(candidate, trigger)) leader = candidate;
+        if (candidate==follower || !Tagged(candidate,trigger)) continue;
+        const int accept=B2::Choose(YR_B2_ATTACH_LEADER,follower->Fetch_ID(),candidate->Fetch_ID(),
+            leader ? leader->Fetch_ID() : -1,0,-1);
+        if (accept>=0) selective=true;
+        if (accept) leader=candidate;
     }
     if (!leader) return 1;
     int remaining = Units.Count();
@@ -118,7 +123,7 @@ int32_t __cdecl Attach(void* context, int32_t index)
         auto* unit = Units[i];
         if (!unit) continue;
         UnitClass* old = unit->FollowingMe;
-        if (old && (old == follower || (unit != follower && Tagged(unit, trigger)))) {
+        if (old && (old == follower || unit==leader || (!selective && unit != follower && Tagged(unit, trigger)))) {
             old->IsFollowing = false;
             unit->FollowingMe = nullptr;
         }
@@ -132,8 +137,9 @@ void __cdecl Next(void*, const char* filename)
 {
     if (!filename || strlen(filename) >= sizeof(Scen->NextScenarioName) ||
         strlen(filename) >= sizeof(Scen->AltNextScenarioName)) return;
-    strcpy_s(Scen->NextScenarioName, filename);
-    strcpy_s(Scen->AltNextScenarioName, filename);
+    const int mask=B2::Choose(YR_B2_NEXT_BRANCH,611,0,0,0,3,1,3);
+    if (mask&1) strcpy_s(Scen->NextScenarioName, filename);
+    if (mask&2) strcpy_s(Scen->AltNextScenarioName, filename);
 }
 }
 

@@ -104,6 +104,9 @@ static void CheckFactoryOverlay()
             CCINIClass rules;
             rules.Put_String("General","Plugins.Enabled","yes");
             rules.Put_String("P7YARD","Plugins.Enabled","yes");
+            std::string catalogue="P7PLUGIN";
+            for (int i=1;i<65;++i) catalogue+=",P7PLUGIN";
+            rules.Put_String("P7YARD","Plugins.Types",catalogue.c_str());
             ConfigureScenarioDisplay(&rules);
             opts.enabled="yes";
             Overlay::Configure(&cfg);
@@ -119,6 +122,8 @@ static void CheckFactoryOverlay()
                 work=UpgradeWork::fresh;
                 owner.DefensePluginHost=-1;
             } else {
+                Verify(UpgradeWork::Option(building,64)==&plugin && !UpgradeWork::Option(building,65),
+                    "plugin catalogue retains entries beyond the first 64");
                 Verify(UpgradeWork::DefenseProduct(owner,&stage)==&plugin && stage==27 &&
                     UpgradeWork::DefenseReserved(owner) && ProductionIndex::DefenseBusy(owner),
                     "AI plugin reservation exposes its actual product and native progress");

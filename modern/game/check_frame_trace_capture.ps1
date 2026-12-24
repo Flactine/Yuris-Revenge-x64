@@ -42,7 +42,7 @@ try {
     $env:YR_X64_FRAME_TRACE_SUMMARY = $null
     $startup = Join-Path $output 'first.startup.log'
     [IO.File]::WriteAllBytes($startup, [byte[]]@())
-    foreach ($variant in 'first', 'relocated', 'credits') {
+    foreach ($variant in 'first', 'relocated', 'credits', 'replay-win') {
         $trace = Join-Path $output "$variant.trace"
         $env:YR_X64_FRAME_TRACE = $trace
         $env:YR_X64_STARTUP_TRACE = if ($variant -eq 'first') { $startup } else { $null }
@@ -56,8 +56,9 @@ try {
         $rng = $Matches[1]
         $cash = if ($variant -eq 'credits') { 9251 } else { 9250 }
         $lines = Get-Content -LiteralPath $trace
+        $outcome = if ($variant -eq 'replay-win') { '00000001' } else { '00000000' }
         $expected = @(
-            "F2 0 89abcdef $rng 2 2 00000000 12345",
+            "F2 0 89abcdef $rng 2 2 $outcome 12345",
             'O 0 902 1 200 512 768 24 70 00000005',
             'O 1 901 1 100 256 512 0 90 00000001',
             'H 0 100 10000 0 -1 1 00000003',

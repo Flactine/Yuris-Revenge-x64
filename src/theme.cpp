@@ -6,6 +6,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "theme.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_commands.h"
+#endif
 #include "ccfile.h"
 #include "ccini.h"
 #include "ccrand.h"
@@ -349,6 +352,9 @@ void ThemeClass::Queue_Song(ThemeType theme)
 // FUNCTION: GAMEMD 0x00720BB0
 int ThemeClass::Play_Song(ThemeType theme)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::ForgetMusic();
+#endif
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Still_Playing() && Score == theme) {

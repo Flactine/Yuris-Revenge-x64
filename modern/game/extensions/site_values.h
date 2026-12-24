@@ -4,9 +4,6 @@
 #include <climits>
 
 namespace GameExtensions::SiteValues {
-inline unsigned FormIndex(unsigned direction, unsigned count) noexcept {
-    return count ? (((direction+16u/count)&31u)*count)/32u : 0;
-}
 inline long long PlacementWait(int timeout,int frame,int start) noexcept {
     return timeout>0 ? timeout-(static_cast<long long>(frame)-start) : LLONG_MAX;
 }
@@ -18,11 +15,6 @@ inline int ScaledPower(long long rated, double health, double loss, double added
     const double result = (scale<0. ? 0. : std::trunc(double(rated)*scale)) + added;
     if (!(result>0.)) return 0;
     return result>=INT_MAX ? INT_MAX : static_cast<int>(result);
-}
-
-inline int Delay(int base, bool overridden, int value, bool exempt, bool neutral) noexcept {
-    const int frames = overridden ? value : base;
-    return (exempt && neutral) || frames<0 ? 0 : frames;
 }
 
 inline int CapturePercent(int start,int duration,int now) noexcept {

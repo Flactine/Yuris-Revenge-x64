@@ -383,6 +383,11 @@ class CellClass : public AbstractClass
 		int  Reduce_Weed(void);
 		int  Reduce_Wall(int damage);
 		void Incoming(Coord const & threat=COORD_NONE, bool forced=false, bool nokidding=false, bool bridge=false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Incoming_Traffic(TechnoClass* requester,bool bridge,bool path=false);
+#else
+		void Incoming_Traffic(TechnoClass*,bool bridge) { Incoming(COORD_NONE,true,true,bridge); }
+#endif
 		void Adjust_Threat(HousesType house, int threat_value);
 		void Force_New_Slope_For_Occupiers(void) const;
 		void Kill_Illegal_Occupiers(bool kill_jumpjets);

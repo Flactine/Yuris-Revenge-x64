@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b2_economy.inc"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include <math.h>
@@ -24,6 +27,9 @@
 #include "game/extensions/build_speed.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/airport.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_b.h"
+#include "game/extensions/yrpp_b3_early.inc"
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/service_lookup.h"
@@ -41,6 +47,9 @@
 #include "fastmath.h"
 #include "findmake.h"
 #include "ilocos.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ini_type_value.h"
+#endif
 #include "infatype.h"
 #include "mixfile.h"
 #include "notify.h"
@@ -196,6 +205,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	MaxPassengers(0),
 	OpenTopped(false),
 	SightRange(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BaseSightRange(0),
+#endif
 	ResourceGatherer(false),
 	ResourceDestination(false),
 	RevealToAll(false),
@@ -324,7 +336,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	HasTurretTooltips(false),
 	TurretCount(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	WeaponCount(0), GunnerModes(nullptr),
+	WeaponCount(0), NumberedWeapons(false), GunnerModes(nullptr),
 #endif
 	IsChargeTurret(false),
 	ClearAllWeapons(false),
@@ -434,6 +446,15 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	Underwater(false),
 	BalloonHover(false),
 	SuppressionThreshold(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    JumpjetTurnRate(Rule ? Rule->JumpjetTurnRate : 3),
+    JumpjetSpeed(Rule ? Rule->JumpjetSpeed : 30),
+    JumpjetClimb(Rule ? float(Rule->JumpjetClimb) : 5.0f),
+    JumpjetCrash(5.0f),
+    JumpjetHeight(Rule ? Rule->JumpjetCruiseHeight : 400),
+    JumpjetAccel(Rule ? float(Rule->JumpjetAcceleration) : 0.25f),
+    JumpjetWobbles(Rule ? float(Rule->JumpjetWobblesPerSecond) : 0.25f),
+#else
 	JumpjetTurnRate(4),
 	JumpjetSpeed(14),
 	JumpjetClimb(5.0f),
@@ -441,8 +462,14 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	JumpjetHeight(500),
 	JumpjetAccel(2.0f),
 	JumpjetWobbles(0.15f),
+#endif
 	JumpjetNoWobbles(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    JumpjetDeviation(Rule ? Rule->JumpjetWobbleDeviation : 40),
+    ExplicitTypeKeys(0), JumpjetRotateOnCrash(true),
+#else
 	JumpjetDeviation(40),
+#endif
 	JumpJet(false),
 	Crashable(false),
 	NoShadow(false),
@@ -690,10 +717,9 @@ int TechnoTypeClass::Build_Time_For(HouseClass const &owner, bool factoryBonus) 
 	const auto kind = Fetch_RTTI();
 	if (factoryBonus && factor > 0 && factor != 1 && ticks) {
 		// Ares truncates after each factory. A single power would round differently.
-		int count = owner.FUN_00500910(GameExtensions::Airport::Kind(*this), kind == RTTI_UNITTYPE && Naval);
-		// Hidden factories augment a deployed lane, but cannot start one or supply an exit.
-		if (count>0) count+=(std::min)(INT_MAX-count,GameExtensions::Counters::VirtualFactoryCount(
-			owner,GameExtensions::Airport::Kind(*this),kind==RTTI_UNITTYPE && Naval));
+		const auto lane = GameExtensions::Airport::Kind(*this);
+		const bool naval = kind == RTTI_UNITTYPE && Naval;
+		int count = GameExtensions::Counters::SpeedFactories(owner,lane,naval);
 		while (count > 1) {
 			const int next = Production_Ticks(ticks * factor);
 			if (next == ticks) break;
@@ -811,7 +837,12 @@ int TechnoTypeClass::Repair_Cost(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Keep the original integer rounding, including the minimum charge.
 	const int steps = Rule->RepairStep > 0 ? MaxStrength / Rule->RepairStep : 1;
-	int cost = (Raw_Cost() / (steps > 0 ? steps : 1)) * Rule->RepairPercent;
+	const int raw = Raw_Cost();
+	int cost = (raw / (steps > 0 ? steps : 1)) * Rule->RepairPercent;
+	if (GameExtensions::Battle::Enabled(YR_B_ECONOMY) &&
+		GameExtensions::Battle::Economy::Query(YR_B_ECON_REPAIR,Fetch_Heap_ID(),Fetch_RTTI(),MAX(cost,1)))
+		cost=GameExtensions::Battle::Economy::RepairQuote(Fetch_Heap_ID(),Fetch_RTTI(),raw,MaxStrength,
+			Rule->RepairStep,Rule->RepairPercent,MAX(cost,1));
 #else
 	int cost = (Raw_Cost()/(MaxStrength/Rule->RepairStep)) * Rule->RepairPercent;
 #endif
@@ -870,8 +901,30 @@ void TechnoTypeClass::Read_Gunner_Modes(CCINIClass const &ini)
 		return n < 0 ? 0 : int(MAX_WEAPONS);
 	};
 	Gunner = ini.Get_Bool(section, "Gunner", Gunner);
+	const bool wasNumbered=NumberedWeapons || TurretCount>0;
 	TurretCount = count("TurretCount", TurretCount);
 	const int size = count("WeaponCount", WeaponCount);
+	const bool before=NumberedWeapons;
+	const int multi=GameExtensions::B3::Early(ini,section,before,YR_PLAN_MULTI_WEAPON);
+	NumberedWeapons=multi<0 ? ini.Get_Bool(section,"MultiWeapon",before) : multi!=0;
+	const bool numbered=NumberedWeapons || TurretCount>0;
+	// A mode transition changes the meaning of the first two slots. On
+	// shrink retire the discarded inline tail too, so later growth cannot
+	// resurrect a stale weapon or FLH. Only affected slots at layer load;
+	// tracking each individual key would add state and still require clearing.
+	if ((before || NumberedWeapons) && (wasNumbered!=numbered || size<WeaponCount)) {
+		const bool reset=wasNumbered!=numbered;
+		const int end=reset && WeaponCount<2 ? 2 : WeaponCount;
+		for (int i=reset ? 0 : size;i<end;++i) {
+			if (i<INLINE_WEAPONS) {
+				Weapons[i]=YRWeaponDataStruct{};
+				EliteWeapons[i]=YRWeaponDataStruct{};
+			} else if (GunnerModes) {
+				GunnerModes[i].Normal=YRWeaponDataStruct{};
+				GunnerModes[i].Elite=YRWeaponDataStruct{};
+			}
+		}
+	}
 	if (size != WeaponCount || (size && !GunnerModes)) {
 		auto *next = size ? new GunnerMode[size] : nullptr;
 		if (GunnerModes && size) {
@@ -985,9 +1038,61 @@ static inline int _Scale_To_256(int val)
 }
 
 // FUNCTION: GAMEMD 0x00712170
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoTypeClass::Read_Jumpjet_Controls(CCINIClass const &ini)
+{
+    const bool defaults=ini.Is_Present("JumpjetControls");
+    const bool local=ini.Is_Present(IniName);
+    if (!defaults && !local) return;
+    // Fixed fields, keyed lookups only. Rules and map use the same binding.
+    auto bind=[&]<class T>(int bit,const char* globalKey,const char* typeKey,
+                           T& field,T low={},T high={}) {
+        if (local && YR::Config::ReadValue(ini,IniName,typeKey,field,low,high))
+            ExplicitTypeKeys|=1u<<bit;
+        else if (defaults && !(ExplicitTypeKeys & (1u<<bit)))
+            YR::Config::ReadValue(ini,"JumpjetControls",globalKey,field,low,high);
+    };
+    bind(0,"TurnRate","JumpjetTurnRate",JumpjetTurnRate,1,255);
+    bind(1,"Speed","JumpjetSpeed",JumpjetSpeed,1,INT_MAX/50);
+    bind(2,"Climb","JumpjetClimb",JumpjetClimb,0.f,65535.f);
+    bind(3,"Crash","JumpjetCrash",JumpjetCrash,0.f,65535.f);
+    bind(4,"CruiseHeight","JumpjetHeight",JumpjetHeight,0,INT_MAX/2);
+    bind(5,"Acceleration","JumpjetAccel",JumpjetAccel,0.f,65535.f);
+    bind(6,"WobblesPerSecond","JumpjetWobbles",JumpjetWobbles,0.f,65535.f);
+    bind(7,"NoWobbles","JumpjetNoWobbles",JumpjetNoWobbles);
+    bind(8,"WobbleDeviation","JumpjetDeviation",JumpjetDeviation,0,INT_MAX/2);
+    const int previous=int(JumpjetRotateOnCrash) | ((ExplicitTypeKeys&(1u<<9)) ? 2 : 0);
+    int rotation{};
+    if (GameExtensions::RuleViews::LayerOption(ini,PH_LAYER_ROTATION,previous,rotation,IniName)) {
+        JumpjetRotateOnCrash=(rotation&1)!=0;
+        ExplicitTypeKeys=(ExplicitTypeKeys&~(1u<<9)) | ((rotation&2) ? 1u<<9 : 0);
+    } else bind(9,"RotateOnCrash","JumpjetRotateOnCrash",JumpjetRotateOnCrash);
+    if (GameExtensions::Battle::Enabled(YR_B_RULE_LAYER)) {
+        const int parsed=int(JumpjetRotateOnCrash) | ((ExplicitTypeKeys&(1u<<9)) ? 2 : 0);
+        rotation=GameExtensions::Battle::RuleLayer(YR_B_LAYER_ROTATION,previous,parsed,Fetch_Heap_ID());
+        JumpjetRotateOnCrash=(rotation&1)!=0;
+        ExplicitTypeKeys=(ExplicitTypeKeys&~(1u<<9)) | ((rotation&2) ? 1u<<9 : 0);
+    }
+}
+#endif
+
 bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    Read_Jumpjet_Controls(ini);
+    // This layer can supply just a global section, with no type section.
+    auto bindDefault=[&]<class T>(unsigned bit,const char* section,const char* key,T& value) {
+        constexpr T low=(std::numeric_limits<T>::lowest)(), high=(std::numeric_limits<T>::max)();
+        if (YR::Config::ReadValue(ini,IniName,key,value,low,high))
+            ExplicitTypeKeys|=1u<<bit;
+        else if (!(ExplicitTypeKeys & (1u<<bit)))
+            YR::Config::ReadValue(ini,section,key,value,low,high);
+    };
+    bindDefault(10,"General","DefaultToGuardArea",DefaultToGuardArea);
+    bindDefault(11,"AudioVisual","LeptonMindControlOffset",LeptonMindControlOffset);
+    bindDefault(12,"AudioVisual","MindControlRingOffset",MindControlRingOffset);
+#endif
 	if (BASECLASS::Read_INI(ini)) {
 		LandTargeting = ini.Get_Int(IniName, "LandTargeting", LandTargeting);
 		NavalTargeting = ini.Get_Int(IniName, "NavalTargeting", NavalTargeting);
@@ -1054,7 +1159,11 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 #endif
 		IsChargeTurret = ini.Get_Bool(IniName, "IsChargeTurret", IsChargeTurret);
 		ClearAllWeapons = ini.Get_Bool(IniName, "ClearAllWeapons", ClearAllWeapons);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (TurretCount>0 || NumberedWeapons) {
+#else
 		if (TurretCount > 0) {
+#endif
 			for (int index = 0; index < WeaponCount; index++) {
 				char key[12], elite[16];
 				sprintf(key, "Weapon%d", index + 1);
@@ -1064,6 +1173,8 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 				auto &eliteData = index < INLINE_WEAPONS ? EliteWeapons[index] : GunnerModes[index].Elite;
 				normalData.Weapon = TGet_Class(ini, IniName, key, normalData.Weapon);
 				eliteData.Weapon = TGet_Class(ini, IniName, elite, eliteData.Weapon);
+				if (NumberedWeapons && !TurretCount && ClearAllWeapons)
+					normalData.Weapon=eliteData.Weapon=nullptr;
 #else
 				Weapons[index].Weapon = TGet_Class(ini, IniName, key, Weapons[index].Weapon);
 				EliteWeapons[index].Weapon = TGet_Class(ini, IniName, elite, EliteWeapons[index].Weapon);
@@ -1227,7 +1338,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		}
 		PipScale = ini.Get_PipScaleType(IniName, "PipScale", PipScale);
 		PipsDrawForAll = ini.Get_Bool(IniName, "PipsDrawForAll", PipsDrawForAll);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		LeptonMindControlOffset = ini.Get_Int(IniName, "LeptonMindControlOffset", LeptonMindControlOffset);
+#endif
 		PixelSelectionBracketDelta = ini.Get_Int(IniName, "PixelSelectionBracketDelta", PixelSelectionBracketDelta);
 		PipWrap = ini.Get_Int(IniName, "PipWrap", PipWrap);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1237,7 +1350,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		PrerequisiteOverride = ini.Get_BuildingType_List(ini, IniName, "PrerequisiteOverride", PrerequisiteOverride);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BaseSightRange = ini.Get_Int(IniName, "Sight", BaseSightRange);
+		SightRange = BaseSightRange;
+#else
 		SightRange = ini.Get_Int(IniName, "Sight", SightRange);
+#endif
 		ReselectIfLimboed = ini.Get_Bool(IniName, "ReselectIfLimboed", ReselectIfLimboed);
 		RejoinTeamIfLimboed = ini.Get_Bool(IniName, "RejoinTeamIfLimboed", RejoinTeamIfLimboed);
 		SensorsSight = ini.Get_Int(IniName, "SensorsSight", SensorsSight);
@@ -1247,7 +1365,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DetectDisguiseRange = ini.Get_Int(IniName, "DetectDisguiseRange", DetectDisguiseRange);
 		BombSight = ini.Get_Int(IniName, "BombSight", BombSight);
 		LeadershipRating = ini.Get_Int(IniName, "LeadershipRating", LeadershipRating);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
+#endif
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ProductionRules.Read(ini, *this);
@@ -1339,10 +1459,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		EliteAirstrikeTeamType = TGet_Class(ini, IniName, "EliteAirstrikeTeamType", AirstrikeTeamType);
 		AirstrikeRechargeTime = ini.Get_Int(IniName, "AirstrikeRechargeTime", AirstrikeRechargeTime);
 		EliteAirstrikeRechargeTime = ini.Get_Int(IniName, "EliteAirstrikeRechargeTime", AirstrikeRechargeTime);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		MaxSpeed=YR::Config::ReadSpeed(ini,IniName,MaxSpeed);
+#else
 		int maxspeed = ini.Get_Int(IniName, "Speed", -1);
 		if (maxspeed != -1) {
 			MaxSpeed = MPHType(_Scale_To_256(maxspeed));
 		}
+#endif
 		Cost = ini.Get_Int(IniName, "Cost", Cost);
 		Soylent = ini.Get_Int(IniName, "Soylent", Soylent);
 		UnloadingClass = TGet_Class(ini, IniName, "UnloadingClass", UnloadingClass);
@@ -1517,7 +1641,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		SpawnsNumber = ini.Get_Int(IniName, "SpawnsNumber", SpawnsNumber);
 		SpawnReloadRate = ini.Get_Int(IniName, "SpawnReloadRate", SpawnReloadRate);
 		MissileSpawn = ini.Get_Bool(IniName, "MissileSpawn", MissileSpawn);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		DefaultToGuardArea = ini.Get_Bool(IniName, "DefaultToGuardArea", DefaultToGuardArea);
+#endif
 		Warpable = ini.Get_Bool(IniName, "Warpable", Warpable);
 		Parasiteable = ini.Get_Bool(IniName, "Parasiteable", Parasiteable);
 		ImmuneToPsionics = ini.Get_Bool(IniName, "ImmuneToPsionics", ImmuneToPsionics);
@@ -1528,6 +1654,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		ImmuneToPoison = ini.Get_Bool(IniName, "ImmuneToPoison", ImmuneToPoison);
 		SuppressionThreshold = ini.Get_Int(IniName, "SuppressionThreshold", SuppressionThreshold);
 		NoShadow = ini.Get_Bool(IniName, "NoShadow", NoShadow);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		JumpjetTurnRate = ini.Get_Int(IniName, "JumpjetTurnRate", JumpjetTurnRate);
 		JumpjetSpeed = ini.Get_Int(IniName, "JumpjetSpeed", JumpjetSpeed);
 		JumpjetClimb = ini.Get_Float(IniName, "JumpjetClimb", JumpjetClimb);
@@ -1537,6 +1664,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		JumpjetWobbles = ini.Get_Float(IniName, "JumpjetWobbles", JumpjetWobbles);
 		JumpjetNoWobbles = ini.Get_Bool(IniName, "JumpjetNoWobbles", JumpjetNoWobbles);
 		JumpjetDeviation = ini.Get_Int(IniName, "JumpjetDeviation", JumpjetDeviation);
+#endif
 		JumpJet = ini.Get_Bool(IniName, "JumpJet", JumpJet);
 		Crashable = ini.Get_Bool(IniName, "Crashable", Crashable);
 		AttackFriendlies = ini.Get_Bool(IniName, "AttackFriendlies", AttackFriendlies);
@@ -1619,7 +1747,11 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 			if (!AltCameoData)
 				AltCameoData = FileSystem::LoadFile(filename, false);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (HasMultipleTurrets() || NumberedWeapons) {
+#else
 		if (HasMultipleTurrets()) {
+#endif
 			for (int index = 0; index < WeaponCount; ++index) {
 				char prefix[32], key[128];
 				sprintf(prefix, "Weapon%d", index + 1);
@@ -2038,6 +2170,12 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(ThreatAvoidanceCoefficient);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    crc(DefaultToGuardArea); crc(LeptonMindControlOffset); crc(MindControlRingOffset);
+    crc(int(ExplicitTypeKeys)); crc(JumpjetTurnRate); crc(JumpjetSpeed);
+    crc(JumpjetClimb); crc(JumpjetCrash); crc(JumpjetHeight); crc(JumpjetAccel);
+    crc(JumpjetWobbles); crc(JumpjetNoWobbles); crc(JumpjetDeviation); crc(JumpjetRotateOnCrash);
+#endif
 	crc(SlowdownDistance);
 	crc(DeaccelerationFactor);
 	crc(AccelerationFactor);
@@ -2116,6 +2254,9 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(MinDebris);
 	crc(MaxPassengers);
 	crc(SightRange);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(BaseSightRange);
+#endif
 	crc(Cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
@@ -2157,7 +2298,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Healing.Limit, sizeof(Healing.Limit));
 	crc(GroupAs, int(strlen(GroupAs)));
 	Operators.CRC(crc); PoweredBy.CRC(crc);
-	crc(IFVMode); crc(Gunner); crc(TurretCount); crc(WeaponCount);
+	crc(IFVMode); crc(Gunner); crc(TurretCount); crc(WeaponCount); crc(NumberedWeapons);
 	if (GunnerModes) {
 		for (int i = 0; i < WeaponCount; ++i) {
 			auto const &mode = GunnerModes[i];
@@ -2167,6 +2308,12 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 			auto elite = i < INLINE_WEAPONS ? EliteWeapons[i].Weapon : mode.Elite.Weapon;
 			crc(normal ? normal->Fetch_ID() : -1);
 			crc(elite ? elite->Fetch_ID() : -1);
+			if (NumberedWeapons) {
+				const auto& a=GetWeapon(i)->FireFLH;
+				const auto& b=(i<INLINE_WEAPONS ? EliteWeapons[i] : mode.Elite).FireFLH;
+				crc(a.X); crc(a.Y); crc(a.Z);
+				crc(b.X); crc(b.Y); crc(b.Z);
+			}
 		}
 	}
 	crc(AnyOperator); crc(CanDrive); crc(CanBeDriven);

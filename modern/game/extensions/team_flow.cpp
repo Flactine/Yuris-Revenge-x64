@@ -2,12 +2,16 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_flow.h"
+#include "yrpp_b2_followup_access.h"
 #include "team_flow_api.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_team.h"
 #include "service_lookup.h"
 #include "script_lists.h"
 #include "map_rules.h"
 #include "globals.h"
 #include "team.h"
+#include "teamtype.h"
 #include "script.h"
 #include "foot.h"
 #include "aitrig.h"
@@ -80,6 +84,16 @@ int nextTrigger = 0;
 void Adjust(TeamClass& team,double delta)
 {
     if (!team.Class) return;
+    const int count=AITriggerTypes.Count();
+    const int id=B2::Choose(YR_B2_WEIGHT_TRIGGER,team.Fetch_ID(),team.Class->Fetch_Heap_ID(),count,
+        (delta>0)-(delta<0),-1,0,count-1);
+    if (id>=0) {
+        auto* chosen=AITriggerTypes[id];
+        if (chosen && (chosen->Get_First_TeamType()==team.Class || chosen->Get_Second_TeamType()==team.Class)) {
+            chosen->Adjust_Script_Weight(delta);
+            return;
+        }
+    }
     if (nextTrigger < 0) {
         triggers.clear();
         nextTrigger = 0;
@@ -121,6 +135,7 @@ bool Step(TeamClass& team,int id,int argument)
     PH_FlowActionV1 out{};
     switch (api->decide(&in,&out)) {
     case PH_FLOW_TIMER:
+        if (out.parameter==INT_MIN) return true;
         team.Flow.period = out.parameter;
         team.Flow.started = out.parameter ? unsigned(Frame) : 0;
         break;
@@ -149,7 +164,9 @@ bool Timeout(TeamClass& team)
     auto& state = team.Flow;
     const unsigned length = state.period > 0 ? unsigned(state.period) : 0u - unsigned(state.period);
     if (!length || unsigned(Frame)-state.started < length || !MapRules::Active() || !team.Script) return false;
-    if (state.period > 0) {
+    bool repeat=state.period>0, guard=true;
+    B2::Timeout(B2::Team(),state.period,repeat,guard);
+    if (repeat) {
         if (team.Script->Has_Missions_Remaining()) team.Script->Set_Line(team.Script->Current_Line()-1);
         state.started = unsigned(Frame);
     } else {
@@ -160,6 +177,7 @@ bool Timeout(TeamClass& team)
     team.MissionTarget = nullptr;
     team.Target = nullptr;
     team.IsNextMission = true;
+    if (!guard) return true;
     for (auto* member = team.Get_Member(); member;) {
         auto* unit = member;
         member = unit->Member;

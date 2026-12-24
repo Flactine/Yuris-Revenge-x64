@@ -4,8 +4,19 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
 #include "geometry.h"
 #include "laser.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int BeamDepth(const LaserDrawClass& beam)
+{
+	if (!GameExtensions::Battle::Enabled(YR_B_BEAM)) return beam.ZAdjust;
+	return GameExtensions::Battle::Scene(YR_B_BEAM,0,-1,-1,
+		{beam.Start.X,beam.Start.Y,beam.Start.Z},{beam.Fetch_Stage()},beam.ZAdjust,-4096,4096);
+}
+#endif
 #include "_map.h"
 #include "_rect.h"
 #include "_surface.h"
@@ -62,7 +73,7 @@ void DrawArc(const LaserDrawClass& beam,const YR_WeaponBehaviorV1& arc)
 	const double life=double(age)/beam.Duration;
 	const float light=float(arc.intensity*(arc.start_intensity+life*(arc.end_intensity-arc.start_intensity)));
 	const double amplitude=(std::min)(140.,(std::max)(48.,length*arc.spread*.55));
-	const int startZ=beam.ZAdjust-TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z)-2;
+	const int startZ=BeamDepth(beam)-TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z)-2;
 	const int endZ=-TacticalMap->Z_Lepton_To_Pixel(beam.End.Z)-2;
 	const int segments=1<<arc.generations;
 	uint32_t seed=uint32_t(beam.Start.X)*0x85ebca6bu ^ uint32_t(beam.End.Y)*0xc2b2ae35u ^
@@ -236,7 +247,12 @@ void LaserDrawClass::Draw_It(void)
 	if (const auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
 #endif
 	if (Duration > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Battle::Scene(YR_B_LASER_COLOR,0,-1,-1,
+			{Start.X,Start.Y,Start.Z},{Fetch_Stage(),0,0,0,Thickness},IsHouseColor,0,1)) {
+#else
 		if (IsHouseColor) {
+#endif
 			FUN_005509F0();
 			return;
 		}
@@ -268,7 +284,13 @@ void LaserDrawClass::Draw_It(void)
 			Point2D end_pixel;
 			TacticalMap->Coord_To_Pixel(End, end_pixel);
 
-			int start_z = ZAdjust - TacticalMap->Z_Lepton_To_Pixel(Start.Z) - 2;
+			int start_z =
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BeamDepth(*this)
+#else
+				ZAdjust
+#endif
+				- TacticalMap->Z_Lepton_To_Pixel(Start.Z) - 2;
 			int end_z = -TacticalMap->Z_Lepton_To_Pixel(End.Z) - 2;
 
 			RGBClass outer_color;
@@ -385,7 +407,13 @@ void LaserDrawClass::FUN_005509F0(void)
 	Point2D end_pixel;
 	TacticalMap->Coord_To_Pixel(End, end_pixel);
 
-	int start_z = ZAdjust - TacticalMap->Z_Lepton_To_Pixel(Start.Z) - 2;
+	int start_z =
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BeamDepth(*this)
+#else
+				ZAdjust
+#endif
+				- TacticalMap->Z_Lepton_To_Pixel(Start.Z) - 2;
 	int end_z = -TacticalMap->Z_Lepton_To_Pixel(End.Z) - 2;
 
 	bool high_detail = FPSCounter::CurrentFrameRate >= Detail::GetMinFrameRate() && Options.DetailLevel != 0;

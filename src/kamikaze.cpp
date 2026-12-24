@@ -14,6 +14,8 @@
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persistence/load_reference.h"
+#include "game/extensions/yrpp_a.h"
+#include "cast.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x0054E050 SYMBOL
@@ -89,6 +91,18 @@ void Kamikaze::Update(void)
 			CellClass * cell = control->Cell;
 			AircraftClass * aircraft = control->Item;
 			aircraft->Ammo = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Keep the native cell as fallback. NavCom is already invalidated
+			// and restored by FootClass, so no second object link is required.
+			if (aircraft->NavCom && GameExtensions::Modules::Movement(*aircraft->Class,YR_MOVE_TRACE_MISSILE,-1)>=0) {
+				auto* target=As_Techno(aircraft->NavCom);
+				if (target && target->IsActive && !target->IsInLimbo && target->Strength>0) {
+					aircraft->Assign_Target(target);
+					aircraft->QueueMission(MISSION_ATTACK,false);
+					continue;
+				}
+			}
+#endif
 			if (!cell) {
 				CellClass * adj = &aircraft->Get_Cell_Ptr()->Adjacent_Cell(aircraft->PrimaryFacing.Current().As_Dir8());
 				aircraft->Assign_Target(adj);

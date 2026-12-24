@@ -3,6 +3,8 @@
 #include "geometry.h"
 #include "house_actions.h"
 #include "house_actions_api.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_map.h"
 #include "map_rules.h"
 #include "map_strike.h"
 #include "service_lookup.h"
@@ -39,7 +41,7 @@ void Execute(const TActionClass& entry, HouseClass* owner)
         entry.TriggerRect.X, entry.TriggerRect.Y, &order) != 1) return;
     const int code = order.selector;
     if (entry.Action == 609) {
-        if (owner->Is_Human_Player()) {
+        if (B2::Radar(B2::MapPlan(),owner->Is_Human_Player(),code)) {
             owner->MapRadarMode = code;
             owner->RecalcRadar = true;
         }
@@ -59,6 +61,10 @@ void Execute(const TActionClass& entry, HouseClass* owner)
         return;
     }
 
+    if ((entry.Action!=606 && entry.Action!=607) || code < -1) return;
+    bool includeAllies=false;
+    const int op=B2::Anger(B2::MapPlan(),entry.Action,includeAllies);
+    if (op==YR_B2_ANGER_SKIP) return;
     auto& nodes = owner->AngerNodes;
     if (!nodes.Count()) return;
     // One owner only. A targeted node normally lives at its slot minus the
@@ -68,8 +74,9 @@ void Execute(const TActionClass& entry, HouseClass* owner)
     for (int i = direct ? slot : 0; i < nodes.Count(); ++i) {
         auto& node = nodes[i];
         if (!node.House || (target && node.House != target)) continue;
-        if (entry.Action == 607) node.Level = 0;
-        else if (!owner->Is_Ally(node.House)) {
+        if (!includeAllies && owner->Is_Ally(node.House)) continue;
+        if (op==YR_B2_ANGER_CLEAR) node.Level = 0;
+        else {
             int32_t result;
             if (api->edit(node.Level, order.operation, order.operand, &result) == 1) node.Level = result;
         }

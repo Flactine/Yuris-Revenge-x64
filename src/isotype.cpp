@@ -46,6 +46,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/client_assets.h"
 #include "game/light_grid.h"
+#include "game/extensions/battle_visuals.h"
+#include <map>
+extern CCINIClass ArtINI;
 #endif
 
 #if defined(YR_X64_DX11)
@@ -297,6 +300,9 @@ IsometricTileTypeClass::IsometricTileTypeClass(IsometricTileType type, int unkno
 	ToSnowTheater(-1),
 	ToTemperateTheater(-1),
 	Anim(ANIM_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TileAnimName{},
+#endif
 	Offset(Point2D(0,0)),
 	AttachesTo(-1),
 	ZAdjust(0),
@@ -986,6 +992,9 @@ void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater
 							AnimTypeClass * animtype = AnimTypeClass::Find_Or_Make(anim_name);
 							if (animtype != NULL) {
 								tile->Anim = (AnimType)animtype->Fetch_Heap_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								strcpy_s(tile->TileAnimName,animtype->Name());
+#endif
 								sprintf(entry, "Tile%02dXOffset", i + 1);
 								tile->Offset.X = ini.Get_Int(set_name, entry, tile->Offset.X);
 								sprintf(entry, "Tile%02dYOffset", i + 1);
@@ -1309,12 +1318,50 @@ int IsometricTileTypeClass::Load_Tile_Data(void)
 // FUNCTION: GAMEMD 0x00547110
 void IsometricTileTypeClass::Clear_Use_Counts(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Same-theater reload keeps the tile chains but can discard animation
+	// types. Check the original registry during the existing reset walk.
+	// Defer registration so no insertion forces another full index rebuild.
+	std::vector<IsometricTileTypeClass*> missing;
+#endif
 	IsometricTileTypeClass * t;
 	for (int i = 0; i < IsometricTileTypes.Count(); i++) {
 		for (t = IsometricTileTypes[i]; t != NULL; t = t->NextTileTypeInSet) {
 			t->UseCount = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!t->TileAnimName[0]) continue;
+			const int index=GameExtensions::Battle::TileAnimation(int(t->Anim),t->TileAnimName);
+			t->Anim=index<0 ? ANIM_NONE : AnimType(index);
+			if (index<0 && strnlen(t->TileAnimName,24)<24) missing.push_back(t);
+#endif
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (missing.empty()) return;
+	// Only unresolved tiles, once per reload. Register in tile order, once
+	// per case-insensitive name. Art can itself register referenced types,
+	// so use native find-or-make and read only newly created definitions.
+	const auto less=[](const char* a,const char* b) { return _stricmp(a,b)<0; };
+	std::map<const char*,AnimType,decltype(less)> restored(less);
+	for (auto* tile : missing) {
+		auto [at,first]=restored.try_emplace(tile->TileAnimName,ANIM_NONE);
+		if (first) {
+			const int before=AnimTypes.Count();
+			auto* anim=AnimTypeClass::Find_Or_Make(tile->TileAnimName);
+			if (!anim) continue;
+			const int slot=anim->Fetch_Heap_ID();
+			if (unsigned(slot)>=unsigned(AnimTypes.Count()) || AnimTypes[slot]!=anim) continue;
+			if (slot>=before) {
+				anim->Read_INI(ArtINI);
+				// Theater-specific art is loaded by the following Init(theater).
+				if (!anim->ImageData && !anim->DemandLoad && !anim->IsTheater && !anim->IsNewTheater)
+					anim->Load_Image(THEATER_NONE);
+			}
+			at->second=AnimType(slot);
+		}
+		tile->Anim=at->second;
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00547150
@@ -2575,6 +2622,13 @@ HRESULT STDMETHODCALLTYPE IsometricTileTypeClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) IsometricTileTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Anim=ANIM_NONE;
+		if (TileAnimName[23] || TileAnimName[sizeof(TileAnimName)-1]) {
+			TileAnimName[0]=0;
+			return STG_E_INVALIDHEADER;
+		}
+#endif
 
 		Swizzle_Pointer(&NextTileTypeInSet);
 		for (j = 0; j < TileDrawers.Count(); j++) {
@@ -2611,7 +2665,11 @@ void IsometricTileTypeClass::Detach(AbstractClass const * target, bool all)
 		NextTileTypeInSet = NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(Anim)>=unsigned(AnimTypes.Count()) || AnimTypes[Anim]==target) {
+#else
 	if (Anim != ANIM_NONE && AnimTypes[Anim] == target) {
+#endif
 		Anim = ANIM_NONE;
 	}
 }

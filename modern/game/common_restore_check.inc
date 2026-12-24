@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "capmgr.h"
+#include "bullet.h"
+#include "bullettype.h"
 #include "classfactory.h"
 #include "drive.h"
 #include "parasite.h"
 #include "persistence/stream_fixture.h"
+#include "game/extensions/yrpp_a.h"
 #include "game/ecs/lifetime.h"
 #include "game/ecs/shield_deadlines.h"
 namespace RestoreFailures {
@@ -367,6 +370,28 @@ static void MobileOLE(MobileType &source, ParasiteClass &parasite) {
 template<class MobileType>
 static void MobileFields(const char *name) {
     MobileType source;
+    auto original=std::make_unique<HouseClass>();
+    auto restored=std::make_unique<HouseClass>();
+    source.PassengerOriginalHouse=original.get();
+    source.HiddenTick=TechnoClass::HiddenRole::Passenger;
+    source.SpawnSlot=317; // timer, not a member index
+    source.SpawnDelay=27;
+    source.AutoDeathType=12;
+    source.AutoDeathSince=47;
+    source.YieldDeadline=unsigned(Frame)+38;
+    source.SpawnRounds=2;
+    source.SpawnMask=(1ull<<63)|1;
+    source.SquadHead=source.Fetch_ID()+1;
+    source.SquadPlan=17;
+    source.IsInLimbo=true;
+    if constexpr (std::is_same_v<MobileType,UnitClass>) {
+        source.RetainMoveTarget=1;
+        source.TarCom=&source;
+        source.AutoDeployCell=42;
+        source.AutoDeployOwner=3;
+        source.AutoDeployDeadline=875;
+        source.DeploySiteOnly=1;
+    }
     ParasiteClass parasite(&source);
     source.ParasiteImUsing = &parasite;
     source.Locomotion = static_cast<ILocomotion *>(new DriveLocomotionClass);
@@ -380,20 +405,75 @@ static void MobileFields(const char *name) {
             MobileType copy;
             SwizzleLoadScope scope;
             const auto result = copy.Load(stream);
+            if constexpr (std::is_same_v<MobileType,UnitClass>) {
+                if (!complete && (copy.RetainMoveTarget || copy.AutoDeployCell || copy.DeploySiteOnly || copy.AutoDeployDeadline)) return false;
+                if (complete && (copy.RetainMoveTarget!=1 || copy.AutoDeployCell!=42 || copy.AutoDeployOwner!=3 ||
+                    copy.AutoDeployDeadline!=875 || copy.DeploySiteOnly!=1)) return false;
+            }
             if (!complete) {
-                return FAILED(result) && FAILED(Swizzler.Reset()) && !copy.Class &&
+                return FAILED(result) && FAILED(Swizzler.Reset()) && !copy.Class && !copy.PassengerOriginalHouse &&
                     !copy.RouteQueue.Count() && !copy.NavQueue.Count() && !copy.Locomotion &&
                     !copy.ParasiteImUsing && copy.LastFlightMapCoords == CELL_NONE &&
                     copy.CurrentJumpjetMapCoords == CELL_NONE && source.ParasiteImUsing == &parasite;
             }
+            Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(original.get()), restored.get());
             Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(&parasite), &parasite);
             const bool ok = SUCCEEDED(result) && SUCCEEDED(Swizzler.Reset()) && copy.Locomotion &&
-                copy.ParasiteImUsing == &parasite &&
+                copy.PassengerOriginalHouse == restored.get() && copy.Hidden_Fire_Blocked() &&
+                copy.SpawnSlot==317 && copy.SpawnDelay==27 && copy.SpawnRounds==2 &&
+                copy.AutoDeathType==12 && copy.AutoDeathSince==47 &&
+        copy.YieldDeadline==source.YieldDeadline && copy.Is_Yielding() &&
+                copy.SpawnMask==source.SpawnMask && copy.SquadHead==source.SquadHead && copy.SquadPlan==17 &&
+                copy.ParasiteImUsing == &parasite && (!std::is_same_v<MobileType,UnitClass> || copy.TarCom==&copy) &&
                 copy.RouteQueue.Count() == 1 && copy.NavQueue.Count() == 1 &&
                 copy.RouteQueue[0] == &copy && copy.NavQueue[0] == &copy;
             copy.ParasiteImUsing = nullptr;
             return ok;
         });
+    if constexpr (std::is_same_v<MobileType,UnitClass>) {
+        source.TarCom=nullptr;
+        source.RetainMoveTarget=2;
+        {
+            StreamFixture invalid;
+            MobileType copy;
+            SwizzleLoadScope scope;
+            Check(SUCCEEDED(source.Save(&invalid,FALSE)) && SUCCEEDED(invalid.Seek({},STREAM_SEEK_SET,nullptr)) &&
+                FAILED(copy.Load(&invalid)) && FAILED(Swizzler.Reset()) && !copy.RetainMoveTarget,
+                "F162 corrupt movement flag rejects image and clears retention");
+        }
+        source.RetainMoveTarget=0;
+        source.DeploySiteOnly=2;
+        StreamFixture invalid;
+        MobileType copy;
+        SwizzleLoadScope scope;
+        Check(SUCCEEDED(source.Save(&invalid,FALSE)) && SUCCEEDED(invalid.Seek({},STREAM_SEEK_SET,nullptr)) &&
+            FAILED(copy.Load(&invalid)) && FAILED(Swizzler.Reset()) && !copy.AutoDeployCell &&
+            !copy.DeploySiteOnly && !copy.AutoDeployDeadline,"invalid deployment mode fails without a stale site");
+        source.DeploySiteOnly=1;
+    }
+    {
+        StreamFixture invalid;
+        MobileType copy;
+        SwizzleLoadScope scope;
+        source.HiddenTick=static_cast<TechnoClass::HiddenRole>(255);
+        Check(SUCCEEDED(source.Save(&invalid,FALSE)) && SUCCEEDED(invalid.Seek({},STREAM_SEEK_SET,nullptr)) &&
+            FAILED(copy.Load(&invalid)) && FAILED(Swizzler.Reset()) && copy.HiddenTick==TechnoClass::HiddenRole::None,
+            "bad hidden update role rejects image without a stale scheduling mode");
+    }
+    source.HiddenTick=TechnoClass::HiddenRole::None;
+    {
+        StreamFixture invalid;
+        MobileType copy;
+        SwizzleLoadScope scope;
+        source.SpawnParent=source.Fetch_ID()+2; // slot 317 is invalid for a member
+        Check(SUCCEEDED(source.Save(&invalid,FALSE)) && SUCCEEDED(invalid.Seek({},STREAM_SEEK_SET,nullptr)) &&
+            FAILED(copy.Load(&invalid)) && FAILED(Swizzler.Reset()) && copy.SpawnParent==-1 &&
+            copy.SpawnSlot==-1 && copy.SquadHead==-1 && !copy.SpawnMask && !copy.SpawnRounds,
+            "invalid member slot rejects the roster and clears pending gifts");
+    }
+    source.SpawnParent=source.SpawnSlot=source.SpawnDelay=source.SquadHead=source.SquadPlan=-1;
+    source.SpawnMask=source.SpawnRounds=0;
+    source.PassengerOriginalHouse=nullptr;
     MobileOLE(source, parasite);
     source.ParasiteImUsing = nullptr;
 }
@@ -1048,6 +1128,39 @@ static void FactoryRestore(HouseClass &owner) {
     }
 }
 
+static void LauncherRestore() {
+    BulletTypeClass shell("RG_RETURN");
+    WarheadTypeClass impact("RG_IMPACT");
+    UnitClass launcher, rebound;
+    launcher.IsInLimbo=rebound.IsInLimbo=true;
+    BulletClass shot;
+    shot.Construct(&shell,nullptr,&launcher,10,&impact,40,false);
+    shot.ReturnMode=7;
+    TargetTracker.Remove_Index(shot.Fetch_ID());
+    EachField("N166 in-flight launcher rejects truncated records and relocates only its own shooter",
+        [&](IStream* out) { return shot.Save(out,FALSE); },
+        [&](IStream* in,bool complete) {
+            BulletClass copy;
+            SwizzleLoadScope scope;
+            const auto result=copy.Load(in);
+            if (!complete) {
+                Swizzler.Discard();
+                return FAILED(result);
+            }
+            Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(&shell),&shell);
+            Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(&impact),&impact);
+            Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(&launcher),&rebound);
+            return SUCCEEDED(result) && SUCCEEDED(Swizzler.Reset()) && copy.ReturnMode==7 &&
+                copy.Firing_Unit()==&rebound && copy.Class==&shell;
+        });
+    StreamFixture invalid;
+    BulletClass copy;
+    SwizzleLoadScope scope;
+    shot.ReturnMode=2;
+    Check(SUCCEEDED(shot.Save(&invalid,FALSE)) && SUCCEEDED(invalid.Seek({},STREAM_SEEK_SET,nullptr)) &&
+        FAILED(copy.Load(&invalid)) && !copy.ReturnMode && FAILED(Swizzler.Reset()),
+        "N166 bad return flag fails the entire restore");
+}
 static void Mobile(HouseClass &owner) {
     const auto init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ManagerNodes("spawn manager rejects truncated nodes, frees partial records and retries",
@@ -1059,6 +1172,7 @@ static void Mobile(HouseClass &owner) {
     FailedScenarioLists();
     RestoreRegistries();
     FactoryRestore(owner);
+    LauncherRestore();
     {
         RegisteredFactory<DriveLocomotionClass> drive(CLSID_DriveLocomotion);
         Check(drive.cookie != 0, "register in-process native drive for restore fixture");
@@ -1116,6 +1230,20 @@ static void CheckCommonRestore(HouseClass& other) {
         site.Compute_CRC(crc);
         return crc();
     };
+    {
+        const auto clean=checksum(first);
+        first.SpawnSlot=11;
+        const auto timer=checksum(first);
+        first.SpawnMask=1ull<<63;
+        const auto high=checksum(first);
+        first.SpawnMask=1;
+        const auto low=checksum(first);
+        first.SquadHead=second.Fetch_ID();
+        Check(clean!=timer && timer!=high && high!=low && low!=checksum(first),
+            "gift timer, high and low roster bits and member ID affect simulation CRC");
+        first.SquadHead=first.SpawnSlot=-1;
+        first.SpawnMask=0;
+    }
     auto replay = [&](BuildingClass& site) {
         const int frame = Frame;
         std::array<std::pair<int, unsigned>, 4> trace{};
@@ -1231,6 +1359,7 @@ static void CheckCommonRestore(HouseClass& other) {
             Check(!ShieldBinding::Active() && !shieldTimers.Size(),
                 "shield index stays unpublished until references and native indexes are committed");
             load.Commit();
+            GameExtensions::Modules::RebuildRestoredRadar();
             const auto* restoredDue = shieldTimers.Get(Reference(*site));
             Check(ShieldBinding::Active() && !shieldTimers.Get(before) && restoredDue &&
                 *restoredDue == Frame + 45 && site->ShieldPoints == 13 && site->ShieldProfile == 42,

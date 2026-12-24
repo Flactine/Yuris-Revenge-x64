@@ -4,6 +4,11 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_a_choices.h"
+#include "anim.h"
+#endif
 #include "walk.h"
 #include "_map.h"
 #include "_rules.h"
@@ -112,6 +117,21 @@ CoordStruct STDMETHODCALLTYPE WalkLocomotionClass::Head_To_Coord(void)
 // FUNCTION: GAMEMD 0x0075AC80
 boolean STDMETHODCALLTYPE WalkLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_WAKE) && LinkedTo) {
+		const bool custom=GameExtensions::Battle::Enabled(YR_B_UNIT_RULE);
+		// Keep the native cadence gate before terrain lookup for old providers.
+		if ((custom || GameExtensions::ActionChoices::WakeDue(Frame,10)) &&
+			Is_Really_Moving_Now() && !LinkedTo->IsOnBridge &&
+			LinkedTo->Get_Cell_Ptr()->Land_Type()==LAND_WATER) {
+			if (!custom || GameExtensions::ActionChoices::WakeDue(Frame,
+				GameExtensions::Battle::UnitRule(YR_B_RULE_WALK_PERIOD,*LinkedTo,nullptr,10,0,INT32_MAX))) {
+				if (auto* wake=GameExtensions::Battle::Wake(*LinkedTo,YR_B_WALKING,nullptr))
+					new AnimClass(wake,LinkedTo->Get_Coord(),0,1,ShapeFlags_Type(0x600),0,false);
+			}
+		}
+	}
+#endif
 	IsProcessingMovement = true;
 	Movement_AI(true);
 	IsProcessingMovement = false;
@@ -194,7 +214,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 
 					LinkedTo->On_Movement_Blocked();
 
-					if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance && !LinkedTo->IsTethered) {
+					if (LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) && !LinkedTo->IsTethered) {
 						LinkedTo->Assign_Destination(NULL);
 					} else {
 						if (LinkedTo->TryTryAgain) {
@@ -305,7 +325,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 						}
 
 
-						if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+						if (LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 							!LinkedTo->HasAnyLink() &&
 							abs(DestinationCoord.Z - LinkedTo->Get_Coord().Z) < 2 * LEVEL_LEPTON_H &&
 							Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
@@ -317,12 +337,15 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 							LinkedTo->Path[0] = FACING_NONE;
 						} else {
 							bool isbridge = cellptr.IsUnderBridge && abs(LinkedTo->Get_Coord().Z / LEVEL_LEPTON_H - cellptr.Height) > 2;
-							cellptr.Incoming(COORD_NONE, true, true, isbridge);
+							cellptr.Incoming_Traffic(LinkedTo,isbridge);
 						}
 						return;
 					}
 
 					if (move == MOVE_MOVING_BLOCK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Rule->ExtendedScatterAction) Map[cell].Incoming_Traffic(LinkedTo,LinkedTo->IsOnBridge,true);
+#endif
 						if (!LinkedTo->IsToPathAroundBlockage) {
 							LinkedTo->IsToPathAroundBlockage = true;
 							LinkedTo->BlockagePathDelay = Rule->BlockagePathDelay;

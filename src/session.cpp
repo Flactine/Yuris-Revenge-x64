@@ -36,6 +36,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "houstype.h"
 #include "game/ares_slot_colors.h"
+#include "game/extensions/yrpp_b2_labels.inc"
 #include "game/spawn.h"
 #include "game/spawn_progress.h"
 #include "scheme.h"
@@ -1292,6 +1293,10 @@ int SessionClass::Color_Index_To_Scheme(int id)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto &colors = AresUI::PlayerColors;
+	if (Type==GAME_SKIRMISH) {
+		const int scheme=GameExtensions::Battle::Labels::Scheme(id,ColorSchemes.Count());
+		if (scheme>=0 && scheme<ColorSchemes.Count() && ColorSchemes[scheme]) return scheme;
+	}
 	auto &entry = colors.Valid(id) ? colors.Slots[id] : colors.Observer;
 	if (entry.Revision != AresUI::SchemeRevision) {
 		// Request the shaded scheme itself. An unshaded twin is not

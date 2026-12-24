@@ -2,6 +2,8 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "extensions/counter_runtime.h"
+#include "extensions/yrpp_b2_economy.inc"
+#include "extensions/yrpp_b2_settled.inc"
 #include "geometry.h"
 #include "ares_income.h"
 #include "engine_economy.h"
@@ -227,6 +229,16 @@ void Remove(HouseClass &owner, BuildingClass &b, bool liquidate)
 
 static void StoreOre(HouseClass &owner, TechnoClass const &destination, float amount, int slot)
 {
+    if (GameExtensions::Battle::Enabled(YR_B_ECONOMY) && destination.Fetch_RTTI()==RTTI_BUILDING) {
+        const auto* type=static_cast<BuildingClass const&>(destination).Class;
+        if (type && Tiberiums[slot]) {
+            const int target=GameExtensions::Battle::Economy::Query(YR_B_ECON_STORAGE,
+                type->Fetch_Heap_ID(),type->Fetch_RTTI(),slot,&owner,&destination);
+            if (target!=slot && unsigned(target)<unsigned(Tiberiums.Count()) && Tiberiums[target])
+                GameExtensions::Battle::Economy::Convert(slot,amount,target,
+                    Tiberiums[slot]->CreditValue,Tiberiums[target]->CreditValue,owner.Class->IncomeMult);
+        }
+    }
     if ((Session.Type != GAME_NORMAL && !owner.IsHuman) || destination.Fetch_RTTI() != RTTI_BUILDING ||
         !AcceptsOre(*static_cast<BuildingClass const &>(destination).Class)) {
         owner.Give_Tiberium(amount, slot);
@@ -257,8 +269,12 @@ void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, in
     const bool useStock = track && owner.StorageSpace && owner.IsHuman;
     const auto balance = [&] { return useStock ? owner.Available_Money() : owner.Credits; };
     const int before = track ? balance() : 0;
+    const bool notify=GameExtensions::Battle::Enabled(YR_B_SETTLED);
+    const int initial=notify ? (useStock ? before : owner.Available_Money()) : 0;
     StoreOre(owner, destination, amount, slot);
     if (bonus > 0) owner.Give_Tiberium(bonus, slot);
+    if (notify) GameExtensions::Battle::Settled::Change(YR_B_SETTLED_ORE,
+        owner.Available_Money(),initial,slot,&owner,destination);
     if (track) {
         const int after = balance();
         if (after > before) {

@@ -2,9 +2,17 @@
 #include "always.h"
 #include "geometry.h"
 #include "selected_display.h"
+#include "yrpp_b2_details.inc"
+#include "techno_ref.h"
+#include "infantry.h"
+#include "yrpp_a_actions_api.h"
+#include "yrpp_a_guard.h"
+#include <cmath>
 #include "selected_display_api.h"
+#include "shields.h"
 #include "extension_ui.h"
 #include "game/extensions/yard_ui.h"
+#include "game/extensions/client_presentation.h"
 #include "extension_host.h"
 #include "service_lookup.h"
 #include "rules_session.h"
@@ -309,7 +317,7 @@ void Text(Surface& dst, const wchar_t* value, int x, int y, int w, int color = 0
         TextPrintType(align | TPF_8POINT | TPF_FULLSHADOW), 1);
 }
 
-void Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, const TypeView& details, int x, int y)
+bool Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, const TypeView& details, int x, int y, bool rejectMissing=false)
 {
     const bool veteran = Friendly(t) && (t.Veterancy.Is_Veteran() || t.Veterancy.Is_Elite());
     const Rect box(x,y,60,48);
@@ -321,10 +329,12 @@ void Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, const Type
         if (art && drawer && art->Get_Count())
             Draw_Shape(dst, *drawer, art, 0, Point2D(0,0), box, SHAPE_WIN_REL);
         else {
+            if (rejectMissing) return false;
             dst.Fill_Rect(box, Color(0x14243d));
             Text(dst, type.UIName, x+1,y+14,58);
         }
     }
+    return true;
 }
 
 struct Gauge {
@@ -367,6 +377,11 @@ Gauge Measure(TechnoClass& t, const TechnoTypeClass& type, int kind, int index)
             hp = int(int64_t(hp)*type.MaxStrength/real->MaxStrength);
         return {hp,type.MaxStrength};
     }
+    if (kind == PH_VALUE_EXPERIENCE) {
+        Gauge result;
+        if (Experience(t,result.current,result.maximum)) return result;
+        return {};
+    }
     if (!Friendly(t)) return {};
     auto* b = t.Fetch_RTTI() == RTTI_BUILDING ? static_cast<BuildingClass*>(&t) : nullptr;
     switch (kind) {
@@ -404,13 +419,6 @@ Gauge Measure(TechnoClass& t, const TechnoTypeClass& type, int kind, int index)
                 return {first,manager->RegenRate};
             }
             break;
-        case PH_VALUE_EXPERIENCE: {
-            const double cost = Rule->VeteranRatio * type.Cost;
-            const double earned = t.Veterancy.Experience * cost;
-            if (cost > 0 && cost <= INT_MAX/2 && earned >= 0 && earned <= INT_MAX)
-                return {int(earned),int(2*cost)};
-            break;
-        }
         case PH_VALUE_OCCUPANTS:
             if (b && b->Class && b->Class->CanBeOccupied) return {b->GetOccupantCount(),b->Class->MaxNumberOccupants};
             break;
@@ -580,6 +588,14 @@ void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
 void Multi(Surface& dst,const PhobosSelectedV1& api)
 {
     const auto& l = ui.layout;
+    int colors[]={0x62f588,0xffde62,0xff6b59};
+    bool shieldTop=false;
+    if (!l.grouped && Client::Visuals()) {
+        colors[0]=Client::Visual(YR_UI_BAR_RGB,colors[0],0xffffff,0);
+        colors[1]=Client::Visual(YR_UI_BAR_RGB,colors[1],0xffffff,1);
+        colors[2]=Client::Visual(YR_UI_BAR_RGB,colors[2],0xffffff,2);
+        shieldTop=Client::Visual(YR_UI_SHIELD_TOP,0,1)!=0;
+    }
     for (int i = 0; i < l.visible; ++i) {
         const int n = l.first+i;
         const Group slot = l.grouped ? ui.groups[n] : Group{n,1};
@@ -597,13 +613,24 @@ void Multi(Surface& dst,const PhobosSelectedV1& api)
             const Gauge hp = Measure(*t,*type,PH_VALUE_HP,0);
             if (hp.maximum <= 0 || hp.current < 0) continue;
             const double ratio = double(hp.current)/hp.maximum;
-            const int color = ratio > Rule->ConditionYellow ? 0x62f588 : ratio > Rule->ConditionRed ? 0xffde62 : 0xff6b59;
+            const int color = colors[ratio > Rule->ConditionYellow ? 0 : ratio > Rule->ConditionRed ? 1 : 2];
             dst.Fill_Rect(Rect(x+4,y+2,52,8),0);
             if (const int width = hp.Width(50)) dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(color));
-            if (Friendly(*t) && t->IsIronCurtained()) {
-                if (const int width = Timer(t->IronCurtainTimer).Width(50))
-                    dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(0xcf4343));
+            const auto curtain=[&] {
+                if (Friendly(*t) && t->IsIronCurtained()) {
+                    if (const int width = Timer(t->IronCurtainTimer).Width(50))
+                        dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(0xcf4343));
+                }
+            };
+            if (shieldTop) curtain();
+            if (Shield::enabled && Friendly(*t)) {
+                Shield::Sample shield{};
+                if (Shield::Read(*t,shield) && shield.maximum>0 && shield.points>0) {
+                    const int width=Gauge{shield.points,shield.maximum}.Width(50);
+                    if (width) dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(0x9999ff));
+                }
             }
+            if (!shieldTop) curtain();
             const auto& c = details.config;
             const auto gauge = c.cameoValue == PH_VALUE_HP ? hp : Measure(*t,*type,c.cameoValue,c.cameoIndex);
             if (const int width = gauge.Width(50)) dst.Fill_Rect(Rect(x+5,y+7,width,2),Color(0xffffff));
@@ -692,6 +719,34 @@ void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
     ui.dirty = true;
 }
 } // namespace
+
+bool Experience(TechnoClass& unit,int& current,int& maximum)
+{
+    if (!Rule || !unit.House || !PlayerPtr || !unit.IsActive || unit.IsInLimbo ||
+        unit.DestructionSettled || !Friendly(unit)) return false;
+    const auto* type=unit.Techno_Type_Class();
+    const double progress=unit.Veterancy.Experience;
+    if (!type || !std::isfinite(progress)) return false;
+    const auto* api=Lookup<YR_ExperienceDisplayV1>(YR_EXPERIENCE_DISPLAY_SERVICE,1);
+    if (api && api->points && RulesActive() && !ReadOnlyScope::Active() &&
+        std::isfinite(Rule->VeteranCap) && Rule->VeteranCap>0 && std::isfinite(Rule->VeteranRatio)) {
+        ReadOnlyScope guard;
+        int32_t value=-1,limit=0;
+        if (api->points(type->Name(),type->Cost_Of(unit.House),Rule->VeteranRatio,progress,
+                        (std::min)(2.,Rule->VeteranCap),&value,&limit)==1 &&
+            limit>0 && value>=0 && value<=limit) {
+            current=value;
+            maximum=limit;
+            return true;
+        }
+    }
+    const double cost=Rule->VeteranRatio*type->Cost;
+    const double earned=progress*cost;
+    if (!(cost>0 && cost<=INT_MAX/2 && earned>=0 && earned<=INT_MAX)) return false;
+    current=int(earned);
+    maximum=int(2*cost);
+    return true;
+}
 
 const TechnoTypeClass* HoveredType(int x, int y)
 {
@@ -810,3 +865,59 @@ bool Input(int x, int y, int action, bool shift, bool)
     return true;
 }
 } // namespace GameExtensions::SelectedDisplay
+
+// These readers share the selected panel's validation, gauges and artwork.
+// The engine API predates const-qualified presentation queries. Only call
+// the read-only branches and never expose the underlying object to a DLL.
+namespace GameExtensions::Battle::Marker {
+int32_t __cdecl ReadMetric(int32_t kind,int32_t index,int32_t* current,int32_t* maximum) noexcept {
+    auto* scope=details;
+    if (!scope || !current || !maximum || current==maximum || !ValidMetric(kind,index) ||
+        !scope->Take(LocalProvider(),false)) return 0;
+    try {
+        auto& t=const_cast<TechnoClass&>(scope->actor);
+        if (!PlayerPtr || !t.House || !SelectedDisplay::Friendly(t)) return 0;
+        const auto* type=t.Techno_Type_Class();
+        if (!type) return 0;
+        SelectedDisplay::Gauge result;
+        if (kind==YR_B_MARKER_SHIELD) {
+            Shield::Sample shield{};
+            if (!Shield::enabled || !Shield::Read(t,shield)) return 0;
+            result={shield.points,shield.maximum};
+        } else {
+            if (kind==PH_VALUE_SPAWN_TIMER && index>0 &&
+                (!t.SpawnManager || index>t.SpawnManager->SpawnedNodes.Count() ||
+                 !t.SpawnManager->SpawnedNodes[index-1])) return 0;
+            result=SelectedDisplay::Measure(t,*type,kind,index);
+        }
+        if (result.current<0 || result.maximum<=0) return 0;
+        *current=result.current;
+        *maximum=result.maximum;
+        return 1;
+    } catch (...) { return 0; }
+}
+
+int32_t __cdecl Portrait(const YR_TechnoRefV1* ref,int32_t seat,int32_t x,int32_t y) noexcept {
+    auto* scope=details;
+    if (!scope || !ref || seat< -1 || !ContainsPortrait(x,y,scope->width,scope->height) ||
+        !scope->Take(LocalProvider(),true)) return 0;
+    try {
+        auto& host=const_cast<TechnoClass&>(scope->actor);
+        if (!PlayerPtr || !host.House || !SelectedDisplay::Friendly(host)) return 0;
+        const TechnoClass* member{};
+        const auto status=TechnoRefs::ResolveRef(ref,YR_TECHNO_ANY_TYPE,member);
+        if (!member || !member->House) return 0;
+        if (seat>=0) {
+            if (status!=YR_TECHNO_LIMBO || host.Fetch_RTTI()!=RTTI_BUILDING) return 0;
+            auto& b=static_cast<BuildingClass&>(host);
+            if (seat>=b.Occupants.Count() || b.Occupants[seat]!=member) return 0;
+        } else if (&host==member) {
+            if (status!=YR_TECHNO_OK) return 0;
+        } else if (status!=YR_TECHNO_LIMBO || member->Transporter!=&host) return 0;
+        auto& t=const_cast<TechnoClass&>(*member);
+        const auto* type=t.Techno_Type_Class();
+        if (!type || !SelectedDisplay::Friendly(t)) return 0;
+        return SelectedDisplay::Cameo(scope->surface,t,*type,{},scope->left+x,scope->top+y,true) ? 1 : 0;
+    } catch (...) { return 0; }
+}
+} // namespace GameExtensions::Battle::Marker

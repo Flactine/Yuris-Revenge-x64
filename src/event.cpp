@@ -6,17 +6,27 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "game/yrpp_module_protocol.h"
 #include "game/extensions/placing.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "temporal.h"
 #include "game/extensions/heading.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/garrison_runtime.h"
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/unit_spawn.h"
+#include "game/extensions/deployment_selection.h"
+#include <optional>
 #include "aircraft.h"
 #include "game/spawn_save.h"
 #endif
 #include "geometry.h"
 #include "rect.h"
 #include "event.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b2_share.inc"
+#include "game/extensions/advanced_drive.h"
+#endif
 #include "dbgprint.h"
 #include "globals.h"
 #include "_map.h"
@@ -424,6 +434,7 @@ static bool ReturnFromOrbit(TechnoClass* actor)
         plane.CurrentMission==MISSION_ENTER || plane.MissionQueue==MISSION_ENTER || !Map.In_Radar(Cell(c.X,c.Y))) return false;
     const auto* cfg=GameExtensions::Units::Traits(plane.Techno_Type_Class()->Name());
     if (!cfg || !(cfg->flags&YR_ORBIT_HOLD)) return false;
+    plane.Intercept={};
     plane.OrbitReturnPending=true;
     plane.Assign_Target(nullptr);
     plane.Assign_Destination(&Map[Cell(c.X,c.Y)],true);
@@ -444,6 +455,7 @@ static AbstractClass* Group_Move_Order(TechnoClass* actor, HouseClass* owner, Ab
 	if (!actor || !owner || actor->House!=owner ||
 		(actor->Fetch_RTTI()!=RTTI_UNIT && actor->Fetch_RTTI()!=RTTI_INFANTRY)) return dest;
 	if (actor->Fetch_RTTI()==RTTI_UNIT) {
+		static_cast<UnitClass*>(actor)->DeploySiteOnly=0;
 		static_cast<UnitClass*>(actor)->AutoDeployCell=0;
 		static_cast<UnitClass*>(actor)->LiftRequest=-1;
 	} else static_cast<InfantryClass*>(actor)->AutoDeployCell=0;
@@ -473,7 +485,15 @@ void EventClass::Execute(void)
 	BuildingClass * building = NULL;
 	AnimClass * anim = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((Type == POWERON || Type == POWEROFF || Type == TOGGLE_POWER) && unsigned(ID) >= unsigned(Houses.Count())) return;
+	if (Type==MODULE_INPUT) {
+		GameExtensions::ModuleProtocol::Wire wire{};
+		static_assert(sizeof(wire)==EventLength[MODULE_INPUT]);
+		std::memcpy(&wire,Data.DataBuffer,sizeof(wire));
+		GameExtensions::ModuleProtocol::Receive(wire,ID,true);
+		return;
+	}
+	if ((Type == POWERON || Type == POWEROFF || Type == TOGGLE_POWER ||
+		Type==MEGAMISSION || Type==MEGAMISSION_F) && unsigned(ID)>=unsigned(Houses.Count())) return;
 #endif
 	HouseClass * house = Houses[ID];
 	HouseClass * hptr = NULL;
@@ -646,8 +666,23 @@ void EventClass::Execute(void)
 			break;
 
 		case MEGAMISSION_F:
-		case MEGAMISSION:
+		case MEGAMISSION: {
+			auto* command=this;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			std::optional<EventClass> shared;
+			namespace Shared=GameExtensions::Battle::SharedOrders;
+			if (Type==MEGAMISSION && Data.MegaMission.IsPlanningEvent==Shared::Marker) {
+				const auto& request=Data.MegaMission;
+				if (!Shared::Format(request) || !house) break;
+				auto* actor=OrderActor(request.Whom);
+				if (!actor || !actor->House || !Shared::SameOwner(request.Follow.ID,actor->House->Fetch_ID()) ||
+					!Shared::Allowed(*actor,house,request.Mission,request.Target.As_Abstract(),
+						request.Destination.As_Abstract())) break;
+				// Preserve the recorded event and normalize only the copy
+				// handed to planning cleanup and the mission handler.
+				command=&shared.emplace(*this);
+				Shared::ClearStamp(command->Data.MegaMission);
+			}
 			if (house==PlayerPtr && Type==MEGAMISSION && !Data.MegaMission.IsPlanningEvent) {
 				auto* site=Data.MegaMission.Whom.As_Building();
 				if (site && GameExtensions::Garrison::Order(*site,house,Data.MegaMission.Mission,
@@ -657,19 +692,36 @@ void EventClass::Execute(void)
 			techno = OrderActor(Data.MegaMission.Whom);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!techno || BlockLiftOrder(techno)) break;
+			if (!shared && Session.Type!=GAME_NORMAL && techno->House!=house) break;
+			if (Type==MEGAMISSION && (Data.MegaMission.IsPlanningEvent==GameExtensions::AdvancedDrive::Forward ||
+				Data.MegaMission.IsPlanningEvent==GameExtensions::AdvancedDrive::Reverse)) {
+				if (GameExtensions::AdvancedDrive::Format(Data.MegaMission,MISSION_MOVE))
+					GameExtensions::AdvancedDrive::Order(*techno,house,Data.MegaMission.IsPlanningEvent==GameExtensions::AdvancedDrive::Reverse);
+				break;
+			}
+			if (Type==MEGAMISSION && Data.MegaMission.IsPlanningEvent==GameExtensions::Units::MarkSite) {
+				auto* cell=Data.MegaMission.Destination.As_Cell();
+				if (techno->Fetch_RTTI()==RTTI_UNIT && techno->House==house && house==PlayerPtr &&
+					Data.MegaMission.Mission==MISSION_MOVE && !Data.MegaMission.Target.Is_Valid() &&
+					!Data.MegaMission.Follow.Is_Valid() && cell && !techno->EMPLockRemaining &&
+					!techno->Berzerk && techno->Can_Deploy_Now()) {
+					static_cast<UnitClass*>(techno)->Plan_Deploy(cell->CellID,GameExtensions::Units::WaypointDuration(),true);
+				}
+				break;
+			}
 			if (techno->EMPLockRemaining &&
 				!(techno->Fetch_RTTI() == RTTI_BUILDING && techno->Techno_Type_Class()->UndeploysInto &&
 				  (Data.MegaMission.Mission == MISSION_MOVE || Data.MegaMission.Mission == MISSION_DECONSTRUCTION))) break;
 #endif
 			if (Data.MegaMission.IsPlanningEvent == 1
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				|| Data.MegaMission.IsPlanningEvent == 3
+				|| Data.MegaMission.IsPlanningEvent == GameExtensions::Units::PlanMove
 #endif
 			) {
 				Planning_Execute(this);
 				break;
 			}
-			Planning_Clear_Techno(techno, this);
+			Planning_Clear_Techno(techno, command);
 			if (techno != NULL && techno->IsActive && techno->Strength > 0 && !techno->IsInLimbo) {
 
 				ObjectClass * object = NULL;
@@ -727,7 +779,7 @@ void EventClass::Execute(void)
 					}
 				}
 
-				MissionType mission = (MissionType)techno->RespondMegaEventMission(this);
+				MissionType mission = (MissionType)techno->RespondMegaEventMission(command);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (techno->Fetch_RTTI()==RTTI_UNIT && mission==MISSION_UNLOAD && Type==MEGAMISSION &&
 					!Data.MegaMission.IsPlanningEvent) {
@@ -737,10 +789,12 @@ void EventClass::Execute(void)
 				if (techno->Fetch_RTTI()==RTTI_AIRCRAFT) {
 					if ((mission==MISSION_GUARD || mission==MISSION_UNLOAD) && ReturnFromOrbit(techno)) break;
 					auto& plane=*static_cast<AircraftClass*>(techno);
+					plane.Intercept={};
 					plane.OrbitReturnPending=false;
 					if (mission!=MISSION_ATTACK) plane.OrbitLast={};
 				}
 				if (techno->Is_Foot()) static_cast<FootClass*>(techno)->FormationSlot=0;
+				if (techno->Fetch_RTTI()==RTTI_UNIT) static_cast<UnitClass*>(techno)->RetainMoveTarget=0;
 #endif
 				techno->QueueMission(mission, false);
 
@@ -760,6 +814,10 @@ void EventClass::Execute(void)
 				}
 
 				if (Data.MegaMission.Mission == MISSION_GUARD_AREA && techno->Is_Foot()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Area guard bypasses the normal destination handling below.
+					Group_Move_Order(techno,house,nullptr);
+#endif
 					techno->Assign_Target(NULL);
 					techno->Assign_Destination(Data.MegaMission.Target.As_Abstract());
 					techno->ArchiveTarget = Data.MegaMission.Target.As_Abstract();
@@ -769,10 +827,16 @@ void EventClass::Execute(void)
 						foot->Clear_Navigation_List();
 					}
 					AbstractClass * target = Data.MegaMission.Target.As_Abstract();
-					techno->Assign_Target(target);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					AbstractClass* dest=Data.MegaMission.Destination.As_Abstract();
-					const int timeout=Type==MEGAMISSION && Data.MegaMission.IsPlanningEvent==4 &&
+					if (mission==MISSION_EATEN && techno->SquadHead>=0 && techno->House==house) {
+						auto* grinder=Data.MegaMission.Destination.As_Building();
+						if (!grinder) grinder=Data.MegaMission.Target.As_Building();
+						GameExtensions::Units::SquadRecycle(*techno,grinder);
+					}
+					if (!(mission==MISSION_MOVE && !target && dest && techno->Fetch_RTTI()==RTTI_UNIT &&
+						static_cast<UnitClass*>(techno)->Keep_Move_Target())) techno->Assign_Target(target);
+					const int timeout=Type==MEGAMISSION && Data.MegaMission.IsPlanningEvent==GameExtensions::Units::ExecuteMove &&
 						mission==MISSION_MOVE && !target && dest && dest->Fetch_RTTI()==RTTI_CELL &&
 						techno->House==house && GameExtensions::Units::CanPlanDeployment(*techno) ?
 						GameExtensions::Units::WaypointDuration() : 0;
@@ -788,10 +852,16 @@ void EventClass::Execute(void)
 							foot->FormationFacing=static_cast<unsigned short>((Data.MegaMission.IsPlanningEvent-32)<<11);
 						}
 					}
-					if (!timeout && (!foot || !foot->FormationSlot) && Type==MEGAMISSION && mission==MISSION_MOVE && !target &&
-						(!Data.MegaMission.Follow.Is_Valid() || Data.MegaMission.Follow.RTTI==RTTI_CELL))
-						dest=Group_Move_Order(techno,house,dest);
-					else Group_Move_Order(techno,house,nullptr);
+					const auto* vehicle=techno->Fetch_RTTI()==RTTI_UNIT ? static_cast<UnitClass*>(techno) : nullptr;
+					const bool marked=vehicle && vehicle->AutoDeployCell && vehicle->DeploySiteOnly &&
+						Type==MEGAMISSION && Data.MegaMission.IsPlanningEvent==2 && mission==MISSION_MOVE;
+					// Preserve the chosen site across intermediate waypoints.
+					if (!marked) {
+						if (!timeout && (!foot || !foot->FormationSlot) && Type==MEGAMISSION && mission==MISSION_MOVE && !target &&
+							(!Data.MegaMission.Follow.Is_Valid() || Data.MegaMission.Follow.RTTI==RTTI_CELL))
+							dest=Group_Move_Order(techno,house,dest);
+						else Group_Move_Order(techno,house,nullptr);
+					}
 					techno->Assign_Destination(dest);
 					if (timeout>0) {
 						const Cell goal=static_cast<CellClass*>(dest)->CellID;
@@ -799,6 +869,7 @@ void EventClass::Execute(void)
 						else static_cast<UnitClass*>(techno)->Plan_Deploy(goal,timeout);
 					}
 #else
+					techno->Assign_Target(target);
 					techno->Assign_Destination(Data.MegaMission.Destination.As_Abstract());
 #endif
 					if (techno->Techno_Type_Class()->OpenTopped && target != NULL) {
@@ -807,9 +878,15 @@ void EventClass::Execute(void)
 					if (Data.MegaMission.Follow.Is_Valid()) {
 						techno->vt_entry_47C(Data.MegaMission.Follow.As_Abstract());
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Type==MEGAMISSION && !Data.MegaMission.IsPlanningEvent && !target &&
+						(mission==MISSION_MOVE || mission==MISSION_HARVEST))
+						GameExtensions::Battle::Rescan(*techno,mission==MISSION_MOVE ? YR_B_SCAN_MOVE : YR_B_SCAN_HARVEST);
+#endif
 				}
 			}
 			break;
+		}
 
 		case IDLE:
 			techno = OrderActor(Data.Target.Whom);
@@ -831,6 +908,11 @@ void EventClass::Execute(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				GameExtensions::Core::Commanded(*techno,house);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno->TemporalImUsing && techno->TemporalImUsing->Target &&
+					GameExtensions::Battle::OrderRule(YR_B_POLICY_KEEP_LOCK,*techno,0,techno->TemporalImUsing->Target))
+					techno->TemporalImUsing->LetGo();
 #endif
 				if (techno->Is_Foot()) {
 					((FootClass *)techno)->NavQueue.Clear();
@@ -868,6 +950,9 @@ void EventClass::Execute(void)
 						techno->SlaveManager->AllGuard();
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::Battle::Rescan(*techno,YR_B_SCAN_STOP);
+#endif
 			}
 			break;
 
@@ -875,6 +960,10 @@ void EventClass::Execute(void)
 			techno = OrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (techno && techno->Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(techno)->DeploySiteOnly) {
+				static_cast<UnitClass*>(techno)->DeploySiteOnly=0;
+				static_cast<UnitClass*>(techno)->AutoDeployCell=0;
+			}
 			if (BlockLiftOrder(techno) || ReturnFromOrbit(techno)) break;
 			if (techno && techno->Is_Foot()) static_cast<FootClass*>(techno)->FormationSlot=0;
 			if (techno && GameExtensions::Core::Deploy(*techno,house)) break;
@@ -1177,5 +1266,6 @@ char const * EventClass::EventNames[LAST_EVENT] = {
 	"ALLCHEER", "ABANDON_ALL",
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	"TOGGLE_POWER",
+	"MODULE_INPUT",
 #endif
 };

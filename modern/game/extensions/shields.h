@@ -5,14 +5,26 @@
 #include <algorithm>
 #include <climits>
 class TechnoClass;
+class TechnoTypeClass;
 class WarheadTypeClass;
+struct YR_BShieldV1;
 namespace GameExtensions::Shield {
 struct Sample { int points,maximum,offset; YR_HealthBarStyleV1 style; };
 extern bool enabled;
+// Register an armor source before the per-type binding pass.
+void RequireArmor(const char* name);
 void Tick(TechnoClass&);
+void Convert(const TechnoClass&,TechnoClass&,const TechnoTypeClass&);
+inline int ConvertPoints(int hp,int oldMaximum,int newMaximum) {
+    if (hp<=0 || oldMaximum<=0 || newMaximum<=0) return 0;
+    return int((int64_t((std::min)(oldMaximum,hp))*newMaximum+oldMaximum/2)/oldMaximum);
+}
 // True only on the transition from positive shield points to zero.
 bool Damage(TechnoClass&,int&,int,int,const WarheadTypeClass*);
 bool Read(const TechnoClass&,Sample&);
+bool Inspect(const TechnoClass&,const WarheadTypeClass*,YR_BShieldV1&);
+// Preview only. Match active, non-pierced shields without invoking Update.
+bool TargetArmor(const TechnoClass&,const WarheadTypeClass&,int& armor);
 inline int Deadline(int now,int interval) {
     return int((std::min)(int64_t(INT_MAX),int64_t(now)+(std::max)(1,interval)));
 }

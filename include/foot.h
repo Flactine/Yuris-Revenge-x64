@@ -85,6 +85,14 @@ class FootClass : public TechnoClass
 
 		YR_OBJECT_LINK(AbstractClass, NavCom);
 		YR_OBJECT_LINK(AbstractClass, SuspendedNavCom);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR_OBJECT_LINK(AbstractClass, HeldSpeedDestination);
+		YR_OBJECT_LINK(AbstractClass, HeldSpeedTarget);
+		unsigned char SpeedHeld;
+		bool Movement_Blocked(bool transient) const;
+		void Update_Speed_Hold();
+		void Clear_Speed_Hold();
+#endif
 
 		YR_LINK_LIST(FootClass, AbstractClass, NavQueue, );
 
@@ -126,10 +134,18 @@ class FootClass : public TechnoClass
 		bool IsInitiated;
 		bool IsNewNavCom;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Row actually charged on admission. Forced members consume no row.
+		signed char RecruitRow;
 		// One-based native cell index; zero means no deferred facing.
 		unsigned FormationSlot;
+		unsigned YieldDeadline;
+		bool Is_Yielding() const;
+		bool Yield_To_Cell(FacingType start);
+		int Traffic_Range(int normal) const;
 		unsigned short FormationFacing;
 		short FormationOwner;
+#else
+		int Traffic_Range(int normal) const { return normal; }
 #endif
 		bool IsPlanningToLook;
 		bool IsDeploying;

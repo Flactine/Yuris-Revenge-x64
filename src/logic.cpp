@@ -138,6 +138,7 @@ bool FUN_0053A120(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_spawn.h"
 #include "game/extensions/heading.h"
+#include "game/extensions/rule_views.h"
 namespace {
 struct LogicPass {
 	LogicClass *layer;
@@ -166,12 +167,16 @@ FrameCost::Stage AiStage(RTTIType kind)
 
 void LogicClass::Update_Objects()
 {
+	GameExtensions::Units::TickHiddenDeaths();
 	LogicPass pass {this};
 	auto *previous = activePass;
 	activePass = &pass;
 	while (pass.next < Count() && (pass.stop < 0 || pass.next < pass.stop)) {
 		pass.current = (*this)[pass.next++];
-		if (pass.current->Is_Techno() && GameExtensions::Units::SpawnTick(*static_cast<TechnoClass*>(pass.current))) continue;
+		if (pass.current->Is_Techno()) {
+			auto& actor=*static_cast<TechnoClass*>(pass.current);
+			if ((!actor.IsInLimbo && GameExtensions::Units::DeathTick(actor)) || GameExtensions::Units::SpawnTick(actor)) continue;
+		}
 		if (FrameCost::active || FrameCost::Local::level >= 2) {
 			const auto kind = pass.current->Fetch_RTTI();
 			const auto anim = kind == RTTI_ANIM ? static_cast<AnimClass*>(pass.current)->Type : nullptr;
@@ -206,6 +211,7 @@ void LogicClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::RestoreSimulationFP();
 	FrameCost::Timer logic_cost(FrameCost::Logic);
+	GameExtensions::RuleViews::CheckOccupation();
 	GameExtensions::Heading::IssueFormation();
 	FrameCost::Timer trigger_cost(FrameCost::LogicTriggers);
 #endif

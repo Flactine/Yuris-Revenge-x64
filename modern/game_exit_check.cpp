@@ -49,8 +49,22 @@ int Return_Status(int status, char**)
 
 bool Check_Disabled_Filter()
 {
+    bool disabled = false;
+    using GameExit::Parse_Exception_Option;
+    if (Parse_Exception_Option(nullptr, disabled)
+        || Parse_Exception_Option("-ExceptionHandler", disabled)
+        || Parse_Exception_Option("-ExceptionHandler=", disabled)
+        || Parse_Exception_Option("-ExceptionHandler=off", disabled) || disabled
+        || !Parse_Exception_Option("-ExceptionHandler=0", disabled) || !disabled
+        || Parse_Exception_Option("-ExceptionHandler=1x", disabled) || !disabled
+        || !Parse_Exception_Option("-ExceptionHandler=YES", disabled) || disabled
+        || !Parse_Exception_Option("-ExceptionHandler=No", disabled) || !disabled
+        || !Parse_Exception_Option("-ExceptionHandler=1", disabled) || disabled
+        || !Parse_Exception_Option("-EXCEPTIONHANDLER=FALSE", disabled) || !disabled
+        || !Parse_Exception_Option("-ExceptionHandler=true", disabled) || disabled
+        || !Parse_Exception_Option("-ExceptionHandler=false", disabled) || !disabled) return false;
     __try {
-        GameExit::Run(Faulting_Game, 0, nullptr, nullptr);
+        GameExit::Run(Faulting_Game, 0, nullptr, disabled ? nullptr : Report);
     } __except (GetExceptionCode() == gameFault ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
         return true;
     }

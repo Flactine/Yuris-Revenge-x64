@@ -49,6 +49,28 @@ static void CrewStrings()
         table.Merge(make(CSF_GERMAN, "Name:Third", L"Drei"), false, true) &&
         table.Find("Name:Third")->Text == L"Drei" && table.Language == CSF_US && table.Values == 3,
         "shadowed client CSFs supply only missing labels without changing language or inflating counts");
+    {
+        AresCSF::Table longKeys;
+        std::string prefix(31,'A'),left=prefix+"First",right=prefix+"Second",limit(63,'Z');
+        auto patch=make(CSF_US,left.c_str(),L"Changed");
+        auto malformed=make(CSF_US,right.c_str(),L"Bad");
+        patch.insert(patch.end(),malformed.begin()+24,malformed.end()-1);
+        const int two=2;
+        memcpy(patch.data()+8,&two,4);
+        memcpy(patch.data()+12,&two,4);
+        Check(longKeys.Merge(make(CSF_US,left.c_str(),L"Left"),true) &&
+            longKeys.Merge(make(CSF_US,right.c_str(),L"Right"),false) &&
+            !longKeys.Merge(patch,false) && longKeys.Count()==2 &&
+            longKeys.Find(left) && longKeys.Find(left)->Text==L"Left" &&
+            longKeys.Find(right) && longKeys.Find(right)->Text==L"Right" && !longKeys.Find(prefix),
+            "CSF extended names sharing 31 bytes remain distinct and truncated patch stays atomic");
+        Check(longKeys.Merge(make(CSF_US,(prefix+"FIRST").c_str(),L"Override"),false) &&
+            longKeys.Find(left)->Text==L"Override" && longKeys.Count()==2 &&
+            longKeys.Merge(make(CSF_US,limit.c_str(),L"Limit"),false) &&
+            !longKeys.Merge(make(CSF_US,(limit+"X").c_str(),L"Bad"),false) &&
+            longKeys.Find(limit) && !longKeys.Find(limit+"X") && longKeys.Longest==63,
+            "CSF long replacement, 63-byte boundary and no truncated alias");
+    }
     const int tooMany = AresCSF::Table::Limit + 1;
     memcpy(base.data() + 8, &tooMany, sizeof(tooMany));
     Check(!table.Merge(base, false) && table.Count() == 3, "CSF rejects more than 20000 labels before allocation");

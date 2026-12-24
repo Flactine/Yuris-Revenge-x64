@@ -4,6 +4,8 @@
 #include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_status.h"
+#include "extensions/yrpp_b_native.h"
+#include "extensions/yrpp_a.h"
 #include "ares_hijack.h"
 #include "ares_conversion.h"
 #include "game/engine_lifetime.h"
@@ -64,6 +66,7 @@ void Promotion(TechnoClass &object, bool silent)
             else if (voice >= 0) VoxClass::PlayIndex(voice);
         }
     }
+    GameExtensions::Battle::RankAnimation(object,previous,rank,silent);
     Ares_Convert_Promotion(object);
     // Experience offsets can change the final rank. Do not chain promotions next tick.
     object.CurrentRanking = object.Veterancy.Remaining_Levels();
@@ -87,19 +90,35 @@ static HouseClass *Recipient(WarheadTypeClass::DriverHouse kind)
     return fallback;
 }
 
-static void Evacuate(FootClass &vehicle, TechnoClass *source)
+static void Evacuate(FootClass &vehicle, TechnoClass *source, bool passive)
 {
+    if (!vehicle.Cargo.Is_Something_Attached()) return;
     const auto &type = *vehicle.Techno_Type_Class();
+    const auto flags = GameExtensions::Modules::Survivors(type);
+    const bool keep = passive && (flags & YR_DRIVER_KEEP_PASSENGERS);
+    const bool kill = (flags & YR_DRIVER_KILL_PASSENGERS)!=0;
     bool driver = AresHijack::RequiresOperator(type);
+    if (keep) {
+        if (auto *p = vehicle.Cargo.Detach_Operator(type)) {
+            const YR::Common::Engine::UnloadScope unloading(p);
+            if (type.Gunner && !vehicle.Cargo.How_Many()) vehicle.RemoveGunner(p);
+            p->Transporter = nullptr;
+            if (type.OpenTopped) vehicle.ExitedOpenTopped(p);
+            p->RegisterDestruction(source);
+            p->Delete_Me();
+        }
+        return;
+    }
     while (vehicle.Cargo.Is_Something_Attached()) {
         auto *p = vehicle.RemoveFirstPassenger();
         if (!p) break;
         const YR::Common::Engine::UnloadScope unloading(p);
         p->Transporter = nullptr;
         if (type.OpenTopped) vehicle.ExitedOpenTopped(p);
-        if (driver && AresHijack::IsOperator(type, *p->Techno_Type_Class())) {
+        const bool operatorLoss = driver && AresHijack::IsOperator(type, *p->Techno_Type_Class());
+        if (operatorLoss) {
             driver = false;
-        } else {
+        } else if (!kill) {
             const bool airborne = vehicle.Get_Height_AGL() > LEVEL_LEPTON_H * 2;
             p->IsOnBridge = vehicle.IsOnBridge;
             const auto pos = vehicle.PositionCoord;
@@ -114,7 +133,7 @@ static void Evacuate(FootClass &vehicle, TechnoClass *source)
                 continue;
             }
         }
-        p->RegisterDestruction(source);
+        p->RegisterDestruction(kill && !operatorLoss ? nullptr : source);
         p->Delete_Me();
     }
 }
@@ -151,7 +170,7 @@ static bool Transfer(TechnoClass &object, WarheadTypeClass const *effect, Techno
     object.MindControlledByHouse = nullptr;
     object.MindControlledByAUnit = false;
     vehicle.Remove_From_Team();
-    Evacuate(vehicle, source);
+    Evacuate(vehicle, source, owner->Class->IsMultiplayPassive);
     // Captured would otherwise transfer the linked slaves before releasing them.
     if (object.SlaveManager) {
         object.SlaveManager->Killed(source);

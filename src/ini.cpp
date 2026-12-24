@@ -7,6 +7,11 @@
 #include "ini.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rules_session.h"
+#include "geometry.h"
+#include "loco.h"
+#include <string_view>
+#include <vector>
+#include <unordered_set>
 #endif
 #include "b64pipe.h"
 #include "b64straw.h"
@@ -554,7 +559,11 @@ void INIClass::Reset(void)
 INIClass::INIEntry * INIClass::Find_Entry(char const * section, char const * entry) const
 {
 	INISection * secptr;
-	if (section == CurrentSectionName) {
+	if (section == CurrentSectionName
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& section && CurrentSection && !strcmp(section,CurrentSection->Section)
+#endif
+	) {
 		secptr = CurrentSection;
 	} else {
 		secptr = Find_Section(section);
@@ -566,10 +575,45 @@ INIClass::INIEntry * INIClass::Find_Entry(char const * section, char const * ent
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!secptr || !entry) return nullptr;
+	if (auto* direct=secptr->Find_Entry(entry)) return direct;
+	// Inheritance is a keyed read only. Section enumeration, insertion and
+	// deletion must not alias a parent. No graph or pointers survive a query.
+	static const int parents=CRCEngine()("$Inherits",9);
+	if (!secptr->EntryIndex.Is_Present(parents) || !strcmp(entry,"$Inherits")) return nullptr;
+	const auto* roots=secptr->EntryIndex[parents]->Value;
+	if (!roots || !*roots) return nullptr;
+	// Explicit depth-first work stack, only on misses in sections declaring
+	// parents. Visit each reachable section once even in cyclic diamonds.
+	std::vector<std::string_view> work{roots};
+	std::unordered_set<const INISection*> visited{secptr};
+	while (!work.empty()) {
+		auto& rest=work.back();
+		const auto comma=rest.find(',');
+		auto name=rest.substr(0,comma);
+		if (comma==rest.npos) work.pop_back();
+		else rest.remove_prefix(comma+1);
+		const auto first=name.find_first_not_of(" \t");
+		if (first==name.npos) continue;
+		name=name.substr(first,name.find_last_not_of(" \t")-first+1);
+		const int id=CRCEngine()(name.data(),int(name.size()));
+		if (!SectionIndex.Is_Present(id)) continue;
+		const auto* parent=SectionIndex[id];
+		if (!parent || !visited.emplace(parent).second) continue;
+		if (auto* found=parent->Find_Entry(entry)) return found;
+		if (parent->EntryIndex.Is_Present(parents)) {
+			const auto* list=parent->EntryIndex[parents]->Value;
+			if (list && *list) work.emplace_back(list);
+		}
+	}
+	return nullptr;
+#else
 	if (secptr != NULL) {
 		return(secptr->Find_Entry(entry));
 	}
 	return(NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00526CC0
@@ -800,7 +844,39 @@ CLSID const INIClass::Get_CLSID(char const * section, char const * entry, CLSID 
 	char buffer[128];
 
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
-		wchar_t olestr[128];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (entry && !_stricmp(entry,"Locomotor") && *buffer!='{') {
+            // The token is a native locomotor name, never a COM ProgID.
+            // Do not activate a machine-local component for an unknown name.
+            switch (buffer[0] | 32) {
+            case 'a':
+                if (!_stricmp(buffer,"AdvancedDrive") || !_stricmp(buffer,"Attachment")) return CLSID_DriveLocomotion;
+                break;
+            case 'd':
+                if (!_stricmp(buffer,"Drive")) return CLSID_DriveLocomotion;
+                if (!_stricmp(buffer,"Droppod")) return CLSID_BallisticLocomotion;
+                break;
+            case 'f': if (!_stricmp(buffer,"Fly")) return CLSID_FlyerLocomotion; break;
+            case 'h': if (!_stricmp(buffer,"Hover")) return CLSID_HoverLocomotion; break;
+            case 'j': if (!_stricmp(buffer,"Jumpjet")) return CLSID_JumpjetLocomotion; break;
+            case 'm': if (!_stricmp(buffer,"Mech")) return CLSID_MechLocomotion; break;
+            case 'r': if (!_stricmp(buffer,"Rocket")) return LocomotionClass::CLSIDs::Rocket; break;
+            case 's': if (!_stricmp(buffer,"Ship")) return CLSID_ShipLocomotion; break;
+            case 't':
+                if (!_stricmp(buffer,"Teleport")) return CLSID_TeleportLocomotion;
+                if (!_stricmp(buffer,"Tunnel")) return CLSID_TunnelLocomotion;
+                break;
+            case 'w': if (!_stricmp(buffer,"Walk")) return CLSID_WalkLocomotion; break;
+            }
+            return defvalue;
+        }
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (entry && !_stricmp(entry,"Locomotor") &&
+            (!_stricmp(buffer,"{4A582751-9839-11D1-B709-00A024DDAFD1}") ||
+             !_stricmp(buffer,"{C5D54B98-8C98-4275-8CE4-EF75CB0CBE3E}"))) return CLSID_DriveLocomotion;
+#endif
+        wchar_t olestr[128];
 		MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, buffer, -1, olestr, sizeof(olestr) / sizeof(olestr[0]));
 		CLSID clsid;
 		if (SUCCEEDED(CLSIDFromString(olestr, &clsid))) {

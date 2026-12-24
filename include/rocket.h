@@ -14,6 +14,9 @@
 #include "layer.hh"
 #include "mark.hh"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Tests { struct RocketChecks; }
+#endif
 class RocketLocomotionClass : public LocomotionClass
 {
 		typedef LocomotionClass BASECLASS;
@@ -48,6 +51,9 @@ class RocketLocomotionClass : public LocomotionClass
 
 	private:
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		friend struct YR::Tests::RocketChecks;
+#endif
 		Coord MovingDestination;
 
 		ProgressTimerClass<FrameTimerClass> MissionTimer;

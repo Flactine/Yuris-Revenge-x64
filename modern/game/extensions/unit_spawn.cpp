@@ -3,12 +3,18 @@
 #include "always.h"
 #include "geometry.h"
 #include "unit_spawn.h"
+#include "game/extensions/unit_parts.h"
+#include "game/extensions/carrier_deck.h"
+#include "combat.h"
 #include "upgrade_work.h"
 #include "rule_views.h"
 #include "transport_geometry.h"
 #include "sling_index.h"
 #include "deployment_selection.h"
 #include "ilocos.h"
+#include "jumpjet.h"
+#include "game/passenger_limbo.h"
+#include "infatype.h"
 #include "unit_runtime.h"
 #include "observation_runtime.h"
 #include "attach_runtime.h"
@@ -30,7 +36,10 @@
 #include "globals.h"
 #include "house.h"
 #include "infantry.h"
+#include "parasite.h"
 #include "unit.h"
+#include "aircraft.h"
+#include "airctype.h"
 #include "unittype.h"
 #include "index.h"
 #include "map.h"
@@ -52,8 +61,66 @@
 #include <unordered_map>
 #include <cmath>
 #include "hub_geometry.h"
+#include "game/common_orders.h"
+#include "event.h"
+bool __fastcall FUN_006521C0(EventClass);
 
+#include "flight_path.h"
+#include "yrpp_b3_policy.inc"
+#include "patient_round.h"
 #include "sea_coverage.inc"
+#include "unit_hull.inc"
+#include "advanced_drive.inc"
+
+namespace GameExtensions::FlightPath {
+namespace {
+std::unordered_map<const TechnoTypeClass*,Missions> flights;
+void Bind(const TechnoTypeClass& type,const YR_SidebarConfigV2& config) {
+    if (type.Fetch_RTTI()!=RTTI_AIRCRAFTTYPE) return;
+    flights.erase(&type);
+    YR_FlightPlanV1 p{};
+    if (B3::Bind(YR_PLAN_FLIGHT,config,type.Name(),p) &&
+        (p.extended|p.smooth|p.descend|p.rear|p.scramble)<=1 && p.damage>=-1) {
+        flights.emplace(&type,Missions{bool(p.extended),bool(p.smooth),bool(p.descend),
+            bool(p.rear),bool(p.scramble),p.damage});
+        return;
+    }
+    if (!config.read) return;
+    auto read=[&](const char* key,int fallback,bool general,bool number=false) {
+        char value[64]{};
+        auto get=[&](const char* section) {
+            return config.read(config.context,YR_INI_MAP,section,key,value,sizeof value) ||
+                config.read(config.context,YR_INI_RULES,section,key,value,sizeof value);
+        };
+        if (!get(type.Name()) && !(general && get("General"))) return fallback;
+        if (number) {
+            int result{};
+            auto* end=value+strlen(value);
+            auto parsed=std::from_chars(value,end,result);
+            return parsed.ec==std::errc{} && parsed.ptr==end ? result : fallback;
+        }
+        if (!_stricmp(value,"yes") || !_stricmp(value,"true") || !strcmp(value,"1")) return 1;
+        if (!_stricmp(value,"no") || !_stricmp(value,"false") || !strcmp(value,"0")) return 0;
+        return fallback;
+    };
+    Missions m;
+    m.extended=read("ExtendedAircraftMissions",0,true)!=0;
+    m.smooth=read("ExtendedAircraftMissions.SmoothMoving",m.extended,false)!=0;
+    m.descend=read("ExtendedAircraftMissions.EarlyDescend",m.extended,false)!=0;
+    m.rear=read("ExtendedAircraftMissions.RearApproach",m.extended,false)!=0;
+    m.scramble=read("ExtendedAircraftMissions.FastScramble",m.extended,false)!=0;
+    m.damage=read("ExtendedAircraftMissions.UnlandDamage",-1,true,true);
+    if (m.extended || m.smooth || m.descend || m.rear || m.scramble || m.Hover()) flights.emplace(&type,m);
+}
+}
+Missions For(const TechnoTypeClass* type) {
+    if (!flights.empty() && RulesActive()) {
+        const auto it=flights.find(type);
+        if (it!=flights.end()) return it->second;
+    }
+    return {};
+}
+}
 namespace GameExtensions::Units {
 bool CanPlanDeployment(const TechnoClass& actor)
 {
@@ -63,23 +130,69 @@ bool CanPlanDeployment(const TechnoClass& actor)
 	}
 	if (actor.Fetch_RTTI()!=RTTI_UNIT) return false;
 	const auto& unit=static_cast<const UnitClass&>(actor);
-	return unit.Class && (unit.Class->DeploysInto || (unit.Class->IsSimpleDeployer && !unit.Deployed &&
-		!unit.Deploying && !unit.Undeploying && !unit.Class->Max_Passengers()));
+	if (!unit.Class) return false;
+	if (unit.Class->DeploysInto) return true;
+	if (unit.Class->Max_Passengers()>0) {
+		// Only a normal transport uses the native passenger unload path.
+		// An external sling has a different landing and release contract.
+		if (unit.Class->BalloonHover && IsEqualCLSID(unit.Class->Locomotor,CLSID_JumpjetLocomotion)) {
+			const auto* traits=Traits(unit.Class->Name());
+			if (traits && (traits->flags & YR_LIFT_ENABLE)) return false;
+		}
+		return unit.LiftedUnit<0 && !unit.Manual_Unload_Blocked();
+	}
+	return unit.Class->IsSimpleDeployer && !unit.Deployed && !unit.Deploying && !unit.Undeploying;
 }
-const TechnoClass* DeploymentSelection(bool foundation)
+namespace {
+// A click dispatches to all allowed recipients. The cursor uses the same
+// decision and stops at the first match. No order is sent by a preview.
+const TechnoClass* PlanSelection(bool foundation,const Cell* clicked)
 {
-    return SelectDeployment<TechnoClass>(CurrentObject.Count(),[&](int i)->const TechnoClass* {
-        auto* object=CurrentObject[i];
-        if (!object || !object->Is_Techno()) return nullptr;
-        const auto* actor=static_cast<const TechnoClass*>(object);
-        if (!actor->House || !actor->House->Is_Player_Control() || !CanPlanDeployment(*actor)) return nullptr;
-        if (foundation && (actor->Fetch_RTTI()!=RTTI_UNIT ||
-            !static_cast<const UnitClass*>(actor)->Class->DeploysInto)) return nullptr;
-        return actor;
-    },[](const TechnoClass& actor) {
-        const auto* view=RuleViews::Type(actor.Techno_Type_Class());
-        return view && (view->entry_style.present&2) && view->entry_style.low_selection_priority;
-    });
+    const auto* api=Policy();
+    const bool routed=api && api->plan && WaypointDuration()>0;
+    if (clicked && !routed) return nullptr;
+    const int count=CurrentObject.Count();
+    RuleViews::DeployGroup group(count);
+    // The Mix rule compares against every selected type, including types
+    // unable to deploy. No classification pass is needed with default rules.
+    if (group.Active()) for (int i=0;i<count;++i) {
+        auto* obj=CurrentObject[i];
+        if (obj && obj->Is_Techno()) group.Include(obj->Techno_Type_Class());
+    }
+    const TechnoClass* first=nullptr;
+    for (int i=0;i<count;++i) {
+        auto* obj=CurrentObject[i];
+        if (!obj || !obj->Is_Techno()) continue;
+        auto* actor=static_cast<TechnoClass*>(obj);
+        if (!actor->House || !actor->House->Is_Player_Control() || !CanPlanDeployment(*actor)) continue;
+        const int kind=actor->Fetch_RTTI()==RTTI_INFANTRY ? YR_PLAN_INFANTRY :
+            static_cast<UnitClass*>(actor)->Class->DeploysInto ? YR_PLAN_BUILDING :
+            actor->Techno_Type_Class()->Max_Passengers()>0 ? YR_PLAN_UNLOAD : YR_PLAN_SIMPLE;
+        if (foundation && kind!=YR_PLAN_BUILDING) continue;
+        if (!routed) {
+            if (kind!=YR_PLAN_UNLOAD && group.Allows(actor->Techno_Type_Class())) return actor;
+            continue;
+        }
+        if (actor->House!=PlayerPtr || !YR::Common::Orders::CanOrder(*actor) || actor->Berzerk ||
+            (!actor->Can_Player_Move() && !actor->Can_Player_Fire()) || !actor->Can_Attack_Now() ||
+            !actor->Can_Deploy_Now() || actor->Manual_Unload_Blocked()) continue;
+        if (clicked && !first) first=actor;
+        if (!group.Allows(actor->Techno_Type_Class())) continue;
+        const int action=api->plan(kind);
+        if (action!=(kind==YR_PLAN_BUILDING ? YR_PLAN_MARK : YR_PLAN_MOVE)) continue;
+        if (!clicked) return actor;
+        EventClass packet(PlayerPtr->HeapID,TargetClass(actor),MISSION_MOVE,TargetClass(),
+            TargetClass(*clicked),TargetClass());
+        packet.Data.MegaMission.IsPlanningEvent=action==YR_PLAN_MARK ? MarkSite : PlanMove;
+        // A rejected click must not fall through into an ordinary group move.
+        if (!FUN_006521C0(packet)) break;
+    }
+    return first;
+}
+}
+const TechnoClass* DeploymentSelection(bool foundation) { return PlanSelection(foundation,nullptr); }
+bool ClickDeployment(const Cell& cell) {
+    return Map.In_Radar(cell) && PlanSelection(false,&cell);
 }
 namespace {
 constexpr int gift_health(int max_hp, int source_hp, int source_max,
@@ -187,6 +300,7 @@ struct Plan {
 	YR_UnitSpawnV1 data;
 	const TechnoTypeClass* slots[64]{};
 	bool resolved{},valid{};
+	uint64_t repairSlots{};
 	const TechnoTypeClass* source{};
 	int marker=-1;
 	YR_UnitSpawnDisplayV1 display{{},1,0,-16,3,-1,50,1,1};
@@ -221,7 +335,7 @@ struct HubTimers {
 	int64_t deadline[64]{};
 };
 // Allocate only after an actual loss, not for every building or hub.
-std::unordered_map<const TechnoClass*,HubTimers> hubTimers;
+std::unordered_map<const TechnoClass*,HubTimers> hubTimers,patrolTimers;
 struct HubRespawnTotals {
     uint64_t slots{};
     int32_t total[64]{};
@@ -276,6 +390,12 @@ Plan* Resolve(Plan& plan)
 				const auto& form=*static_cast<const BuildingTypeClass*>(type);
 				if (form.IsWall || form.ToOverlay || form.PowersUpBuilding[0]) return nullptr;
 			}
+            if (plan.data.kind==YR_SPAWN_PATROL) {
+                auto heals=[](const auto& w){return w.Weapon && w.Weapon->Attack<0;};
+                if (heals(type->Weapons[0]) || heals(type->Weapons[1]) ||
+                    heals(type->EliteWeapons[0]) || heals(type->EliteWeapons[1]))
+                    plan.repairSlots|=1ull<<i;
+            }
 			plan.slots[i]=type;
 		}
 		plan.valid=true;
@@ -387,8 +507,12 @@ bool RepairPatrol(TechnoClass& member, TechnoClass& parent, const YR_UnitSpawnV1
 		if (candidate.Strength>=candidate.Techno_Type_Class()->MaxStrength ||
 			!member.House->Is_Ally(candidate.House) ||
 			parent.Planar_Distance(&candidate)>data.radius*CELL_LEPTON) return false;
-		const double h=(data.flags&YR_PATROL_LOWEST) ? candidate.HealthRatio : 0.;
 		const int d=member.Planar_Distance(&candidate);
+		const int rank=B3::Choice(YR_DECIDE_PATIENT,parent.Techno_Type_Class()->Name(),
+			member.Fetch_ID(),Frame,-2,-1,INT_MAX,candidate.Strength,
+			candidate.Techno_Type_Class()->MaxStrength,d,candidate.Fetch_ID());
+		if (rank==-1) return false;
+		const double h=rank>=0 ? double(rank) : (data.flags&YR_PATROL_LOWEST) ? candidate.HealthRatio : 0.;
 		const Patient item{&candidate,h,d,candidate.Fetch_ID()};
 		auto* pos=std::lower_bound(shortlist,shortlist+count,item,less);
 		if (pos==shortlist+64 || (pos!=shortlist+count && pos->unit==&candidate)) return false;
@@ -415,6 +539,7 @@ bool RepairPatrol(TechnoClass& member, TechnoClass& parent, const YR_UnitSpawnV1
 	if (member.CurrentMission!=MISSION_ATTACK) member.QueueMission(MISSION_ATTACK,false);
 	return true;
 }
+#include "patient_round.inc"
 bool MemberTick(TechnoClass& member)
 {
 	auto* parent=Parent(member);
@@ -423,9 +548,21 @@ bool MemberTick(TechnoClass& member)
 	const auto& data=plan->data;
 	const int index=member.SpawnSlot&SlotMask;
 	const bool rider=(member.SpawnSlot&InitialMember)!=0;
-	if (rider ? data.kind!=YR_SPAWN_SQUAD : (unsigned(index)>=data.count || plan->slots[index]!=member.Techno_Type_Class()))
+	if (rider ? data.kind!=YR_SPAWN_SQUAD : (unsigned(index)>=data.count || plan->slots[index]!=member.Techno_Type_Class())) {
+		// A converted member survives. Release its original slot before
+		// clearing the parent ID, or replacement is blocked permanently.
+		if (data.kind==YR_SPAWN_SQUAD && !rider && unsigned(index)<data.count) {
+			MemberRemoved(member);
+			member.SpawnParent=member.SpawnSlot=-1;
+			return false;
+		}
 		return Withdraw(member,false);
+	}
 	if (member.House!=parent->House) {
+		if (data.kind==YR_SPAWN_PATROL) {
+			MemberRemoved(member);
+			return Withdraw(member,true);
+		}
 		if (data.kind==YR_SPAWN_HUB && !(data.flags&(YR_SPAWN_DETACH|YR_SPAWN_DESTROY))) {
 			if (parent->House) member.Captured(parent->House,true);
 			return false;
@@ -451,10 +588,16 @@ bool MemberTick(TechnoClass& member)
 		return Withdraw(member,true);
 	}
 	if (!(data.flags&YR_SPAWN_CONTROL) || !member.Is_Foot() || member.Is_Immobilized() ||
-		member.MissionQueue!=MISSION_NONE || (unsigned(Frame)+unsigned(member.Fetch_ID()))%15) return false;
+		member.MissionQueue!=MISSION_NONE) return false;
+	const bool due=(unsigned(Frame)+unsigned(member.Fetch_ID()))%15==0;
+	if (data.kind==YR_SPAWN_PATROL) {
+		if (!B3::Choice(YR_DECIDE_PATROL_DUE,parent->Techno_Type_Class()->Name(),
+			member.Fetch_ID(),Frame,due,0,1,index,parent->Fetch_ID())) return false;
+	} else if (!due) return false;
 	const int distance=member.Planar_Distance(parent);
 	if (data.kind==YR_SPAWN_SQUAD) {
-		if (member.CurrentMission==MISSION_ENTER || member.CurrentMission==MISSION_CAPTURE) return false;
+		if (member.CurrentMission==MISSION_ENTER || member.CurrentMission==MISSION_CAPTURE ||
+			member.CurrentMission==MISSION_EATEN) return false;
 		const auto* cfg=Traits(member.Techno_Type_Class()->Name());
 		const unsigned flags=cfg ? cfg->flags : 0;
 		const int radius=cfg ? std::clamp(cfg->follow_cells,0,512) : 3;
@@ -482,14 +625,23 @@ bool MemberTick(TechnoClass& member)
 		}
 		return false;
 	}
-	if (distance>data.chase*CELL_LEPTON) {
+	const int native=distance>data.chase*CELL_LEPTON ? 1 :
+		data.kind==YR_SPAWN_PATROL && distance<=data.radius*CELL_LEPTON ? 2 : 0;
+	const int action=data.kind==YR_SPAWN_PATROL ? B3::Choice(YR_DECIDE_PATROL,
+		parent->Techno_Type_Class()->Name(),member.Fetch_ID(),Frame,native,0,2,
+		distance,data.radius*CELL_LEPTON,data.chase*CELL_LEPTON) : native;
+	if (action==1) {
 		member.Assign_Target(nullptr);
 		auto* destination=parent->Get_Cell_Ptr();
 		if (destination && static_cast<FootClass&>(member).NavCom!=destination) {
 			member.Assign_Destination(destination,true);
 			member.QueueMission(MISSION_MOVE,false);
 		}
-	} else if (data.kind==YR_SPAWN_PATROL && distance<=data.radius*CELL_LEPTON &&
+	} else if (action==2 && (plan->repairSlots&(1ull<<index)) && PatientPlanner() &&
+			(RepairWeapon(member,0) || RepairWeapon(member,1))) {
+		// The parent owns the ordered repair round, even when no target was found.
+		return false;
+	} else if (action==2 &&
 			!RepairPatrol(member,*parent,data) && member.CurrentMission==MISSION_GUARD)
 		member.QueueMission(MISSION_GUARD_AREA,false);
 	return false;
@@ -557,6 +709,22 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 	const bool emptyOnly=reward && reward->empty_only;
 	const auto* type=plan.slots[slot];
 	const auto& data=plan.data;
+	if (data.kind==YR_SPAWN_SQUAD && type->BuildLimit>0) {
+		const int key=type->Fetch_Heap_ID();
+		const auto& h=*parent.House;
+		int64_t owned=0;
+		switch (type->Fetch_RTTI()) {
+			case RTTI_BUILDINGTYPE: owned=h.BQuantity.Peek(key); break;
+			case RTTI_INFANTRYTYPE:
+				owned=h.IQuantity.Peek(key);
+				if (type->UndeploysInto) owned+=h.UQuantity.Peek(type->UndeploysInto->Fetch_Heap_ID());
+				break;
+			case RTTI_UNITTYPE: owned=h.UQuantity.Peek(key); break;
+			case RTTI_AIRCRAFTTYPE: owned=h.AQuantity.Peek(key); break;
+			default: break;
+		}
+		if (owned>=type->BuildLimit) return false;
+	}
 	const auto* b=type->Fetch_RTTI()==RTTI_BUILDINGTYPE ? static_cast<const BuildingTypeClass*>(type) : nullptr;
 	const bool air=type->Fetch_RTTI()==RTTI_AIRCRAFTTYPE;
 	const auto speed=air || (b && type->Speed!=SPEED_FLOAT) ? SPEED_TRACK : type->Speed;
@@ -590,14 +758,23 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 	Coord position=Map[loc].Center_Coord();
 	if (type->Fetch_RTTI()==RTTI_INFANTRYTYPE) position=Map[loc].Closest_Free_Spot(position);
 	if (position==COORD_NONE) return false;
+	using YR::Common::Combat::Engine::Identity;
+	const Identity root(&parent);
 	auto* created=static_cast<TechnoClass*>(type->Create_One_Of(parent.House));
 	if (!created) return false;
+	const Identity born(created);
+	if (!root.Matches(&parent)) { created->Delete_Me(); return false; }
+	const auto live=[&] { return root.Matches(&parent) && born.Matches(created); };
 	created->SpawnRounds=-1; // a generated member cannot recursively found another roster
 	if (reward) {
-		if (type->MaxStrength>0)
-			created->Strength=created->EstimatedHealth=gift_health(type->MaxStrength,parent.Strength,
+		if (type->MaxStrength>0) {
+			const int hp=gift_health(type->MaxStrength,parent.Strength,
 				parent.Techno_Type_Class()->MaxStrength,(data.flags&YR_GIFT_HP)!=0,
 				reward->health_number,reward->health_fraction);
+			created->Strength=created->EstimatedHealth=B3::Choice(YR_DECIDE_HEALTH,
+				parent.Techno_Type_Class()->Name(),parent.Fetch_ID(),Frame,hp,1,type->MaxStrength,
+				parent.Strength,parent.Techno_Type_Class()->MaxStrength,type->MaxStrength);
+		}
 		if ((data.flags&YR_GIFT_EXPERIENCE) && type->IsTrainable) created->Veterancy=parent.Veterancy;
 		if ((data.flags&YR_GIFT_AMMO) && type->MaxAmmo>0)
 			created->Ammo=parent.Techno_Type_Class()->MaxAmmo>0 ? std::clamp(parent.Ammo,0,type->MaxAmmo) : 0;
@@ -615,16 +792,41 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 			parent.CurrentMission==MISSION_SLEEP)) task=parent.CurrentMission;
 	}
 	created->QueueMission(task,false);
-	if (!created->Unlimbo(position,transform ? parent.PrimaryFacing.Current().As_Dir256() : DIR_N)) {
+	if (!live()) return false;
+	const bool inserted=created->Unlimbo(position,transform ? parent.PrimaryFacing.Current().As_Dir256() : DIR_N);
+	if (!born.Matches(created)) return false;
+	if (!inserted) {
 		created->Delete_Me();
 		return false;
 	}
+	if (!root.Matches(&parent)) return false;
 	if (transform) {
+		auto body=parent.PrimaryFacing.Current(),turret=parent.SecondaryFacing.Current();
+		if (parent.Is_Foot())
+			if (auto* jet=JumpjetLocomotionClass::From(static_cast<FootClass&>(parent).Locomotion))
+				body=turret=jet->Body_Angle();
+		created->PrimaryFacing.Set(body);
+		created->SecondaryFacing.Set(turret);
+		if (created->Is_Foot())
+			if (auto* jet=JumpjetLocomotionClass::From(static_cast<FootClass*>(created)->Locomotion))
+				jet->Set_Body_Angle(body);
 		created->Group=parent.Group;
 		if (parent.Is_Foot() && created->Is_Foot()) {
 			auto* team=static_cast<FootClass&>(parent).Team;
 			if (team) team->Add(static_cast<FootClass*>(created));
+			if (!live()) return false;
 		}
+	}
+	if (reward && parent.Is_Foot() && created->Is_Foot()) {
+		AbstractClass* goal=static_cast<FootClass&>(parent).NavCom;
+		if (goal && goal!=&parent && goal!=created) {
+			created->Assign_Destination(goal,true);
+			if (!live()) return false;
+			if (!forced && parent.CurrentMission==MISSION_MOVE) created->QueueMission(MISSION_MOVE,false);
+			if (!live()) return false;
+		}
+		AbstractClass* focus=parent.ArchiveTarget;
+		if (focus && focus!=&parent && focus!=created) created->Assign_Archive_Target(focus);
 	}
 	if (placed) *placed=created;
 	if (data.kind!=YR_SPAWN_GIFT) {
@@ -642,11 +844,15 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 			const int error=created->GetFireErrorWithoutRange(parent.TarCom,which);
 			if (error==FIRE_OK || error==FIRE_REARM) {
 				created->Assign_Target(parent.TarCom);
-				if (!forced) created->QueueMission(MISSION_ATTACK,false);
+				if (!live()) return false;
+				if (!forced && parent.CurrentMission!=MISSION_MOVE) created->QueueMission(MISSION_ATTACK,false);
 			}
 		}
 	}
-	return true;
+	if (!live()) return false;
+	if (reward && parent.IsSelected && created->House && created->House->Is_Player_Control() &&
+		!created->IsSelected && created->CanBeSelectedNow()) created->Select();
+	return live();
 }
 static void InheritPassengers(TechnoClass& source,TechnoClass& child)
 {
@@ -709,16 +915,27 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 	const auto& gift=it->second;
 	const auto& data=gift.data;
 	const auto& cfg=gift.rules;
-	if (bool(data.flags&YR_GIFT_DEATH)!=dying) return false;
-	if ((data.flags&YR_GIFT_MARKED) && !GiftMarked(actor)) return false;
-	if (data.maximum>=0 && actor.SpawnRounds>=data.maximum) return false;
+	if (actor.SpawnRounds<0 || (data.maximum>=0 && actor.SpawnRounds>=data.maximum)) return false;
+	const bool marked=(data.flags&YR_GIFT_MARKED) && GiftMarked(actor);
+	const bool armed=bool(data.flags&YR_GIFT_DEATH)==dying && (!(data.flags&YR_GIFT_MARKED) || marked);
+	if (!B3::Choice(YR_DECIDE_GIFT_GATE,type->Name(),actor.Fetch_ID(),Frame,armed,0,1,
+		dying,marked,actor.SpawnRounds,data.maximum,actor.HealthRatio)) return false;
+	const auto wait=[&](int fallback) {
+		const int sample=cfg.latest ? Random_Pick(cfg.earliest,cfg.latest) : fallback;
+		return B3::Choice(YR_DECIDE_GIFT_WAIT,type->Name(),actor.Fetch_ID(),Frame,sample,0,INT_MAX,
+			cfg.earliest,cfg.latest,data.delay,actor.SpawnRounds);
+	};
 	// A root never needs a membership index. Its saved SpawnSlot is the
 	// gift countdown, independent of the roster's replacement deadline.
 	if (!dying) {
-		if (actor.SpawnSlot<0) actor.SpawnSlot=cfg.latest ? Random_Pick(cfg.earliest,cfg.latest) : data.delay;
+		if (actor.SpawnSlot<0) actor.SpawnSlot=wait(data.delay);
 		else if (actor.SpawnSlot>0) --actor.SpawnSlot;
-		if (actor.SpawnSlot>0 || (data.health>0 && actor.HealthRatio>data.health)) return false;
-	} else actor.SpawnRounds=-1; // protect the death callback from nested damage
+		if (actor.SpawnSlot>0) return false;
+	}
+	const bool due=dying || !(data.health>0 && actor.HealthRatio>data.health);
+	if (!B3::Choice(YR_DECIDE_GIFT,type->Name(),actor.Fetch_ID(),Frame,due,0,1,
+		dying,marked,actor.SpawnRounds,data.maximum,actor.HealthRatio)) return false;
+	if (dying) actor.SpawnRounds=-1; // consume before nested damage
 	bool produced=false;
 	const YR::Common::Combat::Engine::Identity box(&actor);
 	const unsigned count=cfg.draws ? unsigned(cfg.draws) : data.count;
@@ -726,13 +943,20 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 	// rebuilding a weight table for every box and every copy.
 	for (unsigned i=0;i<count;++i) {
 		unsigned slot=i;
+		double ticket=-1.;
 		if (cfg.draws) {
-			const double ticket=Random_Double(0.,1.);
+			ticket=Random_Double(0.,1.);
 			slot=unsigned(std::upper_bound(cfg.cumulative,cfg.cumulative+data.count-1,ticket)-cfg.cumulative);
 		}
+		const int selected=B3::Choice(YR_DECIDE_DRAW,type->Name(),actor.Fetch_ID(),Frame,
+			int(slot),-1,int(data.count)-1,int(i),int(data.count),int(slot),level+1,ticket);
+		if (selected<0) continue;
+		slot=unsigned(selected);
 		if (cfg.chance[slot]<=0. || (cfg.chance[slot]<1. && Random_Double(0.,1.)>=cfg.chance[slot])) continue;
 		TechnoClass* child{};
-		if (!Place(actor,gift,slot,&cfg,&child)) continue;
+		const bool ok=Place(actor,gift,slot,&cfg,&child);
+		if (!box.Matches(&actor)) return true;
+		if (!ok) continue;
 		const YR::Common::Combat::Engine::Identity placed(child);
 		const auto alive=[&] { return placed.Matches(child) && child->IsActive && child->Strength>0; };
 		if (data.flags&YR_GIFT_PASSENGERS) InheritPassengers(actor,*child);
@@ -785,7 +1009,7 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 		}
 		return Withdraw(actor,true);
 	}
-	actor.SpawnSlot=cfg.latest ? Random_Pick(cfg.earliest,cfg.latest) : (std::max)(1,data.delay);
+	actor.SpawnSlot=wait((std::max)(1,data.delay));
 	return false;
 }
 }
@@ -854,8 +1078,18 @@ void DrawHubs(HubStatus status,HubLink link)
         }
     }
 }
-void ClearHubTimers() { slingIndex.Clear(); hubTimers.clear(); hubRespawnTotals.clear(); hubSites.clear(); hubVisuals.clear(); ClearDraft(); ClearDeployMarkers(); }
+#include "unit_auto_death.inc"
+#include "unit_parts.inc"
+#include "carrier_deck.inc"
+void ClearHubTimers() { Deck::Clear(); Parts::live.clear(); Hull::Clear(); Death::Clear(); slingIndex.Clear(); patrolTimers.clear(); hubTimers.clear(); hubRespawnTotals.clear(); hubSites.clear(); hubVisuals.clear(); ClearDraft(); ClearDeployMarkers(); }
 void ResetTypes() {
+	FlightPath::flights.clear();
+	Hull::Clear(); Hull::specs.clear();
+	AdvancedDrive::types.clear();
+	Deck::Clear(); Deck::plans.clear();
+	Parts::live.clear(); Parts::plans.clear(); Parts::levels.clear();
+	Death::types.clear(); Death::hidden.clear();
+	Death::overrideReady=B3::ResetDeathOverride(true);
 	ClearDraft();
 	slingIndex.Clear();
 	initialLifts.clear();
@@ -868,7 +1102,7 @@ void ResetTypes() {
 void TransferFeedback(TechnoClass& unit,bool receive)
 {
 	const auto& rules=feedback[receive];
-	if (rules.empty()) return;
+	if (rules.empty() || !RulesActive()) return;
 	const auto row=rules.find(unit.Techno_Type_Class());
 	if (row==rules.end()) return;
 	const auto where=unit.Center_Coord();
@@ -913,6 +1147,15 @@ void RefreshPayloadIndex(const UnitClass& carrier)
 }
 void RebuildPayloadIndex()
 {
+	Hull::Clear();
+	// After swizzling the object IDs are final. One rebuild only for games with hulls.
+	if (!Hull::specs.empty() && RulesActive())
+		for (int i=0;i<::Units.Count();++i)
+			if (auto* unit=::Units[i]) Hull::Place(*unit);
+	Death::Clear();
+	if (!Death::types.empty() && RulesActive())
+		for (int i=0;i<Technos.Count();++i)
+			if (auto* unit=Technos[i];unit && unit->AutoDeathType>=0 && unit->IsInLimbo) HiddenDeath(*unit);
 	slingIndex.Clear();
 	if (slingOptions.empty() || !RulesActive()) return;
 	// Once after successful reference restoration: saved links require all loaded units;
@@ -1078,6 +1321,153 @@ static int SquadRoster(TechnoClass& root,int (&ids)[RosterLimit])
 	}
 	return count;
 }
+// Snapshot only this roster. A member can leave the squad during a
+// boarding callback. Never cache a raw member pointer across that call.
+static int ControlledRoster(TechnoClass& leader,int (&ids)[RosterLimit])
+{
+	if (leader.SquadHead<0 || leader.SpawnParent>=0 || !RulesActive()) return 0;
+	auto* plan=Find(leader);
+	return plan && plan->data.kind==YR_SPAWN_SQUAD && (plan->data.flags&YR_SPAWN_CONTROL) ?
+		SquadRoster(leader,ids) : 0;
+}
+// Called only by the synchronized mission handler. Do not enqueue any
+// additional local events. Native arrival and grinder rules decide each result.
+void SquadRecycle(TechnoClass& leader,BuildingClass* grinder)
+{
+	if (!grinder || !grinder->Class || !grinder->Class->Grinding || !grinder->IsActive ||
+		grinder->IsInLimbo || grinder->Strength<=0 || !leader.House || leader.IsInLimbo) return;
+	int ids[RosterLimit];
+	const int count=ControlledRoster(leader,ids);
+	using YR::Common::Combat::Engine::Identity;
+	const Identity root(&leader),site(grinder);
+	for (int i=0;i<count;++i) {
+		if (!root.Matches(&leader) || !site.Matches(grinder)) return;
+		auto* member=LinkedMember(leader,ids[i]);
+		if (!member || !member->Is_Foot() || member->House!=leader.House || member->IsInLimbo ||
+			member->IsInTransport || !member->IsActive || member->Strength<=0) continue;
+		const Identity entry(member);
+		auto valid=[&] { return root.Matches(&leader) && site.Matches(grinder) && entry.Matches(member); };
+		member->QueueMission(MISSION_EATEN,false);
+		if (!valid()) continue;
+		member->Assign_Target(nullptr);
+		if (valid()) member->Assign_Destination(grinder,true);
+	}
+}
+static bool Inside(const TechnoClass& person,const TechnoClass& host,bool garrison)
+{
+	if (!garrison) {
+		auto* p=host.Cargo.Attached_Object();
+		for (int n=host.Cargo.How_Many();n>0 && p;--n,p=static_cast<FootClass*>(p->Next))
+			if (p==&person) return true;
+		return false;
+	}
+	const auto& seats=static_cast<const BuildingClass&>(host).Occupants;
+	for (int i=0;i<seats.Count();++i) if (seats[i]==&person) return true;
+	return false;
+}
+bool SquadFits(TechnoClass& leader,const TechnoClass& host,bool garrison)
+{
+	int ids[RosterLimit];
+	const int count=ControlledRoster(leader,ids);
+	if (!count) return true;
+	const auto* type=host.TClass;
+	if (!type || !host.IsActive || host.IsInLimbo || host.Strength<=0 || !leader.House) return false;
+	const auto* site=host.Fetch_RTTI()==RTTI_BUILDING ? static_cast<const BuildingClass*>(&host) : nullptr;
+	if (garrison && !site) return false;
+	if (!garrison && site && site->Class->Tunnel.ID) return true; // shared tunnel cargo is not a squad hold
+	const bool size=!garrison && host.Fetch_RTTI()==RTTI_UNIT && type->PassengersBySize;
+	const int limit=garrison ? site->Class->MaxNumberOccupants : type->MaxPassengers;
+	double used=garrison ? site->GetOccupantCount() : size ? host.Cargo.GetTotalSize() : host.Cargo.How_Many();
+	const auto fits=[&](TechnoClass& actor) {
+		if (&actor==&host || !actor.Is_Foot() || !actor.TClass) return false;
+		if (Inside(actor,host,garrison)) return true;
+		if (actor.IsInLimbo || actor.Transporter || actor.IsInTransport || actor.In_Air()) return false;
+		if (garrison) {
+			if (actor.Fetch_RTTI()!=RTTI_INFANTRY || !static_cast<InfantryClass&>(actor).Class->Occupier) return false;
+			// The caller already checked the leader. Followers have a
+			// SpawnParent, so their native eligibility check cannot recurse.
+			if (&actor!=&leader && !site->CanBeOccupiedBy(static_cast<InfantryClass*>(&actor))) return false;
+		} else {
+			if (actor.Fetch_RTTI()!=RTTI_UNIT && actor.Fetch_RTTI()!=RTTI_INFANTRY) return false;
+			if (site && !(actor.Fetch_RTTI()==RTTI_UNIT ? site->Class->UnitAbsorb : site->Class->InfantryAbsorb)) return false;
+			if (!type->Has_Room(host.Cargo,actor.TClass)) return false;
+		}
+		used+=size ? actor.TClass->Size : 1.;
+		return used<=limit;
+	};
+	if (!fits(leader)) return false;
+	for (int i=0;i<count;++i) {
+		auto* member=LinkedMember(leader,ids[i]);
+		if (!member || !fits(*member)) return false;
+	}
+	return true;
+}
+void SquadEntered(TechnoClass& leader,TechnoClass& host,bool garrison)
+{
+	int ids[RosterLimit];
+	const int count=ControlledRoster(leader,ids);
+	if (!count || !Inside(leader,host,garrison)) return;
+	auto* site=host.Fetch_RTTI()==RTTI_BUILDING ? static_cast<BuildingClass*>(&host) : nullptr;
+	if (site && !garrison && site->Class->Tunnel.ID) return;
+	using YR::Common::Combat::Engine::Identity;
+	const Identity root(&leader),target(&host);
+	for (int i=0;i<count;++i) {
+		if (!root.Matches(&leader) || !target.Matches(&host) || !host.IsActive ||
+			host.IsInLimbo || host.Strength<=0 || !Inside(leader,host,garrison)) return;
+		auto* p=LinkedMember(leader,ids[i]);
+		if (!p || p==&host || !p->Is_Foot() || p->House!=leader.House || !p->IsActive ||
+			p->Strength<=0 || p->IsInLimbo || p->Transporter || p->IsInTransport || Inside(*p,host,garrison)) continue;
+		if (garrison) {
+			if (site && p->Fetch_RTTI()==RTTI_INFANTRY) {
+				auto* inf=static_cast<InfantryClass*>(p);
+				if (inf->Class->Occupier && site->CanBeOccupiedBy(inf)) inf->FUN_00522910(site);
+			}
+			continue;
+		}
+		auto& rider=*static_cast<FootClass*>(p);
+		const Identity entry(p);
+		const auto valid=[&] { return root.Matches(&leader) && target.Matches(&host) && entry.Matches(p); };
+		if (rider.Transmit_Message(RADIO_CAN_LOAD,&host)!=RADIO_ROGER || !valid() ||
+			rider.House!=leader.House || rider.IsInLimbo || rider.Transporter ||
+			!YR::Game::PassengerLimbo::Enter(rider) || !valid()) continue;
+		rider.ArchiveTarget=nullptr;
+		rider.IsOnBridge=false;
+		rider.MissionAccumulateTime=0;
+		rider.sub_70DE00(0);
+		rider.SetCurrentWeaponStage(0);
+		if (site) {
+			if (rider.Fetch_RTTI()==RTTI_INFANTRY) {
+				auto& inf=static_cast<InfantryClass&>(rider);
+				inf.Absorbed=true;
+				if (site->IsAbsorbAllowed() && inf.CountedAsOwnedSpecial) {
+					--inf.House->CurInfantry;
+					inf.CountedAsOwnedSpecial=false;
+				}
+			}
+			site->Absorb_Passenger(&rider);
+			if (valid() && site->Class->ExtraPower>0) site->House->RecalcPower=true;
+		} else {
+			rider.Transporter=&host;
+			rider.IsInTransport=true;
+			host.AddPassenger(&rider);
+			if (!valid()) continue;
+			if (host.TClass->OpenTopped) host.EnteredOpenTopped(&rider);
+			if (!valid()) continue;
+			if (rider.TClass->OpenTopped) rider.SetTargetForPassengers(nullptr);
+		}
+		if (valid()) rider.Hidden();
+	}
+}
+bool MemberSelectionBlocked(const TechnoClass& actor)
+{
+	if (actor.SpawnParent<0 || (actor.SpawnSlot&InitialMember) || !RulesActive()) return false;
+	auto* parent=Parent(actor);
+	if (!parent || !parent->IsActive || parent->Strength<=0 || parent->House!=actor.House) return false;
+	const auto* plan=Find(*parent);
+	if (!plan || plan->data.kind!=YR_SPAWN_SQUAD || !(plan->data.flags&YR_SPAWN_CONTROL)) return false;
+	const auto* traits=actor.TClass ? Traits(actor.TClass->Name()) : nullptr;
+	return !traits || !(traits->flags&YR_SQUAD_SELECTABLE);
+}
 void SelectSquad(TechnoClass& actor)
 {
 	static bool selecting=false;
@@ -1100,11 +1490,23 @@ void SelectSquad(TechnoClass& actor)
 	}
 	selecting=false;
 }
+static int SquadRefillDelay(const Plan& plan,unsigned slot)
+{
+	if (!(plan.data.flags&YR_SPAWN_CONTROL)) return -1;
+	const auto* cfg=Traits(plan.slots[slot]->Name());
+	return cfg && cfg->replace_delay>=0 ? cfg->replace_delay : plan.data.respawn;
+}
 static void Succeed(TechnoClass& leader)
 {
 	auto* plan=Find(leader);
-	if (!plan || leader.SpawnDelay==Disbanded || !(plan->data.flags&YR_SQUAD_SUCCESSOR) ||
+	if (!plan || plan->data.kind!=YR_SPAWN_SQUAD || leader.SpawnDelay==Disbanded ||
+		!(plan->data.flags&YR_SPAWN_CONTROL) || !(plan->data.flags&YR_SQUAD_SUCCESSOR) ||
 		(plan->data.flags&YR_SPAWN_REMOVE)) return;
+	if (leader.SquadPlan>=0 && !(plan->data.flags&YR_SQUAD_INHERIT_REFILL)) {
+		const auto own=plans.find(leader.TClass);
+		if (own==plans.end() || own->second.data.kind!=YR_SPAWN_SQUAD ||
+			!(own->second.data.flags&YR_SQUAD_SUCCESSOR)) return;
+	}
 	int ids[RosterLimit];
 	const int count=SquadRoster(leader,ids);
 	// Generated members are prepended after initial cargo. Only those
@@ -1117,10 +1519,19 @@ static void Succeed(TechnoClass& leader)
 	if (!n) return;
 	auto* heir=LinkedMember(leader,eligible[Random_Pick(0,n-1)]);
 	if (!heir) return;
+	const unsigned slot=unsigned(heir->SpawnSlot)&SlotMask;
+	if (slot>=plan->data.count) return;
 	heir->SquadPlan=leader.SquadPlan>=0 ? leader.SquadPlan : SquadKey(*leader.TClass);
 	heir->SpawnParent=heir->SpawnSlot=heir->SquadNext=-1;
 	heir->SpawnMask=leader.SpawnMask;
 	heir->SpawnDelay=leader.SpawnDelay;
+	if (plan->data.flags&YR_SQUAD_INHERIT_REFILL) {
+		const int delay=SquadRefillDelay(*plan,slot);
+		if (delay>=0) {
+			if (heir->SpawnMask==(~0ull>>(64-plan->data.count))) heir->SpawnDelay=delay;
+			heir->SpawnMask&=~(1ull<<slot);
+		}
+	}
 	heir->SquadHead=-1;
 	for (int i=count-1;i>=0;--i) {
 		auto* member=LinkedMember(leader,ids[i]);
@@ -1133,16 +1544,63 @@ static void Succeed(TechnoClass& leader)
 }
 void OnDestroyed(TechnoClass& actor)
 {
+	const YR::Common::Combat::Engine::Identity root(&actor);
+	Deck::Release(actor,true);
+	if (!root.Matches(&actor)) return;
+	Parts::Release(actor,true);
+	if (!root.Matches(&actor)) return;
 	if (actor.SquadHead>=0 && RulesActive()) Succeed(actor);
 	if ((gifts[0].empty() && gifts[1].empty()) || !RulesActive() || actor.SpawnRounds<0 ||
 		actor.SpawnParent>=0 || !actor.House || !actor.IsActive || actor.IsInLimbo) return;
 	GiftTick(actor,true);
 }
+static bool BindSling(const TechnoTypeClass& type,const YR_SidebarConfigV2& config,bool lift) {
+    YR_SlingPlanV1 p{};
+    if (!B3::Bind(YR_PLAN_SLING,config,type.Name(),p) || (p.verified|p.destroy)>1 ||
+        p.forward< -32767 || p.forward>32767 || p.lateral< -32767 || p.lateral>32767 ||
+        p.height< -32767 || p.height>32767 || p.shield< -1 || p.shield>1 ||
+        p.armed< -1 || p.armed>1 || p.sync< -1 || p.sync>1 ||
+        p.slot< -1 || p.slot>=TechnoTypeClass::MAX_WEAPONS || !B3::Text(p.weapon) || !B3::Text(p.payload))
+        return false;
+    SlingOptions opts{};
+    opts.shield=static_cast<signed char>(p.shield);
+    opts.armed=static_cast<signed char>(p.armed);
+    opts.sync=static_cast<signed char>(p.sync);
+    opts.slot=p.slot;
+    if (*p.weapon) {
+        const int id=int(WeaponTypeClass::From_Name(p.weapon));
+        if (unsigned(id)>=unsigned(Weapons.Count()) || !Weapons[id]) return false;
+        auto& def=slingWeapons[&type];
+        if (auto* primary=type.GetWeapon(0)) def=*primary;
+        def.Weapon=Weapons[id];
+        opts.slot=0;
+    } else if (p.slot>=0) {
+        const auto* data=type.GetWeapon(p.slot);
+        if (!data || !data->Weapon) opts.slot=-1;
+    }
+    if (lift) {
+        opts.forward=p.forward; opts.lateral=p.lateral; opts.height=p.height;
+        opts.verified=p.verified!=0; opts.destroy=p.destroy!=0;
+        if (*p.payload) initialLifts.emplace(&type,p.payload);
+    }
+    slingOptions.emplace(&type,opts);
+    return true;
+}
 void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 {
 	const auto* api=Units::Policy();
-	if (!api || !api->spawn) return;
+	if (!api) return;
+	// Lift policy is independent of the optional spawn provider. Rebinding
+	// a type must also release its previous named weapon and launch data.
+	if (type.Fetch_RTTI()==RTTI_UNITTYPE) {
+		slingOptions.erase(&type);
+		slingWeapons.erase(&type);
+		initialLifts.erase(&type);
+	}
 	hubBarOffsets.erase(&type);
+	feedback[0].erase(&type); feedback[1].erase(&type);
+	gifts[0].erase(&type); gifts[1].erase(&type);
+	plans.erase(&type); squadTypes.erase(SquadKey(type));
 	if (config.read && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
 		char text[96]{};
 		const bool found=config.read(config.context,YR_INI_MAP,type.Name(),"DefenseHub.RespawnBar.Offset",text,sizeof text) ||
@@ -1166,7 +1624,9 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 	}
 	const auto* trait=api->traits ? api->traits(type.Name(),sizeof(YR_UnitTraitsV1)) : nullptr;
 	Sea::Bind(type,config,trait && (trait->flags&YR_DIVE_ENABLE) ? trait->dive_depth : -1);
-	if (config.read && type.Fetch_RTTI()==RTTI_UNITTYPE) {
+	const bool sling=type.Fetch_RTTI()==RTTI_UNITTYPE &&
+		BindSling(type,config,trait && (trait->flags&YR_LIFT_ENABLE));
+	if (!sling && config.read && type.Fetch_RTTI()==RTTI_UNITTYPE) {
 		char raw[128]{};
 		auto read=[&](const char* key) {
 			raw[0]=0;
@@ -1218,11 +1678,18 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 				return *text && _stricmp(text,"none") && _stricmp(text,"<none>");
 			};
 			Feedback fx;
-			if (read(anim)) fx.animation=int(AnimTypeClass::From_Name(text));
-			if (read(sound)) fx.sound=VocClass::FindIndex(text);
+			YR_TransferPlanV1 plan{};
+			if (B3::Bind(receive ? YR_PLAN_TRANSFER_RECEIVE : YR_PLAN_TRANSFER_SEND,config,
+				type.Name(),plan) && B3::Text(plan.animation) && B3::Text(plan.sound)) {
+				if (*plan.animation) fx.animation=int(AnimTypeClass::From_Name(plan.animation));
+				if (*plan.sound) fx.sound=VocClass::FindIndex(plan.sound);
+			} else {
+				if (read(anim)) fx.animation=int(AnimTypeClass::From_Name(text));
+				if (read(sound)) fx.sound=VocClass::FindIndex(text);
+			}
 			if (fx.animation>=0 || fx.sound>=0) feedback[receive][&type]=fx;
 		};
-		if (trait->flags&YR_LIFT_ENABLE) {
+		if (!sling && (trait->flags&YR_LIFT_ENABLE)) {
 			char id[128]{};
 			auto read=[&](const char* key) {
 				id[0]=0;
@@ -1248,6 +1715,12 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 		if (trait->flags&YR_CONTROL_RECEIVE) bind(true,"MindControl.Transfer.Anim","MindControl.Transfer.Sound");
 	}
 	names.emplace(type.Name(),&type);
+	Death::Bind(type,config);
+	FlightPath::Bind(type,config);
+	Hull::Bind(type,config);
+	AdvancedDrive::Bind(type,config);
+	Parts::Bind(type,config);
+	Deck::Bind(type,config);
 	if (api->gift) {
 		for (int level=0;level<2;++level) {
 			const auto* gate=reinterpret_cast<const YR_UnitGiftGateV1*>(
@@ -1288,6 +1761,7 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 			gift.data=cfg->plan;
 		}
 	}
+	if (!api->spawn) return;
 	const auto* spec=api->spawn(type.Name(),sizeof(YR_UnitSpawnV1));
 	if (!spec || !spec->count || spec->count>64 || !spec->kind || spec->kind>=YR_SPAWN_GIFT ||
 		spec->radius<0 || spec->radius>40 || spec->chase<0 || spec->chase>40 ||
@@ -1301,17 +1775,60 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 	bound.display.thickness=std::clamp(bound.display.thickness,1,32);
 	bound.display.height=std::clamp(bound.display.height,-1,1024);
 	bound.display.peak=std::clamp(bound.display.peak,5,95);
-	if (spec->kind==YR_SPAWN_SQUAD && config.read) {
-		char id[128]{};
-		const char* key="Squad.LeaderAnim";
-		if (config.read(config.context,YR_INI_MAP,type.Name(),key,id,sizeof id) ||
-			config.read(config.context,YR_INI_RULES,type.Name(),key,id,sizeof id)) {
-			id[sizeof id-1]=0;
-			if (*id && _stricmp(id,"none") && _stricmp(id,"<none>")) bound.marker=int(AnimTypeClass::From_Name(id));
+	if (spec->kind==YR_SPAWN_SQUAD) {
+		YR_TransferPlanV1 marker{};
+		const bool handled=B3::Bind(YR_PLAN_SQUAD_MARKER,config,type.Name(),marker) &&
+			B3::SquadMarker(marker,bound.marker,[](const char* name) {
+				const int id=int(AnimTypeClass::From_Name(name));
+				return unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id] ? id : -1;
+			});
+		if (!handled && config.read) {
+			char id[128]{};
+			const char* key="Squad.LeaderAnim";
+			if (config.read(config.context,YR_INI_MAP,type.Name(),key,id,sizeof id) ||
+				config.read(config.context,YR_INI_RULES,type.Name(),key,id,sizeof id)) {
+				id[sizeof id-1]=0;
+				if (*id && _stricmp(id,"none") && _stricmp(id,"<none>")) bound.marker=int(AnimTypeClass::From_Name(id));
+			}
 		}
 	}
 	if ((spec->kind==YR_SPAWN_SQUAD && (spec->flags&YR_SQUAD_SUCCESSOR)) || spec->kind==YR_SPAWN_HUB)
 		squadTypes.emplace(SquadKey(type),&type);
+}
+void ForgetPatrol(const TechnoClass& host)
+{
+	if (!patrolTimers.empty()) patrolTimers.erase(&host);
+}
+long SavePatrol(const TechnoClass& host,IStream* stream)
+{
+	const auto it=patrolTimers.find(&host);
+	uint64_t bits=it==patrolTimers.end() ? 0 : it->second.waiting;
+	ULONG n{};
+	if (!stream || stream->Write(&bits,sizeof bits,&n)!=S_OK || n!=sizeof bits) return STG_E_WRITEFAULT;
+	// Only pending patrol slots have deadlines, serialized in stable slot order.
+	for (;bits;bits&=bits-1) {
+		const auto& due=it->second.deadline[std::countr_zero(bits)];
+		if (stream->Write(&due,sizeof due,&n)!=S_OK || n!=sizeof due) return STG_E_WRITEFAULT;
+	}
+	return S_OK;
+}
+long LoadPatrol(const TechnoClass& host,IStream* stream)
+{
+	ForgetPatrol(host);
+	uint64_t bits{};
+	ULONG n{};
+	if (!stream || stream->Read(&bits,sizeof bits,&n)!=S_OK || n!=sizeof bits ||
+		(bits&host.SpawnMask)) return STG_E_INVALIDHEADER;
+	if (!bits) return S_OK;
+	HubTimers value{};
+	value.waiting=bits;
+	for (;bits;bits&=bits-1) {
+		auto& due=value.deadline[std::countr_zero(bits)];
+		if (stream->Read(&due,sizeof due,&n)!=S_OK || n!=sizeof due || due<0 || due>2ll*INT_MAX)
+			return STG_E_INVALIDHEADER;
+	}
+	try { patrolTimers.emplace(&host,value); } catch (...) { return E_OUTOFMEMORY; }
+	return S_OK;
 }
 void ForgetHub(const BuildingClass& host)
 {
@@ -1436,10 +1953,20 @@ static void RemoveMember(TechnoClass& member,int* knownLink)
 		if (auto* cfg=Traits(plan->source ? plan->source->Name() : parent->Techno_Type_Class()->Name()); cfg && cfg->sale_delay>=0)
 			delay=cfg->sale_delay;
 	} else if (plan->data.kind==YR_SPAWN_SQUAD) {
-		if (auto* cfg=Traits(plan->slots[index]->Name()); cfg && cfg->replace_delay>=-1)
-			delay=cfg->replace_delay;
+		if (parent->SquadPlan>=0 && !(plan->data.flags&YR_SQUAD_INHERIT_REFILL)) return;
+		delay=SquadRefillDelay(*plan,index);
 	}
 	if (delay<0) return;
+	if (plan->data.kind==YR_SPAWN_PATROL) {
+		const auto bit=1ull<<index;
+		if (!(parent->SpawnMask&bit)) return;
+		auto& timers=patrolTimers[parent];
+		timers.waiting|=bit;
+		timers.deadline[index]=int64_t(Frame)+delay;
+		if (parent->SpawnMask==(~0ull>>(64-plan->data.count)) || delay<parent->SpawnDelay) parent->SpawnDelay=delay;
+		parent->SpawnMask&=~bit;
+		return;
+	}
 	if (plan->data.kind==YR_SPAWN_HUB) {
 		if (auto* type=Traits(plan->slots[index]->Name());type && (type->flags&YR_HUB_NO_RESPAWN)) return;
 		auto& visual=hubVisuals[parent];
@@ -1462,18 +1989,30 @@ static void RemoveMember(TechnoClass& member,int* knownLink)
 }
 bool SpawnTick(TechnoClass& actor)
 {
+	if (Parts::Tick(actor) || Deck::Tick(actor)) return true;
 	if ((plans.empty() && gifts[0].empty() && gifts[1].empty()) || !RulesActive() || !actor.IsActive || actor.IsInLimbo || !actor.House ||
 		actor.Strength<=0 || actor.IsBeingWarpedOut()) return false;
 	if (actor.SpawnParent>=0) return MemberTick(actor);
-	if (actor.SpawnRounds<0 || actor.CurrentMission==MISSION_CONSTRUCTION ||
+	if ((actor.SpawnRounds<0 && actor.SquadPlan<0) || actor.CurrentMission==MISSION_CONSTRUCTION ||
 		actor.CurrentMission==MISSION_DECONSTRUCTION || actor.MissionQueue==MISSION_DECONSTRUCTION) return false;
-	if ((!gifts[0].empty() || !gifts[1].empty()) && GiftTick(actor)) return true;
+	if (actor.SpawnRounds>=0 && (!gifts[0].empty() || !gifts[1].empty()) && GiftTick(actor)) return true;
 	if (plans.empty()) return false;
 	auto* plan=Find(actor);
 	if (!plan) return false;
 	const auto& data=plan->data;
 	if (data.kind==YR_SPAWN_HUB) hubVisuals[&actor].id=actor.Fetch_ID();
 	if (SquadLostPower(actor,data)) return false;
+	if (data.kind==YR_SPAWN_PATROL && !Online(actor)) {
+		if (!(data.flags&YR_SPAWN_KEEP)) {
+			ForgetPatrol(actor);
+			// Each live member releases its own bit when withdrawn. Never
+			// reuse an occupied slot while its unit is still in transit.
+			actor.SpawnDelay=0;
+		}
+		return false;
+	}
+    if ((plan->repairSlots&actor.SpawnMask) && (data.flags&YR_SPAWN_CONTROL))
+        if (const auto* api=PatientPlanner()) RepairRound(actor,*plan,*api);
 	if (plan->marker>=0 && actor.SquadHead>=0 && !actor.SquadMarker &&
 		plan->marker<AnimTypes.Count() && AnimTypes[plan->marker]) {
 		if (auto* marker=new AnimClass(AnimTypes[plan->marker],actor.Center_Coord(),0,INT_MAX)) {
@@ -1483,6 +2022,7 @@ bool SpawnTick(TechnoClass& actor)
 		}
 	}
 	const auto mask=~0ull>>(64-data.count);
+	if (data.kind==YR_SPAWN_SQUAD && actor.SquadPlan>=0 && !(data.flags&YR_SQUAD_INHERIT_REFILL)) return false;
 	if ((actor.SpawnMask&mask)==mask ||
 		((data.flags&YR_SPAWN_POWERED) && !Online(actor))) return false;
 	if (actor.SpawnDelay<0) actor.SpawnDelay=data.kind==YR_SPAWN_HUB && hubSites.contains(&actor) ? 0 : data.delay;
@@ -1490,9 +2030,10 @@ bool SpawnTick(TechnoClass& actor)
 	if (actor.SpawnDelay>0 || (data.health>0 && actor.HealthRatio>data.health)) return false;
 	// Bit-scan only missing slots. A complete roster takes no search.
 	auto pending=mask&~actor.SpawnMask;
-	if (data.kind==YR_SPAWN_HUB && !hubTimers.empty()) {
-		auto found=hubTimers.find(&actor);
-		if (found!=hubTimers.end()) {
+	auto& deadlines=data.kind==YR_SPAWN_PATROL ? patrolTimers : hubTimers;
+	if ((data.kind==YR_SPAWN_HUB || data.kind==YR_SPAWN_PATROL) && !deadlines.empty()) {
+		auto found=deadlines.find(&actor);
+		if (found!=deadlines.end()) {
 			auto& timers=found->second;
 			int next=INT_MAX;
 			// Only reconsider individual losses at the earliest deadline.
@@ -1504,7 +2045,7 @@ bool SpawnTick(TechnoClass& actor)
 				else if (left<next) next=int(left);
 			}
 			pending&=~timers.waiting;
-			if (!timers.waiting) hubTimers.erase(found);
+			if (!timers.waiting) deadlines.erase(found);
 			if (!pending) { actor.SpawnDelay=next; return false; }
 			actor.SpawnDelay=(std::min)(next,data.retry);
 		} else actor.SpawnDelay=data.retry;
@@ -1512,7 +2053,10 @@ bool SpawnTick(TechnoClass& actor)
 	while (pending) {
 		const unsigned slot=std::countr_zero(pending);
 		pending&=pending-1;
-		if (!Place(actor,*plan,slot)) continue;
+		const YR::Common::Combat::Engine::Identity leader(&actor);
+		const bool ok=Place(actor,*plan,slot);
+		if (!leader.Matches(&actor)) return true;
+		if (!ok) continue;
 		actor.SpawnMask|=1ull<<slot;
 		if (data.kind==YR_SPAWN_HUB) {
 			if (auto totals=hubRespawnTotals.find(&actor);totals!=hubRespawnTotals.end()) {

@@ -2,6 +2,130 @@
 // Included in GameExtensions after Obs::PAE. External commands run only
 // from an authorized simulation observer. Edits invalidate derived state;
 // an inspection must never invoke Rebuild (which can change reload timers).
+static int EditLayers(TechnoClass& receiver,TechnoClass& source,const WeaponTypeClass* gun,
+                      const YR_BLayerEditV1& edit,int& applied,int& removed)
+{
+    using namespace Obs::PAE;
+    const auto* api=Api();
+    if (!api) return YR_SIM_REJECTED;
+    const auto adds=edit.add_count, drops=edit.remove_count;
+    if (edit.flags>31 || (!adds && !drops) || adds>YR_EFFECT_MAX_ITEMS ||
+        drops>YR_EFFECT_MAX_ITEMS-adds || (adds && !edit.add) || (drops && !edit.remove))
+        return YR_SIM_BAD_ARGUMENT;
+    struct Limit { unsigned minimum,maximum,total=0,used=0; };
+    std::map<std::string,Limit,std::less<>> limits;
+    // Resolve borrowed names to canonical IDs before publishing any edit.
+    // Work is bounded by the submitted list and this one recipient.
+    for (unsigned i=0;i<drops;++i) {
+        const auto& d=edit.remove[i];
+        if (!d.name || !*d.name || strnlen(d.name,64)>=64) return YR_SIM_BAD_ARGUMENT;
+        const auto* r=Definition(*api,d.name);
+        if (!r) {
+            if (edit.flags&YR_B_SKIP_UNKNOWN) continue;
+            return YR_SIM_REJECTED;
+        }
+        if (!limits.try_emplace(r->name,Limit{r->cumulative ? d.minimum : 0,d.maximum}).second)
+            return YR_SIM_BAD_ARGUMENT;
+    }
+    auto* prior=Find(receiver);
+    State staged;
+    if (prior) staged.effects=prior->effects;
+    const int origin=gun ? (gun->WarheadPtr ? gun->WarheadPtr->Fetch_ID() : 0) : receiver.Fetch_ID();
+    const unsigned kind=gun ? YR_B_ORIGIN_WARHEAD : YR_B_ORIGIN_TECHNO;
+    Binding options{};
+    options.refresh_all=(edit.flags&YR_B_REFRESH_ALL)!=0;
+    options.refresh_on_attach=(edit.flags&YR_B_REFRESH_ATTACH)!=0;
+    options.same_source=(edit.flags&YR_B_SAME_SOURCE)!=0;
+    int accepted=0,erased=0;
+    for (unsigned i=0;i<adds;++i) {
+        const auto& a=edit.add[i];
+        if (!a.id || !*a.id || strnlen(a.id,64)>=64 || a.duration< -1 || a.initial<0 || a.delay< -1 ||
+            a.recreate< -1 || a.self_owned) return YR_SIM_BAD_ARGUMENT;
+        const auto* r=Definition(*api,a.id);
+        if (!r) {
+            if (edit.flags&YR_B_SKIP_UNKNOWN) continue;
+            return YR_SIM_REJECTED;
+        }
+        YR_AttachItemV1 row{a.id,a.duration,edit.flags&YR_B_DELAY ? a.initial : 0,a.delay,a.recreate};
+        if (Insert(staged,*r,a.duration,source.Fetch_ID(),0,origin,&row,&options,
+                   source.House ? source.House->Fetch_ID() : 0,kind)) ++accepted;
+    }
+    if (staged.effects.size()>1048576) return YR_SIM_REJECTED;
+    Changes changes;
+    if (!limits.empty()) {
+        // Count once to apply minimums before compaction. Stack limits are
+        // per type, not per source. Passenger grants cannot be removed here.
+        for (const auto& e:staged.effects) {
+            auto it=limits.find(e.id);
+            if (it!=limits.end() && e.start<=Frame && !Expired(e)) ++it->second.total;
+        }
+        std::erase_if(staged.effects,[&](Instance& e) {
+            if (e.channel==Passenger) return false;
+            const auto it=limits.find(e.id);
+            if (it==limits.end()) return false;
+            auto& rule=it->second;
+            if (rule.total<rule.minimum || (rule.maximum && rule.used>=rule.maximum)) return false;
+            ++rule.used;
+            ++erased;
+            changes.Add(e,YR_B_REMOVE_LAYER);
+            if (e.recreate<0) return true;
+            Schedule(e,e.recreate);
+            return false;
+        });
+    }
+    if (accepted || erased) {
+        // Preview only if needed for final stack counts. Running trigger
+        // actions inside Fire_At could invalidate the firing object.
+        if (!changes.rows.empty()) Rebuild(receiver,staged,*api,0,false,true);
+        auto& live=prior ? *prior : Need(receiver);
+        live.effects.swap(staged.effects);
+        live.publishLayers=live.dirty=true;
+        if (!changes.rows.empty()) {
+            live.active.swap(staged.active);
+            changes.Publish(receiver,live,*api);
+        }
+        PublishLayers(receiver,live);
+    }
+    applied=accepted;
+    removed=erased;
+    return YR_SIM_SAMPLED;
+}
+void Battle::LayerInput(TechnoClass& source,AbstractClass* recipient,const WeaponTypeClass* gun,
+                        HouseClass* infiltrator) noexcept
+{
+    if (!Enabled(YR_B_LAYER_INPUT) || !recipient || !recipient->Is_Techno() || !source.TClass ||
+        (!gun && (recipient!=&source || !infiltrator || source.Fetch_RTTI()!=RTTI_BUILDING))) return;
+    auto& receiver=*static_cast<TechnoClass*>(recipient);
+    if (!receiver.IsActive || receiver.IsInLimbo || receiver.Strength<=0) return;
+    auto e=Native(YR_B_LAYER_INPUT,0,source.House,&source,recipient);
+    e.kind=gun ? 1 : 2;
+    e.instance=gun ? gun->Fetch_ID() : source.Fetch_ID();
+    e.type_index=gun ? (gun->WarheadPtr ? gun->WarheadPtr->Fetch_ID() : -1) : source.TClass->Fetch_Heap_ID();
+    auto& d=e.data.edit;
+    d.name=gun ? gun->Name() : source.TClass->Name();
+    d.other=HouseKey(infiltrator);
+    const auto reply=Decide(e);
+    if (!reply.edits) return;
+    try { d.status=EditLayers(receiver,source,gun,*reply.edits,d.applied,d.removed); }
+    catch (...) { d.status=YR_SIM_REJECTED; }
+    if (Enabled(YR_B_LAYER_COMMIT)) {
+        e.stage=YR_B_LAYER_COMMIT;
+        Reduce(e,0,0);
+    }
+}
+void Battle::EndingLayers(const TechnoClass& unit) noexcept
+{
+    using namespace Obs::PAE;
+    auto* p=Find(unit);
+    if (!p || p->effects.empty()) return;
+    const auto* api=Api();
+    if (!api) return;
+    Changes changes;
+    // Only the dying recipient, once at the native settlement boundary.
+    for (const auto& item:p->effects)
+        if (item.applied && !Expired(item)) changes.Add(item,YR_B_DEATH_LAYER);
+    changes.Publish(const_cast<TechnoClass&>(unit),*p,*api);
+}
 int ActivePhobosTypes(const TechnoClass& unit) noexcept
 {
     using namespace Obs::PAE;
@@ -27,7 +151,9 @@ int ActivePhobosTypes(const TechnoClass& unit) noexcept
     } catch (...) { return -1; }
 }
 
-int CommandAttach(TechnoClass& unit,TechnoClass* source,const YR_EffectItemV1* items,uint32_t count) noexcept
+int CommandAttachWithOptions(TechnoClass& unit,TechnoClass* source,const YR_EffectItemV1* items,
+                             uint32_t count,bool hasDelay,bool skipUnknown,int origin=0,
+                             int houseId=0,uint32_t kind=0,uint32_t flags=0) noexcept
 {
     using namespace Obs::PAE;
     const auto* api=Api();
@@ -39,26 +165,59 @@ int CommandAttach(TechnoClass& unit,TechnoClass* source,const YR_EffectItemV1* i
         State staged;
         if (prior) staged.effects=prior->effects;
         int applied=0;
+        Binding opts{};
+        opts.refresh_all=(flags&YR_B_REFRESH_ALL)!=0;
+        opts.refresh_on_attach=(flags&YR_B_REFRESH_ATTACH)!=0;
+        opts.same_source=(flags&YR_B_SAME_SOURCE)!=0;
         for (uint32_t i=0;i<count;++i) {
             const auto& row=items[i];
             const auto* rule=Definition(*api,row.id);
-            if (!rule) return -1;
-            const YR_AttachItemV1 item{row.id,row.duration,row.initial,row.delay,row.recreate};
+            if (!rule) {
+                if (skipUnknown) continue;
+                return -1;
+            }
+            const YR_AttachItemV1 item{row.id,row.duration,hasDelay ? row.initial : 0,row.delay,row.recreate};
             if (Insert(staged,*rule,row.duration,source ? source->Fetch_ID() : 0,
-                       row.self_owned ? Innate : 0,0,&item)) ++applied;
+                       row.self_owned ? Innate : 0,origin,&item,flags ? &opts : nullptr,houseId,kind)) ++applied;
         }
         if (staged.effects.size()>1048576) return -1;
         if (applied) {
             auto& live=prior ? *prior : Need(unit);
             live.effects.swap(staged.effects);
-            live.dirty=true;
+            live.publishLayers=live.dirty=true;
             if (unit.Tag) Rebuild(unit,live,*api,0,true);
+            else PublishLayers(unit,live);
         }
         return applied;
     } catch (...) { return -1; }
 }
 
-int CommandDetach(TechnoClass& unit,bool groups,const char* const* ids,uint32_t count) noexcept
+int ReadBattleLayer(const TechnoClass& unit,int index,YR_BLayerV1* out) noexcept {
+    const auto* p=Obs::PAE::Find(unit);
+    const auto n=p ? p->effects.size() : 0;
+    if (index!= -1 && size_t(index)>=n) return 0;
+    YR_BLayerV1 layer{sizeof(layer),uint32_t(n)};
+    if (index>=0) {
+        layer=Obs::PAE::Snapshot(p->effects[index],uint32_t(n));
+        if (out->struct_size>=sizeof(YR_BLayerInfoV1)) {
+            YR_BLayerInfoV1 info{layer};
+            info.base.struct_size=sizeof(info);
+            try { Obs::PAE::Inspect(const_cast<TechnoClass&>(unit),p->effects[index],info); }
+            catch (...) { return 0; }
+            *reinterpret_cast<YR_BLayerInfoV1*>(out)=info;
+            return 1;
+        }
+    }
+    *out=layer;
+    return 1;
+}
+int CommandAttach(TechnoClass& unit,TechnoClass* source,const YR_EffectItemV1* items,uint32_t count) noexcept
+{
+    return CommandAttachWithOptions(unit,source,items,count,true,false);
+}
+
+int CommandDetachFrom(TechnoClass& unit,bool groups,const char* const* ids,uint32_t count,
+                      const YR_BLayerFilterV1* f) noexcept
 {
     using namespace Obs::PAE;
     const auto* api=Api();
@@ -75,6 +234,10 @@ int CommandDetach(TechnoClass& unit,bool groups,const char* const* ids,uint32_t 
         for (size_t i=0;i<p->effects.size();++i) {
             const auto& layer=p->effects[i];
             if (layer.channel==Passenger) continue;
+            if (f && ((f->source_kind!=-1 && unsigned(f->source_kind)!=layer.sourceKind) ||
+                      (f->origin_id!=-1 && f->origin_id!=layer.origin) ||
+                      (f->invoker_id!=-1 && f->invoker_id!=layer.invoker) ||
+                      (f->house_id!=-1 && f->house_id!=layer.sourceHouseId))) continue;
             if (!groups) {
                 if (names.contains(layer.id)) selected.push_back(i);
                 continue;
@@ -94,19 +257,38 @@ int CommandDetach(TechnoClass& unit,bool groups,const char* const* ids,uint32_t 
         }
         if (selected.empty()) return 0;
         size_t next=0;
-        auto& rows=p->effects;
+        Changes changes;
+        // A throwing rule provider during projected-count evaluation must
+        // leave the live list intact. No copy without edge subscriptions.
+        State staged;
+        const bool publish=Battle::Enabled(YR_B_LAYER_CHANGE);
+        if (publish) staged.effects=p->effects;
+        auto& rows=publish ? staged.effects : p->effects;
         // Stable compaction. The predicate examines the original position
         // before the corresponding row can be moved into an earlier gap.
         std::erase_if(rows,[&](Instance& layer) {
             if (next==selected.size() || &layer!=&rows[selected[next]]) return false;
             ++next;
+            changes.Add(layer,YR_B_REMOVE_LAYER);
             if (layer.recreate<0) return true;
             Schedule(layer,layer.recreate);
             return false;
         });
-        p->dirty=true;
+        if (publish) {
+            Rebuild(unit,staged,*api,0,false,true);
+            p->effects.swap(staged.effects);
+            p->active.swap(staged.active);
+        }
+        p->publishLayers=p->dirty=true;
+        if (publish) changes.Publish(unit,*p,*api);
+        PublishLayers(unit,*p);
         return int(selected.size());
     } catch (...) { return -1; }
+}
+
+int CommandDetach(TechnoClass& unit,bool groups,const char* const* ids,uint32_t count) noexcept
+{
+    return CommandDetachFrom(unit,groups,ids,count,nullptr);
 }
 
 static bool CanTransferEffect(const YR_AttachRuleV1& rule,const Obs::PAE::Instance& layer,
@@ -177,7 +359,18 @@ int CommandTransfer(TechnoClass& from,TechnoClass& to) noexcept
             destination.effects.push_back(row);
             return true;
         });
+        source->publishLayers=destination.publishLayers=true;
         source->dirty=destination.dirty=true;
+        LayerOrder::Commit(to,destination,&from);
+        LayerOrder::Commit(from,*source);
+        if (Battle::Enabled(YR_B_LAYER_MOVED)) {
+            auto e=Battle::Native(YR_B_LAYER_MOVED,0,from.House,&from,&to);
+            e.kind=int(amount);
+            e.instance=int(total-amount);
+            Battle::Reduce(e,0,0);
+        }
+        PublishLayers(from,*source);
+        PublishLayers(to,destination);
         return int(amount);
     } catch (...) { return -1; }
 }

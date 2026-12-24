@@ -2,6 +2,10 @@
 #include "always.h"
 #include "geometry.h"
 #include "tech_routes.h"
+#include "yrpp_b2_routes.h"
+#include "yrpp_b2_access.h"
+#include "b2_p5_access.h"
+#include <set>
 #include "ai_ini.h"
 #include "builtype.h"
 #include "globals.h"
@@ -57,6 +61,7 @@ bool Percent(std::string s, int& n) {
     n = whole * 1000000 + frac * (1000000 / scale);
     return digit && n <= 100000000;
 }
+#include "b2_p5_routes.inc"
 } // namespace
 void Clear() {
     routes.clear();
@@ -65,10 +70,19 @@ void Clear() {
 }
 void Configure(const AIIni::Layers& config) {
     Clear();
+    if (const auto* api=Pipeline::Get(true); api && api->compile) {
+        RouteDraft draft;
+        Pipeline::Transaction<AIIni::Layers,RouteDraft> transaction{config,draft};
+        if (transaction.Run(api,YR_PLAN_ROUTES)) {
+            draft.Commit();
+            return;
+        }
+    }
     // Configuration-only traversal: compile names once; hot queries are direct
     // indexed reads.
     const auto registry = config.Registry("AITECHROUTES");
     if (registry.empty()) return;
+    const auto* policy=B2::AI(true);
     std::map<std::string, int> buildings;
     for (int i = 0; i < BuildingTypes.Count(); ++i)
         if (BuildingTypes[i]) buildings[Fold(BuildingTypes[i]->Name())] = i;
@@ -99,6 +113,15 @@ void Configure(const AIIni::Layers& config) {
                         if (buildings.contains(form)) pending.push_back(std::move(form));
             }
         }
+        // Only an explicit policy can add unlisted types. Consult each
+        // indexed name once per valid route here, never during Can_Build.
+        if (r.valid && policy && policy->allow) {
+            for (const auto& [id,index]:buildings) {
+                int32_t value=-1;
+                if (policy->allow(name.c_str(),id.c_str(),int(r.buildings[index]),&value)==1 && unsigned(value)<=1)
+                    r.buildings[index]=uint32_t(value);
+            }
+        }
         keys[name] = int(routes.size()) + 1;
         routes.push_back(std::move(r));
     }
@@ -110,23 +133,26 @@ void Configure(const AIIni::Layers& config) {
         auto names = Split(config.Read(country, "AI.TechRoutes")),
              chances = Split(config.Read(country, "AI.TechRouteChances"));
         if (names.empty() || names.size() != chances.size()) continue;
-        std::vector<int> ends, ids;
-        int total = 0;
-        bool valid = true;
-        for (size_t j = 0; j < names.size(); ++j) {
-            int w = 0, k = Key(names[j].c_str());
-            if (!k || !routes[k - 1].valid || !Percent(chances[j], w) || w > 100000000 - total) {
-                valid = false;
-                break;
+        auto compile = [&](bool replace) {
+            Choices choices(names.size());
+            for (size_t j = 0; j < names.size(); ++j) {
+                const auto it=keys.find(names[j]);
+                if (it==keys.end() || !routes[it->second-1].valid) return 0;
+                int32_t w=-1;
+                if (replace) {
+                    if (policy->weight(country.c_str(),names[j].c_str(),chances[j].c_str(),&w)!=1) return 0;
+                } else if (!Percent(chances[j],w)) return 0;
+                if (!choices.Add(it->second,w)) return 0;
             }
-            total += w;
-            ends.push_back(total);
-            ids.push_back(k);
-        }
-        if (valid && total == 100000000) {
-            int roll = Scen->RandomNumber(0, total - 1);
-            selected[i] = ids[std::upper_bound(ends.begin(), ends.end(), roll) - ends.begin()];
-        }
+            return choices.Pick([](int lo,int hi) { return Scen->RandomNumber(lo,hi); },
+                [&](const int* ends,uint32_t count,int roll) {
+                    return PickSlot(policy,country.c_str(),ends,count,roll);
+                });
+        };
+        // Reject partial weights as one unit before drawing. Reparse only on
+        // failure, avoiding a second permanent distribution per country.
+        if (policy && policy->weight) selected[i]=compile(true);
+        if (!selected[i]) selected[i]=compile(false);
     }
 }
 int Key(const char* id) {
@@ -135,17 +161,12 @@ int Key(const char* id) {
 }
 bool ValidKey(int k) { return k > 0 && size_t(k) <= routes.size(); }
 bool Matches(const HouseClass& h, int k) {
-    auto i = int(h.HeapID);
-    return ValidKey(k) && routes[k - 1].valid && !h.Is_Human_Player() && i >= 0 && size_t(i) < selected.size() &&
-           selected[i] == uint32_t(k);
+    return ValidKey(k) && routes[k - 1].valid && Selected(selected,int(h.HeapID),h.Is_Human_Player()) == k;
 }
 bool Allows(const HouseClass& h, const BuildingTypeClass& b) {
-    auto i = int(h.HeapID);
-    if (i < 0 || size_t(i) >= selected.size() || !selected[i]) return true;
-    int k = selected[i];
-    if (!ValidKey(k) || !routes[k - 1].valid || h.Is_Human_Player()) return true;
-    auto j = b.Fetch_Heap_ID();
-    return j >= 0 && size_t(j) < routes[k - 1].buildings.size() && routes[k - 1].buildings[j];
+    if (selected.empty()) return true;
+    const int k = Selected(selected,int(h.HeapID),h.Is_Human_Player());
+    return !ValidKey(k) || !routes[k - 1].valid || Listed(routes[k - 1].buildings,b.Fetch_Heap_ID());
 }
 void Capture(std::vector<uint32_t>& w) {
     w.clear();

@@ -4,7 +4,26 @@
 
 namespace NetworkProtocol {
 // Bump the revision when the x64 event format or deterministic rules change.
-inline constexpr std::int32_t Version = 0x64070033;
+// 82: only legal unassisted landings offer damage adjustments.
+// Unbridged beaches and water share the water flag.
+// 86: deterministic layer identities, ordered observation and restore.
+// 87: simulation retirement subscriptions and per-house threshold policy.
+// 8D: scenario variable creation and bounded module state across all providers.
+// 8E: default projectile, extended animation pulses, collection and ground contact.
+// 8F: carrier death release, forced weapon precedence and AI target eligibility.
+// 90 is reserved for a separate preview.
+// 91: explicit map team delay and valid automatic repair destinations.
+// 92: expansion orders, reinforcement cleanup and team target sampling.
+// 93: last-stand sales, scripted chrono selection and linked recharge timers.
+// 94: fall back to the firing house for a missing infantry animation victim.
+// 95: retire the owned script when a live team disbands.
+// 96: stationary infantry respect weapon range on guard and retaliation.
+// 97: mark initial riders, clear transport state on exit and recheck fast boarding after radio.
+// 98: reserve newly freed nearby refineries and keep the archived cell on teleport rescan.
+// 99: apply campaign build-attempt policy and configured base-node proximity.
+// 9A: apply the existing area policy before single-target effects.
+// 9B: combine those rules with large-map, fog and group movement changes.
+inline constexpr std::int32_t Version = 0x6407009B;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_triggers.h"
+#include "extensions/phase3_rules.h"
 #include "ares_status.h"
 #include "game/engine_combat.h"
 #include "game/engine_lifetime.h"
@@ -33,6 +34,7 @@
 #include "team.h"
 #include <climits>
 #include "common_counts.h"
+#include "extensions/yrpp_b3_abduct.inc"
 
 void Set_EVA_Index(int);
 extern HouseClass * __fastcall FUN_00510ED0(int);
@@ -91,6 +93,7 @@ void Track(HouseClass &owner, TechnoTypeClass const &type, int delta)
         auto const &structure = static_cast<BuildingTypeClass const &>(type);
         keep = !structure.IsVehicle() && !(structure.UndeploysInto && structure.UndeploysInto->ResourceGatherer);
     }
+    keep=GameExtensions::Phase3Rules::KeepsAlive(type,keep);
     type.AresOwnedCount += delta;
     if (keep) {
         owner.KeepAliveCount += delta;
@@ -186,6 +189,9 @@ bool Abduct(TechnoClass &victim, TechnoClass &abductor, WeaponTypeClass const &w
         carrier.MaxPassengers <= 0 || type.Size > carrier.SizeLimit ||
         type.Size > carrier.MaxPassengers - abductor.Cargo.GetTotalSize()) return false;
     auto &passenger = static_cast<FootClass &>(victim);
+    const YR::Common::Combat::Engine::Identity captive(&victim), host(&abductor);
+    const auto live=[&] { return captive.Matches(&victim) && host.Matches(&abductor) &&
+        victim.IsActive && abductor.IsActive && !abductor.IsInLimbo; };
     auto *previous = passenger.House;
     const Coord origin = passenger.PositionCoord;
     HouseClass *recipient = nullptr;
@@ -221,17 +227,23 @@ bool Abduct(TechnoClass &victim, TechnoClass &abductor, WeaponTypeClass const &w
     if (passenger.SlaveManager) passenger.SlaveManager->Killed(&abductor);
     if (weapon.AbductorChangeOwner && !type.ImmuneToPsionics && !passenger.Has_Ability(ABILITY_PSIONICS_IMMUNE))
         recipient = abductor.House;
-    if (recipient && passenger.House != recipient) passenger.Captured(recipient, false);
-    if (!passenger.IsActive || !passenger.Limbo()) return false;
+    // Ignore only suppresses the ownership change. Boarding is independent.
+    // A denied capture must not supply a driver to the previous owner.
+    if (!live()) return true;
+    if (!GameExtensions::B3::TransferCaptive(abductor, passenger, recipient, weapon, live)) return true;
+    if (!passenger.Limbo()) return false;
+    if (!live()) return true;
     passenger.IsOnBridge = false;
     passenger.Next = nullptr;
     passenger.QueueMission(MISSION_SLEEP, true);
     passenger.Transporter = &abductor;
     if (carrier.OpenTopped) abductor.EnteredOpenTopped(&passenger);
+    if (!live()) return true;
     abductor.AddPassenger(&passenger);
+    if (!live()) return true;
     if (weapon.AbductorAnim) new AnimClass(weapon.AbductorAnim, origin);
     if (passenger.Tag) Pair(passenger, 72, abductor.House, &abductor);
-    if (abductor.Tag) Pair(abductor, 74, previous, &passenger);
+    if (live() && abductor.Tag) Pair(abductor, 74, previous, &passenger);
     return true;
 }
 

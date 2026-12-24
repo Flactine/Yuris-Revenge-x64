@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_raid_orders.h"
+#include "yrpp_space.hpp"
 #include "globals.h"
 #include "_map.h"
 #include "game/common_space.h"
@@ -82,23 +83,11 @@ CellClass* Destination(FootClass& unit, Cell center)
         if (Nearby(tile->CellID,center) && route.CanUse(tile)) return tile;
     }
     const Cell from = unit.Get_Cell();
-    const CellClass* best = nullptr;
-    int64_t shortest = INT64_MAX;
-    // Only on initial acquisition or invalidation, at most the original 7x7
-    // neighborhood. Order matters for equidistant cells.
-    for (int x=-3;x<=3;++x) {
-        for (int y=-3;y<=3;++y) {
-            if (!x && !y) continue;
-            const Cell at(short(center.X+x),short(center.Y+y));
-            const auto distance = Distance2(from,at);
-            if (distance>=shortest) continue;
-            const auto* tile = YR::Common::Space::Lookup(Map,at);
-            if (route.CanUse(tile)) {
-                best = tile;
-                shortest = distance;
-            }
-        }
-    }
+    const auto* best = YRpp::Space::NearestStagingCell({from.X,from.Y}, {center.X,center.Y},
+        [&](YRpp::CellStruct at) {
+            const auto* tile = YR::Common::Space::Lookup(Map,Cell(short(at.X),short(at.Y)));
+            return route.CanUse(tile) ? tile : nullptr;
+        });
     return const_cast<CellClass*>(best);
 }
 }

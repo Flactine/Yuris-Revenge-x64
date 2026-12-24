@@ -16,6 +16,15 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/extensions/yrpp_b_native.h"
+namespace {
+thread_local FactoryClass* retiringLine;
+struct LineRetirement {
+	FactoryClass* previous;
+	explicit LineRetirement(FactoryClass* f) : previous(retiringLine) { retiringLine=f; }
+	~LineRetirement() { retiringLine=previous; }
+};
+}
 #include "game/engine_production.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/counter_runtime.h"
@@ -23,6 +32,8 @@
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/airport.h"
+#include "game/extensions/airport_exit.h"
+#include "unittype.h"
 #include "game/extensions/build_limits.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/production_cash.h"
@@ -77,6 +88,9 @@ namespace ProductionAPI = YR::Common::Production;
 // FUNCTION: GAMEMD 0x004C98B0
 FactoryClass::FactoryClass(void) :
 	BASECLASS(),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ModuleProvider(0),
+#endif
 	Production(),
 	QueuedObjects(),
 	YR_RAW_LINK(Object)(0),
@@ -108,6 +122,8 @@ FactoryClass::FactoryClass(void) :
 FactoryClass::~FactoryClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::LineChange(*this,YR_B_FACTORY_GONE);
+	LineRetirement retire(this);
 	GameExtensions::Core::Forget(*this);
 #endif
 	Detach_This_From_All(this, true);
@@ -305,6 +321,7 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	// Check actual ownership again on promotion and on AI or independent starts.
 	if (GameExtensions::BuildLimits::Blocked(house,object,false)) return false;
 	if (GameExtensions::Core::Blocked(house,object,GameExtensions::Core::Admission::producer)) return false;
+	if (!GameExtensions::Battle::LineCheck(*this,house,object,resume)) return false;
 #endif
 	if (single) {
 		Abandon();
@@ -352,6 +369,7 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionIndex::ProductChanged(*this);
 	GameExtensions::Core::Bind(*this);
+	if (Object) GameExtensions::Battle::LineChange(*this,YR_B_ASSIGNED);
 #endif
 	return(Object != NULL);
 }
@@ -372,6 +390,7 @@ void FactoryClass::Set(TechnoClass & object)
 	CorePlacement=0;
 	CoreTarget=-1;
 	ProductionIndex::ProductChanged(*this);
+	GameExtensions::Battle::LineChange(*this,YR_B_ASSIGNED);
 #endif
 }
 
@@ -438,7 +457,7 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 #endif
 	if (Object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
+		if (!ModuleProvider && House && (!Rule->AllowParallelAIQueues || !House->Is_Human_Player())) House->Release_AI_Production(this);
 #endif
 		DebugString("Abandoning production of %s\n", (char const *)Object->Class_Of()->GivenName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -472,7 +491,7 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 		IsSuspended = true;
 		IsDifferent = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!LineInterval && !House->Is_Human_Player()) {
+		if (!ModuleProvider && !LineInterval && !House->Is_Human_Player()) {
 #else
 		if (!House->Is_Human_Player()) {
 #endif
@@ -495,6 +514,9 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 		}
 		ScenarioInit++;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (retiringLine!=this)
+			GameExtensions::Battle::LineChange(*this,consume ? YR_B_CONSUMED : YR_B_CANCELLED);
+		LineRetirement retire(this);
 		YR::Common::Engine::AbandonScope abandoning(Object);
 #endif
 		delete Object;
@@ -690,6 +712,12 @@ void FactoryClass::Compute_CRC(CRCEngine &crc) const
 
 	BASECLASS::Compute_CRC(crc);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ModuleProvider) {
+		crc(static_cast<int>(ModuleProvider));
+		crc(static_cast<int>(ModuleProvider>>32));
+	}
+#endif
 	crc(IsSuspended);
 	crc(IsDifferent);
 	crc(Balance);
@@ -706,6 +734,7 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 {
 	if (target == (AbstractClass *)Object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (retiringLine!=this) GameExtensions::Battle::LineChange(*this,YR_B_DETACHED);
 		if ((Is_AI_Site() || GameExtensions::Core::Yard(*this)) && House && Object &&
 			House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
 			House->BuildStructure=STRUCT_NONE;
@@ -715,7 +744,7 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 			Balance=0;
 			IsDifferent=IsSuspended=true;
 		}
-		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
+		if (!ModuleProvider && House && (!Rule->AllowParallelAIQueues || !House->Is_Human_Player())) House->Release_AI_Production(this);
 #endif
 		Object = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -735,9 +764,13 @@ void FactoryClass::Resume_Queue(void)
 		// can delete an empty factory.
 		const TechnoTypeClass *object = ProductionAPI::Engine::Orders::Queued(*this, 0);
 		if (object && House && GameExtensions::Core::Blocked(*House,*object)) return;
+		GameExtensions::Battle::Promotion promotion(this,House,object);
 		const int id = object->Fetch_Heap_ID();
 		const bool started = id >= 0
 			&& House->Begin_Production(object->Fetch_RTTI(), id, object->Naval, true) == PROD_OK;
+		// An extension deferral leaves the original paid/queued intent
+		// intact. All native rejection paths retain their original behavior.
+		if (promotion.deferred && !started) return;
 		ProductionAPI::Engine::Orders::Remove(*this, 0, *object);
 		if (started) return;
 	}
@@ -935,6 +968,36 @@ StartResult Orders::TryStart(FactoryClass &f, bool onHold)
     return onHold && Pause(f, true) ? StartResult::Held : StartResult::Started;
 }
 
+int Orders::Exit(FactoryClass& f,TechnoClass& site,TechnoClass*& product)
+{
+    if (!product || f.Object!=product) return 1;
+    const auto* order=product->Techno_Type_Class();
+    auto* target=GameExtensions::AirportExit::Proxy(order);
+    if (!target) return site.Exit_Object(product,CELL_NONE);
+    if (!product->IsInLimbo || !product->House || product->House!=site.House ||
+        site.Fetch_RTTI()!=RTTI_BUILDING || !f.Has_Completed()) return 1;
+    // Keep the paid order intact until the jumpjet actually leaves the pad.
+    // No temporary product survives a retry or enters a saved queue.
+    ++ScenarioInit;
+    auto* replacement=static_cast<TechnoClass*>(target->Create_One_Of(product->House));
+    --ScenarioInit;
+    if (!replacement) return 1;
+    const bool placed=GameExtensions::AirportExit::ReleaseProxy(static_cast<BuildingClass&>(site),*replacement,*order)==2;
+    auto* discard=placed ? product : replacement;
+    if (placed) {
+        f.Object=product=replacement;
+        ProductionIndex::ProductChanged(f);
+        GameExtensions::Battle::LineChange(f,YR_B_REPLACED);
+    }
+    {
+        ++ScenarioInit;
+        YR::Common::Engine::AbandonScope abandoned(discard);
+        delete discard;
+        --ScenarioInit;
+    }
+    return placed ? 2 : 1;
+}
+
 Delivery Orders::Deliver(FactoryClass &f)
 {
     // Only the successful exit/placement path calls Completed. A blocked
@@ -950,7 +1013,8 @@ Delivery Orders::Deliver(FactoryClass &f)
         }
         if (GameExtensions::Counters::Active(YR_CT_PRODUCED) && f.Object->Techno_Type_Class())
             GameExtensions::Counters::Run(YR_CT_PRODUCED,f.House,f.Object->Techno_Type_Class()->Name(),f.Object,nullptr,1);
-        if (f.House && !Rule->AllowParallelAIQueues) f.House->Release_AI_Production(&f);
+        if (!f.ModuleProvider && f.House && (!Rule->AllowParallelAIQueues || !f.House->Is_Human_Player())) f.House->Release_AI_Production(&f);
+        GameExtensions::Battle::LineChange(f,YR_B_EXITED);
         f.Object = nullptr;
         ProductionIndex::ProductChanged(f);
     } else {

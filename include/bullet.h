@@ -13,6 +13,7 @@
 
 class BulletTypeClass;
 class TechnoClass;
+class HouseClass;
 class WeaponTypeClass;
 class AnimClass;
 struct VoxelDataStruct;
@@ -77,6 +78,14 @@ class BulletClass : public ObjectClass
 		WeaponTypeClass * Get_Weapon_Type(void) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		TechnoClass* Firing_Unit() const { return Payback; }
+		unsigned char ReturnMode;
+		bool Carry_Launcher(TechnoClass& source);
+		void Return_Launcher(Coord const& impact);
+		// Native stream fields. NoInit must preserve the loaded values.
+		int FiringOwnerSlot;
+		int FiringOwnerID;
+		HouseClass* Firing_Owner() const;
+		virtual void Compute_CRC(CRCEngine&) const override;
 #endif
 		void Shrapnel(void);
 		void NukeMaker(void);
@@ -140,6 +149,7 @@ class BulletClass : public ObjectClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int MissileIndex;
 		bool ReflectedShot;
+		unsigned char ImpactClipped; // Also preserved while waiting for a pre-impact animation.
 #endif
 
 		static DynamicVectorClass<BulletClass *> Array;

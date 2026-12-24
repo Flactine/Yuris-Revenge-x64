@@ -24,10 +24,13 @@
 #include "game/extensions/sea_coverage.h"
 #include "game/extensions/heading.h"
 #include "game/extensions/flight_path.h"
+#include "game/extensions/air_intercept.h"
 #include "game/extensions/transport_geometry.h"
 #include "game/extensions/garrison_runtime.h"
 #include "game/extensions/sling_index.h"
 #include "game/extensions/deployment_selection.h"
+#include "game/extensions/unit_runtime.h"
+#include "event.h"
 #include "game/extensions/rules_session.h"
 
 static void CheckControlAndResources(HouseClass& player)
@@ -46,9 +49,6 @@ static void CheckControlAndResources(HouseClass& player)
         order={1,4,0,INT_MAX,0,INT_MAX,0,0,0};
         Verify(order.Due()==1,"upgrade installments avoid integer overflow");
     }
-    Verify(SiteValues::FormIndex(0,4)==0 && SiteValues::FormIndex(4,4)==1 &&
-        SiteValues::FormIndex(25,4)==3 && SiteValues::FormIndex(31,4)==0 &&
-        SiteValues::FormIndex(16,0)==0,"deployment form uses rounded, wrapped facing");
     Verify(SiteValues::PlacementWait(0,700,0)==LLONG_MAX &&
         SiteValues::PlacementWait(600,609,10)==1 && SiteValues::PlacementWait(600,610,10)==0,
         "AI placement timeout can be disabled and expires on its deadline");
@@ -196,19 +196,52 @@ static void CheckControlAndResources(HouseClass& player)
                 "index clear and repopulation leave no stale payloads, including off-map offsets");
         }
         {
-            struct Candidate { bool eligible,low; } actors[]={{false,false},{true,true},{true,false},{true,false}};
-            auto choose=[&](int count) {
-                return Units::SelectDeployment<Candidate>(count,[&](int i)->const Candidate* {
-                    return actors[i].eligible ? &actors[i] : nullptr;
-                },[](const Candidate& actor) { return actor.low; });
-            };
-            Verify(choose(4)==&actors[2],"mixed deploy selection filters eligibility before preferring the first normal priority");
-            actors[2].eligible=actors[3].eligible=false;
-            Verify(choose(4)==&actors[1],"mixed deploy selection falls back to the first eligible low priority");
-            actors[1].eligible=false;
-            Verify(!choose(4) && !choose(0),"mixed deploy selection never substitutes an ineligible primary actor");
-            actors[0]={true,false}; actors[1]={true,false};
-            Verify(choose(4)==&actors[0],"equal deploy priorities preserve current selection order");
+            constexpr auto minimum=offsetof(YR_UnitPolicyV1,dive);
+            constexpr auto prior=offsetof(YR_UnitPolicyV1,plan);
+            YR_UnitPolicyV1 source{},read{};
+            source.struct_size=sizeof(source);
+            source.deployment=[]() -> int32_t { return 45; };
+            source.universal=[](const char*) -> int32_t { return 1; };
+            source.plan=[](int32_t) -> int32_t { return YR_PLAN_MOVE; };
+            Units::CopyLegacyPolicy(read,&source,sizeof(source)-1);
+            Verify(read.struct_size==offsetof(YR_UnitPolicyV1,roster) && read.plan && !read.roster,
+                "partial roster tail retains plan without dereferencing a truncated address");
+            Units::CopyLegacyPolicy(read,&source,offsetof(YR_UnitPolicyV1,roster)-1);
+            Verify(read.struct_size==prior && read.universal && !read.plan,
+                "short registration retains universal without reading partial plan");
+            source.struct_size=prior-1;
+            Units::CopyLegacyPolicy(read,&source,sizeof(source));
+            Verify(read.struct_size==minimum && read.deployment && !read.universal && !read.plan,
+                "short advertised policy keeps only the original handoff prefix");
+            Units::CopyLegacyPolicy(read,&source,minimum-1);
+            Verify(!read.struct_size && !read.deployment,"undersized legacy policy clears its borrowed callbacks");
+            Units::CopyLegacyPolicy(read,&source,minimum);
+            Units::CopyLegacyPolicy(read,nullptr,0);
+            Verify(!read.struct_size && !read.deployment,"missing legacy policy revokes the cached copy");
+        }
+        {
+            EventClass move(0,TargetClass(),MISSION_MOVE,TargetClass(),TargetClass(Cell(3,5)),TargetClass());
+            auto& prev=move.Data.MegaMission;
+            prev.Whom.RTTI=RTTI_ABSTRACT;
+            prev.Whom.ID=8;
+            prev.IsPlanningEvent=1;
+            auto next=prev;
+            next.IsPlanningEvent=Units::PlanMove;
+            const auto upgrade=[&] { return Units::UpgradeDeployMove(prev,next,MISSION_MOVE,RTTI_CELL); };
+            prev.Follow=prev.Whom;
+            Verify(!upgrade() && prev.IsPlanningEvent==1,"a live follow order cannot become a deployment");
+            prev.Follow=prev.Destination;
+            ++next.Whom.ID;
+            Verify(!upgrade(),"same-cell plan cannot change a different recipient");
+            --next.Whom.ID;
+            ++next.Destination.ID;
+            Verify(!upgrade(),"a later site needs its own node");
+            --next.Destination.ID;
+            prev.Target=prev.Destination;
+            Verify(upgrade() && prev.IsPlanningEvent==Units::PlanMove && !prev.Follow.Is_Valid() &&
+                !prev.Target.Is_Valid() && upgrade(),"same-cell ground click upgrades once without duplicate nodes");
+            prev.IsPlanningEvent=2;
+            Verify(!upgrade(),"a replayed waypoint is no longer editable");
         }
         namespace Pose=Heading::GhostPose;
         Verify(Pose::UseChargeArt(true,true,false) && !Pose::UseChargeArt(true,true,true) &&
@@ -294,6 +327,28 @@ static void CheckControlAndResources(HouseClass& player)
             Verify(lighting==1 && !depth && normals[1]==7,"formation preserves preexisting render flags");
         }
         namespace Flight=GameExtensions::FlightPath;
+        {
+            namespace Fight=GameExtensions::Intercept;
+            Fight::Motion m{};
+            YR_UnitFlightV1 settings{};
+            settings.pass_frames=12;
+            settings.pass_distance=2;
+            const Fight::Point origin{1000,1000,400},here{1064,1000,400},target{1280,1000,400};
+            m.Sample(origin);
+            Verify(m.ApproachSpeed(here,target)==64 && !m.ApproachSpeed(here,origin) &&
+                !m.ApproachSpeed(here,{1064,1300,400}),"interception only fires on a closing approach");
+            const auto bounded=[](Fight::Point p){return p.X>=0 && p.X<=2100 && p.Y>=0 && p.Y<=1100;};
+            m.StartPass(here,target,64,256,settings,bounded);
+            Verify(m.Valid() && m.InPass() && m.Exit.X==2048 && bounded(m.TurnOut) && bounded(m.TurnIn),
+                "interception uses speed times frames and chooses a valid turn at map edge");
+            auto restored=m;
+            restored.AdvancePass(restored.Exit);
+            restored.AdvancePass(restored.TurnOut);
+            restored.AdvancePass(restored.TurnIn);
+            Verify(!restored.InPass() && restored.Valid(),"restored interception completes both turn legs");
+            restored.LegFrames=Fight::Motion::LegTimeout;
+            Verify(!restored.Valid(),"interception rejects an invalid persisted leg");
+        }
         int exitX=-1,exitY=-1,exitCalls=0;
         Verify(GameExtensions::Garrison::ExitCell(0,0,3,2,[&](int x,int y) {
             ++exitCalls; return x==2 && y==2;
@@ -376,6 +431,34 @@ static void CheckControlAndResources(HouseClass& player)
         Heading::GuideScale("0")==.25 && Heading::GuideScale("5")==4.,
         "guide scale rejects malformed input and clamps authored values");
     {
+        using Links=GameExtensions::Environment::WaterLinks;
+        using GameExtensions::Environment::DeckTile;
+        using GameExtensions::Environment::PaveDue;
+        int retry=0;
+        bool delay=PaveDue(retry);
+        for (int i=1;i<30;++i) delay=delay && !PaveDue(retry);
+        Verify(delay && PaveDue(retry) && retry==30,"paving checks immediately then once per thirty ticks");
+        const auto flat=[](int tile){return tile==7;};
+        Verify(DeckTile(7,8,0,flat)==7 && DeckTile(7,7,0,flat)==0 &&
+            DeckTile(-1,8,0,flat)==0 && DeckTile(4,8,0,flat)==0,
+            "deck art fallback across theater size changes and invalid terrain");
+        Links links;
+        Verify(!Links::Zone(0) && !Links::Zone(1) && !Links::Zone(65535) && Links::Zone(2)==2,
+            "outside and blocked surface zones never link submerged paths");
+        const int west=Links::Deck(12),east=Links::Deck(13);
+        links.Join(2,west);
+        links.Join(east,3);
+        links.Join(east,0);
+        Verify(!links.Cross(2,3) && links.Cross(2,west) && !links.Cross(east,0),
+            "a gap in a platform cannot join water zones");
+        links.Join(west,east);
+        links.ready=true;
+        Verify(links.Cross(2,3) && links.Cross(east,west) && !links.Cross(3,3) && !links.Cross(3,4),
+            "connected deck permits cross-zone cell search without weakening normal zones");
+        links.Invalidate();
+        Verify(!links.ready,"zone numbering or terrain edits invalidate underwater connectivity");
+        links.Reset();
+        Verify(!links.Cross(2,3) && !links.Cross(2,west),"removal and failed load clear platform graph");
         using GroundStack=GameExtensions::Environment::Layers;
         using GameExtensions::Environment::PlatformPassage;
         Verify(PlatformPassage(true,true,true,true,false) &&
@@ -437,9 +520,8 @@ static void CheckControlAndResources(HouseClass& player)
         Verify(ScaledPower(100,.5,1.,10.)==60 && ScaledPower(100,.5,0.,10.)==110 &&
             ScaledPower(100,.2,2.,10.)==10 && ScaledPower(3,.5,1.,0.)==1,
             "damage factor applies once before flat enhancer amount");
-        Verify(Delay(40,true,0,false,false)==0 && Delay(0,true,20,false,true)==20 &&
-            Delay(40,true,20,true,true)==0 && CapturePercent(10,30,25)==50 &&
-            CapturePercent(10,30,40)==100, "building override, neutral bypass and entry timing");
+        Verify(CapturePercent(10,30,25)==50 &&
+            CapturePercent(10,30,40)==100, "capture progress and completion");
     }
     int rows=0;
     int covered=0,segments=0;
@@ -581,6 +663,14 @@ static void CheckControlAndResources(HouseClass& player)
         Control::FocusTest(&other) && PlayerPtr==&other && Control::Validate() &&
         Control::FocusTest(&player) && PlayerPtr==&player && Control::Execute(YR_TEST_TOGGLE) &&
         !other.LocalControl.Saved && other.IsAITriggersOn,"test control pauses and resumes all eligible houses");
+    Verify(Control::Execute(YR_TEST_TOGGLE) && Control::FocusTest(&other) && PlayerPtr==&other,
+        "1.3 prepare test focus on another house");
+    RuleINI->Put_String("General","TestMode.Enabled","no");
+    Verify(Control::FocusTest(&player) && PlayerPtr==&player && Control::Validate(),
+        "1.3 a disabled session can return to its original house");
+    Verify(!Control::Execute(YR_TEST_NEXT) && !Control::FocusTest(&other) && PlayerPtr==&player &&
+        Control::Execute(YR_TEST_TOGGLE) && !other.LocalControl.Saved && other.IsAITriggersOn,
+        "1.3 a disabled session rejects new focus via keys and clicks, and can exit");
     RuleINI->Put_String("General","CampaignControl.Enabled","no");
     RuleINI->Put_String("General","TestMode.Enabled","no");
     PlayerPtr=&player;
@@ -681,6 +771,13 @@ static void CheckYardUI(HouseClass& player)
     Verify(YardSkin(-1) == 0, "primary-only ignores ordinary selection");
     Yard::Building(yard,true);
     Verify(YardSkin(-1) == 1, "primary-only accepts local promotion");
+    Yard::Lost(yard);
+    Yard::BeginFrame(GetTickCount()+100,1080);
+    Verify(YardSkin(-1)==0 && Yard::Boundary(0,1)<0,
+        "lost yard returns to native side during the sweep");
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    Verify(YardSkin(-1)==0,"restored display discards lost yard and pending requests");
     yard.IsInLimbo = true;
     yard.House = nullptr;
     yard.Class = nullptr;

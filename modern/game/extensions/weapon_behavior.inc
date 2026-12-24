@@ -2,6 +2,8 @@
 // Included after the native combat types in techno.cpp.
 #include "game/common_object.h"
 #include "weapon_visual.h"
+#include "yrpp_b3_policy.inc"
+#include "yrpp_b_native.h"
 #include <tuple>
 
 namespace GameExtensions::Aiming {
@@ -88,6 +90,8 @@ static int Count(const Bucket& key)
 }
 static int Score(const TechnoClass& actor,const TechnoClass& target,const WeaponTypeClass* weapon,int value)
 {
+    if (Battle::Enabled(YR_B_THREAT))
+        value=Battle::Target(YR_B_THREAT,&actor,&target,value,1,INT32_MAX,weapon ? weapon->Fetch_ID() : -1);
     if (!Obs::distributed || value<=0) return value;
     const auto* info=Obs::Behavior(weapon);
     if (!info || !info->coordination_group || !Participant(actor)) return value;
@@ -99,24 +103,30 @@ static int Score(const TechnoClass& actor,const TechnoClass& target,const Weapon
             std::get<2>(current->second.bucket)==actor.TarCom->Fetch_ID()) return value;
         if (others>0 && current->second.bucket==key) --others;
     }
-    return ((0x7fff-(std::min)(others,0x7ffe))<<16) | (std::min)(value,65535);
+    const int ranked=((0x7fff-(std::min)(others,0x7ffe))<<16) | (std::min)(value,65535);
+    return B3::Aim(YR_AIM_SCORE,actor.TClass->Name(),actor.Fetch_ID(),Frame,
+        info->coordination_group,ranked,0,INT_MAX,others,value);
 }
 static void Rebalance(TechnoClass& actor,ThreatType threat,const Coord& origin)
 {
     if (!actor.TarCom || !Participant(actor)) return;
     Record(actor);
-    if ((uint32_t(Frame)+uint32_t(actor.Fetch_ID()))%15u) return;
+    const bool due=(uint32_t(Frame)+uint32_t(actor.Fetch_ID()))%15u==0;
+    const auto* api=Policies::Tail<YR_WeaponPlansV1>(YR_WEAPON_POLICY_SERVICE);
+    if (!due && (!api || api->semantics!=1 || !api->choose)) return;
     auto state=assigned.find(actor.Fetch_ID());
     if (state==assigned.end() || state->second.manual) return;
     const Bucket key=state->second.bucket;
+    if (!B3::Aim(YR_AIM_SCHEDULE,actor.TClass->Name(),actor.Fetch_ID(),Frame,std::get<1>(key),due,0,1)) return;
     const int others=Count(key)-1;
     if (others<=0) return;
     // Reuse the native bounded candidate search, only for a shared target
     // on this participant's scheduled update. No world or weapon scan.
     auto* next=actor.Greatest_Threat(threat,origin,false);
-    if (next && next!=actor.TarCom && Group(actor,next)==std::get<1>(key) &&
-        Count({std::get<0>(key),std::get<1>(key),next->Fetch_ID()})<others)
-        actor.Assign_Target(next);
+    if (!next || next==actor.TarCom || Group(actor,next)!=std::get<1>(key)) return;
+    const int load=Count({std::get<0>(key),std::get<1>(key),next->Fetch_ID()});
+    if (B3::Aim(YR_AIM_SWITCH,actor.TClass->Name(),actor.Fetch_ID(),Frame,std::get<1>(key),
+        load<others,0,1,others,load)) actor.Assign_Target(next);
 }
 }
 
@@ -125,6 +135,7 @@ using Key=std::tuple<int,int,int>;
 struct Tracking {
     YR::Common::TechnoRef shooter;
     int target,weapon,slot,burst;
+    int follow,initialType;
     Key key() const { return {shooter.id,slot,burst}; }
 };
 static std::map<Key,LaserDrawClass*> beams;
@@ -150,24 +161,44 @@ void Update(LaserDrawClass* beam) noexcept
     auto* actor=const_cast<TechnoClass*>(YR::Common::Resolve(t.shooter).object);
     auto* target=actor ? actor->TarCom : nullptr;
     if (!actor || !target || target->Fetch_ID()!=t.target || actor->IsInLimbo ||
-        !actor->IsActive || !RulesActive() || !actor->IsCloseEnoughToAttack(target)) {
+        !actor->IsActive || !RulesActive()) {
+        beam->Duration=0;
+        return;
+    }
+    if ((t.follow&4) && (!actor->TClass || actor->TClass->Fetch_ID()!=t.initialType)) {
         beam->Duration=0;
         return;
     }
     const auto* slot=actor->Get_Class_Weapon_Data(t.slot);
     if (!slot || !slot->Weapon || slot->Weapon->Fetch_ID()!=t.weapon) { beam->Duration=0; return; }
-    const auto previous=actor->BurstIndex;
-    actor->BurstIndex=t.burst;
-    beam->Start=actor->Fire_Coord(t.slot,Coord(0,0,0));
-    actor->BurstIndex=previous;
-    beam->End=target->Center_Coord();
+    if (!actor->IsCloseEnoughToAttack(target) && (!actor->TClass ||
+        !B3::FollowBeyondRange(actor->TClass->Name(),actor->Fetch_ID(),Frame,t.weapon,t.slot,t.target))) {
+        beam->Duration=0;
+        return;
+    }
+    if (t.follow&1) {
+        const auto previous=actor->BurstIndex;
+        actor->BurstIndex=t.burst;
+        beam->Start=actor->Fire_Coord(t.slot,Coord(0,0,0));
+        actor->BurstIndex=previous;
+    }
+    if (t.follow&2) beam->End=target->Center_Coord();
     beam->Set_Stage(0);
 }
 static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam)
 {
     const auto* info=Obs::Behavior(weapon);
-    if (!beam || !target || !info || !info->tracking) return;
-    const Tracking t{YR::Common::Reference(actor),target->Fetch_ID(),weapon->Fetch_ID(),slot,actor.BurstIndex};
+    if (!beam || !target || !weapon || !actor.TClass) return;
+    int mode=info && info->tracking ? 3 : 0;
+    if (Battle::Enabled(YR_B_TRACK_BEAM)) {
+        auto event=Battle::Native(YR_B_TRACK_BEAM,mode,actor.House,&actor,target);
+        event.type_index=slot;
+        event.data.combat.weapon=weapon->Fetch_ID();
+        mode=Battle::Reduce(event,0,7);
+    }
+    if (!(mode&3)) return;
+    const Tracking t{YR::Common::Reference(actor),target->Fetch_ID(),weapon->Fetch_ID(),slot,
+        actor.BurstIndex,mode,actor.TClass->Fetch_ID()};
     if (!t.shooter.registration) return;
     try {
         auto old=beams.find(t.key());

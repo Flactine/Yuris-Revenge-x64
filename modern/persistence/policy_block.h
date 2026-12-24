@@ -49,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 29, semantics{}, counts[4]{};
+    uint32_t schema = 30, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -65,10 +65,14 @@ struct PolicyHeader {
     uint32_t weapons{};
     uint32_t unitCrateRerolls{};
     uint32_t powerPlantDamageFactors{};
+    // Two words keep the header padding-free and the checksum last.
+    // Preserve the high-water mark even if the newest layer was removed.
+    uint32_t layerSerialLow{}, layerSerialHigh{};
     uint32_t checksum{};
 };
-static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 152 && sizeof(PolicyEntry) == 32);
+static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 160 && sizeof(PolicyEntry) == 32);
 struct PolicyBlock {
+    static constexpr uint64_t PayloadLimit=64ull<<20;
     PolicyHeader header{};
     std::vector<PolicyEntry> data;
     std::vector<PolicyEntry> warheads;
@@ -147,7 +151,7 @@ struct PolicyBlock {
         } else if (header.conditionNodes || header.conditionEdges || header.routeWords || header.raidFlags || header.variables[0] || header.variables[1] || header.variables[2] ||
             header.scriptGroups || header.scriptSlots || header.targetGroups || header.targetSlots ||
             header.chronoSphere != -1 || header.chronoWarp != -1) return false;
-        return header.magic == PolicyHeader{}.magic && header.schema == PolicyHeader{}.schema && Bytes() <= (64u << 20) &&
+        return header.magic == PolicyHeader{}.magic && header.schema == PolicyHeader{}.schema && Bytes() <= PayloadLimit &&
             (header.semantics ? header.semantics == 1 && (available & 1u) :
                 Count() == 0 && !header.warheads && !header.weapons && !header.unitCrateRerolls &&
                 !header.powerPlantDamageFactors && !header.globalFeatures);

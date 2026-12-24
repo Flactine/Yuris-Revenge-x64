@@ -2,6 +2,7 @@
 #include "game_exit.h"
 
 #include <intrin.h>
+#include <cstring>
 
 namespace {
 
@@ -13,6 +14,20 @@ MatchCloseState matchClose = MatchCloseState::Disabled;
 bool quickRequested = false;
 
 } // namespace
+
+bool GameExit::Parse_Exception_Option(const char* argument, bool& disabled) noexcept
+{
+    constexpr char prefix[] = "-ExceptionHandler=";
+    if (!argument || _strnicmp(argument, prefix, sizeof(prefix) - 1)) return false;
+    const char* value = argument + sizeof(prefix) - 1;
+    if (!_stricmp(value, "no") || !_stricmp(value, "false") || !std::strcmp(value, "0"))
+        disabled = true;
+    else if (!_stricmp(value, "yes") || !_stricmp(value, "true") || !std::strcmp(value, "1"))
+        disabled = false;
+    else
+        return false;
+    return true;
+}
 
 void GameExit::Prepare_Thread()
 {

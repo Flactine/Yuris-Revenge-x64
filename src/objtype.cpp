@@ -32,6 +32,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/production_lines.h"
 #include "game/extensions/airport.h"
+#include "game/extensions/airport_exit.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x005F6DE0 SYMBOL
@@ -336,7 +337,11 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 #endif
 
 			if (!intheory && building->HasAnyLink() && RTTI == RTTI_AIRCRAFTTYPE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (building->HasFreeLink() || GameExtensions::AirportExit::Proxy(productType)) {
+#else
 				if (RTTI == RTTI_AIRCRAFTTYPE && building->HasFreeLink()) {
+#endif
 					if (building->IsLeader) return(building);
 					freebuilding = building;
 				}
@@ -512,6 +517,9 @@ void ObjectTypeClass::Free_Voxels(void)
 #endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_image.inc"
+#endif
 // FUNCTION: GAMEMD 0x005F8110
 void ObjectTypeClass::Fetch_Voxel_Image(void)
 {
@@ -519,7 +527,41 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	char name[260];
 
 	bool failed = false;
-
+	const char* voxelStem=GraphicName;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char alias[26]{};
+	const auto* requested=GameExtensions::Battle::Image::Stem(ArtINI,voxelStem,
+		Rule && Rule->ArtImageSwap && (RTTI==RTTI_UNITTYPE || RTTI==RTTI_AIRCRAFTTYPE),alias);
+	const auto* candidate=GameExtensions::Battle::Image::Pair(voxelStem,requested,
+		[&](const char* base,const char* ext) {
+			_makepath(name,nullptr,nullptr,base,ext);
+			CCFileClass file(name);
+			return file.Is_Available();
+		});
+	if (candidate!=voxelStem) {
+		// Validate both libraries before replacing an existing pair.
+		_makepath(name,nullptr,nullptr,candidate,".VXL");
+		CCFileClass mesh(name);
+		_makepath(buffer,nullptr,nullptr,candidate,".HVA");
+		CCFileClass animation(buffer);
+		auto* vox=new VoxelLibrary(mesh);
+		auto* mot=new MotionLibrary(animation);
+		if (vox && mot && !vox->Load_Failed() && !mot->Load_Failed() &&
+			vox->Get_Layer_Count() && mot->Get_Frame_Count()>0) {
+			mot->Scale(vox->Get_Layer_Info(0,0).Scale);
+			delete Voxel.VoxLib;
+			delete Voxel.MotLib;
+			Voxel.VoxLib=vox;
+			Voxel.MotLib=mot;
+			voxelStem=candidate;
+		} else {
+			delete vox;
+			delete mot;
+		}
+	}
+	if (voxelStem!=alias)
+#endif
+	{
 	_makepath(name, 0, 0, (const char *)GraphicName, ".VXL");
 	CCFileClass vxl(name);
 
@@ -542,6 +584,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 		failed = true;
 	}
 
+	}
 	TechnoTypeClass * ttype = (TechnoTypeClass *)this;
 	UnitTypeClass * utype = (UnitTypeClass *)this;
 
@@ -562,7 +605,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 		delete SpawnAltVoxel.MotLib;
 		SpawnAltVoxel.VoxLib = nullptr;
 		SpawnAltVoxel.MotLib = nullptr;
-		sprintf(buffer, "%sWO", (const char *)GraphicName);
+		sprintf(buffer, "%sWO", voxelStem);
 		_makepath(name, nullptr, nullptr, buffer, ".VXL");
 		CCFileClass model(name);
 		_makepath(name, nullptr, nullptr, buffer, ".HVA");
@@ -585,7 +628,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 #endif
 	if (RTTI == RTTI_UNITTYPE && !ttype->IsTurretEquipped) {
 		if (strcmp((const char *)IniName, "APC") == 0) {
-		sprintf(buffer, "%sW", (const char *)GraphicName);
+		sprintf(buffer, "%sW", voxelStem);
 		_makepath(name, 0, 0, buffer, ".VXL");
 		CCFileClass wvxl(name);
 
@@ -595,7 +638,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 			if (AuxVoxel.VoxLib == NULL || AuxVoxel.VoxLib->Load_Failed()) {
 				failed = true;
 			}
-			sprintf(buffer, "%sW", (const char *)GraphicName);
+			sprintf(buffer, "%sW", voxelStem);
 			_makepath(name, 0, 0, buffer, ".HVA");
 			CCFileClass whva(name);
 
@@ -611,7 +654,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (NoSpawnAlt) {
-			sprintf(buffer, "%sWO", (const char *)GraphicName);
+			sprintf(buffer, "%sWO", voxelStem);
 			_makepath(name, 0, 0, buffer, ".VXL");
 			CCFileClass wovxl(name);
 
@@ -621,7 +664,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 				if (AuxVoxel.VoxLib == NULL || AuxVoxel.VoxLib->Load_Failed()) {
 					failed = true;
 				}
-				sprintf(buffer, "%sWO", (const char *)GraphicName);
+				sprintf(buffer, "%sWO", voxelStem);
 				_makepath(name, 0, 0, buffer, ".HVA");
 				CCFileClass wohva(name);
 
@@ -638,13 +681,13 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	} else if (RTTI == RTTI_UNITTYPE && ttype->HasMultipleTurrets() && !ttype->IsGattling) {
 		int count = ttype->TurretCount;
 		for (int i = 0; i < count; i++) {
-			if (!Fetch_Charger_Turret((const char *)GraphicName, i)) {
+			if (!Fetch_Charger_Turret(voxelStem, i)) {
 				failed = true;
 				break;
 			}
 		}
 	} else {
-		sprintf(buffer, "%sTUR", (const char *)GraphicName);
+		sprintf(buffer, "%sTUR", voxelStem);
 		_makepath(name, 0, 0, buffer, ".VXL");
 		CCFileClass tvxl(name);
 
@@ -655,7 +698,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 				failed = true;
 			}
 
-			sprintf(buffer, "%sTUR", (const char *)GraphicName);
+			sprintf(buffer, "%sTUR", voxelStem);
 			_makepath(name, 0, 0, buffer, ".HVA");
 			CCFileClass thva(name);
 
@@ -673,13 +716,13 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	} else if (RTTI == RTTI_UNITTYPE && ttype->HasMultipleTurrets() && !ttype->IsGattling) {
 		int count = ttype->TurretCount;
 		for (int i = 0; i < count; i++) {
-			if (!Fetch_Charger_Barrel((const char *)GraphicName, i)) {
+			if (!Fetch_Charger_Barrel(voxelStem, i)) {
 				failed = true;
 				break;
 			}
 		}
 	} else {
-		sprintf(buffer, "%sBARL", (const char *)GraphicName);
+		sprintf(buffer, "%sBARL", voxelStem);
 		_makepath(name, 0, 0, buffer, ".VXL");
 		CCFileClass bvxl(name);
 
@@ -690,7 +733,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 				failed = true;
 			}
 
-			sprintf(buffer, "%sBARL", (const char *)GraphicName);
+			sprintf(buffer, "%sBARL", voxelStem);
 			_makepath(name, 0, 0, buffer, ".HVA");
 			CCFileClass bhva(name);
 
@@ -836,7 +879,23 @@ void ObjectTypeClass::Fetch_Normal_Image(void)
 			ImageData = FileSystem::LoadFile(fullname, true);
 		}
 	} else if (RTTI != RTTI_SMUDGETYPE && RTTI != RTTI_TERRAINTYPE) {
-		ImageData = FileSystem::LoadFile(fullname, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char alias[26]{};
+		const auto* stem=GameExtensions::Battle::Image::Stem(ArtINI,GraphicName,
+			Rule && Rule->ArtImageSwap && (RTTI==RTTI_INFANTRYTYPE || RTTI==RTTI_UNITTYPE),alias);
+		if (stem==alias) {
+			char alt[260];
+			_makepath(alt,nullptr,nullptr,stem,IsTheater ? Theaters[Scen->Theater].Suffix : ".SHP");
+			if (!IsTheater && IsNewTheater) FUN_005F96B0(alt,Scen->Theater);
+			ImageData=FileSystem::LoadFile(alt,false);
+			if (!ImageData && IsNewTheater) {
+				FUN_005F9710(alt);
+				ImageData=FileSystem::LoadFile(alt,false);
+			}
+		}
+		if (!ImageData)
+#endif
+			ImageData = FileSystem::LoadFile(fullname, false);
 		if (ImageData == NULL) {
 			FUN_005F9710(fullname);
 			ImageData = FileSystem::LoadFile(fullname, false);

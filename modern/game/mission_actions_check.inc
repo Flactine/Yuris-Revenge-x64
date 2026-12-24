@@ -41,6 +41,15 @@ static void CheckMissionActions(HouseClass& player)
     wchar_t label[128]{}, title[45]{};
     wcscpy_s(title,Scen->UINameLoaded);
     wcscpy_s(Scen->UINameLoaded,L"Campaign");
+    CCINIClass settings;
+    bool handled = false;
+    Verify(A::InitialSave(settings,handled) && handled && !A::InitialSave(settings,handled),
+        "default campaign initial save fires once and skips restored games");
+    handled = false;
+    settings.Put_String("Phobos","SaveGameOnScenarioStart","no");
+    Verify(!A::InitialSave(settings,handled) && handled,"disabled campaign initial save consumed once");
+    Verify(A::RequestQuickSave() && A::RequestQuickSave() && A::TakeSave(label) &&
+        !wcsncmp(label,L"Campaign - ",11) && !A::TakeSave(label),"quicksave is independent and coalesced");
     Verify(run(save) && A::SavePending(),"500 defers storage beyond the trigger chain");
     strcpy_s(save.Text,"NOSTR:Latest");
     Verify(run(save) && A::TakeSave(label) && !wcscmp(label,L"Campaign - Latest") &&
@@ -48,13 +57,19 @@ static void CheckMissionActions(HouseClass& player)
     wcscpy_s(Scen->UINameLoaded,title);
     const auto playback = R::playback;
     Verify(run(save) && A::SavePending(),"500 queued before switching to replay");
+    Verify(A::RequestQuickSave(),"queue quicksave before playback");
     R::playback = R::Playback::Offline;
+    Verify(!A::RequestQuickSave(),"no quicksave during replay");
     Verify(!A::TakeSave(label) && run(save) && !A::SavePending(),"500 skips playback at both boundaries");
     R::playback = playback;
     const auto mode = Session.Type;
     Session.Type = GAME_IPX;
+    Verify(!A::RequestQuickSave(),"no local quicksave in network games");
     Verify(run(save) && !A::SavePending(),"500 cannot write an offline save in network play");
     Session.Type = GAME_SKIRMISH;
+    handled = false;
+    Verify(!A::InitialSave(settings,handled) && !handled && A::RequestQuickSave() && A::TakeSave(label),
+        "skirmish skips campaign auto but keeps quicksave");
     Verify(run(save) && A::TakeSave(label) && wcsstr(label,L"Latest"),"500 accepts an offline skirmish");
     Session.Type = mode;
     char oversized[] = "1,500,4,NOSTR:abcdefghijklmnopqrstuvwxyz012345,0,0,0,0,A";

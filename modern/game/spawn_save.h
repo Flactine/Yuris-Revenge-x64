@@ -42,12 +42,14 @@ struct AutoSaveRotation {
 // Coalesce synchronous SAVEGAME events. Never write from inside Queue_AI.
 // A new scenario (including a restored game) starts a fresh interval.
 struct NetworkSaveSchedule {
+    int nextNumber = -1; // local filesystem state, never part of the simulation
     std::uint64_t generation = 0;
     unsigned start = 0;
     bool pending = false;
 
     void Begin(std::uint64_t current, unsigned frame)
     {
+        nextNumber = -1;
         generation = current;
         start = frame;
         pending = false;

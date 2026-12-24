@@ -32,7 +32,8 @@ typedef struct YR_ExtensionApiV1 {
 
 // V2 keeps the V1 prefix and start signature. Both version fields are 2.
 // Configuration views and strings are borrowed only during configure_sidebar.
-enum { YR_INI_UI, YR_INI_PLAYER, YR_INI_RULES, YR_INI_MAP, YR_INI_ART = 0x53504152 };
+enum { YR_INI_UI, YR_INI_PLAYER, YR_INI_RULES, YR_INI_MAP, YR_INI_ART = 0x53504152,
+       YR_INI_AI = 0x53504149 /* aimd.ini only. Read MAP separately. */ };
 typedef struct YR_SidebarConfigV2 {
     const char* side;
     void* context;

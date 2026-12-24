@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_orders.h"
+#include "yrpp_b2_followup_access.h"
 #include "team_orders_api.h"
 #include "service_lookup.h"
 #include "team.h"
@@ -49,6 +50,7 @@ struct Cursor {
     FootClass* current{};
     FootClass* leader{};
     bool following{};
+    int followRadius{};
 };
 
 int32_t __cdecl Next(void* context, int32_t rewind, PH_OrderMemberV1* out)
@@ -57,6 +59,8 @@ int32_t __cdecl Next(void* context, int32_t rewind, PH_OrderMemberV1* out)
     if (rewind) {
         c.next = c.team.Get_Member();
         c.following = c.leader != nullptr;
+        if (c.following) c.followRadius=B2::Choose(YR_B2_FOLLOW_RADIUS,c.team.Fetch_ID(),
+            c.leader->Fetch_ID(),Rule->CloseEnoughDistance,0,Rule->CloseEnoughDistance,0,INT_MAX);
     }
     while (c.next) {
         auto& unit = *c.next;
@@ -78,7 +82,7 @@ int32_t __cdecl Next(void* context, int32_t rewind, PH_OrderMemberV1* out)
         out->initiated = unit.IsInitiated;
         if (c.following) {
             out->leader = &unit == c.leader;
-            out->nearby = !out->leader && unit.Get_Coord().Distance_To(c.leader->Get_Coord()) <= Rule->CloseEnoughDistance;
+            out->nearby = !out->leader && unit.Get_Coord().Distance_To(c.leader->Get_Coord()) <= c.followRadius;
             out->attacking = Has(unit,MISSION_ATTACK);
         }
         return 1;

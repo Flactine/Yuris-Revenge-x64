@@ -4,6 +4,13 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/sea_coverage.h"
+#include "game/extensions/yrpp_a_claims.h"
+#include "game/extensions/yrpp_a.h"
+#include "weapon.h"
+#include "warhead.h"
+#include "game/extensions/site.h"
+#include "building.h"
+#include "builtype.h"
 #endif
 #include "geometry.h"
 #include "ares_conversion.h"
@@ -27,6 +34,12 @@
 #include "swizzle.h"
 #include "crc.h"
 #include "game/engine_conversion.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "capmgr.h"
+#include "game/engine_combat.h"
+#include "game/extensions/yrpp_b_native.h"
+#include <memory>
+#endif
 #include "game/production_index.h"
 #include "game/ares_sw.h"
 
@@ -50,6 +63,62 @@ void ReadTarget(CCINIClass const &ini, TechnoTypeClass const &from, char const *
         break;
     }
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// TechnoClass::Init builds these managers from the first matching fixed
+// weapon. A type swap keeps live victims and links, so check the inputs
+// captured at construction before detaching anything or moving counters.
+struct WeaponManagers {
+    int control{},temporal{},temporalSlot{-1},parasiteSlot{-1};
+    bool mind{},infinite{};
+    bool operator==(const WeaponManagers&) const = default;
+};
+WeaponManagers ManagersFor(const TechnoTypeClass& type,bool foot) noexcept {
+    WeaponManagers out;
+    auto read=[&](int slot) {
+        const auto* weapon=type.GetWeapon(slot)->Weapon;
+        const auto* wh=weapon ? weapon->WarheadPtr : nullptr;
+        if (!wh) return;
+        if (wh->MindControl && !out.mind) {
+            out.mind=true;
+            out.control=weapon->Attack;
+            out.infinite=weapon->InfiniteMindControl;
+        }
+        if (wh->Temporal && out.temporalSlot<0) {
+            out.temporalSlot=slot;
+            out.temporal=weapon->Attack;
+        }
+        if (foot && wh->Parasite && out.parasiteSlot<0) out.parasiteSlot=slot;
+    };
+    read(0);
+    read(1);
+    return out;
+}
+bool CompatibleManagers(const TechnoTypeClass& old,const TechnoTypeClass& next,bool foot,
+    bool& reset,WeaponManagers& wanted) noexcept {
+    if (old.Spawns!=next.Spawns || old.Enslaves!=next.Enslaves) return false;
+    if (old.Spawns && (old.SpawnsNumber!=next.SpawnsNumber || old.SpawnRegenRate!=next.SpawnRegenRate ||
+        old.SpawnReloadRate!=next.SpawnReloadRate)) return false;
+    if (old.Enslaves && (old.SlavesNumber!=next.SlavesNumber || old.SlaveRegenRate!=next.SlaveRegenRate ||
+        old.SlaveReloadRate!=next.SlaveReloadRate)) return false;
+    if ((old.AirstrikeTeam>0 || next.AirstrikeTeam>0) &&
+        (old.AirstrikeTeam!=next.AirstrikeTeam || old.EliteAirstrikeTeam!=next.EliteAirstrikeTeam ||
+         old.AirstrikeTeamType!=next.AirstrikeTeamType || old.EliteAirstrikeTeamType!=next.EliteAirstrikeTeamType ||
+         old.AirstrikeRechargeTime!=next.AirstrikeRechargeTime ||
+         old.EliteAirstrikeRechargeTime!=next.EliteAirstrikeRechargeTime)) return false;
+    if (old.GetWeapon(0)->Weapon==next.GetWeapon(0)->Weapon &&
+        old.GetWeapon(1)->Weapon==next.GetWeapon(1)->Weapon) return true;
+    auto current=ManagersFor(old,foot);
+    wanted=ManagersFor(next,foot);
+    if (current==wanted) return true;
+    if (!foot || (wanted.mind && wanted.control<=0)) return false;
+    current.mind=wanted.mind;
+    current.infinite=wanted.infinite;
+    current.control=wanted.control;
+    reset=true;
+    return current==wanted;
+}
+#endif
 
 // Match the ordered sound choices. DynamicVector's comparison does not compare entries.
 bool SameMoveSounds(TechnoTypeClass const &from, TechnoTypeClass const &to)
@@ -129,6 +198,9 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
         static_cast<AircraftClass &>(object).Class = static_cast<AircraftTypeClass *>(to);
         break;
     }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(object.Fetch_ID());
+#endif
     ProductionIndex::Converted(object);
     AresSW::ResetHover();
     // Integer scaling avoids losing a point to floating-point roundoff.
@@ -137,6 +209,8 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     if (object.Ammo < 0 || object.Ammo > to->MaxAmmo) object.Ammo = to->MaxAmmo;
     object.IsCloakable = to->IsCloakable || object.CrateCloakable;
     YR::Common::Conversion::Engine::CommitLinks(change);
+    if (GameExtensions::Modules::cargoWatchActive || GameExtensions::Modules::retirementActive)
+        GameExtensions::Modules::CargoRetired(object.Fetch_ID());
     object.PrimaryFacing.Set_ROT(to->ROT);
     object.SecondaryFacing.Set_ROT(to->Turret_Rate());
     if (object.CurrentWeaponNumber >= to->WeaponCount || object.CurrentWeaponNumber < 0) object.CurrentWeaponNumber = 0;
@@ -173,6 +247,203 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     owner.IsRecalcNeeded = true;
     return true;
 }
+}
+
+bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto* prior=object.Techno_Type_Class();
+    bool resetControl=false;
+    WeaponManagers wanted;
+    if (!prior || prior->Fetch_RTTI()!=target.Fetch_RTTI() ||
+        !CompatibleManagers(*prior,target,object.Is_Foot(),resetControl,wanted)) return false;
+    if (object.Fetch_RTTI()==RTTI_BUILDING) {
+        if (target.Fetch_RTTI()!=RTTI_BUILDINGTYPE) return false;
+        auto& b=static_cast<BuildingClass&>(object);
+        auto& next=static_cast<BuildingTypeClass&>(target);
+        auto* old=b.Class;
+        if (!old || old==&next || !b.House || b.Strength<=0 || !b.IsActive || b.IsInLimbo ||
+            b.DestructionSettled || old->MaxStrength<=0 || next.MaxStrength<=0 ||
+            b.Get_Mission()==MISSION_CONSTRUCTION || b.Get_Mission()==MISSION_DECONSTRUCTION ||
+            b.Factory || b.IndependentFactory || b.IndependentInfantry || b.IndependentAircraft ||
+            b.PluginOrder.type>=0 || GameExtensions::Site::Order(b) || b.LightSource ||
+            b.UpgradeLevel || b.Contested || b.ContestDelay || b.TankBunkerState ||
+            b.Cargo.Is_Something_Attached() || b.IsBeingWarpedOut() || b.IsWarpingIn()) return false;
+        // No temporary Limbo: deleting and replacing a building can release
+        // links, apply upgrades or consume its only valid placement. Keep the
+        // native cell registrations and reject incompatible roles up front.
+        auto supported=[](const BuildingTypeClass& t) {
+            return !t.IsWall && !t.IsGate && !t.IsLaserFence && !t.IsLaserFencePost &&
+                !t.IsBridgeRepairHut && !t.IsConstructionYard && !t.IsWeaponsFactory &&
+                !t.IsCloakGenerator && !t.IsSensorArray && !t.GapGenerator && !t.PowersUnit &&
+                !t.PowersUpBuilding[0] && !t.Capacity && !t.ResourceDestination &&
+                !t.NaturalParticleSystem && !t.LightIntensity && !t.Spawns && !t.SensorsSight &&
+                t.NumberOfDocks<=1 && !t.IsDockUnload && !t.Bunker && !t.HasSpotlight && !t.UndeploysInto;
+        };
+        if (!supported(*old) || !supported(next) || !old->Same_Foundation(next) ||
+            old->NumberOfDocks!=next.NumberOfDocks || old->OccupyHeight!=next.OccupyHeight || old->IsBibbed!=next.IsBibbed ||
+            old->SuperWeapon!=next.SuperWeapon || old->SuperWeapon2!=next.SuperWeapon2 ||
+            old->ToBuild!=next.ToBuild || old->Naval!=next.Naval || old->CanBeOccupied!=next.CanBeOccupied ||
+            old->Power!=next.Power || old->ExtraPower!=next.ExtraPower ||
+            old->IsPowerProvider!=next.IsPowerProvider || b.Power_Drain()!=0) return false;
+        const auto scaled=static_cast<long long>(b.Strength)*next.MaxStrength/old->MaxStrength;
+        const int health=scaled<1?1:scaled>next.MaxStrength?next.MaxStrength:int(scaled);
+        if (const int count=b.Occupants.Count()) {
+            if (!next.CanBeOccupied || old->Fort.Raidable || next.Fort.Raidable ||
+                old->CanOccupyFire!=next.CanOccupyFire || count>next.MaxNumberOccupants ||
+                unsigned(next.MaxNumberOccupants)>sizeof(next.MuzzleFlash)/sizeof(next.MuzzleFlash[0]) ||
+                unsigned(b.FiringOccupantIndex)>=unsigned(count) ||
+                (next.Level==-1 && double(health)/next.MaxStrength<=Rule->ConditionRed)) return false;
+            // At conversion only, check this fort's physical slots. A count
+            // cannot prove eligibility under a different type filter.
+            for (int i=0;i<count;++i) {
+                auto* m=b.Occupants[i];
+                if (!m || !m->Class || !m->Class->Occupier || !m->IsActive || !m->IsInLimbo ||
+                    m->DestructionSettled || m->Strength<=0 || m->House!=b.House || m->Transporter ||
+                    (next.Fort.Occupiers.Any() && !next.Fort.Occupiers.ContainsType(*m->Class))) return false;
+            }
+        }
+        // Fixed native attachment slots have no active-count index. Check
+        // only this building at conversion time, before touching its counters.
+        for (auto* upgrade:b.Upgrades) if (upgrade) return false;
+        for (auto* anim:b.Anims) if (anim) return false;
+        const bool owned=b.CountedAsOwned;
+        auto& owner=*b.House;
+        const YR::Common::Conversion::Change change{b,b,*old};
+        if (b.TemporalImUsing && b.TemporalImUsing->Target) b.TemporalImUsing->LetGo();
+        owner.Tracking_Active_Remove(&b,false);
+        if (owned) owner.Tracking_Remove(&b);
+        if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(b.Fetch_ID());
+        b.Class=&next;
+        b.EstimatedHealth=b.Strength=health;
+        if (b.Ammo<0 || b.Ammo>next.MaxAmmo) b.Ammo=next.MaxAmmo;
+        b.PrimaryFacing.Set_ROT(next.ROT);
+        b.SecondaryFacing.Set_ROT(next.Turret_Rate());
+        b.IsCloakable=next.IsCloakable || b.CrateCloakable;
+        if (unsigned(b.CurrentWeaponNumber)>=unsigned(next.WeaponCount)) b.CurrentWeaponNumber=0;
+        if (b.CurrentTurretNumber>=next.TurretCount) b.CurrentTurretNumber=-1;
+        b.GattlingValue=b.CurrentGattlingStage=0;
+        YR::Common::Conversion::Engine::CommitLinks(change);
+        if (GameExtensions::Modules::cargoWatchActive || GameExtensions::Modules::retirementActive)
+            GameExtensions::Modules::CargoRetired(b.Fetch_ID());
+        if (b.PluginOrder.batch || b.PluginOrder.delay>=0) GameExtensions::UpgradeWork::Cancel(b,false);
+        ProductionIndex::Converted(b);
+        if (owned) owner.Tracking_Add(&b);
+        owner.Tracking_Active_Add(&b,true);
+        if (!old->BombSight && next.BombSight) BombListInstance.AddDetector(&b);
+        else if (old->BombSight && !next.BombSight) BombListInstance.RemoveDetector(&b);
+        AresDefence::SyncLight(b);
+        AresSW::ResetHover();
+        owner.IsRecalcNeeded=true;
+        if (b.IsSelected) GameExtensions::SelectionChanged();
+        if (GameActive && b.IsDown) b.Mark(MARK_CHANGE);
+        return true;
+    }
+    if (object.Fetch_RTTI()==RTTI_INFANTRY) {
+        const auto& infantry=static_cast<const InfantryClass&>(object);
+        // Both pending orders were authorized with the old type's rules.
+        // Keep the original mission and its deadline until it ends or is cancelled.
+        if (infantry.CaptureFrames || infantry.AutoDeployCell) return false;
+    }
+    if (object.Fetch_RTTI()==RTTI_UNIT) {
+        auto& unit=static_cast<UnitClass&>(object);
+        if (unit.BoardingRider>=0 || unit.LiftRequest>=0 || unit.LiftedUnit>=0 || unit.AutoDeployCell)
+            return false;
+    }
+    // An in-place change must never strand an existing passenger or gunner.
+    if (object.Cargo.Is_Something_Attached()) {
+        auto* from=object.Techno_Type_Class();
+        if (!from || from->PassengersBySize!=target.PassengersBySize || from->Gunner!=target.Gunner ||
+            target.MaxPassengers<=0) return false;
+        // Equal or wider unrestricted cabins need no walk. For a narrower
+        // cabin or an explicit admission list, the previous type's limits do
+        // not describe the actual riders. Verify this manifest once before
+        // any mutation. A second roster cache would charge every cargo edit.
+        const int count=object.Cargo.How_Many();
+        if (count<=0 || (!target.PassengersBySize && count>target.MaxPassengers)) return false;
+        if (from->MaxPassengers>target.MaxPassengers || from->SizeLimit>target.SizeLimit ||
+            target.Passengers.Allowed.Any() || target.Passengers.Disallowed.Any()) {
+            auto* rider=object.Cargo.Attached_Object();
+            int used=0;
+            for (int i=0;i<count;++i) {
+                if (!rider || rider->Transporter!=&object || !rider->IsActive || rider->Strength<=0)
+                    return false;
+                const auto* kind=rider->Techno_Type_Class();
+                if (!target.Passengers.Permits(kind) || !(kind->Size>=0 && kind->Size<=target.SizeLimit))
+                    return false;
+                if (target.PassengersBySize) {
+                    if (kind->Size>target.MaxPassengers-used) return false;
+                    used=int(double(used)+kind->Size); // Same accumulation as CargoClass::GetTotalSize.
+                }
+                auto* next=rider->Next;
+                if (next && !next->Is_Foot()) return false;
+                rider=static_cast<FootClass*>(next);
+            }
+            if (rider) return false;
+        }
+    }
+    if (resetControl) {
+        if (prior==&target || prior->MaxStrength<=0 || target.MaxStrength<=0 ||
+            prior->Locomotor!=target.Locomotor || object.IsBeingWarpedOut() || object.IsWarpingIn() ||
+            !GameExtensions::Battle::ControlReset(object,target,wanted.control,wanted.infinite)) return false;
+        const YR::Common::Combat::Engine::Identity holder(&object);
+        const auto* owner=object.House;
+        auto* manager=object.CaptureManager;
+        const int count=manager ? manager->ControlNodes.Count() : 0;
+        const int capacity=wanted.infinite ? count : (std::min)(wanted.control,count);
+        const int keep=GameExtensions::Battle::UnitRule(YR_B_RULE_KEEP_LINKS,object,nullptr,
+            capacity,0,capacity,count,target.Fetch_Heap_ID());
+        // Choose the first departure before conversion, then release in stock tail order.
+        // Only validate departing links. Removing a retained index shifts the tail by one.
+        auto valid=[&](int index) {
+            const auto* node=manager->ControlNodes[index];
+            return node && node->OriginalOwner && node->Unit && node->Unit->MindControlledBy==&object &&
+                node->Unit->IsActive && !node->Unit->IsInLimbo && node->Unit->Strength>0 &&
+                !node->Unit->DestructionSettled;
+        };
+        int first=count-1;
+        if (count>keep) {
+            if (!valid(first)) return false;
+            if (keep>0)
+                first=GameExtensions::Battle::UnitRule(YR_B_RULE_RELEASE_INDEX,object,
+                    manager->ControlNodes[first]->Unit,first,0,first,count,keep);
+            if (first<keep && !valid(first)) return false;
+            for (int i=count-2;i>=keep+(first<keep);--i)
+                if (!valid(i)) return false;
+        }
+        std::unique_ptr<CaptureManagerClass> prepared;
+        if (wanted.mind && !manager) {
+            try { prepared=std::make_unique<CaptureManagerClass>(&object,wanted.control,wanted.infinite); }
+            catch (...) { return false; }
+        }
+        if (!Convert(object,&target)) return false;
+        auto current=[&] {
+            return holder.Matches(&object) && object.IsActive && !object.IsInLimbo && object.Strength>0 &&
+                !object.DestructionSettled && object.House==owner && object.Techno_Type_Class()==&target &&
+                object.CaptureManager==manager && (!manager || manager->Owner==&object);
+        };
+        if (!current()) return false;
+        if (!manager) {
+            object.CaptureManager=prepared.release();
+            return true;
+        }
+        while (manager->ControlNodes.Count()>keep) {
+            const int last=manager->ControlNodes.Count()-1;
+            const int index=last==count-1 ? first : last;
+            if (!valid(index) || !manager->FreeUnit(manager->ControlNodes[index]->Unit) ||
+                !current() || manager->ControlNodes.Count()!=last) return false;
+        }
+        if (wanted.mind) {
+            manager->MaxControlNodes=wanted.control;
+            manager->InfiniteMindControl=wanted.infinite;
+        } else {
+            object.CaptureManager=nullptr;
+            delete manager;
+        }
+        return true;
+    }
+#endif
+    return Convert(object, &target);
 }
 
 void AresConversion::Read(CCINIClass const &ini, TechnoTypeClass const &type)

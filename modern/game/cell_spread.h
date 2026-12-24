@@ -83,6 +83,7 @@ class Hits {
         int first = -1;
         bool receivedPulse = false;
         int lastCurtain = -1;
+        double weight = 0.;
         std::vector<Candidate> heap;
     };
     static constexpr int Inline = 12;
@@ -93,6 +94,32 @@ class Hits {
 public:
     int Count() const { return count; }
     Hit& operator[](int i) { return i < Inline ? local[i] : extra[i - Inline]; }
+    // Only requested blasts. A nearer cell can evict a previous candidate,
+    // so sum the retained footprint once after collection in encounter order.
+    // Reuse the pulse/cap buckets, never scan the map or a building's foundation.
+    void MergeBuildings(int range,double edge) {
+        for (int i=0;i<count;++i) {
+            auto& hit=(*this)[i];
+            if (!hit.Target || hit.Distance>range || hit.Target->Fetch_RTTI()!=RTTI_BUILDING) continue;
+            if (!limits) limits.emplace();
+            auto& bucket=(*limits)[hit.Target];
+            const double part=range ? 1.-(1.-edge)*hit.Distance/range : 1.;
+            if (part>0.) bucket.weight+=part;
+            if (bucket.first<0) bucket.first=i;
+            if (bucket.lastCurtain>=0) bucket.lastCurtain=bucket.first;
+            if (bucket.first!=i) hit.Target=nullptr;
+        }
+    }
+    int MergedDamage(ObjectClass* target,int base) const {
+        if (!base || !limits) return base;
+        const auto it=limits->find(target);
+        if (it==limits->end()) return base;
+        const double total=base*it->second.weight;
+        if (total>=INT32_MAX) return INT32_MAX;
+        if (total<=INT32_MIN) return INT32_MIN;
+        const int rounded=int(total);
+        return rounded ? rounded : base>0 ? 1 : -1;
+    }
     // Called only for EMP warheads, after range and footprint filtering.
     // Reuse the cap table when available, including for multi-cell structures.
     bool FirstPulse(ObjectClass* target, int limit) {

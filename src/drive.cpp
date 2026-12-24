@@ -4,6 +4,15 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#include "game/extensions/unit_hull.h"
+#include "game/extensions/advanced_drive.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "rect.h"
@@ -19,6 +28,7 @@
 #include "inline.h"
 #include "noinit.h"
 #include "overtype.h"
+#include "crush_policy.h"
 #include "rules.h"
 #include "spawnmgr.h"
 #include "team.h"
@@ -488,9 +498,14 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 
 	if (Is_Moving_Now() && (Frame % 10) == 0) {
 		if (!LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto* wake=GameExtensions::Battle::Wake(*LinkedTo,YR_B_DRIVING,Rule->Wake))
+				new AnimClass(wake, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#else
 			if (Rule->Wake != NULL) {
 				new AnimClass(Rule->Wake, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 			}
+#endif
 		}
 	}
 
@@ -546,6 +561,23 @@ void DriveLocomotionClass::Mark_Track(Coord const & headto, MarkType type)
 // FUNCTION: GAMEMD 0x004B0C40
 void STDMETHODCALLTYPE DriveLocomotionClass::Force_Track(int track, CoordStruct coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A reset without a destination must not leave the previous driver
+	// moving underneath a replacement locomotor. A teleport supplies a
+	// destination with -1 and follows the native handoff below.
+	if (track==-1 && (Coord)coord==COORD_NONE) {
+		if (LinkedTo && IsDriving && HeadToCoord!=COORD_NONE) Mark_Track(HeadToCoord,MARK_UP);
+		Stop_Driver();
+		IsDriving=false;
+		DestinationCoord=COORD_NONE;
+		TargetSpeed=0;
+		SpeedAccum=0;
+		TrackNumber=-1;
+		TrackIndex=0;
+		return;
+	}
+	if (track!=-1 && !Has_Track(track)) return;
+#endif
 	TrackNumber = track;
 	TrackIndex = 0;
 	if ((Coord)coord != COORD_NONE) {
@@ -593,6 +625,16 @@ bool DriveLocomotionClass::Start_Driver(Coord const & headto)
 void STDMETHODCALLTYPE DriveLocomotionClass::Do_Turn(DirStruct coord)
 {
 	DirType dir = (DirType &)coord;
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExtensions::Hull::Turn(*LinkedTo,((DirType&)coord).Round_To_8())) {
+		// Invalidate only the blocked route. A* will reject this first sweep and try another.
+		if (GameExtensions::Hull::Assist(*LinkedTo) && LinkedTo->Path[0]==((DirType&)coord).Round_To_8()) {
+			LinkedTo->Path[0]=FACING_NONE;
+			LinkedTo->PathDelay=CDTimerClass<FrameTimerClass>(Rule->BlockagePathDelay);
+		}
+		return;
+	}
+#endif
 	LinkedTo->PrimaryFacing.Set_Desired(dir);
 }
 
@@ -632,8 +674,14 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				forced_speed = true;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			double crushCap;
+			if (LinkedTo->IsCrushing && GameExtensions::Modules::CrushCap(*LinkedTo->TClass,crushCap)) {
+				TargetSpeed = MIN(TargetSpeed, crushCap);
+#else
 			if (LinkedTo->IsCrushing) {
 				TargetSpeed = MIN(TargetSpeed, 0.2);
+#endif
 				LinkedTo->Set_Speed(TargetSpeed);
 			} else if (forced_speed) {
 				LinkedTo->Set_Speed(speed);
@@ -659,6 +707,9 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	}
 
 	int maxspeed = LinkedTo->Current_Speed();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	maxspeed=GameExtensions::AdvancedDrive::Speed(*LinkedTo,maxspeed);
+#endif
 
 	int actual;
 	actual = SpeedAccum + (just_started ? 0 : maxspeed);
@@ -784,15 +835,35 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 
 					if (newcellptr->Overlay != OVERLAY_NONE) {
 						OverlayTypeClass * otype = OverlayTypes[newcellptr->Overlay];
-						if (IsRocking && (LinkedTo->TClass->IsCrusher || LinkedTo->Has_Ability(ABILITY_CRUSHER)) && otype->IsWall) {
-							if (LinkedTo->TClass->IsTiltsWhenCrushes) {
+						if (IsRocking && CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass) && otype->IsWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (GameExtensions::Modules::crushActive && GameExtensions::Modules::CrushFor(*LinkedTo->TClass)) {
+								const float step=GameExtensions::Modules::CrushStep(*LinkedTo->TClass,true,-0.05f);
+								if (step!=0.f) LinkedTo->RockingForwardsPerFrame=step;
+							} else
+#endif
+							if (LinkedTo->TClass->IsTiltsWhenCrushes
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& GameExtensions::AdvancedDrive::Tilts(*LinkedTo)
+#endif
+						) {
 								LinkedTo->RockingForwardsPerFrame = -0.05f;
 							}
 						}
 					}
-					if (IsRocking && newcellptr->Cell_Unit() != NULL && LinkedTo->TClass->MZone == MZONE_CRUSHER_ALL) {
+					if (IsRocking && newcellptr->Cell_Unit() != NULL && CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass,true)) {
 						LinkedTo->IsCrushing = true;
-						if (LinkedTo->TClass->IsTiltsWhenCrushes) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (GameExtensions::Modules::crushActive && GameExtensions::Modules::CrushFor(*LinkedTo->TClass)) {
+							const float step=GameExtensions::Modules::CrushStep(*LinkedTo->TClass,false,-0.05f);
+							if (step!=0.f) LinkedTo->RockingForwardsPerFrame=step;
+						} else
+#endif
+						if (LinkedTo->TClass->IsTiltsWhenCrushes
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& GameExtensions::AdvancedDrive::Tilts(*LinkedTo)
+#endif
+						) {
 							LinkedTo->RockingForwardsPerFrame = -0.05f;
 						}
 					}
@@ -812,13 +883,20 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				LinkedTo->HeightAGL = 0;
 				LinkedTo->IsDown = down;
 
+				#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GameExtensions::AdvancedDrive::Reversed(*LinkedTo)) dir=DirType(dir).Right_180().As_Dir256();
+#endif
 				LinkedTo->PrimaryFacing.Set(dir);
 
 				if (TrackIndex && RawTracks[tracknum-1].Cell == TrackIndex) {
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 				}
 
-				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex) {
+				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& GameExtensions::Hull::Shape(LinkedTo->TClass,0).empty()
+#endif
+				) {
 					TurnTrackType const * newtrack;
 					int	tnum;
 
@@ -882,7 +960,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 										break;
 									}
 #endif
-									Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+									Map[HeadToCoord].Incoming_Traffic(LinkedTo,bridge);
 								}
 								break;
 						}
@@ -1075,7 +1153,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 				return false;
 
 			if (!LinkedTo->Is_On_Priority_Mission() &&
-				LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+				LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 				(LinkedTo->Get_Mission() == MISSION_MOVE || LinkedTo->Get_Mission() == MISSION_GUARD_AREA)) {
 				Stop_Driver();
 				if (Abandon_Navigation())
@@ -1097,7 +1175,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 							Point2D(0, 0), altitude > Map.Get_Height_GL(cell) + 2 * LEVEL_LEPTON_H);
 						if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) &&
 							!LinkedTo->Techno_Type_Class()->IsTrain) {
-							if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+							if (LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 								!LinkedTo->HasAnyLink()) {
 								if (abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
 									if (Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
@@ -1110,7 +1188,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 							}
 							bool is_bridge = cellptr->IsUnderBridge &&
 											 abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-							cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+							cellptr->Incoming_Traffic(LinkedTo,is_bridge);
 						}
 					}
 				}
@@ -1158,7 +1236,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 					Point2D(0, 0), LinkedTo->Get_Coord().Z > Map.Get_Height_GL(cell) + 2 * LEVEL_LEPTON_H);
 				if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) &&
 					!LinkedTo->Techno_Type_Class()->IsTrain) {
-					if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance &&
+					if (LinkedTo->Distance(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 						!LinkedTo->HasAnyLink()) {
 						if (abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
 							if (Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
@@ -1169,7 +1247,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 					}
 					bool is_bridge = cellptr->IsUnderBridge &&
 									 abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-					cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+					cellptr->Incoming_Traffic(LinkedTo,is_bridge);
 				}
 			}
 		}
@@ -1209,8 +1287,12 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		return true;
 	}
 
-	if (DirType(DIR_MIN) < (LinkedTo->PrimaryFacing.Current() - DirType(facing))) {
-		Do_Turn((DirStruct &)DirType(facing));
+	DirType heading(facing);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::AdvancedDrive::Backing(*LinkedTo,facing)) heading=heading.Right_180();
+#endif
+	if (DirType(DIR_MIN) < (LinkedTo->PrimaryFacing.Current() - heading)) {
+		Do_Turn((DirStruct &)heading);
 		return true;
 	} else {
 		Cell destcell = dest.As_Cell();
@@ -1223,7 +1305,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		if (cando < MOVE_NO && LinkedTo->Techno_Type_Class()->IsTrain) {
 			cando = MOVE_OK;
 		} else if ((cando == MOVE_DESTROYABLE || cando == MOVE_FRIENDLY_DESTROYABLE) &&
-				   LinkedTo->Techno_Type_Class()->IsCrusher && destptr->Overlay == OVERLAY_SANDBAG_WALL) {
+				   CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass,false) && destptr->Overlay == OVERLAY_SANDBAG_WALL) {
 			cando = MOVE_OK;
 		}
 
@@ -1231,7 +1313,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 			crushable_dest = true;
 		} else if (destptr->Overlay != OVERLAY_NONE && cando == MOVE_OK &&
 				   OverlayTypes[destptr->Overlay]->IsWall &&
-				   LinkedTo->Techno_Type_Class()->MZone == MZONE_CRUSHER_ALL) {
+				   CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass)) {
 			crushable_dest = true;
 		}
 
@@ -1245,13 +1327,13 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 						LinkedTo->PathDelay = CDTimerClass<FrameTimerClass>(0);
 						return Start_Of_Move(stop_processing, false, false);
 					}
-					if (LinkedTo->Distance(DestinationCoord) >= Rule->CloseEnoughDistance ||
+					if (LinkedTo->Distance(DestinationCoord) >= LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) ||
 						abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) >= 2 * LEVEL_LEPTON_H ||
 						Map[LinkedTo->Get_Coord()].Land_Type() == LAND_TUNNEL) {
 						bool is_bridge =
 							Map[destcell].IsUnderBridge &&
 							abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[destcell].Height) > 2;
-						Map[destcell].Incoming(COORD_NONE, true, true, is_bridge);
+						Map[destcell].Incoming_Traffic(LinkedTo,is_bridge);
 					} else {
 						Stop_Driver();
 						if (Abandon_Navigation()) {
@@ -1271,6 +1353,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 
 			Stop_Driver();
 			if (cando == MOVE_MOVING_BLOCK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Rule->ExtendedScatterAction) Map[destcell].Incoming_Traffic(LinkedTo,LinkedTo->IsOnBridge,true);
+#endif
 #ifdef YR_PATH_BENCHMARK
 				if (PathBench::Traffic::active) ++PathBench::Traffic::blocks;
 #endif
@@ -1416,7 +1501,11 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 			speed = 0.5;
 
 		if (LinkedTo->Get_Health_Ratio() <= Rule->ConditionYellow) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			speed *= GameExtensions::RuleViews::DamagedSpeed(LinkedTo->Techno_Type_Class());
+#else
 			speed *= 0.75;
+#endif
 		}
 		if (TrackNumber < FACING_COUNT * FACING_COUNT) {
 			TargetSpeed = speed;
@@ -1456,8 +1545,8 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 				adjcell->Overlay != OVERLAY_NONE &&
 				(OverlayTypes[adjcell->Overlay]->IsCrushable ||
 				 OverlayTypes[adjcell->Overlay]->IsWall &&
-					 LinkedTo->Techno_Type_Class()->MZone == MZONE_CRUSHER_ALL ||
-				 LinkedTo->Techno_Type_Class()->MZone == MZONE_CRUSHER_ALL && adjcell->Cell_Unit() != 0) ||
+					 CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass) ||
+				 CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass,true) && adjcell->Cell_Unit() != 0) ||
 			crushable_dest) {
 			nextface = facing;
 			IsRocking = true;
@@ -1466,6 +1555,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		}
 
 		IsOnShortTrack = false;
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!GameExtensions::Hull::Shape(LinkedTo->TClass,0).empty()) nextface=facing;
+#endif
 		TrackNumber = facing * FACING_COUNT + nextface;
 		if (TrackControl[TrackNumber].Track == 0) {
 			TrackNumber = facing * FACING_COUNT + facing;
@@ -1486,7 +1578,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 				if (nextcando < MOVE_NO && LinkedTo->Techno_Type_Class()->IsTrain) {
 					nextcando = MOVE_OK;
 				} else if ((nextcando == MOVE_FRIENDLY_DESTROYABLE || nextcando == MOVE_DESTROYABLE) &&
-						   LinkedTo->Techno_Type_Class()->IsCrusher &&
+						   CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass,false) &&
 						   Map[destcell].Overlay == OVERLAY_SANDBAG_WALL) {
 					nextcando = MOVE_OK;
 				}
@@ -1506,13 +1598,13 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 							LinkedTo->PathDelay = CDTimerClass<FrameTimerClass>(0);
 							return Start_Of_Move(stop_processing, false, false);
 						}
-						if (LinkedTo->Distance(DestinationCoord) >= Rule->CloseEnoughDistance ||
+						if (LinkedTo->Distance(DestinationCoord) >= LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) ||
 							abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) >= 2 * LEVEL_LEPTON_H ||
 							Map[LinkedTo->Get_Coord()].Land_Type() == LAND_TUNNEL) {
 							CellClass *cellptr = &Map[destcell];
 							bool is_bridge = cellptr->IsUnderBridge &&
 											 abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
-							cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+							cellptr->Incoming_Traffic(LinkedTo,is_bridge);
 						} else {
 							Stop_Driver();
 							if (Abandon_Navigation()) {
@@ -1721,7 +1813,11 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Will_Jump_Tracks(void)
 			adj = true;
 		}
 
-		if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex) {
+		if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& GameExtensions::Hull::Shape(LinkedTo->TClass,0).empty()
+#endif
+				) {
 			TurnTrackType const * newtrack;
 			int	tnum;
 

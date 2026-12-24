@@ -3,7 +3,7 @@ namespace GameExtensions::UpgradeCards {
 namespace {
 constexpr unsigned slot=YR::Display::BattleHud::UpgradeSlot;
 Rect bounds(0,0,0,0);
-int hostId=-1,offset=0;
+int hostId=-1,offset=0,pageHost=-1,page=0,pageSize=0,pageCount=0;
 BuildingClass* Selected() {
     if (!UpgradeWork::enabled || Map.PendingObject || CurrentObject.Count()!=1) return nullptr;
     auto* object=CurrentObject[0];
@@ -25,8 +25,13 @@ bool Mouse(int x,int y,bool cancel)
 {
     if (!Hit(x,y)) return false;
     auto* host=Selected();
-    if (host && host->Fetch_ID()==hostId)
-        UpgradeWork::Choose(*host,offset+(x-bounds.X)/60,cancel);
+    if (host && host->Fetch_ID()==hostId) {
+        const int column=(x-bounds.X)/60;
+        if (pageCount>1 && (column==0 || column==pageSize+1)) {
+            page=(page+pageCount+(column ? 1 : -1))%pageCount;
+            Hide();
+        } else UpgradeWork::Choose(*host,offset+column-(pageCount>1),cancel);
+    }
     return true;
 }
 void Draw()
@@ -44,13 +49,26 @@ void Draw()
         at.Y=int(int64_t(at.Y-view.y)*YR::Display::Battlefield_Screen_Height()/view.height);
     } else at.X+=TacticalRect.X;
     at.Y+=TacticalRect.Y;
-    const int left=at.X+row.x-30*row.count;
+    const int capacity=HudWidth()/60;
+    if (capacity<3) return;
+    if (pageHost!=host->Fetch_ID()) { pageHost=host->Fetch_ID(); page=0; }
+    const int count=pageSize=UpgradeWork::Page(row.count,capacity,page,pageCount,offset);
+    if (!count) return;
+    const bool paged=pageCount>1;
+    const int width=60*(count+2*int(paged));
+    const int left=std::clamp(at.X+row.x-width/2,0,HudWidth()-width);
     const int top=at.Y+row.y-24;
-    offset=left<0 ? (59-left)/60 : 0;
-    const int x=left+60*offset;
-    const int count=(std::min)(row.count-offset,(HudWidth()-x)/60);
     if (count<=0 || top<TacticalRect.Y || top+48>HudHeight()) return;
-    bounds=Rect(x,top,60*count,48);
+    bounds=Rect(left,top,width,48);
+    const int x=left+(paged ? 60 : 0);
+    if (paged) {
+        for (int side:{-1,1}) {
+            const int mid=side<0 ? left+30 : left+width-30;
+            dst->Fill_Rect(Rect(mid-30,top,60,48),0x1082);
+            for (int d=-9;d<=9;++d)
+                dst->Fill_Rect(Rect(mid+side*(4-std::abs(d)),top+24+d,3,1),0xffff);
+        }
+    }
     hostId=host->Fetch_ID();
     // Only visible cells of the single selection require drawing. Revalidate
     // the host identity and rules on click instead of retaining any pointers.

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+{
+    namespace FG=GameExtensions::Battle::FireGeometry;
+    WeaponTypeClass shotType("B_B3_FIRE");
+    shotType.Bullet=&projectile;
+    shotType.WarheadPtr=&wh;
+    shotType.Range=400;
+    shotType.Burst=4;
+    const int oldBurst=gunner.BurstIndex;
+    armed.Weapons[0].Weapon=&shotType;
+    gunner.BurstIndex=0;
+    int x=1,y=2,z=3;
+    CHECK(!FG::Muzzle(gunner,shotType,0,x,y,z) && x==1 && y==2 && z==3);
+    const auto wasClose=armed.CloseRange;
+    const int oldSync=armed.FiringSyncFrame[0],oldDelay=gunner.FiringSyncDelay;
+    armed.CloseRange=false;
+    gunner.FiringSyncDelay=-1;
+    CHECK(gunner.Weapon_Range(0)==768 && FG::Reach(gunner,shotType,&actor,400)==832);
+    armed.CloseRange=true;
+    armed.FiringSyncFrame[0]=3;
+    gunner.FiringSyncDelay=3;
+    CHECK(FG::Reach(gunner,shotType,&actor,400)==912 && gunner.Weapon_Range(0)==768);
+    gunner.FiringSyncDelay=-1;
+    gunner.BurstIndex=1;
+    CHECK(FG::Reach(gunner,shotType,&actor,400)==880);
+    gunner.BurstIndex=0;
+    armed.CloseRange=wasClose;
+    armed.FiringSyncFrame[0]=oldSync;
+    gunner.FiringSyncDelay=oldDelay;
+    CHECK(FG::Reach(gunner,shotType,nullptr,222)==222 && FG::Reach(gunner,shotType,&actor,-512)==-512);
+    CHECK(FG::Flat(gunner,shotType,actor,false));
+    CHECK(!FG::Area(gunner,shotType,tile,0));
+    gunner.BurstIndex=1;
+    CHECK(FG::Muzzle(gunner,shotType,0,x,y,z) && x==35 && y==-16 && z==3);
+    CHECK(FG::Area(gunner,shotType,tile,0)==&gunner);
+    gunner.BurstIndex=2;
+    CHECK(FG::Area(gunner,shotType,tile,0)==&tile);
+    gunner.BurstIndex=3;
+    CHECK(FG::Area(gunner,shotType,tile,0)==&tile);
+    gunner.BurstIndex=oldBurst;
+    armed.Weapons[0].Weapon=&mainGun;
+}

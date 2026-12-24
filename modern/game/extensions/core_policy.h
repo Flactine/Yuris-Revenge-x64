@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <stdint.h>
+#include "production_gate.h"
 // Optional companion to yr.construction.site. Caller owns the result.
 // Factory launch after paid fabrication, free the lane on dispatch.
 #define YR_CORE_POLICY_SERVICE "yr.construction.core"
@@ -55,4 +56,15 @@ typedef struct YR_CorePlacementPolicyV1 {
     YR_CoreOptionsPolicyV1 base;
     int32_t (__cdecl *placement_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source,YR_CoreOptionsV1*,int32_t* build_first);
 } YR_CorePlacementPolicyV1;
+// Pure placement decisions. Coordinates are in cells. A nonpositive
+// retry duration expires the order. Mode 0 is a blocked site, 1 a blocked exit.
+typedef struct YR_CoreDispatchV1 {
+    YR_CorePlacementPolicyV1 base;
+    int32_t (__cdecl *inset)(int32_t width,int32_t height);
+    int32_t (__cdecl *retry)(int32_t mode,int64_t remaining);
+    // Binding only. Synchronously emit each configured ID once in list order.
+    // ID is borrowed during emit. Kind 0 = observation, 1 = attachment.
+    void (__cdecl *launch_effects)(const YR_SidebarConfigV2*,YR_EntryExistsV1,const char* section,
+        void* context,void (__cdecl *emit)(void*,const char* id,int32_t kind));
+} YR_CoreDispatchV1;
 #pragma pack(pop)

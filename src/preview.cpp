@@ -76,6 +76,7 @@ MapPreviewClass::MapPreviewClass(void) :
 #include "filesystem.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_page_art.h"
+#include "game/yrpp_b2_page.inc"
 #endif
 
 // FUNCTION: GAMEMD 0x006406F0
@@ -234,6 +235,16 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 			cptr = Map.Iterate();
 		}
 
+#if defined(YR_X64_DX11)
+		// Sparse starts keep their waypoint numbers. Both drawing passes
+		// already check validity, so no counting pass is needed.
+		constexpr int count = 8;
+		const bool hideEmpty = GameExtensions::Battle::LocalUI::Flag(YR_B_UI_HIDE_EMPTY);
+		auto assigned = [](int slot) {
+			const int id = Scen->HouseIndices[slot];
+			return unsigned(id) < unsigned(Houses.Count()) && Houses[id] != nullptr;
+		};
+#else
 		int count = 0;
 		int i;
 		for (i = 0; i < 8; i++) {
@@ -241,6 +252,7 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 				count++;
 			}
 		}
+#endif
 
 #if defined(YR_X64_DX11)
 		using namespace YR::Display;
@@ -249,8 +261,13 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 		auto clearStarts = [&](auto&& clear) {
 #endif
 		for (int j = 0; j < count; j++) {
+#if defined(YR_X64_DX11)
+			{
+				if (GameExtensions::Battle::LocalUI::ClearStart(Scen->Is_Valid_Waypoint(j),hideEmpty,assigned(j))) {
+#else
 			if (j == 0 || j <= i) {
 				if (Scen->Is_Valid_Waypoint(j)) {
+#endif
 					Point2D pixel = Cell_To_Preview_Pixel(Scen->Get_Waypoint_Cell(j));
 					Point2D offset = pixel - Point2D(minx, miny);
 					int x = 2 * offset.X - 1;
@@ -324,8 +341,15 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 		ShapeSet * shape = Load_Shape_File("mmpb.shp", allocated);
 
 		for (int k = 0; k < count; k++) {
+#if defined(YR_X64_DX11)
+			{
+				if (Scen->Is_Valid_Waypoint(k) && assigned(k) && Scen->Width > 0 && Scen->Height > 0) {
+					const int scheme = Houses[Scen->HouseIndices[k]]->Scheme;
+					if (unsigned(scheme) >= unsigned(ColorSchemes.Count()) || !ColorSchemes[scheme]) continue;
+#else
 			if (k == 0 || k <= i) {
 				if (Scen->Is_Valid_Waypoint(k)) {
+#endif
 					Point2D pixel = Cell_To_Preview_Pixel(Scen->Get_Waypoint_Cell(k));
 					pixel = pixel - Point2D(originx, miny);
 					if (Scen->HouseIndices[k] != -1) {
