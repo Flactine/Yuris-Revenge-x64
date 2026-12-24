@@ -534,8 +534,18 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
     // Presentation overlays are below native messages and tooltips.
     constexpr int first = BattleHud::CinemaTopSlot;
     bool blending = false;
-    for (unsigned mask = std::rotr(battleHud.mask, first); mask; mask &= mask - 1) {
-        const unsigned index = (std::countr_zero(mask) + first) % 32u;
+    // The radar and drawer cover the sidebar, so draw its balances just
+    // above both, still below native tooltips. No extra layer traversal.
+    constexpr unsigned balance = 1u << BattleHud::SidebarBalanceSlot;
+    constexpr int radar = 32 - first + BattleHud::RadarSlot;
+    bool sidebar = (battleHud.mask & balance) != 0;
+    unsigned mask = std::rotr(battleHud.mask & ~balance, first);
+    while (mask || sidebar) {
+        const int bit = std::countr_zero(mask);
+        const bool side = sidebar && bit > radar;
+        const unsigned index = side ? BattleHud::SidebarBalanceSlot : (bit + first) % 32u;
+        if (side) sidebar = false;
+        else mask &= mask - 1;
         const auto& layer = battleHud.layers[index];
         auto& cache = hudTextures[index];
         status = cache.Update(device, context, layer);

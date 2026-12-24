@@ -9,6 +9,7 @@
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/yrpp_a_claims.h"
 #include "game/extensions/unit_hull.h"
+#include "game/extensions/water_art.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
@@ -2178,6 +2179,12 @@ void CellClass::Draw_It(Point2D const & xdrawpoint, Rect const & cliprect, bool 
 
 		Point2D drawpoint(xdrawpoint.X, xdrawpoint.Y - 15 * Height);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* light=Drawer;
+		if (auto* art=GameExtensions::WaterArt::active ? GameExtensions::WaterArt::Lookup(*this,light) : nullptr) {
+			ittype->Draw_Tile(light,0,*LogicalSurface,drawpoint.X,drawpoint.Y+TacticalRect.Y,cliprect,Height,TileBrightness,true,0,false,false,false,0,art);
+		} else
+#endif
 		if (ittype->Get_Image_Data()) {
 			ittype->Draw_Tile(Drawer, subtile, *LogicalSurface, drawpoint.X, drawpoint.Y + TacticalRect.Y, cliprect, Height, TileBrightness, true, icon, false, false, false, 0);
 		}

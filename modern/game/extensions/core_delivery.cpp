@@ -201,6 +201,7 @@ void unhold(Trip& trip) {
     trip.held=false;
 }
 struct Dispatch {
+    bool restoreHolds{};
     std::map<int,Trip> orders;
     std::set<int> pending;
     std::map<int,int> nodes;
@@ -371,6 +372,29 @@ struct Job {
         }
         return true;
     }
+    static void reserve(FactoryClass& f,Trip& trip) {
+        YR_CorePlanV1 cfg{};
+        YR_CoreOptionsV1 options{};
+        if (plan(*f.House,*f.Get_Object()->Techno_Type_Class(),cfg,nullptr,nullptr,nullptr,&options) && options.wait) {
+            auto* entry=TargetTracker.Find_Index(f.CoreProducerID);
+            auto* producer=entry ? dynamic_cast<TechnoClass*>(entry->Data) : nullptr;
+            if (producer && producer->House!=f.House) producer=nullptr;
+            trip.lane=lane(*f.House,*static_cast<BuildingClass*>(f.Get_Object())->Class,producer);
+            ++holds[trip.lane];
+            trip.held=true;
+        }
+    }
+    // The native index precedes extension activation on load. Reconstruct
+    // derived lane holds at first admission, after providers and producer IDs
+    // are bound. Only this house's live orders are visited, once per reload.
+    static void bindHolds(const HouseClass& h) {
+        auto it=active.find(&h);
+        if (it==active.end() || !it->second.restoreHolds || !service()) return;
+        it->second.restoreHolds=false;
+        for (auto& [id,trip]:it->second.orders)
+            if (trip.counted && !trip.held && dispatched(*trip.order) && trip.order->Get_Object())
+                reserve(*trip.order,trip);
+    }
     static void index(FactoryClass& f,FootClass* unit=nullptr) {
         if (f.CoreProducerID>=0) track(f,f.CoreProducerID);
         if ((!dispatched(f) && !ai(f) && !(waiting(f) && f.Get_Object()) && f.CorePlacement!=2) || !f.House) return;
@@ -382,16 +406,8 @@ struct Job {
         unhold(trip);
         trip={&f,unit,counted};
         if (dispatched(f) && counted) {
-            YR_CorePlanV1 cfg{};
-            YR_CoreOptionsV1 options{};
-            if (plan(*f.House,*f.Get_Object()->Techno_Type_Class(),cfg,nullptr,nullptr,nullptr,&options) && options.wait) {
-                auto* entry=TargetTracker.Find_Index(f.CoreProducerID);
-                auto* producer=entry ? dynamic_cast<TechnoClass*>(entry->Data) : nullptr;
-                if (producer && producer->House!=f.House) producer=nullptr;
-                trip.lane=lane(*f.House,*static_cast<BuildingClass*>(f.Get_Object())->Class,producer);
-                ++holds[trip.lane];
-                trip.held=true;
-            }
+            if (unit) reserve(f,trip);
+            else state.restoreHolds=true;
         }
         // Restore only this saved carrier ID after swizzling; no aircraft scan.
         if (!unit && flying(f) && f.LineFrame>=0) {
@@ -976,7 +992,9 @@ bool Fabricating(const FactoryClass& f) { return Job::making(f); }
 OrderState InspectOrder(const FactoryClass& f) { return Job::inspect(f); }
 bool NeedsPlacement(const FactoryClass& f) { return f.Get_Object() && Job::needsPlacement(f); }
 bool Blocked(const HouseClass& h,const TechnoTypeClass& t,const TechnoClass* producer) {
-    return t.Fetch_RTTI()==RTTI_BUILDINGTYPE && holds.contains(lane(h,static_cast<const BuildingTypeClass&>(t),producer));
+    if (t.Fetch_RTTI()!=RTTI_BUILDINGTYPE) return false;
+    Job::bindHolds(h);
+    return holds.contains(lane(h,static_cast<const BuildingTypeClass&>(t),producer));
 }
 bool AwaitingExit(const FactoryClass& f) { return Job::waiting(f); }
 void Producer(FactoryClass& f,const BuildingClass& b) {

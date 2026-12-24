@@ -645,14 +645,14 @@ Coord GameExtensions::Units::SlingPosition(const UnitClass& carrier)
 }
 GameExtensions::Units::LiftState GameExtensions::Units::LiftRules(const UnitClass& carrier)
 {
-	if (carrier.LiftedUnit<0 || !RulesActive()) return {};
+	if (carrier.LiftedUnit<0 || !LiftRulesActive()) return {};
 	auto* obj=TargetTracker[carrier.LiftedUnit];
 	if (!obj || obj->Fetch_ID()!=carrier.LiftedUnit || obj->Fetch_RTTI()!=RTTI_UNIT) return {};
 	const auto* cargo=static_cast<const UnitClass*>(obj);
 	if (cargo->Transporter!=&carrier || !cargo->Class) return {};
-	const auto* base=Traits(carrier.Class->Name());
+	const auto* base=LiftTraits(carrier.Class->Name());
 	if (!base || !(base->flags&YR_LIFT_ENABLE)) return {};
-	const auto* own=Traits(cargo->Class->Name());
+	const auto* own=LiftTraits(cargo->Class->Name());
 	const auto rate=own && own->lift_speed>=0. ? own->lift_speed : base->lift_speed;
 	const auto fire=own && own->lift_fire>=0 ? own->lift_fire : base->lift_fire;
 	return {fire!=0,rate>=0. && rate<=DBL_MAX ? rate : 1.};
@@ -662,7 +662,7 @@ static bool Can_Tote(UnitClass const& carrier, UnitClass const& unit)
 	if (&carrier==&unit || !carrier.House || !unit.House || !carrier.Class || !unit.Class ||
 		!carrier.Class->BalloonHover || !IsEqualCLSID(carrier.Class->Locomotor,CLSID_JumpjetLocomotion) ||
 		!carrier.IsActive || carrier.IsInLimbo || carrier.IsDeactivated() || carrier.LiftedUnit>=0) return false;
-	const auto* p=GameExtensions::Units::Traits(carrier.Class->IniName);
+	const auto* p=GameExtensions::Units::LiftTraits(carrier.Class->IniName);
 	if (!p || !(p->flags&YR_LIFT_ENABLE)) return false;
 	const auto* api=GameExtensions::Units::Policy();
 	return api && api->lift && api->lift(p,unit.Class->Size,unit.Class->Can_Be_Lifted(-1,unit.ParasiteEatingMe!=nullptr),
@@ -684,7 +684,7 @@ bool UnitClass::LowerForCargo() const
 	if (CurrentMission==MISSION_UNLOAD) {
 		if (LiftedUnit>=0) return true;
 		if (Cargo.How_Many()<=0) return false;
-		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
+		const auto* cfg=GameExtensions::Units::LiftTraits(Class->Name());
 		return cfg && (cfg->flags&YR_LIFT_ENABLE) && !(cfg->flags&YR_LIFT_PARADROP);
 	}
 	if (LiftRequest>=0) {
@@ -4225,7 +4225,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			auto* cargo=record && record->Data && record->Data->Fetch_RTTI()==RTTI_UNIT ?
 				static_cast<UnitClass*>(record->Data) : nullptr;
 			if (cargo && cargo->Transporter==this && cargo->Fetch_ID()==LiftedUnit && cargo->Class &&
-				cargo->Locomotion && GameExtensions::RulesActive()) {
+				cargo->Locomotion && GameExtensions::LiftRulesActive()) {
 				const auto pos=GameExtensions::Units::SlingPosition(*this);
 				Point2D a,b;
 				TacticalMap->Coord_To_Pixel(PositionCoord,a);
@@ -4413,7 +4413,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		return 1;
 	}
 	if (In_Air() && Cargo.How_Many()>0 && Class->BalloonHover) {
-		const auto* cfg=GameExtensions::Units::Traits(Class->Name());
+		const auto* cfg=GameExtensions::Units::LiftTraits(Class->Name());
 		if (cfg && (cfg->flags&YR_LIFT_ENABLE) && !(cfg->flags&YR_LIFT_PARADROP) && HeightAGL>16) return 1;
 		if (cfg && (cfg->flags&YR_LIFT_PARADROP)) {
 			auto* rider=Cargo.Attached_Object();
@@ -4776,7 +4776,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					bool exchanged=false;
 					if (!Class->Weeder && GameExtensions::Counters::Active(YR_CT_HARVEST))
-						slot=GameExtensions::Counters::Unload(Storage,owner,slot,exchanged,building);
+						slot=GameExtensions::Counters::Unload(Storage,owner,slot,exchanged,building,Class);
 #endif
 					int purifiers = GameExtensions::TechnoPolicy::OrePurifierCount(*owner, owner->NumOrePurifiers);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4791,6 +4791,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 #endif
 					float bonus = (float)purifiers * Rule->PurifierBonus * amount;
 					float removed;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (exchanged) {
+						Animation.Set_Stage(0);
+					} else
+#endif
 					if (slot != -1 && (removed = Storage.Decrease_Amount(amount, slot)) > 0.0f) {
 						if (Class->Weeder) {
 							House->Harvested_Weed((int)removed, slot);

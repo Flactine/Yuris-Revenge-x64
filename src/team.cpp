@@ -603,7 +603,7 @@ void TeamClass::AI(void)
 			case (TeamMissionType)20000:
 			case (TeamMissionType)20001: {
 				IsNextMission=true;
-				if (!GameExtensions::RulesActive()) break;
+				if (!GameExtensions::LiftRulesActive()) break;
 				const bool collect=int(mission.Mission)==20001;
 				const int wp=mission.Data.Value;
 				Cell at;
@@ -617,9 +617,9 @@ void TeamClass::AI(void)
 					auto* carrier=static_cast<UnitClass*>(member);
 					if (!carrier->Class || !carrier->House || !carrier->Locomotion || carrier->DestructionSettled)
 						return Result::Done;
-					const auto* cfg=GameExtensions::Units::Traits(carrier->Class->Name());
+					const auto* cfg=GameExtensions::Units::LiftTraits(carrier->Class->Name());
 					if (!cfg || !(cfg->flags&YR_LIFT_ENABLE)) return Result::Done;
-					if (!GameExtensions::B2::Choose(YR_B2_LIFT_MEMBER,Fetch_ID(),
+					if (GameExtensions::RulesActive() && !GameExtensions::B2::Choose(YR_B2_LIFT_MEMBER,Fetch_ID(),
 						carrier->Fetch_ID(),carrier->Class->Fetch_Heap_ID(),collect ? wp : -1,1)) return Result::Done;
 					auto* const previousTeam=carrier->Team;
 					if (!collect) {

@@ -14,6 +14,7 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/extensions/cone_raster.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -662,6 +663,27 @@ bool Check_Trail(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
     });
 }
 
+bool Check_Cone(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    const auto draw = [&](bool depth) {
+        GameExtensions::Environment::RasterCone(target, Area, Rect(62, 16, 154, 104),
+            {50, 4}, {188, 94}, -48, -2, 320, RGBClass(155, 210, 255), 2560, 2560,
+            depth, [](int x, int) { return x >= 10; });
+        return true;
+    };
+    Clear_Batch();
+    batch.frameActive = false;
+    Pixels pixels;
+    if (!target.Fill_Rect(Area, Background) || !draw(false) || !Read(target, pixels)) return false;
+    if (!Check(pixels[94 * Width + 204] != Background && pixels[104 * Width + 164] == Background &&
+        pixels[94 * Width + 216] == Background && pixels[49 * Width + 119] != Background &&
+        pixels[12 * Width + 62] == Background, "cone software footprint, visibility or clipping")) return false;
+    if (!Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::RgbMultiplyingLine,
+        [&] { return draw(true); })) return false;
+    std::puts("PASS 14.3 cone software clip and visibility, RGB565/Z GPU and replay");
+    return true;
+}
+
 bool Check_Multiply(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
 {
     RGBClass one(253, 40, 19), two(253, 251, 22), three(255, 220, 247);
@@ -969,6 +991,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
         Check_Left_Antialias(device, context, *target, *visible) &&
         Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&
+        Check_Cone(device, context, *target, *visible) &&
         Check_Gradient(device, context, *target, *visible) &&
         Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference, gpu) && Check_Ellipses(*target, *reference, gpu) && gpu.Flush();

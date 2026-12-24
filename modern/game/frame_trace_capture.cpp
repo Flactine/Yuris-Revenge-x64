@@ -9,6 +9,7 @@
 #include "house.h"
 #include "logic.h"
 #include "object.h"
+namespace GameExtensions::Obs { void TraceLeases(std::FILE*,const ObjectClass&); }
 #include "scenario.h"
 #include "session.h"
 #include <cstdlib>
@@ -97,10 +98,15 @@ public:
             summary.reset(new (std::nothrow) SummaryBatches(file));
             if (!summary) Fail();
         }
+        if (file && !summary && GetEnvironmentVariableW(L"YR_X64_FRAME_STATE",mode,2)==1 && mode[0]==L'1')
+            _wfopen_s(&details,L"frame-state.log",L"wbx");
+        if (details) _wfopen_s(&effectEvents,L"frame-effects.log",L"wbx");
         current = this;
     }
     ~TraceOutput()
     {
+        if (effectEvents) { std::fclose(effectEvents); effectEvents=nullptr; }
+        if (details) std::fclose(details);
         current = nullptr;
         Flush();
         if (file) std::fclose(file);
@@ -118,6 +124,7 @@ public:
     }
     std::unique_ptr<SummaryBatches> summary;
     std::FILE* file = nullptr;
+    std::FILE* details = nullptr;
 };
 
 } // namespace
@@ -140,6 +147,7 @@ void Capture_Frame(std::uint32_t beforeReplayCleanup)
     FrameCost::Timer capture(FrameCost::TraceCapture);
     auto* batch = output.summary.get();
     auto writer = batch ? FrameWriter(batch->Next()) : FrameWriter(output.file);
+    if (output.details) std::fprintf(output.details,"F %d\n",Frame);
     const int count = Logic.Count();
     const int houseCount = Houses.Count();
     const auto outcome = beforeReplayCleanup==UINT32_MAX ? Outcome() : beforeReplayCleanup;
@@ -154,6 +162,9 @@ void Capture_Frame(std::uint32_t beforeReplayCleanup)
         ObjectState state{-1, -1, -1, 0, 0, 0, 0, 0};
         if (object) {
             const auto* owner = object->Owner_HouseClass();
+            // Optional full trace only. Reuse the current object visit and
+            // serialize existing rows without triggering effect refreshes.
+            if (output.details && object->Is_Techno()) GameExtensions::Obs::TraceLeases(output.details,*object);
             state = {object->Fetch_ID(), static_cast<int>(object->RTTI),
                 owner ? owner->Fetch_ID() : -1, object->Position.X, object->Position.Y,
                 object->Position.Z, object->Strength,
@@ -179,6 +190,8 @@ void Capture_Frame(std::uint32_t beforeReplayCleanup)
             return;
         }
     }
+    if (output.details) std::fflush(output.details);
+    if (effectEvents) std::fflush(effectEvents);
     const bool opening = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
     capture.Next(FrameCost::TracePublish);
     if (!writer.End() || (batch && (!batch->Commit() || (opening && !batch->Flush())))) {

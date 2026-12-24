@@ -90,6 +90,11 @@ inline int WaypointDuration()
 	const auto* api = Units::Policy();
 	return api && api->deployment && RulesActive() ? api->deployment() : 0;
 }
+inline const YR_UnitTraitsV1* LiftTraits(const char* name)
+{
+	const auto* api=Policy();
+	return api && api->traits && LiftRulesActive() ? api->traits(name,sizeof(YR_UnitTraitsV1)) : nullptr;
+}
 inline const YR_UnitTraitsV1* Traits(const char* name)
 {
 	const auto* api = Units::Policy();

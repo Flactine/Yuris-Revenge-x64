@@ -198,7 +198,8 @@ class DeployGroup {
 public:
     explicit DeployGroup(int count);
     bool Active() const { return priority || restrictions; }
-    void Include(const TechnoTypeClass*);
+    bool Prioritizes() const { return priority; }
+    void Include(const TechnoTypeClass*,bool eligible=true);
     bool Allows(const TechnoTypeClass*) const;
 };
 int SelectionFlash();

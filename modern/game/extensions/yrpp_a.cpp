@@ -2,6 +2,10 @@
 #include "always.h"
 #include "geometry.h"
 #include "yrpp_a.h"
+#include "choice_route.h"
+#include "counter_replay.h"
+#include "choice_command.h"
+#include "counter_runtime.h"
 #include "yrpp_a_guard.h"
 #include "service_lookup.h"
 #include "globals.h"
@@ -580,6 +584,19 @@ uint32_t SyncWord() noexcept {
 }
 bool Active() noexcept { return hub.enabled && !hub.slots.empty() && Approved(); }
 bool NetworkState() noexcept { return P::ready; }
+bool SharedRulesConfirmed() noexcept { return P::ready && Approved(); }
+bool CounterReplayProvider() noexcept {
+    if (!P::ready || !P::manifest) return false;
+    const auto* svc=Lookup<YR_CounterReplayV1>(YR_COUNTER_REPLAY_SERVICE,1);
+    if (!svc || svc->struct_size<sizeof(*svc) || svc->reserved || !svc->provider ||
+        !svc->configuration || !svc->policy || svc->policy!=Counters::Policy()) return false;
+    const auto it=hub.slots.find(svc->provider);
+    if (it==hub.slots.end() || it->second.sync.provider!=svc->provider ||
+        it->second.api.config!=svc->configuration || it->second.sync.configuration!=svc->configuration)
+        return false;
+    P::Mix(0x43545201u); P::Mix(svc->provider); P::Mix(svc->configuration);
+    return true;
+}
 bool Coordinated() noexcept {
     return hub.enabled && P::ready && Approved() && N::Scenario().phase==N::Phase::Running;
 }
@@ -596,6 +613,46 @@ void ConfirmNetwork() noexcept {
         Activate();
         if (radarPending && hub.enabled) RebuildRestoredRadar();
     }
+}
+static const YR_ChoiceRouteV1* ChoiceRoute() {
+    auto* r=Lookup<YR_ChoiceRouteV1>(YR_CHOICE_ROUTE_SERVICE,1);
+    return r && r->provider && r->event && r->event<=32 ? r : nullptr;
+}
+// Zero means legacy provider. A rejected coordinated order must never
+// fall through to local execution.
+int PostChoice(int index,int level,const char* id) noexcept {
+    const auto* route=ChoiceRoute();
+    if (!route) return 0;
+    const auto it=hub.slots.find(route->provider);
+    if (it==hub.slots.end()) return OfflineSession() ? 0 : -1;
+    if (inputOwner || !N::OnSimulationThread() || ReadOnlyScope::Active() || !Coordinated() ||
+        unsigned(index)>=4096 || level<0 || !id || !*id) return -1;
+    uint8_t bytes[64]{};
+    const auto size=ChoiceCommand::Encode(bytes,index,level,id);
+    if (!size) return -1;
+    ReadOnlyScope guard;
+    inputOwner=&it->second;
+    submitted=false;
+    const int result=Post(route->event,bytes,size,false);
+    inputOwner=nullptr;
+    return result==YR_SIM_QUEUED ? 1 : -1;
+}
+static void ChoiceOrder(uint64_t provider,const YR_SimNoticeV1& event) {
+    const auto* route=ChoiceRoute();
+    if (!route || provider!=route->provider || event.event!=route->event ||
+        event.struct_size<sizeof(YR_SyncNoticeV1) || !event.data || event.size<7 || event.size>64 ||
+        !Counters::Active(YR_CT_PICK) || (!RulesActive() && !SyncedRulesActive())) return;
+    const auto& n=reinterpret_cast<const YR_SyncNoticeV1&>(event);
+    if (!n.sequence || n.selected.registration || !Sender(n.source_slot,n.source_id)) return;
+    ChoiceCommand::Selection selection;
+    if (!selection.read(event.data,event.size)) return;
+    const int index=selection.index;
+    auto* owner=Houses[n.source_slot];
+    YR_ChoiceV1 row{};
+    YR_CounterViewV1 view{sizeof(view),index,1,&row};
+    if (!(Counters::Run(YR_CT_PANEL,owner,nullptr,nullptr,nullptr,0,nullptr,nullptr,-1,-1,&view)&YR_CT_HANDLED) ||
+        !row.enabled || !selection.matches(row.id,row.level)) return;
+    Counters::Run(YR_CT_PICK,owner,row.id,nullptr,nullptr,index);
 }
 bool Input(uint32_t key,uint32_t modifiers) noexcept {
     if (!N::OnSimulationThread() || !P::ready || !N::CommandsAllowed() || ReadOnlyScope::Active() || !Coordinated() ||
@@ -1771,6 +1828,7 @@ void Tick() noexcept {
     D::dispatch=D::Dispatch::Simulation;
     if (afterRegistered && hub.lastFrame!=N::Scenario().frame) afterDue=true;
     hub.Tick(N::Scenario().frame,[](const auto& api,const auto& event) {
+        if (event.event) ChoiceOrder(api.key,event);
         Delivery delivery{api,event};
         SimulationBridge::Invoke(Send,&delivery);
     },ResolveSelection);

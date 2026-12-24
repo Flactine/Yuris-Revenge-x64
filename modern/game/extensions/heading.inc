@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included from control_session.cpp. Input drafts never enter saved state.
 #include "heading.h"
+#include "game/frame_trace.h"
 #include "yrpp_b3_policy.inc"
 #include "formation_tint.h"
 #include "formation_pose.h"
@@ -450,6 +451,9 @@ void IssueFormation()
             const bool sent=unit->Player_Assign_Mission(unit->CanAttackOnTheMove() ? MISSION_ATTACK_MOVE : MISSION_MOVE,
                                         nullptr,&Map[at]);
             assigningLine=false;
+            if (GameTrace::effectEvents)
+                std::fprintf(GameTrace::effectEvents,"formation-order %d %d %d %d %d\n",
+                    Frame,unit->Fetch_ID(),at.X,at.Y,int(sent));
             if (sent && OutList.Count) {
                 // Local rules are disabled for network and replay. Carry the
                 // direction with the pending order until it actually executes.
@@ -498,6 +502,9 @@ void Guide(int x,int y)
             auto& unit=*member;
             const bool valid=(!line.custom || line.slots[i].valid==1) &&
                 (unit.In_Air() || unit.Fetch_RTTI()==RTTI_AIRCRAFT || unit.Can_Enter_Cell(&Map[at])!=MOVE_NO);
+            if (GameTrace::effectEvents)
+                std::fprintf(GameTrace::effectEvents,"formation-preview %d %d %d %d %d %d %d\n",
+                    Frame,unit.Fetch_ID(),at.X,at.Y,center.X,center.Y,int(valid));
             if ((!line.custom || line.count<=32) && size_t(i)<ghosts.size() && ghosts[i].Build(unit,at,face) &&
                 ghosts[i].Paint(center,valid,line.count>32)) continue;
             const int color=!valid ? DSurface::Build_Hicolor_Pixel(255,75,60)
@@ -528,6 +535,9 @@ void Guide(int x,int y)
         return pixel+TacticalRect.TopLeft;
     };
     const auto start=project(draft.first),end=project(dest);
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"arrow %d %d %d %d %d %d %d %d %d %d\n",
+            Frame,draft.slot,draft.first.X,draft.first.Y,dest.X,dest.Y,start.X,start.Y,end.X,end.Y);
     const double dx=end.X-start.X,dy=end.Y-start.Y;
     const auto length=std::hypot(dx,dy);
     if (length<2.) return;
@@ -592,6 +602,8 @@ void Guide(int x,int y)
 void Press(const Cell& cell,int action)
 {
     const int slot=Map.IsTargettingMode;
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"aim %d %d %d %d %d\n",Frame,slot,cell.X,cell.Y,int(dragging.contains(slot)));
     if (!dragging.contains(slot)) return;
     Cancel();
     if (!PlayerPtr || !RulesActive() || !Api() || !Map.In_Radar(cell) ||
@@ -641,6 +653,9 @@ void Type(const YR_SidebarConfigV2& cfg,const SuperWeaponTypeClass& type)
                 arrows.emplace(type.Fetch_Heap_ID(),shape);
         }
     }
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"air-rule %s %d %d\n",type.Name(),type.Fetch_Heap_ID(),
+            RouteOptions(type.Fetch_Heap_ID())!=nullptr);
     if (auto* route=RouteOptions(type.Fetch_Heap_ID())) {
         spacing.emplace(type.Fetch_Heap_ID(),route->spacing);
         if (route->drag && bound) dragging.emplace(type.Fetch_Heap_ID(),plan.scale);
@@ -689,6 +704,9 @@ bool Aim(EventClass& e)
         return false;
     }
     if (at==draft.first) return false;
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"heading %d %d %d %d %d %d\n",Frame,int(data.ID),
+            draft.first.X,draft.first.Y,at.X,at.Y);
     data.Direction=at;
     data.Where=draft.first;
     return true; // The caller only retires the draft if the queue accepted it.
@@ -715,11 +733,17 @@ void Dispatch(HouseClass& owner,const EventClass& e)
             }
         }
     }
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"dispatch %d %d %d %d %d %d %d\n",Frame,int(data.ID),first.X,first.Y,
+            int(data.Direction.X),int(data.Direction.Y),int(active!=nullptr));
     owner.Place_Special_Blast(SuperWeaponType(data.ID),first);
     active=previous;
 }
 bool Route(AircraftClass& aircraft,int lane,int count,Cell& entry,AbstractClass*& target)
 {
+    if (active && GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"air-target %d %d %d %d %d\n",Frame,int(aircraft.House==active->owner),
+            target ? int(target->Fetch_RTTI()) : -1,lane,count);
     if (!active || aircraft.House!=active->owner || !target || target->Fetch_RTTI()!=RTTI_CELL) return false;
     const Cell origin=static_cast<CellClass*>(target)->CellID;
     if (active->spy && origin!=active->first) return false;
@@ -755,11 +779,40 @@ bool Route(AircraftClass& aircraft,int lane,int count,Cell& entry,AbstractClass*
             forwardY=through.Y-result.target.Y;
         }
     }
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"air-path %d %d %d %d %d %d %d\n",Frame,
+            result.entry.X,result.entry.Y,result.target.X,result.target.Y,result.exit.X,result.exit.Y);
     const auto valid=[](YR_HeadingCellV1 c) {
         return unsigned(c.X)<MAP_CELL_W && unsigned(c.Y)<MAP_CELL_H && Map.Array[c.X+MAP_CELL_W*c.Y];
     };
-    if (!valid(result.entry) || !valid(result.exit) || !valid(result.target) || !inside(result.target.X,result.target.Y))
-        return false;
+    if (!valid(result.target) || !inside(result.target.X,result.target.Y)) return false;
+    // The provider returns the first off-map cell. Some maps have no backing
+    // CellClass there. Only in that case clip the same ray to its last
+    // playable cell, using at most nine bisections per flight endpoint.
+    const auto endpoint=[&](YR_HeadingCellV1& point) {
+        if (valid(point)) return true;
+        if (unsigned(point.X)>=MAP_CELL_W || unsigned(point.Y)>=MAP_CELL_H ||
+            inside(point.X,point.Y)) return false;
+        const int dx=point.X-result.target.X,dy=point.Y-result.target.Y;
+        const int steps=(std::max)(std::abs(dx),std::abs(dy));
+        auto at=[&](int i) {
+            const auto offset=[&](int d) {
+                const int n=(std::abs(d)*i+steps/2)/steps;
+                return d<0 ? -n : n;
+            };
+            return YR_HeadingCellV1{short(result.target.X+offset(dx)),short(result.target.Y+offset(dy))};
+        };
+        int low=0,high=steps;
+        while (low+1<high) {
+            const int mid=(low+high)/2;
+            const auto test=at(mid);
+            if (inside(test.X,test.Y)) low=mid; else high=mid;
+        }
+        if (!low) return false;
+        point=at(low);
+        return valid(point);
+    };
+    if (!endpoint(result.entry) || !endpoint(result.exit)) return false;
     entry=Cell(result.entry.X,result.entry.Y);
     int leptons{};
     if (AirportExit::DistanceFromTarget(aircraft.Techno_Type_Class(),leptons)) {
@@ -773,6 +826,9 @@ bool Route(AircraftClass& aircraft,int lane,int count,Cell& entry,AbstractClass*
     }
     if (active->spy) target=&Map[Cell(result.target.X,result.target.Y)];
     aircraft.DirectionalExit=Cell(result.exit.X,result.exit.Y);
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"flight %d %d %d %d %d %d %d %d %d\n",Frame,aircraft.Fetch_ID(),
+            int(active->spy),entry.X,entry.Y,result.target.X,result.target.Y,result.exit.X,result.exit.Y);
     if (active->spy && aircraft.Is_Weapon_Equipped()) {
         aircraft.DirectionalStart=Cell(result.target.X,result.target.Y);
         if (line) aircraft.DirectionalRounds=-1; // override the configured spy mission at dispatch

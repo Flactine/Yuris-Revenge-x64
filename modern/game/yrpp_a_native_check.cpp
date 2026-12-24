@@ -2192,6 +2192,9 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
     outsider.join();
     CHECK(denied && M::Preflight(image.bytes,true));
     CHECK(SaveFormat::Accepts(SaveFormat::Version,SaveFormat::Layout));
+    CHECK(!SaveFormat::Accepts(84,0x64000083));
+    CHECK(!SaveFormat::Accepts(84,SaveFormat::Layout));
+    CHECK(!SaveFormat::Accepts(SaveFormat::Version,0x64000083));
     CHECK(!SaveFormat::Accepts(79,0x6400007D));
     CHECK(!SaveFormat::Accepts(SaveFormat::Version,0x6400007D));
     CHECK(!SaveFormat::Accepts(78,0x6400007C));

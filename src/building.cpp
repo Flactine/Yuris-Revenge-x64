@@ -27,6 +27,7 @@
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/slot_runtime.h"
 #include "game/extensions/environment_runtime.h"
+#include "game/extensions/water_art.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/flight_path.h"
 #include "game/extensions/power_enhancer.h"
@@ -3422,6 +3423,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 	if (BASECLASS::Unlimbo(coord, dir)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (IsActive) GameExtensions::RuleViews::ObstacleChanged(*this,Get_Cell(),false);
+		if (IsActive && GameExtensions::WaterArt::active) GameExtensions::WaterArt::Change(*this,Get_Cell(),false);
 #endif
 		if (Class->IsCloakGenerator) {
 			House->HasCloakGenerator = true;
@@ -5294,6 +5296,7 @@ bool BuildingClass::Limbo(void)
 		res = BASECLASS::Limbo();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (res && Class) GameExtensions::RuleViews::ObstacleChanged(*this,cell,true);
+		if (res && Class && GameExtensions::WaterArt::active) GameExtensions::WaterArt::Change(*this,cell,true);
 		if (res && Class && Class->IsFirestormWall) {
 			BuildingIndex::Remove(this);
 			AresFirestorm::Links(cell, nullptr);
@@ -6226,7 +6229,7 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		// Capture can sever the radio links. Keep the successful registrations
 		// until the building itself has changed hands, in native dock order.
 		using DockTransfer = YR::Common::Relations::Engine::DockTransfer;
-		std::vector<DockTransfer> reestablish;
+		std::vector<DockTransfer> reestablish, redirects;
 		if (GameExtensions::RuleViews::SyncDockedOwner(Class)) {
 			for (int index = 0; index < RadioLinkCount(); ++index) {
 				auto *contact = FUN_0065AD30(index);
@@ -6241,8 +6244,18 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 					if (reestablish.empty()) reestablish.reserve(RadioLinkCount());
 					reestablish.push_back(dock);
 				} else if ((contact = dock.ResolveContact()) != nullptr) {
+					// An inbound full counter harvester loses its return mission
+					// when RUN_AWAY replaces ENTER with GUARD. Only restart the
+					// existing harvest mission after releasing this exact link.
+					auto* truck=Class->IsRefinery && contact->Fetch_RTTI()==RTTI_UNIT
+						? static_cast<UnitClass*>(contact) : nullptr;
+					const bool retry=truck && truck->Class->Harvester && !truck->Class->Weeder &&
+						truck->House==House && !truck->IsDumping && !truck->IsTethered &&
+						truck->MissionQueue==MISSION_NONE && truck->Get_Mission()==MISSION_ENTER &&
+						GameExtensions::Counters::Gather(*truck,-1)>=1.;
 					Transmit_Message(RADIO_RUN_AWAY, contact);
 					if (auto *remaining = dock.ResolveContact()) Transmit_Message(RADIO_OVER_OUT, remaining);
+					if (retry) redirects.push_back(dock);
 				}
 			}
 		}
@@ -6452,6 +6465,18 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		for (const auto &dock : reestablish) dock.Reconnect(*this, newowner);
+		// Reuse the native dock selection only after ownership has settled.
+		for (const auto &dock : redirects) {
+			auto *truck = static_cast<UnitClass *>(dock.ResolveContact());
+			if (!truck || truck->House != oldowner || !truck->IsActive || truck->IsInLimbo ||
+				truck->Strength <= 0 || truck->HasAnyLink() ||
+				(truck->MissionQueue != MISSION_NONE && truck->MissionQueue != MISSION_GUARD) ||
+				(truck->Get_Mission() != MISSION_ENTER && truck->Get_Mission() != MISSION_GUARD)) continue;
+			auto *next = truck->TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&truck->Class->Dock, 0, 0);
+			if (!next || next == this || next->House != oldowner) continue;
+			truck->QueueMission(MISSION_ENTER, false);
+			truck->Assign_Destination(next, true);
+		}
 #else
 		for (int i = 0; i < reestablish.Count(); i++) {
 			Transmit_Message(RADIO_HELLO, reestablish[i]->Contact);

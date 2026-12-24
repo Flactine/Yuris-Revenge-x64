@@ -16,6 +16,7 @@
 #include "game/extensions/upgrade_work.h"
 #include "game/extensions/shields.h"
 #include "game/extensions/observer_sight.h"
+#include "lightstorm.h"
 #include "game/extensions/environment_runtime.h"
 #include "game/extensions/archive_file.h"
 #include "game/extensions/archive_asset_kind.h"
@@ -665,6 +666,10 @@ static void CheckControlAndResources(HouseClass& player)
         !other.LocalControl.Saved && other.IsAITriggersOn,"test control pauses and resumes all eligible houses");
     Verify(Control::Execute(YR_TEST_TOGGLE) && Control::FocusTest(&other) && PlayerPtr==&other,
         "1.3 prepare test focus on another house");
+    Session.Type=GAME_INTERNET;
+    Verify(!Control::Execute(YR_TEST_HOME) && !Control::FocusTest(&player) && PlayerPtr==&other,
+        "1.3 network mode refuses keys and pointer even with a saved test session");
+    Session.Type=GAME_NORMAL;
     RuleINI->Put_String("General","TestMode.Enabled","no");
     Verify(Control::FocusTest(&player) && PlayerPtr==&player && Control::Validate(),
         "1.3 a disabled session can return to its original house");
@@ -778,6 +783,25 @@ static void CheckYardUI(HouseClass& player)
     ClearScenarioDisplay();
     ConfigureScenarioDisplay(&map);
     Verify(YardSkin(-1)==0,"restored display discards lost yard and pending requests");
+    Yard::Building(yard,true);
+    Yard::BeginFrame(GetTickCount()+2200,1080);
+    Verify(YardSkin(-1)==1,"3.7 reconfigured yard accepts a new completed promotion");
+    {
+        HouseClass next(player.Class);
+        PlayerPtr=&next;
+        Yard::BeginFrame(GetTickCount()+2300,1080);
+        Verify(YardSkin(-1)==0,"3.7 changed viewer invalidates a completed foreign skin");
+        PlayerPtr=&player;
+    }
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    Yard::Building(yard,true);
+    Yard::Lost(yard);
+    ClearScenarioDisplay();
+    ConfigureScenarioDisplay(&map);
+    Yard::BeginFrame(GetTickCount()+2500,1080);
+    Verify(YardSkin(-1)==0 && Yard::Boundary(0,1)<0,
+        "3.7 scenario restart discards queued return and old transition");
     yard.IsInLimbo = true;
     yard.House = nullptr;
     yard.Class = nullptr;

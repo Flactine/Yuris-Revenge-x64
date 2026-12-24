@@ -61,7 +61,7 @@ int32_t __cdecl NextCarrier(void* context, PH_LoadCarrierV1* out)
         if (!Active(*unit) || Entering(*unit)) continue;
         const auto* type = unit->Techno_Type_Class();
         if (!type || type->MaxPassengers<=0) continue;
-        const auto* policy=unit->Fetch_RTTI()==RTTI_UNIT && type->BalloonHover ? Units::Traits(type->Name()) : nullptr;
+        const auto* policy=unit->Fetch_RTTI()==RTTI_UNIT && type->BalloonHover ? Units::LiftTraits(type->Name()) : nullptr;
         cursor.lift=policy && (policy->flags&YR_LIFT_ENABLE);
         if (!cursor.lift && type->MaxPassengers<=unit->Cargo.How_Many()) continue;
         const int used=cursor.lift ? 0 : unit->Cargo.GetTotalSize();

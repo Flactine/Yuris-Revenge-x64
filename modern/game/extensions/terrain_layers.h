@@ -25,6 +25,16 @@ class WaterLinks {
 public:
     bool ready{};
     void Invalidate() { ready=false; }
+    template<class Build>
+    bool Route(int start,int end,Build build) {
+        if (!start || !end || start==end) return false;
+        if (!ready) {
+            Reset();
+            build();
+            ready=true;
+        }
+        return Cross(start,end);
+    }
     void Reset() { nodes.clear(); ready=false; }
     static int Zone(int zone) { return zone>1 && zone<65535 ? zone : 0; }
     static int Deck(int key) { return -1-key; }

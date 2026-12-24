@@ -325,7 +325,7 @@ bool Rewind(Metadata& out, std::wstring& error)
     return true;
 }
 
-bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
+bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error, bool retainFinalBinding)
 {
     error.clear();
     if (!current || expectedFrame != current->next || (expectedFrame && !current->Decode())) {
@@ -334,7 +334,10 @@ bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error)
         return false;
     }
     std::swap(out, current->staged);
-    if (current->next++ == current->last) Close();
+    if (current->next++ == current->last) {
+        if (retainFinalBinding) current.reset();
+        else Close();
+    }
     return true;
 }
 

@@ -23,7 +23,9 @@ namespace NetworkProtocol {
 // 99: apply campaign build-attempt policy and configured base-node proximity.
 // 9A: apply the existing area policy before single-target effects.
 // 9B: combine those rules with large-map, fog and group movement changes.
-inline constexpr std::int32_t Version = 0x6407009B;
+// A0: combine counter exchange, orders, gift deadlines, burst ownership and transfer rules.
+// A1: opt-in counter events and shared settings in native replay manifests.
+inline constexpr std::int32_t Version = 0x640700A2;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

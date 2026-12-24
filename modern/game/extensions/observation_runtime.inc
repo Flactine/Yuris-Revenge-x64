@@ -2,6 +2,7 @@
 // Included by techno.cpp after the native combat types.
 #include "observation_runtime.h"
 #include "ordered_layers.h"
+#include "team.h"
 #include "techno_ref.h"
 #include "layer_rank.h"
 #include "burst_guard.h"
@@ -145,6 +146,7 @@ struct ObservationBook {
         uint32_t layer{};
         uint64_t serial{};
         int32_t gun{},slot{},target{},cell=-1,x{},y{},z{},body{},delay{},mode{},next{},total{};
+        int32_t shooterHouse=-1,targetHouse=-1;
     };
     std::multimap<int64_t,Round> bursts;
     // Positive = elapsed waiting ticks. -1 = already decaying until next spin-up.
@@ -169,7 +171,50 @@ namespace LayerOrder {
 void Forget(TechnoClass&) noexcept;
 void Commit(TechnoClass&,ObservationBook::Phobos&,TechnoClass* from=nullptr) noexcept;
 }
+namespace Counters { void TraceLedger(std::FILE*,const TechnoClass&); }
 namespace Obs {
+void TraceLeases(std::FILE* file,const ObjectClass& object)
+{
+    const auto& u=static_cast<const TechnoClass&>(object);
+    std::fprintf(file,"U %d %s %d %d %d %d %d %d %d\n",u.Fetch_ID(),
+        u.TClass ? u.TClass->Name() : "-",u.Strength,u.House ? u.House->Fetch_ID() : -1,
+        u.MindControlledBy ? u.MindControlledBy->Fetch_ID() : -1,u.Cargo.How_Many(),u.IsIronCurtained(),int(u.CurrentMission),int(u.Ammo));
+    // Optional frame-state log only, no traversal or raw addresses.
+    if (u.Fetch_RTTI()==RTTI_UNIT) {
+        const auto& carrier=static_cast<const UnitClass&>(u);
+        if (carrier.Class && carrier.Class->BalloonHover) {
+            const auto* team=carrier.Team;
+            std::fprintf(file,"S %d %d %d %d %d %d %d\n",u.Fetch_ID(),carrier.LiftedUnit,
+                carrier.LiftRequest,u.TarCom!=nullptr,carrier.NavCom!=nullptr,
+                team && team->MissionTarget,team && team->Target);
+        }
+    }
+    if (u.Fetch_RTTI()==RTTI_UNIT) {
+        const auto& mover=static_cast<const UnitClass&>(u);
+        if (mover.AutoDeployCell)
+            std::fprintf(file,"deploy %d %u %u %d\n",u.Fetch_ID(),unsigned(mover.AutoDeployCell),
+                unsigned(mover.AutoDeployDeadline),int(mover.DeploySiteOnly));
+        if (mover.Class && mover.Class->Underwater) {
+            const auto* cell=mover.Get_Cell_Ptr();
+            std::fprintf(file,"dive %d %d %d %d %d %d %d\n",u.Fetch_ID(),int(mover.DiveDepth),
+                int(mover.DiveDirection),int(mover.IsOnBridge),int(mover.TarCom!=nullptr),
+                int(cell && cell->IsUnderBridge),int(cell && cell->Land_Type()==LAND_WATER));
+        }
+    }
+    if (u.Fetch_RTTI()==RTTI_AIRCRAFT) {
+        const auto& air=static_cast<const AircraftClass&>(u);
+        if (air.DirectionalExit.X || air.DirectionalExit.Y)
+            std::fprintf(file,"route %d %d %d %d %d %d\n",u.Fetch_ID(),air.DirectionalStart.X,air.DirectionalStart.Y,
+                air.DirectionalExit.X,air.DirectionalExit.Y,air.DirectionalRounds);
+    }
+    Counters::TraceLedger(file,u);
+    if (!u.Observations) return;
+    const auto& b=*u.Observations;
+    for (const auto& [name,slot]:b.slots) for (const auto& l:slot.leases)
+        std::fprintf(file,"L %d %s %d %d %lld %lld %d\n",u.Fetch_ID(),name.c_str(),l.source,l.layers,l.start,l.expiry,slot.active);
+    for (const auto& [due,r]:b.bursts)
+        std::fprintf(file,"B %d %s %d %d %lld %d %d %d\n",u.Fetch_ID(),*r.effect?r.effect:"-",r.gun,r.target,due,r.next,r.shooterHouse,r.targetHouse);
+}
 using Api=YR_ObservationPolicyV1;
 using Def=YR_ObservationRuleV1;
 using Book=ObservationBook;
@@ -217,9 +262,9 @@ static const YR_WeaponBehaviorV1* Behavior(const WeaponTypeClass* weapon)
     auto it=behavior.find(weapon);
     return it==behavior.end() ? nullptr : &it->second;
 }
-static const Api* Policy() noexcept
+static const Api* Policy(bool extra=false) noexcept
 {
-    if (!RulesActive()) return nullptr;
+    if (!RulesActive() && !(extra && SyncedRulesActive())) return nullptr;
     // The optional firing filter follows the original service prefix.
     // Query the announced byte size before reading even a provider's
     // struct_size, including truncated registration tables.
@@ -807,9 +852,15 @@ static bool Charging(TechnoClass& u,unsigned event,AbstractClass* target=nullptr
 static const YR_ExtraListV1* Extras(TechnoClass& unit,int which)
 {
     if (Borrow::current || !unit.TClass || unsigned(which)>=TechnoTypeClass::MAX_WEAPONS) return nullptr;
-    const auto* api=Policy();
+    const auto* api=Policy(true);
     if (!api || !api->extra) return nullptr;
     return api->extra(unit.TClass->Name(),which,unit.TClass->WeaponCount>0,unit.Veterancy.Is_Elite());
+}
+static int RoundHouse(const AbstractClass* object)
+{
+    if (!object || !object->Is_Techno()) return -1;
+    auto* house=static_cast<const TechnoClass*>(object)->House;
+    return house ? house->Fetch_Heap_ID() : -1;
 }
 static AbstractClass* RoundTarget(const Book::Round& r)
 {
@@ -840,7 +891,7 @@ static bool FilterShot(const TechnoClass& unit,const char* effect,const char* gu
         if (victim.TClass->MaxStrength>0) hp=double(victim.Strength)/victim.TClass->MaxStrength;
     }
     if ((mask&allowed)!=mask) return false;
-    const auto* api=Policy();
+    const auto* api=Policy(!effect);
     if (!api || api->struct_size<sizeof(*api) || !api->filter) return true;
     const double own=unit.TClass && unit.TClass->MaxStrength>0 ? double(unit.Strength)/unit.TClass->MaxStrength : 1.;
     const int result=api->filter(effect,gun,type,own,hp,mask);
@@ -889,6 +940,7 @@ static int BurstTick(TechnoClass& u,Borrow& borrow,Book::Round& r,AbstractClass*
     if (!ref.id || !dest) return 0;
     const auto* obj=As_Object(dest);
     const BurstTarget aim(obj);
+    const auto firingHouse=u.House;
     const auto arm=u.Arm;
     const int charge=u.ChargeTurretDelay,burst=u.BurstIndex;
     auto* book=u.Observations;
@@ -897,7 +949,14 @@ static int BurstTick(TechnoClass& u,Borrow& borrow,Book::Round& r,AbstractClass*
         borrow.assignedSpawn=false;
         u.BurstIndex=!r.delay && *r.effect ? r.next : r.mode==3 ? i : r.mode==1 ? r.next%2 :
             r.mode==2 ? int(r.next>=(r.total/2+r.total%2)) : 0;
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"A %d %d %s %d %d %d %d\n",Frame,u.Fetch_ID(),
+                borrow.slot.Weapon->Name(),dest->Fetch_ID(),borrow.slot.Weapon->Spawner,
+                borrow.slot.Weapon->Suicide,borrow.slot.Weapon->LimboLaunch);
         auto* bullet=u.TechnoClass::Fire_At(dest,borrow.number);
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"R %d %d %d %d\n",Frame,borrow.assignedSpawn,bullet!=nullptr,
+                YR::Common::Resolve(ref).object!=&u ? -1 : u.IsInLimbo ? 1 : u.Strength<=0 ? 2 : 0);
         if (YR::Common::Resolve(ref).object!=&u) return -1;
         // Native spawners issue a manager command and return no bullet.
         // Charge the mount only if SetTarget was actually reached.
@@ -907,7 +966,7 @@ static int BurstTick(TechnoClass& u,Borrow& borrow,Book::Round& r,AbstractClass*
         u.BurstIndex=burst;
         if (!u.IsActive || u.Strength<=0 || u.IsInLimbo) return -1;
         if (borrow.assignedSpawn || borrow.slot.Weapon->Suicide || borrow.slot.Weapon->LimboLaunch) break;
-        if (!aim.Live()) {
+        if (!aim.Live() || u.House!=firingHouse) {
             // Keep the successful shot receipt, but retire both the paired
             // barrel and any delayed continuation, including recycled IDs.
             r.next=r.total-1;
@@ -920,7 +979,7 @@ static int BurstTick(TechnoClass& u,Borrow& borrow,Book::Round& r,AbstractClass*
 }
 static int StartBurst(TechnoClass& u,AbstractClass* dest,Borrow& borrow,int index,const char* name,Book::Slot* effect,unsigned layer=0)
 {
-    auto* api=Policy();
+    auto* api=Policy(!effect);
     if (!api || !dest || !borrow.slot.Weapon) return 0;
     Book::Round r;
     r.gun=index;
@@ -938,6 +997,8 @@ static int StartBurst(TechnoClass& u,AbstractClass* dest,Borrow& borrow,int inde
     }
     if (r.total>1 && api->burst) r.delay=api->burst(effect ? r.effect : nullptr,name,&r.mode);
     if (r.delay>0) {
+        r.shooterHouse=RoundHouse(&u);
+        r.targetHouse=RoundHouse(dest);
         if (dest->Fetch_RTTI()==RTTI_CELL) {
             const auto cell=dest->Center_Coord().As_Cell();
             r.cell=cell.Y*MAP_CELL_W+cell.X;
@@ -976,15 +1037,16 @@ static int StartBurst(TechnoClass& u,AbstractClass* dest,Borrow& borrow,int inde
 static bool ContinueBursts(TechnoClass& u)
 {
     auto* book=u.Observations;
-    if (!book || book->bursts.empty() || Borrow::current || !Policy()) return true;
+    if (!book || book->bursts.empty() || Borrow::current || !Policy(true)) return true;
     // Only due ticks are extracted. Revalidate both endpoints and effect
     // lifetime before every shot, including the first tick after load.
     while (!book->bursts.empty() && book->bursts.begin()->first<=Frame) {
         auto task=book->bursts.extract(book->bursts.begin());
         auto& r=task.mapped();
-        if (!RoundActive(*book,r)) continue;
+        if ((*r.effect && !RulesActive()) || !RoundActive(*book,r)) continue;
         auto* target=RoundTarget(r);
-        if (!target || unsigned(r.gun)>=unsigned(Weapons.Count())) continue;
+        if (!target || unsigned(r.gun)>=unsigned(Weapons.Count()) ||
+            RoundHouse(&u)!=r.shooterHouse || RoundHouse(target)!=r.targetHouse) continue;
         auto* gun=Weapons[r.gun];
         auto* slot=u.Get_Class_Weapon_Data(r.slot);
         if (!slot || !CanMount(u,gun)) continue;
@@ -1675,7 +1737,8 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
                 if (!get(due) || due<0 || !get(r) || r.effect[63] || r.gun<0 ||
                     unsigned(r.slot)>=TechnoTypeClass::MAX_WEAPONS || r.cell< -1 || r.cell>=MAP_CELL_W*MAP_CELL_H ||
                     unsigned(r.mode)>3 || unsigned(r.body)>1 || r.layer>1048576 || (!*r.effect && (r.layer || r.serial)) ||
-                    (*r.effect && !r.serial) ||
+                    (*r.effect && !r.serial) || r.shooterHouse< -1 || r.targetHouse< -1 ||
+                    (r.cell>=0 && r.targetHouse!=-1) ||
                     r.delay<=0 || r.next<1 || r.next>=r.total)
                     return STG_E_INVALIDHEADER;
                 b->bursts.emplace(due,r);
@@ -1837,7 +1900,30 @@ bool PauseForObservation(TechnoClass& u)
     return Obs::Frozen(u) || !Obs::ContinueBursts(u) || !Obs::Mounts(u);
 }
 bool ObservationFrozen(const TechnoClass& u) noexcept { return Obs::Frozen(u); }
-bool GiftMarked(const TechnoClass& u) noexcept {
+void SeedScenarioObservations()
+{
+    // New maps place their objects before binding type rules. No prior
+    // membership list exists. Visit only this initial roster once, never
+    // on restore (which already owns the serialized leases and managers).
+    const auto* api=Obs::Policy();
+    const bool controls=Counters::Active(YR_CT_MIND);
+    // A transport may have received its starting cargo before either DLL
+    // bound its type rules. Reuse this one startup pass and seed occupied
+    // rosters only. Later transfers use CargoClass::RosterChanged.
+    const bool passengers=Obs::PAE::Api() || (api && api->has_passengers && api->has_passengers());
+    if (!api && !controls && !passengers) return;
+    for (int i=0,n=Technos.Count();i<n;++i) {
+        auto* unit=Technos[i];
+        if (!unit || !unit->IsActive || unit->IsInLimbo || !unit->TClass || unit->Strength<=0) continue;
+        if (controls && !unit->CaptureManager && Counters::Slots::Controller(*unit))
+            unit->CaptureManager=new CaptureManagerClass(unit,1,false);
+        if (api) Obs::Seed(*unit);
+        if (passengers && unit->Cargo.How_Many()) ObservationPassengers(*unit);
+    }
+}
+bool GiftMarked(TechnoClass& u) noexcept {
+    // A death or gift gate can run before the recipient's normal tick.
+    Obs::Tick(u);
     return u.Observations && u.Observations->giftMarked && Obs::Policy();
 }
 void ResetObservationWeapons() noexcept {
@@ -1849,6 +1935,11 @@ void ResetObservationWeapons() noexcept {
     Obs::animationIDs.clear();
     Obs::behavior.clear();
     Obs::distributed=false;
+}
+void BindExtraWeapon(const char* id,int index) noexcept
+{
+    if (!id || !*id || unsigned(index)>=unsigned(Weapons.Count())) return;
+    try { Obs::weaponIDs.try_emplace(id,index); } catch (...) {}
 }
 void BindObservationWeapon(const YR_SidebarConfigV2* cfg,const char* id,int index,bool indexWeapon) noexcept
 {

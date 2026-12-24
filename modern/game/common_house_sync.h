@@ -14,7 +14,7 @@ namespace YR::Common::HouseSync {
 // values or stable IDs, never UI selections, local viewer or addresses.
 // Revisit the handshake revision for changed deterministic rules or wire
 // layouts. Existing events use the same exact build gate as spawn and LAN.
-static_assert(NetworkProtocol::Version == 0x6407009B);
+static_assert(NetworkProtocol::Version == 0x640700A2);
 namespace Detail {
 // A root can have a gift countdown and a roster at once. Fold both halves
 // of its occupancy mask and stable links, excluding the cosmetic marker.

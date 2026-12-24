@@ -2435,7 +2435,7 @@ void TActionClass::Compute_CRC(CRCEngine & crc) const
 	}
 	if (Action == 500 || Action == 18020 || Action == 18030 || Action == 611 || Action == 800 || Action == 801) crc(Text);
 	if (Action == 600) crc(TriggerRect.X);
-	if (Action == 800 || Action == 801 || Action == 513 || (Action >= 501 && Action <= 506) || (Action >= 606 && Action <= 610)) {
+	if (Action == 18020 || Action == 800 || Action == 801 || Action == 513 || (Action >= 501 && Action <= 506) || (Action >= 606 && Action <= 610)) {
 		crc(TriggerRect.X);
 		crc(TriggerRect.Y);
 		crc(TriggerRect.Width);

@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "unit_spawn.h"
+#include "../debug_log.h"
 #include "game/extensions/unit_parts.h"
 #include "game/extensions/carrier_deck.h"
 #include "combat.h"
@@ -16,6 +17,7 @@
 #include "game/passenger_limbo.h"
 #include "infatype.h"
 #include "unit_runtime.h"
+#include "game/frame_trace.h"
 #include "observation_runtime.h"
 #include "attach_runtime.h"
 #include "counter_runtime.h"
@@ -136,7 +138,7 @@ bool CanPlanDeployment(const TechnoClass& actor)
 		// Only a normal transport uses the native passenger unload path.
 		// An external sling has a different landing and release contract.
 		if (unit.Class->BalloonHover && IsEqualCLSID(unit.Class->Locomotor,CLSID_JumpjetLocomotion)) {
-			const auto* traits=Traits(unit.Class->Name());
+			const auto* traits=LiftTraits(unit.Class->Name());
 			if (traits && (traits->flags & YR_LIFT_ENABLE)) return false;
 		}
 		return unit.LiftedUnit<0 && !unit.Manual_Unload_Blocked();
@@ -150,34 +152,38 @@ const TechnoClass* PlanSelection(bool foundation,const Cell* clicked)
 {
     const auto* api=Policy();
     const bool routed=api && api->plan && WaypointDuration()>0;
-    if (clicked && !routed) return nullptr;
+    if (!foundation && !routed) return nullptr;
     const int count=CurrentObject.Count();
     RuleViews::DeployGroup group(count);
-    // The Mix rule compares against every selected type, including types
-    // unable to deploy. No classification pass is needed with default rules.
+    // Only the foundation overlay can operate without an order service.
+    auto candidate=[routed](TechnoClass* actor) -> int {
+        if (!actor->House || !actor->House->Is_Player_Control() || !CanPlanDeployment(*actor)) return -1;
+        const int kind=actor->Fetch_RTTI()==RTTI_INFANTRY ? YR_PLAN_INFANTRY :
+            static_cast<UnitClass*>(actor)->Class->DeploysInto ? YR_PLAN_BUILDING :
+            actor->Techno_Type_Class()->Max_Passengers()>0 ? YR_PLAN_UNLOAD : YR_PLAN_SIMPLE;
+        if (!routed) return kind==YR_PLAN_UNLOAD ? -1 : kind;
+        if (actor->House!=PlayerPtr || !YR::Common::Orders::CanOrder(*actor) || actor->Berzerk ||
+            (!actor->Can_Player_Move() && !actor->Can_Player_Fire()) || !actor->Can_Attack_Now() ||
+            !actor->Can_Deploy_Now() || actor->Manual_Unload_Blocked()) return -1;
+        return kind;
+    };
+    // Mix sees the entire selection. Only eligible actors compete for rank,
+    // including other order kinds when drawing the winning foundation.
     if (group.Active()) for (int i=0;i<count;++i) {
         auto* obj=CurrentObject[i];
-        if (obj && obj->Is_Techno()) group.Include(obj->Techno_Type_Class());
+        if (obj && obj->Is_Techno()) group.Include(obj->Techno_Type_Class(),
+            !group.Prioritizes() || candidate(static_cast<TechnoClass*>(obj))>=0);
     }
     const TechnoClass* first=nullptr;
     for (int i=0;i<count;++i) {
         auto* obj=CurrentObject[i];
         if (!obj || !obj->Is_Techno()) continue;
         auto* actor=static_cast<TechnoClass*>(obj);
-        if (!actor->House || !actor->House->Is_Player_Control() || !CanPlanDeployment(*actor)) continue;
-        const int kind=actor->Fetch_RTTI()==RTTI_INFANTRY ? YR_PLAN_INFANTRY :
-            static_cast<UnitClass*>(actor)->Class->DeploysInto ? YR_PLAN_BUILDING :
-            actor->Techno_Type_Class()->Max_Passengers()>0 ? YR_PLAN_UNLOAD : YR_PLAN_SIMPLE;
-        if (foundation && kind!=YR_PLAN_BUILDING) continue;
-        if (!routed) {
-            if (kind!=YR_PLAN_UNLOAD && group.Allows(actor->Techno_Type_Class())) return actor;
-            continue;
-        }
-        if (actor->House!=PlayerPtr || !YR::Common::Orders::CanOrder(*actor) || actor->Berzerk ||
-            (!actor->Can_Player_Move() && !actor->Can_Player_Fire()) || !actor->Can_Attack_Now() ||
-            !actor->Can_Deploy_Now() || actor->Manual_Unload_Blocked()) continue;
+        const int kind=candidate(actor);
+        if (kind<0 || (foundation && kind!=YR_PLAN_BUILDING)) continue;
         if (clicked && !first) first=actor;
         if (!group.Allows(actor->Techno_Type_Class())) continue;
+        if (!routed) return actor;
         const int action=api->plan(kind);
         if (action!=(kind==YR_PLAN_BUILDING ? YR_PLAN_MARK : YR_PLAN_MOVE)) continue;
         if (!clicked) return actor;
@@ -186,6 +192,9 @@ const TechnoClass* PlanSelection(bool foundation,const Cell* clicked)
         packet.Data.MegaMission.IsPlanningEvent=action==YR_PLAN_MARK ? MarkSite : PlanMove;
         // A rejected click must not fall through into an ordinary group move.
         if (!FUN_006521C0(packet)) break;
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"deploy-order %d %d %d %d %d\n",
+                Frame,actor->Fetch_ID(),clicked->X,clicked->Y,action);
     }
     return first;
 }
@@ -598,6 +607,12 @@ bool MemberTick(TechnoClass& member)
 	if (data.kind==YR_SPAWN_SQUAD) {
 		if (member.CurrentMission==MISSION_ENTER || member.CurrentMission==MISSION_CAPTURE ||
 			member.CurrentMission==MISSION_EATEN) return false;
+		// Only automatic squad orders wait. A dry plane must stay linked for
+		// its airport interval, even when the leader has moved away.
+		if (member.Fetch_RTTI()==RTTI_AIRCRAFT) {
+			auto& plane=static_cast<AircraftClass&>(member);
+			if (plane.OrbitReturnPending || WaitingForMagazine(plane)) return false;
+		}
 		const auto* cfg=Traits(member.Techno_Type_Class()->Name());
 		const unsigned flags=cfg ? cfg->flags : 0;
 		const int radius=cfg ? std::clamp(cfg->follow_cells,0,512) : 3;
@@ -880,14 +895,19 @@ static void InheritPassengers(TechnoClass& source,TechnoClass& child)
 			if (source.TClass->Gunner) old.RemoveGunner(p);
 			if (!valid() || !passenger.Matches(p)) return;
 			if (!p->IsActive || p->Strength<=0 || p->Transporter!=&source || !Counters::HasRoom(child,p)) return;
+			const auto before=source.Cargo.How_Many();
 			source.Cargo.Detach(p);
 			// Roster changes can synchronously trigger an effect or transfer.
 			if (!passenger.Matches(p) || !p->IsActive || p->Strength<=0 || p->Transporter!=&source) return;
+			if (box.Matches(&source) && source.Cargo.How_Many()==before && source.Cargo.IndexOf(p)) return;
 			if (!valid() || !Counters::HasRoom(child,p)) {
 				if (box.Matches(&source) && source.TClass && source.IsActive) {
 					source.Cargo.Attach(p);
 					if (!box.Matches(&source) || !passenger.Matches(p) || p->Transporter!=&source || !source.TClass) return;
 					if (source.TClass->OpenTopped) source.EnteredOpenTopped(p);
+					// Open-topped callbacks may remove or reassign either endpoint.
+					if (!box.Matches(&source) || !passenger.Matches(p) || !source.IsActive ||
+						!source.TClass || !p->IsActive || p->Strength<=0 || p->Transporter!=&source) return;
 					if (source.TClass->Gunner) old.ReceiveGunner(p);
 				}
 				return;
@@ -1115,7 +1135,7 @@ void TransferFeedback(TechnoClass& unit,bool receive)
 // may delete or transfer members, so revalidate each ID before dispatch.
 SlingOptions Sling(const UnitClass& carrier)
 {
-	if (!slingOptions.empty() && RulesActive()) {
+	if (!slingOptions.empty() && LiftRulesActive()) {
 		auto i=slingOptions.find(carrier.Class);
 		if (i!=slingOptions.end()) return i->second;
 	}
@@ -1124,7 +1144,7 @@ SlingOptions Sling(const UnitClass& carrier)
 static const SlingOptions* Suspended(const TechnoClass& unit)
 {
 	if (unit.Fetch_RTTI()!=RTTI_UNIT || !unit.Transporter ||
-		unit.Transporter->Fetch_RTTI()!=RTTI_UNIT || !RulesActive()) return nullptr;
+		unit.Transporter->Fetch_RTTI()!=RTTI_UNIT || !LiftRulesActive()) return nullptr;
 	const auto* host=static_cast<const UnitClass*>(static_cast<const TechnoClass*>(unit.Transporter));
 	if (!Transport::ExternalPayload(unit.Fetch_ID(),host->LiftedUnit,true,true,true)) return nullptr;
 	const auto found=slingOptions.find(unit.TClass);
@@ -1157,7 +1177,7 @@ void RebuildPayloadIndex()
 		for (int i=0;i<Technos.Count();++i)
 			if (auto* unit=Technos[i];unit && unit->AutoDeathType>=0 && unit->IsInLimbo) HiddenDeath(*unit);
 	slingIndex.Clear();
-	if (slingOptions.empty() || !RulesActive()) return;
+	if (slingOptions.empty() || !LiftRulesActive()) return;
 	// Once after successful reference restoration: saved links require all loaded units;
 	// rebuilding avoids persistent fields and any carrier scan during explosions.
 	for (int i=0;i<::Units.Count();++i)
@@ -1236,7 +1256,7 @@ void UpdatePayload(UnitClass& carrier)
 }
 void InitialLift(TechnoClass& host)
 {
-	if (initialLifts.empty() || host.Fetch_RTTI()!=RTTI_UNIT || !host.House || !RulesActive()) return;
+	if (initialLifts.empty() || host.Fetch_RTTI()!=RTTI_UNIT || !host.House || !LiftRulesActive()) return;
 	auto& carrier=static_cast<UnitClass&>(host);
 	auto it=initialLifts.find(carrier.Class);
 	if (it==initialLifts.end() || carrier.LiftedUnit>=0 || !carrier.Class->BalloonHover ||
@@ -1247,7 +1267,7 @@ void InitialLift(TechnoClass& host)
 	const bool external=type->Fetch_RTTI()==RTTI_UNITTYPE;
 	if (!external && (type->Fetch_RTTI()!=RTTI_INFANTRYTYPE ||
 		!carrier.Class->Has_Room(host.Cargo,type))) return;
-	const auto* policy=Traits(carrier.Class->Name());
+	const auto* policy=LiftTraits(carrier.Class->Name());
 	if (!policy || (external && !static_cast<const UnitTypeClass*>(type)->Can_Be_Lifted(
 		policy->lift_limit<0 ? -1 : policy->lift_limit,false))) return;
 	// Set the guard before creating cargo. A reentrant map entry cannot
@@ -1299,6 +1319,8 @@ void OwnerChanged(TechnoClass& actor)
 			RemoveMember(*member,link);
 			if (!root.Matches(&actor) || !entry.Matches(member)) return;
 			member->SpawnParent=member->SpawnSlot=-1;
+			if (YR::DebugLog::enabled)
+				YR::DebugLog::Write("squad: frame=%d captured=%d released=%d",int(Frame),actor.Fetch_ID(),member->Fetch_ID());
 		}
 		return;
 	}
@@ -1541,6 +1563,8 @@ static void Succeed(TechnoClass& leader)
 		heir->SquadHead=ids[i];
 	}
 	leader.SquadHead=-1;
+	if (YR::DebugLog::enabled)
+		YR::DebugLog::Write("squad: frame=%d lost=%d heir=%d head=%d",int(Frame),leader.Fetch_ID(),heir->Fetch_ID(),heir->SquadHead);
 }
 void OnDestroyed(TechnoClass& actor)
 {
@@ -1586,47 +1610,9 @@ static bool BindSling(const TechnoTypeClass& type,const YR_SidebarConfigV2& conf
     slingOptions.emplace(&type,opts);
     return true;
 }
-void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
+static void BindSlingIni(const TechnoTypeClass& type,const YR_SidebarConfigV2& config,const YR_UnitTraitsV1* trait)
 {
-	const auto* api=Units::Policy();
-	if (!api) return;
-	// Lift policy is independent of the optional spawn provider. Rebinding
-	// a type must also release its previous named weapon and launch data.
-	if (type.Fetch_RTTI()==RTTI_UNITTYPE) {
-		slingOptions.erase(&type);
-		slingWeapons.erase(&type);
-		initialLifts.erase(&type);
-	}
-	hubBarOffsets.erase(&type);
-	feedback[0].erase(&type); feedback[1].erase(&type);
-	gifts[0].erase(&type); gifts[1].erase(&type);
-	plans.erase(&type); squadTypes.erase(SquadKey(type));
-	if (config.read && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
-		char text[96]{};
-		const bool found=config.read(config.context,YR_INI_MAP,type.Name(),"DefenseHub.RespawnBar.Offset",text,sizeof text) ||
-			config.read(config.context,YR_INI_RULES,type.Name(),"DefenseHub.RespawnBar.Offset",text,sizeof text);
-		if (found && memchr(text,0,sizeof text)) {
-			if (auto* comma=strchr(text,',')) {
-				auto number=[](const char* first,const char* last,int& out) {
-					while (first<last && (*first==' ' || *first=='\t')) ++first;
-					while (last>first && (last[-1]==' ' || last[-1]=='\t')) --last;
-					if (first<last && *first=='+') ++first;
-					int value{};
-					const auto result=std::from_chars(first,last,value);
-					if (result.ec!=std::errc{} || result.ptr!=last) return false;
-					out=std::clamp(value,-4096,4096); return true;
-				};
-				HubBarOffset offset;
-				if (number(text,comma,offset.x) && number(comma+1,text+strlen(text),offset.y))
-					hubBarOffsets.emplace(&type,offset);
-			}
-		}
-	}
-	const auto* trait=api->traits ? api->traits(type.Name(),sizeof(YR_UnitTraitsV1)) : nullptr;
-	Sea::Bind(type,config,trait && (trait->flags&YR_DIVE_ENABLE) ? trait->dive_depth : -1);
-	const bool sling=type.Fetch_RTTI()==RTTI_UNITTYPE &&
-		BindSling(type,config,trait && (trait->flags&YR_LIFT_ENABLE));
-	if (!sling && config.read && type.Fetch_RTTI()==RTTI_UNITTYPE) {
+	if (config.read && type.Fetch_RTTI()==RTTI_UNITTYPE) {
 		char raw[128]{};
 		auto read=[&](const char* key) {
 			raw[0]=0;
@@ -1667,6 +1653,85 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 			else if (!_stricmp(shield,"no") || !_stricmp(shield,"false") || !strcmp(shield,"0")) slingOptions[&type].shield=0;
 		}
 	}
+		if (trait && config.read && (trait->flags&YR_LIFT_ENABLE)) {
+			char id[128]{};
+			auto read=[&](const char* key) {
+				id[0]=0;
+				const bool exists=config.read(config.context,YR_INI_MAP,type.Name(),key,id,sizeof id) ||
+					config.read(config.context,YR_INI_RULES,type.Name(),key,id,sizeof id);
+				id[sizeof(id)-1]=0;
+				return exists;
+			};
+			auto& options=slingOptions[&type];
+			if (read("Carryall.Offset"))
+				Transport::ParseFLH(id,options.forward,options.lateral,options.height);
+			if (read("Carryall.VerifiedDrop"))
+				options.verified=!_stricmp(id,"yes") || !_stricmp(id,"true") || !strcmp(id,"1");
+			if (read("Carryall.DestroyOnCarrierDeath"))
+				options.destroy=_stricmp(id,"no") && _stricmp(id,"false") && strcmp(id,"0");
+			id[0]=0;
+			if (!config.read(config.context,YR_INI_MAP,type.Name(),"Carryall.InitialPayload",id,sizeof id))
+				config.read(config.context,YR_INI_RULES,type.Name(),"Carryall.InitialPayload",id,sizeof id);
+			id[127]=0;
+			if (*id && _stricmp(id,"none") && _stricmp(id,"<none>")) initialLifts.emplace(&type,id);
+		}
+}
+void BindSharedLift(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
+{
+	if (type.Fetch_RTTI()==RTTI_INFANTRYTYPE) {
+		names.emplace(type.Name(),&type);
+		return;
+	}
+	if (type.Fetch_RTTI()!=RTTI_UNITTYPE) return;
+	const auto* api=Units::Policy();
+	if (!api || !api->traits) return;
+	slingOptions.erase(&type);
+	slingWeapons.erase(&type);
+	initialLifts.erase(&type);
+	names.emplace(type.Name(),&type);
+	BindSlingIni(type,config,api->traits(type.Name(),sizeof(YR_UnitTraitsV1)));
+}
+void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
+{
+	const auto* api=Units::Policy();
+	if (!api) return;
+	// Lift policy is independent of the optional spawn provider. Rebinding
+	// a type must also release its previous named weapon and launch data.
+	if (type.Fetch_RTTI()==RTTI_UNITTYPE) {
+		slingOptions.erase(&type);
+		slingWeapons.erase(&type);
+		initialLifts.erase(&type);
+	}
+	hubBarOffsets.erase(&type);
+	feedback[0].erase(&type); feedback[1].erase(&type);
+	gifts[0].erase(&type); gifts[1].erase(&type);
+	plans.erase(&type); squadTypes.erase(SquadKey(type));
+	if (config.read && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
+		char text[96]{};
+		const bool found=config.read(config.context,YR_INI_MAP,type.Name(),"DefenseHub.RespawnBar.Offset",text,sizeof text) ||
+			config.read(config.context,YR_INI_RULES,type.Name(),"DefenseHub.RespawnBar.Offset",text,sizeof text);
+		if (found && memchr(text,0,sizeof text)) {
+			if (auto* comma=strchr(text,',')) {
+				auto number=[](const char* first,const char* last,int& out) {
+					while (first<last && (*first==' ' || *first=='\t')) ++first;
+					while (last>first && (last[-1]==' ' || last[-1]=='\t')) --last;
+					if (first<last && *first=='+') ++first;
+					int value{};
+					const auto result=std::from_chars(first,last,value);
+					if (result.ec!=std::errc{} || result.ptr!=last) return false;
+					out=std::clamp(value,-4096,4096); return true;
+				};
+				HubBarOffset offset;
+				if (number(text,comma,offset.x) && number(comma+1,text+strlen(text),offset.y))
+					hubBarOffsets.emplace(&type,offset);
+			}
+		}
+	}
+	const auto* trait=api->traits ? api->traits(type.Name(),sizeof(YR_UnitTraitsV1)) : nullptr;
+	Sea::Bind(type,config,trait && (trait->flags&YR_DIVE_ENABLE) ? trait->dive_depth : -1);
+	const bool sling=type.Fetch_RTTI()==RTTI_UNITTYPE &&
+		BindSling(type,config,trait && (trait->flags&YR_LIFT_ENABLE));
+	if (!sling) BindSlingIni(type,config,trait);
 	if (trait && config.read) {
 		auto bind=[&](bool receive,const char* anim,const char* sound) {
 			char text[128]{};
@@ -1689,28 +1754,6 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 			}
 			if (fx.animation>=0 || fx.sound>=0) feedback[receive][&type]=fx;
 		};
-		if (!sling && (trait->flags&YR_LIFT_ENABLE)) {
-			char id[128]{};
-			auto read=[&](const char* key) {
-				id[0]=0;
-				const bool exists=config.read(config.context,YR_INI_MAP,type.Name(),key,id,sizeof id) ||
-					config.read(config.context,YR_INI_RULES,type.Name(),key,id,sizeof id);
-				id[sizeof(id)-1]=0;
-				return exists;
-			};
-			auto& options=slingOptions[&type];
-			if (read("Carryall.Offset"))
-				Transport::ParseFLH(id,options.forward,options.lateral,options.height);
-			if (read("Carryall.VerifiedDrop"))
-				options.verified=!_stricmp(id,"yes") || !_stricmp(id,"true") || !strcmp(id,"1");
-			if (read("Carryall.DestroyOnCarrierDeath"))
-				options.destroy=_stricmp(id,"no") && _stricmp(id,"false") && strcmp(id,"0");
-			id[0]=0;
-			if (!config.read(config.context,YR_INI_MAP,type.Name(),"Carryall.InitialPayload",id,sizeof id))
-				config.read(config.context,YR_INI_RULES,type.Name(),"Carryall.InitialPayload",id,sizeof id);
-			id[127]=0;
-			if (*id && _stricmp(id,"none") && _stricmp(id,"<none>")) initialLifts.emplace(&type,id);
-		}
 		if (trait->flags&YR_CONTROL_SEND) bind(false,"MindControl.Transfer.SendAnim","MindControl.Transfer.SendSound");
 		if (trait->flags&YR_CONTROL_RECEIVE) bind(true,"MindControl.Transfer.Anim","MindControl.Transfer.Sound");
 	}
@@ -2019,6 +2062,8 @@ bool SpawnTick(TechnoClass& actor)
 			marker->Owner=actor.House;
 			marker->Attach_To(&actor);
 			actor.SquadMarker=marker;
+			if (YR::DebugLog::enabled)
+				YR::DebugLog::Write("squad: frame=%d leader=%d marker=%d",int(Frame),actor.Fetch_ID(),marker->Fetch_ID());
 		}
 	}
 	const auto mask=~0ull>>(64-data.count);

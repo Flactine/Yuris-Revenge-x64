@@ -2402,7 +2402,7 @@ int FootClass::Do_MISSION_ENTER(void)
 	auto* host=contact ? contact : Dynamic_Cast<TechnoClass*>(NavCom);
 	if (GameExtensions::Counters::Slots::Board(*this,host)) return 1;
 	const auto* lift=host && host->Fetch_RTTI()==RTTI_UNIT && host->TClass->BalloonHover &&
-		(host->In_Air() || static_cast<UnitClass*>(host)->BoardingRider>=0) ? GameExtensions::Units::Traits(host->TClass->Name()) : nullptr;
+		(host->In_Air() || static_cast<UnitClass*>(host)->BoardingRider>=0) ? GameExtensions::Units::LiftTraits(host->TClass->Name()) : nullptr;
 	const bool boarding=lift && (lift->flags&YR_LIFT_ENABLE) && !IsMindControlled() &&
 		(Fetch_RTTI()==RTTI_INFANTRY || (lift->flags&YR_LIFT_VEHICLES)) &&
 		House && host->House && House->Is_Ally(host) && host->House->Is_Ally(this) &&

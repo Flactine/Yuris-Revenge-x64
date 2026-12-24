@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extensions/yrpp_a_modules.h"
+#include "extensions/choice_command.h"
 #include "extensions/yrpp_ini.hpp"
 #include "brief_format.h"
 #include <cstdio>
@@ -147,6 +148,37 @@ int main() {
     right.slots.at(2).sync.configuration++;
     CHECK(right.Fingerprint(5)!=left.manifest);
     right.slots.at(2).sync.configuration--;
+    {
+        using namespace GameExtensions::ChoiceCommand;
+        Hub panel;
+        panel.connecting=true;
+        a.key=27;
+        CHECK(panel.Subscribe(&a));
+        YR_SyncOptionsV1 options{sizeof(options),1,a.key,71};
+        CHECK(panel.Enable(&options));
+        panel.connecting=false;
+        panel.enabled=true;
+        panel.manifest=panel.Fingerprint(5);
+        GameExtensions::ModuleProtocol::Wire order{a.key,panel.manifest,1,1,0,4};
+        char id[60]{};
+        std::memset(id,'Q',59);
+        CHECK(!Encode(order.bytes,0,0,id));
+        id[58]=0;
+        CHECK(!Encode(order.bytes,4096,0,id) && !Encode(order.bytes,0,-1,id));
+        order.size=Encode(order.bytes,4095,3,id);
+        CHECK(order.size==64 && panel.Accept(order,1,3,false) && panel.Accept(order,1,3,true));
+        CHECK(!panel.Accept(order,1,3,true));
+        unsigned picks=0;
+        panel.Tick(4,[&](const auto&,const auto& n) {
+            if (!n.event) return;
+            Selection item;
+            CHECK(!item.read(n.data,6) && !item.read(n.data,65));
+            CHECK(item.read(n.data,n.size) && item.index==4095 && item.matches(id,3));
+            CHECK(!item.matches(id,4) && !item.matches("stale",3));
+            ++picks;
+        });
+        CHECK(picks==1);
+    }
     GameExtensions::ModuleProtocol::Wire w{2,left.manifest,1,1,1,4,{17}};
     CHECK(!left.Accept(w,-1,3,true) && !left.Accept(w,32,3,true));
     w.bytes[63]=1;

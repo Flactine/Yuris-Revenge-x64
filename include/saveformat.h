@@ -23,7 +23,7 @@ namespace SaveFormat {
 // Debris trailer phase now starts at the recorded first eligible update.
 // Offline upgrade selection persists the last committed catalog position.
 // Offline upgrade batches persist sampled state and pending catalog bits.
-inline constexpr int Version = 84; // New module scenarios retain a default projectile in the saved type vector.
+inline constexpr int Version = 85; // Delayed weapon rounds retain both original houses.
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -101,7 +101,7 @@ inline constexpr int Version = 84; // New module scenarios retain a default proj
 // PluginOrder.cursor now distinguishes catalog rotation from explicit windows.
 // Per-host pending selections are distinct from the legacy single window.
 // The default projectile participates in the type vector and object ID sequence.
-inline constexpr unsigned int Layout = 0x64000083;
+inline constexpr unsigned int Layout = 0x64000084;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

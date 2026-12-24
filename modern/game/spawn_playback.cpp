@@ -367,6 +367,7 @@ void Abort(const wchar_t* reason, const char* cause)
     char stage[128];
     sprintf_s(stage, "Replay stopped at frame %d of %d (%s)", Frame, initial.lastFrame, cause);
     Trace_Startup(stage, reason ? E_FAIL : S_OK);
+    GameExtensions::ModuleProtocol::playback = 0;
     playback = Playback::Inactive;
     GameActive = PlayerWins = PlayerLoses = PlayerAborts = PlayerRestarts = false;
     // Queue_AI can still hold a view of current.events until it returns.
@@ -377,7 +378,7 @@ bool PrepareFrame(int frame)
 {
     if (!Playing()) return false;
     std::wstring error;
-    if (ReadFrame(frame, current, error)) return true;
+    if (ReadFrame(frame, current, error, true)) return true;
     Abort(error.c_str(), "frame read failed");
     return false;
 }

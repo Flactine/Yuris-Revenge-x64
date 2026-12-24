@@ -11,7 +11,9 @@
 #include "counter_evaluation.h"
 #include "slot_runtime.h"
 #include "game/passenger_limbo.h"
+#include "game/frame_trace.h"
 #include "game/engine_lifetime.h"
+#include "game/engine_combat.h"
 #include "_rules.h"
 #include "rules.h"
 #include "unit_spawn.h"
@@ -128,15 +130,21 @@ struct CounterLedger {
         hiddenTypes->push_back(type);
     }
     bool queuedUses{};
-    std::map<std::string,YR_CounterValueV1,std::less<>> entries;
+    counter_capacity::Entries entries;
 };
 void GameExtensions::Garrison::Mark(TechnoClass& u,int target,unsigned deadline,int building) {
     if (!u.CounterData) u.CounterData=new CounterLedger;
     u.CounterData->entries["$Garrison"]={double(target),deadline,building};
 }
 namespace GameExtensions::Counters {
+void TraceLedger(std::FILE* file,const TechnoClass& u)
+{
+    if (!u.CounterData) return;
+    for (const auto& [key,v]:u.CounterData->entries)
+        std::fprintf(file,"C %d %s %.17g %u %d\n",u.Fetch_ID(),key.c_str(),v.value,v.frame,v.extra);
+}
 namespace {
-constexpr uint32_t limit=65536;
+using counter_capacity::limit;
 struct Record { char key[64]; YR_CounterValueV1 value; };
 static_assert(sizeof(Record)==80);
 bool valid(const char* name) { return name && name[0] && strnlen(name,64)<64; }
@@ -154,6 +162,9 @@ struct Context {
     char capName[64]{};
     double capValue{};
     bool capHouse{};
+    // Only a new unit slot on a shot can need removal on a refused
+    // second write. Existing balances are restored by the provider.
+    const std::string* insertedMeter{};
 };
 HouseClass* account(const Context& c,int role) {
     if (role==YR_CT_HOUSE) return c.house;
@@ -429,10 +440,16 @@ int32_t __cdecl awardEffect(void* raw,const char* id,int32_t duration,uint32_t m
     // the new product. There is no per-house index of all live Technos, so
     // an explicit Existing grant visits them once, never on preview/ticks.
     const auto apply=[&](TechnoClass* u) {
-        if (!u || u->House!=c.house || !u->IsActive || u->Strength<=0 || !u->Techno_Type_Class()) return;
+        if (!u || u->House!=c.house || !u->IsActive || u->DestructionSettled || u->Strength<=0 || !u->Techno_Type_Class()) return;
         if (count && !std::binary_search(types,types+count,u->Techno_Type_Class()->Name(),
             [](const char* a,const char* b){return _stricmp(a,b)<0;})) return;
-        if (ApplyPhobosEffect(*u,id,duration)) return;
+        const YR::Common::Combat::Engine::Identity recipient(u);
+        const int targetID=u->Fetch_ID();
+        const bool applied=ApplyPhobosEffect(*u,id,duration);
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"award %d %d %s %d\n",Frame,targetID,id,applied);
+        if (applied || !recipient.Matches(u) ||
+            u->DestructionSettled || !u->IsActive || u->Strength<=0 || u->House!=c.house) return;
         const int delay=Battle::UnitRule(YR_B_RULE_AWARD_RETRY,*u,nullptr,30,0,INT32_MAX,duration,mode);
         if (!delay) return;
         // Only a rejected recipient is retried. Successful recipients,
@@ -487,8 +504,12 @@ void __cdecl noticeAt(void* raw,const wchar_t* text,uint32_t rgb,uint32_t mask,i
     int32_t firer,int32_t dx,int32_t dy) {
     auto& c=*static_cast<Context*>(raw);
     auto* owner=account(c,recipient);
-    if (c.readonly || !owner || !PlayerPtr || !(mask&(owner==PlayerPtr ? 1u :
-        owner->Is_Ally(PlayerPtr)?2u:4u))) return;
+    if (c.readonly || !owner || !PlayerPtr) return;
+    const unsigned viewer=owner==PlayerPtr ? 1u : owner->Is_Ally(PlayerPtr) ? 2u : 4u;
+    // Optional local trace. Never log the amount, object or text of a denied notice.
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"income-mask %d %u %u %d\n",int(Frame),mask,viewer,int((mask&viewer)!=0));
+    if (!(mask&viewer)) return;
     const auto line=(std::min)(c.rows,63);
     c.rows=line+1;
     if (!firer && c.kind==YR_CT_SHOT && shotImpact) {
@@ -653,7 +674,7 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
     // Two-step and drain weapons must use their ordinary manual targeting
     // path. A missing base or suspension is transient for passive delivery.
     if (kind==YR_CT_ACTIVATE && (sw->Class->PreClick || sw->Class->UseChargeDrain ||
-        sw->Class->Type==SUPER_CHRONO_SPHERE)) return 0;
+        sw->Class->Type==SUPER_CHRONO_SPHERE || sw->Class->Type==SUPER_CHRONO_WARP)) return 0;
     if (duration>=0 && ((sw->Firing && kind!=YR_CT_GRANT) || sw->IsSuspended)) return 0;
     const int cap=sw->Class->UseChargeDrain ? -1 : sw->Class->SW.Shots;
     if (cap>=0 && sw->ShotsFired>=cap) return 0;
@@ -695,6 +716,13 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
         } catch (...) {return 0;}
     }
     if (duration<0) return 1;
+    const auto timer=sw->Control;
+    const auto stage=sw->OldStage;
+    const auto virtualFrame=sw->VirtualFrame;
+    const auto granted=sw->WasGranted;
+    const auto once=sw->IsOneTime;
+    const auto blink=sw->BlinkState;
+    const auto title=sw->UIName;
     if (!present) {
         // Grant's return indicates a charging transition, not presence.
         sw->Grant(true,false,false);
@@ -703,10 +731,30 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
             Map.Add(RTTI_SPECIAL,pos->second);
     }
     if (kind==YR_CT_GRANT) {sw->Forced_Charge(false);return 1;}
+    // Ready() also requires a running timer. Preserve a paused manual
+    // weapon and a virtual weapon's saved recharge on rejected orders.
+    sw->Control.Start();
+    sw->Control=0;
     sw->SetReadiness(true);
-    if (AresSW::Fire(*sw,base,false)) return 1;
-    if (!present) sw->Lose();
-    else sw->SetReadiness(ready);
+    if (AresSW::Fire(*sw,base,false)) {
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"activate %d %s\n",Frame,name);
+        return 1;
+    }
+    if (!present) {
+        sw->Lose();
+        sw->OldStage=stage;
+        sw->VirtualFrame=virtualFrame;
+        sw->WasGranted=granted;
+        sw->IsOneTime=once;
+        sw->BlinkState=blink;
+        sw->UIName=title;
+    }
+    sw->Control=timer;
+    sw->SetReadiness(ready);
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"rollback %d %s %d %d %d %d\n",Frame,name,
+            int(present),int(sw->Is_Present()),int(ready),int(sw->Is_Ready()));
     return 0;
 }
 int32_t __cdecl get(void* raw,int32_t index,const char* key,YR_CounterValueV1* out) noexcept {
@@ -778,12 +826,8 @@ int32_t __cdecl put(void* raw,int32_t index,const char* key,const YR_CounterValu
     try {
         auto*& book=*address;
         if (!book) book=new CounterLedger;
-        auto& map=book->entries;
-        auto it=map.find(key);
-        if (it!=map.end()) it->second=*in;
-        else if (map.size()<limit) map.emplace(key,*in);
-        else return 0;
-        return 1;
+        return counter_capacity::write(book->entries,key,*in,
+            c.kind==YR_CT_SHOT && index==YR_CT_UNIT,c.insertedMeter);
     } catch (...) { return 0; }
 }
 int32_t __cdecl cash(void* raw,int32_t index,int32_t delta) noexcept {
@@ -964,6 +1008,22 @@ void CloseDock(TechnoClass& dock) {
     for (const auto& [frame,job]:*queue) if (!job.effect[0])
         if (auto* miner=WaitingMiner(job.id,dock.Fetch_ID())) miner->Delete_Me();
 }
+void CancelPendingAwards(TechnoClass& host) {
+    // Once per ownership change, only the transferred object's pending
+    // jobs. Deadlines mix effects and miner exits, with no kind index.
+    // Checking the current owner at expiry misses capture and recapture.
+    auto* book=host.CounterData;
+    if (!book || !book->jobs) return;
+    auto& queue=*book->jobs;
+    for (auto it=queue.begin();it!=queue.end();) {
+        if (it->second.effect[0]) {
+            if (GameTrace::effectEvents)
+                std::fprintf(GameTrace::effectEvents,"revoke %d %d %s\n",Frame,host.Fetch_ID(),it->second.effect);
+            it=queue.erase(it);
+        }
+        else ++it;
+    }
+}
 void UpdatePending(TechnoClass& host) {
     auto* book=host.CounterData;
     if (!book || !book->jobs || host.IsInLimbo || !host.IsActive || host.Strength<=0) return;
@@ -976,7 +1036,15 @@ void UpdatePending(TechnoClass& host) {
         int delay=TICKS_PER_SECOND;
         if (job.effect[0]) {
             if (!host.House || host.House->HeapID!=job.id || host.House->IsDefeated ||
-                host.DestructionSettled || ApplyPhobosEffect(host,job.effect,job.duration)) continue;
+                host.DestructionSettled) continue;
+            const YR::Common::Combat::Engine::Identity recipient(&host);
+            const int hostID=host.Fetch_ID();
+            const bool applied=ApplyPhobosEffect(host,job.effect,job.duration);
+            if (GameTrace::effectEvents)
+                std::fprintf(GameTrace::effectEvents,"retry %d %d %s %d\n",Frame,hostID,job.effect,applied);
+            if (!recipient.Matches(&host) || host.CounterData!=book || book->jobs.get()!=&queue ||
+                !host.IsActive || host.DestructionSettled || host.Strength<=0) return;
+            if (applied || !host.House || host.House->HeapID!=job.id || host.House->IsDefeated) continue;
             B2::OverrideChoice(YR_B2_EFFECT_RETRY,host.Fetch_ID(),job.duration,1,TICKS_PER_SECOND,
                 0,INT_MAX,delay);
             if (!delay) continue;
@@ -1145,7 +1213,7 @@ OreRun LoadFromStation(UnitClass& truck,int radius,bool weighted) {
 }
 int Permission(const HouseClass& owner,const TechnoTypeClass& type) {
     const auto* b=owner.CounterData;
-    if (!b || !b->access || !RulesActive()) return 0;
+    if (!b || !b->access || (!RulesActive() && !SyncedRulesActive())) return 0;
     char key[64];
     if (!permitKey(type.Name(),key)) return 0;
     const auto it=b->entries.find(key);
@@ -1156,7 +1224,7 @@ int Permission(const HouseClass& owner,const TechnoTypeClass& type) {
 }
 void RestoreQueuedUse(SuperClass& sw) {
     auto* b=sw.House ? sw.House->CounterData : nullptr;
-    if (!b || !b->queuedUses || !sw.Class || sw.House->IsDefeated || !RulesActive()) return;
+    if (!b || !b->queuedUses || !sw.Class || sw.House->IsDefeated || (!RulesActive() && !SyncedRulesActive())) return;
     const int index=sw.Class->HeapID;
     char key[64];
     sprintf_s(key,"$Shots:%d",index);
@@ -1529,7 +1597,7 @@ bool HasRoom(TechnoClass& unit,RadioClass* from) {
     const auto* type=unit.Techno_Type_Class();
     int sling=-1;
     if (unit.Fetch_RTTI()==RTTI_UNIT && type->BalloonHover) {
-        const auto* cfg=Units::Traits(type->Name());
+        const auto* cfg=Units::LiftTraits(type->Name());
         if (cfg && (cfg->flags&YR_LIFT_ENABLE)) {
             if (passenger->Fetch_RTTI()==RTTI_UNIT && !(cfg->flags&YR_LIFT_VEHICLES)) return false;
             sling=static_cast<UnitClass&>(unit).LiftedUnit;
@@ -1712,7 +1780,7 @@ uint32_t Shot(HouseClass* house,const char* id,TechnoClass* unit,AbstractClass* 
     return Run(YR_CT_SHOT,house,id,unit,target && target->Is_Techno() ? static_cast<TechnoClass*>(target) : nullptr,1);
 }
 uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,TechnoClass* target,double amount,HouseClass* other,double* accepted,int incoming,int weapon,YR_CounterViewV1* view,const double* stored,double* capacities,int* groups,const YR_CargoStyleV1** styles,double armor,const YR_CounterQuoteV1* quote,int32_t* unloadWait) {
-    if (!Active(kind) || !house || !RulesActive()) return 0;
+    if (!Active(kind) || !house || (!RulesActive() && !CounterReplayActive())) return 0;
     if (kind==YR_CT_TICK && house->CounterData && house->CounterData->grid) {
         auto& grid=*house->CounterData->grid;
         // Only expired buckets are touched, once per distinct deadline.
@@ -1820,6 +1888,9 @@ uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,Te
     ++depth;
     const auto flags=api->apply(&e);
     if (flags&YR_CT_ACTOR_LOST) return flags;
+    if ((flags&YR_CT_DENY) && c.insertedMeter && unit && unit->CounterData) {
+        counter_capacity::rollback(unit->CounterData->entries,c.insertedMeter);
+    }
     if (kind==YR_CT_RECOVER && unit && unit->CounterData && unit->CounterData->pendingExpiry && !FlushExpiry(*unit))
         return flags|YR_CT_ACTOR_LOST;
     if (c.attacker) {
@@ -1852,17 +1923,26 @@ double Gather(const TechnoClass& unit,int ore,Cargo* draw) {
         draw->amounts[draw->groups[i]]+=held[i];
     return out;
 }
-int Unload(StorageClass& storage,HouseClass* owner,int first,bool& changed,TechnoClass* receiver) {
+int Unload(StorageClass& storage,HouseClass* owner,int first,bool& changed,TechnoClass* receiver,const TechnoTypeClass* vehicle) {
     // Four fixed native slots. Skip only a full converted channel, so it
     // cannot starve another ore on the same unloading visit.
     if (first<0 || !Active(YR_CT_HARVEST)) return first;
     for (int i=first;i<4 && i<Tiberiums.Count();++i) {
         const auto amount=storage.Get_Amount(i);
         if (!(amount>0)) continue;
+        const float request=vehicle ? RuleViews::DumpAmount(vehicle,amount) : amount;
+        // Only a partial dump needs the original float balances for rounding.
+        // The public stored array always describes all four native channels.
+        double held[4];
+        if (request<amount)
+            for (int j=0;j<4;++j) held[j]=storage.Get_Amount(j);
         double delivered=0;
         if (!Tiberiums[i] || !(Run(YR_CT_HARVEST,owner,Tiberiums[i]->Name(),receiver,nullptr,
-                amount,nullptr,&delivered)&YR_CT_HANDLED)) return i;
-        if (delivered>0 && delivered<=amount && storage.Decrease_Amount(float(delivered),i)>0) changed=true;
+                request,nullptr,&delivered,-1,-1,nullptr,request<amount ? held : nullptr)&YR_CT_HANDLED)) return i;
+        if (delivered>0 && delivered<=request && storage.Decrease_Amount(float(delivered),i)>0) {
+            changed=true;
+            if (vehicle) return -1; // One successful channel per dump animation.
+        }
     }
     return -1;
 }
@@ -1922,7 +2002,7 @@ void DrawBars(const TechnoClass& unit,void* context,YR_CounterPaintV1 paint) {
     api->bars(&e,unit.Fetch_RTTI()==RTTI_INFANTRY,context,paint);
 }
 bool MissionPage(YR_MissionPageV1& out) {
-    if (!PlayerPtr || !PlayerPtr->CounterData || Session.MultiplayerObserver || !RulesActive()) return false;
+    if (!PlayerPtr || !PlayerPtr->CounterData || Session.MultiplayerObserver || (!RulesActive() && !SyncedRulesActive())) return false;
     const auto* api=Lookup<YR_MissionDisplayV1>(YR_MISSION_DISPLAY_SERVICE,1);
     if (!api || !api->page) return false;
     Context ctx{};
@@ -1938,7 +2018,7 @@ bool MissionPage(YR_MissionPageV1& out) {
         out.x>=-4096 && out.x<=4096 && out.y>=-4096 && out.y<=4096;
 }
 bool Instant(const char* id) {
-    if (!Active(YR_CT_SUPER_CHECK) || !RulesActive()) return false;
+    if (!Active(YR_CT_SUPER_CHECK) || (!RulesActive() && !SyncedRulesActive())) return false;
     const auto* api=Policy();
     return api && api->struct_size>=offsetof(YR_CounterPolicyV1,slots) && api->instant && api->instant(id);
 }

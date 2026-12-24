@@ -6,6 +6,7 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
 #include "game/spawn_replay_reader.h"
+#include "game/yrpp_module_protocol.h"
 #include "saveload.h"
 
 static bool WriteCheckpointFixture()
@@ -378,10 +379,14 @@ static void SpawnReplayChecks()
             Replay::Events().back().Type == EventClass::MEGAMISSION && Replay::FrameData().speed == 4 &&
             Replay::FrameData().crc == 0x12345678, "read recorded commands across block boundary");
         Replay::CompleteFrame();
+        // Stand in for a loaded extension in the module-free replay fixture.
+        GameExtensions::ModuleProtocol::playback = 123;
         Check(Replay::Playing() && Replay::PrepareFrame(1) && Replay::Events().empty() &&
-            Replay::FrameData().speed == -1, "advance playback without repeating commands");
+            Replay::FrameData().speed == -1 && GameExtensions::ModuleProtocol::playback == 123,
+            "preserve module binding through the last simulation tick");
         Replay::CompleteFrame();
-        Check(!Replay::Playing() && !GameActive, "stop at final recorded tick");
+        Check(!Replay::Playing() && !GameActive && !GameExtensions::ModuleProtocol::playback,
+            "release module binding after the last simulation tick");
         GameActive = active;
         Replay::ClosePlayback();
     }

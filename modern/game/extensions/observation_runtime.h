@@ -19,6 +19,7 @@ bool EvadeHull(TechnoClass&,ShieldHit&) noexcept;
 }
 const VoxelDataStruct* ChargeModel(const TechnoClass&) noexcept;
 void ResetObservationWeapons() noexcept;
+void BindExtraWeapon(const char* id,int index) noexcept;
 void BindObservationWeapon(const YR_SidebarConfigV2*,const char* id,int index,bool indexWeapon) noexcept;
 bool ApplyObservation(TechnoClass&,const char* id,int duration=0) noexcept;
 bool RemoveObservation(TechnoClass&,const char* id) noexcept;
@@ -26,5 +27,6 @@ void TransferGiftObservations(TechnoClass& from,TechnoClass& to) noexcept;
 void ObservationPassengers(TechnoClass&) noexcept;
 bool PauseForObservation(TechnoClass&);
 bool ObservationFrozen(const TechnoClass&) noexcept;
-bool GiftMarked(const TechnoClass&) noexcept;
+void SeedScenarioObservations();
+bool GiftMarked(TechnoClass&) noexcept;
 }

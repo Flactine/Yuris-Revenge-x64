@@ -4,6 +4,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/sea_coverage.h"
+#include "game/extensions/water_art.h"
 #include "game/extensions/yrpp_a_claims.h"
 #include "game/extensions/yrpp_a.h"
 #include "weapon.h"
@@ -314,7 +315,10 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         owner.Tracking_Active_Remove(&b,false);
         if (owned) owner.Tracking_Remove(&b);
         if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(b.Fetch_ID());
+        const bool refreshArt=GameExtensions::WaterArt::active && b.IsActive && !b.IsInLimbo;
+        if (refreshArt) GameExtensions::WaterArt::Change(b,b.Get_Cell(),true);
         b.Class=&next;
+        if (refreshArt) GameExtensions::WaterArt::Change(b,b.Get_Cell(),false);
         b.EstimatedHealth=b.Strength=health;
         if (b.Ammo<0 || b.Ammo>next.MaxAmmo) b.Ammo=next.MaxAmmo;
         b.PrimaryFacing.Set_ROT(next.ROT);

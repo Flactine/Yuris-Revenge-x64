@@ -6,6 +6,9 @@
 
 namespace GameTrace {
 
+// Optional synchronous diagnostics. Borrowed only for one game-thread event.
+inline std::FILE* effectEvents = nullptr;
+
 struct FrameState {
     std::int32_t frame;
     std::uint32_t scenarioCrc;

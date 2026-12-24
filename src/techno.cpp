@@ -217,6 +217,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "game/extensions/yrpp_b3_rig.inc"
 #include "game/extensions/yrpp_b3_slots.inc"
 #include "game/extensions/yrpp_b3_combat.inc"
+#include "game/frame_trace.h"
 #include "game/extensions/observation_runtime.inc"
 namespace GameExtensions::Battle {
 int TemporalStep(const TechnoClass& source,const TechnoClass& t,const WeaponTypeClass& weapon,
@@ -2077,7 +2078,7 @@ void TechnoClass::Draw_Pre_Render(Point2D const & point, Rect const & cliprect) 
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace {
-struct CounterDrawContext { Point2D anchor; const Rect& clip; };
+struct CounterDrawContext { Point2D anchor; const Rect& clip; const TechnoClass& actor; };
 void __cdecl PaintCounterBar(void* raw,const YR_CounterBarV1* bar)
 {
 	if (!bar || !bar->image || !*bar->image || bar->count<0 || bar->rounds<0 ||
@@ -2111,6 +2112,9 @@ void __cdecl PaintCounterBar(void* raw,const YR_CounterBarV1* bar)
 	const auto range=counter_geometry::visible(count,x-left,spacing,ctx.clip.X,ctx.clip.Width,art->Get_Width());
 	// Per drawn bar, visit only potentially visible sprites; clipping bounds
 	// work for arbitrarily long configured strips without allocating cells.
+	if (GameTrace::effectEvents && range.first<range.last && bar->frame>=0 && bar->frame<art->Get_Count())
+		std::fprintf(GameTrace::effectEvents,"P %d %d %d %d %d %d\n",Frame,ctx.actor.Fetch_ID(),
+			bar->frame,bar->count,int(range.first),int(range.last));
 	for (int64_t i=range.first;i<range.last;++i)
 		at(art,i<bar->count ? bar->frame : i<filled ? bar->round_frame : pips->empty_frame,
 			x+i*spacing-left,y);
@@ -2214,7 +2218,7 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		int health_bar_count;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int pip_rows = 1;
-		CounterDrawContext bars{xpoint+Point2D(0,TClass->PixelSelectionBracketDelta-(RTTI==RTTI_INFANTRY ? 24 : 25)),cliprect};
+		CounterDrawContext bars{xpoint+Point2D(0,TClass->PixelSelectionBracketDelta-(RTTI==RTTI_INFANTRY ? 24 : 25)),cliprect,*this};
 		GameExtensions::Counters::DrawBars(*this,&bars,PaintCounterBar);
 #endif
 
@@ -7344,6 +7348,17 @@ static void ReleaseOwnerReservations(TechnoClass& object)
 	// Production records may report a unit type without a mobile instance.
 	if (!object.Is_Foot()) return;
 	static_cast<FootClass&>(object).Clear_Speed_Hold();
+	// A transfer back before AI runs must not revive the former owner's
+	// waypoint. Keep non-local deployments on their existing path.
+	if (GameExtensions::RulesActive()) {
+		if (object.Fetch_RTTI()==RTTI_INFANTRY) {
+			static_cast<InfantryClass&>(object).AutoDeployCell=0;
+		} else if (object.Fetch_RTTI()==RTTI_UNIT) {
+			auto& unit=static_cast<UnitClass&>(object);
+			unit.AutoDeployCell=0;
+			unit.DeploySiteOnly=0;
+		}
+	}
 	if (object.Fetch_RTTI()!=RTTI_UNIT) return;
 	auto& carrier=static_cast<UnitClass&>(object);
 	// Pending pickups are orders from the previous owner. A rider already
@@ -7441,7 +7456,10 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 		if (CounterData) GameExtensions::Counters::Slots::Removed(*this);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (House!=newowner) ReleaseOwnerReservations(*this);
+		if (House!=newowner) {
+            if (CounterData) GameExtensions::Counters::CancelPendingAwards(*this);
+            ReleaseOwnerReservations(*this);
+        }
 		GameExtensions::Units::DeathOwner(*this,newowner);
 #endif
 		House = newowner;
@@ -7567,7 +7585,10 @@ void TechnoClass::Set_Owner(HouseClass * newowner)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (House!=newowner) ReleaseOwnerReservations(*this);
+	if (House!=newowner) {
+            if (CounterData) GameExtensions::Counters::CancelPendingAwards(*this);
+            ReleaseOwnerReservations(*this);
+        }
 	GameExtensions::Units::DeathOwner(*this,newowner);
 #endif
 	House = newowner;
@@ -8390,8 +8411,12 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 	if (!YR::Common::Combat::Engine::BeginSettlement(*this, !destroyer)) return;
 	if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(Fetch_ID());
 	GameExtensions::Battle::Kill(this,destroyer,destroyer ? destroyer->House : nullptr,captureLoss);
-	if (House && GameExtensions::Counters::Active(YR_CT_LOSS) &&
-		(!captureLoss || GameExtensions::Battle::UnitRule(YR_B_RULE_COUNTER_EVENT,*this,destroyer,0,0,1,1)))
+	const bool reportLoss=House && GameExtensions::Counters::Active(YR_CT_LOSS) &&
+		(!captureLoss || GameExtensions::Battle::UnitRule(YR_B_RULE_COUNTER_EVENT,*this,destroyer,0,0,1,1));
+	if (captureLoss && GameTrace::effectEvents)
+		std::fprintf(GameTrace::effectEvents,"capture %d %d %d %d\n",Frame,Fetch_ID(),
+			GameExtensions::Counters::Active(YR_CT_LOSS)!=0,reportLoss);
+	if (reportLoss)
 		GameExtensions::Counters::Run(YR_CT_LOSS,House,TClass->Name(),this,destroyer,TClass->Cost_Of(House));
 	if (destroyer) GameExtensions::TeamCombat::Killed(*destroyer,*this);
 	if (destroyer && !BountyAwarded) AresBounty::Award(*this, *destroyer);
@@ -8430,8 +8455,12 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 				const int value = events->price_experience(&input);
 				if (value >= 0) experience = value;
 			}
-			if (GameExtensions::Counters::Active(YR_CT_KILL) &&
-				(!alliedKill || GameExtensions::Battle::UnitRule(YR_B_RULE_COUNTER_EVENT,*this,destroyer,0,0,1,2)))
+			const bool reportKill=GameExtensions::Counters::Active(YR_CT_KILL) &&
+				(!alliedKill || GameExtensions::Battle::UnitRule(YR_B_RULE_COUNTER_EVENT,*this,destroyer,0,0,1,2));
+			if (GameTrace::effectEvents)
+				std::fprintf(GameTrace::effectEvents,"kill %d %d %d %d %d %d\n",Frame,Fetch_ID(),
+					destroyer->Fetch_ID(),int(alliedKill),GameExtensions::Counters::Active(YR_CT_KILL)!=0,reportKill);
+			if (reportKill)
 				GameExtensions::Counters::Run(YR_CT_KILL,destroyer->House,TClass->Name(),destroyer,this,TClass->Cost_Of(House));
 			if (alliedKill || !GameExtensions::Obs::Share(*this,*destroyer,experience))
 				Credit_Kill_Experience(*destroyer, experience);

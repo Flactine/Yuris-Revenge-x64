@@ -168,6 +168,12 @@ class RepositoryTest(unittest.TestCase):
             for key in targets:
                 self.assertIn(name, self.chapters[key]["symbols"])
 
+    def test_test_module_is_not_a_host_publication(self):
+        self.assertNotIn("test.modules ABI 1", self.services)
+        for service in self.services.values():
+            for site in service["sites"]:
+                self.assertNotRegex(site, r"^modern/game/yrpp_\w+_(?:peer|test)\.(?:cpp|inc)#")
+
     def test_declaration_and_service_links_resolve(self):
         locations = [f"{r.path}#L{r.line}" for r in self.rows]
         for s in self.services.values():

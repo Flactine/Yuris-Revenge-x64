@@ -82,6 +82,11 @@ static std::unique_ptr<char[]> Read_Iso_Tile_File(char const* filename, int& byt
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int TileLightLevels(int r,int g,int b) { return r+g+b<2000 ? 27 : 53; }
+#include "game/extensions/water_art.inc"
+#endif
+
 static __forceinline IsoTileSet* Load_Theater_Tile_File(char const* filename)
 {
 #ifdef YR_MODERN_BUILD
@@ -550,10 +555,14 @@ LightConvertClass * IsometricTileTypeClass::Find_Or_Make_Drawer(int r, int g, in
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int levels=TileLightLevels(r,g,b);
+#else
 	int levels = 53;
 	if (r + g + b < 2000) {
 		levels = 27;
 	}
+#endif
 	drawer = new LightConvertClass(IsoTilePalette, GamePalette, *VisibleSurface, r, g, b, TileDrawers.Count() != 0, NULL, levels);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (TileDrawers.Add(drawer)) drawers.Remember(r, g, b, TileDrawers.Count() - 1);
@@ -1591,7 +1600,11 @@ extern "C" void __cdecl Iso_Blit_Asm2(IsoBlitState *state);
 #endif
 
 // FUNCTION: GAMEMD 0x00547CF0
-void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color) const
+void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    , const IsoTileSet* art
+#endif
+    ) const
 {
 	static IsoBlitState IsoDrawData;
 	static int const _iso_row_bases[30] = {
@@ -1695,7 +1708,11 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 		}
 
 		if (surface.Bytes_Per_Pixel() == 2) {
-			const IsoTileSet * set = (const IsoTileSet *)this->Get_Image_Data();
+			const IsoTileSet * set =
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                art ? art :
+#endif
+                (const IsoTileSet *)this->Get_Image_Data();
 			if (set != NULL) {
 				if (use_z) {
 					IsoDrawData.BaseDepth = (unsigned short)(LOWORD(DepthBuffer->Bounds.Y) + LOWORD(DepthBuffer->ScrollOffset) - y - LOWORD(set->Height));

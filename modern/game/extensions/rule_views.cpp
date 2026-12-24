@@ -761,11 +761,13 @@ DeployGroup::DeployGroup(int count) {
     restrictions=!session.forbidKeys.empty();
     if (session.forbidKeys.size()>64) extra.resize((session.forbidKeys.size()-1)/64);
 }
-void DeployGroup::Include(const TechnoTypeClass* type) {
+void DeployGroup::Include(const TechnoTypeClass* type,bool eligible) {
     if (!type || !Active()) return;
-    const auto* view=priority ? Type(type) : nullptr;
-    if (view && view->high_deploy) rank=1;
-    else if (rank<0 && (!view || !view->low_deploy)) rank=0;
+    if (priority && eligible) {
+        const auto* view=Type(type);
+        if (view && view->high_deploy) rank=1;
+        else if (rank<0 && (!view || !view->low_deploy)) rank=0;
+    }
     if (!restrictions) return;
     const auto it=session.forbidKeys.find(RuleTypeKey(*type));
     if (it==session.forbidKeys.end()) return;

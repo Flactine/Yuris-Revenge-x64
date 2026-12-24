@@ -4,6 +4,7 @@
 class TechnoClass;
 class UnitClass;
 class BuildingClass;
+class BuildingTypeClass;
 class CellClass;
 class FootClass;
 class Cell;
@@ -27,7 +28,7 @@ bool PlatformRoute(const FootClass&,const Cell&,const Cell&,int zone);
 bool UnderPlatform(const UnitClass&,const CellClass&);
 inline bool paving{};
 bool Pave(BuildingClass&);
-void BindFoundation(const YR_SidebarConfigV2&,YR_EntryExistsV1,const char*);
+void BindFoundation(const YR_SidebarConfigV2&,YR_EntryExistsV1,const BuildingTypeClass&);
 void Begin(const YR_SidebarConfigV2&,YR_EntryExistsV1,YR_ListEntriesV1);
 void Bind(const YR_SidebarConfigV2&,YR_EntryExistsV1,const char*,bool unit=false);
 void Clear();

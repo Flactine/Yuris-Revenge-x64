@@ -45,6 +45,8 @@
 #include <cmath>
 #include "game/sidebar_scale.h"
 #include "bitfont.h"
+#include "bsurface.h"
+#include <memory>
 #undef DrawText
 
 #include "protocol_panel.inc"
@@ -144,10 +146,40 @@ struct DirtyBalance {
         if (area.Is_Valid()) PublishHud(area.X,area.Y,area.Width,area.Height,slot);
     }
 };
+// A native composite can be narrower than the screen. Keep sidebar rows
+// off the tactical surface, including at 100% zoom. Reuse only pixels,
+// never balances or owner pointers. Clear the previous dirty bounds once.
+struct BalanceStrip {
+    std::unique_ptr<BSurface> image;
+    Rect dirty{0,0,0,0};
+    bool begin(int width,int height) noexcept {
+        if (width<=0 || height<=0) return false;
+        if (!image || image->Get_Width()!=width || image->Get_Height()!=height) {
+            try { image=std::make_unique<BSurface>(width,height,2); }
+            catch (...) { return false; }
+            dirty=image->Get_Rect();
+        }
+        if (dirty.Is_Valid()) image->Fill_Rect(dirty,0xf81f);
+        dirty=Rect(0,0,0,0);
+        return true;
+    }
+};
 struct BalanceCanvas {
     Surface& surface;
     YR_BalanceStyleV1 style{};
     DirtyBalance field{},side{};
+    BalanceStrip* strip{};
+    int origin{};
+    void publishSide() const {
+        const auto r=side.area;
+        if (!strip || !r.Is_Valid()) return;
+        strip->dirty=r;
+        auto& src=*strip->image;
+        const auto* data=static_cast<const unsigned short*>(src.Lock(r.Top_Left()));
+        YR::Display::Set_Battle_Hud(data,src.Stride(),
+            {origin+r.X,r.Y,origin+r.X+r.Width,r.Y+r.Height},BattleLayer::SidebarBalanceSlot);
+        src.Unlock();
+    }
     static void __cdecl line(void* ctx,const char*,const char*,double limit,double amount) {
         auto& canvas=*static_cast<BalanceCanvas*>(ctx);
         const auto& s=canvas.style;
@@ -163,14 +195,20 @@ struct BalanceCanvas {
                 const int left=grid.columns && grid.width>0 ? (std::min)(radar.left,grid.left) : radar.left;
                 box=Rect(left,0,radar.left+radar.width-left,HudHeight());
             } else {
-                if (HudWidth()+sw>VisibleRect.Width) return;
-                box=Rect(TacticalRect.X?0:VisibleRect.Width-sw,0,sw,HudHeight());
+                box=Rect(YR::Display::Sidebar_Screen_Left(),0,sw,HudHeight());
             }
+            if (!canvas.strip) {
+                static thread_local BalanceStrip rows;
+                if (!rows.begin(box.Width,box.Height)) return;
+                canvas.strip=&rows;
+                canvas.origin=box.X;
+            }
+            box.X=0;
         }
         const int x=box.X+(s.sidebar==2 ? (box.Width-168)/2 : 0)+
             (s.sidebar?YR::Display::Sidebar_To_Screen(dx):dx);
         const int y=box.Y+(s.sidebar?YR::Display::Sidebar_To_Screen(dy):dy);
-        auto& dst=canvas.surface;
+        Surface& dst=s.sidebar ? static_cast<Surface&>(*canvas.strip->image) : canvas.surface;
         const Rect area=Intersect(Rect(x,y,168,16),Intersect(box,dst.Get_Rect()));
         if (!area.Is_Valid()) return;
         dst.Fill_Rect(area,Choices::Color(0x141814));
@@ -200,7 +238,7 @@ void DrawBalances() {
     Counters::Run(YR_CT_BALANCE,PlayerPtr,nullptr,nullptr,nullptr,0,nullptr,nullptr,
         -1,-1,nullptr,nullptr,nullptr,nullptr,nullptr,1.,&view.base);
     canvas.field.publish(BattleLayer::BalanceSlot);
-    canvas.side.publish(BattleLayer::SidebarBalanceSlot);
+    canvas.publishSide();
 }
 }
 #include "controls_hud.inc"

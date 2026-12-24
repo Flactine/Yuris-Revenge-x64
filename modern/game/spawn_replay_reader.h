@@ -27,7 +27,8 @@ struct DecodedFrame {
 bool Open(const char* relativeUtf8, Metadata& out, std::wstring& error);
 // Rewind the same read-only file handle, without resolving a new path.
 bool Rewind(Metadata& out, std::wstring& error);
-bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error);
+// During simulation the final tick still needs its module binding until CompleteFrame.
+bool ReadFrame(int expectedFrame, DecodedFrame& out, std::wstring& error, bool retainFinalBinding = false);
 namespace Archive { struct Image; }
 int EmbeddedFrame(int target) noexcept;
 // In-memory stream bookmark, valid only in the current reader session. Capture

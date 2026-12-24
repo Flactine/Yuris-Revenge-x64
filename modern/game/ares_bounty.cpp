@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_bounty.h"
+#include "frame_trace.h"
 #include "ares_income.h"
 #include "extensions/production_cash.h"
 #include "extensions/rules_session.h"
@@ -172,6 +173,8 @@ void Draw(Tactical &view)
         pos.Y -= 12 + (Frame - n.Start) / 2;
         const auto color = DSurface::Build_Hicolor_Pixel(RGBClass((n.Color>>16)&255,(n.Color>>8)&255,n.Color&255));
         Simple_Text_Print_Wide(n.Text, LogicalSurface, &TacticalRect, &pos, color, 0, (TextPrintType)0x149, 1);
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"income-draw %d %d %d %d\n",int(Frame),n.Start,pos.X,pos.Y);
     }
     // Reuse the same screen-space pass without sharing bounty caps or lifetime.
     GameExtensions::Draw_Incomes(view);

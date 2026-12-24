@@ -1083,11 +1083,19 @@ int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D
     const std::uint32_t native[]{red, blue, black, 0xffffffff, black, black, red};
     if (battlePresentation.source.cx || !battleHud.MatchesNative(7,1) || battleHud.MatchesNative(6,1) ||
         CompareDraw(renderer, device, context, 7, 1, native)) return Fail("Native diagnostic overlays");
+    Set_Battle_Hud(white, 2, {5,0,6,1}, BattleHud::SidebarBalanceSlot);
+    const std::uint32_t sidebar[]{red, blue, black, 0xffffffff, black, 0xffffffff, red};
+    if (CompareDraw(renderer, device, context, 7, 1, sidebar)) return Fail("Native sidebar balance");
     battleHud.mask = 0;
     const std::uint32_t clean[]{red, black, black, black, black, black, red};
     if (CompareDraw(renderer, device, context, 7, 1, clean)) return Fail("Hide overlays without repainting terrain");
     Set_Battle_Presentation({{7,1}, {7,1}, {0,0,7,1}, {0,0,7,1}});
     if (FAILED(renderer.Upload(device, context, {scene, 7, 1, 14}))) return Fail("Upload tooltip test");
+    Set_Battle_Hud(tip, 2, {3,0,4,1}, BattleHud::RadarSlot);
+    Set_Battle_Hud(white, 2, {3,0,4,1}, BattleHud::SidebarBalanceSlot);
+    const std::uint32_t radarBalance[]{red, black, black, 0xffffffff, black, black, red};
+    if (CompareDraw(renderer, device, context, 7, 1, radarBalance)) return Fail("Balance above radar");
+    battleHud.mask = 0;
     Set_Battle_Hud(white, 2, {3,0,4,1}, 2);
     Set_Battle_Hud(tip, 10, {1,0,6,1}, slot);
     auto& layer = battleHud.layers[slot];

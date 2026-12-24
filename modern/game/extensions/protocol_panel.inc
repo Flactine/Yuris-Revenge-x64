@@ -5,12 +5,15 @@
 #include "stringtable.h"
 #include "house.h"
 #include <cwchar>
+#include "xmouse.h"
+#include "_xmouse.h"
 
+namespace GameExtensions::Modules { int PostChoice(int,int,const char*) noexcept; }
 namespace GameExtensions::Choices {
 namespace {
 using Box=protocol_grid::Cell;
 constexpr unsigned slot=YR::Display::BattleHud::ProtocolSlot;
-struct Card {char id[64];bool enabled,confirm;};
+struct Card {char id[64];int level;bool enabled,confirm;};
 struct State {
     uint64_t revision{};
     int owner=-1,page=0,armed=-1,pending=-1;
@@ -82,7 +85,10 @@ bool Mouse(int x,int y,bool left) {
     auto& card=s.cards[item-s.grid.page*s.grid.cols*s.grid.rows];
     if (!card.enabled || !card.id[0] || s.pending>=0) return true;
     if (card.confirm && s.armed!=item) {s.armed=item;return true;}
-    s.armed=-1; s.pending=item;
+    s.armed=-1;
+    if (!PlayerPtr || s.owner!=PlayerPtr->HeapID || s.revision!=ServiceRevision()) {Reset();return true;}
+    if (Modules::PostChoice(item,card.level,card.id)!=0) return true;
+    s.pending=item;
     strcpy_s(s.request,card.id);
     return true;
 }
@@ -134,7 +140,11 @@ void Draw() {
         progress(foot);
         if (view.cooldown) swprintf_s(label,L"\u51b7\u5374 %d:%02d",seconds/60,seconds%60);
         else swprintf_s(label,L"%d / %d",g.page+1,g.pages);
-        Label(*dst,foot,3,label,0xf1f6f7);
+        const auto mouse=MouseCursor ? MouseCursor->Get_Mouse_Point() : Point2D(-1,-1);
+        const int hover=g.hit(mouse.X,mouse.Y)-view.first;
+        const auto* tip=hover>=0 && hover<view.capacity && hover<view.count-view.first ?
+            Local(rows[hover].description,nullptr) : nullptr;
+        Label(*dst,foot,3,tip ? tip : label,0xf1f6f7);
         // Rendering needs the visible rows only. Store IDs by value so an
         // unload between drawing and the input event never retains DLL data.
         const int count=(std::min)(view.capacity,view.count-view.first);
@@ -144,8 +154,10 @@ void Draw() {
             auto& card=s.cards[i];card={};
             if (!row.id || !*row.id || strnlen(row.id,64)>=64) continue;
             strcpy_s(card.id,row.id);
+            card.level=row.level;
             card.enabled=row.enabled!=0;card.confirm=row.confirm!=0;
             const bool armed=s.armed==view.first+i;
+            if (hover==i) dst->Draw_Rect(Rect(b.x-1,b.y-1,b.w+2,b.h+2),Color(0xffd77a));
             Fill(*dst,b,armed?0x74542a:card.enabled?0x225464:0x263646);
             swprintf_s(label,L"%hs",card.id);
             Label(*dst,b,2,armed?L"\u518d\u6b21\u70b9\u51fb\u786e\u8ba4":Local(row.title,label),card.enabled?0xffedbd:0x99adbc);

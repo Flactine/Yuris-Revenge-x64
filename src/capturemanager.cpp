@@ -203,24 +203,37 @@ void CaptureManagerClass::Transfer_AI()
 	if (Frame%15 || TransferDelay || !Owner || !Owner->House || Owner->IsInLimbo || !Owner->IsActive ||
 		CannotControlAnyMore()) return;
 	const auto* cfg = GameExtensions::Units::Traits(Owner->Techno_Type_Class()->Name());
-	if (!cfg || !cfg->control_count || cfg->control_range<=0 || cfg->control_range>40*CELL_LEPTON ||
+	if (!cfg || !cfg->control_count || cfg->control_range<=0 || cfg->control_range>512*CELL_LEPTON ||
 		!(cfg->flags & YR_CONTROL_RECEIVE) || Owner->Deactivated || Owner->IsUnderEMP() ||
 		Owner->MindControlledBy || Owner->MindControlledByHouse ||
 		(Owner->Fetch_RTTI()==RTTI_BUILDING && !Owner->IsPowerOnline())) return;
-	// Only the local cell/air bins every 15 ticks. Duplicate cells of one
+	// Search every 15 ticks. Duplicate cells of one
 	// building and jumpjet overlaps must not consume two per-sender quotas.
 	struct Source { int distance,id; CaptureManagerClass* manager; };
 	std::vector<Source> sources;
-	GameExtensions::Units::Nearby(*Owner,Owner->Center_Coord().As_Cell(),1+cfg->control_range/CELL_LEPTON,
-		[&](TechnoClass& t) {
+	auto consider=[&](TechnoClass& t) {
 			if (t.House!=Owner->House || !t.CaptureManager ||
 				(!t.CaptureManager->ControlNodes.Count() && !GameExtensions::Counters::Slots::HasConnections(t))) return false;
 			const auto* entry = GameExtensions::Units::Traits(t.Techno_Type_Class()->Name());
 			if (!entry || !(entry->flags & YR_CONTROL_SEND)) return false;
-			const int distance = Point2D(Owner->Center_Coord()).Distance_To(Point2D(t.Center_Coord()));
+			const int distance = Owner->Distance(&t);
 			if (distance<=cfg->control_range) sources.push_back({distance,t.Fetch_ID(),t.CaptureManager});
 			return false;
-		});
+		};
+	// The manager registry also includes airborne donors. For large ranges
+	// checking its owners once avoids probing up to a whole map of cells.
+	// Distance() accounts for building footprints, including at the edge.
+	if (cfg->control_range>40*CELL_LEPTON) {
+		for (int i=0;i<CaptureManagerArray.Count();++i) {
+			auto* manager=CaptureManagerArray[i];
+			auto* t=manager ? manager->Owner : nullptr;
+			if (t && t!=Owner && t->CaptureManager==manager && t->IsActive &&
+				!t->IsInLimbo && t->Strength>0) consider(*t);
+		}
+	} else {
+		GameExtensions::Units::Nearby(*Owner,Owner->Center_Coord().As_Cell(),
+			1+cfg->control_range/CELL_LEPTON,consider);
+	}
 	std::sort(sources.begin(),sources.end(),[](const Source& a,const Source& b) {
 		return a.distance!=b.distance ? a.distance<b.distance : a.id<b.id;
 	});

@@ -242,6 +242,12 @@ if(BUILD_TESTING)
         set_tests_properties(yr_game_${name}_hardware PROPERTIES SKIP_RETURN_CODE 77)
     endfunction()
     yr_add_scene_check(raster water)
+    add_executable(yr_counter_capacity_check extensions/counter_capacity_check.cpp)
+    target_compile_features(yr_counter_capacity_check PRIVATE cxx_std_20)
+    add_test(NAME yr_counter_capacity_check COMMAND yr_counter_capacity_check)
+    add_executable(yr_platform_route_check extensions/platform_route_check.cpp)
+    target_compile_features(yr_platform_route_check PRIVATE cxx_std_20)
+    add_test(NAME yr_platform_route_check COMMAND yr_platform_route_check)
     yr_add_scene_check(hdr_bloom hdr_bloom)
 
     # Only the test executable compiles the unoptimized SMAA reference.

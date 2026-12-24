@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 class TechnoClass;
+class AircraftClass;
 class HouseClass;
 class TechnoTypeClass;
 class BuildingClass;
@@ -13,11 +14,13 @@ struct YR_UnitSpawnDisplayV1;
 
 namespace GameExtensions::Units {
 inline const TechnoClass* restoringPassenger=nullptr;
+bool WaitingForMagazine(AircraftClass&);
 void DeathOwner(TechnoClass&,HouseClass*);
 void HiddenDeath(TechnoClass&);
 void ForgetDeath(TechnoClass&);
 void TickHiddenDeaths();
 bool DeathTick(TechnoClass&);
+void BindSharedLift(const TechnoTypeClass& type,const YR_SidebarConfigV2& config);
 void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config);
 void TransferFeedback(TechnoClass&,bool receive);
 bool MatchesGiftMark(const TechnoTypeClass*,const char*);

@@ -15,6 +15,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
+#include "game/extensions/observation_runtime.h"
 #include "game/extensions/battle_orders.h"
 #include "game/extensions/ordered_layers.h"
 #include "game/extensions/construction_cover.h"
@@ -2877,6 +2878,7 @@ again:
 		if (GameExtensions::Modules::NetworkState() && GameExtensions::Battle::PrepareDefaultProjectile()<0)
 			return YR::Spawn::Fail(L"Failed to register the default module projectile.");
 		GameExtensions::ConfigureScenarioDisplay(&ini);
+		GameExtensions::SeedScenarioObservations();
 		if (YR::Spawn::Replay::Playing() &&
 			GameExtensions::ModuleProtocol::playback != GameExtensions::ModuleProtocol::Loaded())
 			return YR::Spawn::Fail(L"Replay simulation module settings do not match the loaded rules.");

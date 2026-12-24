@@ -59,7 +59,9 @@ TERMS = {
     "environment_policy": "场景地形与光照", "power_enhancer": "电厂增幅",
     "counter_slots": "乘员和心控槽位", "shield_policy": "护盾与伤害吸收",
     "mission_display": "任务显示", "interceptor_policy": "抛射体拦截",
-    "counter_policy": "资源、冷却与协议", "observation_policy": "附加效果与命中",
+    "counter_policy": "通用计数器", "counter_replay": "通用计数器单机回放",
+    "synced_rules": "联机和录像共享规则",
+    "choice_route": "协议选择路由", "observation_policy": "附加效果与命中",
     "achievement": "成就记录", "control_policy": "离线操作控制",
     "attach_effect": "附加效果及其来源", "directional_armor": "方向装甲与来袭角度",
     "directional": "航空队航向", "loose_assets": "资源搜索路径",
@@ -482,7 +484,9 @@ def collect(files=None):
         entries.extend(header_entries(path, s, parser, aliases))
     sources = ((p, read(p)) for p in sorted(files)
                if p.startswith(("modern/", "src/")) and p.endswith((".cpp", ".h", ".hpp", ".inc"))
-               and "check" not in Path(p).stem and not p.endswith(("extension_sample.cpp", "extension_peer.cpp")))
+               and "check" not in Path(p).stem and not p.endswith(("extension_sample.cpp", "extension_peer.cpp"))
+               # The yrpp_* peer DLLs and their test drivers consume the host API.
+               and not re.fullmatch(r"modern/game/yrpp_\w+_(?:peer|test)\.(?:cpp|inc)", p))
     services = connect_services(entries, headers, sources)
     docs = ((p, read(p)) for p in sorted(files) if p.lower().endswith(".md") and p != INDEX)
     chapters = chapter_refs(entries, services, docs)

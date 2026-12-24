@@ -54,6 +54,7 @@ TechnoClass* PreviousDock(const InfantryClass&);
 bool WaitInDock(InfantryClass&,TechnoClass&,int frames);
 void MoveDock(TechnoClass&,TechnoClass&);
 void CloseDock(TechnoClass&);
+void CancelPendingAwards(TechnoClass&);
 void UpdatePending(TechnoClass&);
 enum class OreRun { Native, Waiting, Retry, Return, MineHere, NoOre };
 OreRun LoadFromStation(UnitClass&,int radius,bool weighted);
@@ -95,7 +96,7 @@ struct Cargo {
     const YR_CargoStyleV1* styles[4]{};
 };
 double Gather(const TechnoClass& unit,int ore,Cargo* draw=nullptr);
-int Unload(StorageClass&,HouseClass*,int first,bool& changed,TechnoClass* receiver);
+int Unload(StorageClass&,HouseClass*,int first,bool& changed,TechnoClass* receiver,const TechnoTypeClass* vehicle=nullptr);
 bool Instant(const char* id);
 bool ReplacesAmmo(const TechnoClass&);
 bool HasRoom(TechnoClass&,RadioClass*);

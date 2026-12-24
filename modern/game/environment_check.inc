@@ -106,6 +106,50 @@
             "14.2 restored expiry and cancellation by original handle");
         Environment::Tick();
         Verify(tint(-1,-1,-1) && !Environment::scheduled,"14.2 last light relinquishes tint and timer");
+        // Exercise the real impact binding and stream across overlapping native
+        // effects. Cell zero is outside the fixture map, so no terrain is edited.
+        const auto oldActive=LightningStorm::Active;
+        const auto oldDelay=LightningStorm::Deferment,oldDuration=LightningStorm::Duration,oldStatus=PsyDom::Status;
+        colors.Put_String("G1Storm","GlobalLight.Type","ClockRed");
+        colors.Put_String("G1Storm","GlobalLight.Duration","-2");
+        colors.Put_String("G1Dom","GlobalLight.Type","ClockBlue");
+        colors.Put_String("G1Dom","GlobalLight.Duration","-2");
+        ConfigView lightConfig(&colors,"");
+        Environment::Bind(lightConfig,ConfigEntryExists,"G1Storm");
+        Environment::Bind(lightConfig,ConfigEntryExists,"G1Dom");
+        LightningStorm::Active=false;
+        LightningStorm::Deferment=1;
+        LightningStorm::Duration=4;
+        PsyDom::Status=1;
+        Environment::Impact(Coord(0,0,0),"G1Storm",SUPER_LIGHTNING_STORM,0,0);
+        Environment::Impact(Coord(0,0,0),"G1Dom",SUPER_PSYCHIC_DOMINATOR,0,0);
+        Environment::Tick();
+        Verify(tint(0,0,1000),"14.2 dominator alone during native storm delay");
+        LightningStorm::Active=true;
+        LightningStorm::Deferment=0;
+        Frame=506;
+        Environment::Tick();
+        Verify(tint(500,0,500),"14.2 native storm and dominator overlap");
+        Verify(saved->Seek(zero,STREAM_SEEK_SET,nullptr)==S_OK && Environment::Save(saved)==S_OK &&
+            saved->Seek(zero,STREAM_SEEK_SET,nullptr)==S_OK && Environment::Load(saved)==S_OK,
+            "14.2 native follow flags survive stream round trip");
+        // Post_Load_Game rebinds providers after the scenario stream is restored.
+        ResetDisplay();
+        ConfigureScenarioDisplay(&colors);
+        Frame=507;
+        Environment::Tick();
+        Verify(tint(500,0,500),"14.2 restored native overlap");
+        PsyDom::Status=5;
+        Environment::Tick();
+        Verify(tint(1000,0,0),"14.2 restored dominator drops before storm deadline");
+        Frame=510;
+        Environment::Tick();
+        Verify(tint(-1,-1,-1) && !Environment::scheduled,"14.2 restored storm expiry releases palette override");
+        LightningStorm::Active=oldActive;
+        LightningStorm::Deferment=oldDelay;
+        LightningStorm::Duration=oldDuration;
+        PsyDom::Status=oldStatus;
+        Frame=505;
         ULARGE_INTEGER shortImage{};
         shortImage.QuadPart=3;
         Verify(saved->SetSize(shortImage)==S_OK && saved->Seek(zero,STREAM_SEEK_SET,nullptr)==S_OK &&

@@ -3,6 +3,7 @@
 #include "../debug_log.h"
 #include "geometry.h"
 #include "production_lines.h"
+#include "water_art.h"
 #include "yrpp_b2_followup_access.h"
 #include "b2_p5_access.h"
 #include "yard_ui.h"
@@ -544,8 +545,12 @@ BuildingClass* CoreExit(HouseClass& owner,BuildingClass* producer,const TechnoTy
 // Pre-existing units have not fired registration events for the newly
 // configured scenario. Rebuild once, also when no dispatch DLL is present.
 static void RegisterExistingProviders(bool hasBuildings) {
-    if (hasBuildings || BuildRange::TrackBuildings()) for (int i=0;i<Buildings.Count();++i)
-        if (auto* b=Buildings[i]; b && !b->IsInLimbo && b->IsActive) Register(*b);
+    const bool providers=hasBuildings || BuildRange::TrackBuildings();
+    if (providers || WaterArt::active) for (int i=0;i<Buildings.Count();++i)
+        if (auto* b=Buildings[i]; b && !b->IsInLimbo && b->IsActive) {
+            if (providers) Register(*b);
+            if (WaterArt::active) WaterArt::Change(*b,b->Get_Cell(),false);
+        }
     if (!mobileConfigured && !BuildRange::TrackUnits()) return;
     for (int i=0;i<Feet.Count();++i) {
         auto* f=Feet[i];
