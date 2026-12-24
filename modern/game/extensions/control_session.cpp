@@ -9,6 +9,8 @@
 #include "archive_asset_kind.h"
 #include "mixfile.h"
 #include "achievement.h"
+#include "techno_ref.h"
+#include "game/common_house.h"
 #include "optional_policies.h"
 #include "anim.h"
 #include "animtype.h"
@@ -278,8 +280,74 @@ static uint64_t spawnRevision{};
 static bool SpawnRecords() {
     return spawnRevision && spawnRevision==GameModule().ServiceRevision();
 }
+namespace {
+uint32_t challenges{};
+uint64_t challengeEpoch{};
+const YR_AchievementBattleV1* Challenges(uint32_t bit)
+{
+    if (!(challenges&bit) || challengeEpoch!=GameModule().ServiceRevision() ||
+        !RulesActive() || Session.MultiplayerObserver) return nullptr;
+    return Policies::Tail<YR_AchievementBattleV1>(YR_ACHIEVEMENT_SERVICE);
+}
+int Observe(const YR_AchievementBattleV1& sink,uint32_t bit,const HouseClass& home,
+            const TechnoClass& unit,int identity,int value)
+{
+    if (!unit.TClass || unit.House!=&home || identity<=0 || !sink.challenge) return 0;
+    YR_ChallengeEventV1 event{sizeof(event),bit,{},identity,value,unit.TClass->Name(),nullptr};
+    std::memcpy(event.match,home.LocalRecords.Match,sizeof(event.match));
+    char text[256]{};
+    if (bit!=YR_CHALLENGE_BUFFS) {
+        const int key=YR::Common::TypeKey::From(*unit.TClass).UnscoredIndex();
+        uint32_t flags{};
+        if (key<0 || TechnoRefs::TypeInfo(key%4,key/4,text,sizeof(text),&flags)!=YR_TECHNO_OK)
+            flags=0;
+        if (bit==YR_CHALLENGE_WING && (flags&(YR_TYPE_FIXED_WING_VALID|YR_TYPE_FIXED_WING))!=
+            (YR_TYPE_FIXED_WING_VALID|YR_TYPE_FIXED_WING)) return 0;
+        if (flags&YR_TYPE_LABEL_VALID) event.description=text;
+    }
+    return sink.challenge(&event);
+}
+}
+void Produced(const TechnoClass& unit,const HouseClass* producer)
+{
+    const auto kind=unit.Fetch_RTTI();
+    const auto bit=kind==RTTI_AIRCRAFT ? YR_CHALLENGE_WING : kind==RTTI_UNIT ? YR_CHALLENGE_TANK : 0;
+    const auto* sink=Challenges(bit);
+    if (!sink || !producer || producer!=ProfileOwner()) return;
+    Observe(*sink,bit,*producer,unit,unit.Fetch_ID(),1);
+}
+void EnemyKilled(const TechnoClass& victim,const TechnoClass& attacker)
+{
+    const auto* sink=Challenges(YR_CHALLENGE_HERO);
+    if (!sink || victim.Fetch_RTTI()==RTTI_BUILDING || !victim.House ||
+        !victim.House->Class || victim.House->Class->IsMultiplayPassive) return;
+    auto* home=ProfileOwner();
+    if (!home || home!=attacker.House || home==victim.House || home->Is_Ally(victim.House)) return;
+    // A spawned attack may belong to the hero. Follow only this confirmed
+    // kill's direct parent links, with the same four-level limit as the mod.
+    const TechnoClass* source=&attacker;
+    for (int depth=0;source && depth<4;++depth) {
+        if (Observe(*sink,YR_CHALLENGE_HERO,*home,*source,victim.Fetch_ID(),1)!=0) return;
+        if (source->SpawnOwner==source) break;
+        source=source->SpawnOwner;
+    }
+}
+void ObserveBuffs(const TechnoClass& unit,int count)
+{
+    const auto* sink=Challenges(YR_CHALLENGE_BUFFS);
+    if (!sink || observedBuffPeak<0 || count<=observedBuffPeak || unit.Fetch_RTTI()==RTTI_BUILDING ||
+        !unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || !unit.House || unit.House!=ProfileOwner()) return;
+    const auto result=Observe(*sink,YR_CHALLENGE_BUFFS,*unit.House,unit,unit.Fetch_ID(),count);
+    // Do not retry profile I/O each tick on a failed write. Match the legacy
+    // ten-type challenge cutoff. The profile's Max operation owns the record.
+    if (result<0 || count>=10) observedBuffPeak=-1;
+    else observedBuffPeak=count;
+}
 void ConfigureRecords(const YR_SidebarConfigV2* cfg)
 {
+    challenges=0;
+    challengeEpoch=0;
+    observedBuffPeak=-1;
     spawnRevision=0;
     spawnMetric={};
     if (!cfg) queued.clear();
@@ -291,6 +359,12 @@ void ConfigureRecords(const YR_SidebarConfigV2* cfg)
         return;
     }
     if (!api->configure(cfg,IniKeys()->keys)) return;
+    const auto* battle=Policies::Tail<YR_AchievementBattleV1>(YR_ACHIEVEMENT_SERVICE);
+    if (battle && &battle->base.base.base.base.base==api && battle->challenge && battle->challenge_mask) {
+        challenges=battle->challenge_mask();
+        challengeEpoch=GameModule().ServiceRevision();
+        if (challenges&YR_CHALLENGE_BUFFS) observedBuffPeak=0;
+    }
     const auto* spawn=Policies::Tail<YR_AchievementSpawnV1>(YR_ACHIEVEMENT_SERVICE);
     if (spawn && spawn->observe_spawn && Timing(api)) {
         // Compatibility only for the pre-metric observer.
@@ -315,18 +389,27 @@ static uint64_t SpawnKey(const AnimClass& anim)
 }
 void SpawnSource(const AnimClass& anim,const TechnoClass* source)
 {
-    if (!SpawnRecords() || !anim.Type || anim.Type->MakeInfantry<0 || !source) return;
+    if (!SpawnRecords() || !anim.Owner) return;
+    PlanSpawn(anim,source,anim.Owner->HeapID);
+}
+void PlanSpawn(const AnimClass& anim,const TechnoClass* source,int owner)
+{
+    if (!SpawnRecords() || !anim.Type || !source || !source->TClass) return;
     auto* h=ProfileOwner();
-    if (!h || source->House!=h || anim.Owner!=h) return;
+    if (!h || source->House!=h || owner!=h->HeapID) return;
     Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_SOURCE,SpawnKey(anim),
         h->HeapID,h->HeapID,h->HeapID,anim.Type->IniName,source->Techno_Type_Class()->IniName});
 }
 void SpawnLanded(const AnimClass& anim,const TechnoClass& result)
 {
-    if (!SpawnRecords()) return;
+    SpawnPlaced(anim.Fetch_ID(),result);
+}
+void SpawnPlaced(int animation,const TechnoClass& result)
+{
+    if (!SpawnRecords() || animation<0 || !result.TClass) return;
     auto* h=ProfileOwner();
     if (!h || result.House!=h) return;
-    if (Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_LANDED,SpawnKey(anim),
+    if (Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_LANDED,uint64_t(uint32_t(animation))+1,
         h->HeapID,h->HeapID,-1,result.Techno_Type_Class()->IniName,nullptr}))
         Record(spawnMetric.id,h->HeapID,spawnMetric.parameter);
 }

@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "unit_spawn.h"
+#include "attach_effect.h"
 #include "../debug_log.h"
 #include "game/extensions/unit_parts.h"
 #include "game/extensions/carrier_deck.h"
@@ -994,7 +995,7 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 			// Configured lists only at successful placement. Both providers
 			// share each probability roll, even when only one knows this ID.
 			for (unsigned j=0;j<effects->remove_count;++j) {
-				RemoveObservation(*child,effects->remove[j]);
+				if (!UnifiedEffect(effects->remove[j])) RemoveObservation(*child,effects->remove[j]);
 				if (!box.Matches(&actor)) return true;
 				if (!alive()) break;
 				RemovePhobosEffect(*child,effects->remove[j]);
@@ -1005,7 +1006,7 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 			for (unsigned j=0;j<effects->add_count;++j) {
 				const auto chance=effects->chance[j];
 				if (chance<=0. || (chance<1. && Random_Double(0.,1.)>=chance)) continue;
-				ApplyObservation(*child,effects->add[j]);
+				if (!UnifiedEffect(effects->add[j])) ApplyObservation(*child,effects->add[j]);
 				if (!box.Matches(&actor)) return true;
 				if (!alive()) break;
 				ApplyPhobosEffect(*child,effects->add[j],0,&actor);

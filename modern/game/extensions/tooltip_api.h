@@ -25,5 +25,13 @@ typedef struct PhobosTooltipV1 {
     float (__cdecl *blur_size)(const YR_SidebarConfigV2*);
     void (__cdecl *blur_rgb565)(uint16_t* pixels, int32_t width, int32_t height, int32_t pitch, float size);
 } PhobosTooltipV1;
+// Optional ABI 1 prefix extension. Synchronous, local presentation only.
+// With type==NULL return the player switch, otherwise the per-type mask.
+// No pointers or configuration views are retained after this call.
+enum { PH_TIP_CARGO_ON=1, PH_TIP_HIDE_TRANSPORT=2, PH_TIP_HIDE_PASSENGER=4 };
+typedef struct PhobosCargoTipsV1 {
+    PhobosTooltipV1 base;
+    uint32_t (__cdecl *cargo)(const YR_SidebarConfigV2*, const char* type);
+} PhobosCargoTipsV1;
 #define PHOBOS_TOOLTIP_V1_BASE_SIZE offsetof(PhobosTooltipV1, blur_size)
 #pragma pack(pop)

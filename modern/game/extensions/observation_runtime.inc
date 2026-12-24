@@ -43,16 +43,18 @@ struct ObservationBook {
         char id[64]{};
         int64_t start{},end{};
         int32_t invoker{},origin{},duration{},delay=-1,recreate=-1,shots{},hits{};
-        uint32_t channel{},applied{},reserved{};
+        uint32_t channel{},applied{},viewIndex{};
         int32_t sourceHouseId{};
         uint32_t sourceKind{};
         uint64_t serial{};
     };
     struct Factors {
         double speed=1.,firepower=1.,armor=1.,rof=1.,experience=1.;
-        bool cloak=false,blocked=false;
+        bool cloak=false,blocked=false,frozen=false;
     };
+    struct Slot;
     struct Phobos {
+        std::vector<Slot*> views; // derived, owned by the same book's stable slot map
         std::vector<Attached> effects;
         std::vector<uint64_t> published; // derived, recipient order only
         std::vector<uint8_t> low;
@@ -97,6 +99,7 @@ struct ObservationBook {
         uint64_t order{};
         int32_t source{}, layers{}, hits{}, beneficiary=-1;
         uint32_t clockFirst{},clockCount{};
+        uint64_t layer{}; // nonzero only for a shared AE view
     };
     struct Clock { int64_t time{}; uint64_t serial{}; };
     struct Record {
@@ -129,7 +132,8 @@ struct ObservationBook {
         }
         int active{};
         int indexed{};
-        bool refreshed{};
+        bool refreshed{},managed{};
+        uint32_t written{};
     };
     struct Replacement {
         WeaponDataStruct data{};
@@ -158,9 +162,10 @@ struct ObservationBook {
     struct ActiveSlot { uint32_t id,priority; Slot* slot; };
     static_assert(sizeof(ActiveSlot)==sizeof(std::pair<uint32_t,Slot*>));
     std::vector<ActiveSlot> active;
+    int legacyActiveTypes{}; // derived, excludes views projected from Attached
     int64_t due=0;
     uint64_t sequence=0;
-    bool frozen=false,invulnerable=false,experience=false,seeded=false,translucent=false,giftMarked=false;
+    bool frozen=false,legacyFrozen=false,invulnerable=false,experience=false,seeded=false,translucent=false,giftMarked=false;
     bool mounts=false;
     int64_t mountDue=INT64_MAX;
     bool dirty=true;
@@ -179,7 +184,13 @@ void TraceLeases(std::FILE* file,const ObjectClass& object)
     std::fprintf(file,"U %d %s %d %d %d %d %d %d %d\n",u.Fetch_ID(),
         u.TClass ? u.TClass->Name() : "-",u.Strength,u.House ? u.House->Fetch_ID() : -1,
         u.MindControlledBy ? u.MindControlledBy->Fetch_ID() : -1,u.Cargo.How_Many(),u.IsIronCurtained(),int(u.CurrentMission),int(u.Ammo));
-    // Optional frame-state log only, no traversal or raw addresses.
+    // Optional frame-state log only. Exercise the real hover formatter on
+    // the carrier's current roster without recording localized text.
+    if (u.Cargo.How_Many() && u.TClass) {
+        int shown=0;
+        Tips::CargoText(u,u.TClass->UIName,&shown);
+        std::fprintf(file,"cargo-tip %d %d %d\n",u.Fetch_ID(),u.Cargo.How_Many(),shown);
+    }
     if (u.Fetch_RTTI()==RTTI_UNIT) {
         const auto& carrier=static_cast<const UnitClass&>(u);
         if (carrier.Class && carrier.Class->BalloonHover) {
@@ -226,6 +237,19 @@ struct Compare {
 };
 static std::map<std::string,int,Compare> weaponIDs;
 static std::unordered_map<const WeaponTypeClass*,int> movingAnims;
+enum BeamOption : unsigned { MoveMuzzle=1, MoveTarget=2, StopOnConvert=4, SingleColor=8 };
+static std::unordered_map<const WeaponTypeClass*,unsigned> laserOptions;
+static unsigned LaserOptions(const YR_BeamRulesDataV1& r) noexcept {
+    unsigned mode=0;
+    if ((r.present&YR_BEAM_LASER_UPDATE) && std::memchr(r.laser_update,0,sizeof(r.laser_update))) {
+        if (!_stricmp(r.laser_update,"all")) mode=MoveMuzzle|MoveTarget;
+        else if (!_stricmp(r.laser_update,"firer")) mode=MoveMuzzle;
+        else if (!_stricmp(r.laser_update,"target")) mode=MoveTarget;
+    }
+    if ((mode&MoveMuzzle) && (r.present&YR_BEAM_STOP_CONVERT) && r.stop_convert) mode|=StopOnConvert;
+    if ((r.present&YR_BEAM_SINGLE_COLOR) && r.single_color) mode|=SingleColor;
+    return mode;
+}
 static std::map<std::string,int,Compare> animationIDs;
 static int EvadeVisual(TechnoClass& unit,const char* name,bool loop=false)
 {
@@ -361,8 +385,12 @@ static void Disable(Book& book,Book::Slot& slot)
     slot.state.lockedUntil=slot.state.unlockAt=0;
     book.dirty=true;
 }
+namespace PAE {
+static bool Grant(TechnoClass&,const Def&,int,int,int,TechnoClass*,const WarheadTypeClass*,HouseClass*);
+}
 static bool Attach(TechnoClass& unit,const Def& r,int source,int duration,int adjust=0,HouseClass* instigator=nullptr)
 {
+    if (UnifiedEffect(r.name)) return source && PAE::Grant(unit,r,source,duration,adjust,nullptr,nullptr,instigator);
     if (!duration) duration=r.duration;
     if (!duration && !adjust) return false;
     // A rejected first grant cannot leave a book or an empty serialized slot.
@@ -443,6 +471,7 @@ static bool Remove(TechnoClass& unit,const char* id)
 }
 static double Sat(double n) { return std::isfinite(n) ? n : (std::numeric_limits<double>::max)(); }
 static double Scale(double a,double b) { return Sat(a*b); }
+static void Refresh(TechnoClass&,const Api&);
 #include "attach_runtime.inc"
 
 static YR_ObservationXPV1 Modifiers(TechnoClass& unit,const Api& api,const YR_GrowthInputV1& input)
@@ -559,7 +588,8 @@ static void Refresh(TechnoClass& unit,const Api& api)
     if (!b.dirty && b.due>Frame) return;
     b.due=INT64_MAX;
     b.active.clear();
-    b.frozen=b.invulnerable=b.experience=b.translucent=b.giftMarked=false;
+    b.legacyActiveTypes=0;
+    b.frozen=b.legacyFrozen=b.invulnerable=b.experience=b.translucent=b.giftMarked=false;
     b.mounts=false;
     b.mountDue=INT64_MAX;
     if (b.control) b.control->active=false;
@@ -662,11 +692,13 @@ static void Refresh(TechnoClass& unit,const Api& api)
         }
         const auto order=plans && plans->priority ? plans->priority(r->name,id) : uint32_t(id);
         b.active.push_back({uint32_t(id),order,&slot});
+        if (!slot.managed) ++b.legacyActiveTypes;
         if (r->mount) {
             b.mounts=true;
             if (r->mount->mode!=YR_MOUNT_FIRE) b.mountDue=0;
         }
         b.frozen|=r->freeze!=0;
+        b.legacyFrozen|=!slot.managed && r->freeze;
         b.translucent|=r->struct_size>=offsetof(Def,mark_count) && r->translucent!=0;
         // Only during the existing effect rebuild. Opening a waiting
         // gift is then a direct read, even if it has many active effects.
@@ -810,7 +842,12 @@ static void Seed(TechnoClass& unit) noexcept
 }
 static bool Frozen(const TechnoClass& unit) noexcept
 {
-    return unit.Observations && unit.Observations->frozen && Policy();
+    const auto* b=unit.Observations;
+    if (!b) return false;
+    if (!b->ph || b->ph->views.empty()) return b->frozen && Policy();
+    // A weapon or factory may query before the recipient ticks. Use the
+    // same pure preview as speed and damage, without committing a pulse.
+    return Policy() && (b->legacyFrozen || PAE::Stats(unit).frozen);
 }
 // A borrowed slot exists only during one synchronous shot. Never rewrite
 // the shared type or its weapon's burst count.
@@ -845,6 +882,10 @@ static bool Charging(TechnoClass& u,unsigned event,AbstractClass* target=nullptr
         u.TClass->Fetch_ID(),target ? target->Fetch_ID() : 0,u.TarCom ? u.TarCom->Fetch_ID() : 0,
         gun ? gun->Fetch_ID() : 0};
     const bool fire=api->charge(u.TClass->Name(),&step,&state)!=0;
+    if (GameTrace::effectEvents && event==YR_CHARGE_PREPARE && state.phase==1 &&
+        (state.start==step.frame || fire))
+        std::fprintf(GameTrace::effectEvents,"prepare %d %d %d %d %d %d\n",Frame,u.Fetch_ID(),
+            state.target,int(state.start),int(fire),int(u.Ammo));
     if (state.phase || u.Observations) Ensure(u).charge=state;
     if (old!=state.model) u.Mark(MARK_CHANGE);
     return fire;
@@ -854,7 +895,11 @@ static const YR_ExtraListV1* Extras(TechnoClass& unit,int which)
     if (Borrow::current || !unit.TClass || unsigned(which)>=TechnoTypeClass::MAX_WEAPONS) return nullptr;
     const auto* api=Policy(true);
     if (!api || !api->extra) return nullptr;
-    return api->extra(unit.TClass->Name(),which,unit.TClass->WeaponCount>0,unit.Veterancy.Is_Elite());
+    // Match TechnoTypeClass::Read_INI. A count alone can survive a map
+    // override disabling MultiWeapon and does not select the WeaponN keys.
+    const auto& type=*unit.TClass;
+    const bool numbered=type.NumberedWeapons || type.HasMultipleTurrets();
+    return api->extra(type.Name(),which,numbered,unit.Veterancy.Is_Elite());
 }
 static int RoundHouse(const AbstractClass* object)
 {
@@ -1533,7 +1578,10 @@ bool EvadeHull(TechnoClass& victim,ShieldHit& pending) noexcept
             if (!r || !r->evasion || b!=pending.book) return false;
             const auto found=b->slots.find(r->name);
             if (found==b->slots.end() || !found->second.active || found->second.state.epoch!=c.epoch) return false;
-            return TryEvade(victim,*b,found->second,*r);
+            if (!TryEvade(victim,*b,found->second,*r)) return false;
+            if (found->second.managed && !found->second.state.remaining)
+                PAE::Remove(victim,r->name,0,true);
+            return true;
         };
         if (roll(pending.first)) return true;
         // Additional simultaneous evasion effects roll in registration order.
@@ -1555,13 +1603,17 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
         if (victim.Observations && victim.Observations->invulnerable && damage>0) damage=0;
         if (!echo && w && w->detach.ids) {
             for (uint32_t i=0;i<w->detach.count;++i)
-                if (const auto* r=RuleAt(*api,w->detach.ids[i])) Remove(victim,r->name);
+                if (const auto* r=RuleAt(*api,w->detach.ids[i])) {
+                    if (UnifiedEffect(r->name)) PAE::Remove(victim,r->name,0);
+                    else Remove(victim,r->name);
+                }
             Refresh(victim,*api);
         }
         auto& b=Ensure(victim);
         int floor=0;
         Book::Slot* trigger=nullptr;
         const Def* lock=nullptr;
+        const char* spent=nullptr;
         std::vector<const Def*> groups;
         for (auto& [id,priority,slot]:b.active) {
             slot->refreshed=false;
@@ -1574,6 +1626,9 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
                 if (!forced && wh && Shield::enabled && (pending.book || Shield::Read(victim,shield))) {
                     pending.add(b,{id,state.epoch});
                 } else if (TryEvade(victim,b,*slot,*r)) {
+                    // A successful roll ends further rolls. Retire the
+                    // owning layers after iteration, never inside b.active.
+                    if (slot->managed && !state.remaining) spent=slot->state.name;
                     damage=0;
                     continue;
                 }
@@ -1587,6 +1642,7 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
                 }
             }
         }
+        if (spent) PAE::Remove(victim,spent,0,true);
         if (trigger && damage>0) {
             auto& s=trigger->state;
             if (Frame>=s.lockedUntil) {
@@ -1621,7 +1677,7 @@ static bool ValidAttached(const Book::Attached& item) noexcept
     return item.serial && item.id[0] && !item.id[63] && item.invoker>=0 && item.origin>=0 &&
         item.start>=0 && item.end>=0 && item.duration &&
         (item.duration<0 ? !item.end : item.end-item.start==item.duration) &&
-        item.applied<=1 && item.shots>=0 && item.hits>=0 && !item.reserved &&
+        item.applied<=1 && item.shots>=0 && item.hits>=0 && item.viewIndex<=1048576 &&
         item.sourceHouseId>=0 && item.sourceKind<=9;
 }
 
@@ -1687,7 +1743,7 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
         rec.count=uint32_t(s.leases.size());
         if (s.clocks.size()>1048576) return STG_E_WRITEFAULT;
         rec.reserved2=uint32_t(s.clocks.size());
-        if (rec.count>65535 || !put(rec)) return STG_E_WRITEFAULT;
+        if (rec.count>(s.managed ? 1048576u : 65535u) || !put(rec)) return STG_E_WRITEFAULT;
         for (auto due:s.clocks) if (!put(due)) return STG_E_WRITEFAULT;
         for (const auto& l:s.leases) if (!put(l)) return STG_E_WRITEFAULT;
     }
@@ -1780,7 +1836,7 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
         uint64_t total=0;
         for (uint32_t i=0;i<count;++i) {
             Book::Record rec{};
-            if (!get(rec) || !rec.name[0] || rec.name[63] || rec.count>65535 ||
+            if (!get(rec) || !rec.name[0] || rec.name[63] || rec.count>1048576 ||
                 rec.remaining< -1 || rec.mount.time<0 || rec.mount.serial>b->sequence || rec.searchAt<0 || rec.reserved ||
                 rec.indicator<0 || unsigned(rec.cooling)>1 || (total+=rec.reserved2)>1048576 ||
                 (total+=rec.count)>1048576 || b->slots.contains(rec.name))
@@ -1796,8 +1852,26 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
                 if (!get(l) || l.source< -2 || unsigned(l.layers)>1048576 || l.hits<0 || l.order>b->sequence ||
                     (l.clockCount && (l.clockFirst>rec.reserved2 || l.clockCount>1+rec.reserved2-l.clockFirst)) ||
                     l.expiry<0 || l.expiry>INT64_MAX-INT_MAX || l.beneficiary< -1) return STG_E_INVALIDHEADER;
+                if (l.layer) {
+                    if (l.source || l.layers>1 || l.next< -1 || !b->ph || (j && !slot.managed)) return STG_E_INVALIDHEADER;
+                    if (!j) {
+                        slot.managed=true;
+                        b->ph->views.push_back(&slot);
+                    }
+                } else if (slot.managed || rec.count>65535) return STG_E_INVALIDHEADER;
                 slot.leases.push_back(l);
             }
+        }
+        // Validate the bidirectional link before publishing any reverse
+        // references. The loader owns only this one recipient at this point.
+        if (b->ph) {
+            for (const auto& item:b->ph->effects) if (item.viewIndex) {
+                auto it=b->slots.find(item.id);
+                if (it==b->slots.end() || ++it->second.written!=item.viewIndex ||
+                    item.viewIndex>it->second.leases.size() ||
+                    it->second.leases[item.viewIndex-1].layer!=item.serial) return STG_E_INVALIDHEADER;
+            }
+            for (const auto* s:b->ph->views) if (s->written!=s->leases.size()) return STG_E_INVALIDHEADER;
         }
         try {
             for (const auto& item:b->contributors) hitTargets[item.first].insert(b.get());
@@ -1843,6 +1917,17 @@ static void CRC(const Book& b,CRCEngine& crc)
 }
 #include "ordered_layers.inc"
 #include "effect_commands.inc"
+bool UnifiedEffect(const char* name) noexcept {
+    if (!name || !*name) return false;
+    const auto* a=Obs::PAE::Api();
+    const auto* r=a ? Obs::PAE::Definition(*a,name) : nullptr;
+    return r && Obs::PAE::Unified(*r);
+}
+bool CanGrantEffect(const char* id,int duration) noexcept {
+    const auto* a=Obs::PAE::Api();
+    const auto* r=a ? Obs::PAE::Definition(*a,id) : nullptr;
+    return r && r->limit && (r->duration || duration);
+}
 bool ApplyPhobosEffect(TechnoClass& unit,const char* name,int duration,TechnoClass* source,uint32_t channel) noexcept
 {
     return Obs::PAE::Apply(unit,name,duration,source,channel);
@@ -1888,13 +1973,33 @@ const VoxelDataStruct* ChargeModel(const TechnoClass& u) noexcept
 bool PauseForObservation(TechnoClass& u)
 {
     if (!u.IsActive || u.IsInLimbo || u.Strength<=0 || u.IsCrashing || u.IsSinking) return false;
-    Obs::Tick(u);
-    if (!Obs::ControlOwner(u)) return true;
+    auto* effects=Obs::PAE::Find(u);
+    const bool shared=effects && !effects->views.empty();
+    // Commit pending power/discard changes before a shared training pulse.
+    // Legacy-only units keep their existing ownership and tick ordering.
+    if (!shared) {
+        Obs::Tick(u);
+        if (!Obs::ControlOwner(u)) return true;
+    }
     if (u.Tag && Obs::PAE::Find(u)) {
         const YR::Common::Combat::Engine::Identity actor(&u);
         Obs::PAE::Update(u);
         if (!actor.Matches(&u) || !u.IsActive || u.Strength<=0 || u.IsInLimbo) return true;
     } else Obs::PAE::Update(u);
+    if (shared) {
+        Obs::Tick(u);
+        if (!Obs::ControlOwner(u)) return true;
+    }
+    if (Control::observedBuffPeak>=0 && u.Observations) {
+        // Attached already counts shared types. Add only independent legacy
+        // slots after both updates, without walking layers for telemetry.
+        const auto& state=*u.Observations;
+        const auto* p=state.ph.get();
+        if (!state.dirty && (!p || !p->dirty)) {
+            const int n=state.legacyActiveTypes+(p ? p->activeTypes : 0);
+            if (n>Control::observedBuffPeak) Control::ObserveBuffs(u,n);
+        }
+    }
     if (u.Observations && u.Observations->charge.phase) Obs::Charging(u,YR_CHARGE_TICK);
     if (u.Observations && u.Observations->spin && Obs::SpinTick(u,*u.Observations)) return true;
     return Obs::Frozen(u) || !Obs::ContinueBursts(u) || !Obs::Mounts(u);
@@ -1910,7 +2015,8 @@ void SeedScenarioObservations()
     // A transport may have received its starting cargo before either DLL
     // bound its type rules. Reuse this one startup pass and seed occupied
     // rosters only. Later transfers use CargoClass::RosterChanged.
-    const bool passengers=Obs::PAE::Api() || (api && api->has_passengers && api->has_passengers());
+    const bool phobos=Obs::PAE::Api()!=nullptr;
+    const bool passengers=phobos || (api && api->has_passengers && api->has_passengers());
     if (!api && !controls && !passengers) return;
     for (int i=0,n=Technos.Count();i<n;++i) {
         auto* unit=Technos[i];
@@ -1918,6 +2024,10 @@ void SeedScenarioObservations()
         if (controls && !unit->CaptureManager && Counters::Slots::Controller(*unit))
             unit->CaptureManager=new CaptureManagerClass(unit,1,false);
         if (api) Obs::Seed(*unit);
+        // Preplaced units missed Unlimbo's Phobos binding. Seed low-HP
+        // subscriptions and innate layers in this same startup pass. Defer
+        // activation triggers until normal simulation can mutate the roster.
+        if (phobos) Obs::PAE::Seed(*unit,false);
         if (passengers && unit->Cargo.How_Many()) ObservationPassengers(*unit);
     }
 }
@@ -1927,11 +2037,13 @@ bool GiftMarked(TechnoClass& u) noexcept {
     return u.Observations && u.Observations->giftMarked && Obs::Policy();
 }
 void ResetObservationWeapons() noexcept {
+    Obs::PAE::deaths.clear();
     ++Obs::PAE::rulesEpoch;
     Beams::Reset();
     Obs::stages.clear();
     Obs::weaponIDs.clear();
     Obs::movingAnims.clear();
+    Obs::laserOptions.clear();
     Obs::animationIDs.clear();
     Obs::behavior.clear();
     Obs::distributed=false;
@@ -1945,8 +2057,10 @@ void BindObservationWeapon(const YR_SidebarConfigV2* cfg,const char* id,int inde
 {
     if (!id || !*id || unsigned(index)>=unsigned(Weapons.Count())) return;
     try {
-        if (auto* rules=Phase3Rules::Beam(index); rules && (rules->present&YR_BEAM_ANIM_UPDATE))
-            Obs::movingAnims.emplace(Weapons[index],index);
+        if (const auto* rules=Phase3Rules::Beam(index)) {
+            if (rules->present&YR_BEAM_ANIM_UPDATE) Obs::movingAnims.emplace(Weapons[index],index);
+            if (const auto options=Obs::LaserOptions(*rules)) Obs::laserOptions.emplace(Weapons[index],options);
+        }
         if (!indexWeapon) return;
         Obs::weaponIDs.try_emplace(id,index);
         const auto* api=WeaponPolicy::Service();
@@ -1966,6 +2080,7 @@ void TransferGiftObservations(TechnoClass& from,TechnoClass& to) noexcept
         // Only the retiring box's dynamic leases, at the first placement.
         // This event-local walk never copies holder indexes or pointers.
         for (auto& [name,slot]:from.Observations->slots) {
+            if (slot.managed) continue; // CommandTransfer owns shared layers
             const auto index=api->index(name.c_str());
             const auto* r=index>=0 ? Obs::RuleAt(*api,unsigned(index)) : nullptr;
             if (!r) continue;
@@ -2003,6 +2118,7 @@ void TransferGiftObservations(TechnoClass& from,TechnoClass& to) noexcept
 }
 bool ApplyObservation(TechnoClass& unit,const char* id,int duration) noexcept
 {
+    if (UnifiedEffect(id)) return Obs::PAE::Apply(unit,id,duration,nullptr,0);
     const auto* api=Obs::Policy();
     if (!api || !id || !unit.IsActive || unit.Strength<=0) return false;
     const int n=api->index(id);
@@ -2016,6 +2132,7 @@ bool ApplyObservation(TechnoClass& unit,const char* id,int duration) noexcept
 }
 bool RemoveObservation(TechnoClass& unit,const char* id) noexcept
 {
+    if (UnifiedEffect(id)) return Obs::PAE::Remove(unit,id,0);
     const auto* api=Obs::Policy();
     if (!api || !Obs::Remove(unit,id)) return false;
     try { Obs::Refresh(unit,*api); return true; }

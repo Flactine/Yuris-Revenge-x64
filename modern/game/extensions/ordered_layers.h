@@ -5,6 +5,7 @@ struct YR_BLayerRecordV1;
 namespace GameExtensions::LayerOrder {
 uint64_t Watermark() noexcept;
 void Clear() noexcept;
+void FinishDeaths() noexcept;
 void BeginRestore(uint64_t high) noexcept;
 bool AcceptSerial(uint64_t serial) noexcept;
 bool Restore(uint64_t high) noexcept;

@@ -11,18 +11,47 @@ constexpr uint32_t Innate=0x20000000u,Passenger=0x30000000u,Low=0x10000000u;
 constexpr uint32_t Dynamic=YR_B_WATCH_LAYER|YR_AE_MOVING|YR_AE_STILL|YR_AE_AMMO|YR_AE_HEALTH|YR_AE_DRAIN|YR_AE_SELL|YR_AE_INVOKER_DIE;
 constexpr uint32_t Power=1u<<24;
 static uint64_t rulesEpoch=1;
+// Candidates are deduplicated by recipient, never pointers or DLL leases.
+// Only committed live layers may schedule work. Counter tier transitions
+// can revoke the effect again before the safe end-of-frame dispatch.
+static std::map<int,uint64_t> deaths;
+static constexpr bool HasDeathTail(uint32_t bytes) noexcept {
+    return bytes>=sizeof(YR_AttachDeathRuleV1);
+}
+static_assert(!HasDeathTail(sizeof(YR_AttachTransferRuleV1)) &&
+              !HasDeathTail(sizeof(YR_AttachDeathRuleV1)-1) && HasDeathTail(sizeof(YR_AttachDeathRuleV1)));
+static const YR_AttachDeathRuleV1* DeathRule(const RuleData& r) noexcept {
+    if (!HasDeathTail(r.struct_size)) return nullptr;
+    const auto* rule=reinterpret_cast<const YR_AttachDeathRuleV1*>(&r);
+    return rule->behavior>=YR_AE_DEATH_KILL && rule->behavior<=YR_AE_DEATH_SELL &&
+        rule->animation_count<=2048 && (!rule->animation_count || rule->animations) ? rule : nullptr;
+}
+static const YR_AttachUnifiedRuleV1* Unified(const RuleData& r) noexcept {
+    if (r.struct_size<sizeof(YR_AttachUnifiedRuleV1)) return nullptr;
+    const auto* tail=reinterpret_cast<const YR_AttachUnifiedRuleV1*>(&r);
+    return tail->unified==1 && tail->initial>=0 ? tail : nullptr;
+}
+static const Catalog* ObservationCatalog() noexcept {
+    const auto* t=RulesActive() && Policy() ? Policies::Tail<YR_ObservationLayersV1>(YR_OBSERVATION_LAYERS_SERVICE) : nullptr;
+    const auto* a=t ? &t->base : nullptr;
+    return a && a->begin && a->reset && a->bind && a->enabled && a->rule && a->binding ? a : nullptr;
+}
 static const Catalog* Api() noexcept {
     if (!RulesActive()) return nullptr;
     auto* a=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
-    return a && a->begin && a->reset && a->bind && a->enabled && a->rule && a->binding && a->enabled() ? a : nullptr;
+    if (a && a->begin && a->reset && a->bind && a->enabled && a->rule && a->binding && a->enabled()) return a;
+    const auto* k=ObservationCatalog();
+    return k && k->enabled() ? k : nullptr;
 }
 static const RuleData* Definition(const Catalog& a,const char* id) {
     if (!id || !*id) return nullptr;
     const auto* r=a.rule(id);
+    if (!r) if (const auto* k=ObservationCatalog(); k && k!=&a) r=k->rule(id);
     return r && r->struct_size>=sizeof(*r) && r->name && *r->name && std::strlen(r->name)<64 ? r : nullptr;
 }
 static const Binding* Bound(const Catalog& a,const char* id,unsigned kind) {
     auto* b=id ? a.binding(id,kind) : nullptr;
+    if (!b && id) if (const auto* k=ObservationCatalog(); k && k!=&a) b=k->binding(id,kind);
     return b && b->struct_size>=sizeof(*b) ? b : nullptr;
 }
 static State* Find(const TechnoClass& u) { return u.Observations ? u.Observations->ph.get() : nullptr; }
@@ -34,13 +63,17 @@ static void Schedule(Instance& e,int delay) {
     e.end=e.duration<0 ? 0 : e.start+e.duration;
     e.shots=e.hits=0;
     e.applied=0;
+    e.viewIndex=0;
 }
 // No registry walk or event allocation. Publish the recipient after compaction
 // and any synchronous successors. A preview may invalidate, never notify.
-static void PublishLayers(TechnoClass& u,State& p) noexcept {
+static void Project(TechnoClass&,State&,TechnoClass*);
+static void PublishLayers(TechnoClass& u,State& p,TechnoClass* from=nullptr) noexcept {
     LayerOrder::Commit(u,p);
-    if (!p.publishLayers || !Battle::Enabled(YR_B_LAYER_PUBLISHED) ||
-        !u.TClass || !u.IsActive || u.IsInLimbo || u.Strength<=0 || u.DestructionSettled) return;
+    if (!p.publishLayers) return;
+    try { Project(u,p,from); } catch (...) { p.dirty=true; return; }
+    if (!Battle::Enabled(YR_B_LAYER_PUBLISHED)) { p.publishLayers=false; return; }
+    if (!u.TClass || !u.IsActive || u.IsInLimbo || u.Strength<=0 || u.DestructionSettled) return;
     auto event=Battle::Native(YR_B_LAYER_PUBLISHED,0,u.House,&u);
     if (!event.actor.registration) return;
     event.type_index=u.TClass->Fetch_Heap_ID();
@@ -54,6 +87,15 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
                    int houseId=0,uint32_t sourceKind=0,bool providerList=false) {
     if (!duration) duration=r.duration;
     if (!duration || !r.limit) return false;
+    const auto* shared=Unified(r);
+    if (shared) {
+        if (const auto* k=ObservationCatalog(); k && k->rule(r.name)) {
+            const auto* a=Policy();
+            const int n=a->index(r.name);
+            const auto* obs=n<0 ? nullptr : RuleAt(*a,unsigned(n));
+            if (obs && obs->evasion && !obs->attempts) return false;
+        }
+    }
     Instance* shortest=nullptr;
     int count=0,sourceCount=0,eligibleCount=0;
     const auto sameSource=[&](const Instance& e) {
@@ -69,6 +111,7 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
         // Boarding leases follow passenger identity even after ownership
         // changes. The acquisition house is historical, never a second grant.
         if (channel==Passenger && e.channel==Passenger && e.invoker==source) return true;
+        if (shared && e.channel!=channel && (channel>=Low || e.channel>=Low)) continue;
         if (e.channel==Passenger || (r.cumulative && behavior && behavior->same_source && !same)) continue;
         if (!r.cumulative && e.channel!=channel && (channel==Passenger || channel>=Low)) return false;
         ++eligibleCount;
@@ -104,19 +147,21 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
         bool refreshed=false;
         for (auto& e:p.effects) {
             if (e.channel==Passenger || std::strcmp(e.id,r.name) || Expired(e) ||
+                (shared && e.channel!=channel && (channel>=Low || e.channel>=Low)) ||
                 (r.cumulative && behavior && behavior->same_source && !sameSource(e))) continue;
             e.duration=duration;
             // Refreshing an active lease must not replay its activation.
-            const auto applied=e.applied;
+            const auto applied=e.applied,view=e.viewIndex;
             Schedule(e,0);
             e.applied=applied;
+            e.viewIndex=view;
             refreshed=p.publishLayers=p.dirty=true;
         }
         if (full || refreshGroup) return refreshed;
     }
     if (full && !shortest) return false;
     const bool reuse=full || refreshOnly;
-    if (!reuse && LayerOrder::Watermark()==UINT64_MAX) return false;
+    if (!reuse && (LayerOrder::Watermark()==UINT64_MAX || (shared && p.effects.size()>=1048576))) return false;
     auto& e=reuse ? *shortest : p.effects.emplace_back();
     if (!reuse) strcpy_s(e.id,r.name);
     e.invoker=source;
@@ -127,8 +172,11 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
     e.duration=duration;
     e.delay=item ? item->delay : -1;
     e.recreate=item ? item->recreate : -1;
-    const auto refreshed=reuse && e.applied && (!item || !item->initial);
-    Schedule(e,item ? item->initial : 0);
+    const auto refreshed=reuse && e.applied && (shared || !item || !item->initial);
+    const auto view=e.viewIndex;
+    const int delay=item && item->initial ? item->initial : shared ? shared->initial : 0;
+    Schedule(e,shared && refreshed ? 0 : delay);
+    if (reuse) e.viewIndex=view;
     if (refreshed) e.applied=1;
     p.publishLayers=p.dirty=true;
     return true;
@@ -227,15 +275,15 @@ struct Changes {
         } catch (...) {}
     }
 };
-static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes) {
+static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bool spent=false) {
     if (!name || !*name) return false;
     bool changed=false;
     std::erase_if(p.effects,[&](Instance& e){
-        if (e.channel==Passenger || (channel && e.channel!=channel) || _stricmp(e.id,name)) return false;
+        if ((!spent && e.channel==Passenger) || (channel && e.channel!=channel) || _stricmp(e.id,name)) return false;
         changed=true;
-        changes.Add(e,YR_B_REMOVE_LAYER);
+        changes.Add(e,spent ? YR_B_DISCARD_LAYER : YR_B_REMOVE_LAYER);
         if (e.recreate<0) return true;
-        Schedule(e,e.recreate);
+        Schedule(e,spent ? (std::max)(1,e.recreate) : e.recreate);
         return false;
     });
     p.dirty|=changed;
@@ -286,8 +334,7 @@ static bool LayerDiscard(TechnoClass& u,const Instance& item,unsigned event) {
     return Battle::Reduce(e,0,1)==1;
 }
 static bool Offline(TechnoClass& u,const RuleData& r) {
-    return r.powered && (u.Deactivated || u.IsUnderEMP() || (u.House && u.House->Power<u.House->Drain) ||
-                        (u.Fetch_RTTI()==RTTI_BUILDING && !u.IsPowerOnline()));
+    return r.powered && YR::ECS::EffectInputs::Offline(u);
 }
 // Share the same timer, discard and power ordering as Rebuild. Only the
 // requested lease is copied. Neither active counters nor saved slots change.
@@ -316,6 +363,89 @@ static void Inspect(TechnoClass& u,Instance item,YR_BLayerInfoV1& out) {
     out.projected_start=item.start;
     out.projected_end=item.end;
 }
+// One owning Attached per AE layer. Observation leases only hold the
+// provider-specific clocks. Stable compaction means a surviving lease moves
+// left at most once. The prior 1-based offset and serial make lookup O(1)
+// even after a partial source removal or a transfer into an existing stack.
+static void Project(TechnoClass& u,State& p,TechnoClass* from) {
+    const auto* companion=ObservationCatalog();
+    if (!companion || (!companion->enabled() && p.views.empty())) return;
+    const auto* k=Policy();
+    if (!k) return;
+    auto& book=*u.Observations;
+    for (auto* slot:p.views) slot->written=0;
+    for (auto& e:p.effects) {
+        const auto* common=companion->rule(e.id);
+        if (!common || !Unified(*common) || !common->name || std::strcmp(common->name,e.id)) {
+            e.viewIndex=0;
+            continue;
+        }
+        const int id=k->index(common->name);
+        const auto* r=id<0 ? nullptr : RuleAt(*k,unsigned(id));
+        if (!r || std::strcmp(r->name,e.id)) { e.viewIndex=0; continue; }
+        auto& slot=book.slots.try_emplace(r->name).first->second;
+        if (!slot.managed) {
+            if (!slot.leases.empty()) continue; // independent legacy slot
+            p.views.push_back(&slot);
+            slot.managed=true;
+            strcpy_s(slot.state.name,r->name);
+        }
+        auto prior=[&](const Book::Slot& s)->const Book::Lease* {
+            if (!e.viewIndex || e.viewIndex>s.leases.size()) return nullptr;
+            const auto& l=s.leases[e.viewIndex-1];
+            return l.layer==e.serial ? &l : nullptr;
+        };
+        const auto* old=prior(slot);
+        const Book::Slot* donor=nullptr;
+        if (!old && from && from->Observations) {
+            const auto& slots=from->Observations->slots;
+            const auto pos=slots.find(r->name);
+            if (pos!=slots.end() && (old=prior(pos->second))) donor=&pos->second;
+        }
+        Book::Lease view{};
+        if (old) view=*old;
+        if (!old || donor) {
+            view.layer=e.serial;
+            view.order=++book.sequence;
+            view.clockFirst=view.clockCount=0;
+            if (!old) view.next=-1;
+            if (donor && !slot.written) {
+                slot.state.remaining=donor->state.remaining;
+                slot.state.evadeAt=donor->state.evadeAt;
+                slot.state.lockedUntil=donor->state.lockedUntil;
+                slot.state.unlockAt=donor->state.unlockAt;
+            }
+        }
+        view.start=e.start;
+        view.expiry=e.end;
+        YR_BLayerInfoV1 info{};
+        Inspect(u,e,info);
+        view.layers=info.state==YR_B_LIVE_LAYER;
+        if (view.layers && view.next<0) {
+            view.next=Frame;
+            slot.state.remaining=r->attempts;
+            slot.state.evadeAt=0;
+            slot.refreshed=true;
+        }
+        if (view.layers && r->struct_size>=offsetof(Def,translucent) && r->convert_owner && u.Is_Foot() && u.House) {
+            if (!book.control) {
+                book.control=std::make_unique<Book::Control>();
+                book.control->original=u.House->Fetch_Heap_ID();
+            }
+            if (!old || !old->layers) {
+                auto* invoker=LayerInvoker(e.invoker,e.sourceHouseId);
+                view.beneficiary=!r->to_neutral && invoker ? invoker->House->Fetch_Heap_ID() : -1;
+            }
+        }
+        if (slot.written==slot.leases.size()) slot.leases.push_back(view);
+        else slot.leases[slot.written]=view;
+        e.viewIndex=++slot.written;
+    }
+    if (p.views.empty()) return;
+    for (auto* slot:p.views) slot->leases.resize(slot->written);
+    book.dirty=true;
+    Refresh(u,*k);
+}
 static int Truncate(double value) {
     if (!std::isfinite(value)) return value<0 ? INT_MIN : INT_MAX;
     return int((std::clamp)(value,double(INT_MIN),double(INT_MAX)));
@@ -341,6 +471,7 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     for (auto& row:p.active) row.second=0;
     bool pending=false;
     const auto* plans=Policies::Tail<YR_AttachPlansV1>(YR_ATTACH_EFFECT_SERVICE);
+    const auto* companion=ObservationCatalog();
     const auto evaluate=[&](Instance& e) {
         const auto* r=Definition(api,e.id);
         if (!r) { p.publishLayers=true; return true; }
@@ -380,10 +511,27 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
                 changes.Add(e,YR_B_ACTIVATE_LAYER);
             }
         }
+        if (!preview && e.applied && DeathRule(*r) && u.IsActive) {
+            if (u.IsInLimbo || u.IsInTransport) pending=true;
+            else {
+                const YR::Common::Combat::Engine::Identity id(&u);
+                if (id.registration) deaths.insert_or_assign(id.id,id.registration);
+            }
+        }
         auto i=p.active.find(r->name);
         if (i==p.active.end()) i=p.active.try_emplace(r->name,0).first;
-        if (!i->second++) ++p.activeTypes;
         auto& f=p.factors;
+        if (!i->second++) {
+            ++p.activeTypes;
+            if (!f.frozen && companion && Unified(*r)) {
+                const auto* neutral=companion->rule(r->name);
+                if (neutral && Unified(*neutral)) {
+                    const auto* k=Policy();
+                    const int id=k->index(r->name);
+                    if (id>=0) if (const auto* desc=RuleAt(*k,unsigned(id))) f.frozen=desc->freeze!=0;
+                }
+            }
+        }
         f.speed=Scale(f.speed,r->speed);
         f.firepower=Scale(f.firepower,r->firepower);
         f.armor=Scale(f.armor,r->armor);
@@ -430,7 +578,11 @@ static const Book::Factors& Stats(const TechnoClass& u) noexcept {
     if (!p) return neutral;
     const auto* api=Api();
     if (!api) return neutral;
-    if (p->dirty || p->inputs.rules!=rulesEpoch || p->due<=Frame) try { Rebuild(const_cast<TechnoClass&>(u),*p,*api,0,false,true); } catch (...) { return neutral; }
+    if (p->dirty || p->inputs.rules!=rulesEpoch || p->due<=Frame ||
+        (!p->views.empty() && p->watch && p->inputs.Changed(u,p->watch,(p->watch&Power)!=0))) {
+        try { Rebuild(const_cast<TechnoClass&>(u),*p,*api,0,false,true); }
+        catch (...) { return neutral; }
+    }
     return p->factors;
 }
 static bool Has(const TechnoClass& u,const char* name) noexcept {
@@ -449,18 +601,20 @@ static bool Apply(TechnoClass& u,const char* name,int duration,TechnoClass* sour
     try {
         auto& p=Need(u);
         Rebuild(u,p,*api);
-        bool ok=Insert(p,*r,duration,source ? source->Fetch_ID() : 0,channel,0);
+        bool ok=Insert(p,*r,duration,source ? source->Fetch_ID() : 0,channel,0,nullptr,nullptr,
+            Unified(*r) && source && source->House ? source->House->Fetch_ID() : 0,
+            Unified(*r) && source ? YR_B_ORIGIN_TECHNO : 0);
         Rebuild(u,p,*api,0,true);
         return ok;
     } catch (...) { return false; }
 }
-static bool Remove(TechnoClass& u,const char* name,uint32_t channel) noexcept {
+static bool Remove(TechnoClass& u,const char* name,uint32_t channel,bool spent=false) noexcept {
     auto* api=Api();
     auto* p=Find(u);
     if (!api || !p) return false;
     try {
         Changes changes;
-        bool changed=Erase(*p,name,channel,changes);
+        bool changed=Erase(*p,name,channel,changes,spent);
         if (changed) Rebuild(u,*p,*api,0,false,false,&changes);
         return changed;
     } catch (...) { return false; }
@@ -565,13 +719,68 @@ static void Update(TechnoClass& u,unsigned event=0) noexcept {
         Rebuild(u,*p,*api,event,!event,false,&changes);
     } catch (...) {}
 }
+// Explicit Observation.* keys participate only for opted-in IDs. Their
+// regular impact comes after damage discard, just like an AE.AttachTypes
+// grant, so this hit cannot consume a newly created damage counter.
+static bool Grant(TechnoClass& u,const Def& obs,int source,int duration,int adjust,
+                  TechnoClass* attacker=nullptr,const WarheadTypeClass* wh=nullptr,HouseClass* owner=nullptr) {
+    const auto* a=Api();
+    const auto* r=a ? Definition(*a,obs.name) : nullptr;
+    if (!r || !Unified(*r)) return false;
+    auto& p=Need(u);
+    if (adjust) {
+        bool changed=false;
+        Changes changes;
+        std::erase_if(p.effects,[&](Instance& e) {
+            if (std::strcmp(e.id,r->name) || Expired(e)) return false;
+            changed=true;
+            if (e.end) {
+                if (e.end+adjust<=Frame || int64_t(e.duration)+adjust<=0) {
+                    changes.Add(e,YR_B_EXPIRE_LAYER);
+                    return true;
+                }
+                e.duration=int((std::min)(int64_t(e.duration)+adjust,int64_t(INT_MAX)));
+                e.end=e.start+e.duration;
+            }
+            return false;
+        });
+        if (changed) {
+            p.publishLayers=p.dirty=true;
+            Rebuild(u,p,*a,0,false,false,&changes);
+            return true;
+        }
+        if (!duration) duration=r->duration;
+        if (duration>0) duration=int(std::clamp<int64_t>(int64_t(duration)+adjust,0,INT_MAX));
+        if (!duration) return false;
+    }
+    const auto channel=source==-1 ? Innate : source ? Passenger : 0u;
+    const int invoker=source>0 ? source : source==-1 ? u.Fetch_ID() : attacker ? attacker->Fetch_ID() : 0;
+    if (!owner && attacker) owner=attacker->House;
+    const bool ok=Insert(p,*r,duration,invoker,channel,wh ? wh->Fetch_ID() : invoker,nullptr,nullptr,
+        owner ? owner->Fetch_ID() : 0,wh ? YR_B_ORIGIN_WARHEAD : YR_B_ORIGIN_TECHNO);
+    if (ok && channel==Passenger) Rebuild(u,p,*a);
+    return ok;
+}
 static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,int damage,HouseClass* owner=nullptr) noexcept {
     auto* api=Api();
     if (!api || !wh || !u.IsActive || u.IsInLimbo || u.Strength<=0) return;
     try {
         if (damage>0) Update(u,YR_AE_DAMAGE);
         auto* b=Bound(*api,wh->Name(),YR_AE_WARHEAD);
-        if (!b || u.IsIronCurtained()) return;
+        if (u.IsIronCurtained()) return;
+        bool observed=false;
+        if (const auto* k=ObservationCatalog(); k && k->enabled()) {
+            const auto* policy=Policy();
+            const auto* s=Source(*policy,wh->Name(),true);
+            if (s && s->attach.ids) for (uint32_t i=0;i<s->attach.count;++i) {
+                const auto* def=RuleAt(*policy,s->attach.ids[i]);
+                if (def && k->rule(def->name)) observed|=Grant(u,*def,0,s->duration,s->adjust,source,wh,owner);
+            }
+        }
+        if (!b) {
+            if (auto* p=Find(u); p && p->dirty && observed) Rebuild(u,*p,*api,0,true);
+            return;
+        }
         Changes changes;
         if (auto* p=Find(u); p && b->remove.items)
             for (uint32_t i=0;i<b->remove.count;++i) Erase(*p,b->remove.items[i].name,0,changes);
@@ -612,7 +821,7 @@ static void Passengers(TechnoClass& u) noexcept {
         Changes changes;
         if (auto* p=Find(u)) {
             auto n=std::erase_if(p->effects,[&](const Instance& e){
-                if (e.channel!=Passenger || aboard.contains(e.invoker)) return false;
+                if (e.channel!=Passenger || (e.invoker ? aboard.contains(e.invoker) : !aboard.empty())) return false;
                 changes.Add(e,YR_B_REMOVE_LAYER);
                 return true;
             });

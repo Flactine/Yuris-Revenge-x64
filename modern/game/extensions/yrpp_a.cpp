@@ -29,6 +29,7 @@
 #include "rules_session.h"
 #include "map_rules.h"
 #include "techno_ref.h"
+#include "control_session.h"
 #include "game/common_sync.h"
 #include "game/common_counts.h"
 #include <algorithm>
@@ -404,10 +405,25 @@ void AnimationPlacement(const AnimClass& effect) noexcept {
     if (!Map.Is_Valid(id)) return;
     const auto generation=N::Scenario().generation;
     const auto* house=effect.Owner;
-    const YR_AnimationEndV1 event{sizeof(event),effect.Fetch_ID(),effect.Type->Fetch_Heap_ID(),
+    YR_AnimationOriginV1 facts{};
+    auto& event=facts.base;
+    event={sizeof(event),effect.Fetch_ID(),effect.Type->Fetch_Heap_ID(),
         N::Scenario().frame,pos.X,pos.Y,pos.Z,
         {generation,house ? int(house->HeapID) : -1,house ? house->Fetch_ID() : -1},
         effect.AnimationInvoker ? TechnoRefs::Make(*effect.AnimationInvoker) : YR_TechnoRefV1{}};
+    // New placement semantics require matching simulation capability. Keep
+    // the original prefix for synchronized sessions and recorded games.
+    const auto* settings=YR::Spawn::Current();
+    if (OfflineSession() && !YR::Spawn::Replay::Playing() && (!settings || !settings->recordReplay)) {
+        event.struct_size=sizeof(facts);
+        facts.flags=YR_ANIM_CAN_RANDOM;
+        const auto* origin=effect.AnimationInvoker ? effect.AnimationInvoker->House : nullptr;
+        if (origin && unsigned(origin->HeapID)<unsigned(Houses.Count()) &&
+            Houses[origin->HeapID]==origin && !origin->IsDefeated && event.invoker.registration) {
+            facts.invoker_house={generation,int(origin->HeapID),origin->Fetch_ID()};
+            facts.flags|=YR_ANIM_INVOKER;
+        }
+    }
     const auto center=Map[id].Center_Coord();
     const int deck=Map[id].IsBridgeTraversable && pos.Z>=center.Z+BRIDGE_CELL_HEIGHT*LEVEL_LEPTON_H;
     for (const auto& [key,s]:hub.slots) if (s.plan) {
@@ -418,7 +434,16 @@ void AnimationPlacement(const AnimClass& effect) noexcept {
             if (s.plan(s.api.user,&event,&request)!=1) continue;
         }
         YR_TechnoRefV1 out{};
-        const int result=PlaceFromAnimation(request,&out);
+        // Snapshot source membership before placement. Unlimbo can trigger
+        // callbacks that invalidate either the animation or its invoker.
+        if (effect.AnimationInvoker) Control::PlanSpawn(effect,effect.AnimationInvoker,request.owner.slot);
+        const int result=request.facing==YR_ANIM_RANDOM_FACING && !(facts.flags&YR_ANIM_CAN_RANDOM)
+            ? YR_SIM_BAD_ARGUMENT : PlaceFromAnimation(request,&out);
+        if (result==1) {
+            const TechnoClass* placed{};
+            if (TechnoRefs::ResolveRef(&out,YR_TECHNO_ANY_TYPE,placed)==YR_TECHNO_OK && placed)
+                Control::SpawnPlaced(event.instance,*placed);
+        }
         ReadOnlyScope guard;
         s.receipt(s.api.user,&event,result,&out);
         return;

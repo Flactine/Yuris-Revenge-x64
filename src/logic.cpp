@@ -137,6 +137,7 @@ bool FUN_0053A120(void);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_spawn.h"
+#include "game/extensions/ordered_layers.h"
 #include "game/extensions/heading.h"
 #include "game/extensions/rule_views.h"
 namespace {
@@ -379,6 +380,7 @@ void LogicClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Objects();
+	GameExtensions::LayerOrder::FinishDeaths();
 #else
 	for (index = 0; index < Count(); index++) {
 		(*this)[index]->AI();

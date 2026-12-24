@@ -8,6 +8,8 @@ int CommandAttach(TechnoClass&,TechnoClass*,const YR_EffectItemV1*,uint32_t) noe
 int CommandDetach(TechnoClass&,bool,const char* const*,uint32_t) noexcept;
 int CommandTransfer(TechnoClass&,TechnoClass&) noexcept;
 int ActivePhobosTypes(const TechnoClass&) noexcept;
+bool UnifiedEffect(const char* id) noexcept;
+bool CanGrantEffect(const char* id,int duration) noexcept;
 // Host-only. 0 uses the configured duration, negative lasts indefinitely.
 // A zero removal channel selects all non-passenger sources by effect ID.
 bool ApplyPhobosEffect(TechnoClass&,const char* id,int duration=0,TechnoClass* source=nullptr,uint32_t channel=0) noexcept;

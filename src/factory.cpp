@@ -28,6 +28,7 @@ struct LineRetirement {
 #include "game/engine_production.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/counter_runtime.h"
+#include "game/extensions/control_session.h"
 #include "game/extensions/site.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/unit_runtime.h"
@@ -1011,6 +1012,7 @@ Delivery Orders::Deliver(FactoryClass &f)
             kind = type->PowersUpBuilding[0] || GameExtensions::Units::Universal(type->Name())
                 ? Delivery::Upgrade : Delivery::Building;
         }
+        if (kind==Delivery::Mobile) GameExtensions::Control::Produced(*f.Object,f.House);
         if (GameExtensions::Counters::Active(YR_CT_PRODUCED) && f.Object->Techno_Type_Class())
             GameExtensions::Counters::Run(YR_CT_PRODUCED,f.House,f.Object->Techno_Type_Class()->Name(),f.Object,nullptr,1);
         if (!f.ModuleProvider && f.House && (!Rule->AllowParallelAIQueues || !f.House->Is_Human_Player())) f.House->Release_AI_Production(&f);

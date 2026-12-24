@@ -37,6 +37,22 @@ typedef struct YR_AttachTransferRuleV1 {
     const char* const* allow;
     const char* const* deny;
 } YR_AttachTransferRuleV1;
+// Optional offline ABI 1 rule tail, valid for this synchronous query only.
+// Zero keeps an ordinary effect. Animation IDs are borrowed, never retained.
+enum { YR_AE_DEATH_KILL=1, YR_AE_DEATH_VANISH=2, YR_AE_DEATH_SELL=3 };
+typedef struct YR_AttachDeathRuleV1 {
+    YR_AttachTransferRuleV1 prefix;
+    uint32_t behavior, animation_count;
+    const char* const* animations;
+} YR_AttachDeathRuleV1;
+// Only definitions explicitly registered in [AETypes] carry this ABI 1
+// tail. A coincident legacy ID is not a request to combine providers.
+// Initial delay is applied once, before the shared duration starts.
+typedef struct YR_AttachUnifiedRuleV1 {
+    YR_AttachDeathRuleV1 prefix;
+    uint32_t unified;
+    int32_t initial;
+} YR_AttachUnifiedRuleV1;
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;
@@ -59,6 +75,13 @@ typedef struct YR_AttachEffectV1 {
     const YR_AttachBindingV1* (__cdecl *binding)(const char* id,uint32_t kind);
     uint32_t (__cdecl *enabled)(void);
 } YR_AttachEffectV1;
+// Optional offline companion catalog. Same contracts and lifetime as
+// YR_AttachEffectV1. Supplies neutral factors for a standalone observation
+// provider. Only shared IDs are returned. Never bind the two DLLs directly.
+#define YR_OBSERVATION_LAYERS_SERVICE "yr.ae.observation"
+typedef struct YR_ObservationLayersV1 {
+    YR_AttachEffectV1 base;
+} YR_ObservationLayersV1;
 // Optional ABI 1 tail. Pure, synchronous, borrowed for one call. The host
 // still enforces capacity and protects leases belonging to other passengers.
 typedef struct YR_AttachPlansV1 {

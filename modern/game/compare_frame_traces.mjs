@@ -18,7 +18,7 @@ const footer = linePattern('E', hex64);
 
 // Keep only a read buffer and the current frame in memory. A writer record
 // always ends with a newline, including the footer that completes a frame.
-async function* readLines(path) {
+async function* readLines(path, maxTail = 128) {
     let tail = '';
     let lineNumber = 0;
     for await (const chunk of createReadStream(path, { encoding: 'utf8' })) {
@@ -28,7 +28,7 @@ async function* readLines(path) {
             ++lineNumber;
             yield line.endsWith('\r') ? line.slice(0, -1) : line;
         }
-        if (tail.length > 128) throw new Error(`${path}:${lineNumber + 1}: trace record too long`);
+        if (tail.length > maxTail) throw new Error(`${path}:${lineNumber + 1}: trace record too long`);
     }
     if (tail) throw new Error(`${path}:${lineNumber + 1}: incomplete trace record`);
 }
@@ -115,6 +115,36 @@ function changedFrame(expected, actual) {
     return undefined;
 }
 
+// A live skirmish can accept a local order between two simulation ticks.
+// Compare only movement requests here. The normal frame check stays strict.
+async function* moves(path) {
+    const pattern = linePattern('move-request', count, integer, integer, integer);
+    for await (const line of readLines(path, 4096)) {
+        if (!line.startsWith('move-request')) continue;
+        if (!pattern.test(line)) throw new Error('invalid move-request in ' + path);
+        yield line;
+    }
+}
+
+async function compareMoves(expectedPath, actualPath) {
+    const left = moves(expectedPath);
+    const right = moves(actualPath);
+    try {
+        for (let i = 0; ; ++i) {
+            const [a, b] = await Promise.all([left.next(), right.next()]);
+            if (a.value !== b.value) {
+                return `move request ${i + 1}: expected ${a.value ?? 'end'}, actual ${b.value ?? 'end'}`;
+            }
+            if (a.done) {
+                console.log('MATCH: ' + i + ' recorded move requests');
+                return undefined;
+            }
+        }
+    } finally {
+        await Promise.all([left.return(), right.return()]);
+    }
+}
+
 async function compare(expectedPath, actualPath, limit, summary) {
     const expected = new TraceReader(expectedPath, summary);
     const actual = new TraceReader(actualPath, summary);
@@ -142,15 +172,15 @@ async function compare(expectedPath, actualPath, limit, summary) {
 
 try {
     const { values, positionals } = parseArgs({
-        options: { frames: { type: 'string' }, summary: { type: 'boolean' } },
+        options: { frames: { type: 'string' }, summary: { type: 'boolean' }, moves: { type: 'boolean' } },
         allowPositionals: true,
     });
     const limit = values.frames === undefined ? undefined : Number(values.frames);
     const validLimit = limit === undefined || (Number.isSafeInteger(limit) && /^[1-9][0-9]*$/.test(values.frames));
-    if (positionals.length !== 2 || !validLimit) {
-        throw new Error('usage: node compare_frame_traces.mjs [--frames N] [--summary] expected.trace actual.trace');
+    if (positionals.length !== 2 || !validLimit || (values.moves && (limit !== undefined || values.summary))) {
+        throw new Error('usage: node compare_frame_traces.mjs [--frames N] [--summary] expected.trace actual.trace | --moves expected.effects actual.effects');
     }
-    const difference = await compare(...positionals, limit, values.summary);
+    const difference = values.moves ? await compareMoves(...positionals) : await compare(...positionals, limit, values.summary);
     if (difference) {
         console.error(`DIFFER: ${difference}`);
         process.exitCode = 1;

@@ -17,6 +17,7 @@
 #endif
 #include "game/frame_cost.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/tooltip_ui.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/group_order.h"
@@ -3640,6 +3641,9 @@ char const * DisplayClass::Help_Text(int id)
 
 	if (object != NULL) {
 		wchar_t const * text = object->Full_Name();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (techno) text=GameExtensions::Tips::CargoText(*techno,text);
+#endif
 		if (techno != NULL) return((char const *)text);
 		return((char const *)(*this)[cell].Tiberium_Name());
 	}

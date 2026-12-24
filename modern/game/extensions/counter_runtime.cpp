@@ -428,12 +428,7 @@ int32_t __cdecl awardEffect(void* raw,const char* id,int32_t duration,uint32_t m
     const char* const* types,uint32_t count) {
     const auto& c=*static_cast<Context*>(raw);
     if (!valid(id) || !c.house || c.house->IsDefeated || duration<0 || count>256 || (count && !types)) return 0;
-    const auto* api=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
-    if (!api || !api->enabled || !api->enabled() || !api->rule || !api->bind || !api->binding ||
-        !api->begin || !api->reset) return 0;
-    const auto* rule=api->rule(id);
-    if (!rule || rule->struct_size<sizeof(*rule) || !valid(rule->name) ||
-        !rule->limit || (!rule->duration && !duration)) return 0;
+    if (!CanGrantEffect(id,duration)) return 0;
     if (mode==YR_AWARD_CHECK) return 1;
     if (c.readonly) return 0;
     // The caller sorts the whitelist once at binding. Production tests only

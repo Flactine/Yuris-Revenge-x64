@@ -55,6 +55,22 @@ typedef struct YR_AchievementMetricV1 {
     YR_AchievementSpawnV1 base;
     int32_t (__cdecl *spawn_metric)(YR_SpawnMetricV1* out,uint32_t capacity);
 } YR_AchievementMetricV1;
+// Optional local observations. No game object or DLL pointer crosses the ABI.
+// A product or defeated object has a stable positive ID within this match.
+// A buff sample is a per-object count, never a global sum. Strings and event
+// data are borrowed only for the duration of the call on the game thread.
+enum { YR_CHALLENGE_TANK=1, YR_CHALLENGE_WING=2, YR_CHALLENGE_HERO=4, YR_CHALLENGE_BUFFS=8 };
+typedef struct YR_ChallengeEventV1 {
+    uint32_t struct_size, kind, match[4];
+    int32_t identity, value;
+    const char *type, *description;
+} YR_ChallengeEventV1;
+typedef struct YR_AchievementBattleV1 {
+    YR_AchievementMetricV1 base;
+    uint32_t (__cdecl *challenge_mask)(void);
+    // 1 accepted (including a replayed receipt), 0 ineligible, -1 write failed.
+    int32_t (__cdecl *challenge)(const YR_ChallengeEventV1*);
+} YR_AchievementBattleV1;
 #ifdef __cplusplus
 namespace YRpp::Client {
 inline YR_SpawnMetricV1 SpawnMetric(const YR_AchievementMetricV1* api,YR_SpawnMetricV1 fallback) {

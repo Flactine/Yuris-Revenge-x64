@@ -357,6 +357,18 @@ static const YR_AttachEffectV1* AttachAPI() {
     const auto* api=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
     return api && api->reset && api->begin && api->bind && api->rule && api->binding && api->enabled ? api : nullptr;
 }
+static const YR_AttachEffectV1* ObservationCatalog() {
+    const auto* table=Policies::Tail<YR_ObservationLayersV1>(YR_OBSERVATION_LAYERS_SERVICE);
+    const auto* a=table ? &table->base : nullptr;
+    return a && a->reset && a->begin && a->bind && a->enabled && a->rule && a->binding ? a : nullptr;
+}
+static void BindEffects(const YR_SidebarConfigV2& config,const char* id,unsigned kind) {
+    const auto* full=AttachAPI();
+    if (full && full->enabled()) full->bind(&config,HasEntry,id,kind);
+    // Older providers may support only the original registry.
+    if (const auto* a=ObservationCatalog(); a && a->enabled() &&
+        (!full || !full->enabled() || !full->binding(id,kind))) a->bind(&config,HasEntry,id,kind);
+}
 static const YR_InterceptorV1* Interceptors() {
     auto* a=Lookup<YR_InterceptorV1>(YR_INTERCEPTOR_SERVICE,1);
     return a && a->reset && a->configure && a->weapon ? a : nullptr;
@@ -375,7 +387,7 @@ static bool HaveTypeRules() {
         p && p->base.base.semantics==1 && p->base.base.configure && p->proxy) return true;
     if (const auto* p=Lookup<YR_EnvironmentV1>(YR_ENVIRONMENT_SERVICE,1);
         p && p->begin && p->bind && p->mix && p->trace) return true;
-    if (AttachAPI() || Shield::Api()) return true;
+    if (AttachAPI() || ObservationCatalog() || Shield::Api()) return true;
     return CounterApi() || TechnoPolicy::Available() || (Providers() && Adjacency()) || Gate() || Crew() || Engineer() || Speed() || Recruitment() ||
         QueuePolicy() || Refunds() || Income() || Reactor() || DispatchService() || Sites();
 }
@@ -497,6 +509,7 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     if (auto* gate = Gate(); gate && gate->reset) gate->reset(gate->state);
     revision = GameModule().ServiceRevision();
     if (const auto* effects=AttachAPI()) effects->begin(&config,HasEntry,VisitSection<true>);
+    if (const auto* effects=ObservationCatalog()) effects->begin(&config,HasEntry,VisitSection<true>);
     if (auto* a=Interceptors()) a->reset();
     if (const auto* counters=CounterApi()) counters->begin(&config,HasEntry,VisitSection<true>);
     Environment::Begin(config,HasEntry,VisitSection<true>);
@@ -534,7 +547,7 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
         return;
     }
     TechnoRefs::BindType(config,type);
-    if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(&config,HasEntry,type.Name(),YR_AE_UNIT);
+    BindEffects(config,type.Name(),YR_AE_UNIT);
     if (auto* a=Interceptors()) a->configure(&config,type.Name(),HasEntry);
     if (siteEnabled && type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
         Sites()->configure(&config,HasEntry,FindBuilding,0,type.Fetch_Heap_ID(),type.Name());
@@ -612,7 +625,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         if (counterRevision) { CounterSection(*view,name); return; }
         RuleViews::BindImpact(*view,name);
         Shield::Warhead(*view,name);
-        if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(view,HasEntry,name,YR_AE_WARHEAD);
+        BindEffects(*view,name,YR_AE_WARHEAD);
         if (const auto* api=Directional::Service()) api->warhead(view,name);
         if (const auto* api=Units::Policy();api && api->warhead) api->warhead(view,name);
         Environment::Bind(*view,HasEntry,name);
@@ -628,7 +641,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         Sea::Weapon(*view,name,index);
         Phase3Rules::Weapon(*view,HasEntry,name,index);
         RuleViews::BindWeapon(*view,name,index);
-        if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(view,HasEntry,name,YR_AE_WEAPON);
+        BindEffects(*view,name,YR_AE_WEAPON);
         Environment::Bind(*view,HasEntry,name);
         if (const auto* api=Units::Policy(); api && api->weapon) api->weapon(view,name,range);
         const bool indexWeapon=WeaponPolicy::Service() || CounterApi();
@@ -636,7 +649,8 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
     };
     const auto* effects=revision ? AttachAPI() : nullptr;
-    const bool attachEnabled=effects && effects->enabled();
+    const auto* neutral=revision ? ObservationCatalog() : nullptr;
+    const bool attachEnabled=(effects && effects->enabled()) || (neutral && neutral->enabled());
     TechnoPolicy::ConfigureWarheads(config,unit || weapon || counters || attachEnabled || Shield::enabled || RuleViews::HaveImpacts() || (revision && Directional::Service()) ? warhead : nullptr);
     TechnoPolicy::ConfigureWeapons(config,unit || weapon || counters || attachEnabled || RuleViews::HaveWeapons() || Phase3Rules::HasBeam() ? bind : nullptr);
     if (counters) {
@@ -695,6 +709,7 @@ void EndRules() {
     revision = 0;
     TechnoRefs::ClearTypes();
     if (auto* effects=AttachAPI()) effects->reset();
+    if (auto* effects=ObservationCatalog()) effects->reset();
     if (auto* a=Interceptors()) a->reset();
     aliases = false;
     if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);

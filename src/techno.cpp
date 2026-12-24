@@ -218,6 +218,8 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "game/extensions/yrpp_b3_slots.inc"
 #include "game/extensions/yrpp_b3_combat.inc"
 #include "game/frame_trace.h"
+#include "game/extensions/tooltip_ui.h"
+#include "game/extensions/control_session.h"
 #include "game/extensions/observation_runtime.inc"
 namespace GameExtensions::Battle {
 int TemporalStep(const TechnoClass& source,const TechnoClass& t,const WeaponTypeClass& weapon,
@@ -5259,6 +5261,9 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameTrace::effectEvents && target && target!=TarCom && RTTI==RTTI_UNIT)
+		std::fprintf(GameTrace::effectEvents,"aim %d %d %d %d %d\n",Frame,Fetch_ID(),target->Fetch_ID(),
+			int(CurrentMission),int(TargetingTimer.Value()));
 	if (TarCom && TarCom!=target) GameExtensions::Battle::PreFire::Retarget(*this);
 #endif
 	TarCom = target;
@@ -5782,10 +5787,10 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	if (BurstIndex>0 && !independent && !reflected && GameExtensions::Battle::Enabled(YR_B_BURST_CONTROL) &&
 		GameExtensions::Battle::RecountBurst(*this,weapon,which,Effects.ROF*GameExtensions::Obs::PAE::Stats(*this).rof))
 		return nullptr;
+	if (RTTI==RTTI_UNIT && !GameExtensions::Obs::Charging(*this,YR_CHARGE_PREPARE,target,weapon)) return nullptr;
 	if (GameExtensions::Battle::Enabled(YR_B_PRE_FIRE) && !independent && !reflected &&
 		!GameExtensions::Battle::PreFire::Launch::Checked(*this,target,which) &&
 		GameExtensions::Battle::PreFire::Gate(*this,target,which,3)) return nullptr;
-	if (RTTI==RTTI_UNIT && !GameExtensions::Obs::Charging(*this,YR_CHARGE_PREPARE,target,weapon)) return nullptr;
 #endif
 
 	if (weapon->Suicide) {
@@ -6583,6 +6588,11 @@ bool TechnoClass::Player_Assign_Mission(MissionType order, AbstractClass * targe
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (RTTI==RTTI_UNIT && static_cast<UnitClass*>(this)->VerifiedLanding &&
 		(CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD) && GameExtensions::RulesActive()) return false;
+	if (GameTrace::effectEvents && order==MISSION_MOVE && RTTI==RTTI_UNIT &&
+		destination && destination->Fetch_RTTI()==RTTI_CELL) {
+		const auto cell=static_cast<CellClass*>(destination)->Fetch_CellID();
+		std::fprintf(GameTrace::effectEvents,"move-request %d %d %d %d\n",Frame,Fetch_ID(),cell.X,cell.Y);
+	}
 	if (House==PlayerPtr && Is_Foot() && (order==MISSION_MOVE || order==MISSION_ATTACK ||
 		order==MISSION_ATTACK_MOVE || order==MISSION_GUARD || order==MISSION_UNLOAD ||
 		order==MISSION_ENTER || order==MISSION_GUARD_AREA)) {
@@ -8455,6 +8465,7 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 				const int value = events->price_experience(&input);
 				if (value >= 0) experience = value;
 			}
+			if (!alliedKill) GameExtensions::Control::EnemyKilled(*this,*destroyer);
 			const bool reportKill=GameExtensions::Counters::Active(YR_CT_KILL) &&
 				(!alliedKill || GameExtensions::Battle::UnitRule(YR_B_RULE_COUNTER_EVENT,*this,destroyer,0,0,1,2));
 			if (GameTrace::effectEvents)

@@ -908,6 +908,14 @@ void TechnoTypeClass::Read_Gunner_Modes(CCINIClass const &ini)
 	const int multi=GameExtensions::B3::Early(ini,section,before,YR_PLAN_MULTI_WEAPON);
 	NumberedWeapons=multi<0 ? ini.Get_Bool(section,"MultiWeapon",before) : multi!=0;
 	const bool numbered=NumberedWeapons || TurretCount>0;
+	// TPoint3D's default constructor leaves its coordinates untouched.
+	// A missing WeaponNFLH must never inherit stack data on a mode change.
+	const auto clearSlot=[](YRWeaponDataStruct& slot) {
+		slot.Weapon=nullptr;
+		slot.FireFLH=Point3D(0,0,0);
+		slot.BarrelLength=slot.BarrelThickness=0;
+		slot.TurretLocked=false;
+	};
 	// A mode transition changes the meaning of the first two slots. On
 	// shrink retire the discarded inline tail too, so later growth cannot
 	// resurrect a stale weapon or FLH. Only affected slots at layer load;
@@ -917,19 +925,25 @@ void TechnoTypeClass::Read_Gunner_Modes(CCINIClass const &ini)
 		const int end=reset && WeaponCount<2 ? 2 : WeaponCount;
 		for (int i=reset ? 0 : size;i<end;++i) {
 			if (i<INLINE_WEAPONS) {
-				Weapons[i]=YRWeaponDataStruct{};
-				EliteWeapons[i]=YRWeaponDataStruct{};
+				clearSlot(Weapons[i]);
+				clearSlot(EliteWeapons[i]);
 			} else if (GunnerModes) {
-				GunnerModes[i].Normal=YRWeaponDataStruct{};
-				GunnerModes[i].Elite=YRWeaponDataStruct{};
+				clearSlot(GunnerModes[i].Normal);
+				clearSlot(GunnerModes[i].Elite);
 			}
 		}
 	}
 	if (size != WeaponCount || (size && !GunnerModes)) {
 		auto *next = size ? new GunnerMode[size] : nullptr;
-		if (GunnerModes && size) {
-			const int common = size < WeaponCount ? size : WeaponCount;
-			for (int i = 0; i < common; ++i) next[i] = GunnerModes[i];
+		// Only when the configured count changes. Copy the retained prefix
+		// and initialize the new tail in the same pass, never during a shot.
+		const int common=GunnerModes ? (size < WeaponCount ? size : WeaponCount) : 0;
+		for (int i=0;i<size;++i) {
+			if (i<common) next[i]=GunnerModes[i];
+			else {
+				clearSlot(next[i].Normal);
+				clearSlot(next[i].Elite);
+			}
 		}
 		delete[] GunnerModes;
 		GunnerModes = next;

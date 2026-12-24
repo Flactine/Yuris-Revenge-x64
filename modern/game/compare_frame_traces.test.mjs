@@ -119,3 +119,17 @@ test('rejects unreadable, empty, malformed and truncated inputs', () => {
         assert.match(result.output, message);
     }
 });
+
+test('move requests distinguish frame, actor and destination without comparing unrelated effects', () => {
+    const first = 'move-request 75 1040422 63 70\n';
+    const later = 'move-request 216 1040422 61 67\n';
+    assert.equal(run('aim 45 7 8 5 27\n' + first, first.replace('\n', '\r\n'), '--moves').status, 0);
+    assert.equal(run('aim 45 7 8 5 27\n', '', '--moves').status, 0);
+    for (const change of [later, first.replace('422', '420'), first.replace('70', '71'), '', first + later]) {
+        const result = run(first, change, '--moves');
+        assert.equal(result.status, 1);
+        assert.match(result.output, /DIFFER: move request/);
+    }
+    assert.equal(run(first, 'move-request 75\n', '--moves').status, 2);
+    assert.equal(run(first, first, '--moves', '--frames', '1').status, 2);
+});

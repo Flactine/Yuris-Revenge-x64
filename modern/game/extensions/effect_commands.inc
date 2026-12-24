@@ -369,8 +369,9 @@ int CommandTransfer(TechnoClass& from,TechnoClass& to) noexcept
             e.instance=int(total-amount);
             Battle::Reduce(e,0,0);
         }
+        // Import clock state by serial before compacting the donor views.
+        PublishLayers(to,destination,&from);
         PublishLayers(from,*source);
-        PublishLayers(to,destination);
         return int(amount);
     } catch (...) { return -1; }
 }

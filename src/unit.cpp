@@ -1351,6 +1351,13 @@ void UnitClass::Firing_AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				{
+					// Voxel units have no SHP firing sequence. Use the common shot
+					// path so ChargeBody completes before DelayedFire starts. An
+					// early gate here would restart the delay on every prepare tick.
+					if (Class->IsVoxel) {
+						GameExtensions::TechnoPolicy::FireBurstNoDelay(*this, TarCom, primary);
+						break;
+					}
 					if (GameExtensions::Battle::PreFire::Gate(*this,TarCom,primary,1)) return;
 					const GameExtensions::Battle::PreFire::Launch checked(*this,primary);
 					if (!GameExtensions::Battle::VehicleSequence(*this,primary))

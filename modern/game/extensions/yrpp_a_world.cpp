@@ -533,11 +533,12 @@ bool LegalSite(const BuildingTypeClass* site,HouseClass* h,Point p,const CellCla
     }
     return site->Legal_Placement(tile->CellID,h);
 }
-int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out) {
+int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false) {
     if (!request || request->struct_size<sizeof(*request)) return YR_SIM_BAD_ARGUMENT;
     const auto [size,facing,type,owner,p,dx,dy,hp]=*request;
     if (dx< -128 || dx>127 || dy< -128 || dy>127 || hp<0) return YR_SIM_BAD_ARGUMENT;
-    if (!out || facing>255 || unsigned(owner.slot)>=unsigned(Houses.Count())) return YR_SIM_BAD_ARGUMENT;
+    const bool roll=animation && facing==YR_ANIM_RANDOM_FACING;
+    if (!out || (!roll && facing>255) || unsigned(owner.slot)>=unsigned(Houses.Count())) return YR_SIM_BAD_ARGUMENT;
     auto* t=Type(type);
     auto* h=Houses[owner.slot];
     if (!t || owner.generation!=type.generation || !h || h->Fetch_ID()!=owner.id || h->IsDefeated) return YR_SIM_EXPIRED;
@@ -575,7 +576,10 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out) {
         return YR_SIM_REJECTED;
     }
     obj->QueueMission(MISSION_GUARD,false);
-    const bool placed=obj->Unlimbo(pos,static_cast<Dir256>(facing));
+    // Only the authorized animation path can draw, once, after validation
+    // and occupancy checks. Normal place/spawn and wrecks require a facing.
+    const auto direction=roll ? Random_Pick(0,255) : int(facing);
+    const bool placed=obj->Unlimbo(pos,static_cast<Dir256>(direction));
     if (Actor(&ref)!=obj) {
         if (Actor(&ref,true)==obj) obj->Delete_Me();
         return placed ? YR_SIM_EXPIRED : YR_SIM_REJECTED;
@@ -1084,7 +1088,7 @@ const YR_SpaceV1* SpaceService() noexcept {
 int32_t PlaceFromAnimation(const YR_PlacementV1& request,YR_TechnoRefV1* out) noexcept {
     if (!Available() || !Active() || ReadOnlyScope::Active() ||
         N::Scenario().phase!=N::Phase::Running) return YR_SIM_DENIED;
-    return PlaceChecked(&request,out);
+    return PlaceChecked(&request,out,true);
 }
 int32_t PlaceWreck(const YR_PlacementV1& request, YR_TechnoRefV1* out) noexcept {
     if (!out) return YR_SIM_BAD_ARGUMENT;

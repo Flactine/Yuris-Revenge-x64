@@ -251,35 +251,12 @@ void DeathOwner(TechnoClass& actor,HouseClass* next) {
         actor.AutoDeathSince=-2;
     }
 }
-bool DeathTick(TechnoClass& actor) {
-    // Reentrant capture or conversion during Sell/Take_Damage must not
-    // re-arm the same removal before the original callback returns.
-    if (Death::types.empty() || actor.AutoDeathSince==-3 || !actor.IsActive || !actor.House || actor.Strength<=0 ||
-        actor.DestructionSettled || !RulesActive()) return false;
-    auto* type=actor.Techno_Type_Class();
-    auto it=Death::types.find(type);
-    if (it==Death::types.end()) {
-        if (actor.AutoDeathType!=-1) actor.AutoDeathSince=actor.AutoDeathType=-1;
-        return false;
-    }
-    auto& r=it->second;
-    const bool hidden=actor.IsInLimbo;
-    if (hidden && !(r.external ? r.externalLimbo : r.limbo)) return false;
-    const int key=Death::Key(*type);
-    if (actor.AutoDeathType!=key || actor.AutoDeathSince==-1) {
-        actor.AutoDeathType=key;
-        actor.AutoDeathSince=Frame;
-    }
-    const int intent=r.external ? Death::Decide(r,actor,nullptr) : -1;
-    if (intent==0) return false;
-    if (intent<0 && (!r.legacy || (hidden && !r.limbo))) return false;
-    if (intent<0 && actor.AutoDeathSince!=-2 && !(r.ammo && type->MaxAmmo>0 && actor.Ammo<=0) &&
-        !(r.delay>0 && unsigned(Frame)-unsigned(actor.AutoDeathSince)>=unsigned(r.delay)) &&
-        !Death::OwnerTest(r,*actor.House)) return false;
-
+// The caller has resolved the rule. Never borrow DLL data across a
+// sale, damage notification, animation constructor or object deletion.
+static bool ExecuteDeath(TechnoClass& actor,bool hidden,Death::Action action,int animation,
+                         const std::vector<int>* choices,int retrySince) {
     using YR::Common::Combat::Engine::Identity;
     const Identity self(&actor);
-    const auto action=intent>0 ? Death::Action(intent-1) : r.action;
     actor.AutoDeathSince=-3;
     if (!hidden && action==Death::Action::Sell && actor.Fetch_RTTI()==RTTI_BUILDING &&
         static_cast<BuildingClass&>(actor).HasBuildupData) {
@@ -287,18 +264,19 @@ bool DeathTick(TechnoClass& actor) {
             actor.Sell_Back(1);
         if (!self.Matches(&actor)) return true;
         if (actor.CurrentMission==MISSION_DECONSTRUCTION || actor.MissionQueue==MISSION_DECONSTRUCTION) return false;
-        // A building may temporarily refuse a sale (active wall or raid).
-        actor.AutoDeathSince=-2;
+        // Keep the independent type timer when only an effect requested this sale.
+        actor.AutoDeathSince=retrySince;
         return false;
     }
     if (!hidden && action!=Death::Action::Vanish && Rule && Rule->C4Warhead) {
         int damage=actor.Strength;
         const auto result=actor.Take_Damage(damage,0,Rule->C4Warhead,nullptr,true,false,nullptr);
-        if (result!=RESULT_DESTROYED && self.Matches(&actor) && actor.Strength>0) actor.AutoDeathSince=-2;
+        if (result!=RESULT_DESTROYED && self.Matches(&actor) && actor.Strength>0) actor.AutoDeathSince=retrySince;
         return true;
     }
-    if (!hidden && (intent>0 ? r.animation>=0 : !r.animations.empty())) {
-        const int i=intent>0 ? r.animation : r.animations[Random_Pick(0,int(r.animations.size())-1)];
+    // Preserve the type rule's random draw only on the original vanish path.
+    if (!hidden && (animation>=0 || (choices && !choices->empty()))) {
+        const int i=animation>=0 ? animation : (*choices)[Random_Pick(0,int(choices->size())-1)];
         auto* owner=actor.House;
         if (unsigned(i)<unsigned(AnimTypes.Count()) && AnimTypes[i])
             if (auto* anim=new AnimClass(AnimTypes[i],actor.Center_Coord())) anim->Owner=owner;
@@ -341,6 +319,51 @@ bool DeathTick(TechnoClass& actor) {
     actor.RegisterDestruction(nullptr);
     if (self.Matches(&actor) && actor.IsActive) actor.Delete_Me();
     return true;
+}
+void EffectDeath(TechnoClass& actor,uint32_t behavior,const char* const* art,uint32_t count) {
+    if (!RulesActive() || actor.AutoDeathSince==-3 || !actor.House || !actor.IsActive ||
+        actor.IsInLimbo || actor.IsInTransport || actor.DestructionSettled || actor.Strength<=0 ||
+        behavior<YR_AE_DEATH_KILL || behavior>YR_AE_DEATH_SELL) return;
+    const auto action=behavior==YR_AE_DEATH_VANISH ? Death::Action::Vanish :
+        behavior==YR_AE_DEATH_SELL ? Death::Action::Sell : Death::Action::Kill;
+    int animation=-1;
+    if (action==Death::Action::Vanish && count && art) {
+        const auto* name=art[count==1 ? 0 : Random_Pick(0,int(count)-1)];
+        if (name && *name) animation=int(AnimTypeClass::From_Name(name));
+    }
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"effect-death %d %d %u %d\n",Frame,actor.Fetch_ID(),behavior,animation);
+    ExecuteDeath(actor,false,action,animation,nullptr,actor.AutoDeathSince);
+}
+bool DeathTick(TechnoClass& actor) {
+    // Reentrant capture or conversion during Sell/Take_Damage must not
+    // re-arm the same removal before the original callback returns.
+    if (Death::types.empty() || actor.AutoDeathSince==-3 || !actor.IsActive || !actor.House || actor.Strength<=0 ||
+        actor.DestructionSettled || !RulesActive()) return false;
+    auto* type=actor.Techno_Type_Class();
+    auto it=Death::types.find(type);
+    if (it==Death::types.end()) {
+        if (actor.AutoDeathType!=-1) actor.AutoDeathSince=actor.AutoDeathType=-1;
+        return false;
+    }
+    auto& r=it->second;
+    const bool hidden=actor.IsInLimbo;
+    if (hidden && !(r.external ? r.externalLimbo : r.limbo)) return false;
+    const int key=Death::Key(*type);
+    if (actor.AutoDeathType!=key || actor.AutoDeathSince==-1) {
+        actor.AutoDeathType=key;
+        actor.AutoDeathSince=Frame;
+    }
+    const int intent=r.external ? Death::Decide(r,actor,nullptr) : -1;
+    if (intent==0) return false;
+    if (intent<0 && (!r.legacy || (hidden && !r.limbo))) return false;
+    if (intent<0 && actor.AutoDeathSince!=-2 && !(r.ammo && type->MaxAmmo>0 && actor.Ammo<=0) &&
+        !(r.delay>0 && unsigned(Frame)-unsigned(actor.AutoDeathSince)>=unsigned(r.delay)) &&
+        !Death::OwnerTest(r,*actor.House)) return false;
+
+    const auto action=intent>0 ? Death::Action(intent-1) : r.action;
+    return ExecuteDeath(actor,hidden,action,intent>0 ? r.animation : -1,
+                        intent>0 ? nullptr : &r.animations,-2);
 }
 void TickHiddenDeaths() {
     if (Death::hidden.empty() || !RulesActive()) return;

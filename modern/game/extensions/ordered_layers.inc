@@ -63,7 +63,50 @@ Entry entry(const ObservationBook::Attached& item,const TechnoClass& u,unsigned 
 }
 }
 uint64_t Watermark() noexcept { return highWater; }
+void FinishDeaths() noexcept {
+    using namespace Obs::PAE;
+    if (deaths.empty()) return;
+    // A previous removal can invalidate a later actor, transfer an effect
+    // or add a new one. Keep this frame's order, defer new work one tick.
+    static std::map<int,uint64_t> ready;
+    if (!ready.empty()) return;
+    ready.swap(deaths);
+    for (const auto& [id,registration]:ready) {
+        const auto* node=TargetTracker.Find_Index(id);
+        if (!node || node->Registration!=registration) continue;
+        auto* u=recipient(id);
+        auto* p=u ? Find(*u) : nullptr;
+        if (!p || !u->IsActive || u->Strength<=0 || u->DestructionSettled) continue;
+        if (u->IsInLimbo || u->IsInTransport) { p->dirty=true; continue; }
+        const auto* api=Api();
+        if (!api) break;
+        // Only triggered recipients. Earlier operations may have changed
+        // the slot, source, power or eligibility since the original fold.
+        for (const auto& item:p->effects) {
+            if (!item.applied || item.start>Frame || Expired(item)) continue;
+            const auto* rule=Definition(*api,item.id);
+            const auto* death=rule ? DeathRule(*rule) : nullptr;
+            if (!death) continue;
+            auto snapshot=item;
+            if (Offline(*u,*rule) || Discard(*u,snapshot,*rule,0) ||
+                ((rule->discard&YR_B_WATCH_LAYER) && LayerDiscard(*u,item,0))) {
+                p->dirty=true;
+                continue;
+            }
+            Units::EffectDeath(*u,death->behavior,death->animations,death->animation_count);
+            // Sale and damage can fail. Retry via the recipient's own
+            // update, without arming the unrelated type-level death rule.
+            node=TargetTracker.Find_Index(id);
+            if (node && node->Registration==registration && node->Data==u && u->Strength>0 &&
+                u->IsActive && !u->DestructionSettled && u->AutoDeathSince!=-3)
+                if (auto* live=Find(*u)) live->dirty=true;
+            break;
+        }
+    }
+    ready.clear();
+}
 void Clear() noexcept {
+    Obs::PAE::deaths.clear();
     ranks={};
     highWater=revision=0;
     valid=true;
@@ -76,6 +119,7 @@ void BeginRestore(uint64_t high) noexcept {
 }
 bool AcceptSerial(uint64_t serial) noexcept { return !restoring || serial<=highWater; }
 void Forget(TechnoClass& u) noexcept {
+    if (!Obs::PAE::deaths.empty()) Obs::PAE::deaths.erase(u.Fetch_ID());
     if (const auto* p=Obs::PAE::Find(u); p && ranks.size())
         for (auto id:p->published) drop(u,id);
 }

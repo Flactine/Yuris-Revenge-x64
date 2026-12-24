@@ -378,7 +378,7 @@ void ConfigureScenarioDisplay(CCINIClass* map)
     // or reopening it in every comparison would cost more than caching keys.
     auto display = [&](const AbstractTypeClass& type) {
         if (ordering) CameoOrder::Apply(config, type);
-        if (tips) Tips::Apply(config, type.Name());
+        if (tips) Tips::Apply(config, type);
     };
     if (factoryTabs || observerCards || rules || ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
         for (int i = 0; i < TechnoTypes.Count(); ++i) {

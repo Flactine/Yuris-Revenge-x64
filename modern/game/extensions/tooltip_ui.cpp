@@ -39,6 +39,9 @@
 #include "goptions.h"
 #include "rules.h"
 #include "builtype.h"
+#include "building.h"
+#include "infantry.h"
+#include "session.h"
 #include "super.h"
 #include "suprtype.h"
 #include "dialog.h"
@@ -249,7 +252,21 @@ struct Local {
     float blurSize{};
     Last last{};
     std::unordered_map<std::string,PhobosTipKeys> overrides;
+    std::unordered_map<const AbstractTypeClass*,uint32_t> cargoHidden;
+    uint64_t cargoEpoch{};
+    bool cargo{};
 } ui;
+
+const PhobosCargoTipsV1* CargoRules() noexcept {
+    const auto* raw=GameModule().FindService("Phobos.Tooltips",1,sizeof(PhobosCargoTipsV1));
+    const auto* api=static_cast<const PhobosCargoTipsV1*>(raw);
+    return api && api->base.struct_size>=sizeof(*api) && api->cargo ? api : nullptr;
+}
+uint32_t CargoFlags(const AbstractTypeClass* type) noexcept {
+    if (ui.cargoHidden.empty()) return 0;
+    const auto i=ui.cargoHidden.find(type);
+    return i!=ui.cargoHidden.end() ? i->second : 0;
+}
 
 void Configure(const PhobosTooltipV1& api, int side)
 {
@@ -464,7 +481,11 @@ bool Begin(const YR_SidebarConfigV2& cfg)
     const auto* api = ServiceTable();
     if (!api || !cfg.context) return false;
     api->configure(&cfg,&ui.options);
-    return ui.options.enabled && ui.options.descriptions;
+    if (const auto* rules=CargoRules()) {
+        ui.cargo=rules->cargo(&cfg,nullptr)==PH_TIP_CARGO_ON;
+        ui.cargoEpoch=GameModule().ServiceRevision();
+    }
+    return ui.cargo || (ui.options.enabled && ui.options.descriptions);
 }
 int TimerRate()
 {
@@ -475,13 +496,79 @@ int TimerRate()
     if (!ui.options.adaptive && speed>0) return (std::max)(1,60/speed);
     return int(FPSCounter::CurrentFrameRate);
 }
-void Apply(const YR_SidebarConfigV2& cfg, const char* name)
+void Apply(const YR_SidebarConfigV2& cfg,const AbstractTypeClass& type)
 {
+    const auto* name=type.Name();
+    if (ui.cargo) {
+        if (const auto* rules=CargoRules()) {
+            const auto flags=rules->cargo(&cfg,name);
+            if (flags) ui.cargoHidden.insert_or_assign(&type,flags);
+        }
+    }
+    if (!ui.options.enabled || !ui.options.descriptions) return;
     if (const auto* api = ServiceTable()) {
         PhobosTipKeys keys{};
         api->keys(&cfg,YR_INI_MAP,name,&keys);
         if (*keys.normal || *keys.unbuildable) ui.overrides.insert_or_assign(name,keys);
     }
+}
+const wchar_t* CargoText(const TechnoClass& host,const wchar_t* name,int* displayed) noexcept
+{
+    if (displayed) *displayed=0;
+    if (!ui.cargo || !PlayerPtr || !host.House || !host.TClass || !name || !*name ||
+        ui.cargoEpoch!=GameModule().ServiceRevision() || !host.IsActive || host.IsInLimbo ||
+        (!Session.MultiplayerObserver && host.House!=PlayerPtr && !PlayerPtr->Is_Ally(host.House))) return name;
+    const auto* site=host.Fetch_RTTI()==RTTI_BUILDING ? static_cast<const BuildingClass*>(&host) : nullptr;
+    const int seats=site ? site->Occupants.Count() : 0;
+    if ((!seats && !host.Cargo.How_Many()) || (CargoFlags(host.TClass)&PH_TIP_HIDE_TRANSPORT)) return name;
+
+    // Same 256 UTF-16 units as the native ToolTipText. Even a one-letter
+    // label takes five units per row. No allocation, object cache or world
+    // scan. The sling is already attached to Cargo by the x64 carrier.
+    static wchar_t buffer[256];
+    const size_t prefix=wcsnlen(name,256);
+    if (prefix>=255) return name;
+    struct Row { const TechnoTypeClass* type; int count; };
+    Row rows[52];
+    unsigned char indices[128]{};
+    unsigned used=0;
+    const auto tally=[&](const TechnoClass* who) {
+        const auto* type=who ? who->TClass : nullptr;
+        if (!type || !type->UIName || !*type->UIName || (CargoFlags(type)&PH_TIP_HIDE_PASSENGER)) return;
+        unsigned slot=unsigned(type->Fetch_ID())&127u;
+        while (indices[slot]) {
+            auto& row=rows[indices[slot]-1];
+            if (row.type==type) { ++row.count; return; }
+            slot=(slot+1)&127u;
+        }
+        if (used>=52) return;
+        rows[used]={type,1};
+        indices[slot]=static_cast<unsigned char>(++used);
+    };
+    for (int i=0;i<seats;++i) tally(site->Occupants[i]);
+    const auto* rider=host.Cargo.Attached_Object();
+    for (int left=host.Cargo.How_Many();left>0 && rider;--left) {
+        tally(rider);
+        rider=rider->Next && rider->Next->Is_Foot() ? static_cast<const FootClass*>(rider->Next) : nullptr;
+    }
+    if (!used) return name;
+    std::wmemcpy(buffer,name,prefix);
+    size_t end=prefix;
+    for (unsigned i=0;i<used;++i) {
+        const auto& row=rows[i];
+        wchar_t suffix[24]{};
+        const int digits=swprintf_s(suffix,L" \u00d7%d",row.count);
+        const auto len=wcsnlen(row.type->UIName,256);
+        if (digits<=0 || end+1+len+digits>=256) break;
+        buffer[end++]=L'\n';
+        std::wmemcpy(buffer+end,row.type->UIName,len);
+        end+=len;
+        std::wmemcpy(buffer+end,suffix,digits);
+        end+=digits;
+        if (displayed) *displayed+=row.count;
+    }
+    buffer[end]=0;
+    return end>prefix ? buffer : name;
 }
 bool Draw(bool sidebar, int id)
 {

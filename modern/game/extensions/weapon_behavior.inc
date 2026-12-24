@@ -136,6 +136,9 @@ struct Tracking {
     YR::Common::TechnoRef shooter;
     int target,weapon,slot,burst;
     int follow,initialType;
+    bool sustained,aimAtObject;
+    uint64_t targetRegistration{};
+    int dx{},dy{},dz{};
     Key key() const { return {shooter.id,slot,burst}; }
 };
 static std::map<Key,LaserDrawClass*> beams;
@@ -148,9 +151,18 @@ void Retire(LaserDrawClass* beam) noexcept
     if (tracking.empty()) return;
     auto it=tracking.find(beam);
     if (it==tracking.end()) return;
+    if (!it->second.sustained) { tracking.erase(it); return; }
     auto b=beams.find(it->second.key());
     if (b!=beams.end() && b->second==beam) beams.erase(b);
     tracking.erase(it);
+}
+static Coord Muzzle(TechnoClass& actor,const Tracking& t)
+{
+    const auto previous=actor.BurstIndex;
+    actor.BurstIndex=t.burst;
+    const Coord pos=actor.Fire_Coord(t.slot,Coord(0,0,0));
+    actor.BurstIndex=previous;
+    return pos;
 }
 void Update(LaserDrawClass* beam) noexcept
 {
@@ -159,6 +171,30 @@ void Update(LaserDrawClass* beam) noexcept
     if (it==tracking.end()) return;
     auto& t=it->second;
     auto* actor=const_cast<TechnoClass*>(YR::Common::Resolve(t.shooter).object);
+    // A finite Phobos beam keeps its native stage, expiration and fade.
+    // Resolve the original endpoints independently, even after retargeting.
+    if (!t.sustained) {
+        if (!RulesActive()) { tracking.erase(it); return; }
+        if (t.follow&Obs::MoveMuzzle) {
+            if (!actor || !actor->IsActive || actor->IsInLimbo || !actor->TClass ||
+                ((t.follow&Obs::StopOnConvert) && actor->TClass->Fetch_ID()!=t.initialType) ||
+                !actor->Get_Class_Weapon_Data(t.slot)) t.follow&=~Obs::MoveMuzzle;
+            else {
+                const auto pos=Muzzle(*actor,t);
+                beam->Start=Coord(pos.X+t.dx,pos.Y+t.dy,pos.Z+t.dz);
+            }
+        }
+        if (t.follow&Obs::MoveTarget) {
+            const auto* entry=TargetTracker.Find_Index(t.target);
+            auto* obj=entry && entry->Registration==t.targetRegistration ? entry->Data : nullptr;
+            auto* live=obj && (obj->AbstractFlags&2) ? static_cast<ObjectClass*>(obj) : nullptr;
+            if (live && live->IsActive && !live->IsInLimbo)
+                beam->End=live->Target_Coord();
+            else t.follow&=~Obs::MoveTarget;
+        }
+        if (!(t.follow&3)) tracking.erase(it);
+        return;
+    }
     auto* target=actor ? actor->TarCom : nullptr;
     if (!actor || !target || target->Fetch_ID()!=t.target || actor->IsInLimbo ||
         !actor->IsActive || !RulesActive()) {
@@ -177,12 +213,11 @@ void Update(LaserDrawClass* beam) noexcept
         return;
     }
     if (t.follow&1) {
-        const auto previous=actor->BurstIndex;
-        actor->BurstIndex=t.burst;
-        beam->Start=actor->Fire_Coord(t.slot,Coord(0,0,0));
-        actor->BurstIndex=previous;
+        const auto pos=Muzzle(*actor,t);
+        beam->Start=Coord(pos.X+t.dx,pos.Y+t.dy,pos.Z+t.dz);
     }
-    if (t.follow&2) beam->End=target->Center_Coord();
+    if (t.follow&2) beam->End=t.aimAtObject && (target->AbstractFlags&2)
+        ? static_cast<ObjectClass*>(target)->Target_Coord() : target->Center_Coord();
     beam->Set_Stage(0);
 }
 static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam)
@@ -196,11 +231,42 @@ static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weap
         event.data.combat.weapon=weapon->Fetch_ID();
         mode=Battle::Reduce(event,0,7);
     }
+    const bool sustained=(mode&3)!=0;
+    unsigned style=0;
+    if (!Obs::laserOptions.empty() && RulesActive()) {
+        const auto found=Obs::laserOptions.find(weapon);
+        if (found!=Obs::laserOptions.end()) style=found->second;
+    }
+    if (style&Obs::SingleColor) {
+        beam->IsHouseColor=true;
+        if (beam->Thickness>3) beam->IsSupported=true;
+    }
+    // Keep one tracker per laser. AlwaysTracking owns continuous lifetime
+    // and both endpoints. Phobos alone requests only its named endpoints.
+    if (!sustained) mode=style&3;
+    if (style&Obs::StopOnConvert) mode|=Obs::StopOnConvert;
     if (!(mode&3)) return;
-    const Tracking t{YR::Common::Reference(actor),target->Fetch_ID(),weapon->Fetch_ID(),slot,
-        actor.BurstIndex,mode,actor.TClass->Fetch_ID()};
+    if ((style&Obs::MoveMuzzle) && actor.Fetch_RTTI()==RTTI_BUILDING &&
+        static_cast<BuildingClass&>(actor).Class->MaxNumberOccupants>0)
+        mode&=~Obs::MoveMuzzle;
+    Tracking t{YR::Common::Reference(actor),target->Fetch_ID(),weapon->Fetch_ID(),slot,
+        actor.BurstIndex,mode,actor.TClass->Fetch_ID(),sustained,(style&Obs::MoveTarget)!=0};
     if (!t.shooter.registration) return;
+    if (mode&style&Obs::MoveMuzzle) {
+        const auto origin=Muzzle(actor,t);
+        t.dx=beam->Start.X-origin.X; t.dy=beam->Start.Y-origin.Y; t.dz=beam->Start.Z-origin.Z;
+    }
+    if (!sustained && (mode&Obs::MoveTarget)) {
+        const auto* entry=(target->AbstractFlags&2) ? TargetTracker.Find_Index(t.target) : nullptr;
+        if (entry && entry->Data==target) t.targetRegistration=entry->Registration;
+        if (!t.targetRegistration) t.follow&=~Obs::MoveTarget;
+    }
+    if (!(t.follow&3)) return;
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"laser %d %d %d %u %d %d %d\n",Frame,t.shooter.id,t.target,
+            style,t.follow,int(sustained),int(beam->IsHouseColor));
     try {
+        if (!sustained) { tracking.emplace(beam,t); return; }
         auto old=beams.find(t.key());
         if (old!=beams.end()) {
             const auto it=tracking.find(old->second);
