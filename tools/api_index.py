@@ -318,6 +318,14 @@ def call_tail(text, start):
     raise ValueError("unterminated service call")
 
 
+# These tables borrow the binary prefix of another service, without
+# inheriting its service ID or any of its optional sibling tables.
+BORROWED_PREFIXES = {
+    "YR_AIPlansV1": ("yr.ai.routes", "YR_AIPlanningV1"),
+    "YR_ObservationLayersV1": ("yr.ae.observation", "YR_AttachEffectV1"),
+}
+
+
 def connect_services(entries, headers, sources):
     ids = {}
     for path, source in headers.items():
@@ -334,6 +342,10 @@ def connect_services(entries, headers, sources):
         # These helpers hard-code ABI 1. Preserve newlines for the site index.
         if path.endswith(("/phase3_rules.cpp", "/optional_policies.h", "/yrpp_b2_access.h")):
             text = re.sub(r'\b(?:Prefix|Tail)<(\w+)>\((\w+_SERVICE)\)', r'Lookup<\1>(\2,1)', text)
+        # GameExtensions::Policies::Tail<T> queries ABI 1 even at call
+        # sites outside optional_policies.h. Do not infer unrelated Tail<T>.
+        if path.startswith(EXT) and "Policies::Tail" in text:
+            text = re.sub(r'\bPolicies::Tail<(\w+)>\((\w+_SERVICE)\)', r'Lookup<\1>(\2,1)', text)
         for m in CALL.finditer(text):
             key = m["key"]
             service = ids[key] if key[0] != '"' else key[1:-1]
@@ -361,9 +373,7 @@ def connect_services(entries, headers, sources):
     tails = defaultdict(set)
     for table, decl in structures.items():
         prefix = re.match(r'(\w+)\s+base(?:\s*;|$)', decl.signature)
-        # yr.ai.routes borrows the layout, not the service identity, of
-        # yr.ai.planning. A sibling placement callback occupies offset 32.
-        if table == "YR_AIPlansV1" and prefix and prefix[1] == "YR_AIPlanningV1":
+        if prefix and table in BORROWED_PREFIXES and BORROWED_PREFIXES[table][1] == prefix[1]:
             continue
         if prefix and prefix[1] in structures:
             tails[prefix[1]].add(table)

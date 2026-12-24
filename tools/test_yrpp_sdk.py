@@ -48,6 +48,8 @@ class SDKTest(unittest.TestCase):
 
     def test_standalone_package(self):
         _, data, guide = sdk.bundle()
+        self.assertIn('YRPP_TABLE(YR_ObservationLayersV1, "yr.ae.observation", Extension, YR_AttachEffectV1, true, false)',
+                      data[sdk.CONTRACTS])
         with TemporaryDirectory() as temp:
             root = Path(temp)
             package = root / "sdk.zip"

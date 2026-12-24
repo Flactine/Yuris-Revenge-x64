@@ -47,7 +47,7 @@ def schema(entries, services):
             chain = set()
             while match := re.match(r"(\w+) base(?:;|$)", declarations[base].signature):
                 # Shared size/semantics prefix, separate callback families.
-                shared = (name, base, match[1]) == ("yr.ai.routes", "YR_AIPlansV1", "YR_AIPlanningV1")
+                shared = api_index.BORROWED_PREFIXES.get(base) == (name, match[1])
                 if base in chain or (not shared and match[1] not in row["tables"]):
                     raise ValueError(f"invalid prefix of {table}")
                 chain.add(base)
@@ -211,6 +211,7 @@ PREVIOUS = {
 # Digests of changed headers in the released kits. A digest only authorizes
 # replacement of the same file name, never arbitrary local changes.
 KIT_HISTORY = {
+    "yrpp_c.h": ["953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702"],
     "yrpp_building.h": ["43efcd6c677828d1a579565145a1ff696b2eb73fa63b47f4b282cdf5ea800c33"],
     "scenario_commands_api.h": ["5fe4af9b0aaf63dee6993b2ad1bd2e0f6acb942a30351938e0c25af31d8748f5"],
     "yrpp_a_api.h": ["4bbbfd473cbbba2aa3b45b2355233c7248d41cd44c015f328c67d83304dab234"],
@@ -297,9 +298,11 @@ KIT_HISTORY = {
         "43f613e190589315b2e803a0245959cc6df17562cbde57272d4c3b6d98e543af"
     ],
     "yrpp_catalog.hpp": [
+        "8332810fe63607d1ef562635e15a35ee5ab5d0ac7950bded568ed7568e9d59ae",
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "9895758560f42b62a560d7be4846a53543a24b33768d4a934acebcd0cf44b429",
         "2ce9ab3c4de4ddf5a400717dd5a330ca80650800e336bcc9ad599e2f1d322110",
         "a6823715d6328fa78cb12e94d5c656b2aee52b1944251d6d1020e829fd639aa4",
         "2c5705951476c6f22bb40d9e9aacba11db0e180470372487ea0f683cdffeb9d6",
